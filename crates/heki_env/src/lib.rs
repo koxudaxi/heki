@@ -160,8 +160,9 @@ pub struct LintConfig {
     /// Report `# heki: ignore` comments that name no rule. Defaults to `false`.
     pub require_suppression_codes: Option<bool>,
     /// What `heki check` does with a path it is given to report on (`--touched`, a file among
-    /// PATHS) that names no analyzed file: `warning` (the default) names it and goes on, `error`
-    /// stops the run with exit code 2 before it reports.
+    /// PATHS) that names no analyzed file, or a directory among PATHS with no analyzed file below
+    /// it: `warning` (the default) names it and goes on, `error` stops the run with exit code 2
+    /// before it reports.
     pub unmatched_paths: Option<Severity>,
     /// What `heki check` does with a contract entry that matches nothing in the analyzed files.
     /// Unset, a run over the whole project warns about them.

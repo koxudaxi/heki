@@ -311,6 +311,26 @@ fn workspace<'p>(p: &'p Project, table: &str) -> &'p Project {
 const CROSS_MEMBER: &str = "packages/api/acme_api/server.py:5:5: EFF101 ";
 
 #[test]
+fn touching_a_member_manifest_reports_the_whole_workspace() {
+    let p = Project::new("disc_member_manifest");
+    workspace(&p, "[tool.uv.workspace]\nmembers = [\"packages/*\"]\n");
+    p.write("tools/pyproject.toml", "[project]\nname = \"tools\"\n");
+    let touched = |file: &str| {
+        let (code, stdout, stderr) = p.check(&["--output-format", "concise", "--touched", file]);
+        assert_ne!(code, 2, "{stderr}");
+        (code, stdout)
+    };
+    // The manifest of a member decides which packages the calls of the others resolve to.
+    for member in ["core", "api"] {
+        let (code, stdout) = touched(&format!("packages/{member}/pyproject.toml"));
+        assert_eq!(code, 1, "{member}: {stdout}");
+        assert!(stdout.contains(CROSS_MEMBER), "{member}: {stdout}");
+    }
+    // A `pyproject.toml` of no member is passed over, as another TOML file is.
+    assert_eq!(touched("tools/pyproject.toml"), (0, String::new()));
+}
+
+#[test]
 fn uv_workspace_members_are_source_roots() {
     let p = Project::new("disc_uv_workspace");
     workspace(&p, "[tool.uv.workspace]\nmembers = [\"packages/*\"]\n");

@@ -914,7 +914,7 @@ the baseline must be newer than 0.4.0 before a rewritten baseline is committed.
 
 ## pre-commit
 
-The hook passes the staged Python, stub (`.pyi`), and TOML files to `heki check --touched`, which passes over a
+The hook passes the staged Python, stub (`.pyi`), TOML, and ignore files (`.hekiignore`, `.gitignore`, `.ignore`) to `heki check --touched`, which passes over a
 TOML file that is not part of the configuration. heki follows calls across files, so it still
 analyzes the whole project, but it shows and fails on only the reports in those files and the
 reports whose call chain reaches one of them: after a change to `app/users.py`, the `EFF101` in
@@ -932,9 +932,12 @@ report cannot be told from the code after it, so:
 - With a baseline, every regression is shown and fails the run, wherever it is (see below).
 - A configuration file can change any report, so naming one (`pyproject.toml`, `heki.toml`,
   `.heki.toml`, or `hatch.toml` at the root, a file the configuration
-  [includes](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files), the summary snapshot, the baseline)
+  [includes](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
+- An ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any directory level) decides which files
+  are analyzed, so naming one shows every report too: removing an exclusion from `.hekiignore` shows
+  the reports of the file it includes.
 
 pre-commit passes only the files a commit leaves in place, so a commit that deletes a configuration
 file, a stub, or a module does not run the hook for it: the whole-project run in continuous
@@ -1076,12 +1079,12 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.2 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.14.2 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
 
-`'*.toml'` takes in every configuration file, also one listed in
+The ignore-file pathspecs take in an ignore file at any level; `'*.toml'` takes in every configuration file, also one listed in
 [`include`](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files) under another name; heki passes over a
 TOML file that is not part of its configuration. `--diff-filter=d` leaves out deleted files, and
 `xargs -r` skips the run when no Python, stub, or TOML file changed. A path that names no
@@ -1089,7 +1092,8 @@ analyzed file (a typo, a file outside the analyzed directories, an excluded one)
 warning, and the run goes on with the others. With `--unmatched-paths error` (or
 [`unmatched-paths = "error"`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) in `[tool.heki.lint]`),
 it stops the run with exit code 2 instead, so a wrong path fails the job rather than passing it on
-nothing.
+nothing. A directory given as a path that holds no analyzed file (every Python file in it is
+excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
@@ -1099,11 +1103,11 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 
 ```yaml
 - run: |
-    deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
+    deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
       uvx heki==0.14.2 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.2 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.14.2 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -6444,7 +6448,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
-| `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
+| `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
 | `inherited-contract-entries` | `false` | `true`: `heki check` also reports a `Class.attr` entry whose class declares nothing named `attr` itself while a project base class does, naming the base (`declared on Base`), with the entries that match nothing and at their severity. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
 | `baseline-exact` | `false` | `true`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines). |
@@ -6909,7 +6913,7 @@ Options:
           Preview fixes as a unified diff without writing files
 
       --touched <FILE>...
-          Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the baseline) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
+          Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable
@@ -6950,7 +6954,7 @@ Options:
           [possible values: error, warning]
 
       --unmatched-paths <SEVERITY>
-          What to do with a path given to report on (`--touched`, a file among PATHS) that names no analyzed file: `warning` (the default) names it and goes on, `error` stops the run with exit code 2 before it reports or rewrites anything (`lint.unmatched-paths`)
+          What to do with a path given to report on (`--touched`, a file among PATHS) that names no analyzed file, or a directory among PATHS with no analyzed file below it: `warning` (the default) names it and goes on, `error` stops the run with exit code 2 before it reports or rewrites anything (`lint.unmatched-paths`)
           
           [possible values: error, warning]
 

@@ -1554,6 +1554,102 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
 }
 
 #[test]
+fn touching_an_ignore_file_reports_the_files_it_newly_includes() {
+    // `.gitignore` is read in a Git working tree only; the others at every directory level.
+    for (ignore, pattern) in [
+        (".hekiignore", "app/jobs.py"),
+        (".gitignore", "app/jobs.py"),
+        (".ignore", "app/jobs.py"),
+        ("app/.hekiignore", "jobs.py"),
+    ] {
+        let p = touched_project("touched_ignore_file");
+        let init = std::process::Command::new("git")
+            .arg("init")
+            .arg("--quiet")
+            .current_dir(&p.dir)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let concise =
+            |extra: &[&str]| p.heki(&[&["--output-format", "concise"][..], extra].concat());
+        p.write(ignore, &format!("{pattern}\n"));
+        let (_, stdout, stderr) = concise(&[]);
+        assert!(!stdout.contains("jobs.py"), "{ignore}: {stdout}{stderr}");
+        // The exclusion is removed: the file is analyzed and its report shows.
+        p.write(ignore, "");
+        let (code, stdout, stderr) = concise(&["--touched", ignore]);
+        assert_eq!(code, 1, "{ignore}: {stdout}{stderr}");
+        assert!(
+            stdout.contains("app/jobs.py:4:5: EFF101 "),
+            "{ignore}: {stdout}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unmatched_paths_counts_a_file_symlinked_from_outside_the_directory() {
+    let p = Project::new("unmatched_symlinked_files");
+    p.write("shared/a.py", BLOCKING).write("src/.keep", "");
+    std::os::unix::fs::symlink(p.dir.join("shared/a.py"), p.dir.join("src/a.py")).unwrap();
+    let (code, _, stderr) = p.heki(&[
+        "--output-format",
+        "concise",
+        "src",
+        "--unmatched-paths",
+        "error",
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(!stderr.contains("director(ies)"), "{stderr}");
+}
+
+#[test]
+fn unmatched_paths_covers_a_directory_with_no_analyzed_file() {
+    let p = touched_project("unmatched_directory");
+    p.write("generated/g.py", BLOCKING)
+        .write("docs/notes.txt", "notes\n")
+        .write("heki.toml", "extend-exclude = [\"generated\"]\n");
+    let concise = |args: &[&str]| p.heki(&[&["--output-format", "concise"][..], args].concat());
+    let named = |dirs: &str, count: usize| {
+        format!(
+            "PATHS name {count} director(ies) with no analyzed file below them (no Python file, or every one excluded): {dirs}"
+        )
+    };
+    // A directory whose files are all excluded, and one with no Python file, check nothing: the
+    // run names them in a warning and passes, as it does for a file it does not analyze.
+    for dirs in [&["generated"][..], &["generated", "docs"][..]] {
+        let (code, stdout, stderr) = concise(dirs);
+        assert_eq!((code, stdout.as_str()), (0, ""), "{dirs:?}: {stderr}");
+        let listed: Vec<String> = dirs.iter().map(|d| format!("`{d}`")).collect();
+        let warning = format!("warning: {}\n", named(&listed.join(", "), dirs.len()));
+        assert!(stderr.contains(&warning), "{dirs:?}: {stderr}");
+        // `error` fails the run before it reports.
+        let (code, stdout, stderr) = concise(&[dirs, &["--unmatched-paths", "error"]].concat());
+        assert_eq!((code, stdout.as_str()), (2, ""), "{dirs:?}: {stderr}");
+        assert!(
+            stderr.starts_with(&format!(
+                "error: {}\n",
+                named(&listed.join(", "), dirs.len())
+            )),
+            "{stderr}"
+        );
+    }
+    // A directory that holds an analyzed file next to an empty one names only the empty one.
+    let (code, _, stderr) = concise(&["app", "generated", "--unmatched-paths", "error"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.starts_with(&format!("error: {}\n", named("`generated`", 1))),
+        "{stderr}"
+    );
+    // Directories that hold files, and a run without PATHS, are no error.
+    let (code, _, stderr) = concise(&["app", "--unmatched-paths", "error"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(!stderr.contains("director(ies)"), "{stderr}");
+    let (code, _, stderr) = concise(&["--unmatched-paths", "error"]);
+    assert_eq!(code, 1, "{stderr}");
+}
+
+#[test]
 fn unmatched_paths_error_stops_a_run_given_a_path_it_does_not_analyze() {
     let p = touched_project("unmatched_paths");
     p.write("generated/g.py", BLOCKING)

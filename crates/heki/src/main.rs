@@ -225,7 +225,7 @@ struct CheckArgs {
     /// before the option). With a baseline, every Ratchet regression is shown, wherever it is;
     /// without one, a note counts the diagnostics that would fail the run and are not shown. A
     /// configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the
-    /// baseline) shows every diagnostic. Another TOML file is passed over, and another path that
+    /// `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that
     /// is not an analyzed file is named in a warning (an error with `--unmatched-paths error`).
     #[arg(
         long,
@@ -242,8 +242,9 @@ struct CheckArgs {
     #[arg(long, value_enum)]
     fail_on: Option<SeverityArg>,
     /// What to do with a path given to report on (`--touched`, a file among PATHS) that names no
-    /// analyzed file: `warning` (the default) names it and goes on, `error` stops the run with
-    /// exit code 2 before it reports or rewrites anything (`lint.unmatched-paths`).
+    /// analyzed file, or a directory among PATHS with no analyzed file below it: `warning` (the
+    /// default) names it and goes on, `error` stops the run with exit code 2 before it reports or
+    /// rewrites anything (`lint.unmatched-paths`).
     #[arg(long, value_enum, value_name = "SEVERITY")]
     unmatched_paths: Option<SeverityArg>,
     /// Output format: `full`, or `github` in GitHub Actions (`GITHUB_ACTIONS=true`);

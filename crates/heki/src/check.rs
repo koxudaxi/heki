@@ -468,8 +468,15 @@ impl Touched {
                     .iter()
                     .map(|e| (&e.path, rel_posix(&e.path, root))),
             );
+        // The ignore files decide which files are analyzed, at any directory level.
+        let ignore_file = |p: &PathBuf| {
+            let name = p.file_name().and_then(|n| n.to_str());
+            name.is_some_and(|n| heki_rules::project::IGNORE_FILES.contains(&n))
+                && p.starts_with(canonical(root).unwrap_or_else(|_| root.clone()))
+        };
         let mut found: FxHashSet<PathBuf> = (wide.iter())
             .filter_map(|p| canonical(p).ok())
+            .chain(wanted.iter().filter(|p| ignore_file(p)).cloned())
             .filter(|p| wanted.contains(p))
             .collect();
         let every_report = !found.is_empty();
@@ -504,8 +511,8 @@ impl Touched {
     }
 
     /// The files a `heki check` run with `args` over `paths` reports on in `project`. A given path
-    /// that names no analyzed file stops the run when [`unmatched_paths`] is an error, before it
-    /// prints a report, a diff, or a prompt, or rewrites a file: a gate given a wrong path would
+    /// that names no analyzed file, and a given directory below which no file is analyzed, stop the
+    /// run when [`unmatched_paths`] is an error, before it prints a report, a diff, or a prompt, or rewrites a file: a gate given a wrong path would
     /// pass on nothing. Otherwise [`Self::warn`] names it.
     pub(crate) fn of_run<T, C>(
         args: &CheckArgs,
@@ -515,8 +522,17 @@ impl Touched {
         let wide = project_wide_files(&args.analysis, &project.env);
         let touched = Self::of(&args.touched, &paths.files, project, &wide);
         let lint = &project.env.cfg.lint;
-        let unmatched = touched.as_ref().map(Self::unmatched).unwrap_or_default();
-        if unmatched.is_empty() || unmatched_paths(args, lint) == Severity::Warning {
+        let mut unmatched = touched.as_ref().map(Self::unmatched).unwrap_or_default();
+        let empty = Self::empty_directories(&args.paths, project);
+        if unmatched_paths(args, lint) == Severity::Warning {
+            // The paths of `touched` are named by [`Self::warn`]; these are named here.
+            if let Some(sentence) = &empty {
+                log!(args.output_format, "warning: {sentence}");
+            }
+            return Ok(touched);
+        }
+        unmatched.extend(empty);
+        if unmatched.is_empty() {
             return Ok(touched);
         }
         let problem = Problem::new(unmatched.join("; "))
@@ -656,6 +672,37 @@ impl Touched {
             ));
         }
         sentences
+    }
+
+    /// The sentence for the directories among `given` that hold no analyzed file of `project`: a
+    /// run over them checks nothing there, whether they hold no Python file or every one is
+    /// excluded.
+    fn empty_directories<T, C>(given: &[PathBuf], project: &Project<T, C>) -> Option<String> {
+        let analyzed = |dir: &Path| -> bool {
+            // The file's own spelling stays: discovery lists a symbolic link to a file under the
+            // directory that holds the link, and only its directory is resolved.
+            let held = |path: &PathBuf| {
+                let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+                let parent = canonical(parent.unwrap_or(Path::new("."))).ok();
+                parent.is_some_and(|parent| parent.starts_with(dir))
+            };
+            (project.files.iter().map(|f| &f.path))
+                .chain(project.errors.iter().map(|e| &e.path))
+                .any(held)
+        };
+        let empty: Vec<PathBuf> = given
+            .iter()
+            .filter(|p| p.is_dir() && canonical(p).is_ok_and(|dir| !analyzed(&dir)))
+            .cloned()
+            .collect();
+        (!empty.is_empty()).then(|| {
+            let listed: Vec<String> = empty.iter().map(|p| format!("`{}`", path_text(p))).collect();
+            format!(
+                "PATHS name {} director(ies) with no analyzed file below them (no Python file, or every one excluded): {}",
+                empty.len(),
+                listed.join(", ")
+            )
+        })
     }
 
     /// Warn once about the given paths that name no analyzed file.
@@ -984,8 +1031,10 @@ pub(crate) fn baseline_path<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>) -> 
         .or_else(|| env.cfg.baseline.as_ref().map(|b| env.root.join(b)))
 }
 
-/// The files whose change can move any report: the configuration files at the project root
-/// (`heki_lsp::CONFIG_FILES`, with the default summary snapshot), `--config`, the summary
+/// The files whose change can move any report: the ignore files (`heki_rules::project::IGNORE_FILES`,
+/// at any directory level of the project; [`Touched::of`] matches them by name), the configuration files at the project root
+/// (`heki_lsp::CONFIG_FILES`, with the default summary snapshot), the `pyproject.toml` of each
+/// workspace member (they decide the packages other members' calls resolve to), `--config`, the summary
 /// snapshot `--snapshot` names, and the Ratchet baseline.
 /// `--watch` reloads the whole workspace when one changes, and naming one in `--touched` or
 /// PATHS selects every report.
@@ -997,6 +1046,7 @@ pub(crate) fn project_wide_files<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>
     files.extend(analysis.config.clone());
     files.extend(analysis.snapshot.clone());
     files.extend(env.cfg.sources.included.iter().cloned());
+    files.extend(heki_effect::ModuleLayout::member_manifests(root, &env.cfg));
     files.extend(baseline_path(analysis, env));
     files
 }
