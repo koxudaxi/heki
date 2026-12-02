@@ -617,7 +617,9 @@ struct SnapshotArgs {
     /// Directories to summarize; a file names its project, as for `heki check`.
     #[arg(default_value = ".")]
     paths: Vec<PathBuf>,
-    /// Write `.heki-summary-snapshot.json` at the project root (default: print it).
+    /// Write `.heki-summary-snapshot.json` at the project root (default: print it). A run over
+    /// directories below the root rewrites the records of the modules it analyzes and keeps
+    /// the others.
     #[arg(long)]
     write: bool,
     /// Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file

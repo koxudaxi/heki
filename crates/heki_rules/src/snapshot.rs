@@ -194,6 +194,21 @@ impl SummarySnapshot {
         }
     }
 
+    /// This run's records, with the records of `earlier` whose module the run does not decide
+    /// (`decides`): a write over part of the project keeps the records of the rest as they are.
+    /// A record names its module before the last `:` of its key: a qualified name never holds
+    /// one, a module name may (the file `a:b.py`).
+    pub fn keeping(self, earlier: Self, decides: impl Fn(&str) -> bool) -> Self {
+        let mut functions: BTreeMap<String, SnapshotEntry> = (earlier.functions.into_iter())
+            .filter(|(name, _)| !decides(name.rsplit_once(':').map_or(name.as_str(), |(m, _)| m)))
+            .collect();
+        functions.extend(self.functions);
+        Self {
+            version: SNAPSHOT_VERSION,
+            functions,
+        }
+    }
+
     pub fn to_json(&self) -> String {
         let mut s = serde_json::to_string_pretty(self).unwrap_or_default();
         s.push('\n');

@@ -19,9 +19,9 @@ use heki_env::{
     Docs, HekiConfig, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries,
 };
 use heki_rules::project::{
-    CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedModule, Project, ProjectEnv,
-    ProjectFile, ProjectOptions, ProjectSources, RulesRun, baseline_key, canonical,
-    canonical_allowing_missing, imports_left_out, paths_leave_out, rel_posix,
+    CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
+    Project, ProjectEnv, ProjectFile, ProjectOptions, ProjectSources, RulesRun, baseline_key,
+    canonical, canonical_allowing_missing, imports_left_out, paths_leave_out, rel_posix,
 };
 use heki_rules::{
     RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,
@@ -1602,11 +1602,23 @@ fn note_imports_left_out(
     imports: &[[Option<String>; 2]],
     format: OutputFormat,
 ) -> Result<()> {
-    let left_out = imports_left_out(project, recommend::MAX_CENSUS_ENTRIES, imports)?;
+    let (left_out, _) = imports_left_out(project, recommend::MAX_CENSUS_ENTRIES, imports)?;
     if left_out.is_empty() {
         return Ok(());
     }
     let root = &project.env.root;
+    log!(
+        format,
+        "note: the analyzed files import {} project module(s) that PATHS leave out: {}; reports that need their code are missing: check the project root `{}`, with `--touched` for the files to report on",
+        left_out.len(),
+        shown_modules(&left_out, root),
+        shown_root(root)
+    );
+    Ok(())
+}
+
+/// The first [`recommend::MAX_EXAMPLES`] of `left_out`, each with its file.
+fn shown_modules(left_out: &[LeftOutImport], root: &Path) -> String {
     let mut modules: Vec<String> = left_out
         .iter()
         .take(recommend::MAX_EXAMPLES)
@@ -1615,14 +1627,7 @@ fn note_imports_left_out(
     if left_out.len() > recommend::MAX_EXAMPLES {
         modules.push("...".to_owned());
     }
-    log!(
-        format,
-        "note: the analyzed files import {} project module(s) that PATHS leave out: {}; reports that need their code are missing: check the project root `{}`, with `--touched` for the files to report on",
-        left_out.len(),
-        modules.join(", "),
-        shown_root(root)
-    );
-    Ok(())
+    modules.join(", ")
 }
 
 /// [`shown_dir`] of the project root, written `..` for each level the working directory is
@@ -1676,11 +1681,50 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
                 ExitCode::SUCCESS,
             );
         }
+        let imports = project.import_candidates();
+        let (left_out, complete) =
+            imports_left_out(&project, recommend::MAX_CENSUS_ENTRIES, &imports)?;
+        if !complete {
+            return Err(Problem::new(format!(
+                "summary snapshot `{}` not written: the check for project modules that PATHS leave out could not finish (the project has more than {} entries below its root); the records could miss the effects reached through them",
+                path.display(),
+                recommend::MAX_CENSUS_ENTRIES
+            ))
+            .help(format!(
+                "name the directories the analyzed files import from too, or write from the project root `{}`",
+                shown_root(&project.env.root)
+            ))
+            .docs(Docs::Snapshots)
+            .into());
+        }
+        if !left_out.is_empty() {
+            return Err(Problem::new(format!(
+                "summary snapshot `{}` not written: the analyzed files import {} project module(s) that PATHS leave out: {}; the records would miss the effects reached through them",
+                path.display(),
+                left_out.len(),
+                shown_modules(&left_out, &project.env.root)
+            ))
+            .help(format!(
+                "name their directories too, or write from the project root `{}`",
+                shown_root(&project.env.root)
+            ))
+            .docs(Docs::Snapshots)
+            .into());
+        }
+        let written = snap.functions.len();
+        // A run over part of the project knows nothing of the other modules' functions: it
+        // decides the records of the modules it analyzed and keeps the others.
+        let snap = if project.covered()("") || !path.exists() {
+            snap
+        } else {
+            snap.keeping(SummarySnapshot::load(&path)?, project.covers_module())
+        };
         snap.save(&path)?;
         eprintln!(
-            "Wrote summary snapshot {} ({} function(s)).",
+            "Wrote summary snapshot {} ({} function(s){}).",
             path.display(),
-            snap.functions.len()
+            snap.functions.len(),
+            kept_note(snap.functions.len() - written)
         );
     } else {
         print!("{}", snap.to_json());
@@ -1690,6 +1734,15 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
         &failure::of_files(&project.errors),
         ExitCode::SUCCESS,
     )
+}
+
+/// The records a write over part of the project kept, as the end of its summary line.
+fn kept_note(kept: usize) -> String {
+    if kept == 0 {
+        String::new()
+    } else {
+        format!(", {kept} kept from modules the run did not analyze")
+    }
 }
 
 /// Why a run that could not analyze every file keeps the `what` at `path` as it is: written

@@ -794,6 +794,16 @@ A run that cannot analyze every file (a syntax error, an unreadable file) does n
 snapshot: it reports the errors and exits with code 2, so the entries of those files are not
 lost.
 
+`heki snapshot --write` with directories below the project root (`heki snapshot orders --write`)
+updates part of the snapshot. Each record is keyed by `module:qualname`: the run rewrites the
+records of the modules it analyzes, so a function removed from one of them loses its record, and
+keeps every other record as it is. A module deleted from those directories keeps its records
+until a write over the whole project (`heki snapshot --write` from the root, or with a file
+argument, which names its project), which rebuilds the file from the code alone. When the
+analyzed files import project modules the directories leave out, the run exits with code 2 and
+writes nothing: without their code the records would miss the effects reached through them. Name
+those directories too, or write from the root.
+
 ### Comparing with the protected base
 
 Instead of committing the snapshot, a pull request can be compared with a snapshot of
