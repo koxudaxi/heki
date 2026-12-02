@@ -3887,6 +3887,9 @@ pub struct OptInFacts {
     /// [`OptInTables::class_owners`], which the contracts naming owners and `heki recommend`'s
     /// contract candidates read.
     pub class_owners: bool,
+    /// The calls a statement runs through the special methods of a project class (the
+    /// `__enter__` and `__exit__` of a `with` block), which `EFF101` follows.
+    pub special_methods: bool,
 }
 
 impl OptInFacts {
@@ -3913,6 +3916,7 @@ impl OptInFacts {
         suggestions: false,
         dispatch: false,
         class_owners: false,
+        special_methods: true,
     };
 
     /// Whether the call sites carry [`CallSite::complete`] and [`CallSite::on_every_return`]
