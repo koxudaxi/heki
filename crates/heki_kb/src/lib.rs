@@ -2658,6 +2658,11 @@ mod tests {
     const HTTPX_CLIENT_VERBS: &[&str] = &[
         "get", "post", "put", "delete", "patch", "head", "options", "request", "send", "stream",
     ];
+    const HTTPX_LOCAL_CLASSES: &[&str] = &[
+        "httpx.WSGITransport",
+        "httpx.ASGITransport",
+        "httpx.MockTransport",
+    ];
     const HTTPX_LOCAL_TRANSPORT: &str = "httpx.Client(local transport)";
     const HTTPX_OTHER_TRANSPORT: &str = "httpx.Client(other transport)";
     const SQLITE3_EXECUTES: &[&str] = &["execute", "executemany", "executescript"];
@@ -5337,14 +5342,27 @@ mod tests {
                             ..ArgCase::default()
                         },
                         transport(&["httpx.HTTPTransport"], "httpx.Client"),
-                        transport(
-                            &[
-                                "httpx.WSGITransport",
-                                "httpx.ASGITransport",
-                                "httpx.MockTransport",
-                            ],
-                            HTTPX_LOCAL_TRANSPORT,
-                        ),
+                        ArgCase {
+                            param: Some("proxy".into()),
+                            nonempty: true,
+                            also: Some(Box::new(ArgCase {
+                                return_type: None,
+                                ..transport(HTTPX_LOCAL_CLASSES, "")
+                            })),
+                            return_type: Some("httpx.Client".into()),
+                            ..ArgCase::default()
+                        },
+                        ArgCase {
+                            param: Some("proxy".into()),
+                            passed: true,
+                            also: Some(Box::new(ArgCase {
+                                return_type: None,
+                                ..transport(HTTPX_LOCAL_CLASSES, "")
+                            })),
+                            return_type: Some(HTTPX_OTHER_TRANSPORT.into()),
+                            ..ArgCase::default()
+                        },
+                        transport(HTTPX_LOCAL_CLASSES, HTTPX_LOCAL_TRANSPORT),
                         ArgCase {
                             passed: true,
                             ..transport(&[], HTTPX_OTHER_TRANSPORT)

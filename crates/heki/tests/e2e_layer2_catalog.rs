@@ -250,6 +250,15 @@ async def mounted_with_transport(u):
     httpx.Client(transport=httpx.MockTransport(handler), mounts={"all://x": httpx.HTTPTransport()}).get(u)
 
 
+async def proxied(u):
+    httpx.Client(transport=httpx.MockTransport(handler), proxy="http://127.0.0.1:8080").get(u)
+
+
+async def proxy_unknown(u, p):
+    httpx.Client(transport=httpx.MockTransport(handler), proxy=p).get(u)
+
+
+
 async def reassigned(u):
     client = httpx.Client(transport=httpx.MockTransport(handler))
     client = httpx.Client()
@@ -306,6 +315,7 @@ MOCKED = httpx.Client(transport=httpx.MockTransport(handler))
 
 /// A request through an `httpx.Client` waits on the network for certain only through the default
 /// transport: a client built with a WSGI, ASGI or mock transport hands it to the process, and
+/// a `proxy` string takes the requests from a local transport (HTTPX builds a proxy transport for it), one that heki cannot read is heuristic, and
 /// one built with a transport heki cannot tell (a project class, a parameter, a join, `mounts`)
 /// may, so its requests support heuristic reports only. The client keeps its transport through
 /// `with`, `self`, a helper's parameter and an imported module variable, a client built anew
@@ -347,11 +357,18 @@ fn httpx_requests_wait_for_certain_through_the_default_transport_only() {
                 "mounted_with_transport",
                 "httpx.Client.get"
             ),
-            d(65, "EFF101", "reassigned", "httpx.Client.get"),
-            d(69, "EFF101", "annotated", "httpx.Client.get"),
-            d(77, "EFF101", "through_helper_default", "httpx.Client.get"),
-            d(98, "EFF102", "shared_local", "httpx.Client"),
-            d(103, "EFF102", "shared_other", "httpx.Client"),
+            d(63, "EFF101", "proxied", "httpx.Client.get"),
+            d(
+                67,
+                "EFF101 [heuristic]",
+                "proxy_unknown",
+                "httpx.Client.get"
+            ),
+            d(74, "EFF101", "reassigned", "httpx.Client.get"),
+            d(78, "EFF101", "annotated", "httpx.Client.get"),
+            d(86, "EFF101", "through_helper_default", "httpx.Client.get"),
+            d(107, "EFF102", "shared_local", "httpx.Client"),
+            d(112, "EFF102", "shared_other", "httpx.Client"),
         ]
     );
 }
