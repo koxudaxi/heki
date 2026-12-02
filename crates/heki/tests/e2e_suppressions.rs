@@ -207,6 +207,82 @@ fn fix_removes_unused_codes_only_when_asked() {
     assert_eq!(p.read("a.py"), FIXED);
 }
 
+/// Notes after a `# noqa:` list. Ruff ends the list at the first word that is not a code, so a
+/// note stays as written, and a rule code inside a note is no code of the list.
+const NOTED: &str = "\
+async def handler():
+    a = 1  # noqa: F401, EFF101 kept for side effects
+    b = 2  # noqa: EFF101, F401 re-export
+    c = 3  # noqa: F401 EFF101 E501,because
+    d = 4  # noqa: F401 re-export
+    e = 5  # noqa: E501 see EFF101
+    f = 6  # noqa: EFF101 kept for side effects
+    g = 7  # noqa: async-blocking-call, F401 kept
+    return a + b + c + d + e + f + g
+";
+
+const NOTED_FIXED: &str = "\
+async def handler():
+    a = 1  # noqa: F401 kept for side effects
+    b = 2  # noqa: F401 re-export
+    c = 3  # noqa: F401, E501,because
+    d = 4  # noqa: F401 re-export
+    e = 5  # noqa: E501 see EFF101
+    f = 6
+    g = 7  # noqa: F401 kept
+    return a + b + c + d + e + f + g
+";
+
+#[test]
+fn fix_keeps_the_note_after_a_noqa_list_as_ruff_reads_it() {
+    let p = project("unused_fix_note", UNUSED, NOTED);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        found(&json_reports(&stdout)),
+        [
+            (2, "unused-suppression", "EFF101"),
+            (3, "unused-suppression", "EFF101"),
+            (4, "unused-suppression", "EFF101"),
+            (7, "unused-suppression", "EFF101"),
+            (8, "unused-suppression", "async-blocking-call"),
+        ],
+        "{stdout}"
+    );
+    let (_, _, stderr) = p.heki(&["check", "--fix"]);
+    assert!(
+        stderr.contains("Fixed 5 issue(s) in 1 file(s)."),
+        "{stderr}"
+    );
+    assert_eq!(p.read("a.py"), NOTED_FIXED);
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+/// The words after the first one that is not a code are a note: a rule named there suppresses
+/// nothing, and a list that starts with a note names no rule.
+#[test]
+fn a_rule_named_in_a_noqa_note_suppresses_nothing() {
+    let source = "\
+import time
+
+
+async def handler():
+    time.sleep(1)  # noqa: E501 see EFF101
+    time.sleep(2)  # noqa: E501 EFF101 because
+    time.sleep(3)  # noqa: re-export EFF101
+    time.sleep(4)  # noqa: E501, async-blocking-call re-export
+";
+    let p = project("noqa_note_suppresses", "", source);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let lines: Vec<u64> = json_reports(&stdout)
+        .iter()
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [5, 7], "{stdout}");
+}
+
 #[test]
 fn removing_a_standalone_suppression_takes_only_its_line_whatever_the_line_ending() {
     for (name, eol) in [("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")] {
@@ -500,6 +576,33 @@ fn the_server_reports_unused_codes_and_removes_them() {
     );
     let actions = lsp.code_actions(&a, &diags[2]["range"], &diags[2..3]);
     assert_eq!(actions[0]["title"], "Remove the suppression");
+    lsp.stop(true);
+}
+
+/// The server's quick fix is the same edit: the note after the list stays.
+#[test]
+fn the_server_keeps_the_note_after_a_noqa_list() {
+    let source = "async def handler():\n    a = 1  # noqa: F401, EFF101 kept for side effects\n    return a\n";
+    let p = project("unused_lsp_note", UNUSED, source);
+    let a = uri(&p.dir.join("a.py"));
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+    lsp.open(&a, source);
+    let diags = lsp.diagnostics(&a, |d| d.len() == 1);
+    let actions = lsp.code_actions(&a, &diags[0]["range"], &diags[0..1]);
+    assert_eq!(actions[0]["title"], "Remove `EFF101` from the suppression");
+    assert_eq!(
+        actions[0]["edit"]["changes"][&a][0],
+        json!({
+            "range": {"start": {"line": 1, "character": 19}, "end": {"line": 1, "character": 31}},
+            "newText": "F401"
+        })
+    );
     lsp.stop(true);
 }
 
