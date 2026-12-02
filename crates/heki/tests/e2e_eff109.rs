@@ -470,6 +470,14 @@ class Plain:
     def starred_after_blocking(self, rest: list) -> None:
         with self._lock:
             self._lock.acquire(True, *rest)
+
+    def variable_blocking(self, wait: bool) -> None:
+        with self._lock:
+            self._lock.acquire(wait)
+
+    def negated_variable_timeout(self, t: float) -> None:
+        with self._lock:
+            self._lock.acquire(timeout=-t)
 "#;
 
 #[test]
