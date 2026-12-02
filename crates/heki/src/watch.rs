@@ -217,11 +217,12 @@ impl Watcher<'_> {
     fn print(&self, report: &Report, ws: Option<&Workspace>) -> bool {
         let mut all: Vec<Diagnostic> = report.diags.values().flatten().cloned().collect();
         // The paths `heki check` prints.
-        crate::check::show_paths(&mut all);
+        let base = crate::check::output_base(self.args.output_format);
+        crate::check::show_paths(&mut all, &base);
         sort_diagnostics(&mut all);
         // As `heki check` prints them: across every file.
         heki_rules::fold_root_causes(&mut all);
-        let failures = crate::check::shown_failures(report.errors.values());
+        let failures = crate::check::shown_failures(report.errors.values(), &base);
         let no_config = LintConfig::default();
         let lint = ws.map_or(&no_config, |ws| &ws.env.cfg.lint);
         let fail_on = crate::check::fail_on(self.args, lint);
@@ -233,7 +234,7 @@ impl Watcher<'_> {
                 &failures,
                 crate::check::format_of(self.args.output_format, fail_on),
                 self.styles,
-                &|path, line| lines.line(path, line)
+                &|path: &std::path::Path, line| lines.line(&base.join(path), line)
             )
         );
         let errors = crate::failure::of_files(report.errors.values());

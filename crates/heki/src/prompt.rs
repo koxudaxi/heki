@@ -175,7 +175,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     baseline.keep_shown(&mut diags, &baseline_key(&project.files), touched.as_ref())?;
     let baseline = baseline.path;
     fold_root_causes(&mut diags);
-    show_paths(&mut diags);
+    show_paths(&mut diags, &std::env::current_dir().unwrap_or_default());
     let selection = &indexed.selection;
     let prompt = Prompt {
         version: PROMPT_VERSION,

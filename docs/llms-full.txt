@@ -7735,6 +7735,13 @@ SARIF output (`--output-format sarif`) follows the public
 [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) schema, which
 heki does not copy.
 
+The `github` and `sarif` formats print paths from the root of the checkout, because GitHub
+resolves annotations and Code Scanning locations from it: `GITHUB_WORKSPACE` when it is set, else
+the top of the Git working tree, else the working directory. Run from `services/payments`, they
+print `services/payments/api.py`, not `api.py`. A SARIF location is a relative `uri` with
+`uriBaseId` set to `%SRCROOT%`; a file outside the root keeps its absolute `uri`. Every other
+format prints paths relative to the working directory.
+
 ## Where a contract report points
 
 A report of a contract rule gives, in `contract_locations` of the JSON diagnostics, where the

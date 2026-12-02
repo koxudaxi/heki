@@ -53,7 +53,7 @@ fn an_unmatched_contract_entry_is_a_failed_configuration_notification_in_sarif()
     assert_eq!(
         group["locations"][0]["physicalLocation"],
         json!({
-            "artifactLocation": { "uri": "pyproject.toml" },
+            "artifactLocation": { "uri": "pyproject.toml", "uriBaseId": "%SRCROOT%" },
             "region": { "startLine": 8, "startColumn": 1 }
         })
     );
@@ -179,7 +179,7 @@ fn a_baseline_entry_that_matched_no_report_is_a_notice_on_the_baseline_file() {
     assert_eq!(notice["descriptor"]["id"], "report-unused-suppressions");
     assert_eq!(
         notice["locations"][0]["physicalLocation"],
-        json!({ "artifactLocation": { "uri": "b.toml" } })
+        json!({ "artifactLocation": { "uri": "b.toml", "uriBaseId": "%SRCROOT%" } })
     );
     let (code, stdout, _) = p.heki(&["check", "--baseline", "b.toml", "--output-format", "github"]);
     assert_eq!(code, 1);

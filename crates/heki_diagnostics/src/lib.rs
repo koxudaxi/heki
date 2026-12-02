@@ -546,6 +546,18 @@ fn path_uri(path: &Path) -> String {
     out
 }
 
+/// SARIF `artifactLocation` of `path`. A relative path is relative to the checkout root, which
+/// `uriBaseId` names (`%SRCROOT%`, the base GitHub Code Scanning resolves from the repository
+/// root); the root's own location stays out of the output, so it does not depend on the machine.
+/// An absolute path (a file outside the root) is a plain uri.
+fn artifact_location(path: &Path) -> serde_json::Value {
+    if path.is_relative() {
+        serde_json::json!({ "uri": path_uri(path), "uriBaseId": "%SRCROOT%" })
+    } else {
+        serde_json::json!({ "uri": path_uri(path) })
+    }
+}
+
 /// What a [`RunNotice`] is about, as SARIF 2.1.0 tells conditions of a run apart: a condition
 /// met while running (3.20.21, `toolExecutionNotifications`), or one of the tool's
 /// configuration (3.20.22, `toolConfigurationNotifications`), which is meant for whoever
@@ -956,7 +968,7 @@ pub fn sarif(
         });
         json!({
             "physicalLocation": {
-                "artifactLocation": { "uri": path_uri(path) },
+                "artifactLocation": artifact_location(path),
                 "region": { "startLine": line, "startColumn": column }
             }
         })
@@ -1006,7 +1018,7 @@ pub fn sarif(
             let place = match n.position {
                 Some((line, column)) => location(path, line, column),
                 None => json!({
-                    "physicalLocation": { "artifactLocation": { "uri": path_uri(path) } }
+                    "physicalLocation": { "artifactLocation": artifact_location(path) }
                 }),
             };
             ("locations".to_owned(), json!([place]))
