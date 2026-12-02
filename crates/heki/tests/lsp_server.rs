@@ -285,7 +285,8 @@ fn lsp_unsaved_and_outside_documents_and_stats_before_indexing() {
         json!({"textDocument": {"uri": uri_in(&p.dir, "pkg/ghost.py")}}),
     );
     let stats = lsp.settle();
-    assert_eq!(stats["edited_reanalyses"], edits_before + 1, "{stats}");
+    // The change kept the text the index took: it was only checked.
+    assert_eq!(stats["edited_reanalyses"], edits_before, "{stats}");
     lsp.stop(true);
 }
 
@@ -409,8 +410,8 @@ fn lsp_debounce_close_and_pending_refresh_of_unopened_files() {
     lsp.diagnostics(&util, <[Value]>::is_empty);
     let stats = lsp.request("heki/stats", Value::Null);
     assert_eq!(
-        stats["edited_reanalyses"], 2,
-        "open + one debounced edit: {stats}"
+        stats["edited_reanalyses"], 1,
+        "one debounced edit; the open of the text the load analyzed only checks it: {stats}"
     );
     // Before the save, one queued caller disappears, another stops parsing, and a third can no
     // longer be read.
@@ -437,7 +438,9 @@ fn lsp_debounce_close_and_pending_refresh_of_unopened_files() {
             .contains("pkg/bad.py:1:13"),
         "{log}"
     );
-    // Closing a document inside the debounce drops its pending analysis.
+    // Closing a document inside the debounce drops its pending analysis. The index took the
+    // blocking text, the disk still holds the first one: the file is analyzed from the disk, and
+    // the caller's report goes, as `heki check` finds.
     lsp.change(&util, 4, UTIL);
     lsp.notify(
         "textDocument/didClose",
@@ -445,10 +448,14 @@ fn lsp_debounce_close_and_pending_refresh_of_unopened_files() {
     );
     lsp.diagnostics(&util, <[Value]>::is_empty);
     let stats = lsp.settle();
-    assert_eq!(stats["edited_reanalyses"], 3, "{stats}");
-    // `api.py`, then `util.py`: the callers `gone.py` (deleted), `bad.py`, and `latin.py` (now
-    // modules heki cannot parse or read, still indexed) took their calls of `helper` with them.
-    assert_eq!(stats["dependent_reanalyses"], 2, "{stats}");
+    assert_eq!(lsp.latest[&api], Vec::<Value>::new(), "{stats}");
+    assert!(!p.check(&[]).1.contains("EFF101"));
+    // The debounced edit and the close; the save of the text the edit analyzed only checks it.
+    assert_eq!(stats["edited_reanalyses"], 2, "{stats}");
+    // At the save `api.py`, then `util.py`: the callers `gone.py` (deleted), `bad.py`, and
+    // `latin.py` (now modules heki cannot parse or read, still indexed) took their calls of
+    // `helper` with them. At the close `api.py` again.
+    assert_eq!(stats["dependent_reanalyses"], 3, "{stats}");
     assert_eq!(stats["indexed_files"], 5, "{stats}");
     lsp.stop(true);
 }

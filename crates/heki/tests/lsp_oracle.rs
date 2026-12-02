@@ -12439,9 +12439,11 @@ fn completed_facts_files() -> Vec<(&'static str, String)> {
 }
 
 /// Start the server over `files` with `config`, wait for its index, then open every Python file
-/// with its text, one at a time: each is the first analysis of the unchanged text after the
-/// load, which changes nothing (Early Cutoff), not even the module's pass-1 declarations, which
-/// an edit computes from the text as the load does. Returns what did change.
+/// with its text and a comment line after it, one at a time: each is the first analysis of the
+/// file after the load, of a text that means the same, which changes nothing (Early Cutoff), not
+/// even the module's pass-1 declarations, which an edit computes from the text as the load does
+/// (the server only checks a document opened with the text the load analyzed). Returns what
+/// did change.
 fn first_edits_after_load(name: &str, config: &str, files: &[(&str, String)]) -> Vec<String> {
     let p = Project::new(name);
     p.write("pyproject.toml", config);
@@ -12461,7 +12463,10 @@ fn first_edits_after_load(name: &str, config: &str, files: &[(&str, String)]) ->
         .iter()
         .filter(|(rel, _)| rel.ends_with(".py") || rel.ends_with(".pyi"));
     for (n, (rel, text)) in python.enumerate() {
-        lsp.open(&format!("{}/{rel}", uri(&p.dir)), text);
+        lsp.open(
+            &format!("{}/{rel}", uri(&p.dir)),
+            &format!("{text}\n# opened\n"),
+        );
         lsp.opened(n + 1);
         let after = lsp.settle();
         let edited = before["edited_reanalyses"].as_u64().unwrap() + 1;
