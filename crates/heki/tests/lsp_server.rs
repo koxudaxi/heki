@@ -1081,6 +1081,53 @@ fn lsp_reloads_when_a_file_the_configuration_includes_changes() {
     lsp.stop(true);
 }
 
+/// Deleting the configuration file a folder was loaded with reloads that folder with the
+/// configuration `heki check` finds there now, above it. Each folder is a project of its own:
+/// the other folder keeps its configuration.
+#[test]
+fn lsp_reloads_a_folder_whose_configuration_is_deleted() {
+    let p = Project::new("lsp_config_deleted");
+    common::init_repository(&p.dir);
+    let text = "import time\n\n\nasync def h():\n    time.sleep(1)\n";
+    let off = "[lint]\nignore = [\"EFF101\"]\n";
+    p.write("pyproject.toml", "[tool.heki]\n")
+        .write("a/heki.toml", off)
+        .write("a/m.py", text)
+        .write("b/heki.toml", off)
+        .write("b/m.py", text);
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "workspaceFolders": [
+                {"uri": uri(&p.dir.join("a")), "name": "a"},
+                {"uri": uri(&p.dir.join("b")), "name": "b"},
+            ],
+            "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    let (a, b) = (uri(&p.dir.join("a/m.py")), uri(&p.dir.join("b/m.py")));
+    lsp.open(&a, text);
+    lsp.open(&b, text);
+    lsp.settle();
+    assert_eq!(lsp.latest[&a], Vec::<Value>::new());
+    assert_eq!(lsp.latest[&b], Vec::<Value>::new());
+    let deleted = json!({"changes": [{"uri": uri(&p.dir.join("a/heki.toml")), "type": 3}]});
+    std::fs::remove_file(p.dir.join("a/heki.toml")).unwrap();
+    lsp.notify("workspace/didChangeWatchedFiles", deleted);
+    assert_eq!(
+        codes(&lsp.diagnostics(&a, |d| !d.is_empty())),
+        vec!["EFF101"]
+    );
+    lsp.settle();
+    assert_eq!(lsp.latest[&b], Vec::<Value>::new());
+    let (code, out, _) = p.heki(&["check", "a", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{out}");
+    lsp.stop(true);
+}
+
 #[test]
 fn lsp_watches_the_baseline_file_whatever_its_name() {
     let p = Project::new("lsp_baseline_name");

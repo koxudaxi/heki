@@ -175,6 +175,10 @@ struct Folder {
     /// The folder, resolved.
     root: PathBuf,
     workspace: Option<Workspace>,
+    /// The project root the last load found ([`find_root`]), also when that load failed: a
+    /// change of a configuration file there, its deletion too, reloads the folder, though the
+    /// search from the folder may now find another root.
+    loaded_root: Option<PathBuf>,
     /// The Ratchet baseline the configuration names, as the last load resolved it, also when
     /// that load failed on it: its repair reloads the folder.
     baseline: Option<PathBuf>,
@@ -190,6 +194,7 @@ impl Folder {
             root: folder_path(&named),
             named,
             workspace: None,
+            loaded_root: None,
             baseline: None,
             included: Vec::new(),
             pending: BTreeSet::new(),
@@ -213,13 +218,14 @@ impl Folder {
             .collect()
     }
 
-    /// Whether a change of `path` loads the folder again: its configuration, a file the
-    /// configuration includes (also when the configuration as loaded last was invalid), an
-    /// ignore file in the folder or above it (which changes the files of the project), or its
-    /// baseline.
+    /// Whether a change of `path` loads the folder again: its configuration, as the folder
+    /// finds it now or as the last load read it, a file the configuration includes (also when
+    /// the configuration as loaded last was invalid), an ignore file in the folder or above it
+    /// (which changes the files of the project), or its baseline.
     fn reloads_on(&self, path: &Path, included: &[PathBuf]) -> bool {
-        let config_root = find_root(&self.root, &self.root);
-        CONFIG_FILES.iter().any(|n| config_root.join(n) == path)
+        let configures = |root: &Path| CONFIG_FILES.iter().any(|n| root.join(n) == path);
+        configures(&find_root(&self.root, &self.root))
+            || self.loaded_root.as_deref().is_some_and(configures)
             || included.iter().any(|i| i == path)
             || (path.file_name()).is_some_and(|n| IGNORE_FILES.iter().any(|i| n == *i))
                 && (path.parent())
@@ -322,6 +328,8 @@ impl State {
             .cloned()
             .collect();
         let paths = [self.folders[i].root.clone()];
+        // The root the load below finds, as `ProjectOptions` searches from the folder.
+        let loaded_root = find_root(&paths[0], &paths[0]);
         let opts = ProjectOptions {
             paths: &paths,
             working_dir: Some(&paths[0]),
@@ -340,6 +348,7 @@ impl State {
             )
         };
         let folder = &mut self.folders[i];
+        folder.loaded_root = Some(loaded_root);
         folder.included = folder.included_config_files();
         folder.pending.clear();
         let (workspace, errors, reported) = match loaded {
