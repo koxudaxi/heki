@@ -870,6 +870,11 @@ fn established(evidence: &str) -> ObligationStatus {
     }
 }
 
+/// Every kind in `kinds` is an `int` / `str` / `bytes` / `bool` / `float` (`None`: unknown).
+fn only_scalars(kinds: Option<KindMask>) -> bool {
+    kinds.is_some_and(|m| m.is_subset_of(KindMask::scalar()))
+}
+
 fn blocked(blocker: impl Into<String>) -> ObligationStatus {
     ObligationStatus::Blocked {
         blocker: blocker.into(),
@@ -2793,6 +2798,38 @@ impl<'a, 'c> Rules<'a, 'c> {
                 .any(|(&(b, i), m)| b == at.0 && i < at.1 && m.iter().any(|a| allocs.contains(a)))
     }
 
+    /// `EvalOrderPreserved(release)`: when it is cleared or freed, a `list` releases the items
+    /// it still holds from the last to the first and a `collections.deque` from the first to
+    /// the last, so a finalizer or a weak-reference callback of an item sees the other order.
+    /// An item enters the queue where it is created or through an instruction that uses one of
+    /// `aliases`, and element kinds only grow until the queue is created again, so the kinds
+    /// right after every such instruction cover every item the queue holds when it releases
+    /// them.
+    fn release_order(&self, name: &str, aliases: &FxHashSet<VarId>) -> ProofObligation {
+        let cx = self.cx();
+        let items = aliases
+            .iter()
+            .flat_map(|&u| cx.uses(u).iter().map(move |&site| (u, site)))
+            .filter_map(|(u, site)| match site {
+                UseSite::Inst(b, i) => Some((u, (b, i + 1))),
+                UseSite::Term(_) | UseSite::Phi { .. } => None,
+            })
+            .try_fold(KindMask::EMPTY, |kinds, (u, after)| {
+                let st = self.state(after)?;
+                Some(kinds.union(cx.elems_of(&st, u)?))
+            });
+        let status = if only_scalars(items) {
+            established(
+                "every item is an `int` / `str` / `bytes` / `bool` / `float`: releasing one runs no finalizer",
+            )
+        } else {
+            blocked(format!(
+                "a `list` releases the items it still holds from the last to the first and a `collections.deque` from the first to the last, and an item of `{name}` that is not an `int` / `str` / `bytes` / `bool` / `float` may run a finalizer"
+            ))
+        };
+        self.ck.ob(K::EvalOrderPreserved, "release", status)
+    }
+
     fn front(
         &self,
         rule: OptRule,
@@ -2876,6 +2913,7 @@ impl<'a, 'c> Rules<'a, 'c> {
                 None => established("every use has a `collections.deque` equivalent"),
             },
         ));
+        obs.push(self.release_order(&name, &aliases));
         if let Some(FrontForm::SliceRebind { .. }) = form {
             let dst = inst.kind.dst()?;
             obs.push(self.ck.exclusive_access(&name, &st, q, at, &[dst], true));

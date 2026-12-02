@@ -1097,6 +1097,94 @@ def old_front_insert_extended_by_sized(n):
     return list(q)
 
 
+# ------------------------------------------------------------------------------
+# OPT120 / OPT121: a list releases the items it still holds from the last to the first, a deque
+# from the first to the last
+# ------------------------------------------------------------------------------
+class Released:
+    def __init__(self, n):
+        self.n = n
+
+    def __del__(self):
+        CALLS.append(self.n)
+
+
+def cx_front_insert_cleared(n):
+    q = []
+    for i in range(n):
+        q.insert(0, Released(i))
+    q.clear()
+    return len(q)
+
+
+def old_front_insert_cleared(n):
+    q = collections.deque([])
+    for i in range(n):
+        q.appendleft(Released(i))
+    q.clear()
+    return len(q)
+
+
+def cx_popped_then_cleared(n):
+    q = [Released(0), Released(1)]
+    for i in range(n):
+        q.append(Released(i + 2))
+        q.pop(0)
+    q.clear()
+    return len(q)
+
+
+def old_popped_then_cleared(n):
+    q = collections.deque([Released(0), Released(1)])
+    for i in range(n):
+        q.append(Released(i + 2))
+        q.popleft()
+    q.clear()
+    return len(q)
+
+
+def cx_left_with_items(n):
+    q = [Released(0)]
+    while q:
+        item = q.pop(0)
+        if item.n == n:
+            break
+        q.append(Released(item.n + 1))
+        q.append(Released(item.n + 2))
+    return item.n
+
+
+def old_left_with_items(n):
+    q = collections.deque([Released(0)])
+    while q:
+        item = q.popleft()
+        if item.n == n:
+            break
+        q.append(Released(item.n + 1))
+        q.append(Released(item.n + 2))
+    return item.n
+
+
+def cx_released_before_new_list(n):
+    out = []
+    for i in range(n):
+        q = []
+        for j in range(n):
+            q.insert(0, Released(j))
+        out.append(len(q))
+    return out
+
+
+def old_released_before_new_list(n):
+    out = []
+    for i in range(n):
+        q = collections.deque([])
+        for j in range(n):
+            q.appendleft(Released(j))
+        out.append(len(q))
+    return out
+
+
 def run(fn, *args):
     del CALLS[:]
     try:
@@ -1182,6 +1270,10 @@ def main() -> int:
             old_front_insert_extended_by_sized,
             lambda f: f(2),
         ),
+        (cx_front_insert_cleared, old_front_insert_cleared, lambda f: f(5)),
+        (cx_popped_then_cleared, old_popped_then_cleared, lambda f: f(3)),
+        (cx_left_with_items, old_left_with_items, lambda f: f(2)),
+        (cx_released_before_new_list, old_released_before_new_list, lambda f: f(3)),
     ]
     lines = []
     for cx, old, call in pairs:
