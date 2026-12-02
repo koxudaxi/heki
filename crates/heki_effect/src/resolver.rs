@@ -12996,10 +12996,19 @@ pub(crate) fn arg_fact<'i>(
     ArgFact {
         literal: literal(&def, globals, var),
         names_file: names_a_file(&def, &name_of, globals, files, var),
-        class: class_of(var).or_else(|| variable_class(&name_of(var)?)),
+        class: none_class(&def, var)
+            .or_else(|| class_of(var))
+            .or_else(|| variable_class(&name_of(var)?)),
         flags: set_flags(&def, &name_of, var),
         ..ArgFact::default()
     }
+}
+
+/// The class of `var` when it is the constant `None`, so a catalog case can test for an
+/// argument left out by passing `None`.
+fn none_class<'i>(def: &impl Fn(VarId) -> Option<&'i Inst>, var: VarId) -> Option<String> {
+    matches!(const_literal(def, var), Some(ConstLiteral::None))
+        .then(|| "builtins.NoneType".to_owned())
 }
 
 /// Whether a database name opens a database in memory (`sqlite3.connect`), or opens none that

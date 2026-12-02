@@ -2287,6 +2287,82 @@ async def tp_fetch():
     );
 }
 
+#[test]
+fn a_lookup_without_a_host_is_not_reported_and_a_zero_timeout_communicate_is_heuristic() {
+    // No host builds the wildcard or loopback address. A zero timeout may still block flushing a
+    // full stdin pipe, so it is a heuristic wait; a host that may be a name, no timeout, and a
+    // timeout with time left wait.
+    assert_eq!(
+        check(
+            "cat_no_host_and_zero_timeout",
+            "app.py",
+            r#"import socket
+import subprocess
+
+
+async def tn_no_host():
+    socket.getaddrinfo(None, 8080, socket.AF_INET, socket.SOCK_STREAM, 0, socket.AI_PASSIVE)
+    socket.getaddrinfo(host=None, port=80)
+    socket.getaddrinfo(None, "8080")
+    socket.getaddrinfo(None, None)
+
+
+async def tp_zero_timeout(child: subprocess.Popen):
+    child.communicate(timeout=0)
+
+
+async def tp_host(name):
+    socket.getaddrinfo(name, 80)
+
+
+async def tp_name():
+    socket.getaddrinfo("example.com", None)
+
+
+async def tp_no_timeout(child: subprocess.Popen):
+    child.communicate()
+
+
+async def tp_timeout(child: subprocess.Popen):
+    child.communicate(timeout=5)
+
+
+async def tp_service_name():
+    socket.getaddrinfo(None, "http")
+
+
+async def tp_unknown_port(port):
+    socket.getaddrinfo(None, port)
+"#,
+            "EFF101",
+        ),
+        vec![
+            d(
+                13,
+                "EFF101 [heuristic]",
+                "tp_zero_timeout",
+                "subprocess.Popen.communicate"
+            ),
+            d(17, "EFF101 [heuristic]", "tp_host", "socket.getaddrinfo"),
+            d(21, "EFF101", "tp_name", "socket.getaddrinfo"),
+            d(
+                25,
+                "EFF101",
+                "tp_no_timeout",
+                "subprocess.Popen.communicate"
+            ),
+            d(29, "EFF101", "tp_timeout", "subprocess.Popen.communicate"),
+            d(33, "EFF101", "tp_service_name", "socket.getaddrinfo"),
+            d(
+                37,
+                "EFF101 [heuristic]",
+                "tp_unknown_port",
+                "socket.getaddrinfo"
+            ),
+        ]
+    );
+}
+
 const OVERRIDES: &str = r#"
 [[tool.heki.ecosystem]]
 symbol = "sqlite3.connect"
