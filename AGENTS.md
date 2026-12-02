@@ -98,3 +98,16 @@ python3.15 scripts/build_llms_txt.py --check
   the name, and a call site does not repeat its callee's documentation.
 - No development history in code or tests: no review, lane, branch, or snapshot identifiers, and
   no measurements of particular projects. They belong in commit messages and documents.
+
+## 7. Pull requests that overlap
+- Before opening a pull request while others are open, merge the open ones and yours onto
+  `main` one after another in a scratch clone, then run the checks that compare derived data
+  (`scripts/build_docs.py --check`, `scripts/build_llms_txt.py --check`, the Layer 2 catalog
+  mirror test in `heki_kb`). Two branches that each merge cleanly can still conflict together.
+- A branch that conflicts with an open pull request, or changes the same function, goes on top of
+  it as a GitHub stack (`gh stack`,
+  https://docs.github.com/en/pull-requests/get-started/about-stacked-prs), not as another branch
+  from `main`. The conflict is resolved once, in the upper branch.
+- The pull request whose derived data must include the others (a catalog mirror, generated docs)
+  goes on top.
+- `main` is merged into a branch only when its pull request conflicts with `main`.
