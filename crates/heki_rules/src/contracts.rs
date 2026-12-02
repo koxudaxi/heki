@@ -122,8 +122,6 @@ fn written_name(c: &ContractClass) -> &str {
 pub(crate) struct ConfigContracts {
     /// [`Contracts::ownership`].
     ownership: bool,
-    /// [`Contracts::special_method_calls`].
-    special_method_calls: bool,
     /// [`Contracts::names_class_modules`].
     class_modules: bool,
     producers: ReadOnlyProducers,
@@ -397,7 +395,6 @@ impl ConfigContracts {
                 .any(|(_, class, _)| class.module().is_some());
         Ok(Self {
             ownership: declares_ownership(config),
-            special_method_calls: declares_ownership(config) || !config.call_owners.is_empty(),
             class_modules,
             producers,
             invalidations,
@@ -545,10 +542,6 @@ fn last_names(
 impl Contracts for ConfigContracts {
     fn ownership(&self) -> bool {
         self.ownership
-    }
-
-    fn special_method_calls(&self) -> bool {
-        self.special_method_calls
     }
 
     fn names_class_modules(&self) -> bool {
@@ -809,7 +802,7 @@ pub fn summary_contracts(
 ) -> Result<Option<Arc<dyn Contracts>>, RuleConfigError> {
     let contracts = ConfigContracts::new(config, kb)?;
     if contracts.producers.is_empty()
-        && !contracts.special_method_calls
+        && !contracts.ownership
         && contracts.unresolved_reads.is_empty()
         && contracts.unresolved_calls.is_empty()
         && contracts.references == References::Ignored
@@ -890,10 +883,6 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         suggestions: false,
         dispatch: false,
         class_owners: false,
-        // `EFF105` reports the file-system calls of the same boundary reports.
-        special_methods: ["EFF101", "EFF105"]
-            .iter()
-            .any(|code| selection.is_enabled(code)),
     }
 }
 

@@ -903,7 +903,8 @@ holds for `invalidation` too:
   `with` calls `__enter__` and `__exit__`. A value that may be one of several classes makes one
   call of the methods they run. A value stored on the instance calls nothing, and neither does
   an operation on a class object (its metaclass's method) or on a value of unknown class.
-  Effect boundaries follow these calls too. Not followed: iteration (`for`, comprehensions,
+  Every rule that follows calls sees them, whichever rules are selected, and so do the effect
+  boundaries. Not followed: iteration (`for`, comprehensions,
   unpacking, `list(x)`, and `in` on a class without `__contains__`), the reflected method of a
   comparison's right operand, operators, f-strings, and `async with`.
 - **A function that only runs inside allowed functions is allowed.** Every path of project

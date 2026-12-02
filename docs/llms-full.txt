@@ -2714,7 +2714,8 @@ so a blocking call in one of them is reported at the `with` statement, as a heur
 or selecting `EFF101` (`--select EFF101`) shows it. The same call written out as `scope.__enter__()` can be exact, when
 `__enter__` makes the waiting call on every path (a wait under a flag stays heuristic) and the other premises of an exact report (listed on the rule page) hold.
 The rule that fits the call reports it: `EFF101` for a wait, `EFF105`
-for the file system. `async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.
+for the file system. Every rule sees these calls, so a report does not depend on which other rules are
+selected. `async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.
 
 In an [effect boundary](https://heki.koxudaxi.dev/effects/#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
 call of such a parameter is judged by what every followed call binds it to: the functions, or
@@ -4347,7 +4348,8 @@ holds for `invalidation` too:
   `with` calls `__enter__` and `__exit__`. A value that may be one of several classes makes one
   call of the methods they run. A value stored on the instance calls nothing, and neither does
   an operation on a class object (its metaclass's method) or on a value of unknown class.
-  Effect boundaries follow these calls too. Not followed: iteration (`for`, comprehensions,
+  Every rule that follows calls sees them, whichever rules are selected, and so do the effect
+  boundaries. Not followed: iteration (`for`, comprehensions,
   unpacking, `list(x)`, and `in` on a class without `__contains__`), the reflected method of a
   comparison's right operand, operators, f-strings, and `async with`.
 - **A function that only runs inside allowed functions is allowed.** Every path of project
