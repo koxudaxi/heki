@@ -304,7 +304,7 @@ It runs and imports no project code and changes no Python file: when `heki recom
 exact type suggestions, the summary names `heki recommend --focus types --diff`, which prints
 them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, an
 installed skill, a heki section) stops it with exit code 2, before it writes anything, unless
-`--force` is given. `--dry-run` prints the text files as diffs and writes nothing.
+`--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output gives a project where `heki check` passes.
 
 An option answers each question, and `--yes` takes the default answer of the others; the coding
 agents are set up with `--yes` only as `--skill` and `--agents-md` say:
