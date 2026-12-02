@@ -1260,8 +1260,6 @@ struct Extractor<'a> {
     constructors: RefCell<FxHashMap<Box<str>, Constructor<'a>>>,
     /// [`Contracts::ownership`]: the facts only ownership contracts read are computed.
     ownership: bool,
-    /// [`Contracts::special_method_calls`]: the special methods operations run are call sites.
-    special_methods: bool,
     /// What the instruction being visited tests through a call (`bool(x)`, `len(x)`), which
     /// [`Self::special_method_calls_at`] runs after the visit.
     pending_special_methods: Vec<heki_ir::SpecialMethods>,
@@ -1703,7 +1701,6 @@ impl<'a> Extractor<'a> {
             added: FxHashMap::default(),
             constructors: RefCell::default(),
             ownership: false,
-            special_methods: false,
             pending_special_methods: Vec::new(),
             opt_in,
             must_run: FxHashMap::default(),
@@ -1728,8 +1725,6 @@ impl<'a> Extractor<'a> {
             unawaited: Vec::new(),
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
-        ex.special_methods =
-            opt_in.special_methods || contracts.is_some_and(|c| c.special_method_calls());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects()) && !f.params.is_empty();
         ex.track = ex.ownership && (ex.may_construct() || handed);
         ex.build_same_objects();
@@ -3644,19 +3639,15 @@ impl<'a> Extractor<'a> {
                 if computed_reads {
                     self.namespace_read(&inst.kind, inst.span);
                 }
-                if self.special_methods {
-                    self.pos = (bb.id, index);
-                    let mut specials: Vec<heki_ir::SpecialMethods> =
-                        own_special_methods(f, &inst.kind).into_iter().collect();
-                    specials.append(&mut self.pending_special_methods);
-                    let calls =
-                        self.special_method_calls_at(bb.id, Some(&inst.kind), &specials, inst.span);
-                    self.make_special_method_calls(calls);
-                }
+                self.pos = (bb.id, index);
+                let mut specials: Vec<heki_ir::SpecialMethods> =
+                    own_special_methods(f, &inst.kind).into_iter().collect();
+                specials.append(&mut self.pending_special_methods);
+                let calls =
+                    self.special_method_calls_at(bb.id, Some(&inst.kind), &specials, inst.span);
+                self.make_special_method_calls(calls);
             }
-            if self.special_methods
-                && let (Some(end), Some(span)) = (bb.end_special_methods(), bb.term_span)
-            {
+            if let (Some(end), Some(span)) = (bb.end_special_methods(), bb.term_span) {
                 self.pos = (bb.id, bb.insts.len());
                 let calls = self.special_method_calls_at(bb.id, None, &[end], span);
                 self.make_special_method_calls(calls);
@@ -8959,19 +8950,15 @@ impl<'a> Extractor<'a> {
                     call.span,
                     true,
                 );
-                if self.special_methods {
-                    // `len(*xs)` tests an item of `xs`, not `xs`.
-                    let tested = match (symbol.as_str(), call.args, call.star_from) {
-                        ("builtins.bool", [value], None) => {
-                            Some(heki_ir::SpecialMethods::truth_test(*value))
-                        }
-                        ("builtins.len", [value], None) => {
-                            Some(heki_ir::SpecialMethods::size(*value))
-                        }
-                        _ => None,
-                    };
-                    self.pending_special_methods.extend(tested);
-                }
+                // `len(*xs)` tests an item of `xs`, not `xs`.
+                let tested = match (symbol.as_str(), call.args, call.star_from) {
+                    ("builtins.bool", [value], None) => {
+                        Some(heki_ir::SpecialMethods::truth_test(*value))
+                    }
+                    ("builtins.len", [value], None) => Some(heki_ir::SpecialMethods::size(*value)),
+                    _ => None,
+                };
+                self.pending_special_methods.extend(tested);
                 // `list(query)` iterates the query as a `for` loop does.
                 for iterable in crate::consumption::iterated_args(symbol, call.args) {
                     self.protocol_call(

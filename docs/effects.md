@@ -84,7 +84,8 @@ so a blocking call in one of them is reported at the `with` statement, as a heur
 or selecting `EFF101` (`--select EFF101`) shows it. The same call written out as `scope.__enter__()` can be exact, when
 `__enter__` makes the waiting call on every path (a wait under a flag stays heuristic) and the other premises of an exact report (listed on the rule page) hold.
 The rule that fits the call reports it: `EFF101` for a wait, `EFF105`
-for the file system. `async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.
+for the file system. Every rule sees these calls, so a report does not depend on which other rules are
+selected. `async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.
 
 In an [effect boundary](#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
 call of such a parameter is judged by what every followed call binds it to: the functions, or
