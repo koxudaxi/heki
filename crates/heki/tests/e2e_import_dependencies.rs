@@ -1112,6 +1112,53 @@ fn a_dependency_whose_marker_never_holds_is_not_declared() {
     }
 }
 
+/// A marker is dropped only when no release `requires-python` admits can satisfy it: a release
+/// between the patch levels it names counts, and a clause with a pre-release or local suffix, or
+/// a release that is not well formed, leaves the marker undecided. A pre-release interpreter
+/// (`3.13.0rc1`) passes `requires-python` on its release segments.
+#[test]
+fn a_marker_is_dropped_only_when_no_supported_release_satisfies_it() {
+    let report = |requires_python: &str, marker: &str| {
+        let p = project(
+            "marker_range",
+            &format!(
+                "[project]\nname = \"acme\"\nrequires-python = \"{requires_python}\"\ndependencies = [\"typing-extensions; {marker}\"]\n\n[dependency-groups]\ndev = [\"typing-extensions\"]\n"
+            ),
+            &[("src/acme/__init__.py", "import typing_extensions\n")],
+        );
+        reports(&p)
+    };
+    for (requires_python, marker) in [
+        (">=3.10", "python_version < '3.8'"),
+        (">=3.9,<3.10", "python_full_version >= '3.10'"),
+        (">=3.12", "python_version == '3.11.*'"),
+    ] {
+        assert_eq!(
+            report(requires_python, marker),
+            ["src/acme/__init__.py:1 IMP301 [typing-extensions]"],
+            "{requires_python} {marker}"
+        );
+    }
+    for (requires_python, marker) in [
+        (">=3.9,<3.10", "python_full_version > '3.9.20'"),
+        (">=3.12,<3.13", "python_full_version != '3.12.0rc1'"),
+        (">=3.12,<3.13", "python_version < '3.12.'"),
+        (
+            ">=3.12,!=3.12.0rc1,<3.13",
+            "python_full_version == '3.12.0'",
+        ),
+        (">=3.12.,<3.13", "python_version < '3.12'"),
+        (">=3.12,!=3.13.0", "python_full_version == '3.13.0'"),
+        ("==3.12.4", "python_full_version != '3.12.4'"),
+    ] {
+        assert_eq!(
+            report(requires_python, marker),
+            Vec::<String>::new(),
+            "{requires_python} {marker}"
+        );
+    }
+}
+
 /// The settings are in `heki.toml`: an unknown key in the unused `[tool.heki]` of the project's
 /// `pyproject.toml` does not remove its packaging metadata, so `IMP301` still reports.
 #[test]
