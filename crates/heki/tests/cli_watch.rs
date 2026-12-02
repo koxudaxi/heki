@@ -708,6 +708,41 @@ fn watch_fails_on_a_file_that_cannot_be_read() {
     }
 }
 
+/// A file that could not be read and then reads, but is not text in its encoding, is a report of
+/// its own: the earlier failure to read it is over and no longer fails the run.
+#[cfg(unix)]
+#[test]
+fn watch_drops_a_read_failure_once_the_file_reads_as_a_report() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new("watch_unreadable_then_undecodable");
+    p.write("a.py", "x = 1\n").write("b.py", "y = 2\n");
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    let (tmp, b) = (p.dir.join("b.tmp"), p.dir.join("b.py"));
+    std::fs::write(&tmp, "y = 3\n").unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A process that reads every file anyway (root) cannot see the failure.
+    let readable = std::fs::read(&tmp).is_ok();
+    std::fs::rename(&tmp, &b).unwrap();
+    let files = if readable { 2 } else { 1 };
+    wait_for(
+        &rx,
+        &format!("[heki watch] 0 diagnostic(s) in {files} file(s)"),
+    );
+    let undecodable = p.dir.join("b.tmp2");
+    std::fs::write(&undecodable, b"y = '\xff'\n").unwrap();
+    std::fs::rename(&undecodable, &b).unwrap();
+    let lines = wait_for(&rx, "[heki watch] 1 diagnostic(s)");
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        !lines.iter().any(|l| l.contains("cannot read the file")),
+        "{lines:#?}"
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("invalid-syntax"), "{stdout}");
+    assert_eq!(out.status.code(), Some(1));
+}
+
 /// A Ratchet baseline holds the report of a file that does not parse, as for `heki check`: a
 /// file that breaks later is a new report.
 #[test]

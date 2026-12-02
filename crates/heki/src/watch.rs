@@ -322,6 +322,8 @@ impl Report {
     /// encoding, as `heki check` shows it, or the error of the read.
     fn record_unreadable(&mut self, ws: &Workspace, path: &Path, error: &FileError) {
         if error.kind.is_report() {
+            // The file reads now: an earlier failure to read it is over.
+            self.errors.remove(path);
             self.diags.insert(path.to_path_buf(), ws.file_report(error));
         } else {
             self.diags.remove(path);
