@@ -451,6 +451,76 @@ def attempt_in_a_tuple(get, proxies):
             pass
 
 
+def retried_after_a_raise(read, write):
+    while read() is not None:
+        try:
+            write()
+        except OSError:
+            continue
+        return
+
+
+def retried_forever(write):
+    while True:
+        try:
+            return write()
+        except OSError:
+            pass
+
+
+def retried_until_else(write, log):
+    while True:
+        try:
+            write()
+        except OSError:
+            log()
+        else:
+            break
+
+
+def retried_attempts(write, attempts):
+    for _ in range(attempts):
+        try:
+            return write()
+        except OSError:
+            continue
+
+
+def first_success_over_items(items, write):
+    for item in items:
+        try:
+            return write(item)
+        except OSError:
+            continue
+
+
+def continues_outside_a_handler(read, write):
+    while read():
+        try:
+            write()
+        except OSError:
+            continue
+        if read():
+            continue
+        return
+
+
+def falls_through_after_a_handler(read, write):
+    while read():
+        try:
+            write()
+        except OSError:
+            pass
+
+
+def handler_around_the_loop(read, write):
+    try:
+        while read():
+            write()
+    except OSError:
+        pass
+
+
 class Worker:
     def serve(self):
         while self._isRunning:

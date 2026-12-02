@@ -51,7 +51,10 @@ waits on every path back to its test is paced by time, as polls and retries are:
 or a `for` loop whose body never reads its target (`for _ in range(30):`), in which every
 iteration sleeps or waits with a timeout (`time.sleep(5)`, `stop.wait(1)`, in a coroutine
 `await asyncio.sleep(5)`; `sleep(0)` only yields, and a sleep an exception can skip or a
-coroutine does not await does not count). A daemon polling loop runs until a
+coroutine does not await does not count). Such a loop in which every iteration that goes round
+enters an `except` clause of its body retries too: its normal paths leave it (`return`, `break`),
+so it repeats only after a statement raised (`while True: try: ... except Conflict: continue`
+then `return`). A daemon polling loop runs until a
 flag or an event says to stop (`while self._running:`, `while not self._stopped:`, `while not
 stop_event.is_set():`), or is a `while True:` loop that waits on every iteration. A `for` loop
 reading its target steps through items, also when it sleeps per item.

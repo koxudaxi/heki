@@ -1604,16 +1604,10 @@ fn ir_loop_bounds_and_loop_carried_values() {
             json!("retry_pattern"),
         ]
     );
+    // A handler that does not sleep still makes a retry: the loops go round only from it.
     assert_eq!(
         bounds(function(&ir, "sleep_detection")),
-        vec![
-            json!("retry_pattern"),
-            json!("retry_pattern"),
-            json!("retry_pattern"),
-            json!("unbounded"),
-            json!("retry_pattern"),
-            json!("unbounded"),
-        ]
+        vec![json!("retry_pattern"); 6]
     );
     assert_eq!(
         bounds(function(&ir, "async_retry")),

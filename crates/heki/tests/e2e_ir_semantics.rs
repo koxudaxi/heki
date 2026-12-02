@@ -1022,10 +1022,11 @@ class Pool:
 
 
 def first_open(pool: Pool, hosts):
-    for _ in hosts:
+    for host in hosts:
         try:
             return pool.open()
         except OSError:
+            print(host)
             continue
 
 
