@@ -7,7 +7,7 @@
 heki (壁, Japanese for "wall") is a static checker for Python, written in Rust. It follows calls
 across files to find shared state changed in place, database queries in loops, and blocking calls
 in `async` code, and it enforces the boundaries your project declares. It runs alongside Ruff and
-your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code.
+your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code. heki does not check types or style.
 
 📚 [Documentation](https://heki.koxudaxi.dev/) · 🚀 [Getting started](https://heki.koxudaxi.dev/getting-started/) · 📏 [Rules](https://heki.koxudaxi.dev/rules/) · 📜 [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) · 🤖 [Coding agents](https://heki.koxudaxi.dev/coding-agents/)
 
@@ -35,7 +35,7 @@ $ uvx heki check     # check the project in its root, with no install and no con
 $ uvx heki init      # write heki.toml and a Ratchet baseline, and set up coding agents if you ask
 ```
 
-The baseline holds today's reports, so only new ones fail. [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix.
+The baseline holds today's reports, so only new ones fail. A first run on mature code often reports nothing. `heki recommend` then lists the rules, types, and contracts that fit the project. [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix.
 
 ## Example
 
@@ -98,7 +98,7 @@ repos:
       - id: heki
 ```
 
-The release notes list every change. [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines and CI, and says [what stays stable](https://heki.koxudaxi.dev/adoption/#stability-on-the-way-to-10) until 1.0.
+heki is pre-1.0 and can change in any release. The release notes say how to upgrade, and `heki baseline upgrade` moves a Ratchet baseline to the new release. [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines and CI.
 
 ## Where heki fits
 
