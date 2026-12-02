@@ -169,6 +169,7 @@ pub fn heki_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_heki"));
     command
         .env_remove("GITHUB_ACTIONS")
+        .env_remove("GITHUB_WORKSPACE")
         .env_remove("HEKI_OUTPUT_FORMAT")
         .env_remove("HEKI_CACHE_DIR")
         .env("HEKI_NO_CACHE", "true")
