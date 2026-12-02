@@ -95,7 +95,8 @@ pub struct EngineStats {
     pub edited_reanalyses: usize,
     /// Re-analyses of *other* files (affected callers, declaration dependents).
     pub dependent_reanalyses: usize,
-    /// Outcome of the last edit: a final summary changed (`false`: Early Cutoff).
+    /// Outcome of the last edit: a final summary changed (`false`: Early Cutoff, or an edit
+    /// with the text the index took, which only checks the file).
     pub last_summary_changed: bool,
     /// Outcome of the last edit: the module's declarations changed.
     pub last_decls_changed: bool,
@@ -1581,6 +1582,9 @@ impl Workspace {
     pub fn edit(&mut self, path: &Path, text: &str, texts: &RunTexts<'_>) -> EditOutcome {
         if self.holds(path, text) {
             let parsed = (self.parse(path, text)).expect("the index took its facts from this text");
+            self.stats.last_summary_changed = false;
+            self.stats.last_decls_changed = false;
+            self.stats.last_structure_changed = false;
             return EditOutcome {
                 diagnostics: self.check(&parsed, texts),
                 affected: Vec::new(),
