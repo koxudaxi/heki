@@ -6,7 +6,7 @@ Experimental features can still change in behavior or precision, or be removed, 
 
 An experimental rule is never enabled by default: it runs only when `select` or `extend-select` names its code or name, and `heki check` then reports it like any other rule. `heki rule <CODE>` and the rule's page say that it is experimental.
 
-On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that run by default, the format of the Ratchet baseline, the contract tables `write-owners`, `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with `fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats, and `heki init`: its questions, its options, the files it writes, its exit codes, and its refusal to replace a file without `--force`. A change to one of them is listed under "Breaking changes" in the release notes. See [Adopting heki](adoption.md#stability-on-the-way-to-10).
+heki is pre-1.0, and any release can change what it reports, its options, and its formats. The release notes list each change, and the changes that need an action from you under "Breaking changes", with the steps. After raising the pinned version, run `heki baseline upgrade` once ([After upgrading heki](adoption.md#after-upgrading-heki)).
 
 | ID | Kind | Target | Since | Tracking |
 | -- | ---- | ------ | ----- | -------- |

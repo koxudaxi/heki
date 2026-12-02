@@ -2,10 +2,11 @@
 
 All notable changes to heki are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0, a release can change rules,
-configuration keys, diagnostics, and output formats, except what the
-[stability policy](docs/adoption.md#stability-on-the-way-to-10) keeps stable; each change is listed
-under "Breaking changes".
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). heki is pre-1.0, and any release can change
+what it reports, its options, and its formats. The release notes list each change, and the changes
+that need an action from you under "Breaking changes", with the steps. After raising the pinned
+version, run `heki baseline upgrade` once
+([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
 ## [0.15.0] - 2026-12-02
 

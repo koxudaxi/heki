@@ -26,7 +26,7 @@
 //! file.
 
 use crate::convert;
-use crate::engine::{CONFIG_FILES, Selectors, Source, Workspace};
+use crate::engine::{CONFIG_FILES, EngineStats, Selectors, Source, Workspace};
 use heki_ast::LineIndex;
 use heki_diagnostics::Diagnostic;
 use heki_effect::ModuleLayout;
@@ -46,11 +46,12 @@ use tower_lsp::lsp_types::{
     CodeActionKind, CodeActionOptions, CodeActionOrCommand, CodeActionParams,
     CodeActionProviderCapability, CodeActionResponse, DidChangeTextDocumentParams,
     DidChangeWatchedFilesParams, DidChangeWatchedFilesRegistrationOptions,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    FileChangeType, FileEvent, FileSystemWatcher, GlobPattern, InitializeParams, InitializeResult,
-    InitializedParams, MessageType, Registration, SaveOptions, ServerCapabilities, ServerInfo,
-    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions, Unregistration, Url,
+    DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DidSaveTextDocumentParams, FileChangeType, FileEvent, FileSystemWatcher, GlobPattern,
+    InitializeParams, InitializeResult, InitializedParams, MessageType, OneOf, Registration,
+    SaveOptions, ServerCapabilities, ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind,
+    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, Unregistration, Url, WorkspaceFolder,
+    WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
@@ -61,38 +62,6 @@ struct Doc {
     uri: Url,
     text: String,
     version: i32,
-}
-
-#[derive(Default)]
-struct State {
-    /// The selection options of `heki server` over the configuration.
-    selectors: Selectors,
-    root: Option<PathBuf>,
-    /// The client registers file watchers on request (`workspace/didChangeWatchedFiles`).
-    watch_files: bool,
-    workspace: Option<Workspace>,
-    /// The Ratchet baseline the configuration names, as the last load resolved it, also when
-    /// that load failed on it: its repair reloads the workspace.
-    baseline: Option<PathBuf>,
-    /// The files pulled in with `include`, as the last load resolved them.
-    included: Vec<PathBuf>,
-    /// The paths the client was asked to watch (see [`State::loaded_watch_change`]).
-    watched_loaded: Vec<PathBuf>,
-    /// Workspace folders after the first: one folder is checked per server.
-    unchecked_folders: Vec<String>,
-    docs: FxHashMap<PathBuf, Doc>,
-    /// Last published heki diagnostics per file (code actions read them).
-    diags: FxHashMap<PathBuf, Published>,
-    /// The client applies versioned document edits (`workspaceEdit.documentChanges`).
-    versioned_edits: bool,
-    /// Files to re-analyze on the next save.
-    pending: BTreeSet<PathBuf>,
-    /// Files a `workspace/didChangeWatchedFiles` Deleted event reported, until a Created or
-    /// Changed event or a save names them again: what the disk shows does not bring them back
-    /// (`State::source_of`).
-    deleted: FxHashSet<PathBuf>,
-    /// Debounce tokens per document.
-    generation: FxHashMap<PathBuf, u64>,
 }
 
 /// The diagnostics last published for a file, and the version of the document they were
@@ -181,6 +150,13 @@ fn folder_path(path: &Path) -> PathBuf {
     canonical(path).unwrap_or_else(|_| file_path(path))
 }
 
+/// The paths of the workspace folders `folders` names, as it names them.
+fn folder_paths(folders: Vec<WorkspaceFolder>) -> Vec<PathBuf> {
+    (folders.into_iter())
+        .filter_map(|f| f.uri.to_file_path().ok())
+        .collect()
+}
+
 fn path_of(uri: &Url) -> Option<PathBuf> {
     uri.to_file_path().ok().map(|p| file_path(&p))
 }
@@ -189,6 +165,111 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A workspace folder: a project of its own, with the configuration `heki check` finds for it
+/// ([`State::load`]).
+struct Folder {
+    /// The folder as the client named it: a removal names it so, also once it is gone.
+    named: PathBuf,
+    /// The folder, resolved.
+    root: PathBuf,
+    workspace: Option<Workspace>,
+    /// The Ratchet baseline the configuration names, as the last load resolved it, also when
+    /// that load failed on it: its repair reloads the folder.
+    baseline: Option<PathBuf>,
+    /// The files pulled in with `include`, as the last load resolved them.
+    included: Vec<PathBuf>,
+    /// Files to re-analyze on the next save.
+    pending: BTreeSet<PathBuf>,
+}
+
+impl Folder {
+    fn new(named: PathBuf) -> Self {
+        Self {
+            root: folder_path(&named),
+            named,
+            workspace: None,
+            baseline: None,
+            included: Vec::new(),
+            pending: BTreeSet::new(),
+        }
+    }
+
+    /// Whether the folder's project, as loaded, has `path` among its files.
+    fn accepts(&self, path: &Path) -> bool {
+        self.workspace.as_ref().is_some_and(|ws| ws.accepts(path))
+    }
+
+    /// The files the main configuration of the folder pulls in with `include`, at their
+    /// resolved paths, from the file on the disk.
+    fn included_config_files(&self) -> Vec<PathBuf> {
+        let config_root = find_root(&self.root, &self.root);
+        heki_env::HekiConfig::file_in(&config_root)
+            .map(|main| heki_env::included_files(&main))
+            .unwrap_or_default()
+            .iter()
+            .map(|i| file_path(i))
+            .collect()
+    }
+
+    /// Whether a change of `path` loads the folder again: its configuration, a file the
+    /// configuration includes (also when the configuration as loaded last was invalid), an
+    /// ignore file in the folder or above it (which changes the files of the project), or its
+    /// baseline.
+    fn reloads_on(&self, path: &Path, included: &[PathBuf]) -> bool {
+        let config_root = find_root(&self.root, &self.root);
+        CONFIG_FILES.iter().any(|n| config_root.join(n) == path)
+            || included.iter().any(|i| i == path)
+            || (path.file_name()).is_some_and(|n| IGNORE_FILES.iter().any(|i| n == *i))
+                && (path.parent())
+                    .is_some_and(|d| d.starts_with(&self.root) || self.root.starts_with(d))
+            || self.baseline.as_deref() == Some(path)
+    }
+
+    /// Whether a package marker that appeared or disappeared (`src/__init__.py`, a root
+    /// `__init__.py`) switched the module layout the folder was indexed with (`ModuleLayout`):
+    /// module names under `src/`, or relative imports climbing to the root, change with it.
+    fn layout_changed(&self, deleted: &FxHashSet<PathBuf>) -> bool {
+        self.workspace.as_ref().is_some_and(|ws| {
+            let gone = |p: &Path| deleted.contains(p);
+            ModuleLayout::detect_without(&ws.env.root, &ws.env.cfg, &gone) != ws.env.layout
+        })
+    }
+}
+
+#[derive(Default)]
+struct State {
+    /// The selection options of `heki server` over the configuration.
+    selectors: Selectors,
+    /// The workspace folders, each checked as a project of its own. A file shows the
+    /// diagnostics of the innermost folder whose project has it ([`State::owner`]); every
+    /// folder whose project has it analyzes its changes.
+    folders: Vec<Folder>,
+    /// The folder of the latest edit (`heki/stats`: `last_summary_changed` and the others).
+    last_edited: Option<usize>,
+    /// The client registers file watchers on request (`workspace/didChangeWatchedFiles`).
+    watch_files: bool,
+    /// The paths the client was asked to watch (see [`State::loaded_watch_change`]).
+    watched_loaded: Vec<PathBuf>,
+    docs: FxHashMap<PathBuf, Doc>,
+    /// Last published heki diagnostics per file (code actions read them).
+    diags: FxHashMap<PathBuf, Published>,
+    /// The client applies versioned document edits (`workspaceEdit.documentChanges`).
+    versioned_edits: bool,
+    /// Files a `workspace/didChangeWatchedFiles` Deleted event reported, until a Created or
+    /// Changed event or a save names them again: what the disk shows does not bring them back
+    /// (`State::source_of`).
+    deleted: FxHashSet<PathBuf>,
+    /// Debounce tokens per document.
+    generation: FxHashMap<PathBuf, u64>,
+}
+
+/// The folder whose diagnostics `path` shows: the innermost of `folders` whose project has it.
+fn owner(folders: &[Folder], path: &Path) -> Option<usize> {
+    (0..folders.len())
+        .filter(|&i| folders[i].accepts(path))
+        .max_by_key(|&i| folders[i].root.components().count())
 }
 
 impl State {
@@ -200,14 +281,36 @@ impl State {
         self.source_of(path).text()
     }
 
-    /// Index the workspace (again, when the configuration or an ignore file changed), then
-    /// publish the diagnostics of every open document, of every file published before, and,
-    /// when it is indexed again, of every file that entered the project (as a created file's
-    /// are). Returns the number of indexed files (`None`: the configuration is invalid; nothing
-    /// is analyzed).
-    fn load(&mut self) -> (Vec<Publish>, Vec<String>, Option<usize>) {
-        let root = self.root.clone().unwrap_or_else(|| PathBuf::from("."));
-        let texts: FxHashMap<PathBuf, String> = self
+    /// The open documents and the files published before.
+    fn shown_files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.docs.keys().chain(self.diags.keys())
+    }
+
+    /// Index every folder.
+    fn load_all(&mut self) -> (Vec<Publish>, Vec<String>, Option<usize>) {
+        let (mut pubs, mut errors, mut indexed) = (Vec::new(), Vec::new(), None);
+        for i in 0..self.folders.len() {
+            let (p, e, n) = self.load(i);
+            pubs.extend(p);
+            errors.extend(e);
+            indexed = n.map(|n| n + indexed.unwrap_or(0)).or(indexed);
+        }
+        (pubs, errors, indexed)
+    }
+
+    /// Index folder `i` (again, when its configuration or an ignore file changed), then publish
+    /// the diagnostics of the files it showed or has now: open documents, files published
+    /// before, and, when it is indexed again, every file that entered its project (as a created
+    /// file's are). Returns the number of indexed files (`None`: the configuration is invalid;
+    /// nothing in the folder is analyzed).
+    fn load(&mut self, i: usize) -> (Vec<Publish>, Vec<String>, Option<usize>) {
+        let shown_before: BTreeSet<PathBuf> = (self.shown_files())
+            .filter(|p| owner(&self.folders, p) == Some(i))
+            .cloned()
+            .collect();
+        let indexed_before: Option<BTreeSet<PathBuf>> =
+            (self.folders[i].workspace.as_ref()).map(|ws| ws.indexed().cloned().collect());
+        let overrides: FxHashMap<PathBuf, String> = self
             .docs
             .iter()
             .map(|(p, d)| (p.clone(), d.text.clone()))
@@ -218,41 +321,37 @@ impl State {
             .filter(|p| !self.docs.contains_key(*p))
             .cloned()
             .collect();
-        let paths = [root];
+        let paths = [self.folders[i].root.clone()];
         let opts = ProjectOptions {
             paths: &paths,
             working_dir: Some(&paths[0]),
-            overrides: Some(&texts),
+            overrides: Some(&overrides),
             removed: Some(&removed),
             ..ProjectOptions::default()
         };
-        let read = run_reader(&self.docs, &self.deleted);
-        let texts = RunTexts::new(&read);
-        let loaded = Workspace::load(&opts, &self.selectors, None, Facts::Inspect, &texts);
-        self.included = self.included_config_files();
-        self.pending.clear();
-        let mut files: BTreeSet<PathBuf> =
-            self.docs.keys().chain(self.diags.keys()).cloned().collect();
-        let indexed_before: Option<BTreeSet<PathBuf>> = self
-            .workspace
-            .as_ref()
-            .map(|ws| ws.indexed().cloned().collect());
-        let (mut ws, errors) = match loaded {
-            // A file that does not parse or decode is a report of its own (`Workspace::diagnose`).
-            Ok((ws, errors)) => (
-                ws,
-                (errors.iter())
-                    .filter(|e| !e.kind.is_report())
-                    .map(ToString::to_string)
-                    .collect(),
-            ),
+        let loaded = {
+            let read = run_reader(&self.docs, &self.deleted);
+            Workspace::load(
+                &opts,
+                &self.selectors,
+                None,
+                Facts::Inspect,
+                &RunTexts::new(&read),
+            )
+        };
+        let folder = &mut self.folders[i];
+        folder.included = folder.included_config_files();
+        folder.pending.clear();
+        let (workspace, errors) = match loaded {
+            Ok((ws, errors)) => {
+                folder.baseline = ws.baseline_path().map(Path::to_path_buf);
+                // A file that does not parse or decode is a report of its own
+                // (`Workspace::diagnose`).
+                let failed = errors.iter().filter(|e| !e.kind.is_report());
+                (Some(ws), failed.map(ToString::to_string).collect())
+            }
             Err(e) => {
-                self.workspace = None;
-                self.baseline = e.baseline_path();
-                let pubs = files
-                    .iter()
-                    .filter_map(|p| clear(&mut self.diags, &self.docs, p))
-                    .collect();
+                folder.baseline = e.baseline_path();
                 // What `heki check` prints for the same configuration.
                 let problem = e.explain().locate(opts.config_file().as_deref());
                 let text = heki_diagnostics::render_problem(
@@ -260,90 +359,145 @@ impl State {
                     &heki_diagnostics::Stylesheet::plain(),
                     &heki_diagnostics::file_line,
                 );
-                return (pubs, vec![text.trim_end().to_owned()], None);
+                (None, vec![text.trim_end().to_owned()])
             }
         };
-        let n = ws.stats().indexed_files;
-        if let Some(before) = &indexed_before {
-            files.extend(ws.indexed().filter(|p| !before.contains(*p)).cloned());
-        }
-        let checked: Vec<(PathBuf, Vec<Diagnostic>)> = files
-            .into_iter()
-            .map(|p| {
-                let diags = match texts.get(&p) {
-                    Some(file) if ws.accepts(&p) => ws.diagnose(&p, &file.text, &texts),
-                    _ => Vec::new(),
-                };
-                (p, diags)
-            })
+        let indexed = workspace.as_ref().map(|ws| ws.stats().indexed_files);
+        let entered: Vec<PathBuf> = match (&workspace, &indexed_before) {
+            (Some(ws), Some(before)) => (ws.indexed())
+                .filter(|p| !before.contains(*p))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.folders[i].workspace = workspace;
+        let mut files = shown_before;
+        files.extend(entered);
+        let now_shown: Vec<PathBuf> = (self.shown_files())
+            .filter(|p| owner(&self.folders, p).is_none_or(|o| o == i))
+            .cloned()
             .collect();
-        self.baseline = ws.baseline_path().map(Path::to_path_buf);
-        self.workspace = Some(ws);
-        let pubs = checked
-            .into_iter()
-            .filter_map(|(p, diags)| publish(&mut self.diags, &self.docs, &texts, &p, diags))
-            .collect();
-        (pubs, errors, Some(n))
+        files.extend(now_shown);
+        (self.republish(files), errors, indexed)
     }
 
-    /// Re-analyze one document (or saved file) and queue the files it affects.
-    fn reanalyze(&mut self, path: &Path, text: &str) -> Option<Publish> {
+    /// Publish the diagnostics of `files` from the folder each shows ([`owner`]), checked
+    /// against its index as it is; a file no folder has shows none.
+    fn republish(&mut self, files: BTreeSet<PathBuf>) -> Vec<Publish> {
         let read = run_reader(&self.docs, &self.deleted);
         let texts = RunTexts::new(&read);
-        let ws = self.workspace.as_mut()?;
-        if !ws.accepts(path) {
-            return publish(&mut self.diags, &self.docs, &texts, path, Vec::new());
+        let mut pubs = Vec::new();
+        for p in files {
+            let ws = owner(&self.folders, &p).and_then(|o| self.folders[o].workspace.as_mut());
+            let diags = (ws.zip(texts.get(&p)))
+                .map(|(ws, file)| ws.diagnose(&p, &file.text, &texts))
+                .unwrap_or_default();
+            pubs.extend(publish(&mut self.diags, &self.docs, &texts, &p, diags));
         }
-        let outcome = ws.edit(path, text, &texts);
-        // Analyzed against the current index: no queued re-analysis of it is left to do.
-        self.pending.remove(path);
-        self.pending.extend(outcome.affected);
-        publish(
-            &mut self.diags,
-            &self.docs,
-            &texts,
-            path,
-            outcome.diagnostics,
-        )
+        pubs
     }
 
-    /// Re-analyze every queued file and, in turn, what those re-analyses affect; a queued
-    /// file that is neither open nor readable has no diagnostics (`State::source_of`).
-    fn flush_pending(&mut self) -> Vec<Publish> {
-        let pending = std::mem::take(&mut self.pending);
-        if pending.is_empty() {
-            return Vec::new();
+    /// Re-analyze one document (or saved file) in every folder whose project has it, and queue
+    /// the files it affects there.
+    fn reanalyze(&mut self, path: &Path, text: &str) -> Option<Publish> {
+        self.reanalyze_except(path, text, &[])
+    }
+
+    /// [`Self::reanalyze`] in the folders other than `loaded`, which were just loaded with the
+    /// text and showed it.
+    fn reanalyze_except(&mut self, path: &Path, text: &str, loaded: &[usize]) -> Option<Publish> {
+        let read = run_reader(&self.docs, &self.deleted);
+        let texts = RunTexts::new(&read);
+        let shows = owner(&self.folders, path);
+        let mut shown = None;
+        for (i, folder) in self.folders.iter_mut().enumerate() {
+            let Some(ws) =
+                (folder.workspace.as_mut()).filter(|ws| !loaded.contains(&i) && ws.accepts(path))
+            else {
+                continue;
+            };
+            let outcome = ws.edit(path, text, &texts);
+            self.last_edited = Some(i);
+            // Analyzed against the current index: no queued re-analysis of it is left to do.
+            folder.pending.remove(path);
+            folder.pending.extend(outcome.affected);
+            if shows == Some(i) {
+                shown = Some(outcome.diagnostics);
+            }
         }
-        let ws = self
-            .workspace
-            .as_mut()
-            .expect("files are queued only by an analysis of the loaded workspace");
+        match shown {
+            Some(diags) => publish(&mut self.diags, &self.docs, &texts, path, diags),
+            // No folder has the file: once one is loaded, it shows nothing.
+            None if shows.is_none() && self.folders.iter().any(|f| f.workspace.is_some()) => {
+                publish(&mut self.diags, &self.docs, &texts, path, Vec::new())
+            }
+            None => None,
+        }
+    }
+
+    /// Re-analyze every queued file and, in turn, what those re-analyses affect, in each
+    /// folder; a queued file that is neither open nor readable has no diagnostics
+    /// (`State::source_of`). A file shows what the folder it belongs to found ([`owner`]).
+    fn flush_pending(&mut self) -> Vec<Publish> {
+        let mut pubs = Vec::new();
         let (docs, deleted) = (&self.docs, &self.deleted);
         let read = run_reader(docs, deleted);
         let texts = RunTexts::new(&read);
-        let results = ws.refresh_all(pending, &|p| source_of(docs, deleted, p), &texts);
-        let mut pubs = Vec::new();
-        for (path, outcome) in results {
-            match outcome {
-                Some(outcome) => {
-                    pubs.extend(publish(
-                        &mut self.diags,
-                        docs,
-                        &texts,
-                        &path,
-                        outcome.diagnostics,
-                    ));
+        for i in 0..self.folders.len() {
+            let pending = std::mem::take(&mut self.folders[i].pending);
+            if pending.is_empty() {
+                continue;
+            }
+            let ws = (self.folders[i].workspace.as_mut())
+                .expect("files are queued only by an analysis of the loaded folder");
+            let results = ws.refresh_all(pending, &|p| source_of(docs, deleted, p), &texts);
+            for (path, outcome) in results {
+                if owner(&self.folders, &path).is_some_and(|o| o != i) {
+                    continue;
                 }
-                None => pubs.extend(clear(&mut self.diags, docs, &path)),
+                match outcome {
+                    Some(outcome) => {
+                        pubs.extend(publish(
+                            &mut self.diags,
+                            docs,
+                            &texts,
+                            &path,
+                            outcome.diagnostics,
+                        ));
+                    }
+                    None => pubs.extend(clear(&mut self.diags, docs, &path)),
+                }
             }
         }
         pubs
     }
 
-    /// Files changed on the disk (`workspace/didChangeWatchedFiles`): a created or changed
-    /// file is re-analyzed like a saved document (an open document with its own text), one that
-    /// cannot be read is a module heki knows nothing about, a deleted one leaves the project;
-    /// then everything they affect is re-analyzed.
+    /// A document was saved: the folders whose module layout the save switched are loaded
+    /// again, the others re-analyze it, then every queued file.
+    fn saved(&mut self, path: &Path) -> (Vec<Publish>, Vec<String>) {
+        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+        let loaded: Vec<usize> = (0..self.folders.len())
+            .filter(|&i| self.folders[i].layout_changed(&self.deleted))
+            .collect();
+        for &i in &loaded {
+            let (p, e, _) = self.load(i);
+            pubs.extend(p);
+            errors.extend(e);
+        }
+        let Some(text) = self.text_of(path) else {
+            return (pubs, errors);
+        };
+        pubs.extend(self.reanalyze_except(path, &text, &loaded));
+        pubs.extend(self.flush_pending());
+        (pubs, errors)
+    }
+
+    /// Files changed on the disk (`workspace/didChangeWatchedFiles`): a folder whose
+    /// configuration, summary snapshot, ignore file, or module layout changed is loaded again,
+    /// as `heki check --watch` does. In the others, a created or changed file is re-analyzed
+    /// like a saved document (an open document with its own text), one that cannot be read is
+    /// a module heki knows nothing about, a deleted one leaves the project; then everything they
+    /// affect is re-analyzed.
     fn files_changed(&mut self, changes: Vec<FileEvent>) -> (Vec<Publish>, Vec<String>) {
         let changes: Vec<(PathBuf, FileChangeType)> = changes
             .into_iter()
@@ -358,56 +512,53 @@ impl State {
                 self.deleted.remove(path);
             }
         }
-        // The configuration, the summary snapshot, or an ignore file changed: everything is
-        // analyzed again (an ignore file changes which files belong to the project), as
-        // `heki check --watch` does.
-        let workspace_root = self.root.as_deref().unwrap_or(Path::new("."));
-        let config_root = find_root(workspace_root, workspace_root);
-        // A file the configuration includes is part of it, also when the configuration as
-        // loaded last was invalid.
-        let included = self.included_config_files();
-        let reloads = |p: &Path| {
-            CONFIG_FILES.iter().any(|n| config_root.join(n) == p)
-                || included.iter().any(|i| i == p)
-                || p.file_name()
-                    .is_some_and(|n| IGNORE_FILES.iter().any(|i| n == *i))
-                || self.baseline.as_deref() == Some(p)
-        };
-        if changes.iter().any(|(p, _)| reloads(p)) || self.layout_changed() {
-            let (pubs, errors, _) = self.load();
-            return (pubs, errors);
-        }
-        let mut pubs = Vec::new();
-        let changes: Vec<(PathBuf, FileChangeType)> = changes
-            .into_iter()
-            .filter(|(path, _)| self.workspace.as_ref().is_some_and(|ws| ws.accepts(path)))
+        let loaded: Vec<usize> = (0..self.folders.len())
+            .filter(|&i| {
+                let folder = &self.folders[i];
+                let included = folder.included_config_files();
+                changes.iter().any(|(p, _)| folder.reloads_on(p, &included))
+                    || folder.layout_changed(&self.deleted)
+            })
             .collect();
+        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+        for &i in &loaded {
+            let (p, e, _) = self.load(i);
+            pubs.extend(p);
+            errors.extend(e);
+        }
         for (path, typ) in changes {
+            let folders: Vec<usize> = (0..self.folders.len())
+                .filter(|i| !loaded.contains(i) && self.folders[*i].accepts(&path))
+                .collect();
             // An open document's text is the file's until it is closed (`State::closed`), also
             // when the file leaves the disk.
-            if typ == FileChangeType::DELETED && self.docs.contains_key(&path) {
+            if folders.is_empty()
+                || (typ == FileChangeType::DELETED && self.docs.contains_key(&path))
+            {
                 continue;
             }
             match self.source_of(&path) {
-                Source::Text(text) => pubs.extend(self.reanalyze(&path, &text)),
+                Source::Text(text) => pubs.extend(self.reanalyze_except(&path, &text, &loaded)),
                 gone_or_unreadable => {
                     let read = run_reader(&self.docs, &self.deleted);
                     let texts = RunTexts::new(&read);
-                    let ws = self.workspace.as_mut().expect("checked above");
                     // A file that is not text in its encoding keeps its report, as in
-                    // `heki check`.
-                    let report = match &gone_or_unreadable {
-                        Source::Unreadable(cause) => {
-                            ws.file_report(&FileError::unreadable(&path, cause))
-                        }
-                        _ => Vec::new(),
-                    };
-                    let affected = match gone_or_unreadable {
-                        Source::Gone => ws.remove(&path, &texts),
-                        _ => ws.unreadable(&path, &texts),
-                    };
-                    self.pending.extend(affected);
-                    self.pending.remove(&path);
+                    // `heki check`, from the folder that shows it.
+                    let report = (owner(&self.folders, &path))
+                        .and_then(|o| self.folders[o].workspace.as_ref())
+                        .map(|ws| file_report(ws, &path, &gone_or_unreadable))
+                        .unwrap_or_default();
+                    for i in folders {
+                        let folder = &mut self.folders[i];
+                        let ws = folder.workspace.as_mut().expect("it accepts the file");
+                        let affected = if matches!(gone_or_unreadable, Source::Gone) {
+                            ws.remove(&path, &texts)
+                        } else {
+                            ws.unreadable(&path, &texts)
+                        };
+                        folder.pending.extend(affected);
+                        folder.pending.remove(&path);
+                    }
                     pubs.extend(if report.is_empty() {
                         clear(&mut self.diags, &self.docs, &path)
                     } else {
@@ -417,21 +568,46 @@ impl State {
             }
         }
         pubs.extend(self.flush_pending());
-        (pubs, Vec::new())
+        (pubs, errors)
     }
 
-    /// Whether a package marker that appeared or disappeared (`src/__init__.py`, a root
-    /// `__init__.py`) switched the module layout the workspace was indexed with
-    /// (`ModuleLayout`): module names under `src/`, or relative imports climbing to the root,
-    /// change with it.
-    /// What the client has to be told so that it watches the baseline the last load named: the
-    /// registration made for another baseline is withdrawn, then the new one is made.
-    fn loaded_watch_change(&mut self) -> Option<(bool, Option<Registration>)> {
-        let loaded: Vec<PathBuf> = self
-            .baseline
-            .iter()
-            .chain(&self.included)
+    /// Workspace folders were added or removed: the files a removed folder showed show what
+    /// the folder that has them now finds, or nothing; an added folder is loaded.
+    fn folders_changed(
+        &mut self,
+        added: Vec<PathBuf>,
+        removed: &[PathBuf],
+    ) -> (Vec<Publish>, Vec<String>) {
+        let removed_roots: Vec<PathBuf> = removed.iter().map(|p| folder_path(p)).collect();
+        let gone = |f: &Folder| removed.contains(&f.named) || removed_roots.contains(&f.root);
+        let orphaned: BTreeSet<PathBuf> = (self.shown_files())
+            .filter(|p| owner(&self.folders, p).is_some_and(|o| gone(&self.folders[o])))
             .cloned()
+            .collect();
+        self.folders.retain(|f| !gone(f));
+        self.last_edited = None;
+        let mut pubs = self.republish(orphaned);
+        let mut errors = Vec::new();
+        for folder in added.into_iter().map(Folder::new) {
+            if self.folders.iter().all(|f| f.root != folder.root) {
+                self.folders.push(folder);
+                let (p, e, _) = self.load(self.folders.len() - 1);
+                pubs.extend(p);
+                errors.extend(e);
+            }
+        }
+        (pubs, errors)
+    }
+
+    /// What the client has to be told so that it watches the baselines and the `include`d
+    /// files the last loads named: the registration made for others is withdrawn, then the new
+    /// one is made.
+    fn loaded_watch_change(&mut self) -> Option<(bool, Option<Registration>)> {
+        let loaded: Vec<PathBuf> = (self.folders.iter())
+            .flat_map(|f| f.baseline.iter().chain(&f.included))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
         if !self.watch_files || self.watched_loaded == loaded {
             return None;
@@ -442,75 +618,72 @@ impl State {
         Some((withdraw, register))
     }
 
-    /// The files the main configuration of the workspace pulls in with `include`, at their
-    /// resolved paths, from the file on the disk.
-    fn included_config_files(&self) -> Vec<PathBuf> {
-        let workspace_root = self.root.as_deref().unwrap_or(Path::new("."));
-        let config_root = find_root(workspace_root, workspace_root);
-        heki_env::HekiConfig::file_in(&config_root)
-            .map(|main| heki_env::included_files(&main))
-            .unwrap_or_default()
-            .iter()
-            .map(|i| file_path(i))
-            .collect()
+    /// The engine counters of the loaded folders added up; the outcome of the latest edit is
+    /// that of its folder.
+    fn engine_stats(&self) -> EngineStats {
+        let mut total = EngineStats::default();
+        for ws in self.folders.iter().filter_map(|f| f.workspace.as_ref()) {
+            let s = ws.stats();
+            total.indexed_files += s.indexed_files;
+            total.edited_reanalyses += s.edited_reanalyses;
+            total.dependent_reanalyses += s.dependent_reanalyses;
+        }
+        let latest = (self.last_edited).and_then(|i| self.folders.get(i)?.workspace.as_ref());
+        if let Some(s) = latest.map(Workspace::stats) {
+            total.last_summary_changed = s.last_summary_changed;
+            total.last_decls_changed = s.last_decls_changed;
+            total.last_structure_changed = s.last_structure_changed;
+        }
+        total
     }
 
-    fn layout_changed(&self) -> bool {
-        self.workspace.as_ref().is_some_and(|ws| {
-            let gone = |p: &Path| self.deleted.contains(p);
-            ModuleLayout::detect_without(&ws.env.root, &ws.env.cfg, &gone) != ws.env.layout
-        })
-    }
-
-    /// A document was closed (`text`: what it held): the file on the disk is its text again.
-    /// When they differ (an unsaved edit was discarded), the index forgets the editor's text: the
-    /// file is re-analyzed from the disk, stays a module heki knows nothing about when the disk
-    /// text cannot be read, or leaves the project when it is not on the disk or a Deleted event
-    /// reported it, and so is everything that affects. The document's diagnostics leave with it,
-    /// except the report of a disk text that is not text in its encoding, which `heki check`
-    /// shows too.
-    fn closed(
-        &mut self,
-        path: &Path,
-        uri: Url,
-        text: Option<String>,
-    ) -> (Vec<Publish>, Vec<String>) {
+    /// A document was closed (`was_open`: it was open): the file on the disk is its text again.
+    /// In each folder whose index took another text (an unsaved edit was discarded, or one
+    /// still waiting for its debounced analysis), the index forgets it: the file is re-analyzed
+    /// from the disk, stays a module heki knows nothing about when the disk text cannot be
+    /// read, or leaves the project when it is not on the disk or a Deleted event reported it,
+    /// and so is everything that affects. The document's diagnostics leave with it, except the
+    /// report of a disk text that is not text in its encoding, which `heki check` shows too.
+    fn closed(&mut self, path: &Path, uri: Url, was_open: bool) -> Vec<Publish> {
         let mut pubs = Vec::new();
         let disk = self.source_of(path);
-        let report = match (&disk, &self.workspace) {
-            (Source::Unreadable(cause), Some(ws)) if ws.accepts(path) => {
-                ws.file_report(&FileError::unreadable(path, cause))
-            }
-            _ => Vec::new(),
-        };
-        let differs = match &disk {
-            Source::Text(on_disk) => text.as_ref() != Some(on_disk),
-            Source::Unreadable(_) | Source::Gone => true,
-        };
-        let indexed = self.workspace.as_ref().is_some_and(|ws| ws.accepts(path));
-        if text.is_some() && differs && indexed {
-            // The run ends before the re-analyses it queued.
-            {
-                let read = run_reader(&self.docs, &self.deleted);
-                let texts = RunTexts::new(&read);
-                let ws = self.workspace.as_mut().expect("checked above");
-                match disk {
+        let report = (owner(&self.folders, path))
+            .and_then(|o| self.folders[o].workspace.as_ref())
+            .map(|ws| file_report(ws, path, &disk))
+            .unwrap_or_default();
+        let mut queued = false;
+        {
+            let read = run_reader(&self.docs, &self.deleted);
+            let texts = RunTexts::new(&read);
+            for folder in &mut self.folders {
+                let Some(ws) = (folder.workspace.as_mut()).filter(|ws| {
+                    was_open
+                        && ws.accepts(path)
+                        && !matches!(&disk, Source::Text(on_disk) if ws.took(path, on_disk))
+                }) else {
+                    continue;
+                };
+                // The run ends before the re-analyses it queued.
+                queued = true;
+                match &disk {
                     Source::Text(on_disk) => {
-                        let outcome = ws.edit(path, &on_disk, &texts);
-                        self.pending.remove(path);
-                        self.pending.extend(outcome.affected);
+                        let outcome = ws.edit(path, on_disk, &texts);
+                        folder.pending.remove(path);
+                        folder.pending.extend(outcome.affected);
                     }
                     Source::Unreadable(_) => {
                         let affected = ws.unreadable(path, &texts);
-                        self.pending.extend(affected);
+                        folder.pending.extend(affected);
                     }
                     Source::Gone => {
                         let affected = ws.remove(path, &texts);
-                        self.pending.extend(affected);
-                        self.pending.remove(path);
+                        folder.pending.extend(affected);
+                        folder.pending.remove(path);
                     }
                 }
             }
+        }
+        if queued {
             pubs.extend(self.flush_pending());
         }
         self.diags.remove(path);
@@ -531,7 +704,7 @@ impl State {
                 report,
             ));
         }
-        (pubs, Vec::new())
+        pubs
     }
 }
 
@@ -552,6 +725,16 @@ fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path:
         Some(d) => Source::Text(d.text.clone()),
         None if deleted.contains(path) => Source::Gone,
         None => Source::read(path),
+    }
+}
+
+/// The report of `path` that `ws` shows when `source` is not text in its encoding
+/// ([`Workspace::file_report`]); none for a file with a text, one that cannot be read, or one
+/// that is gone.
+fn file_report(ws: &Workspace, path: &Path, source: &Source) -> Vec<Diagnostic> {
+    match source {
+        Source::Unreadable(cause) => ws.file_report(&FileError::unreadable(path, cause)),
+        Source::Text(_) | Source::Gone => Vec::new(),
     }
 }
 
@@ -611,8 +794,6 @@ fn uri_of(docs: &FxHashMap<PathBuf, Doc>, path: &Path) -> Option<Url> {
     }
 }
 
-/// The diagnostics of `path` to publish, recorded in `published`; their positions are converted
-/// with the texts of the run that found them.
 /// The text of a file that is not text in its encoding, whose one report is at its start
 /// (`invalid-syntax`): empty, which places it. `None` for other reports, which need the text.
 fn without_text(diags: &[Diagnostic]) -> Option<Arc<FileText>> {
@@ -626,6 +807,8 @@ fn without_text(diags: &[Diagnostic]) -> Option<Arc<FileText>> {
         })
 }
 
+/// The diagnostics of `path` to publish, recorded in `published`; their positions are converted
+/// with the texts of the run that found them.
 fn publish(
     published: &mut FxHashMap<PathBuf, Published>,
     docs: &FxHashMap<PathBuf, Doc>,
@@ -810,13 +993,12 @@ impl Backend {
         let in_flight = self.activity.in_flight.load(Ordering::SeqCst);
         let published = self.activity.published.load(Ordering::SeqCst);
         let st = lock(&self.state);
-        let mut v = match &st.workspace {
-            Some(ws) => {
-                let mut v = serde_json::to_value(ws.stats()).unwrap_or_default();
-                v["ready"] = serde_json::Value::Bool(true);
-                v
-            }
-            None => serde_json::json!({ "ready": false }),
+        let mut v = if st.folders.iter().all(|f| f.workspace.is_some()) {
+            let mut v = serde_json::to_value(st.engine_stats()).unwrap_or_default();
+            v["ready"] = serde_json::Value::Bool(true);
+            v
+        } else {
+            serde_json::json!({ "ready": false })
         };
         v["open_documents"] = serde_json::json!(st.docs.len());
         v["in_flight"] = serde_json::json!(in_flight);
@@ -829,18 +1011,22 @@ impl Backend {
 impl LanguageServer for Backend {
     async fn initialize(&self, params: InitializeParams) -> RpcResult<InitializeResult> {
         #[allow(deprecated)]
-        let root = params
-            .workspace_folders
-            .as_ref()
-            .and_then(|f| f.first())
-            .map(|f| f.uri.clone())
-            .or(params.root_uri)
-            .and_then(|u| u.to_file_path().ok())
-            .or_else(|| std::env::current_dir().ok())
-            .map(|dir| folder_path(&dir));
-        let unchecked_folders = (params.workspace_folders.iter().flatten().skip(1))
-            .map(|f| f.name.clone())
-            .collect();
+        let named: Vec<PathBuf> = match params.workspace_folders.filter(|f| !f.is_empty()) {
+            Some(folders) => folder_paths(folders),
+            None => (params.root_uri.and_then(|u| u.to_file_path().ok()))
+                .or_else(|| std::env::current_dir().ok())
+                .into_iter()
+                .collect(),
+        };
+        let mut folders: Vec<Folder> = Vec::new();
+        for folder in named.into_iter().map(Folder::new) {
+            if folders.iter().all(|f| f.root != folder.root) {
+                folders.push(folder);
+            }
+        }
+        if folders.is_empty() {
+            folders.push(Folder::new(PathBuf::from(".")));
+        }
         let workspace = params.capabilities.workspace;
         let watch_files = workspace
             .as_ref()
@@ -852,8 +1038,7 @@ impl LanguageServer for Backend {
             .and_then(|e| e.document_changes)
             .unwrap_or(false);
         let mut st = lock(&self.state);
-        st.root = root;
-        st.unchecked_folders = unchecked_folders;
+        st.folders = folders;
         st.watch_files = watch_files;
         st.versioned_edits = versioned_edits;
         drop(st);
@@ -869,6 +1054,13 @@ impl LanguageServer for Backend {
                         ..Default::default()
                     },
                 )),
+                workspace: Some(WorkspaceServerCapabilities {
+                    workspace_folders: Some(WorkspaceFoldersServerCapabilities {
+                        supported: Some(true),
+                        change_notifications: Some(OneOf::Left(true)),
+                    }),
+                    file_operations: None,
+                }),
                 code_action_provider: Some(CodeActionProviderCapability::Options(
                     CodeActionOptions {
                         code_action_kinds: Some(vec![
@@ -901,7 +1093,8 @@ impl LanguageServer for Backend {
             });
         }
         let started = Instant::now();
-        let ((pubs, errors, indexed), gate) = Self::blocking(&work, &self.state, State::load).await;
+        let ((pubs, errors, indexed), gate) =
+            Self::blocking(&work, &self.state, State::load_all).await;
         if let Some(n) = indexed {
             self.client
                 .log_message(
@@ -915,17 +1108,6 @@ impl LanguageServer for Backend {
         }
         Self::send(&work, &self.client, gate, pubs, errors).await;
         self.watch_loaded_files();
-        let unchecked = lock(&self.state).unchecked_folders.join(", ");
-        if !unchecked.is_empty() {
-            self.client
-                .show_message(
-                    MessageType::WARNING,
-                    format!(
-                        "heki checks the first workspace folder only; not checked: {unchecked}"
-                    ),
-                )
-                .await;
-        }
     }
 
     async fn shutdown(&self) -> RpcResult<()> {
@@ -1010,19 +1192,8 @@ impl LanguageServer for Backend {
                 doc.text = text;
             }
         }
-        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
-            if st.layout_changed() {
-                let (pubs, errors, _) = st.load();
-                return (pubs, errors);
-            }
-            let Some(text) = st.text_of(&path) else {
-                return (Vec::new(), Vec::new());
-            };
-            let mut pubs: Vec<Publish> = st.reanalyze(&path, &text).into_iter().collect();
-            pubs.extend(st.flush_pending());
-            (pubs, Vec::new())
-        })
-        .await;
+        let ((pubs, errors), gate) =
+            Self::blocking(&work, &self.state, move |st| st.saved(&path)).await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 
@@ -1036,15 +1207,29 @@ impl LanguageServer for Backend {
         self.watch_loaded_files();
     }
 
+    async fn did_change_workspace_folders(&self, params: DidChangeWorkspaceFoldersParams) {
+        let work = Work::start(&self.activity);
+        let added = folder_paths(params.event.added);
+        let removed = folder_paths(params.event.removed);
+        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
+            st.folders_changed(added, &removed)
+        })
+        .await;
+        Self::send(&work, &self.client, gate, pubs, errors).await;
+        self.watch_loaded_files();
+    }
+
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
         let work = Work::start(&self.activity);
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let closed = lock(&self.state).docs.remove(&path).map(|d| d.text);
+        let was_open = lock(&self.state).docs.remove(&path).is_some();
         let uri = params.text_document.uri;
-        let ((pubs, errors), gate) =
-            Self::blocking(&work, &self.state, move |st| st.closed(&path, uri, closed)).await;
+        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
+            (st.closed(&path, uri, was_open), Vec::new())
+        })
+        .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 

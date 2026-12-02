@@ -27,6 +27,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use thiserror::Error;
@@ -94,7 +95,8 @@ pub struct EngineStats {
     pub edited_reanalyses: usize,
     /// Re-analyses of *other* files (affected callers, declaration dependents).
     pub dependent_reanalyses: usize,
-    /// Outcome of the last edit: a final summary changed (`false`: Early Cutoff).
+    /// Outcome of the last edit: a final summary changed (`false`: Early Cutoff, or an edit
+    /// with the text the index took, which only checks the file).
     pub last_summary_changed: bool,
     /// Outcome of the last edit: the module's declarations changed.
     pub last_decls_changed: bool,
@@ -112,6 +114,16 @@ struct FileMeta {
     /// What the help of contract reports can name of the file's functions, as of its latest
     /// analysis (`heki_rules::example_digest`; 0 for none).
     example_digest: u64,
+    /// The digest of the text the file's facts in the index come from ([`text_digest`]);
+    /// `None` for a module heki could not read or parse.
+    text_digest: Option<u64>,
+}
+
+/// The digest [`FileMeta::text_digest`] keeps of a file's text.
+fn text_digest(text: &str) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// A span, the line and columns of both its ends (`(line, byte column, UTF-16 column)`, as the
@@ -420,6 +432,9 @@ pub struct Workspace {
     import_targets_moved: bool,
     /// What the configured contracts read across functions (`Workspace::affected_by`).
     reach: ContractReach,
+    /// The files a change reported as affected that were not analyzed since: their facts may
+    /// be out of date whatever their text.
+    stale: FxHashSet<PathBuf>,
     stats: EngineStats,
 }
 
@@ -664,6 +679,7 @@ impl Workspace {
                     module_name: m.module_name.clone(),
                     shown_places: Vec::new(),
                     example_digest: 0,
+                    text_digest: None,
                 },
             )
         });
@@ -678,6 +694,7 @@ impl Workspace {
                         module_name: f.module_name.clone(),
                         shown_places: shown_places(summary, &f.source),
                         example_digest: 0,
+                        text_digest: Some(text_digest(&f.source)),
                     },
                 )
             })
@@ -801,6 +818,7 @@ impl Workspace {
                 import_report_files,
                 import_targets_moved: false,
                 reach,
+                stale: FxHashSet::default(),
                 stats,
             },
             errors,
@@ -1357,6 +1375,7 @@ impl Workspace {
                 module_name: parsed.module_name.clone(),
                 shown_places: places,
                 example_digest,
+                text_digest: Some(text_digest(&parsed.source)),
             },
         );
         let moved = before
@@ -1573,8 +1592,20 @@ impl Workspace {
     }
 
     /// Re-analyze an edited file: update its summary (Early Cutoff when no fact changed) and
-    /// return its diagnostics plus the other files that need re-analysis.
+    /// return its diagnostics plus the other files that need re-analysis. The text the file's
+    /// facts already come from, when no change left them out of date, is only checked: a
+    /// re-analysis would change nothing.
     pub fn edit(&mut self, path: &Path, text: &str, texts: &RunTexts<'_>) -> EditOutcome {
+        if self.holds(path, text) {
+            let parsed = (self.parse(path, text)).expect("the index took its facts from this text");
+            self.stats.last_summary_changed = false;
+            self.stats.last_decls_changed = false;
+            self.stats.last_structure_changed = false;
+            return EditOutcome {
+                diagnostics: self.check(&parsed, texts),
+                affected: Vec::new(),
+            };
+        }
         let (outcome, update) = self.analyze(path, text, texts);
         if let Some(update) = update {
             self.stats.edited_reanalyses += 1;
@@ -1583,6 +1614,18 @@ impl Workspace {
             self.stats.last_structure_changed = update.structure_changed;
         }
         outcome
+    }
+
+    /// Whether the facts of `path` in the index come from `text`, and no change since left them
+    /// out of date.
+    fn holds(&self, path: &Path, text: &str) -> bool {
+        !self.stale.contains(path) && self.took(path, text)
+    }
+
+    /// Whether the latest analysis of `path` read `text`, the text its facts in the index come
+    /// from.
+    pub fn took(&self, path: &Path, text: &str) -> bool {
+        self.files.get(path).and_then(|m| m.text_digest) == Some(text_digest(text))
     }
 
     /// Re-analyze a file an edit of another file affects (its callees, the declarations it
@@ -1686,6 +1729,8 @@ impl Workspace {
         let quiet = summarized.decls_kept && !changed_others;
         let mut affected: Vec<PathBuf> = affected.into_iter().collect();
         affected.sort();
+        self.stale.remove(&parsed.path);
+        self.stale.extend(affected.iter().cloned());
         let diagnostics = match checked.filter(|_| quiet) {
             Some(checked) => self.take_check(&parsed.path, checked),
             None => self.check(parsed, texts),
@@ -1882,6 +1927,7 @@ impl Workspace {
                     module_name: m.module_name.clone(),
                     shown_places: Vec::new(),
                     example_digest: 0,
+                    text_digest: None,
                 };
                 self.files.insert(path.to_path_buf(), meta);
                 m.module_name.clone()
@@ -1923,6 +1969,8 @@ impl Workspace {
         }
         let mut v: Vec<PathBuf> = affected.into_iter().collect();
         v.sort();
+        self.stale.remove(path);
+        self.stale.extend(v.iter().cloned());
         v
     }
 

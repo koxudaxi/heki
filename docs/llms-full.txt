@@ -44,7 +44,7 @@ $ uvx heki init      # write heki.toml and a Ratchet baseline, and set up coding
 
 The baseline holds today's reports, so only new ones fail. heki is pre-release, so pin the version
 in CI with `uvx heki==0.15.0 check`. The release notes list every change, and
-[Adopting heki](https://heki.koxudaxi.dev/adoption/#stability-on-the-way-to-10) says what stays stable until 1.0.
+[Adopting heki](https://heki.koxudaxi.dev/adoption/#before-10) says what to do before 1.0.
 [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix, and
 [Installation](https://heki.koxudaxi.dev/installation/) lists the other ways to install heki.
 
@@ -1305,18 +1305,9 @@ The configuration, the baseline, and the CI files that decide this (`pyproject.t
 the audit file shows what suppressions hide, and a weakened configuration or baseline is the
 code owners' to review.
 
-## Stability on the way to 1.0
+## Before 1.0
 
-On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that
-run by default, the format of the Ratchet baseline, the contract tables `write-owners`,
-`read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with
-`fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats, and
-`heki init`: its questions, its options, the files it writes, its exit codes, and its refusal to
-replace a file without `--force`. A change to one of them is listed under "Breaking changes" in
-the release notes. The experimental features can change in any release: `heki recommend`,
-`heki inspect`, `heki skill`, `--generate-prompt`, the keys `heki init` proposes and the Agent
-Skill it installs, and the rules marked experimental
-([Experimental Features](https://heki.koxudaxi.dev/experimental/) has the list).
+heki is pre-1.0, and any release can change what it reports, its options, and its formats. The release notes list each change, and the changes that need an action from you under "Breaking changes", with the steps. After raising the pinned version, run `heki baseline upgrade` once ([After upgrading heki](https://heki.koxudaxi.dev/adoption/#after-upgrading-heki)).
 
 ## Rolling out rules
 
@@ -1535,8 +1526,10 @@ Code actions edit the version of the document their diagnostics were computed on
 - The server reads the same [configuration](https://heki.koxudaxi.dev/configuration/), including the Ratchet baseline:
   with `baseline` configured, a file shows what `heki check` reports against it (every finding of
   an entry that grew).
-- The server checks the first workspace folder only. When the client opens more, a warning
-  names the others, which are not checked.
+- Each workspace folder is a project of its own, checked as `heki check` checks it when run
+  in that folder, with the configuration found from there. Folders the client adds or removes
+  while it runs are checked or dropped. A file in nested folders shows the diagnostics of the
+  innermost folder that has it.
 - A file belongs to the project when `heki check` would find it. A file that an ignore file, a
   hidden directory, or `exclude` leaves out is not analyzed, also when it is created or opened.
 - A file that does not parse is a module heki knows nothing about until it parses again, as in
@@ -7979,7 +7972,7 @@ Experimental features can still change in behavior or precision, or be removed, 
 
 An experimental rule is never enabled by default: it runs only when `select` or `extend-select` names its code or name, and `heki check` then reports it like any other rule. `heki rule <CODE>` and the rule's page say that it is experimental.
 
-On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that run by default, the format of the Ratchet baseline, the contract tables `write-owners`, `read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with `fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats, and `heki init`: its questions, its options, the files it writes, its exit codes, and its refusal to replace a file without `--force`. A change to one of them is listed under "Breaking changes" in the release notes. See [Adopting heki](https://heki.koxudaxi.dev/adoption/#stability-on-the-way-to-10).
+heki is pre-1.0, and any release can change what it reports, its options, and its formats. The release notes list each change, and the changes that need an action from you under "Breaking changes", with the steps. After raising the pinned version, run `heki baseline upgrade` once ([After upgrading heki](https://heki.koxudaxi.dev/adoption/#after-upgrading-heki)).
 
 | ID | Kind | Target | Since | Tracking |
 | -- | ---- | ------ | ----- | -------- |
