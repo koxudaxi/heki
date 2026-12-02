@@ -1482,23 +1482,27 @@ impl<'a> FnCtx<'a> {
         recv: VarId,
         method: &str,
         args: &[VarId],
+        keywords: bool,
     ) -> Option<ElemKinds> {
-        let list_or_set = matches!(
-            st.exact_type(recv),
-            Some(BuiltinKind::List | BuiltinKind::Set)
-        );
-        match method {
-            "pop" | "remove" | "discard" | "clear" | "reverse" | "sort" => None,
+        let to_dict = st.exact_type(recv) == Some(BuiltinKind::Dict);
+        match (method, args) {
+            ("pop" | "remove" | "discard" | "clear" | "reverse" | "sort", _) => None,
             // Other arguments raise `TypeError` before the receiver changes.
-            "append" | "add" | "insert" => args.last().map(|v| self.value_kinds(st, *v)),
+            ("append" | "add" | "insert", _) => args.last().map(|v| self.value_kinds(st, *v)),
+            // `d.update(e)` inserts the entries of an exact `dict` as `d |= e` does.
+            ("update", [e])
+                if to_dict && !keywords && st.exact_type(*e) == Some(BuiltinKind::Dict) =>
+            {
+                Some(self.contents_of(st, *e))
+            }
             // `set.update` takes any number of iterables.
-            "extend" | "update" if list_or_set => Some(
+            ("extend" | "update", _) if !to_dict => Some(
                 args.iter()
                     .fold(ElemKinds::Known(KindMask::EMPTY), |kinds, it| {
                         kinds.join(self.iterable_elems(st, *it))
                     }),
             ),
-            // A `dict` method (`setdefault`, `update`) may add entries of any kind.
+            // `setdefault`, and `update` with keywords or with pairs, may add entries of any kind.
             _ => Some(ElemKinds::Unknown),
         }
     }
@@ -1567,7 +1571,7 @@ impl<'a> FnCtx<'a> {
             param_effect(&entry.param_effects, 0),
             SoundnessParamEffect::Mutated
         ) {
-            self.added_elems(st, recv, method, args)
+            self.added_elems(st, recv, method, args, !kwargs.is_empty())
         } else {
             None
         };
@@ -1583,14 +1587,11 @@ impl<'a> FnCtx<'a> {
             .as_deref()
             .and_then(BuiltinKind::from_name)
         {
+            // The methods of an exact return type are the shallow copies, which hold the
+            // receiver's contents.
             Some(kind) => {
-                let elems = if tracks_elems(kind) {
-                    self.elems_of(st, recv)
-                        .map_or(ElemKinds::Unknown, ElemKinds::Known)
-                } else {
-                    ElemKinds::Unknown
-                };
-                self.fresh(st, dst, kind, site, span, elems);
+                let contents = self.contents_of(st, recv);
+                self.fresh(st, dst, kind, site, span, contents);
             }
             None => Self::opaque(st, dst, &format!("result of `.{method}()`"), span),
         }

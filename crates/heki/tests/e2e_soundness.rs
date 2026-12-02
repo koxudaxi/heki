@@ -404,6 +404,12 @@ const ACCUMULATE: &[Expect] = &[
         "keys_left_by_pop_and_clear",
         &[("OPT102", V::Fix(&["d[k] = 1"]))],
     ),
+    (
+        "keys_copied_and_updated",
+        &[("OPT102", V::Fix(&["d[k] = 1"]))],
+    ),
+    ("key_copied_from_changed_dict", COPIED_102),
+    ("key_updated_from_dict", COPIED_102),
     ("key_stored_through_alias", COPIED_102),
     ("key_merged_in_place", COPIED_102),
     ("keys_of_merged_dict", COPIED_102),

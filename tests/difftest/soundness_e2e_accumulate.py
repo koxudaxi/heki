@@ -179,6 +179,33 @@ def keys_left_by_pop_and_clear(items):
     return d
 
 
+def keys_copied_and_updated(items):
+    """`.copy()` and `.update` of an exact dict keep the `int` keys known."""
+    base = {0: 0}
+    d = base.copy()
+    d.update({1: 1})
+    for k in range(len(items)):
+        d = {**d, k: 1}
+    return d
+
+
+def key_copied_from_changed_dict(items, key):
+    base = {0: 0}
+    base[key] = 1
+    d = base.copy()
+    for k in range(len(items)):
+        d = {**d, k: 1}
+    return d
+
+
+def key_updated_from_dict(items, key):
+    d = {0: 0}
+    d.update({key: 1})
+    for k in range(len(items)):
+        d = {**d, k: 1}
+    return d
+
+
 def key_stored_through_alias(items, key):
     d = {}
     e = d
@@ -793,6 +820,9 @@ def main() -> int:
             run(merge_unknown_values, items),
             run(key_set_by_setdefault, items, "s"),
             run(keys_left_by_pop_and_clear, items),
+            run(keys_copied_and_updated, items),
+            run(key_copied_from_changed_dict, items, "c"),
+            run(key_updated_from_dict, items, "u"),
             run(key_stored_through_alias, items, "e"),
             run(key_merged_in_place, items, "m"),
             run(keys_of_merged_dict, items, "o"),
