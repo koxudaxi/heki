@@ -382,16 +382,19 @@ impl State {
     }
 
     /// Publish the diagnostics of `files` from the folder each shows ([`owner`]), checked
-    /// against its index as it is; a file no folder has shows none.
+    /// against its index as it is (a file that is not text in its encoding has its report); a
+    /// file no folder has shows none.
     fn republish(&mut self, files: BTreeSet<PathBuf>) -> Vec<Publish> {
         let read = run_reader(&self.docs, &self.deleted);
         let texts = RunTexts::new(&read);
         let mut pubs = Vec::new();
         for p in files {
             let ws = owner(&self.folders, &p).and_then(|o| self.folders[o].workspace.as_mut());
-            let diags = (ws.zip(texts.get(&p)))
-                .map(|(ws, file)| ws.diagnose(&p, &file.text, &texts))
-                .unwrap_or_default();
+            let diags = match (ws, texts.get(&p)) {
+                (Some(ws), Some(file)) => ws.diagnose(&p, &file.text, &texts),
+                (Some(ws), None) => file_report(ws, &p, &source_of(&self.docs, &self.deleted, &p)),
+                (None, _) => Vec::new(),
+            };
             pubs.extend(publish(&mut self.diags, &self.docs, &texts, &p, diags));
         }
         pubs
