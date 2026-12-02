@@ -1071,3 +1071,48 @@ fn a_per_file_ignore_silences_the_report_of_that_file_only() {
     );
     assert_eq!(reports(&p), ["src/acme/loud.py:1 IMP104 [tests.helpers]"]);
 }
+
+/// The settings are in `heki.toml`: an unknown key in the unused `[tool.heki]` of the project's
+/// `pyproject.toml` does not remove its packaging metadata, so `IMP301` still reports.
+#[test]
+fn an_unused_tool_heki_table_never_removes_the_packaging_metadata() {
+    let pyproject = "[project]\nname = \"acme\"\ndependencies = []\n\n[dependency-groups]\ntest \
+                     = [\"freezegun\"]\n";
+    let files: &[(&str, &str)] = &[
+        ("heki.toml", "[lint]\nselect = [\"IMP301\"]\n"),
+        ("src/acme/__init__.py", "import freezegun\n"),
+    ];
+    let clean = project("import_dependencies_unused_clean", pyproject, files);
+    let expected = ["src/acme/__init__.py:1 IMP301 [freezegun]"];
+    assert_eq!(reports(&clean), expected);
+    for (name, table) in [
+        ("unknown", "[tool.heki.lint]\nno-such-key = 1\n"),
+        ("wrong_type", "[tool.heki]\nexclude = 3\n"),
+    ] {
+        let p = project(
+            &format!("import_dependencies_unused_{name}"),
+            &format!("{pyproject}\n{table}"),
+            files,
+        );
+        assert_eq!(reports(&p), expected, "{table}");
+    }
+}
+
+/// A `pyproject.toml` that is not TOML is reported, also when the settings are in `heki.toml`.
+#[test]
+fn a_pyproject_that_is_not_toml_is_reported_beside_a_heki_toml() {
+    let p = project(
+        "import_dependencies_broken_pyproject",
+        "[project\nname = \"acme\"\n",
+        &[
+            ("heki.toml", "[lint]\nselect = [\"IMP301\"]\n"),
+            ("src/acme/__init__.py", "import freezegun\n"),
+        ],
+    );
+    let (code, stdout, stderr) = p.check(&["--select", RULES]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("pyproject.toml:1:") && stderr.contains("not valid TOML"),
+        "{stderr}"
+    );
+}

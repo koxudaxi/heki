@@ -312,13 +312,22 @@ fn baseline(
     Ok(wanted.then(|| new_baseline(path, &analysis.diags, &analysis.project)))
 }
 
-/// Writes the files of `plan`, or with `--dry-run` prints the text ones as diffs.
+/// Writes the files of `plan`, or with `--dry-run` prints the text ones as diffs, then the
+/// baseline, so that applying the preview gives a project `heki check` accepts.
 fn write(plan: &Plan, dry_run: bool) -> Result<()> {
     if dry_run {
         let styles = stdout_styles(ColorChoice::Auto);
         for f in &plan.texts {
             let old = f.old.as_deref().unwrap_or_default();
             print_diff(&shown_text(&f.path), old, &f.new, &styles)?;
+        }
+        if let Some(baseline) = &plan.baseline {
+            let old = if baseline.replaces {
+                read_text(&baseline.path)?
+            } else {
+                String::new()
+            };
+            print_diff(&shown_text(&baseline.path), &old, &baseline.text, &styles)?;
         }
         return Ok(());
     }
@@ -449,7 +458,8 @@ struct TextFile {
 }
 
 fn write_text(path: &Path, text: &str) -> Result<()> {
-    std::fs::write(path, text).map_err(|e| failure::unwritable(&shown_path(path), &e))?;
+    heki_ast::write_atomically(path, text.as_bytes())
+        .map_err(|e| failure::unwritable(&shown_path(path), &e))?;
     Ok(())
 }
 

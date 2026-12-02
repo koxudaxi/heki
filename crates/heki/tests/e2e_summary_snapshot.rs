@@ -69,7 +69,11 @@ fn a_snapshot_is_not_rewritten_while_a_module_cannot_be_analyzed() {
         "{stderr}"
     );
     assert_eq!(p.read(".heki-summary-snapshot.json"), before);
-    assert!(!p.dir.join(".heki-summary-snapshot.json.tmp").exists());
+    let left: Vec<_> = (std::fs::read_dir(&p.dir).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 
     // Once the module parses again, its functions are still checked against their entries.
     p.write(
