@@ -71,7 +71,9 @@ $ cargo nextest run --workspace --cargo-profile ci
   optimizing can only remove counters, so a line can show as uncovered but none is hidden, and the
   suite runs about 3 times faster than at `opt-level = 0`), in 10 shards. The processes of a test
   binary share a pool of raw profiles instead of writing one file each; each shard merges its
-  profiles, and one job reports and enforces the limit.
+  profiles, and one job reports and enforces the limit. The build job sets `CARGO_INCREMENTAL=1`: a
+  non-incremental build at `opt-level = 1` inlines small functions across crates, and the report
+  shows them as uncovered. Run a local coverage build with `CARGO_INCREMENTAL` unset or `1`.
 
 ## Every check
 
