@@ -400,6 +400,7 @@ pub fn analyze_module(
             ck: &ck,
             ix: &ix,
             hoisted_names: RefCell::new(FxHashSet::default()),
+            lists_locals: OnceCell::new(),
             set_order: RefCell::default(),
             bindings: BindingOrigins::default(),
         };
@@ -854,6 +855,10 @@ struct SetOrderFacts {
     observers: FxHashMap<VarId, Option<Rc<str>>>,
     types: FxHashMap<VarId, Option<BuiltinKind>>,
     typed_blocks: FxHashSet<BlockId>,
+    /// The element kinds of the operands of the comparisons and operators of the blocks in
+    /// `element_blocks`, by instruction and operand.
+    elements: FxHashMap<(BlockId, usize, VarId), Option<KindMask>>,
+    element_blocks: FxHashSet<BlockId>,
 }
 
 // ============================================================================ evaluation
@@ -866,6 +871,8 @@ struct Rules<'a, 'c> {
     /// Names the function's proven hoists bind: two fixes applied in one pass must not bind
     /// the same name.
     hoisted_names: RefCell<FxHashSet<String>>,
+    /// Whether the function lists its own local names ([`Rules::hoisted_name_listed`]).
+    lists_locals: OnceCell<bool>,
     set_order: RefCell<SetOrderFacts>,
     bindings: BindingOrigins<'a>,
 }
@@ -1671,10 +1678,17 @@ impl<'a, 'c> Rules<'a, 'c> {
         }
     }
 
-    /// Every element of the set `v` holds before the instruction at `at` is an `int` / `str` /
-    /// `bytes` / `bool` / `float`.
-    fn scalar_elements(&self, at: (BlockId, usize), v: VarId) -> bool {
-        only_scalars(self.state(at).and_then(|st| self.cx().elems_of(&st, v)))
+    /// Every element of the set `v`, an operand of the comparison or operator at `at`, holds
+    /// there is an `int` / `str` / `bytes` / `bool` / `float`. The operands of a block are
+    /// typed in one step through it.
+    fn scalar_elements(&self, at: (BlockId, usize), v: VarId, facts: &mut SetOrderFacts) -> bool {
+        if facts.element_blocks.insert(at.0) {
+            let elements = self.cx().operand_elements(self.an(), at.0);
+            facts
+                .elements
+                .extend(elements.into_iter().map(|((i, v), m)| ((at.0, i, v), m)));
+        }
+        only_scalars(facts.elements.get(&(at.0, at.1, v)).copied().flatten())
     }
 
     /// Why an operation that steps through the set and looks each element up in a set of other
@@ -1718,7 +1732,7 @@ impl<'a, 'c> Rules<'a, 'c> {
             } => match self.defined_type(other(*lhs, *rhs), facts) {
                 Some(Set)
                     if (*lhs == u && matches!(op, BinOpKind::BitOr | BinOpKind::BitXor))
-                        || self.scalar_elements(at, other(*lhs, *rhs)) =>
+                        || self.scalar_elements(at, other(*lhs, *rhs), facts) =>
                 {
                     SetUse::PassesOn(*dst)
                 }
@@ -1754,7 +1768,7 @@ impl<'a, 'c> Rules<'a, 'c> {
                 rhs,
                 ..
             } => match self.defined_type(other(*lhs, *rhs), facts) {
-                Some(Set) if !self.scalar_elements(at, other(*lhs, *rhs)) => {
+                Some(Set) if !self.scalar_elements(at, other(*lhs, *rhs), facts) => {
                     SetUse::Observes(self.compared_in_table_order(&who, line))
                 }
                 Some(_) => SetUse::OrderFree,
@@ -2121,11 +2135,13 @@ impl<'a, 'c> Rules<'a, 'c> {
                 InstKind::Call { callee_var: Some(c), args, kwargs, .. }
                     if *c == dir && !(args.is_empty() && kwargs.is_empty())))
         };
-        let lists_locals = f.blocks.iter().flat_map(|b| &b.insts).any(|inst| {
-            matches!(&inst.kind, InstKind::LoadGlobal { dst, name, .. }
-                if name == "dir"
-                    && self.m.builtins.resolves(name)
-                    && cx.uses(*dst).iter().any(|site| !lists_an_object(site, *dst)))
+        let lists_locals = *self.lists_locals.get_or_init(|| {
+            f.blocks.iter().flat_map(|b| &b.insts).any(|inst| {
+                matches!(&inst.kind, InstKind::LoadGlobal { dst, name, .. }
+                    if name == "dir"
+                        && self.m.builtins.resolves(name)
+                        && cx.uses(*dst).iter().any(|site| !lists_an_object(site, *dst)))
+            })
         });
         lists_locals.then(|| {
             self.ck.ob(

@@ -1855,6 +1855,31 @@ impl<'a> FnCtx<'a> {
             })
     }
 
+    /// The element kinds of the operands of each comparison and binary operator of `bb`, by
+    /// the instruction's index, in the state right before it (`None`: unknown), from one pass
+    /// over the block.
+    pub(crate) fn operand_elements(
+        &self,
+        an: &Analysis,
+        bb: BlockId,
+    ) -> Vec<((usize, VarId), Option<KindMask>)> {
+        an.block_in[bb.0 as usize]
+            .clone()
+            .map_or_else(Vec::new, |mut st| {
+                let mut out = Vec::new();
+                for (i, inst) in self.f.block(bb).insts.iter().enumerate() {
+                    if let InstKind::Compare { lhs, rhs, .. } | InstKind::BinOp { lhs, rhs, .. } =
+                        &inst.kind
+                    {
+                        out.extend([*lhs, *rhs].map(|v| ((i, v), self.elems_of(&st, v))));
+                    }
+                    let mut eff = InstEffects::default();
+                    self.step(&mut st, bb, i, inst, &mut eff);
+                }
+                out
+            })
+    }
+
     /// State immediately before instruction `idx` of `bb` (`idx == insts.len()`: before the
     /// terminator).
     pub(crate) fn state_before(
