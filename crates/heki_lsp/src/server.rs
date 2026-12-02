@@ -1012,8 +1012,10 @@ impl LanguageServer for Backend {
         };
         let was_open = lock(&self.state).docs.remove(&path).is_some();
         let uri = params.text_document.uri;
-        let ((pubs, errors), gate) =
-            Self::blocking(&work, &self.state, move |st| st.closed(&path, uri, was_open)).await;
+        let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
+            st.closed(&path, uri, was_open)
+        })
+        .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 

@@ -12463,7 +12463,10 @@ fn first_edits_after_load(name: &str, config: &str, files: &[(&str, String)]) ->
         .iter()
         .filter(|(rel, _)| rel.ends_with(".py") || rel.ends_with(".pyi"));
     for (n, (rel, text)) in python.enumerate() {
-        lsp.open(&format!("{}/{rel}", uri(&p.dir)), &format!("{text}\n# opened\n"));
+        lsp.open(
+            &format!("{}/{rel}", uri(&p.dir)),
+            &format!("{text}\n# opened\n"),
+        );
         lsp.opened(n + 1);
         let after = lsp.settle();
         let edited = before["edited_reanalyses"].as_u64().unwrap() + 1;
