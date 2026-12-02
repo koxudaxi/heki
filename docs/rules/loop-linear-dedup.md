@@ -69,4 +69,6 @@ def unique(values: list[int]) -> list[int]:
 ## Fix safety
 Proven safe only when the list is an exact builtin list owned by the function, the paired
 `append` is its only change inside the loop (a removal would make the set stale), no other live
-reference could change it, and every element and probe is a hashable builtin scalar.
+reference could change it, and every element and probe is a hashable builtin scalar. A function
+that calls `dir()` without arguments keeps its report without the fix, since the auxiliary set's
+name would be among the names it lists.

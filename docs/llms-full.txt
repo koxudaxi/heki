@@ -5484,7 +5484,9 @@ objects the same way, and ends the same way. Run time, memory, `id()` values, tr
 numbers, and the messages of builtin exceptions are not kept
 (observational equivalence):
 after an `OPT120` fix, `q[0]` of an empty queue still raises `IndexError`, with the message of a
-`deque`.
+`deque`. Nor is the order in which one lookup in a dict or a set compares the value it looks for
+with the stored keys of the same hash. CPython does not define that order, and two equal
+containers can differ in it.
 
 | Obligations | What you get |
 | ----------- | ------------ |
@@ -5533,7 +5535,7 @@ deliberately conservative:
 | Obligation | Why | Example |
 | ---------- | --- | ------- |
 | No type annotation is trusted | a subclass can override `__contains__` or `__add__` | `x: list[int] = WeirdList(...)` is not a list for heki |
-| The object is created in the function and never escapes | heki counts anything it cannot see as shared: parameters, globals, attributes, values passed to unknown functions, names captured by closures | `sink(rows)` inside the loop blocks `rows.append(...)` |
+| The object is created in the function and never escapes | heki counts anything it cannot see as shared: parameters, globals, attributes, values passed to unknown functions, names captured by closures, the subject of a `match` class pattern (the metaclass's `__instancecheck__` receives it) | `sink(rows)` inside the loop blocks `rows.append(...)` |
 | Access is exclusive: no other variable, iterator, or view still refers to the old object after the statement | an in-place update would change what they see | `for v in x: x = x + [v]` ends, but `x.append(v)` would loop forever, so heki reports nothing |
 | Evaluation order and exceptions are kept | a rewrite must not call anything earlier or later | `{**d, f(): g()}` becomes `d.update({f(): g()})`, not `d[f()] = g()`, which would call `g` first |
 | Builtin names are the builtins | the module can rebind them | trusted only while nothing rebinds them: an assignment, a `global` store, `from m import *`, any call of `globals()`, or a module that patches `builtins` (a `.pyi` stub never runs, so its `import builtins` does not count) |
@@ -5606,6 +5608,9 @@ Would fix 1 issue(s) in 1 file(s).
   follows the docstring and `__future__` imports, with the blank lines isort expects.
 - It never goes above a shebang, an encoding declaration, or a `from __future__` import, and only
   imports run before it, so the rewritten function cannot run before `collections` is bound.
+- A module whose body calls `dir()` without arguments (`__all__ = [n for n in dir() if ...]`)
+  gets no new import, since `collections` would be among the names it lists. The fix then needs
+  an import the module already has.
 - An existing `from collections import deque` or `import collections` is reused only when it runs
   unconditionally (not under `if TYPE_CHECKING:`), nothing else binds or deletes the name (no
   other store, no `del` in a function declaring it `global`, no star import that may rebind it),

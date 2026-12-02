@@ -106,7 +106,14 @@ Applied by `heki check --fix` only when proven safe, with the same obligations a
   run). The set form is applied only when every later use of the set just tests it (`x in s`,
   `len(s)`, truthiness, `==` / `!=` with a builtin value); a set that is iterated, converted
   (`sorted(s)`, `list(s)`), formatted, returned, stored, yielded, or passed to other code keeps
-  `s = s | t`. A dict keeps its insertion order either way.
+  `s = s | t`. A dict keeps its insertion order either way;
+- comparing two sets looks up each element of one in the other, and so may `t | s`, `s & t`, and
+  `s - t`, so the `__eq__` of the other set's elements runs in the order of the table of `s`.
+  `s == t` and these operators keep `s = s | t` unless every element of `t` is an `int` /
+  `str` / `bytes` / `bool` / `float`;
+- a `match` statement reads its subject. A sequence pattern (`case []:`) takes the length of
+  the object an alias still holds, and a class pattern (`case C():`) hands the subject to the
+  `__instancecheck__` of the class's metaclass, which may keep it.
 
 ## Options
 - `lint.relax-slowdown-in-tests` (default `true`): skip test code. Set it to `false` to report here too.

@@ -19,7 +19,7 @@ use heki_ast::Span;
 use heki_ir::walk::{self, FnShape};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, Inst, InstKind,
-    IrFunction, ModuleIr, Terminator, UnaryOpKind, VarId,
+    IrFunction, ModuleIr, PatternTest, Terminator, UnaryOpKind, VarId,
 };
 use heki_kb::{EffectiveSoundnessKb, SoundnessParamEffect};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -464,7 +464,7 @@ impl<'a> FnCtx<'a> {
                 }
             }
             for (i, inst) in bb.insts.iter().enumerate() {
-                for op in inst.kind.operands() {
+                for op in f.reads(&inst.kind) {
                     if let Some(u) = uses.get_mut(op.0 as usize) {
                         u.push(UseSite::Inst(bb.id, i));
                     }
@@ -860,6 +860,18 @@ impl<'a> FnCtx<'a> {
                     None => Self::opaque(st, *dst, "constant", span),
                 }
                 self.after_def(st, *dst, span);
+                match self.f.pattern_test(*dst) {
+                    // `isinstance` hands the subject to the `__instancecheck__` of the class's
+                    // metaclass.
+                    Some(PatternTest::Class { subject, .. }) => {
+                        Self::escape_all(st, [subject], span);
+                    }
+                    // A sequence pattern asks an object of unknown type for its length.
+                    Some(PatternTest::Shape { subject, .. }) if Self::is_untracked(st, subject) => {
+                        Self::escape_all(st, [subject], span);
+                    }
+                    _ => {}
+                }
             }
             InstKind::AllocBuiltin { dst, kind, elems } => {
                 let mut kinds = ElemKinds::Known(KindMask::EMPTY);

@@ -60,8 +60,8 @@ impl<'a> Extractor<'a> {
     pub(super) fn only_read_facts(&mut self) {
         let f = self.f;
         let mut patterns: FxHashMap<VarId, ReadKinds> = FxHashMap::default();
-        for &(subject, shape) in &f.pattern_subjects {
-            *patterns.entry(subject).or_default() |= ReadKinds::of_pattern(shape);
+        for p in &f.shape_patterns {
+            *patterns.entry(p.subject).or_default() |= ReadKinds::of_pattern(p.shape);
         }
         let walks = Walks {
             calls_at: self.project_calls.iter().map(|c| (c.at, c)).collect(),

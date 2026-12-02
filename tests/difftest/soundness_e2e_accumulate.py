@@ -764,6 +764,47 @@ def set_subset_test(items):
     return s <= {1, 2, 3}
 
 
+def list_after_match_on_parameter(items, n):
+    """The sequence pattern takes the length of a parameter, which may run its `__len__`."""
+    x = []
+    match items:
+        case []:
+            x = [None]
+    for i in range(n):
+        x = x + [i]
+    return x
+
+
+def set_matched_by_sequence(n):
+    """A set is no sequence: the pattern reads only its type."""
+    s = set()
+    for i in range(n):
+        s = s | {i}
+    match s:
+        case []:
+            return "empty sequence"
+    return len(s)
+
+
+def set_matched_by_class(n):
+    s = set()
+    for i in range(n):
+        s = s | {i}
+    match s:
+        case set():
+            return len(s)
+    return None
+
+
+def set_differenced_with_unknown(items, n):
+    """`s - t` may step through `s` and look each element up in `t`."""
+    t = set(items)
+    s = set()
+    for i in range(n):
+        s = s | {i}
+    return len(s - t)
+
+
 def set_read_in_handler(items):
     s = set()
     try:
@@ -877,6 +918,10 @@ def main() -> int:
             run(set_merged_into_another, items),
             run(set_copied_then_listed, items),
             run(set_subset_test, items),
+            run(list_after_match_on_parameter, items[: n % 2], n),
+            run(set_matched_by_sequence, n),
+            run(set_matched_by_class, n),
+            run(set_differenced_with_unknown, items, n),
             run(set_read_in_handler, [str(i) for i in items] + ["x"][: n % 2]),
             repr(logged),
         ]

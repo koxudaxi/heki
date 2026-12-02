@@ -4,7 +4,7 @@ use crate::{
     A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, ClassPattern, CompareOpKind,
     ConstLiteral, Conversion, DictEntry, FunctionId, FunctionKind, Inst, InstKind, IrFunction,
     LocalAnnotation, LoopBound, LoopCarriedInfo, Mark, ModuleIr, NaturalLoop, ParamInfo, PhiNode,
-    Terminator, UnaryOpKind, VarId,
+    ShapePattern, Terminator, UnaryOpKind, VarId,
 };
 use heki_ast::raw_ast::{self as ast, Expr, Pattern, Stmt};
 use heki_ast::{ParsedModule, Ranged, Span};
@@ -242,7 +242,7 @@ fn release_spare_capacity(f: &mut IrFunction) {
     f.var_names.shrink_to_fit();
     f.captured_vars.shrink_to_fit();
     f.starred.shrink_to_fit();
-    f.pattern_subjects.shrink_to_fit();
+    f.shape_patterns.shrink_to_fit();
     f.str_heads.shrink_to_fit();
     f.str_tails.shrink_to_fit();
     f.class_patterns.shrink_to_fit();
@@ -491,7 +491,7 @@ impl<'a> ModuleLowerer<'a> {
             var_names: Vec::new(),
             captured_vars: Vec::new(),
             starred: Vec::new(),
-            pattern_subjects: Vec::new(),
+            shape_patterns: Vec::new(),
             str_heads: Vec::new(),
             str_tails: Vec::new(),
             class_patterns: Vec::new(),
@@ -803,8 +803,8 @@ struct FnBuilder<'m, 'a> {
     a1_hazards: Vec<A1Hazard>,
     /// `*x` operands of displays and calls (`IrFunction::starred`).
     starred: Vec<(VarId, u32)>,
-    /// `IrFunction::pattern_subjects`.
-    pattern_subjects: Vec<(VarId, crate::PatternShape)>,
+    /// `IrFunction::shape_patterns`.
+    shape_patterns: Vec<ShapePattern>,
     /// The class bases of the function (`ModuleIr::class_bases`).
     class_bases: Vec<(VarId, u32)>,
     /// `IrFunction::str_heads`.
@@ -918,7 +918,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             finished_hints: Vec::new(),
             a1_hazards: Vec::new(),
             starred: Vec::new(),
-            pattern_subjects: Vec::new(),
+            shape_patterns: Vec::new(),
             class_bases: Vec::new(),
             str_heads: Vec::new(),
             str_tails: Vec::new(),
@@ -2819,9 +2819,20 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
 
     /// A test of the subject's shape (its type, length, or keys) the IR does not model: an
     /// opaque value, so both outcomes stay possible.
-    fn structural_test(&mut self, fail: BlockId, span: Span) {
-        let cond = self.emit_const(ConstLiteral::Other, span);
-        self.branch_on_test(cond, fail, span);
+    fn structural_test(
+        &mut self,
+        subject: VarId,
+        shape: crate::PatternShape,
+        fail: BlockId,
+        span: Span,
+    ) {
+        let test = self.emit_const(ConstLiteral::Other, span);
+        self.shape_patterns.push(ShapePattern {
+            test,
+            subject,
+            shape,
+        });
+        self.branch_on_test(test, fail, span);
     }
 
     /// Lower the tests of `pat` against `subject` (PEP 634), going to `fail` when one fails,
@@ -2870,8 +2881,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 self.branch_on_test(cond, fail, span);
             }
             Pattern::MatchSequence(ms) => {
-                (self.pattern_subjects).push((subject, crate::PatternShape::Sequence));
-                self.structural_test(fail, span);
+                self.structural_test(subject, crate::PatternShape::Sequence, fail, span);
                 let star = ms
                     .patterns
                     .iter()
@@ -2894,8 +2904,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 }
             }
             Pattern::MatchMapping(mm) => {
-                (self.pattern_subjects).push((subject, crate::PatternShape::Mapping));
-                self.structural_test(fail, span);
+                self.structural_test(subject, crate::PatternShape::Mapping, fail, span);
                 for (key, sub) in mm.keys.iter().zip(&mm.patterns) {
                     let index = self.lower_expr(key);
                     let value = self.fresh_var(None);
@@ -4206,6 +4215,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.class_bases.clear();
         self.str_heads.clear();
         self.str_tails.clear();
+        self.shape_patterns.clear();
         self.class_patterns.clear();
         self.finally_bodies.clear();
         self.raises.clear();
@@ -4263,6 +4273,13 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     *v = resolve(*v);
                 }
             }
+            for p in &mut self.shape_patterns {
+                p.subject = resolve(p.subject);
+            }
+            for p in &mut self.class_patterns {
+                p.subject = resolve(p.subject);
+                p.class = resolve(p.class);
+            }
         }
 
         let loop_carried =
@@ -4315,7 +4332,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             var_names: self.var_names,
             captured_vars,
             starred: self.starred,
-            pattern_subjects: self.pattern_subjects,
+            shape_patterns: self.shape_patterns,
             str_heads: self.str_heads,
             str_tails: self.str_tails,
             class_patterns: self.class_patterns,

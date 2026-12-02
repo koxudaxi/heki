@@ -102,7 +102,7 @@ impl Liveness {
         let transfer = |i: usize, live_in: &Facts<VarSet>| {
             let bb = f.block(order[i]);
             let (out, at_raise) = exits(live_in, order[i]);
-            let inn = Self::backward(bb, out, &at_raise, bb.insts.len());
+            let inn = Self::backward(f, bb, out, &at_raise, bb.insts.len());
             Some(bb.phis.iter().fold(inn, |mut live, phi| {
                 live.remove(phi.dst);
                 live
@@ -136,6 +136,7 @@ impl Liveness {
     /// Walk the `last` instructions of `bb` backward from its end: `live` is what its normal
     /// successors need, `at_raise` what its handler needs where it may raise.
     fn backward(
+        f: &IrFunction,
         bb: &heki_ir::BasicBlock,
         mut live: VarSet,
         at_raise: &VarSet,
@@ -151,7 +152,7 @@ impl Liveness {
             if let Some(d) = inst.kind.dst() {
                 live.remove(d);
             }
-            for op in inst.kind.operands() {
+            for op in f.reads(&inst.kind) {
                 live.insert(op);
             }
             if inst.kind.may_raise() {
@@ -168,6 +169,7 @@ impl Liveness {
         // The instructions after `idx` run from the end of the block back to `idx + 1`.
         let after = bb.insts.len().saturating_sub(idx + 1);
         Self::backward(
+            f,
             bb,
             self.live_out[bi].clone(),
             &self.live_at_raise[bi],
