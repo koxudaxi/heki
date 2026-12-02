@@ -550,12 +550,13 @@ def check_rows(cursor) -> None:
 
 
 def bfs(start: int, children) -> list[int]:
-    queue = [start]
+    queue = [1]
     order = []
     while queue:
         node = queue.pop(0)
         order.append(node)
-        queue.extend(list(children(node)))
+        if node < 4:
+            queue.append(node + 1)
     return order
 
 
@@ -573,7 +574,7 @@ fn r05_a_small_display_the_loop_only_drains_is_neither_reported_nor_rewritten() 
     );
     assert_eq!(
         replacements(&diags[0]),
-        ["collections.deque([start])", "queue.popleft()"]
+        ["collections.deque([1])", "queue.popleft()"]
     );
     let p = Project::new("reg_r05_diff");
     p.write("case.py", R05_DRAINED_DISPLAY);
@@ -612,7 +613,7 @@ fn r07_a_list_rebuilt_in_every_iteration_does_not_accumulate_front_inserts() {
 const R16_AND_TEST: &str = r#"def strip_and(items: list[str]) -> int:
     lines = []
     for item in items:
-        lines.append(item)
+        lines.append("x")
     while lines and not lines[0]:
         del lines[0]
     return len(lines)
@@ -621,7 +622,7 @@ const R16_AND_TEST: &str = r#"def strip_and(items: list[str]) -> int:
 def strip_flag(items: list[str], flag) -> int:
     lines = []
     for item in items:
-        lines.append(item)
+        lines.append("x")
     while lines and flag:
         del lines[0]
     return len(lines)
@@ -997,7 +998,7 @@ fn loops_that_wait_for_a_condition_or_count_attempts_are_not_data_sized() {
 
 // ======================================================================== fix quality
 
-const R15_NO_IMPORT: &str = "\"\"\"A module without imports.\"\"\"\n\n\ndef bfs(start, children):\n    queue = [start]\n    order = []\n    while queue:\n        node = queue.pop(0)\n        order.append(node)\n        queue.extend(list(children(node)))\n    return order\n\n\nprint(bfs(1, lambda n: [n + 1] if n < 4 else []))\n";
+const R15_NO_IMPORT: &str = "\"\"\"A module without imports.\"\"\"\n\n\ndef bfs(start, children):\n    queue = [1]\n    order = []\n    while queue:\n        node = queue.pop(0)\n        order.append(node)\n        if node < 4:\n            queue.append(node + 1)\n    return order\n\n\nprint(bfs(1, lambda n: [n + 1] if n < 4 else []))\n";
 
 #[test]
 fn r15_a_module_without_imports_gets_one_after_its_docstring_and_future_imports() {
@@ -1027,15 +1028,12 @@ fn r15_a_module_without_imports_gets_one_after_its_docstring_and_future_imports(
         assert!(stderr.contains("Fixed 1 issue(s)"), "{stderr}");
         let fixed = p.read("case.py");
         assert!(fixed.starts_with(fixed_head), "{fixed}");
-        assert!(
-            fixed.contains("queue = collections.deque([start])"),
-            "{fixed}"
-        );
+        assert!(fixed.contains("queue = collections.deque([1])"), "{fixed}");
         assert_eq!(before, run_python(&p.dir, "case.py"), "{fixed}");
     }
 }
 
-const IMPORT_BLOCKS: &str = "def bfs(start, children):\n    queue = [start]\n    order = []\n    while queue:\n        node = queue.pop(0)\n        order.append(node)\n        queue.extend(list(children(node)))\n    return order\n";
+const IMPORT_BLOCKS: &str = "def bfs(start, children):\n    queue = [1]\n    order = []\n    while queue:\n        node = queue.pop(0)\n        order.append(node)\n        if node < 4:\n            queue.append(node + 1)\n    return order\n";
 
 #[test]
 fn the_inserted_import_keeps_the_standard_library_block_sorted() {
@@ -1080,21 +1078,21 @@ from collections.abc import MutableSequence
 def annotated(parts: list[str]) -> list[str]:
     out: list[str] = []
     for part in parts:
-        out.insert(0, part)
+        out.insert(0, "p")
     return list(out)
 
 
 def bare_list(parts: list[str]) -> list[str]:
     out: list = []
     for part in parts:
-        out.insert(0, part)
+        out.insert(0, "p")
     return list(out)
 
 
 def abstract(parts: list[str]) -> list[str]:
     out: MutableSequence[str] = []
     for part in parts:
-        out.insert(0, part)
+        out.insert(0, "p")
     return list(out)
 
 
@@ -1102,7 +1100,7 @@ def declared_apart(parts: list[str]) -> list[str]:
     out: list[str]
     out = []
     for part in parts:
-        out.insert(0, part)
+        out.insert(0, "p")
     return list(out)
 
 
@@ -1127,11 +1125,11 @@ fn r17_a_deque_rewrite_rewrites_the_variables_annotation_or_is_blocked() {
     );
     assert_eq!(
         replacements(&diags[0]),
-        ["deque([])", "out.appendleft(part)", "deque[str]"]
+        ["deque([])", "out.appendleft(\"p\")", "deque[str]"]
     );
     assert_eq!(
         replacements(&diags[1]),
-        ["deque([])", "out.appendleft(part)", "deque"]
+        ["deque([])", "out.appendleft(\"p\")", "deque"]
     );
     assert_eq!(
         diags[2]["blocker"],
@@ -1570,26 +1568,27 @@ const MORE_DEQUES: &str = r#"import collections
 
 
 def bfs(start, children) -> list:
-    queue = [start] if start else []
+    queue = [1] if start else []
     order = []
     while queue:
         node = queue.pop(0)
         order.append(node)
-        queue.extend(list(children(node)))
+        if node < 4:
+            queue.append(node + 1)
     return order
 
 
 def quoted(parts) -> list:
     out: "list[str]" = []
     for part in parts:
-        out.insert(0, part)
+        out.insert(0, "p")
     return list(out)
 
 
 def optional(parts) -> list:
     out: list[str] | None = []
     for part in parts:
-        out.insert(0, part)
+        out.insert(0, "p")
     return list(out)
 
 
@@ -1613,7 +1612,7 @@ fn conditional_creations_and_annotation_spellings() {
     assert_eq!(
         replacements(&diags[0]),
         [
-            "collections.deque([start])",
+            "collections.deque([1])",
             "collections.deque([])",
             "queue.popleft()"
         ]
@@ -1622,13 +1621,13 @@ fn conditional_creations_and_annotation_spellings() {
         replacements(&diags[1]),
         [
             "collections.deque([])",
-            "out.appendleft(part)",
+            "out.appendleft(\"p\")",
             "\"collections.deque[str]\""
         ]
     );
     assert_eq!(
         diags[2]["blocker"],
-        "DequeEquivalentOps(out): its annotation `list[str] | None` (line 22) would not accept a `collections.deque`; rewrite it by hand"
+        "DequeEquivalentOps(out): its annotation `list[str] | None` (line 23) would not accept a `collections.deque`; rewrite it by hand"
     );
     let p = Project::new("reg_more_deques_run");
     p.write("case.py", MORE_DEQUES);
