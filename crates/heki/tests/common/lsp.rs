@@ -177,7 +177,7 @@ impl Lsp {
     /// The first message (backlog first) matching `pred`, which must arrive within [`HANG`]. A
     /// reply comes once the analysis holding the server's state has ended, so a slow analysis
     /// delays it without failing it.
-    fn wait(&mut self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    pub fn wait(&mut self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
         if let Some(i) = self.backlog.iter().position(&pred) {
             return self.backlog.remove(i);
         }

@@ -49,7 +49,7 @@ use tower_lsp::lsp_types::{
     FileChangeType, FileEvent, FileSystemWatcher, GlobPattern, InitializeParams, InitializeResult,
     InitializedParams, MessageType, Registration, SaveOptions, ServerCapabilities, ServerInfo,
     TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions, Url,
+    TextDocumentSyncSaveOptions, Unregistration, Url,
 };
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
@@ -73,6 +73,12 @@ struct State {
     /// The Ratchet baseline the configuration names, as the last load resolved it, also when
     /// that load failed on it: its repair reloads the workspace.
     baseline: Option<PathBuf>,
+    /// The files pulled in with `include`, as the last load resolved them.
+    included: Vec<PathBuf>,
+    /// The paths the client was asked to watch (see [`State::loaded_watch_change`]).
+    watched_loaded: Vec<PathBuf>,
+    /// Workspace folders after the first: one folder is checked per server.
+    unchecked_folders: Vec<String>,
     docs: FxHashMap<PathBuf, Doc>,
     /// Last published heki diagnostics per file (code actions read them).
     diags: FxHashMap<PathBuf, Published>,
@@ -222,6 +228,7 @@ impl State {
         let read = run_reader(&self.docs, &self.deleted);
         let texts = RunTexts::new(&read);
         let loaded = Workspace::load(&opts, &self.selectors, None, Facts::Inspect, &texts);
+        self.included = self.included_config_files();
         self.pending.clear();
         let mut files: BTreeSet<PathBuf> =
             self.docs.keys().chain(self.diags.keys()).cloned().collect();
@@ -361,12 +368,7 @@ impl State {
         let config_root = find_root(workspace_root, workspace_root);
         // A file the configuration includes is part of it, also when the configuration as
         // loaded last was invalid.
-        let included = heki_env::HekiConfig::file_in(&config_root)
-            .map(|main| heki_env::included_files(&main))
-            .unwrap_or_default()
-            .iter()
-            .map(|i| file_path(i))
-            .collect::<Vec<_>>();
+        let included = self.included_config_files();
         let reloads = |p: &Path| {
             CONFIG_FILES.iter().any(|n| config_root.join(n) == p)
                 || included.iter().any(|i| i == p)
@@ -419,6 +421,37 @@ impl State {
     /// `__init__.py`) switched the module layout the workspace was indexed with
     /// (`ModuleLayout`): module names under `src/`, or relative imports climbing to the root,
     /// change with it.
+    /// What the client has to be told so that it watches the baseline the last load named: the
+    /// registration made for another baseline is withdrawn, then the new one is made.
+    fn loaded_watch_change(&mut self) -> Option<(bool, Option<Registration>)> {
+        let loaded: Vec<PathBuf> = self
+            .baseline
+            .iter()
+            .chain(&self.included)
+            .cloned()
+            .collect();
+        if !self.watch_files || self.watched_loaded == loaded {
+            return None;
+        }
+        let withdraw = !self.watched_loaded.is_empty();
+        let register = (!loaded.is_empty()).then(|| loaded_files_registration(&loaded));
+        self.watched_loaded = loaded;
+        Some((withdraw, register))
+    }
+
+    /// The files the main configuration of the workspace pulls in with `include`, at their
+    /// resolved paths, from the file on the disk.
+    fn included_config_files(&self) -> Vec<PathBuf> {
+        let workspace_root = self.root.as_deref().unwrap_or(Path::new("."));
+        let config_root = find_root(workspace_root, workspace_root);
+        heki_env::HekiConfig::file_in(&config_root)
+            .map(|main| heki_env::included_files(&main))
+            .unwrap_or_default()
+            .iter()
+            .map(|i| file_path(i))
+            .collect()
+    }
+
     fn layout_changed(&self) -> bool {
         self.workspace.as_ref().is_some_and(|ws| {
             let gone = |p: &Path| self.deleted.contains(p);
@@ -500,6 +533,45 @@ fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path:
         Some(d) => Source::Text(d.text.clone()),
         None if deleted.contains(path) => Source::Gone,
         None => Source::read(path),
+    }
+}
+
+const LOADED_WATCH_ID: &str = "heki-loaded-files";
+
+/// `path` as a glob that matches only that path: the glob metacharacters of a directory or file
+/// name are put in a character class. The LSP glob syntax (3.17, "Glob Pattern") has no escape
+/// character and uses `/` as its separator, so a `\` is a separator on Windows and becomes `/`,
+/// and elsewhere it is a file-name character, kept in a class like the metacharacters.
+fn literal_glob(path: &str) -> String {
+    literal_glob_for(path, cfg!(windows))
+}
+
+fn literal_glob_for(path: &str, backslash_separates: bool) -> String {
+    path.chars()
+        .map(|c| match c {
+            '\\' if backslash_separates => "/".to_owned(),
+            '\\' | '*' | '?' | '[' | '{' | '}' => format!("[{c}]"),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// `workspace/didChangeWatchedFiles` registration for the files the last load read besides
+/// the project (the baseline, the `include`d files), whatever their names and places.
+fn loaded_files_registration(paths: &[PathBuf]) -> Registration {
+    let options = DidChangeWatchedFilesRegistrationOptions {
+        watchers: paths
+            .iter()
+            .map(|path| FileSystemWatcher {
+                glob_pattern: GlobPattern::String(literal_glob(&path.to_string_lossy())),
+                kind: None,
+            })
+            .collect(),
+    };
+    Registration {
+        id: LOADED_WATCH_ID.into(),
+        method: "workspace/didChangeWatchedFiles".into(),
+        register_options: serde_json::to_value(options).ok(),
     }
 }
 
@@ -597,6 +669,9 @@ pub struct Backend {
     activity: Arc<Activity>,
     /// The client sent `shutdown`: the process exits with 0 (else 1) when the session ends.
     shut_down: Arc<AtomicBool>,
+    /// Held while the client's registration of the baseline is replaced, so that two changes of
+    /// the baseline never interleave their unregister and register requests.
+    loaded_registration: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Backend {
@@ -609,6 +684,7 @@ impl Backend {
             })),
             activity: Arc::default(),
             shut_down: Arc::default(),
+            loaded_registration: Arc::default(),
         }
     }
 
@@ -638,6 +714,32 @@ impl Backend {
             work.0.published.fetch_add(1, Ordering::SeqCst);
         }
         drop(gate);
+    }
+
+    /// Make the client watch the baseline and the `include`d files the last load read. The client's answers are not awaited.
+    fn watch_loaded_files(&self) {
+        let state = self.state.clone();
+        let client = self.client.clone();
+        let one_at_a_time = self.loaded_registration.clone();
+        tokio::spawn(async move {
+            // What to register is decided once the turn comes, from the newest load, so a task
+            // that ran late finds the work done.
+            let _turn = one_at_a_time.lock().await;
+            let change = lock(&state).loaded_watch_change();
+            if let Some((withdraw, register)) = change {
+                if withdraw {
+                    let _ = client
+                        .unregister_capability(vec![Unregistration {
+                            id: LOADED_WATCH_ID.into(),
+                            method: "workspace/didChangeWatchedFiles".into(),
+                        }])
+                        .await;
+                }
+                if let Some(registration) = register {
+                    let _ = client.register_capability(vec![registration]).await;
+                }
+            }
+        });
     }
 
     /// Run the analysis `f` on the state in a blocking task, once the analyses asked for before
@@ -703,6 +805,9 @@ impl LanguageServer for Backend {
             .and_then(|u| u.to_file_path().ok())
             .or_else(|| std::env::current_dir().ok())
             .map(|dir| folder_path(&dir));
+        let unchecked_folders = (params.workspace_folders.iter().flatten().skip(1))
+            .map(|f| f.name.clone())
+            .collect();
         let workspace = params.capabilities.workspace;
         let watch_files = workspace
             .as_ref()
@@ -715,6 +820,7 @@ impl LanguageServer for Backend {
             .unwrap_or(false);
         let mut st = lock(&self.state);
         st.root = root;
+        st.unchecked_folders = unchecked_folders;
         st.watch_files = watch_files;
         st.versioned_edits = versioned_edits;
         drop(st);
@@ -775,6 +881,18 @@ impl LanguageServer for Backend {
                 .await;
         }
         Self::send(&work, &self.client, gate, pubs, errors).await;
+        self.watch_loaded_files();
+        let unchecked = lock(&self.state).unchecked_folders.join(", ");
+        if !unchecked.is_empty() {
+            self.client
+                .show_message(
+                    MessageType::WARNING,
+                    format!(
+                        "heki checks the first workspace folder only; not checked: {unchecked}"
+                    ),
+                )
+                .await;
+        }
     }
 
     async fn shutdown(&self) -> RpcResult<()> {
@@ -888,6 +1006,7 @@ impl LanguageServer for Backend {
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
+        self.watch_loaded_files();
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
@@ -1035,4 +1154,30 @@ pub fn run_stdio(selectors: Selectors, thread_stack: Option<usize>) -> std::io::
     // Neither the blocking thread reading stdin nor an analysis in flight is waited for.
     runtime.shutdown_background();
     Ok(shut_down)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::literal_glob_for;
+
+    #[test]
+    fn literal_glob_keeps_a_backslash_where_it_is_a_name_character() {
+        for (path, want) in [
+            ("/p/a.toml", "/p/a.toml"),
+            ("/p/we\\ird.toml", "/p/we[\\]ird.toml"),
+            ("/p/a*b?[c]{d}", "/p/a[*]b[?][[]c][{]d[}]"),
+        ] {
+            assert_eq!(literal_glob_for(path, false), want);
+        }
+    }
+
+    #[test]
+    fn literal_glob_turns_a_backslash_into_a_separator_where_it_separates() {
+        for (path, want) in [
+            ("C:\\p\\a.toml", "C:/p/a.toml"),
+            ("C:\\p\\a*b.toml", "C:/p/a[*]b.toml"),
+        ] {
+            assert_eq!(literal_glob_for(path, true), want);
+        }
+    }
 }
