@@ -667,7 +667,14 @@ fn github_output_never_lets_project_text_start_a_log_line() {
     p.write("bad\n::error file=a.py::forged.py", "def f(:\n");
     let (code, stdout, stderr) = p.heki(&["--baseline", "b.toml", "--output-format", "github"]);
     assert_eq!(code, 2, "{stderr}");
-    assert!(stdout.is_empty(), "{stdout}");
+    // The syntax error is one annotation, with the forged text of its path escaped inside it.
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(
+        stdout.starts_with(
+            "::error file=bad%0A%3A%3Aerror file=a.py%3A%3Aforged.py,line=1,col=7,title=heki::syntax error"
+        ),
+        "{stdout}"
+    );
     // The stale entry's note and the syntax error's header both stay on one line each.
     assert!(stderr.lines().all(|l| !l.starts_with("::")), "{stderr}");
     assert!(

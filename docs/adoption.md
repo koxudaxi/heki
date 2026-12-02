@@ -556,8 +556,9 @@ the run now.
 
     ```yaml
     # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.14.2 check --output-format sarif > heki.sarif || test "$?" -eq 1
+    - run: uvx heki==0.14.2 check --output-format sarif > heki.sarif
     - uses: github/codeql-action/upload-sarif@v4
+      if: always()
       with:
         sarif_file: heki.sarif
     ```
@@ -565,6 +566,9 @@ the run now.
 Each annotation is one workflow command at the reported location: its title names the rule
 (`heki EFF101`, `heki EFF101 (heuristic)` for a heuristic report), and its body is the message followed by one
 `related: <path>:<line>:<col>: <message>` line per related location (the hops of a call chain, in order).
+A configuration or baseline entry a setting judges is an annotation at the entry, titled by the
+setting (`heki unmatched-contract-entries`), and a file heki could not read or parse is an `error`
+annotation titled `heki`.
 
 The level of an annotation says whether its report fails the run. A report that fails it keeps
 its severity, `error` or `warning`; one that does not is a `warning`, so an annotation reads as
@@ -580,10 +584,9 @@ In GitHub Actions (`GITHUB_ACTIONS=true`), `heki check` writes these annotations
 `--output-format github`. To keep the text output there, pass `--output-format full`, or set
 `HEKI_OUTPUT_FORMAT` (any format) in the job's `env`: it applies whenever the option is not given.
 
-One run is enough: the annotations step fails the job on what fails the run. A run prints one
-output format, so a job that also keeps code-scanning alerts runs heki twice: the annotations
-step is the one that fails the job, and the SARIF step, which keeps the step green on findings,
-uploads them.
+One run is enough with either format: the heki step fails the job on what fails the run. With
+SARIF, the upload step runs after a failed heki step too (`if: always()`), so the alerts of a
+failing run are uploaded as well.
 
 On a pull request, a project with old findings can report only what the change touches, as the
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
@@ -625,12 +628,17 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 
 With SARIF:
 
-- findings become code-scanning alerts, warnings included, and keep the step green (exit code
-  `1` when one fails the run);
+- findings become code-scanning alerts, warnings included; one that fails the run (exit code
+  `1`) fails the step, and the upload still runs;
 - a configuration, read, or syntax error (exit code `2`) still fails the step; a file heki could
   not read or parse is an `error` notification of the run
   (`invocations[0].toolExecutionNotifications`, with `executionSuccessful: false`), and the
   results of the other files are kept;
+- a configuration or baseline entry a setting judges (an unmatched contract entry under
+  `unmatched-contract-entries`, an unused allowance, a baseline entry that matched no report) is a
+  notification of the run at the entry (`invocations[0].toolConfigurationNotifications`, the
+  setting as `descriptor.id`); an `error` one fails the step (exit code `1`), and the run reads
+  `executionSuccessful: false`;
 - results carry the message, the location, the call chain (`relatedLocations`), and the help
   (`properties.help`; SARIF's `rules[].help` is one text per rule, and a report's help can name
   the object it is about).
