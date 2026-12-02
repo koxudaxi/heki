@@ -2303,6 +2303,8 @@ import subprocess
 async def tn_no_host():
     socket.getaddrinfo(None, 8080, socket.AF_INET, socket.SOCK_STREAM, 0, socket.AI_PASSIVE)
     socket.getaddrinfo(host=None, port=80)
+    socket.getaddrinfo(None, "8080")
+    socket.getaddrinfo(None, None)
 
 
 async def tp_zero_timeout(child: subprocess.Popen):
@@ -2323,25 +2325,40 @@ async def tp_no_timeout(child: subprocess.Popen):
 
 async def tp_timeout(child: subprocess.Popen):
     child.communicate(timeout=5)
+
+
+async def tp_service_name():
+    socket.getaddrinfo(None, "http")
+
+
+async def tp_unknown_port(port):
+    socket.getaddrinfo(None, port)
 "#,
             "EFF101",
         ),
         vec![
             d(
-                11,
+                13,
                 "EFF101 [heuristic]",
                 "tp_zero_timeout",
                 "subprocess.Popen.communicate"
             ),
-            d(15, "EFF101 [heuristic]", "tp_host", "socket.getaddrinfo"),
-            d(19, "EFF101", "tp_name", "socket.getaddrinfo"),
+            d(17, "EFF101 [heuristic]", "tp_host", "socket.getaddrinfo"),
+            d(21, "EFF101", "tp_name", "socket.getaddrinfo"),
             d(
-                23,
+                25,
                 "EFF101",
                 "tp_no_timeout",
                 "subprocess.Popen.communicate"
             ),
-            d(27, "EFF101", "tp_timeout", "subprocess.Popen.communicate"),
+            d(29, "EFF101", "tp_timeout", "subprocess.Popen.communicate"),
+            d(33, "EFF101", "tp_service_name", "socket.getaddrinfo"),
+            d(
+                37,
+                "EFF101 [heuristic]",
+                "tp_unknown_port",
+                "socket.getaddrinfo"
+            ),
         ]
     );
 }

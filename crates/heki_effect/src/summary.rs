@@ -11325,16 +11325,20 @@ impl<'a> Extractor<'a> {
         passed: Passed<'_>,
         effects: &BTreeSet<ExecEffectKind>,
     ) -> u16 {
-        let from_caller = entry.cases.iter().any(|c| {
-            passed.var((c.arg, c.param.as_deref())).is_some_and(|v| {
-                resolver::from_parameter(
-                    &|d| self.defs.get(&d).copied(),
-                    &|x, next| self.phi_inputs(x, next),
-                    &|x| self.is_param(x),
-                    v,
-                )
-            })
-        });
+        let from_caller = entry
+            .cases
+            .iter()
+            .flat_map(|c| std::iter::once(c).chain(c.also.as_deref()))
+            .any(|c| {
+                passed.var((c.arg, c.param.as_deref())).is_some_and(|v| {
+                    resolver::from_parameter(
+                        &|d| self.defs.get(&d).copied(),
+                        &|x, next| self.phi_inputs(x, next),
+                        &|x| self.is_param(x),
+                        v,
+                    )
+                })
+            });
         if from_caller {
             return 0;
         }
