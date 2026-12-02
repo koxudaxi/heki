@@ -63,6 +63,11 @@ Its premises, each established or no report:
   PEP 503 normalizes them (`ruamel.yaml` is `ruamel-yaml`). The project declares at least one of
   them, and each one it declares is in no dependency and no extra. The project's own name in a
   group or an extra (`dev = ["acme[test]"]`) adds that extra, no distribution.
+- **Markers**: a runtime dependency (`[project] dependencies` or an extra) whose
+  `python_version` or `python_full_version` marker is false on every Python `requires-python`
+  admits (`typing-extensions; python_version < '3.12'` with `requires-python = ">=3.12"`) installs
+  nothing there, so it does not count as declared. A marker that holds on some supported Python,
+  that depends on anything else (`sys_platform`), or that heki cannot decide, still counts.
 - **No copy**: without `module-distributions`, the project holds no module or package (a
   namespace package too) of the imported module's top-level name in a directory without
   `__init__.py` (`setuptools/_vendor/`), which a `sys.path` entry the code adds may name: the

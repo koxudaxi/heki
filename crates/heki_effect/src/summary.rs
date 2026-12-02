@@ -1728,7 +1728,8 @@ impl<'a> Extractor<'a> {
             unawaited: Vec::new(),
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
-        ex.special_methods = contracts.is_some_and(|c| c.special_method_calls());
+        ex.special_methods =
+            opt_in.special_methods || contracts.is_some_and(|c| c.special_method_calls());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects()) && !f.params.is_empty();
         ex.track = ex.ownership && (ex.may_construct() || handed);
         ex.build_same_objects();
@@ -2780,21 +2781,15 @@ impl<'a> Extractor<'a> {
         if !self.cx.runs_on_every_class(self.val(value), name, &callee) {
             return None;
         }
-        // A keyword binds the parameter where no position does, if it names it in every callee
-        // (a `**` mapping could bind it only where no written keyword does).
-        let keyword = || {
-            kwargs.iter().find_map(|(name, v)| {
-                let name = name.as_deref()?;
-                (decls.iter())
-                    .all(|(decl, param)| decl.keyword_param(name) == Some(usize::from(*param)))
-                    .then_some(*v)
-            })
-        };
+        // A keyword binds the parameter if it names it in every callee.
         let holder = match position {
             None => recv?,
-            Some(i) if i < args.len() && star_from.is_none_or(|s| i < usize::from(s)) => args[i],
-            Some(_) if star_from.is_none() => keyword()?,
-            Some(_) => return None,
+            Some(i) => {
+                crate::infer::Passed::new(args, kwargs, star_from).bound_argument(i, |name| {
+                    (decls.iter())
+                        .all(|(decl, param)| decl.keyword_param(name) == Some(usize::from(*param)))
+                })?
+            }
         };
         Some((dst, holder, attr.map(str::to_owned)))
     }
@@ -11327,16 +11322,21 @@ impl<'a> Extractor<'a> {
         effects: &BTreeSet<ExecEffectKind>,
     ) -> u16 {
         let deciding = |c: &&heki_kb::ArgCase| c.effects.is_some() || c.emits.is_some();
-        let from_caller = entry.cases.iter().filter(deciding).any(|c| {
-            passed.var((c.arg, c.param.as_deref())).is_some_and(|v| {
-                resolver::from_parameter(
-                    &|d| self.defs.get(&d).copied(),
-                    &|x, next| self.phi_inputs(x, next),
-                    &|x| self.is_param(x),
-                    v,
-                )
-            })
-        });
+        let from_caller = entry
+            .cases
+            .iter()
+            .filter(deciding)
+            .flat_map(|c| std::iter::once(c).chain(c.also.as_deref()))
+            .any(|c| {
+                passed.var((c.arg, c.param.as_deref())).is_some_and(|v| {
+                    resolver::from_parameter(
+                        &|d| self.defs.get(&d).copied(),
+                        &|x, next| self.phi_inputs(x, next),
+                        &|x| self.is_param(x),
+                        v,
+                    )
+                })
+            });
         if from_caller {
             return 0;
         }
@@ -11344,6 +11344,23 @@ impl<'a> Extractor<'a> {
             .iter()
             .filter(|e| on_every_call(entry.emits_in(case), **e))
             .fold(0, |mask, e| mask | crate::effect_bit(*e))
+    }
+
+    /// A case of a catalog entry with its tests only ([`crate::ValueTest::Cases`]), and what
+    /// the call passes as the `uri` the case reads.
+    fn case_tests(
+        &self,
+        case: &heki_kb::ArgCase,
+        passed: &Passed<'_>,
+    ) -> (heki_kb::ArgCase, heki_kb::sqlite::UriFlag) {
+        let uri = case.uri_flag(|i, k| passed.fact((i, k), |v| self.arg_fact(v)));
+        let tests = heki_kb::ArgCase {
+            effects: None,
+            return_type: None,
+            emits: None,
+            ..case.clone()
+        };
+        (tests, uri)
     }
 
     /// The effects of a call of `entry` (`symbol`) that selects no case which the call has on
@@ -11380,16 +11397,19 @@ impl<'a> Extractor<'a> {
             };
             let test = if let Some(param) = argument {
                 let otherwise = waits(None);
-                let mut cases: Vec<(heki_kb::ArgCase, bool)> = entry
+                let mut cases: Vec<_> = entry
                     .cases
                     .iter()
-                    .map(|c| (case_tests(c), waits(Some(c))))
+                    .map(|c| {
+                        let (tests, uri) = self.case_tests(c, &passed);
+                        (tests, uri, waits(Some(c)))
+                    })
                     .collect();
                 // Cases after the last one deciding otherwise than passing none give the same.
-                while cases.last().is_some_and(|(_, w)| *w == otherwise) {
+                while cases.last().is_some_and(|(_, _, w)| *w == otherwise) {
                     cases.pop();
                 }
-                let some = otherwise || cases.iter().any(|(_, w)| *w);
+                let some = otherwise || cases.iter().any(|(_, _, w)| *w);
                 some.then_some((param, crate::ValueTest::Cases { cases, otherwise }))
             } else if let Some((param, library, methods)) = &receiver {
                 let kb = self.cx.kb;
@@ -11513,13 +11533,16 @@ impl<'a> Extractor<'a> {
             .and_then(|v| self.own_param(v))
         {
             for &e in effects {
-                let mut cases: Vec<(heki_kb::ArgCase, bool)> = entry
+                let mut cases: Vec<_> = entry
                     .cases
                     .iter()
-                    .map(|c| (case_tests(c), entry.effects_in(Some(c)).contains(&e)))
+                    .map(|c| {
+                        let (tests, uri) = self.case_tests(c, &passed);
+                        (tests, uri, entry.effects_in(Some(c)).contains(&e))
+                    })
                     .collect();
                 // Cases after the last one without the effect give what passing none does.
-                while cases.last().is_some_and(|(_, keeps)| *keeps) {
+                while cases.last().is_some_and(|(_, _, keeps)| *keeps) {
                     cases.pop();
                 }
                 if !cases.is_empty() {
@@ -11651,16 +11674,6 @@ fn on_every_call(emits: heki_kb::Emits, e: ExecEffectKind) -> bool {
         heki_kb::Emits::MayAvoidTheFileSystem => e != ExecEffectKind::BlockingFs,
         heki_kb::Emits::UnlessConfiguredOtherwise => false,
         _ => !matches!(e, ExecEffectKind::BlockingDb | ExecEffectKind::DbQuery),
-    }
-}
-
-/// A case of a catalog entry with its tests only ([`crate::ValueTest::Cases`]).
-fn case_tests(case: &heki_kb::ArgCase) -> heki_kb::ArgCase {
-    heki_kb::ArgCase {
-        effects: None,
-        return_type: None,
-        emits: None,
-        ..case.clone()
     }
 }
 

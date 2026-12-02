@@ -65,6 +65,14 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "subprocess.Popen.communicate"
 effects = ["blocking_subprocess"]
+# A zero timeout returns or raises `TimeoutExpired` at once when the child has no data to send,
+# but not always: on POSIX `_communicate` calls `self.stdin.flush()` before it checks the
+# deadline (CPython Lib/subprocess.py, `Popen._communicate`), and that flush blocks while the
+# child's stdin pipe is full. heki keeps no fact about a pipe, so the zero-timeout call is a
+# heuristic wait: `emits = "unless-configured-otherwise"` allows heuristic reports only.
+cases = [
+    { arg = 1, param = "timeout", equals = 0, emits = "unless-configured-otherwise" },
+]
 opaque_to_layer3 = true
 
 # --- Blocking filesystem (EFF105, opt-in) ---
@@ -1932,6 +1940,12 @@ effects = ["blocking_net"]
 cases = [
     { arg = 0, param = "host", numeric_address = true, effects = [] },
     { arg = 0, param = "host", one_of = ["localhost"], effects = [] },
+    # No host and a port that is a number or `None`: `getaddrinfo` builds the wildcard
+    # (`AI_PASSIVE`) or loopback address without asking a resolver (RFC 3493 section 6.1; CPython
+    # `socket_getaddrinfo` passes a NULL node). A service name goes through `getservbyname`, which
+    # can be a network lookup (NIS, LDAP), so a name or an unknown port keeps the wait.
+    { arg = 0, param = "host", instance_of = ["builtins.NoneType"], also = { arg = 1, param = "port", numeric = true }, effects = [] },
+    { arg = 0, param = "host", instance_of = ["builtins.NoneType"], also = { arg = 1, param = "port", instance_of = ["builtins.NoneType"] }, effects = [] },
     { arg = 5, param = "flags", flag = ["socket.AI_NUMERICHOST", "socket.AddressInfo.AI_NUMERICHOST"], effects = [] },
 ]
 opaque_to_layer3 = true
@@ -2925,17 +2939,16 @@ opaque_to_layer3 = true
 symbol = "sqlite3.connect"
 effects = ["blocking_db", "unpooled_client_alloc"]
 # A connection waits on a file only when heki establishes that the argument names one (a
-# literal or a constant without an in-memory form, or a path built from such parts); an
+# literal or a constant SQLite opens as a file, by its URI rules when `uri=True` or the name
+# is a `file:` URI, or a path built from parts that name files by themselves); an
 # in-memory database is opened without I/O, and its statements run without waiting. Any other
 # argument (a parameter, an f-string, an environment lookup) may be in memory: such a
 # connection, like one only an annotation names (`sqlite3.Connection`), may not wait.
 return_type = "sqlite3.Connection"
 emits = "if-on-disk"
 cases = [
-    { arg = 0, param = "database", one_of = [":memory:"], effects = ["unpooled_client_alloc"], return_type = 'sqlite3.connect(":memory:")' },
-    { arg = 0, param = "database", prefix = ["file::memory:"], effects = ["unpooled_client_alloc"], return_type = 'sqlite3.connect(":memory:")' },
-    { arg = 0, param = "database", contains = ["mode=memory"], effects = ["unpooled_client_alloc"], return_type = 'sqlite3.connect(":memory:")' },
-    { arg = 0, param = "database", names_file = true, return_type = "sqlite3.connect(file)", emits = "always" },
+    { arg = 0, param = "database", sqlite_database = "memory", uri = "uri", effects = ["unpooled_client_alloc"], return_type = 'sqlite3.connect(":memory:")' },
+    { arg = 0, param = "database", sqlite_database = "disk", uri = "uri", return_type = "sqlite3.connect(file)", emits = "always" },
 ]
 exit_suppresses = false
 opaque_to_layer3 = true

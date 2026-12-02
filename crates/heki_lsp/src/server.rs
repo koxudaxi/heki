@@ -32,8 +32,10 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::ModuleLayout;
 use heki_env::Explain as _;
 use heki_rules::project::{Facts, IGNORE_FILES, ProjectOptions, canonical, find_root};
+use heki_rules::{FileText, RunTexts};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -48,7 +50,7 @@ use tower_lsp::lsp_types::{
     FileChangeType, FileEvent, FileSystemWatcher, GlobPattern, InitializeParams, InitializeResult,
     InitializedParams, MessageType, Registration, SaveOptions, ServerCapabilities, ServerInfo,
     TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions, Url,
+    TextDocumentSyncSaveOptions, Unregistration, Url,
 };
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
@@ -72,6 +74,12 @@ struct State {
     /// The Ratchet baseline the configuration names, as the last load resolved it, also when
     /// that load failed on it: its repair reloads the workspace.
     baseline: Option<PathBuf>,
+    /// The files pulled in with `include`, as the last load resolved them.
+    included: Vec<PathBuf>,
+    /// The paths the client was asked to watch (see [`State::loaded_watch_change`]).
+    watched_loaded: Vec<PathBuf>,
+    /// Workspace folders after the first: one folder is checked per server.
+    unchecked_folders: Vec<String>,
     docs: FxHashMap<PathBuf, Doc>,
     /// Last published heki diagnostics per file (code actions read them).
     diags: FxHashMap<PathBuf, Published>,
@@ -189,46 +197,7 @@ impl State {
     }
 
     fn text_of(&self, path: &Path) -> Option<String> {
-        match self.source_of(path) {
-            Source::Text(text) => Some(text),
-            Source::Unreadable(_) | Source::Gone => None,
-        }
-    }
-
-    fn uri_of(&self, path: &Path) -> Option<Url> {
-        match self.docs.get(path) {
-            Some(d) => Some(d.uri.clone()),
-            None => Url::from_file_path(path).ok(),
-        }
-    }
-
-    fn publish_for(&mut self, path: &Path, mut diags: Vec<Diagnostic>) -> Option<Publish> {
-        let uri = self.uri_of(path)?;
-        // Per file: the document always shows its own boundaries (docs/lsp.md).
-        heki_rules::fold_root_causes(&mut diags);
-        // Positions are converted with the text; a file without diagnostics needs none (it may
-        // be gone).
-        let text = if diags.is_empty() {
-            String::new()
-        } else {
-            self.text_of(path)?
-        };
-        let lines = LineIndex::from_source(&text);
-        let lsp = diags
-            .iter()
-            .map(|d| convert::diagnostic(d, &text, &lines, &|p| self.text_of(p)))
-            .collect();
-        // Analyses run on the documents as they are under the state lock, so the version now
-        // is the version analyzed.
-        let version = self.docs.get(path).map(|d| d.version);
-        self.diags
-            .insert(path.to_path_buf(), Published { version, diags });
-        Some(Publish {
-            path: path.to_path_buf(),
-            uri,
-            diagnostics: lsp,
-            version,
-        })
+        self.source_of(path).text()
     }
 
     /// Index the workspace (again, when the configuration or an ignore file changed), then
@@ -257,7 +226,10 @@ impl State {
             removed: Some(&removed),
             ..ProjectOptions::default()
         };
-        let loaded = Workspace::load(&opts, &self.selectors, None, Facts::Inspect);
+        let read = run_reader(&self.docs, &self.deleted);
+        let texts = RunTexts::new(&read);
+        let loaded = Workspace::load(&opts, &self.selectors, None, Facts::Inspect, &texts);
+        self.included = self.included_config_files();
         self.pending.clear();
         let mut files: BTreeSet<PathBuf> =
             self.docs.keys().chain(self.diags.keys()).cloned().collect();
@@ -270,7 +242,10 @@ impl State {
             Err(e) => {
                 self.workspace = None;
                 self.baseline = e.baseline_path();
-                let pubs = files.iter().filter_map(|p| self.clear(p)).collect();
+                let pubs = files
+                    .iter()
+                    .filter_map(|p| clear(&mut self.diags, &self.docs, p))
+                    .collect();
                 // What `heki check` prints for the same configuration.
                 let problem = e.explain().locate(opts.config_file().as_deref());
                 let text = heki_diagnostics::render_problem(
@@ -288,8 +263,10 @@ impl State {
         let checked: Vec<(PathBuf, Vec<Diagnostic>)> = files
             .into_iter()
             .map(|p| {
-                let diags = match self.text_of(&p) {
-                    Some(text) if ws.accepts(&p) => ws.diagnose(&p, &text).unwrap_or_default(),
+                let diags = match texts.get(&p) {
+                    Some(file) if ws.accepts(&p) => {
+                        ws.diagnose(&p, &file.text, &texts).unwrap_or_default()
+                    }
                     _ => Vec::new(),
                 };
                 (p, diags)
@@ -299,36 +276,36 @@ impl State {
         self.workspace = Some(ws);
         let pubs = checked
             .into_iter()
-            .filter_map(|(p, diags)| self.publish_for(&p, diags))
+            .filter_map(|(p, diags)| publish(&mut self.diags, &self.docs, &texts, &p, diags))
             .collect();
         (pubs, errors, Some(n))
     }
 
-    /// Empty diagnostics for a file that left the project.
-    fn clear(&mut self, path: &Path) -> Option<Publish> {
-        self.diags.remove(path);
-        Some(Publish {
-            uri: self.uri_of(path)?,
-            path: path.to_path_buf(),
-            diagnostics: Vec::new(),
-            version: None,
-        })
-    }
-
     /// Re-analyze one document (or saved file) and queue the files it affects.
     fn reanalyze(&mut self, path: &Path, text: &str) -> (Option<Publish>, Option<String>) {
+        let read = run_reader(&self.docs, &self.deleted);
+        let texts = RunTexts::new(&read);
         let Some(ws) = self.workspace.as_mut() else {
             return (None, None);
         };
         if !ws.accepts(path) {
-            return (self.publish_for(path, Vec::new()), None);
+            return (
+                publish(&mut self.diags, &self.docs, &texts, path, Vec::new()),
+                None,
+            );
         }
-        let outcome = ws.edit(path, text);
+        let outcome = ws.edit(path, text, &texts);
         // Analyzed against the current index: no queued re-analysis of it is left to do.
         self.pending.remove(path);
         self.pending.extend(outcome.affected);
         (
-            self.publish_for(path, outcome.diagnostics),
+            publish(
+                &mut self.diags,
+                &self.docs,
+                &texts,
+                path,
+                outcome.diagnostics,
+            ),
             outcome.error.as_ref().map(ToString::to_string),
         )
     }
@@ -345,15 +322,23 @@ impl State {
             .as_mut()
             .expect("files are queued only by an analysis of the loaded workspace");
         let (docs, deleted) = (&self.docs, &self.deleted);
-        let results = ws.refresh_all(pending, &|p| source_of(docs, deleted, p));
+        let read = run_reader(docs, deleted);
+        let texts = RunTexts::new(&read);
+        let results = ws.refresh_all(pending, &|p| source_of(docs, deleted, p), &texts);
         let (mut pubs, mut errors) = (Vec::new(), Vec::new());
         for (path, outcome) in results {
             match outcome {
                 Some(outcome) => {
                     errors.extend(outcome.error.as_ref().map(ToString::to_string));
-                    pubs.extend(self.publish_for(&path, outcome.diagnostics));
+                    pubs.extend(publish(
+                        &mut self.diags,
+                        docs,
+                        &texts,
+                        &path,
+                        outcome.diagnostics,
+                    ));
                 }
-                None => pubs.extend(self.clear(&path)),
+                None => pubs.extend(clear(&mut self.diags, docs, &path)),
             }
         }
         (pubs, errors)
@@ -384,12 +369,7 @@ impl State {
         let config_root = find_root(workspace_root, workspace_root);
         // A file the configuration includes is part of it, also when the configuration as
         // loaded last was invalid.
-        let included = heki_env::HekiConfig::file_in(&config_root)
-            .map(|main| heki_env::included_files(&main))
-            .unwrap_or_default()
-            .iter()
-            .map(|i| file_path(i))
-            .collect::<Vec<_>>();
+        let included = self.included_config_files();
         let reloads = |p: &Path| {
             CONFIG_FILES.iter().any(|n| config_root.join(n) == p)
                 || included.iter().any(|i| i == p)
@@ -419,14 +399,16 @@ impl State {
                     errors.extend(e);
                 }
                 gone_or_unreadable => {
+                    let read = run_reader(&self.docs, &self.deleted);
+                    let texts = RunTexts::new(&read);
                     let ws = self.workspace.as_mut().expect("checked above");
                     let affected = match gone_or_unreadable {
-                        Source::Gone => ws.remove(&path),
-                        _ => ws.unreadable(&path),
+                        Source::Gone => ws.remove(&path, &texts),
+                        _ => ws.unreadable(&path, &texts),
                     };
                     self.pending.extend(affected);
                     self.pending.remove(&path);
-                    pubs.extend(self.clear(&path));
+                    pubs.extend(clear(&mut self.diags, &self.docs, &path));
                 }
             }
         }
@@ -440,6 +422,37 @@ impl State {
     /// `__init__.py`) switched the module layout the workspace was indexed with
     /// (`ModuleLayout`): module names under `src/`, or relative imports climbing to the root,
     /// change with it.
+    /// What the client has to be told so that it watches the baseline the last load named: the
+    /// registration made for another baseline is withdrawn, then the new one is made.
+    fn loaded_watch_change(&mut self) -> Option<(bool, Option<Registration>)> {
+        let loaded: Vec<PathBuf> = self
+            .baseline
+            .iter()
+            .chain(&self.included)
+            .cloned()
+            .collect();
+        if !self.watch_files || self.watched_loaded == loaded {
+            return None;
+        }
+        let withdraw = !self.watched_loaded.is_empty();
+        let register = (!loaded.is_empty()).then(|| loaded_files_registration(&loaded));
+        self.watched_loaded = loaded;
+        Some((withdraw, register))
+    }
+
+    /// The files the main configuration of the workspace pulls in with `include`, at their
+    /// resolved paths, from the file on the disk.
+    fn included_config_files(&self) -> Vec<PathBuf> {
+        let workspace_root = self.root.as_deref().unwrap_or(Path::new("."));
+        let config_root = find_root(workspace_root, workspace_root);
+        heki_env::HekiConfig::file_in(&config_root)
+            .map(|main| heki_env::included_files(&main))
+            .unwrap_or_default()
+            .iter()
+            .map(|i| file_path(i))
+            .collect()
+    }
+
     fn layout_changed(&self) -> bool {
         self.workspace.as_ref().is_some_and(|ws| {
             let gone = |p: &Path| self.deleted.contains(p);
@@ -466,22 +479,27 @@ impl State {
         };
         let indexed = self.workspace.as_ref().is_some_and(|ws| ws.accepts(path));
         if text.is_some() && differs && indexed {
-            let ws = self.workspace.as_mut().expect("checked above");
-            match disk {
-                Source::Text(on_disk) => {
-                    let outcome = ws.edit(path, &on_disk);
-                    self.pending.remove(path);
-                    self.pending.extend(outcome.affected);
-                    errors.extend(outcome.error.as_ref().map(ToString::to_string));
-                }
-                Source::Unreadable(_) => {
-                    let affected = ws.unreadable(path);
-                    self.pending.extend(affected);
-                }
-                Source::Gone => {
-                    let affected = ws.remove(path);
-                    self.pending.extend(affected);
-                    self.pending.remove(path);
+            // The run ends before the re-analyses it queued.
+            {
+                let read = run_reader(&self.docs, &self.deleted);
+                let texts = RunTexts::new(&read);
+                let ws = self.workspace.as_mut().expect("checked above");
+                match disk {
+                    Source::Text(on_disk) => {
+                        let outcome = ws.edit(path, &on_disk, &texts);
+                        self.pending.remove(path);
+                        self.pending.extend(outcome.affected);
+                        errors.extend(outcome.error.as_ref().map(ToString::to_string));
+                    }
+                    Source::Unreadable(_) => {
+                        let affected = ws.unreadable(path, &texts);
+                        self.pending.extend(affected);
+                    }
+                    Source::Gone => {
+                        let affected = ws.remove(path, &texts);
+                        self.pending.extend(affected);
+                        self.pending.remove(path);
+                    }
                 }
             }
             let (more, more_errors) = self.flush_pending();
@@ -504,10 +522,7 @@ impl State {
 fn related_text(texts: &FxHashMap<PathBuf, Option<String>>, path: &Path) -> Option<String> {
     match texts.get(path) {
         Some(text) => text.clone(),
-        None => match Source::read(path) {
-            Source::Text(text) => Some(text),
-            Source::Unreadable(_) | Source::Gone => None,
-        },
+        None => Source::read(path).text(),
     }
 }
 
@@ -520,6 +535,111 @@ fn source_of(docs: &FxHashMap<PathBuf, Doc>, deleted: &FxHashSet<PathBuf>, path:
         None if deleted.contains(path) => Source::Gone,
         None => Source::read(path),
     }
+}
+
+const LOADED_WATCH_ID: &str = "heki-loaded-files";
+
+/// `path` as a glob that matches only that path: the glob metacharacters of a directory or file
+/// name are put in a character class. The LSP glob syntax (3.17, "Glob Pattern") has no escape
+/// character and uses `/` as its separator, so a `\` is a separator on Windows and becomes `/`,
+/// and elsewhere it is a file-name character, kept in a class like the metacharacters.
+fn literal_glob(path: &str) -> String {
+    literal_glob_for(path, cfg!(windows))
+}
+
+fn literal_glob_for(path: &str, backslash_separates: bool) -> String {
+    path.chars()
+        .map(|c| match c {
+            '\\' if backslash_separates => "/".to_owned(),
+            '\\' | '*' | '?' | '[' | '{' | '}' => format!("[{c}]"),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// `workspace/didChangeWatchedFiles` registration for the files the last load read besides
+/// the project (the baseline, the `include`d files), whatever their names and places.
+fn loaded_files_registration(paths: &[PathBuf]) -> Registration {
+    let options = DidChangeWatchedFilesRegistrationOptions {
+        watchers: paths
+            .iter()
+            .map(|path| FileSystemWatcher {
+                glob_pattern: GlobPattern::String(literal_glob(&path.to_string_lossy())),
+                kind: None,
+            })
+            .collect(),
+    };
+    Registration {
+        id: LOADED_WATCH_ID.into(),
+        method: "workspace/didChangeWatchedFiles".into(),
+        register_options: serde_json::to_value(options).ok(),
+    }
+}
+
+/// What one run of the server reads of the files it does not analyze (the places its reports
+/// point into, the configuration): the text [`source_of`] finds, the documents as they are now.
+fn run_reader<'s>(
+    docs: &'s FxHashMap<PathBuf, Doc>,
+    deleted: &'s FxHashSet<PathBuf>,
+) -> impl Fn(&Path) -> Option<String> + Sync + 's {
+    move |p| source_of(docs, deleted, p).text()
+}
+
+/// An open document's URI, else the file's.
+fn uri_of(docs: &FxHashMap<PathBuf, Doc>, path: &Path) -> Option<Url> {
+    match docs.get(path) {
+        Some(d) => Some(d.uri.clone()),
+        None => Url::from_file_path(path).ok(),
+    }
+}
+
+/// The diagnostics of `path` to publish, recorded in `published`; their positions are converted
+/// with the texts of the run that found them.
+fn publish(
+    published: &mut FxHashMap<PathBuf, Published>,
+    docs: &FxHashMap<PathBuf, Doc>,
+    texts: &RunTexts<'_>,
+    path: &Path,
+    mut diags: Vec<Diagnostic>,
+) -> Option<Publish> {
+    let uri = uri_of(docs, path)?;
+    // Per file: the document always shows its own boundaries (docs/lsp.md).
+    heki_rules::fold_root_causes(&mut diags);
+    // Positions are converted with the text; a file without diagnostics needs none (it may be
+    // gone).
+    let lsp = if diags.is_empty() {
+        Vec::new()
+    } else {
+        let own = texts.get(path)?;
+        (diags.iter())
+            .map(|d| convert::diagnostic(d, &own, texts))
+            .collect()
+    };
+    // Analyses run on the documents as they are under the state lock, so the version now is the
+    // version analyzed.
+    let version = docs.get(path).map(|d| d.version);
+    published.insert(path.to_path_buf(), Published { version, diags });
+    Some(Publish {
+        path: path.to_path_buf(),
+        uri,
+        diagnostics: lsp,
+        version,
+    })
+}
+
+/// Empty diagnostics for a file that left the project.
+fn clear(
+    published: &mut FxHashMap<PathBuf, Published>,
+    docs: &FxHashMap<PathBuf, Doc>,
+    path: &Path,
+) -> Option<Publish> {
+    published.remove(path);
+    Some(Publish {
+        uri: uri_of(docs, path)?,
+        path: path.to_path_buf(),
+        diagnostics: Vec::new(),
+        version: None,
+    })
 }
 
 /// `workspace/didChangeWatchedFiles` registration for Python files and the configuration.
@@ -550,6 +670,9 @@ pub struct Backend {
     activity: Arc<Activity>,
     /// The client sent `shutdown`: the process exits with 0 (else 1) when the session ends.
     shut_down: Arc<AtomicBool>,
+    /// Held while the client's registration of the baseline is replaced, so that two changes of
+    /// the baseline never interleave their unregister and register requests.
+    loaded_registration: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Backend {
@@ -562,6 +685,7 @@ impl Backend {
             })),
             activity: Arc::default(),
             shut_down: Arc::default(),
+            loaded_registration: Arc::default(),
         }
     }
 
@@ -593,14 +717,41 @@ impl Backend {
         drop(gate);
     }
 
-    /// Run the analysis `f` on the state in a blocking task, once the analyses asked for before
-    /// it have run. A panic in `f` yields `T::default()` (nothing to publish). Returns its
-    /// result and the gate its publications go out through ([`Self::send`]).
+    /// Make the client watch the baseline and the `include`d files the last load read. The client's answers are not awaited.
+    fn watch_loaded_files(&self) {
+        let state = self.state.clone();
+        let client = self.client.clone();
+        let one_at_a_time = self.loaded_registration.clone();
+        tokio::spawn(async move {
+            // What to register is decided once the turn comes, from the newest load, so a task
+            // that ran late finds the work done.
+            let _turn = one_at_a_time.lock().await;
+            let change = lock(&state).loaded_watch_change();
+            if let Some((withdraw, register)) = change {
+                if withdraw {
+                    let _ = client
+                        .unregister_capability(vec![Unregistration {
+                            id: LOADED_WATCH_ID.into(),
+                            method: "workspace/didChangeWatchedFiles".into(),
+                        }])
+                        .await;
+                }
+                if let Some(registration) = register {
+                    let _ = client.register_capability(vec![registration]).await;
+                }
+            }
+        });
+    }
+
+    /// Run the analysis `f` on the state on the analysis threads ([`analyze`]), once the
+    /// analyses asked for before it have run. A panic in `f` yields `T::default()` (nothing to
+    /// publish). Returns its result and the gate its publications go out through
+    /// ([`Self::send`]).
     ///
     /// Each analysis leaves the index the next one reads, and the files it affects wait for a
     /// save, so the order of the analyses decides what is published: a document opened after a
-    /// module it imports has to be analyzed after that module entered the index. The blocking
-    /// pool takes the state lock in no particular order; the turn is a fair lock that a handler
+    /// module it imports has to be analyzed after that module entered the index. The pool's
+    /// threads take the state lock in no particular order; the turn is a fair lock that a handler
     /// queues for before its first other `await`, and handlers are first polled in message order
     /// (a debounced edit queues when its delay ends). The turn is held until `f` has returned
     /// and the handler has queued for the gate, also a fair lock, so batches go out in the order
@@ -612,7 +763,7 @@ impl Backend {
     ) -> (T, tokio::sync::MutexGuard<'w, ()>) {
         let turn = Arc::clone(&work.0.turn).lock_owned().await;
         let state = Arc::clone(state);
-        let out = tokio::task::spawn_blocking(move || f(&mut lock(&state)))
+        let out = analyze(move || f(&mut lock(&state)))
             .await
             .unwrap_or_default();
         let gate = work.0.gate.lock().await;
@@ -656,6 +807,9 @@ impl LanguageServer for Backend {
             .and_then(|u| u.to_file_path().ok())
             .or_else(|| std::env::current_dir().ok())
             .map(|dir| folder_path(&dir));
+        let unchecked_folders = (params.workspace_folders.iter().flatten().skip(1))
+            .map(|f| f.name.clone())
+            .collect();
         let workspace = params.capabilities.workspace;
         let watch_files = workspace
             .as_ref()
@@ -668,6 +822,7 @@ impl LanguageServer for Backend {
             .unwrap_or(false);
         let mut st = lock(&self.state);
         st.root = root;
+        st.unchecked_folders = unchecked_folders;
         st.watch_files = watch_files;
         st.versioned_edits = versioned_edits;
         drop(st);
@@ -728,6 +883,18 @@ impl LanguageServer for Backend {
                 .await;
         }
         Self::send(&work, &self.client, gate, pubs, errors).await;
+        self.watch_loaded_files();
+        let unchecked = lock(&self.state).unchecked_folders.join(", ");
+        if !unchecked.is_empty() {
+            self.client
+                .show_message(
+                    MessageType::WARNING,
+                    format!(
+                        "heki checks the first workspace folder only; not checked: {unchecked}"
+                    ),
+                )
+                .await;
+        }
     }
 
     async fn shutdown(&self) -> RpcResult<()> {
@@ -841,6 +1008,7 @@ impl LanguageServer for Backend {
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
+        self.watch_loaded_files();
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
@@ -896,14 +1064,24 @@ impl LanguageServer for Backend {
         if hits.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let lines = LineIndex::from_source(&text);
-        let lsp: Vec<_> = hits
-            .iter()
-            .map(|d| convert::diagnostic(d, &text, &lines, &|p| related_text(&texts, p)))
-            .collect();
-        let target = convert::EditTarget { uri: &uri, version };
-        let refs: Vec<_> = hits.iter().collect();
-        let actions = convert::code_actions(&target, &text, &lines, &refs, &lsp);
+        // The edits are checked by parsing the document, which needs the analysis stack.
+        let actions = analyze(move || {
+            let read = |p: &Path| related_text(&texts, p);
+            let run = RunTexts::new(&read);
+            let own = FileText {
+                lines: LineIndex::from_source(&text),
+                text,
+            };
+            let lsp: Vec<_> = hits
+                .iter()
+                .map(|d| convert::diagnostic(d, &own, &run))
+                .collect();
+            let target = convert::EditTarget { uri: &uri, version };
+            let refs: Vec<_> = hits.iter().collect();
+            convert::code_actions(&target, &own.text, &own.lines, &refs, &lsp)
+        })
+        .await
+        .unwrap_or_default();
         Ok(Some(
             actions
                 .into_iter()
@@ -939,6 +1117,37 @@ impl<S: tower_service::Service<Request>> tower_service::Service<Request> for End
     }
 }
 
+/// Runs `work` on the global thread pool, whose threads the command gives the stack that the
+/// parser and the walks over a syntax tree need, as deep as the source is long; the runtime's
+/// threads, which handle the protocol, have the platform's default. `None` when `work` panicked.
+async fn analyze<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, result) = tokio::sync::oneshot::channel();
+    rayon::spawn(move || {
+        // The handler waiting for the result is gone when the session ended first.
+        let _ = done.send(std::panic::catch_unwind(AssertUnwindSafe(work)));
+    });
+    result.await.ok()?.ok()
+}
+
+/// The runtime of the threads that handle the protocol. Tokio reports a thread the host refuses
+/// to create only by panicking, and the unwinding then waits for the threads it already started,
+/// which never stop: the server would hang without an answer. Nothing else runs while the
+/// runtime starts, so a panic then ends the process with the error, as a pool the host refuses
+/// does.
+fn protocol_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|panic| {
+        let reason = panic.payload_as_str().unwrap_or_default();
+        eprintln!("error: cannot create the threads that handle the protocol: {reason}");
+        std::process::exit(2);
+    }));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build();
+    std::panic::set_hook(report);
+    runtime
+}
+
 /// How much of the client's input the server reads ahead of the protocol loop. A handler that
 /// needs the state waits while an analysis holds it, and the loop waits with it; stdin is read
 /// apart from the loop so that its end is seen at once. Past this much unread input the client
@@ -949,14 +1158,9 @@ const INPUT_READ_AHEAD: usize = 8 << 20;
 /// `exit` or the end of stdin (the client closed it or went away), whatever analysis is in
 /// flight: tower-lsp's `Server::serve` would first finish every handler it has started. Returns
 /// whether the session ended as the protocol asks, after `shutdown`: the exit code is then 0,
-/// else 1. Every thread of the server (the handlers' and the analyses') gets a stack of
-/// `thread_stack` bytes, or the platform's default.
-pub fn run_stdio(selectors: Selectors, thread_stack: Option<usize>) -> std::io::Result<bool> {
-    let mut runtime = tokio::runtime::Builder::new_multi_thread();
-    if let Some(size) = thread_stack {
-        runtime.thread_stack_size(size);
-    }
-    let runtime = runtime.enable_all().build()?;
+/// else 1. The analyses run on the global thread pool ([`analyze`]).
+pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
+    let runtime = protocol_runtime()?;
     let shut_down = runtime.block_on(async {
         let (service, socket) = LspService::build(|client| Backend::new(client, selectors))
             .custom_method("heki/stats", Backend::stats)
@@ -983,4 +1187,30 @@ pub fn run_stdio(selectors: Selectors, thread_stack: Option<usize>) -> std::io::
     // Neither the blocking thread reading stdin nor an analysis in flight is waited for.
     runtime.shutdown_background();
     Ok(shut_down)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::literal_glob_for;
+
+    #[test]
+    fn literal_glob_keeps_a_backslash_where_it_is_a_name_character() {
+        for (path, want) in [
+            ("/p/a.toml", "/p/a.toml"),
+            ("/p/we\\ird.toml", "/p/we[\\]ird.toml"),
+            ("/p/a*b?[c]{d}", "/p/a[*]b[?][[]c][{]d[}]"),
+        ] {
+            assert_eq!(literal_glob_for(path, false), want);
+        }
+    }
+
+    #[test]
+    fn literal_glob_turns_a_backslash_into_a_separator_where_it_separates() {
+        for (path, want) in [
+            ("C:\\p\\a.toml", "C:/p/a.toml"),
+            ("C:\\p\\a*b.toml", "C:/p/a[*]b.toml"),
+        ] {
+            assert_eq!(literal_glob_for(path, true), want);
+        }
+    }
 }
