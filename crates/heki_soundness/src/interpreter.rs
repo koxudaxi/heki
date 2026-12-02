@@ -1474,26 +1474,32 @@ impl<'a> FnCtx<'a> {
             && args.iter().all(|a| st.exact_type(*a).is_some())
     }
 
-    /// What a Layer 1 method that changes its receiver adds to it: nothing when it only removes
+    /// What a Layer 1 method that changes its receiver adds to it: `None` when it only removes
     /// or reorders elements, and unknown contents when this table does not model the method.
-    fn added_elems(&self, st: &FrameState, recv: VarId, method: &str, args: &[VarId]) -> ElemKinds {
-        let nothing = ElemKinds::Known(KindMask::EMPTY);
+    fn added_elems(
+        &self,
+        st: &FrameState,
+        recv: VarId,
+        method: &str,
+        args: &[VarId],
+    ) -> Option<ElemKinds> {
         let list_or_set = matches!(
             st.exact_type(recv),
             Some(BuiltinKind::List | BuiltinKind::Set)
         );
         match method {
+            "pop" | "remove" | "discard" | "clear" | "reverse" | "sort" => None,
             // Other arguments raise `TypeError` before the receiver changes.
-            "append" | "add" | "insert" => {
-                args.last().map_or(nothing, |v| self.value_kinds(st, *v))
-            }
+            "append" | "add" | "insert" => args.last().map(|v| self.value_kinds(st, *v)),
             // `set.update` takes any number of iterables.
-            "extend" | "update" if list_or_set => args.iter().fold(nothing, |kinds, it| {
-                kinds.join(self.iterable_elems(st, *it))
-            }),
-            "pop" | "remove" | "discard" | "clear" | "reverse" | "sort" if list_or_set => nothing,
+            "extend" | "update" if list_or_set => Some(
+                args.iter()
+                    .fold(ElemKinds::Known(KindMask::EMPTY), |kinds, it| {
+                        kinds.join(self.iterable_elems(st, *it))
+                    }),
+            ),
             // A `dict` method (`setdefault`, `update`) may add entries of any kind.
-            _ => ElemKinds::Unknown,
+            _ => Some(ElemKinds::Unknown),
         }
     }
 
@@ -1557,11 +1563,14 @@ impl<'a> FnCtx<'a> {
         }
         // Before the escapes below, which erase nothing it reads: kinds are properties of the
         // values, not of their uniqueness.
-        let added = matches!(
+        let added = if matches!(
             param_effect(&entry.param_effects, 0),
             SoundnessParamEffect::Mutated
-        )
-        .then(|| self.added_elems(st, recv, method, args));
+        ) {
+            self.added_elems(st, recv, method, args)
+        } else {
+            None
+        };
         let mut retained = Vec::new();
         let mut indexed: Vec<(usize, VarId)> = vec![(0, recv)];
         indexed.extend(args.iter().copied().enumerate().map(|(i, a)| (i + 1, a)));

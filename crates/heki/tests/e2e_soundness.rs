@@ -400,6 +400,10 @@ const ACCUMULATE: &[Expect] = &[
     ("none_key", COPIED_102),
     ("parameter_key", COPIED_102),
     ("key_set_by_setdefault", COPIED_102),
+    (
+        "keys_left_by_pop_and_clear",
+        &[("OPT102", V::Fix(&["d[k] = 1"]))],
+    ),
     ("key_stored_through_alias", COPIED_102),
     ("key_merged_in_place", COPIED_102),
     ("keys_of_merged_dict", COPIED_102),

@@ -169,6 +169,16 @@ def key_set_by_setdefault(items, key):
     return d
 
 
+def keys_left_by_pop_and_clear(items):
+    """`.pop` and `.clear` only remove entries: the keys stay `int` values."""
+    d = {0: 0, 1: 1}
+    d.pop(1)
+    d.clear()
+    for k in range(len(items)):
+        d = {**d, k: 1}
+    return d
+
+
 def key_stored_through_alias(items, key):
     d = {}
     e = d
@@ -782,6 +792,7 @@ def main() -> int:
             run(parameter_key, items, "k"),
             run(merge_unknown_values, items),
             run(key_set_by_setdefault, items, "s"),
+            run(keys_left_by_pop_and_clear, items),
             run(key_stored_through_alias, items, "e"),
             run(key_merged_in_place, items, "m"),
             run(keys_of_merged_dict, items, "o"),
