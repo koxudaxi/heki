@@ -19,7 +19,8 @@ use crate::infer::Inferred;
 use crate::types::{Added, Change, Obj, Ty};
 
 use heki_ir::walk::{
-    Answer, Budget, Closure, Def, Facts, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
+    Answer, Budget, Closure, Def, Facts, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint,
+    reach,
 };
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, FunctionId, InPlaceChanges, Inst, InstKind, IrFunction,
@@ -203,6 +204,13 @@ fn on_classes_key(name: &str) -> String {
 /// The same key for the stores under a name built at run time through such a receiver
 /// ([`StoredName::Built`]).
 const ON_CLASSES_BUILT_KEY: &str = "::";
+
+/// The key an answer of [`ProjectDecls::bound_on_class`] notes for the stores under a name heki
+/// cannot read through the class object of `class`: the class after an at sign, which no fqn
+/// starts with.
+fn unnamed_on_class_key(class: &str) -> String {
+    format!("@{class}")
+}
 
 /// The key an answer of [`ProjectDecls::private_bound_on_classes`] notes: it changes when a
 /// store under a constant name starting with an underscore appears or goes.
@@ -733,6 +741,7 @@ struct Foreign {
     untyped_unnamed_past_guard: bool,
     untyped_deleted: BTreeSet<String>,
     on_classes: BTreeSet<StoredName>,
+    unnamed_on_classes: BTreeSet<String>,
 }
 
 /// What the stores of a function do to one name of another module.
@@ -808,6 +817,7 @@ impl Foreign {
             untyped_unnamed_past_guard: self.untyped_unnamed_past_guard,
             untyped_deleted: self.untyped_deleted,
             on_classes: self.on_classes,
+            unnamed_on_classes: self.unnamed_on_classes,
         };
         let any = !(out.globals.is_empty()
             && out.attrs.is_empty()
@@ -815,7 +825,8 @@ impl Foreign {
             && out.untyped_attrs.is_empty()
             && !out.untyped_unnamed
             && out.untyped_deleted.is_empty()
-            && out.on_classes.is_empty());
+            && out.on_classes.is_empty()
+            && out.unnamed_on_classes.is_empty());
         any.then_some(out)
     }
 }
@@ -3095,27 +3106,50 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// Note a store under `name` through `obj` when `obj` may be a class object
     /// ([`StoresElsewhere::on_classes`]). A name of unknown value (a parameter, a key of a
-    /// namespace or a mapping, a value read from data) is not noted, as R1 takes a special
-    /// method to be bound under its own name.
+    /// namespace or a mapping, a value read from data) is noted only for the project classes
+    /// `obj` is known to be the class object of ([`StoresElsewhere::unnamed_on_classes`]), as
+    /// R1 takes a special method to be bound under its own name.
     fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
         if !self.may_be_class(obj) {
             return;
         }
-        let on_classes = &mut out.foreign.on_classes;
+        let foreign = &mut out.foreign;
         match name {
             AttrName::Named(n) => {
-                on_classes.insert(StoredName::Named(n.to_string()));
+                foreign.on_classes.insert(StoredName::Named(n.to_string()));
             }
             AttrName::OneOf(names) => {
-                on_classes.extend(names.iter().cloned().map(StoredName::Named));
+                (foreign.on_classes).extend(names.iter().cloned().map(StoredName::Named));
             }
             AttrName::Built { head, tail } => {
-                on_classes.insert(StoredName::Built {
+                foreign.on_classes.insert(StoredName::Built {
                     head: head.clone(),
                     tail: tail.clone(),
                 });
             }
-            AttrName::KeyOf(_) | AttrName::Unknown => {}
+            AttrName::KeyOf(_) | AttrName::Unknown => {
+                (foreign.unnamed_on_classes).extend(self.class_objects(obj));
+            }
+        }
+    }
+
+    /// The project classes, by fqn, the receiver `obj` is known to be the class object of or of
+    /// a subclass of: a class's name (`Stream`), `cls` of a class method, and the first
+    /// parameter of the methods Python hands a class first ([`CLASS_FIRST_METHODS`]). A store
+    /// on a subclass is seen through the lookup of any class whose MRO holds it, which holds the
+    /// class too.
+    fn class_objects(&self, obj: VarId) -> Vec<String> {
+        let project = self.cx.project;
+        if let Some((class, selfs)) = &self.s.selfs
+            && selfs.contains(&obj)
+        {
+            return vec![format!("{}.{class}", self.cx.module_name())];
+        }
+        let class = |c: &str| project.is_project_class(c).then(|| project.canonical(c));
+        match self.types.ty(obj) {
+            Some(Ty::Ref(c) | Ty::Class(c)) => class(c).into_iter().collect(),
+            Some(Ty::OneOf(names)) => names.iter().filter_map(|c| class(c)).collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -3887,11 +3921,46 @@ pub(super) struct Elsewhere {
     /// ([`StoresElsewhere::untyped_deleted`]).
     untyped_deleted: FxHashSet<String>,
     /// The constant names some module stores under through a receiver that may be a class
-    /// object ([`StoresElsewhere::on_classes`]).
-    on_classes: FxHashSet<String>,
+    /// object ([`StoresElsewhere::on_classes`]), with the code that sees the store ([`seen_by`]).
+    on_classes: FxHashMap<String, Asker>,
     /// The `head` and `tail` of the names built at run time some module stores under through
     /// such a receiver ([`StoredName::Built`]).
-    on_classes_built: FxHashSet<(String, String)>,
+    on_classes_built: FxHashMap<(String, String), Asker>,
+    /// The canonical project classes some module stores into under a name heki cannot read
+    /// through their class object ([`StoresElsewhere::unnamed_on_classes`]).
+    unnamed_on_classes: FxHashMap<String, Asker>,
+}
+
+/// Note that a module whose code `by` names stores under `key`. A test module's store runs only
+/// under the test runner: the code of test modules alone sees it, unless a module that is no
+/// test module stores there too.
+fn seen_by<K: Eq + std::hash::Hash>(seen: &mut FxHashMap<K, Asker>, key: K, by: Asker) {
+    let entry = seen.entry(key).or_insert(by);
+    if by == Asker::Production {
+        *entry = Asker::Production;
+    }
+}
+
+/// Whether the code `asker` names sees a store that the code `stored_by` names makes
+/// ([`seen_by`]).
+fn sees(stored_by: Asker, asker: Asker) -> bool {
+    stored_by == Asker::Production || asker == Asker::Tests
+}
+
+/// The keys of `before` and `after` whose values differ.
+fn changed_keys<'a, K: Eq + std::hash::Hash, V: PartialEq>(
+    before: &'a FxHashMap<K, V>,
+    after: &'a FxHashMap<K, V>,
+) -> Vec<&'a K> {
+    (before.keys().chain(after.keys()))
+        .filter(|k| before.get(*k) != after.get(*k))
+        .collect()
+}
+
+/// Whether Python looks `name` up as a special method (`__setattr__`, `__iter__`): R1 takes one
+/// bound on a class after its body to be bound under its own name.
+fn is_special_name(name: &str) -> bool {
+    name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
 
 /// What other modules store into a module: its globals and the attributes of its classes, by
@@ -3975,8 +4044,7 @@ impl Elsewhere {
         }
         let deleted = (self.untyped_deleted).symmetric_difference(&after.untyped_deleted);
         out.extend(deleted.map(|attr| untyped_deleted_key(attr)));
-        let on_classes = (self.on_classes).symmetric_difference(&after.on_classes);
-        let on_classes: Vec<_> = on_classes.collect();
+        let on_classes = changed_keys(&self.on_classes, &after.on_classes);
         out.extend(on_classes.iter().map(|name| on_classes_key(name)));
         if on_classes.iter().any(|name| name.starts_with('_')) {
             out.insert(ON_CLASSES_PRIVATE_KEY.to_owned());
@@ -3984,6 +4052,12 @@ impl Elsewhere {
         if self.on_classes_built != after.on_classes_built {
             out.insert(ON_CLASSES_BUILT_KEY.to_owned());
         }
+        let unnamed_on_classes = changed_keys(&self.unnamed_on_classes, &after.unnamed_on_classes);
+        out.extend(
+            unnamed_on_classes
+                .into_iter()
+                .map(|c| unnamed_on_class_key(c)),
+        );
         for module in self.held.keys().chain(after.held.keys()) {
             if self.held.get(module) != after.held.get(module) {
                 out.insert(module.clone());
@@ -4053,13 +4127,17 @@ impl ProjectDecls {
             out.untyped_unnamed_past_guard |= stores.untyped_unnamed_past_guard;
             out.untyped_deleted
                 .extend(stores.untyped_deleted.iter().cloned());
+            let by = Asker::of(m.test_module);
             for name in &stores.on_classes {
                 match name {
-                    StoredName::Named(n) => out.on_classes.insert(n.clone()),
+                    StoredName::Named(n) => seen_by(&mut out.on_classes, n.clone(), by),
                     StoredName::Built { head, tail } => {
-                        out.on_classes_built.insert((head.clone(), tail.clone()))
+                        seen_by(&mut out.on_classes_built, (head.clone(), tail.clone()), by)
                     }
                 };
+            }
+            for class in &stores.unnamed_on_classes {
+                seen_by(&mut out.unnamed_on_classes, self.canonical(class), by);
             }
             // A test module's stores into the globals of another module run only under the test
             // runner, never in production: the code of test modules alone sees them, as
@@ -4242,20 +4320,65 @@ impl ProjectDecls {
         self.elsewhere.untyped_deleted.contains(attr)
     }
 
-    /// Whether some module may store `name` through a receiver that may be a class object
-    /// ([`StoresElsewhere::on_classes`]): under `name` itself, or under a name built at run time
-    /// that starts and ends as `name` does, with room for both ends. A store under a name of
-    /// unknown value binds none of the names asked about here (`Classifier::on_class`).
-    pub(super) fn bound_on_classes(&self, name: &str) -> bool {
+    /// Whether some module whose store the code `asker` names sees ([`seen_by`]) may store `name`
+    /// through a receiver that may be a class object ([`StoresElsewhere::on_classes`]): under
+    /// `name` itself, or under a name built at run time that starts and ends as `name` does, with
+    /// room for both ends. A store under a name of unknown value binds none of the names asked
+    /// about here (`Classifier::on_class`).
+    fn bound_on_classes(&self, name: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, &on_classes_key(name)));
         self.read(|k| note(&mut k.grown_globals, ON_CLASSES_BUILT_KEY));
-        let built = |(head, tail): &(String, String)| {
+        let built = |((head, tail), by): (&(String, String), &Asker)| {
             name.len() >= head.len() + tail.len()
                 && name.starts_with(head.as_str())
                 && name.ends_with(tail.as_str())
+                && sees(*by, asker)
         };
-        self.elsewhere.on_classes.contains(name)
+        (self.elsewhere.on_classes.get(name)).is_some_and(|by| sees(*by, asker))
             || self.elsewhere.on_classes_built.iter().any(built)
+    }
+
+    /// Whether code heki reads may bind `name` on the class object of the project class `class`
+    /// (canonical) once its body has run, for a read in the code `asker` names: its module
+    /// stores the name on it outside the body (`ClassDecl::rebound_attrs`), another module stores
+    /// it by name or patches it ([`Self::rebound_elsewhere`]), or a module stores into it under
+    /// a name heki cannot read ([`StoresElsewhere::unnamed_on_classes`]), which binds no special
+    /// method ([`is_special_name`], R1). A store on a subclass is asked of that subclass.
+    pub(super) fn bound_on_class(&self, class: &str, name: &str, asker: Asker) -> bool {
+        self.read(|k| note(&mut k.class_facts, class));
+        let own = self
+            .class(class)
+            .is_some_and(|d| d.rebound_attrs.contains(name));
+        // Only an analysis whose reads are recorded asks for keys no module stores yet.
+        let elsewhere = (self.recording() || self.rebound_owners.contains(class))
+            && self.rebound_elsewhere_canonical(&format!("{class}.{name}"), asker);
+        own || elsewhere || (!is_special_name(name) && self.unnamed_on_class(class, asker))
+    }
+
+    /// Whether a module whose store the code `asker` names sees stores into the class object of
+    /// `class` under a name heki cannot read ([`StoresElsewhere::unnamed_on_classes`]).
+    fn unnamed_on_class(&self, class: &str, asker: Asker) -> bool {
+        self.read(|k| note(&mut k.grown_globals, &unnamed_on_class_key(class)));
+        (self.elsewhere.unnamed_on_classes.get(class)).is_some_and(|by| sees(*by, asker))
+    }
+
+    /// Whether `name` may be bound on one of the canonical `classes` once its body has run,
+    /// otherwise than the body binds it, for a read in the code `asker` names: through the
+    /// class object of one of them ([`Self::bound_on_class`]), or through a receiver that may be
+    /// any class object ([`Self::bound_on_classes`]), which a store heki reads may be when its
+    /// name may be `name`, also one in a class decorator or an `__init_subclass__` storing on
+    /// the class it is handed. A constant name decides, and a name built at run time is ruled
+    /// out when the constant text at its ends already differs (`f"__attr_{name}"` is never
+    /// `__setattr__`). A name of unknown value binds none of them through a receiver heki does
+    /// not tie to a class: R1 takes a special method to be installed under its own name, which
+    /// gives up `setattr(cls, computed, hook)` installing `__setattr__`. A receiver heki
+    /// establishes as an instance (`self`, what a class call makes, a parameter annotated with a
+    /// class other than `type`) binds nothing Python looks a special method up on. Code heki
+    /// does not read is taken to bind none (R1): a class decorator outside the project, and a
+    /// call or a closure the class reaches, bind on it only what the stores heki reads bind.
+    pub(super) fn bound_after_body(&self, classes: &[String], name: &str, asker: Asker) -> bool {
+        self.bound_on_classes(name, asker)
+            || classes.iter().any(|c| self.bound_on_class(c, name, asker))
     }
 
     /// Whether some module may store a name starting with an underscore through a receiver that
@@ -4264,8 +4387,8 @@ impl ProjectDecls {
     pub(super) fn private_bound_on_classes(&self) -> bool {
         self.read(|k| note(&mut k.grown_globals, ON_CLASSES_PRIVATE_KEY));
         self.read(|k| note(&mut k.grown_globals, ON_CLASSES_BUILT_KEY));
-        self.elsewhere.on_classes.iter().any(|n| n.starts_with('_'))
-            || (self.elsewhere.on_classes_built.iter())
+        self.elsewhere.on_classes.keys().any(|n| n.starts_with('_'))
+            || (self.elsewhere.on_classes_built.keys())
                 .any(|(head, _)| head.is_empty() || head.starts_with('_'))
     }
 

@@ -76,6 +76,14 @@ a generator function, an `async def` the call does not await, or a function an o
 decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
 helper, a function the helper hands the value on to, or the function handed over.
 
+A `with` statement in an `async def` runs the `__enter__` and `__exit__` of the project class it opens,
+so a blocking call in one of them is reported at the `with` statement, as a heuristic report. A default
+`heki check` withholds it (it says how many heuristic reports it did not show); `--heuristic`, `lint.heuristic = true`,
+or selecting `EFF101` (`--select EFF101`) shows it. The same call written out as `scope.__enter__()` can be exact, when
+`__enter__` makes the waiting call on every path (a wait under a flag stays heuristic) and the other premises of an exact report (listed on the rule page) hold.
+The rule that fits the call reports it: `EFF101` for a wait, `EFF105`
+for the file system. `async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.
+
 In an [effect boundary](#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
 call of such a parameter is judged by what every followed call binds it to: the functions, or
 the modules' functions of the member's name, and their effects. With `unresolved = "report"`,
@@ -89,7 +97,7 @@ The first page of the docs shows [`EFF101` two helpers below an `async def` and 
 
 The chain a blocking-call report shows (`EFF101`, both tiers, and `EFF105`) is one real path to the call, chosen in this order: a path the call's arguments allow (a helper that dispatches on `isinstance(item, Response)` shows the branch an argument of known class takes), then a path on the normal flow before one through cleanup code (an `except` handler or a `finally` body), then the shortest. Which path is shown never decides whether the report exists or its tier. Output folds many reports into one (`(+N more)`) only when they reach the same blocking call through the same helper: sites that call one API directly still fold together, and sites that reach different blocking calls through different helpers stay separate groups.
 
-The async rules `EFF101`, `EFF105`, and `EFF106` skip test code as pytest finds it (`relax-async-in-tests`, on by default): `test_*` functions, `test_*.py` and `*_test.py` files, `conftest.py`, files under `test/` or `tests/`, an app's `tests.py` (Django's test runner), and the files the `python_files` setting of the pytest settings file in use names (`pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`, the first one pytest takes). When `testpaths` is set, a configured name counts only below those directories, so `python_files = *.py` with `testpaths = tests` leaves `app/models.py` production code. Tier: unchanged; only which files are skipped changes.
+The async rules `EFF101`, `EFF105`, and `EFF106` skip test code as pytest finds it (`relax-async-in-tests`, on by default): the functions of `test_*.py` and `*_test.py` files, `conftest.py`, files under `test/` or `tests/`, an app's `tests.py` (Django's test runner), and the files the `python_files` setting of the pytest settings file in use names (`pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`, the first one pytest takes). When `testpaths` is set, a configured name counts only below those directories, so `python_files = *.py` with `testpaths = tests` leaves `app/models.py` production code. Tier: unchanged; only which files are skipped changes. The rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) skip the same test code under `relax-slowdown-in-tests`, on by default; a report of `EFF105` in test code needs both settings set to `false`. Test code is decided by the file: a `test_*` function in any other file (a statistical `test_causality`, an endpoint `test_connection`, a benchmark in `examples/`) is production code, as pytest collects tests only from the files its `python_files` names.
 
 ## 🔧 Rules to switch on
 

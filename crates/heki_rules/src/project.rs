@@ -1871,6 +1871,7 @@ impl Indexed {
             .map(|f| (f.path.as_path(), f.source.as_str()))
             .collect();
         let text_of = |p: &Path| sources.get(p).map(|t| (*t).to_owned());
+        let texts = crate::RunTexts::new(&text_of);
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: self.snapshot.as_ref(),
@@ -1878,7 +1879,7 @@ impl Indexed {
             project_patches_builtins: Some(
                 self.project.files.iter().any(ParsedFile::patches_builtins),
             ),
-            text_of: Some(&text_of),
+            texts: Some(&texts),
             open_premises,
             layout: ProjectLayout {
                 root: &env.root,
@@ -1982,13 +1983,17 @@ impl RulesRun<'_> {
         }
     }
 
+    /// Whether the check ran the rule of the baseline entry `key` on every one of `files`, the
+    /// files of the entry ([`Project::entry_files`]).
+    pub fn runs_entry_rule(&self, key: &BaselineKey, files: &[&str]) -> bool {
+        files.iter().all(|f| self.reports(&key.rule_code, f))
+    }
+
     /// Whether the check judged the baseline entry `key`: its files were checked (`checked`
     /// holds the project-relative paths) and its rule ran there. `files` are the files of the
     /// entry ([`Project::entry_files`]): every one must be checked and run the rule.
     fn judges_entry(&self, key: &BaselineKey, files: &[&str], checked: &FxHashSet<&str>) -> bool {
-        files
-            .iter()
-            .all(|f| checked.contains(f) && self.reports(&key.rule_code, f))
+        files.iter().all(|f| checked.contains(f)) && self.runs_entry_rule(key, files)
     }
 
     /// Whether the baseline entry `key`, which `found` reports of this check matched (the

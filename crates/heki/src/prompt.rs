@@ -6,7 +6,7 @@
 //! command writes no file and exits with 0 once the prompt is printed.
 
 use crate::check::{
-    Touched, baseline_path, check_selectors, fail_on, load_and_index, show_paths, shown_dir,
+    RunBaseline, Touched, check_selectors, fail_on, load_and_index, show_paths, shown_dir,
     shown_errors, shown_text,
 };
 use crate::{CheckArgs, OutputFormat};
@@ -15,8 +15,8 @@ use heki_diagnostics::{Diagnostic, Stylesheet, render};
 use heki_env::{HekiConfig, Severity};
 use heki_rules::project::{CommandPaths, Facts, ProjectEnv, baseline_key};
 use heki_rules::{
-    Activation, CORE_RULES, Certainty, EffectiveSelectors, RuleMeta, fold_root_causes,
-    heuristic_hint,
+    Activation, CORE_RULES, Certainty, EffectiveSelectors, RuleMeta, RuleSelection,
+    fold_root_causes, heuristic_hint,
 };
 use serde::ser::SerializeMap as _;
 use serde::{Serialize, Serializer};
@@ -116,6 +116,7 @@ struct Selection {
     ignore: Vec<String>,
     per_file_ignores: BTreeMap<String, Vec<String>>,
     heuristic: bool,
+    preview: bool,
     fail_on: Severity,
 }
 
@@ -166,16 +167,13 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     )?;
     let (mut diags, withheld) = indexed.diagnose()?;
     let project = &indexed.project;
-    let baseline = baseline_path(&args.analysis, &project.env);
-    if let Some(path) = &baseline {
-        heki_rules::load_baseline(path)?
-            .keep_regressions(&mut diags, &baseline_key(&project.files));
-    }
+    let baseline = RunBaseline::load(args, &project.env)?;
     let touched = Touched::of_run(args, &paths, project)?;
     if let Some(touched) = &touched {
         touched.warn(args.output_format);
-        touched.keep(&mut diags, baseline.is_some());
     }
+    baseline.keep_shown(&mut diags, &baseline_key(&project.files), touched.as_ref())?;
+    let baseline = baseline.path;
     fold_root_causes(&mut diags);
     show_paths(&mut diags);
     let selection = &indexed.selection;
@@ -187,7 +185,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
         configuration: Configuration::of(
             args,
             &project.env,
-            selection.heuristic(),
+            selection,
             baseline.as_deref(),
             touched.as_ref(),
         ),
@@ -214,13 +212,12 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
 }
 
 impl Configuration {
-    /// The configuration of `env` for the run of `args`, whose selection resolved
-    /// `lint.heuristic` to `heuristic`, which compares with `baseline`, and which shows the
-    /// reports that touch `touched`.
+    /// The configuration of `env` for the run of `args`, whose selection is `selection`, which
+    /// compares with `baseline`, and which shows the reports that touch `touched`.
     fn of(
         args: &CheckArgs,
         env: &ProjectEnv,
-        heuristic: bool,
+        selection: &RuleSelection,
         baseline: Option<&Path>,
         touched: Option<&Touched>,
     ) -> Self {
@@ -235,7 +232,7 @@ impl Configuration {
             } else {
                 "detected"
             },
-            selection: Selection::of(args, env, heuristic),
+            selection: Selection::of(args, env, selection),
             baseline: baseline.map(shown_text),
             touched: touched.map(Touched::shown_files),
             contracts: contracts(&env.cfg),
@@ -244,7 +241,7 @@ impl Configuration {
 }
 
 impl Selection {
-    fn of(args: &CheckArgs, env: &ProjectEnv, heuristic: bool) -> Self {
+    fn of(args: &CheckArgs, env: &ProjectEnv, selection: &RuleSelection) -> Self {
         let lint = &env.cfg.lint;
         let selectors = EffectiveSelectors::of(lint, &check_selectors(args));
         Self {
@@ -252,7 +249,8 @@ impl Selection {
             extend_select: selectors.extend_select,
             ignore: selectors.ignore,
             per_file_ignores: lint.per_file_ignores.clone(),
-            heuristic,
+            heuristic: selection.heuristic(),
+            preview: selection.preview(),
             fail_on: fail_on(args, lint),
         }
     }

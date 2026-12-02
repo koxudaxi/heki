@@ -269,3 +269,21 @@ fn an_entry_holds_no_report_of_another_file_or_another_family() {
     );
     assert_eq!(kept(&p).0, ["pkg/use.py::run MUT204 pkg.store.Store.save"]);
 }
+
+/// `--update-baseline` with `--select` of the resolved codes writes what an update of every
+/// code writes: the entry of the unresolved code whose allowance the resolved report took goes,
+/// and the entry of a call heki still cannot resolve, a code the run left out, stays.
+#[test]
+fn an_update_selecting_the_resolved_codes_keeps_only_what_they_left() {
+    let other = "\n\ndef other(y):\n    y.save()\n";
+    let p = project("families_select_update", &format!("{UNRESOLVED}{other}"));
+    record(&p);
+    p.write("pkg/use.py", &format!("{RESOLVED}{other}"));
+    let (code, stdout, stderr) = p.check(&["--select", "MUT203,MUT204", "--update-baseline"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let selected = p.read("base.toml");
+    assert!(selected.contains("MUT207"), "{selected}");
+    record(&p);
+    assert_eq!(selected, p.read("base.toml"));
+    assert_eq!(kept(&p), (Vec::new(), String::new()));
+}

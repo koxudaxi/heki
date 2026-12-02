@@ -35,15 +35,10 @@ impl CodeKind {
     }
 }
 
-/// Test code: a `test_*` function (a method of a test class included) and the functions nested
-/// in one, and every function of a test module ([`is_test_module`]), a `conftest.py` at any
-/// depth included.
-pub fn is_test_code(qualname: &str, rel_path: &str, configured: &TestFiles) -> bool {
-    is_test_module(rel_path, configured)
-        || qualname.split('.').any(|part| part.starts_with("test_"))
-}
-
-/// A test module: one of a file pytest collects tests from by default (under a `test/` or
+/// A test module, the only test code: a `test_*` function or `Test*` class counts only in one,
+/// as the runners collect tests only from the files they are told to (pytest's `python_files`,
+/// unittest's `test*.py` pattern); in any other file it is production code (a statistical
+/// `test_causality`, an endpoint `test_connection`). A file pytest collects tests from by default (under a `test/` or
 /// `tests/` directory, `test_*.py`, `*_test.py`) or reads fixtures from (`conftest.py`), a
 /// `tests.py` (where Django's test runner, and pytest-django's usual settings, find an app's
 /// tests), or a file the project's pytest settings name (`configured`).
@@ -180,39 +175,31 @@ mod tests {
     use heki_env::Declared;
 
     #[test]
-    fn test_code_and_test_modules() {
-        for (qualname, path, test, module) in [
-            ("test_login", "app/views.py", true, false),
-            ("TestLogin.test_redirect", "app/views.py", true, false),
-            ("test_login.<locals>.helper", "app/views.py", true, false),
-            ("handler", "src/test/api.py", true, true),
-            ("handler", "evals/web/test_flows.py", true, true),
-            ("handler", "app/testing.py", false, false),
-            ("contest", "app/contest/views.py", false, false),
-            ("run", "pkg/core.py", false, false),
-            ("test_run", "pkg/core.py", true, false),
-            ("TestCore.test_run.inner", "pkg/core.py", true, false),
-            ("run", "tests/helpers.py", true, true),
-            ("run", "pkg/test/data.py", true, true),
-            ("run", "pkg/test_core.py", true, true),
-            ("run", "pkg/core_test.py", true, true),
-            ("run", "conftest.py", true, true),
-            ("run", "pkg/conftest.py", true, true),
-            ("run", "tests/conftest.py", true, true),
-            ("run", "conftest_utils.py", false, false),
-            ("run", "pkg/my_conftest.py", false, false),
-            ("run", "tests.py", true, true),
-            ("run", "app/tests.py", true, true),
-            ("run", "app/contests.py", false, false),
-            ("run", "app/tests_utils.py", false, false),
-            ("run", "testing/core.py", false, false),
+    fn test_modules() {
+        for (path, module) in [
+            ("app/views.py", false),
+            ("src/test/api.py", true),
+            ("evals/web/test_flows.py", true),
+            ("app/testing.py", false),
+            ("app/contest/views.py", false),
+            ("pkg/core.py", false),
+            ("tests/test_core.py", true),
+            ("tests/helpers.py", true),
+            ("pkg/test/data.py", true),
+            ("pkg/test_core.py", true),
+            ("pkg/core_test.py", true),
+            ("conftest.py", true),
+            ("pkg/conftest.py", true),
+            ("tests/conftest.py", true),
+            ("conftest_utils.py", false),
+            ("pkg/my_conftest.py", false),
+            ("tests.py", true),
+            ("app/tests.py", true),
+            ("app/contests.py", false),
+            ("app/tests_utils.py", false),
+            ("testing/core.py", false),
         ] {
             let none = TestFiles::default();
-            assert_eq!(
-                is_test_code(qualname, path, &none),
-                test,
-                "{qualname} {path}"
-            );
             assert_eq!(is_test_module(path, &none), module, "{path}");
         }
     }
