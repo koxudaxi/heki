@@ -9879,6 +9879,103 @@ fn steps_test_files() -> Vec<Step> {
     ]
 }
 
+// A project protocol with its callers (a production module calls it directly and through a helper,
+// a test module calls it directly), and a class that implements it by blocking.
+const IMPL_PROTOCOL: &str = "from typing import Protocol\n\n\nclass Connection(Protocol):\n    def execute(self, sql: str) -> None: ...\n\n\nclass Store:\n    def __init__(self, conn: Connection) -> None:\n        self.conn = conn\n\n    def save_all(self, rows: list[str]) -> None:\n        for row in rows:\n            self.conn.execute(row)\n";
+const IMPL_CALLS: &str = "from pkg.impl_protocol import Connection, Store\n\n\nasync def handler(conn: Connection, rows: list[str]) -> None:\n    Store(conn).save_all(rows)\n\n\nasync def direct(conn: Connection) -> None:\n    conn.execute(\"select 1\")\n";
+const IMPL_TEST_CALLS: &str = "from pkg.impl_protocol import Connection\n\n\nasync def test_direct(conn: Connection) -> None:\n    conn.execute(\"select 1\")\n";
+const IMPL_BLOCKING: &str = "import time\n\n\nclass SlowConnection:\n    def execute(self, sql: str) -> None:\n        time.sleep(0.01)\n";
+
+/// The implementers of a project protocol a call goes through follow the module of the call
+/// (`ProjectDecls::protocol_implementations`, kept as `ImplementedBy { every, production }`):
+/// code outside test modules sees the classes of production modules, test code sees every class.
+/// A class added to or removed from a test module, or a production module, changes the reports
+/// of the callers in the files that did not change, in the right kind of module only, and a test
+/// module's fakes past the eight a call follows leave test code's call unresolved while the
+/// production calls keep their reports.
+fn steps_protocol_implementers() -> Vec<Step> {
+    const PRODUCTION_CALLS: Reported = &[(5, "EFF101 [heuristic]"), (9, "EFF101 [heuristic]")];
+    const TEST_CALL: &[(&str, &str)] = &[("tests/test_impl_calls.py", "EFF101 [heuristic]")];
+    const CALLS: &str = "pkg/impl_calls.py";
+    let config = CONFIG.replacen(
+        "[tool.heki.lint]\n",
+        "[tool.heki.lint]\nrelax-async-in-tests = false\n",
+        1,
+    );
+    let fakes_past_the_limit: String = (0..9).fold(IMPL_BLOCKING.to_owned(), |text, n| {
+        format!(
+            "{text}\n\nclass Fake{n}:\n    def execute(self, sql: str) -> None:\n        pass\n"
+        )
+    });
+    vec![
+        Step::new(
+            "a protocol no class implements: no call through it runs anything",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/impl_protocol.py", IMPL_PROTOCOL.to_owned()),
+                Action::Create(CALLS, IMPL_CALLS.to_owned()),
+                Action::Create("tests/test_impl_calls.py", IMPL_TEST_CALLS.to_owned()),
+            ],
+        )
+        .reported(CALLS, &[])
+        .absent(TEST_CALL),
+        Step::new(
+            "a test module adds an implementer that blocks: only the test call runs it",
+            vec![Action::Create(
+                "tests/impl_fakes.py",
+                IMPL_BLOCKING.to_owned(),
+            )],
+        )
+        .reported(CALLS, &[])
+        .present(TEST_CALL),
+        Step::new(
+            "a production module adds one too: both kinds of call run it",
+            vec![Action::Create("pkg/impl_disk.py", IMPL_BLOCKING.to_owned())],
+        )
+        .reported(CALLS, PRODUCTION_CALLS)
+        .present(TEST_CALL),
+        Step::new(
+            "the production module's implementer goes: the production calls run nothing again",
+            vec![Action::Delete("pkg/impl_disk.py")],
+        )
+        .reported(CALLS, &[])
+        .present(TEST_CALL),
+        Step::new(
+            "the test module's implementer goes",
+            vec![Action::Delete("tests/impl_fakes.py")],
+        )
+        .reported(CALLS, &[])
+        .absent(TEST_CALL),
+        Step::new(
+            "a production implementer and nine more in a test module: test code's call is past \
+             the limit, the production calls follow their one",
+            vec![
+                Action::Create("pkg/impl_disk.py", IMPL_BLOCKING.to_owned()),
+                Action::Create("tests/impl_fakes.py", fakes_past_the_limit),
+            ],
+        )
+        .reported(CALLS, PRODUCTION_CALLS)
+        .absent(TEST_CALL),
+        Step::new(
+            "the test module keeps one class: test code's call follows both again",
+            vec![save("tests/impl_fakes.py", IMPL_BLOCKING)],
+        )
+        .reported(CALLS, PRODUCTION_CALLS)
+        .present(TEST_CALL),
+        Step::new(
+            "the files and the configuration are restored",
+            vec![
+                Action::Delete("tests/impl_fakes.py"),
+                Action::Delete("pkg/impl_disk.py"),
+                Action::Delete("tests/test_impl_calls.py"),
+                Action::Delete(CALLS),
+                Action::Delete("pkg/impl_protocol.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// The members of a workspace are source roots: the workspace tables, a member's
 /// `pyproject.toml`, and a `hatch.toml` change while the server runs.
 fn steps_workspace_members() -> Vec<Step> {
@@ -11134,6 +11231,7 @@ sessions!(editing, Session::start, {
     configuration: steps_configuration,
     workspace_members: steps_workspace_members,
     test_files: steps_test_files,
+    protocol_implementers: steps_protocol_implementers,
     project_assumptions: steps_project_assumptions,
     declarations: steps_declarations,
     re_exports: steps_re_exports,
