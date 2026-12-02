@@ -1152,13 +1152,21 @@ fn a_baseline_keys_a_report_listing_its_sites_by_its_target_and_counts_the_sites
             qualname.to_owned(),
             format!("no-required:{target}"),
             count,
-            ["heuristic", "path", "qualname", "rule_code", "target"]
-                .into_iter()
-                .chain((count != 1).then_some("count"))
-                .map(str::to_owned)
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect(),
+            // Each entry names its effect boundary.
+            [
+                "contracts",
+                "heuristic",
+                "path",
+                "qualname",
+                "rule_code",
+                "target",
+            ]
+            .into_iter()
+            .chain((count != 1).then_some("count"))
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
         )
     };
     assert_eq!(

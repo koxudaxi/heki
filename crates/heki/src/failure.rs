@@ -55,6 +55,9 @@ impl Failures {
                 report(a.output_format),
                 project(&a.paths, a.analysis.config.as_ref()),
             ),
+            Commands::Baseline(BaselineArgs {
+                command: BaselineCommand::Summary(a),
+            }) => (report(a.output_format), project(&[], a.config.as_ref())),
             Commands::Snapshot(a) => (OutputFormat::Full, project(&a.paths, a.config.as_ref())),
             Commands::Assumptions(a) => {
                 let format = if a.json {

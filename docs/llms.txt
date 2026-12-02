@@ -20,6 +20,8 @@
 | `heki inspect` | Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts) |
 | `heki recommend` | Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project) |
 | `heki init` | Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options |
+| `heki baseline upgrade` | Right after upgrading heki, on unchanged code: give the entries the new release keys another way their new keys, record its other new reports in a group `heki-<version>`, and remove the entries that match nothing. Runs only on a baseline an older heki wrote (or one that does not say), over the whole project |
+| `heki baseline summary` | Count what the baseline allows per rule and per contract, exact and heuristic sites apart, from the file alone (no analysis) |
 | `heki clean` | Remove the cache of `heki check` and `heki recommend` that a run in the current directory uses: the files heki wrote in it, and the folder when nothing else is in it. A folder without heki's `CACHEDIR.TAG` is left as it is |
 | `heki skill install` | Copy the Agent Skill this heki was built with into the coding agent's skills directory |
 | `heki version` | Print the version of this heki, and with `--changelog` what this release changed |

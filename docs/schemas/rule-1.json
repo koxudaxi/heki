@@ -421,6 +421,13 @@
         "consequence": {
           "$ref": "#/$defs/Consequence"
         },
+        "contract_kind": {
+          "description": "The configuration table of the contracts the rule reports for (`call-owners`), which a\nbaseline entry's `contracts` name; none for a rule that is no contract's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "default_enabled": {
           "description": "Whether the rule runs with no configuration.",
           "type": "boolean"
@@ -512,7 +519,8 @@
         "default_severity",
         "premises",
         "certification",
-        "measurement"
+        "measurement",
+        "contract_kind"
       ],
       "type": "object"
     },

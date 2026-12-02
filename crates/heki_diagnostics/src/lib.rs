@@ -1228,10 +1228,12 @@ pub enum BaselineVersion {
     /// Version 4 with one inline table per entry and group, the keys that hold their default
     /// (`count = 1`, `heuristic = 0`) left out.
     V5,
-    /// Version 5 that names the heki release that wrote it (`written-by`): what every write of
-    /// this heki gives.
-    #[default]
+    /// Version 5 that names the heki release that wrote it (`written-by`).
     V6,
+    /// Version 6 whose entries of contract rules name the contracts their reports are of
+    /// ([`EntryContract`]): what every write of this heki gives.
+    #[default]
+    V7,
 }
 
 impl BaselineVersion {
@@ -1243,7 +1245,8 @@ impl BaselineVersion {
             Some(3) => Some(Self::V3),
             Some(4) => Some(Self::V4),
             Some(5) => Some(Self::V5),
-            Some(BASELINE_VERSION) => Some(Self::V6),
+            Some(6) => Some(Self::V6),
+            Some(BASELINE_VERSION) => Some(Self::V7),
             Some(_) => None,
         }
     }
@@ -1256,7 +1259,8 @@ impl BaselineVersion {
             Self::V3 => 3,
             Self::V4 => 4,
             Self::V5 => 5,
-            Self::V6 => BASELINE_VERSION,
+            Self::V6 => 6,
+            Self::V7 => BASELINE_VERSION,
         }
     }
 
@@ -1264,7 +1268,7 @@ impl BaselineVersion {
     pub fn unit(self) -> CountUnit {
         match self {
             Self::V1 => CountUnit::Diagnostics,
-            Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => CountUnit::Sites,
+            Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => CountUnit::Sites,
         }
     }
 
@@ -1294,14 +1298,19 @@ impl BaselineVersion {
     fn names_writer(self) -> bool {
         self >= Self::V6
     }
+
+    /// Whether an entry may name the contracts its reports are of.
+    pub fn names_contracts(self) -> bool {
+        self >= Self::V7
+    }
 }
 
 /// The first line of a baseline heki writes.
 const BASELINE_HEADER: &str =
     "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\n";
 
-/// The newest baseline format this heki reads and writes ([`BaselineVersion::V6`]).
-pub const BASELINE_VERSION: u32 = 6;
+/// The newest baseline format this heki reads and writes ([`BaselineVersion::V7`]).
+pub const BASELINE_VERSION: u32 = 7;
 
 /// A heki release, `MAJOR.MINOR.PATCH`, as a baseline's `written-by` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1394,10 +1403,42 @@ pub struct RatchetBaseline {
     /// The heki release that wrote the file, when it names one (version 6).
     pub written_by: Option<Release>,
     pub groups: BaselineGroups,
+    /// The contracts the reports of each entry that names them are of (version 7). They are no
+    /// part of a key or a count: an entry keeps matching its reports when a contract is renamed
+    /// or moved, and the next write names the contracts again.
+    pub contracts: BTreeMap<BaselineKey, BTreeSet<EntryContract>>,
     /// The codes whose entries match each other's reports ([`Self::with_families`]); no part
     /// of the file.
     #[serde(skip)]
     pub families: CodeFamilies,
+}
+
+/// A contract the reports of a baseline entry are of: its `name`, or, for a contract without
+/// one, its position in the configuration's array of its kind, from 1. The kind is the one of
+/// the entry's rule (`call-owners` for `MUT204`).
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(untagged)]
+pub enum EntryContract {
+    /// The `name` of the contract.
+    Name(String),
+    /// The position of a contract without a `name`, from 1.
+    Position(std::num::NonZeroU32),
+}
+
+impl EntryContract {
+    /// The contract at `index` (from 0) of its kind's array, whose `name` is `name` (empty for
+    /// none).
+    pub fn of(index: usize, name: &str) -> Self {
+        match u32::try_from(index + 1)
+            .ok()
+            .and_then(std::num::NonZeroU32::new)
+        {
+            Some(position) if name.is_empty() => Self::Position(position),
+            _ => Self::Name(name.to_owned()),
+        }
+    }
 }
 
 /// The groups of a baseline of version 4: each says why its entries are allowed. They are no
@@ -1478,6 +1519,14 @@ pub enum BaselineError {
     WriterBeforeV6 { path: PathBuf, version: u32 },
     #[error("baseline {path} has `written-by = \"{text}\"`, which is no heki release")]
     Writer { path: PathBuf, text: String },
+    #[error(
+        "baseline {path} names the contracts of {key}, which version {version} does not; set `version = {BASELINE_VERSION}`"
+    )]
+    ContractsBeforeV7 {
+        path: PathBuf,
+        key: Box<BaselineKey>,
+        version: u32,
+    },
     #[error("baseline {path} declares group `{name}` more than once")]
     DuplicateGroup { path: PathBuf, name: String },
     #[error("baseline {path} gives group `{name}` a blank reason")]
@@ -1528,14 +1577,21 @@ impl heki_env::Explain for BaselineError {
             Self::GroupsBeforeV4 { path, version } => (
                 path,
                 format!("the baseline has groups, which version {version} does not have"),
-                "set `version = 6`, or remove the groups",
+                "set `version = 7`, or remove the groups",
             ),
             Self::WriterBeforeV6 { path, version } => (
                 path,
                 format!(
                     "the baseline names the heki that wrote it, which version {version} does not"
                 ),
-                "set `version = 6`, or remove `written-by`",
+                "set `version = 7`, or remove `written-by`",
+            ),
+            Self::ContractsBeforeV7 { path, key, version } => (
+                path,
+                format!(
+                    "the baseline names the contracts of {key}, which version {version} does not"
+                ),
+                "set `version = 7`, or remove `contracts`",
             ),
             Self::Writer { path, text } => (
                 path,
@@ -1545,7 +1601,7 @@ impl heki_env::Explain for BaselineError {
             Self::MissingCount { path, key } => (
                 path,
                 format!("the baseline lists {key} without a `count`"),
-                "set `count`, or `version = 6`, where a `count` of 1 may be left out",
+                "set `count`, or `version = 7`, where a `count` of 1 may be left out",
             ),
             Self::DuplicateGroup { path, name } => (
                 path,
@@ -1641,6 +1697,11 @@ struct BaselineEntry {
     /// version 3.
     #[serde(default, skip_serializing_if = "is_zero")]
     heuristic: u32,
+    /// The contracts the reports of an entry of a contract rule are of, sorted: each by its
+    /// `name`, or by its position from 1 when it has none, of the kind of the entry's rule. Left
+    /// out for the other rules and in files written before version 7.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    contracts: Vec<EntryContract>,
     /// The name of the group the entry is in, one of `groups`; left out for an entry in none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
@@ -1650,7 +1711,8 @@ struct BaselineEntry {
 /// The JSON Schema of a baseline file of `version`, for its contents read as JSON (the file is
 /// TOML, and a TOML parser gives the same values). Each version keeps the meaning its files
 /// were written with: version 1 counts diagnostics and has no `version`, or 1; version 2 counts
-/// sites; version 3 also counts the heuristic ones; version 4 adds groups.
+/// sites; version 3 also counts the heuristic ones; version 4 adds groups; version 5 writes one
+/// inline table per entry; version 6 names its writer; version 7 names the contracts of entries.
 pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
     let number = version.number();
     let mut schema = heki_env::published_schema::<BaselineFile>(
@@ -1682,6 +1744,10 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
             "6: version 5, with `written-by`, the heki release that wrote the file.",
             "How many violation sites the entry allows; 1 when left out.",
         ),
+        BaselineVersion::V7 => (
+            "7: version 6, with `contracts`, the contracts the reports of an entry of a contract rule are of.",
+            "How many violation sites the entry allows; 1 when left out.",
+        ),
     };
     schema["properties"]["version"] = serde_json::json!({
         "description": version_note,
@@ -1709,6 +1775,9 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
     if !version.records_heuristic() {
         entry.remove("heuristic");
     }
+    if !version.names_contracts() {
+        entry.remove("contracts");
+    }
     if version.has_groups() {
         schema["$defs"]["BaselineGroup"]["properties"]["reason"]["pattern"] = r"\S".into();
     } else {
@@ -1722,6 +1791,12 @@ pub fn baseline_schema(version: BaselineVersion) -> serde_json::Value {
             .expect("a file has definitions");
         defs.remove("BaselineGroup");
     }
+    if !version.names_contracts() {
+        let defs = schema["$defs"]
+            .as_object_mut()
+            .expect("a file has definitions");
+        defs.remove("EntryContract");
+    }
     schema
 }
 
@@ -1731,14 +1806,22 @@ fn is_zero(n: &u32) -> bool {
 }
 
 impl RatchetBaseline {
-    /// A baseline of site counts ([`baseline_counts`] of [`BaselineVersion::V3`]), in the format
+    /// A baseline of site counts ([`baseline_counts`] of [`BaselineVersion::V3`]), each entry
+    /// naming the contracts `contracts` gives its key ([`baseline_contracts`]), in the format
     /// this heki writes, written by this heki.
-    pub fn from_counts(counts: BTreeMap<BaselineKey, Tally>) -> Self {
+    pub fn from_counts(
+        counts: BTreeMap<BaselineKey, Tally>,
+        mut contracts: BTreeMap<BaselineKey, BTreeSet<EntryContract>>,
+    ) -> Self {
+        let counts: BTreeMap<BaselineKey, Tally> =
+            counts.into_iter().filter(|(_, c)| c.count > 0).collect();
+        contracts.retain(|key, _| counts.contains_key(key));
         Self {
-            counts: counts.into_iter().filter(|(_, c)| c.count > 0).collect(),
-            version: BaselineVersion::V6,
+            counts,
+            version: BaselineVersion::V7,
             written_by: Some(Release::RUNNING),
             groups: BaselineGroups::default(),
+            contracts,
             families: CodeFamilies::default(),
         }
     }
@@ -1752,16 +1835,25 @@ impl RatchetBaseline {
 
     /// This baseline rewritten to allow `counts` ([`Self::from_counts`]), each entry in the group
     /// of the entry it comes from ([`Self::group_passed_to`]; `entries` from
-    /// [`Self::entries_of`]): a new report is in no group. A group left without entries is
-    /// dropped. A file of one inline table per entry becomes version 6, which names this heki as
-    /// its writer (an upgrade compares with it); another keeps its layout: a file before version
-    /// 3 becomes version 3, and a version 4 file has version 4 only while it has a group.
+    /// [`Self::entries_of`]): a new report is in no group. An entry names the contracts of its
+    /// reports (`contracts`), or, without reports in the run, those of the entry it comes from. A
+    /// group left without entries is dropped. A file of one inline table per entry becomes
+    /// version 7, which names this heki as its writer (an upgrade compares with it) and the
+    /// contracts of entries; another keeps its layout: a file before version 3 becomes version 3,
+    /// and a version 4 file has version 4 only while it has a group.
     pub fn rewritten(
         &self,
         counts: BTreeMap<BaselineKey, Tally>,
+        contracts: &BTreeMap<BaselineKey, BTreeSet<EntryContract>>,
         entries: &BTreeMap<BaselineKey, BaselineKey>,
     ) -> Self {
-        let mut out = Self::from_counts(counts);
+        let mut out = Self::from_counts(counts, BTreeMap::new());
+        out.contracts = (out.counts.keys())
+            .filter_map(|key| {
+                let from_entry = || self.contracts.get(entries.get(key).unwrap_or(key));
+                Some((key.clone(), contracts.get(key).or_else(from_entry)?.clone()))
+            })
+            .collect();
         out.groups.of = (out.counts.keys())
             .filter_map(|key| Some((key.clone(), self.group_passed_to(key, entries)?.clone())))
             .collect();
@@ -1774,7 +1866,7 @@ impl RatchetBaseline {
             BaselineVersion::V1 | BaselineVersion::V2 | BaselineVersion::V3 => BaselineVersion::V3,
             BaselineVersion::V4 if out.groups.reasons.is_empty() => BaselineVersion::V3,
             BaselineVersion::V4 => BaselineVersion::V4,
-            BaselineVersion::V5 | BaselineVersion::V6 => BaselineVersion::V6,
+            BaselineVersion::V5 | BaselineVersion::V6 | BaselineVersion::V7 => BaselineVersion::V7,
         };
         out.written_by = out.version.names_writer().then_some(Release::RUNNING);
         out
@@ -2188,6 +2280,7 @@ impl RatchetBaseline {
         // heki writes one entry per key; two (a hand merge of two baselines) would add their
         // allowances up, while each recorded the same findings.
         let mut counts = BTreeMap::new();
+        let mut contracts = BTreeMap::new();
         for e in file.entries {
             let group = e.path.is_empty() || group_rule(&e.rule_code);
             let (file, qualname) = if group {
@@ -2217,6 +2310,16 @@ impl RatchetBaseline {
                 }
                 groups.of.insert(key.clone(), name);
             }
+            if !e.contracts.is_empty() {
+                if !version.names_contracts() {
+                    return Err(BaselineError::ContractsBeforeV7 {
+                        path: path.to_path_buf(),
+                        key: Box::new(key),
+                        version: version.number(),
+                    });
+                }
+                contracts.insert(key.clone(), e.contracts.into_iter().collect());
+            }
             let Some(count) = e.count.or(version.is_inline().then_some(1)) else {
                 return Err(BaselineError::MissingCount {
                     path: path.to_path_buf(),
@@ -2234,6 +2337,7 @@ impl RatchetBaseline {
             version,
             written_by,
             groups,
+            contracts,
             families: CodeFamilies::default(),
         })
     }
@@ -2291,6 +2395,17 @@ impl RatchetBaseline {
             if heuristic != 0 {
                 fields.push(format!("heuristic = {heuristic}"));
             }
+            if let Some(named) =
+                (self.contracts.get(key)).filter(|_| self.version.names_contracts())
+            {
+                let named: Vec<String> = (named.iter())
+                    .map(|contract| match contract {
+                        EntryContract::Name(name) => quote(name),
+                        EntryContract::Position(position) => position.to_string(),
+                    })
+                    .collect();
+                fields.push(format!("contracts = [{}]", named.join(", ")));
+            }
             if let Some(group) = self.groups.of.get(key) {
                 fields.push(format!("group = {}", quote(group)));
             }
@@ -2313,11 +2428,13 @@ impl RatchetBaseline {
     /// function or its target, in the same file ([`Self::upgrade_pairs`]); the entry keeps its
     /// group. The codes of a family already match as [`Self::compare`] matches them. Every other
     /// report past its allowance is recorded in the group `heki-<this release>`, and the entries
-    /// that allow more than they match shrink or go, as `--update-baseline` does.
+    /// that allow more than they match shrink or go, as `--update-baseline` does. Each entry
+    /// names the contracts of its reports (`contracts_of` names those of one report).
     pub fn upgraded(
         &self,
         diags: &[Diagnostic],
         key_path: &dyn Fn(&Path) -> String,
+        contracts_of: &dyn Fn(&Diagnostic) -> Vec<EntryContract>,
     ) -> (Self, BaselineUpgrade) {
         let own = self.counts_of(diags, key_path);
         let cmp = self.compare(&own);
@@ -2331,10 +2448,11 @@ impl RatchetBaseline {
         let entries = self.entries_supplied(diags, key_path, &supplier);
         let mut out = self.rewritten(
             baseline_counts(diags, key_path, BaselineVersion::V3),
+            &baseline_contracts(diags, key_path, contracts_of),
             &entries,
         );
-        // Whatever its layout was, the upgraded file names its writer.
-        out.version = BaselineVersion::V6;
+        // Whatever its layout was, the upgraded file names its writer and the contracts.
+        out.version = BaselineVersion::V7;
         out.written_by = Some(Release::RUNNING);
         let past: BTreeMap<&BaselineKey, UpgradeCause> = (cmp.regressions.iter())
             .filter(|r| !pairs.contains_key(&r.key))
@@ -2477,6 +2595,7 @@ impl RatchetBaseline {
                     target: k.target.clone(),
                     count: Some(count),
                     heuristic,
+                    contracts: Vec::new(),
                     group: self.groups.of.get(k).cloned(),
                 })
                 .collect(),
@@ -2614,6 +2733,22 @@ pub fn baseline_key(d: &Diagnostic, path: String, version: BaselineVersion) -> B
     }
 }
 
+/// The contracts the reports of each key of `diags` are of, by the keys this heki writes
+/// ([`BaselineVersion::V3`]); `contracts_of` names those of one report. A key of no contract
+/// report has none, and neither has a report a baseline never holds.
+pub fn baseline_contracts(
+    diags: &[Diagnostic],
+    key_path: &dyn Fn(&Path) -> String,
+    contracts_of: &dyn Fn(&Diagnostic) -> Vec<EntryContract>,
+) -> BTreeMap<BaselineKey, BTreeSet<EntryContract>> {
+    let mut out: BTreeMap<BaselineKey, BTreeSet<EntryContract>> = BTreeMap::new();
+    for d in (diags.iter()).filter(|d| !d.baseline_never && !d.contracts.is_empty()) {
+        let key = baseline_key(d, key_path(&d.path), BaselineVersion::V3);
+        out.entry(key).or_default().extend(contracts_of(d));
+    }
+    out
+}
+
 /// Count violation sites (or diagnostics) per baseline key, and the heuristic ones among them,
 /// the way a file of `version` counts and keys them.
 pub fn baseline_counts(
@@ -2719,9 +2854,7 @@ mod tests {
         let baseline = RatchetBaseline {
             counts: BTreeMap::from([(k1.clone(), sites(1, 0)), (k2.clone(), sites(2, 0))]),
             version: BaselineVersion::V3,
-            written_by: None,
-            groups: BaselineGroups::default(),
-            families: CodeFamilies::default(),
+            ..RatchetBaseline::default()
         };
         let current = BTreeMap::from([(k1.clone(), sites(2, 0)), (k2.clone(), sites(1, 0))]);
         let cmp = baseline.compare(&current);
@@ -2752,9 +2885,7 @@ mod tests {
             let baseline = RatchetBaseline {
                 counts: BTreeMap::from([(k.clone(), allowed)]),
                 version,
-                written_by: None,
-                groups: BaselineGroups::default(),
-                families: CodeFamilies::default(),
+                ..RatchetBaseline::default()
             };
             let cmp = baseline.compare(&BTreeMap::from([(k.clone(), found)]));
             (!cmp.regressions.is_empty(), !cmp.stale_entries.is_empty())
@@ -2798,14 +2929,31 @@ mod tests {
     #[test]
     fn ratchet_toml_round_trip_is_sorted() {
         let no_group: fn(&str) -> bool = |_| false;
-        let baseline = RatchetBaseline::from_counts(BTreeMap::from([
-            (key("src/z.py", "Z.run", "M.f"), sites(1, 1)),
-            (key("src/a.py", "A.run", "M.f"), sites(3, 0)),
-            (key("src/zero.py", "Z.none", "M.f"), sites(0, 0)),
-        ]));
+        let position = |p| EntryContract::Position(std::num::NonZeroU32::new(p).unwrap());
+        let named = BTreeSet::from([EntryContract::Name("fields".to_owned()), position(2)]);
+        let baseline = RatchetBaseline::from_counts(
+            BTreeMap::from([
+                (key("src/z.py", "Z.run", "M.f"), sites(1, 1)),
+                (key("src/a.py", "A.run", "M.f"), sites(3, 0)),
+                (key("src/zero.py", "Z.none", "M.f"), sites(0, 0)),
+            ]),
+            BTreeMap::from([
+                (key("src/a.py", "A.run", "M.f"), named),
+                (
+                    key("src/zero.py", "Z.none", "M.f"),
+                    BTreeSet::from([position(1)]),
+                ),
+            ]),
+        );
         let text = baseline.to_toml_string();
         assert!(text.find("src/a.py").unwrap() < text.find("src/z.py").unwrap());
         assert!(!text.contains("src/zero.py"));
+        // The contracts by name, and one without a name by its position.
+        assert!(
+            text.contains("target = \"M.f\", count = 3, contracts = [\"fields\", 2] }"),
+            "{text}"
+        );
+        assert_eq!(baseline.contracts.len(), 1);
         // The count of heuristic sites is left out when there are none.
         assert_eq!(text.matches("heuristic = ").count(), 1, "{text}");
         assert!(text.contains("target = \"M.f\", heuristic = 1 }"), "{text}");
@@ -2880,12 +3028,12 @@ mod tests {
                 .to_string(),
             "baseline b.toml lists a.py::f MUT201 `M.f` more than once; keep one entry"
         );
-        let err = RatchetBaseline::from_toml_str(&format!("version = 7\n{entry}"), path, |_| false)
+        let err = RatchetBaseline::from_toml_str(&format!("version = 8\n{entry}"), path, |_| false)
             .unwrap_err()
             .to_string();
         assert_eq!(
             err,
-            "baseline b.toml has version 7; this heki reads versions 1 to 6"
+            "baseline b.toml has version 8; this heki reads versions 1 to 7"
         );
     }
 

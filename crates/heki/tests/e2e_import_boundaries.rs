@@ -1156,7 +1156,7 @@ fn a_baseline_entry_of_an_import_holds_the_name() {
     for name in ["A", "B"] {
         assert!(
             recorded.contains(&format!(
-                "target = \"app.model.names.{name}\", heuristic = 1 }}"
+                "target = \"app.model.names.{name}\", heuristic = 1, contracts = [\"ref-not-model\"] }}"
             )),
             "{recorded}"
         );

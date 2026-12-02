@@ -6,7 +6,7 @@
 
 use crate::contracts::contract_table_of_rule;
 use crate::selection::RuleSelection;
-use heki_diagnostics::{ContractLocation, Diagnostic};
+use heki_diagnostics::{ContractLocation, Diagnostic, EntryContract};
 use heki_env::{BaselineMode, DefinedAt, HekiConfig};
 
 /// What a contract says about its reports besides what they are: `fail = true`, and
@@ -56,6 +56,18 @@ fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c s
         _ => &config.readonly_returns.get(index)?.name,
     };
     Some(name)
+}
+
+/// The contracts of `config` a report is of, as a baseline entry names them: by `name`, or by
+/// position for a contract without one ([`Diagnostic::contracts`]).
+pub fn entry_contracts(config: &HekiConfig) -> impl Fn(&Diagnostic) -> Vec<EntryContract> + '_ {
+    move |d| {
+        let kind = contract_table_of_rule(&d.rule_code);
+        (kind.into_iter())
+            .flat_map(|kind| d.contracts.iter().map(move |&c| (kind, c as usize)))
+            .map(|(kind, c)| EntryContract::of(c, name_of(config, kind, c).unwrap_or_default()))
+            .collect()
+    }
 }
 
 /// Mark the reports that fail the run by the configuration or that a baseline never holds, and
