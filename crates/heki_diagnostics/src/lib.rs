@@ -991,14 +991,16 @@ pub fn sarif(
             "level": n.level.word(),
             "message": { "text": n.message },
         });
-        if let Some(path) = &n.path {
-            notification["locations"] = json!([match n.position {
+        let located = n.path.iter().map(|path| {
+            let place = match n.position {
                 Some((line, column)) => location(path, line, column),
                 None => json!({
                     "physicalLocation": { "artifactLocation": { "uri": path_uri(path) } }
                 }),
-            }]);
-        }
+            };
+            ("locations".to_owned(), json!([place]))
+        });
+        notification.as_object_mut().unwrap().extend(located);
         if let NoticeKind::Configuration(setting) = n.kind {
             notification["descriptor"] = json!({ "id": setting });
         }
