@@ -1422,24 +1422,31 @@ fn child_scopes_over_bound_values(children: usize, comprehension: bool) -> Strin
 /// one index of that function for all its child scopes, both when the IR's loop bounds are
 /// refined and when a rule asks whether a loop is data-sized: a session per item of every child
 /// scope but the one over the display.
-#[test]
-fn child_scopes_size_their_iterables_on_one_index_of_their_creator() {
+fn assert_child_scopes_sized_on_one_index(comprehension: bool, children: usize) {
     let config = "[project]\nname = \"t\"\n\n[tool.heki]\ntarget-version = \"py311\"\n\n\
                   [tool.heki.lint]\nselect = [\"EFF102\"]\n";
-    for (comprehension, children) in [(true, 8_000), (false, 5_000)] {
-        let found = check_linear(children, |children| {
-            let p = Project::new(&format!("bounds_child_scopes_{comprehension}_{children}"));
-            p.write("pyproject.toml", config).write(
-                "m.py",
-                &child_scopes_over_bound_values(children, comprehension),
-            );
-            p
-        });
-        assert_eq!(
-            found.iter().filter(|d| d["rule_code"] == "EFF102").count(),
-            children
+    let found = check_linear(children, |children| {
+        let p = Project::new(&format!("bounds_child_scopes_{comprehension}_{children}"));
+        p.write("pyproject.toml", config).write(
+            "m.py",
+            &child_scopes_over_bound_values(children, comprehension),
         );
-    }
+        p
+    });
+    assert_eq!(
+        found.iter().filter(|d| d["rule_code"] == "EFF102").count(),
+        children
+    );
+}
+
+#[test]
+fn comprehension_scopes_size_their_iterables_on_one_index_of_their_creator() {
+    assert_child_scopes_sized_on_one_index(true, 8_000);
+}
+
+#[test]
+fn generator_scopes_size_their_iterables_on_one_index_of_their_creator() {
+    assert_child_scopes_sized_on_one_index(false, 5_000);
 }
 
 /// An `async def` handing a buffer it keeps in a loop to a reader that downloads only what has

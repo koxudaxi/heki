@@ -21,7 +21,6 @@
 291.5	heki::lsp_oracle	editing::builtin_receivers
 286.6	heki::lsp_oracle	editing::mut115
 283.1	heki::lsp_oracle	editing::configuration
-275.2	heki::e2e_analysis_bounds	child_scopes_size_their_iterables_on_one_index_of_their_creator
 265.1	heki::lsp_oracle	editing::eff109
 246.1	heki::lsp_oracle	editing::references
 245.8	heki::lsp_oracle	editing::enum_facts
@@ -154,6 +153,7 @@
 12.7	heki::e2e_experimental	docs_check_fails_on_a_stale_experimental_page
 12.6	heki::e2e_analysis_bounds	a_callee_behind_an_alias_chain_is_named_in_bounded_steps_per_call
 12.3	heki::e2e_analysis_bounds	boundary_candidates_of_thousands_of_modules_are_one_pass_over_their_names
+12.3	heki::e2e_analysis_bounds	comprehension_scopes_size_their_iterables_on_one_index_of_their_creator
 12.2	heki::e2e_analysis_bounds	many_reports_into_one_module_share_its_index_of_calls
 12.2	heki::e2e_unused_allowances	a_run_whose_count_of_files_stops_early_does_not_judge
 12.0	heki::e2e_analysis_bounds	many_locks_held_at_once_keep_a_bit_each
@@ -208,6 +208,7 @@
 7.3	heki::lsp_oracle	layout::unread_module
 7.2	heki::e2e_analysis_bounds	a_loop_over_many_generator_results_is_summarized_once
 7.2	heki::e2e_analysis_bounds	a_parameter_returned_down_a_long_chain_of_calls_is_decided_in_linear_time
+7.1	heki::e2e_analysis_bounds	generator_scopes_size_their_iterables_on_one_index_of_their_creator
 7.1	heki::e2e_analysis_bounds	returned_phis_of_calls_on_the_previous_value_are_walked_once
 6.9	heki::e2e_experimental	the_precision_tables_and_rule_measurements_come_from_the_data
 6.9	heki::e2e_mut101_exact	kept_to_the_return_established_on_values_of_nominal_container_abcs
