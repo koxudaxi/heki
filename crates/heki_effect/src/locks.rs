@@ -715,14 +715,22 @@ fn acquire_waits_without_limit<'i>(
         _ => None,
     };
     let blocks = blocking.is_none_or(|v| matches!(literal(v), Some(ConstLiteral::Bool(true))));
-    let unlimited = timeout.is_none_or(|v| match def(v).map(|i| &i.kind) {
+    let is_minus_one = |v: VarId| match def(v).map(|i| &i.kind) {
+        // The IR folds an integer `-1` into one constant; `-1.0` stays a negation of a float.
+        Some(InstKind::Const {
+            literal: ConstLiteral::Int(-1),
+            ..
+        }) => true,
         Some(InstKind::UnaryOp {
             op: UnaryOpKind::USub,
             operand,
             ..
-        }) => matches!(literal(*operand), Some(ConstLiteral::Int(1))),
-        _ => matches!(literal(v), Some(ConstLiteral::Int(-1))),
-    });
+        }) => {
+            matches!(literal(*operand), Some(ConstLiteral::Float(text)) if text.parse::<f64>() == Ok(1.0))
+        }
+        _ => false,
+    };
+    let unlimited = timeout.is_none_or(is_minus_one);
     blocks && unlimited
 }
 

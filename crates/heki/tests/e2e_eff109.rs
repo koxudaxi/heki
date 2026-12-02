@@ -431,6 +431,10 @@ class Plain:
         with self._lock:
             self._lock.acquire(True)
 
+    def float_timeout(self) -> None:
+        with self._lock:
+            self._lock.acquire(timeout=-1.0)
+
     def not_blocking(self) -> None:
         with self._lock:
             self._lock.acquire(False, -1)
@@ -484,6 +488,7 @@ fn eff109_normalizes_the_arguments_of_acquire() {
                 "Plain.timeout_only_positional",
                 "self._lock->again"
             ),
+            d("acq.py", 26, "Plain.float_timeout", "self._lock->again"),
         ]
     );
 }
