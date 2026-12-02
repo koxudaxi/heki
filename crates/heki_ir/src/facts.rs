@@ -1472,14 +1472,22 @@ impl<'a> FnIndex<'a> {
     /// The variables whose object something in this function may grow, directly or through an
     /// alias (copies and phis), for loads of several globals or attributes at once.
     pub fn grown_vars(&self) -> FxHashSet<VarId> {
+        self.grown_vars_returning(true)
+    }
+
+    /// [`Self::grown_vars`], where a returned object counts as grown by the caller only when
+    /// `returned_grows`: what a caller does with what it is handed back is the caller's.
+    pub fn grown_vars_returning(&self, returned_grows: bool) -> FxHashSet<VarId> {
         let f = self.f;
         let mut ops = Vec::new();
         for bb in &f.blocks {
             for inst in &bb.insts {
                 self.grown_operands(inst, false, &mut ops);
             }
-            if let Terminator::Return(Some(v)) | Terminator::Raise(Some(v)) = &bb.terminator {
-                ops.push(*v);
+            match &bb.terminator {
+                Terminator::Return(Some(v)) if returned_grows => ops.push(*v),
+                Terminator::Raise(Some(v)) => ops.push(*v),
+                _ => {}
             }
         }
         let captured: FxHashSet<&str> = f.captured_vars.iter().map(String::as_str).collect();

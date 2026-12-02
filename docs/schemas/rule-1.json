@@ -17,6 +17,11 @@
           "const": "contract",
           "description": "Selected as an exact `Default` rule is, whatever its certainty: it reports only what a\ndeclared contract asks for, so declaring the contract is what selects it.",
           "type": "string"
+        },
+        {
+          "const": "preview",
+          "description": "A candidate for the default set: with `lint.preview` it is selected as a `Default` rule\nis, and without it not at all, not even by its exact code or name.",
+          "type": "string"
         }
       ]
     },
@@ -475,6 +480,10 @@
           "description": "The name of the rule (`async-blocking-call`), which also names its page.",
           "type": "string"
         },
+        "stage": {
+          "$ref": "#/$defs/Stage",
+          "description": "`stable`; `preview`, a candidate for the default set that runs only with `lint.preview`;\nor `experimental`, whose behavior may still change."
+        },
         "summary": {
           "description": "One line saying what the rule reports.",
           "type": "string"
@@ -497,6 +506,7 @@
         "summary",
         "doc",
         "default_enabled",
+        "stage",
         "heuristic_note",
         "experimental",
         "default_severity",
@@ -513,6 +523,26 @@
         "warning"
       ],
       "type": "string"
+    },
+    "Stage": {
+      "description": "How settled a rule is, as `heki rule --output-format json` writes it (`stage`).",
+      "oneOf": [
+        {
+          "const": "stable",
+          "description": "Its behavior is settled.",
+          "type": "string"
+        },
+        {
+          "const": "preview",
+          "description": "Its behavior is settled, and it is a candidate for the default set\n([`Activation::Preview`]).",
+          "type": "string"
+        },
+        {
+          "const": "experimental",
+          "description": "Its behavior may still change ([`experimental`]).",
+          "type": "string"
+        }
+      ]
     }
   },
   "$id": "https://heki.koxudaxi.dev/schemas/rule-1.json",

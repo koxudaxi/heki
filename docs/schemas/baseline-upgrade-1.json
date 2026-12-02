@@ -1,0 +1,146 @@
+{
+  "$defs": {
+    "BaselineKey": {
+      "description": "Line-number-independent Ratchet baseline key (generalized from `dcg`'s `generation_store_allowlist.toml`).\nThe key of a group report ([`Diagnostic::group`]) names no file or function (both are\nempty): its `target` lists the modules of the group.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "qualname": {
+          "type": "string"
+        },
+        "rule_code": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "qualname",
+        "rule_code",
+        "target"
+      ],
+      "type": "object"
+    },
+    "UpgradeCause": {
+      "description": "Why an upgrade changed an entry.",
+      "oneOf": [
+        {
+          "const": "rekeyed-function",
+          "description": "The entry takes the key of a report in another function.",
+          "type": "string"
+        },
+        {
+          "const": "rekeyed-target",
+          "description": "The entry takes the key of a report with another target.",
+          "type": "string"
+        },
+        {
+          "const": "rekeyed-code",
+          "description": "The entry takes the key of a report of the other code of its family.",
+          "type": "string"
+        },
+        {
+          "const": "recorded-new",
+          "description": "A report no entry allowed, recorded in the upgrade's group.",
+          "type": "string"
+        },
+        {
+          "const": "recorded-more-sites",
+          "description": "A report with more sites than its entry allowed, recorded in the upgrade's group.",
+          "type": "string"
+        },
+        {
+          "const": "recorded-exact",
+          "description": "A report with more exact sites than its entry allowed, recorded in the upgrade's group.",
+          "type": "string"
+        },
+        {
+          "const": "recounted",
+          "description": "The entry allows another count: fewer sites, or fewer exact ones.",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "The entry matched no report, and no report takes it over.",
+          "type": "string"
+        }
+      ]
+    },
+    "UpgradeChange": {
+      "description": "One change of an upgrade.",
+      "properties": {
+        "cause": {
+          "$ref": "#/$defs/UpgradeCause"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BaselineKey"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The entry before the upgrade; left out for a report no entry allowed."
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BaselineKey"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The entry after the upgrade; left out for a removed entry."
+        },
+        "rule_code": {
+          "description": "The code of the entry after the change, or of the entry removed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cause",
+        "rule_code"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://heki.koxudaxi.dev/schemas/baseline-upgrade-1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What `heki baseline upgrade` did to a baseline ([`RatchetBaseline::upgraded`]).",
+  "properties": {
+    "changes": {
+      "description": "What changed, entry by entry, sorted by the entry before the upgrade, then the recorded\nreports by key.",
+      "items": {
+        "$ref": "#/$defs/UpgradeChange"
+      },
+      "type": "array"
+    },
+    "from": {
+      "description": "The heki release that wrote the baseline; left out when it did not say.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "group": {
+      "description": "The group the recorded reports are in, `heki-<to>`.",
+      "type": "string"
+    },
+    "to": {
+      "description": "This heki release, which the upgraded baseline names as its writer.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "to",
+    "group",
+    "changes"
+  ],
+  "title": "heki baseline upgrade --output-format json",
+  "type": "object"
+}

@@ -447,8 +447,9 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
                  \x20 After the edit, a type checker reports a change of the parameter in the \
                  function and handing it to a `list`, `dict`, or `set` parameter; MUT110 (exact, \
                  on) reports handing it to a function without annotations that changes it.\n\
-                 \x20 public: a name without a leading underscore along it; callers, overriders, \
-                 and implementers outside the checked files are not known\n\
+                 \x20 public: a name without a leading underscore along it (a special method is as \
+                 public as its class); callers, overriders, and implementers outside the checked \
+                 files are not known\n\
                  \x20 To apply the exact groups: heki recommend --focus types --diff | git apply\n";
     // The first 3 exact groups by rank, the others counted.
     assert_eq!(
@@ -2690,4 +2691,152 @@ fn the_takeaways_name_the_types_path_when_exact_groups_exist() {
     );
     let (_, out, _) = none.heki(&["recommend"]);
     assert!(!out.contains("Types to apply"), "{out}");
+}
+
+/// Exact groups in public and private functions, a special method, a private module, and an
+/// override family across two files.
+fn narrowed_project(name: &str) -> Project {
+    let p = Project::new(name);
+    let len = |f: &str| format!("def {f}(rows: list[int]) -> int:\n    return len(rows)\n\n\n");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n\n[tool.mypy]\nstrict = true\n")
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/core.py",
+            &format!(
+                "{}{}class Table:\n    def __init__(self, rows: list[int]) -> None:\n        \
+                 self.size = len(rows)\n\n    def _fill(self, rows: list[int]) -> int:\n        \
+                 return len(rows)\n",
+                len("total"),
+                len("_count")
+            ),
+        )
+        .write(
+            "pkg/api.py",
+            "def named(rows: list[str]) -> bool:\n    return \"a\" in rows\n",
+        )
+        .write("pkg/_impl/__init__.py", "")
+        .write("pkg/_impl/helpers.py", &len("scan"))
+        .write(
+            "pkg/_impl/sub.py",
+            "from pkg.core import Table\n\n\nclass Wide(Table):\n    def _fill(self, rows: list[int]) -> int:\n        \
+             return 2 * len(rows)\n",
+        );
+    p
+}
+
+/// The qualified names of each exact group, and what the narrowing left out.
+fn narrowed(p: &Project, args: &[&str]) -> (Vec<Vec<String>>, Value) {
+    let (report, _) = recommend(p, &[&["--focus", "types"], args].concat());
+    let groups = (report["suggestions"]["groups"].as_array().unwrap().iter())
+        .map(|g| {
+            let mut names: Vec<String> = (g["items"].as_array().unwrap().iter())
+                .map(|i| i["qualname"].as_str().unwrap().to_owned())
+                .collect();
+            names.sort();
+            names
+        })
+        .collect::<Vec<_>>();
+    let mut groups = groups;
+    groups.sort();
+    (groups, report["suggestions"]["narrowed_out"].clone())
+}
+
+#[test]
+fn only_path_and_only_private_narrow_the_output_and_the_diff_alike() {
+    let p = narrowed_project("recommend_types_narrowed");
+    let names = |n: &[&[&str]]| -> Vec<Vec<String>> {
+        n.iter()
+            .map(|g| g.iter().map(|s| (*s).to_owned()).collect())
+            .collect()
+    };
+    let (all, out) = narrowed(&p, &[]);
+    assert_eq!(
+        all,
+        names(&[
+            &["Table.__init__"],
+            &["Table._fill", "Wide._fill"],
+            &["_count"],
+            &["scan"],
+            &["total"]
+        ])
+    );
+    assert_eq!(out, serde_json::json!({"exact": 0, "heuristic": 0}));
+    // A special method is as public as its class; a private module makes its functions private.
+    let (private, out) = narrowed(&p, &["--only-private"]);
+    assert_eq!(
+        private,
+        names(&[&["Table._fill", "Wide._fill"], &["_count"], &["scan"]])
+    );
+    // The heuristic group `named` (a `list[str]` parameter) is public: it is left out and counted.
+    assert_eq!(out, serde_json::json!({"exact": 2, "heuristic": 1}));
+    // A directory names the files below it; a group with a file outside every glob is left out
+    // whole, as `--diff` applies a group whole.
+    let (below, _) = narrowed(&p, &["--only-path", "pkg/_impl"]);
+    assert_eq!(below, names(&[&["scan"]]));
+    let (both, _) = narrowed(
+        &p,
+        &[
+            "--only-path",
+            "pkg/_impl/*.py",
+            "--only-path",
+            "pkg/core.py",
+            "--only-private",
+        ],
+    );
+    assert_eq!(both, private);
+    // The text and the diff leave out the same groups and say how many.
+    let text = types_text(&p, &["--only-private"]);
+    assert!(
+        text.contains(
+            "  --only-path and --only-private leave out 2 exact and 1 heuristic group(s)\n"
+        ),
+        "{text}"
+    );
+    let (code, diff, err) = types_diff(&p, &["--only-path", "pkg/_impl"]);
+    assert_eq!(code, 0, "{err}");
+    let diff = String::from_utf8(diff).unwrap();
+    assert!(diff.contains("+++ b/pkg/_impl/helpers.py"), "{diff}");
+    assert!(
+        !diff.contains("pkg/core.py") && !diff.contains("sub.py"),
+        "{diff}"
+    );
+    assert_eq!(
+        err,
+        "The diff holds 1 exact suggestion group(s) in 1 file(s); --only-path and --only-private \
+         leave out 4 more.\n"
+    );
+    // Narrowed to nothing, the section says so instead of finding nothing.
+    let text = types_text(&p, &["--only-path", "docs"]);
+    assert!(
+        text.contains("leave out 5 exact and 1 heuristic group(s)\n"),
+        "{text}"
+    );
+    assert!(!text.contains("No read-only parameter"), "{text}");
+    // A glob that does not compile is a usage error.
+    let (code, _, err) = p.heki(&["recommend", "--only-path", "pkg/[", "--focus", "types"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--only-path"), "{err}");
+}
+
+#[test]
+fn the_cached_report_follows_the_narrowing_options() {
+    let p = narrowed_project("recommend_types_narrowed_cache");
+    let cache = p.dir.join(".narrowing-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let run = |args: &[&str]| -> Value {
+        let out = common::heki_command()
+            .args(["recommend", "--output-format", "json", "--focus", "types"])
+            .args(args)
+            .current_dir(&p.dir)
+            .env_remove("HEKI_NO_CACHE")
+            .env("HEKI_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["suggestions"]["narrowed_out"]["exact"].clone()
+    };
+    assert_eq!(run(&[]), 0);
+    assert_eq!(run(&["--only-private"]), 2);
+    assert_eq!(run(&["--only-path", "pkg/_impl"]), 4);
+    assert_eq!(run(&["--only-path", "pkg/core.py"]), 2);
 }

@@ -929,6 +929,11 @@ pub struct ArgCase {
     /// The keyword whose argument turns URI names on for `sqlite_database`
     /// ([`sqlite::uri_flag`]).
     pub uri: Option<String>,
+    /// An integer literal, or a string literal of decimal digits only.
+    pub numeric: bool,
+    /// Another argument of the same call that must pass its tests too (its own `also` is not
+    /// read).
+    pub also: Option<Box<ArgCase>>,
     pub effects: Option<Vec<ExecEffectKind>>,
     pub return_type: Option<String>,
     /// When the call waits in this case, instead of the entry's `emits`.
@@ -1059,6 +1064,18 @@ impl ArgCase {
         sqlite::uri_flag(fact.as_ref())
     }
 
+    /// Whether the call's arguments pass the case's tests, those of its `also` argument too.
+    fn selected_by(
+        &self,
+        arg: &mut impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+    ) -> bool {
+        let mut passes = |case: &Self| {
+            let uri = case.uri_flag(&mut *arg);
+            arg(case.arg, case.param.as_deref()).is_some_and(|fact| case.holds(&fact, uri))
+        };
+        passes(self) && self.also.as_deref().is_none_or(passes)
+    }
+
     /// Whether an argument `fact` describes passes every test the case sets, on a call whose
     /// `uri` argument is `uri`.
     pub fn holds(&self, fact: &ArgFact, uri: sqlite::UriFlag) -> bool {
@@ -1087,7 +1104,7 @@ impl ArgCase {
         let contains = self.contains.is_empty()
             || text.is_some_and(|t| self.contains.iter().any(|c| t.contains(c.as_str())));
         let file = !self.names_file || fact.names_file;
-        let numeric =
+        let address =
             !self.numeric_address || text.is_some_and(|t| t.parse::<std::net::IpAddr>().is_ok());
         let database = self.sqlite_database.is_none_or(|opens| match text {
             Some(t) => sqlite::sqlite_opens(t, uri == sqlite::UriFlag::On) == opens,
@@ -1099,13 +1116,17 @@ impl ArgCase {
                 opens == sqlite::SqliteOpens::Disk && fact.names_file && uri == sqlite::UriFlag::Off
             }
         });
+        let number = !self.numeric
+            || matches!(literal, Some(LiteralValue::Int(_)))
+            || text.is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()));
         equals
             && prefix
             && nonempty
             && instance
             && flag
             && one_of
-            && numeric
+            && address
+            && number
             && contains
             && file
             && database
@@ -1134,10 +1155,7 @@ impl EcosystemEntry {
         &self,
         mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> Option<&ArgCase> {
-        self.cases.iter().find(|case| {
-            arg(case.arg, case.param.as_deref())
-                .is_some_and(|fact| case.holds(&fact, case.uri_flag(&mut arg)))
-        })
+        self.cases.iter().find(|case| case.selected_by(&mut arg))
     }
 
     /// How calling or reading the symbol reads the environment, as `reads-environment`
@@ -1842,10 +1860,18 @@ impl EffectiveEcosystemKb {
             .collect::<BTreeMap<String, String>>();
         let cases = || entries.values().flat_map(|e| &e.cases);
         let case_classes = cases()
-            .flat_map(|c| c.instance_of.iter().cloned())
+            .flat_map(|c| {
+                c.instance_of
+                    .iter()
+                    .chain(c.also.iter().flat_map(|a| &a.instance_of))
+            })
+            .cloned()
             .chain(api_classes.keys().cloned())
             .collect();
-        let case_flags = cases().flat_map(|c| c.flag.iter().cloned()).collect();
+        let case_flags = cases()
+            .flat_map(|c| c.flag.iter().chain(c.also.iter().flat_map(|a| &a.flag)))
+            .cloned()
+            .collect();
         let class_aliases = (entries.values())
             .flat_map(|e| (e.aliases.iter()).map(|alias| (alias.clone(), e.symbol.clone())))
             .collect();
@@ -4690,11 +4716,20 @@ mod tests {
                 with_cases(vec![ends_wait(0, None, zero.clone())], entry(&[Sleep])),
             ),
             (
-                with_prefix(
-                    "subprocess",
-                    &["call", "check_call", "check_output", "Popen.communicate"],
-                ),
+                with_prefix("subprocess", &["call", "check_call", "check_output"]),
                 entry(&[BlockingSubprocess]),
+            ),
+            (
+                s(&["subprocess.Popen.communicate"]),
+                with_cases(
+                    vec![ArgCase {
+                        arg: Some(1),
+                        param: Some("timeout".into()),
+                        emits: Some(Emits::UnlessConfiguredOtherwise),
+                        ..zero.clone()
+                    }],
+                    entry(&[BlockingSubprocess]),
+                ),
             ),
             (
                 s(&["subprocess.run"]),
@@ -4820,6 +4855,33 @@ mod tests {
                 with_cases(
                     [
                         local_host(Some("host")),
+                        [
+                            ArgCase {
+                                numeric: true,
+                                ..ArgCase::default()
+                            },
+                            ArgCase {
+                                instance_of: s(&["builtins.NoneType"]),
+                                ..ArgCase::default()
+                            },
+                        ]
+                        .map(|port| {
+                            let mut case = ends_wait(
+                                0,
+                                Some("host"),
+                                ArgCase {
+                                    instance_of: s(&["builtins.NoneType"]),
+                                    ..ArgCase::default()
+                                },
+                            );
+                            case.also = Some(Box::new(ArgCase {
+                                arg: Some(1),
+                                param: Some("port".into()),
+                                ..port
+                            }));
+                            case
+                        })
+                        .to_vec(),
                         vec![ArgCase {
                             arg: Some(5),
                             param: Some("flags".into()),
@@ -7631,6 +7693,7 @@ mod tests {
                         || !case.flag.is_empty()
                         || !case.one_of.is_empty()
                         || case.numeric_address
+                        || case.numeric
                         || !case.contains.is_empty()
                         || case.names_file
                         || case.sqlite_database.is_some(),
@@ -7751,6 +7814,36 @@ mod tests {
             let e = kb.lookup(symbol).unwrap();
             let case = e.case_for(|i, _| (i == Some(0)).then(|| fact.clone()));
             assert_eq!(!e.effects_in(case).is_empty(), waits, "{symbol} {fact:?}");
+        }
+    }
+
+    #[test]
+    fn layer2_getaddrinfo_without_host_waits_unless_the_port_is_a_number() {
+        let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
+        let e = kb.lookup("socket.getaddrinfo").unwrap();
+        let none = ArgFact {
+            class: Some("builtins.NoneType".into()),
+            ..ArgFact::default()
+        };
+        let lit = |l| ArgFact {
+            literal: Some(l),
+            ..ArgFact::default()
+        };
+        for (port, waits) in [
+            (Some(lit(LiteralValue::Int(80))), false),
+            (Some(lit(LiteralValue::Str("80".into()))), false),
+            (Some(none.clone()), false),
+            (Some(lit(LiteralValue::Str("http".into()))), true),
+            (Some(lit(LiteralValue::Str("".into()))), true),
+            (Some(ArgFact::default()), true),
+            (None, true),
+        ] {
+            let case = e.case_for(|i, _| match i {
+                Some(0) => Some(none.clone()),
+                Some(1) => port.clone(),
+                _ => None,
+            });
+            assert_eq!(!e.effects_in(case).is_empty(), waits, "{port:?}");
         }
     }
 

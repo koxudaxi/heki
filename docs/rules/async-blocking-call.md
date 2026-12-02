@@ -13,13 +13,17 @@ synchronous helpers: network I/O (`requests`, `httpx.Client`, `urllib`, `curl_cf
 and its model handles, the `execute()` of a supabase-py / postgrest query), the synchronous
 Playwright API, which waits for its driver process (`sync_playwright()`, `Page.goto(...)`), host name lookups
 (`socket.getaddrinfo` / `gethostbyname` / `getfqdn`; the event loop has `loop.getaddrinfo()`;
-`getaddrinfo` with the `AI_NUMERICHOST` flag only parses an address and is not reported),
+`getaddrinfo` with the `AI_NUMERICHOST` flag only parses an address, and `getaddrinfo(None, port)`
+with a number or `None` as the port builds the wildcard or loopback address without asking a
+resolver, so neither is reported; a service-name port, which can be a network lookup, still is),
 database drivers
 (`sqlite3`, `psycopg`, `pymongo`, ...; the fetches of a named, server-side psycopg cursor
 `conn.cursor("name")` too), subprocesses waiting for completion, `time.sleep`, and
 waits on other threads (acquiring a `threading` lock, `Event.wait()`, `Thread.join()`,
 `queue.Queue.get()`, `put()` on a queue known to be bounded (see below), `Future.result()`,
-`concurrent.futures.wait()`; a zero timeout or
+`concurrent.futures.wait()`; `Popen.communicate(timeout=0)` is reported only as heuristic, because
+on POSIX it flushes the child's stdin pipe before it checks the deadline, and the flush blocks while
+the pipe is full, which heki does not track; a zero timeout or
 `blocking=False` / `block=False` returns at once and is not reported, also when a helper passes
 on its own flag parameter and its caller passes `False`: `close(wait=False)` over
 `shutdown(wait=wait)`; so does `result()` / `exception()` of a `concurrent.futures.Future` known
@@ -130,7 +134,7 @@ It does not report:
   and so does the `else` of a loop that may finish without leaving: they are reported, and so is
   a loop over a list or another container that code elsewhere may fill or empty;
 - CLI commands (`@click.command`, `@app.command`), ASGI lifespan handlers, and tests
-  (as pytest finds them: `test_*` functions and the functions nested in them, `test_*.py` and
+  (as pytest finds them: the functions of `test_*.py` and
   `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files as
   Django's test runner finds them, and the files the `python_files` setting of the project's
   pytest settings names, below its `testpaths`; see the option below).
@@ -212,6 +216,13 @@ Each step of the chain is established, not assumed:
   annotation, one whose returns open the database in different places, and one returning a
   connection another module gives it or that another function of its module returns stay
   open.
+
+A `with` statement in an `async def` runs the `__enter__` and `__exit__` of the project class it opens,
+so a blocking call in one of them is reported at the `with` statement, as a heuristic report. A default
+`heki check` withholds it (it says how many heuristic reports it did not show); `--heuristic`, `lint.heuristic = true`,
+or selecting `EFF101` (`--select EFF101`) shows it. The same call written out as `scope.__enter__()` can be exact, when
+`__enter__` makes the waiting call on every path (a wait under a flag stays heuristic) and the other premises below hold.
+`async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.
 
 Waits on another thread (`Thread.join()`, `Event.wait()`, acquiring a lock, `Queue.get()`,
 `put()` on a bounded queue, `Future.result()`, `Executor.shutdown()`) end at once when that

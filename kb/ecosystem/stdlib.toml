@@ -65,6 +65,14 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "subprocess.Popen.communicate"
 effects = ["blocking_subprocess"]
+# A zero timeout returns or raises `TimeoutExpired` at once when the child has no data to send,
+# but not always: on POSIX `_communicate` calls `self.stdin.flush()` before it checks the
+# deadline (CPython Lib/subprocess.py, `Popen._communicate`), and that flush blocks while the
+# child's stdin pipe is full. heki keeps no fact about a pipe, so the zero-timeout call is a
+# heuristic wait: `emits = "unless-configured-otherwise"` allows heuristic reports only.
+cases = [
+    { arg = 1, param = "timeout", equals = 0, emits = "unless-configured-otherwise" },
+]
 opaque_to_layer3 = true
 
 # --- Blocking filesystem (EFF105, opt-in) ---
@@ -1932,6 +1940,12 @@ effects = ["blocking_net"]
 cases = [
     { arg = 0, param = "host", numeric_address = true, effects = [] },
     { arg = 0, param = "host", one_of = ["localhost"], effects = [] },
+    # No host and a port that is a number or `None`: `getaddrinfo` builds the wildcard
+    # (`AI_PASSIVE`) or loopback address without asking a resolver (RFC 3493 section 6.1; CPython
+    # `socket_getaddrinfo` passes a NULL node). A service name goes through `getservbyname`, which
+    # can be a network lookup (NIS, LDAP), so a name or an unknown port keeps the wait.
+    { arg = 0, param = "host", instance_of = ["builtins.NoneType"], also = { arg = 1, param = "port", numeric = true }, effects = [] },
+    { arg = 0, param = "host", instance_of = ["builtins.NoneType"], also = { arg = 1, param = "port", instance_of = ["builtins.NoneType"] }, effects = [] },
     { arg = 5, param = "flags", flag = ["socket.AI_NUMERICHOST", "socket.AddressInfo.AI_NUMERICHOST"], effects = [] },
 ]
 opaque_to_layer3 = true

@@ -8,6 +8,7 @@
 use crate::TextEdit;
 use crate::style::{Stylesheet, paint};
 use anstyle::Style;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 fn conflicts(a: &TextEdit, b: &TextEdit) -> bool {
@@ -17,6 +18,31 @@ fn conflicts(a: &TextEdit, b: &TextEdit) -> bool {
 fn valid(source: &str, e: &TextEdit) -> bool {
     let (s, t) = (e.span.start as usize, e.span.end as usize);
     s <= t && t <= source.len() && source.is_char_boundary(s) && source.is_char_boundary(t)
+}
+
+/// The accepted edits by start offset. They never conflict with each other, so their starts are
+/// distinct and their spans do not overlap: an edit conflicts with an accepted one only if it
+/// is the accepted edit at or just before its start, or the one just after it.
+#[derive(Default)]
+struct AcceptedEdits<'a>(BTreeMap<u32, &'a TextEdit>);
+
+impl<'a> AcceptedEdits<'a> {
+    fn conflicts_with(&self, e: &TextEdit) -> bool {
+        let before = self.0.range(..=e.span.start).next_back();
+        let after = self.0.range(e.span.start + 1..).next();
+        before
+            .into_iter()
+            .chain(after)
+            .any(|(_, a)| conflicts(a, e))
+    }
+
+    fn extend(&mut self, edits: &'a [TextEdit]) {
+        self.0.extend(edits.iter().map(|e| (e.span.start, e)));
+    }
+
+    fn back_to_front(&self) -> impl Iterator<Item = &'a TextEdit> + '_ {
+        self.0.values().rev().copied()
+    }
 }
 
 /// Apply the fix groups that do not overlap; returns the new text and the indices of the
@@ -30,7 +56,7 @@ pub fn apply_fixes(source: &str, groups: &[&[TextEdit]]) -> (String, Vec<usize>)
             .min()
             .unwrap_or(u32::MAX)
     });
-    let mut accepted: Vec<&TextEdit> = Vec::new();
+    let mut accepted = AcceptedEdits::default();
     let mut applied = Vec::new();
     for i in order {
         let g = groups[i];
@@ -41,16 +67,15 @@ pub fn apply_fixes(source: &str, groups: &[&[TextEdit]]) -> (String, Vec<usize>)
         if g.is_empty()
             || self_overlap
             || g.iter().any(|e| !valid(source, e))
-            || g.iter().any(|e| accepted.iter().any(|a| conflicts(a, e)))
+            || g.iter().any(|e| accepted.conflicts_with(e))
         {
             continue;
         }
-        accepted.extend(g.iter());
+        accepted.extend(g);
         applied.push(i);
     }
-    accepted.sort_by_key(|e| std::cmp::Reverse(e.span.start));
     let mut out = source.to_owned();
-    for e in accepted {
+    for e in accepted.back_to_front() {
         out.replace_range(e.span.start as usize..e.span.end as usize, &e.replacement);
     }
     applied.sort_unstable();
@@ -249,53 +274,74 @@ fn push_line(out: &mut String, sign: char, line: &str, style: Style) {
 }
 
 /// `prefix` + `path` as a diff header names a file: quoted with C escapes, as `git diff`
-/// writes it, when the name holds a `"`, a `\\`, or a control character, so a patch tool reads
-/// the name it holds.
-fn header_path(prefix: &str, path: &str) -> String {
-    let name = format!("{prefix}{path}");
-    if !name
-        .chars()
-        .any(|c| c == '"' || c == '\\' || c.is_control())
-    {
+/// writes it, when the name holds a `"`, a `\\`, a control character, or bytes that are not
+/// UTF-8, so a patch tool reads the name it holds. Bytes outside UTF-8 are octal escapes; with
+/// `core.quotePath` off, `git diff` also writes a valid UTF-8 character as it is.
+fn header_path(prefix: &str, path: &[u8]) -> Vec<u8> {
+    let name = [prefix.as_bytes(), path].concat();
+    let chunks = || name.utf8_chunks();
+    let plain = chunks().all(|c| {
+        c.invalid().is_empty()
+            && !c
+                .valid()
+                .chars()
+                .any(|c| matches!(c, '"' | '\\') || c.is_control())
+    });
+    if plain {
         return name;
     }
     let mut out = String::from('"');
-    for c in name.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            c if c.is_control() => {
-                let mut buf = [0; 4];
-                for b in c.encode_utf8(&mut buf).bytes() {
-                    let _ = write!(out, "\\{b:03o}");
+    for chunk in chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                c if c.is_control() => {
+                    let mut buf = [0; 4];
+                    for b in c.encode_utf8(&mut buf).bytes() {
+                        let _ = write!(out, "\\{b:03o}");
+                    }
                 }
+                c => out.push(c),
             }
-            c => out.push(c),
+        }
+        for b in chunk.invalid() {
+            let _ = write!(out, "\\{b:03o}");
         }
     }
     out.push('"');
-    out
+    out.into_bytes()
 }
 
 /// Unified diff (`--- a/<path>` / `+++ b/<path>`, 3 lines of context) of a source file's text
 /// and its new text, as the bytes a patch tool compares with the file: the lines in the encoding
 /// the old text declares (PEP 263), as `--fix` writes the file, and the header in UTF-8. Empty
 /// if equal.
-pub fn unified_diff(path: &str, old: &str, new: &str, styles: &Stylesheet) -> Vec<u8> {
+pub fn unified_diff<P: AsRef<[u8]> + ?Sized>(
+    path: &P,
+    old: &str,
+    new: &str,
+    styles: &Stylesheet,
+) -> Vec<u8> {
     let (header, hunks) = diff_text(path, old, new, styles);
     // The hunks stay UTF-8 only when the declared encoding cannot hold them, and then `--fix`
     // refuses to write the file too.
     let lines = heki_ast::encode_like(old, &hunks).unwrap_or_else(|_| hunks.into_bytes());
-    [header.into_bytes(), lines].concat()
+    [header, lines].concat()
 }
 
-/// The header and the hunks of [`unified_diff`] as text, both empty if equal.
-fn diff_text(path: &str, old: &str, new: &str, styles: &Stylesheet) -> (String, String) {
+/// The header (bytes) and the hunks of [`unified_diff`] as text, both empty if equal.
+fn diff_text<P: AsRef<[u8]> + ?Sized>(
+    path: &P,
+    old: &str,
+    new: &str,
+    styles: &Stylesheet,
+) -> (Vec<u8>, String) {
     if old == new {
-        return (String::new(), String::new());
+        return (Vec::new(), String::new());
     }
     let a: Vec<&str> = old.split_inclusive('\n').collect();
     let b: Vec<&str> = new.split_inclusive('\n').collect();
@@ -307,11 +353,15 @@ fn diff_text(path: &str, old: &str, new: &str, styles: &Stylesheet) -> (String, 
         .filter(|(_, o)| !matches!(o, Op::Equal(..)))
         .map(|(i, _)| i)
         .collect();
-    let header = format!(
-        "--- {}\n+++ {}\n",
-        paint(styles.deletion, header_path("a/", path)),
-        paint(styles.insertion, header_path("b/", path))
-    );
+    let mut header = Vec::new();
+    for (sign, style, prefix) in [
+        ("---", styles.deletion, "a/"),
+        ("+++", styles.insertion, "b/"),
+    ] {
+        header.extend(format!("{sign} {style}").bytes());
+        header.extend(header_path(prefix, path.as_ref()));
+        header.extend(format!("{style:#}\n").bytes());
+    }
     let mut out = String::new();
     let mut i = 0;
     while i < changed.len() {
@@ -378,6 +428,72 @@ mod tests {
         TextEdit {
             span: Span { start, end },
             replacement: r.into(),
+        }
+    }
+
+    /// An independent oracle for the choice: each edit of a group is checked against every
+    /// accepted edit, with no index over their positions.
+    fn choose_by_scanning_every_accepted_edit(source: &str, groups: &[&[TextEdit]]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        order.sort_by_key(|&i| {
+            groups[i]
+                .iter()
+                .map(|e| e.span.start)
+                .min()
+                .unwrap_or(u32::MAX)
+        });
+        let mut accepted: Vec<&TextEdit> = Vec::new();
+        let mut applied = Vec::new();
+        for i in order {
+            let g = groups[i];
+            let self_overlap = g
+                .iter()
+                .enumerate()
+                .any(|(j, a)| g.iter().skip(j + 1).any(|b| conflicts(a, b)));
+            if g.is_empty()
+                || self_overlap
+                || g.iter().any(|e| !valid(source, e))
+                || g.iter().any(|e| accepted.iter().any(|a| conflicts(a, e)))
+            {
+                continue;
+            }
+            accepted.extend(g.iter());
+            applied.push(i);
+        }
+        applied.sort_unstable();
+        applied
+    }
+
+    #[test]
+    fn the_chosen_groups_equal_the_scan_of_every_accepted_edit() {
+        let source = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(2);
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |bound: u32| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u32::try_from((state >> 33) % u64::from(bound)).unwrap()
+        };
+        for round in 0..400 {
+            let len = u32::try_from(source.len()).unwrap();
+            let owned: Vec<Vec<TextEdit>> = (0..1 + next(12))
+                .map(|_| {
+                    (0..next(4))
+                        .map(|_| {
+                            let start = next(len + 2);
+                            let width = [0, 0, 1, 2, 5][next(5) as usize];
+                            edit(start, start + width, "r")
+                        })
+                        .collect()
+                })
+                .collect();
+            let groups: Vec<&[TextEdit]> = owned.iter().map(Vec::as_slice).collect();
+            let (_, applied) = apply_fixes(&source, &groups);
+            assert_eq!(
+                applied,
+                choose_by_scanning_every_accepted_edit(&source, &groups),
+                "round {round}: {owned:?}"
+            );
         }
     }
 
@@ -509,6 +625,18 @@ mod tests {
                 "--- \"a/x\\\\\\\"y\\tz\\001.py\"\n+++ \"b/x\\\\\\\"y\\tz\\001.py\"\n"
             ),
             "{quoted}"
+        );
+        // Bytes outside UTF-8 are octal escapes; the valid characters around them stay.
+        let raw = unified_diff(
+            b"f\xff\xfe\xc3\xa9.py".as_slice(),
+            "a\n",
+            "b\n",
+            &Stylesheet::plain(),
+        );
+        let head = String::from_utf8_lossy(&raw).into_owned();
+        assert!(
+            head.starts_with("--- \"a/f\\377\\376\u{e9}.py\"\n+++ \"b/f\\377\\376\u{e9}.py\"\n"),
+            "{head}"
         );
         let line_breaks = text_diff("one\ntwo\r.py", "a\n", "b\n");
         assert!(

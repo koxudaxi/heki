@@ -461,7 +461,10 @@ fn record(p: &Project) {
 /// The baseline file `--update-baseline` writes for the `IMP101` groups `targets` (a heuristic
 /// report each).
 fn group_entries(targets: &[&str]) -> String {
-    let mut text = "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\nversion = 5\n".to_owned();
+    let mut text = format!(
+        "# heki Ratchet baseline: counts may only shrink (`heki check --update-baseline`).\nversion = 6\nwritten-by = \"{}\"\n",
+        env!("CARGO_PKG_VERSION")
+    );
     if targets.is_empty() {
         text.push_str("entries = []\n");
         return text;

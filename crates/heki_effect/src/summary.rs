@@ -1728,7 +1728,8 @@ impl<'a> Extractor<'a> {
             unawaited: Vec::new(),
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
-        ex.special_methods = contracts.is_some_and(|c| c.special_method_calls());
+        ex.special_methods =
+            opt_in.special_methods || contracts.is_some_and(|c| c.special_method_calls());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects()) && !f.params.is_empty();
         ex.track = ex.ownership && (ex.may_construct() || handed);
         ex.build_same_objects();
@@ -2780,21 +2781,15 @@ impl<'a> Extractor<'a> {
         if !self.cx.runs_on_every_class(self.val(value), name, &callee) {
             return None;
         }
-        // A keyword binds the parameter where no position does, if it names it in every callee
-        // (a `**` mapping could bind it only where no written keyword does).
-        let keyword = || {
-            kwargs.iter().find_map(|(name, v)| {
-                let name = name.as_deref()?;
-                (decls.iter())
-                    .all(|(decl, param)| decl.keyword_param(name) == Some(usize::from(*param)))
-                    .then_some(*v)
-            })
-        };
+        // A keyword binds the parameter if it names it in every callee.
         let holder = match position {
             None => recv?,
-            Some(i) if i < args.len() && star_from.is_none_or(|s| i < usize::from(s)) => args[i],
-            Some(_) if star_from.is_none() => keyword()?,
-            Some(_) => return None,
+            Some(i) => {
+                crate::infer::Passed::new(args, kwargs, star_from).bound_argument(i, |name| {
+                    (decls.iter())
+                        .all(|(decl, param)| decl.keyword_param(name) == Some(usize::from(*param)))
+                })?
+            }
         };
         Some((dst, holder, attr.map(str::to_owned)))
     }
@@ -11325,16 +11320,20 @@ impl<'a> Extractor<'a> {
         passed: Passed<'_>,
         effects: &BTreeSet<ExecEffectKind>,
     ) -> u16 {
-        let from_caller = entry.cases.iter().any(|c| {
-            passed.var((c.arg, c.param.as_deref())).is_some_and(|v| {
-                resolver::from_parameter(
-                    &|d| self.defs.get(&d).copied(),
-                    &|x, next| self.phi_inputs(x, next),
-                    &|x| self.is_param(x),
-                    v,
-                )
-            })
-        });
+        let from_caller = entry
+            .cases
+            .iter()
+            .flat_map(|c| std::iter::once(c).chain(c.also.as_deref()))
+            .any(|c| {
+                passed.var((c.arg, c.param.as_deref())).is_some_and(|v| {
+                    resolver::from_parameter(
+                        &|d| self.defs.get(&d).copied(),
+                        &|x, next| self.phi_inputs(x, next),
+                        &|x| self.is_param(x),
+                        v,
+                    )
+                })
+            });
         if from_caller {
             return 0;
         }
