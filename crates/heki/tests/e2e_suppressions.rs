@@ -208,7 +208,8 @@ fn fix_removes_unused_codes_only_when_asked() {
 }
 
 /// Notes after a `# noqa:` list. Ruff ends the list at the first word that is not a code, so a
-/// note stays as written, and a rule code inside a note is no code of the list.
+/// note stays as written, and a rule code inside a note is no code of the list. Codes written
+/// together (`F401F841`) are codes of the list, as Ruff reads them.
 const NOTED: &str = "\
 async def handler():
     a = 1  # noqa: F401, EFF101 kept for side effects
@@ -218,7 +219,8 @@ async def handler():
     e = 5  # noqa: E501 see EFF101
     f = 6  # noqa: EFF101 kept for side effects
     g = 7  # noqa: async-blocking-call, F401 kept
-    return a + b + c + d + e + f + g
+    h = 8  # noqa: EFF101, F401F841 because F401
+    return a + b + c + d + e + f + g + h
 ";
 
 const NOTED_FIXED: &str = "\
@@ -230,7 +232,8 @@ async def handler():
     e = 5  # noqa: E501 see EFF101
     f = 6
     g = 7  # noqa: F401 kept
-    return a + b + c + d + e + f + g
+    h = 8  # noqa: F401F841 because F401
+    return a + b + c + d + e + f + g + h
 ";
 
 #[test]
@@ -246,12 +249,13 @@ fn fix_keeps_the_note_after_a_noqa_list_as_ruff_reads_it() {
             (4, "unused-suppression", "EFF101"),
             (7, "unused-suppression", "EFF101"),
             (8, "unused-suppression", "async-blocking-call"),
+            (9, "unused-suppression", "EFF101"),
         ],
         "{stdout}"
     );
     let (_, _, stderr) = p.heki(&["check", "--fix"]);
     assert!(
-        stderr.contains("Fixed 5 issue(s) in 1 file(s)."),
+        stderr.contains("Fixed 6 issue(s) in 1 file(s)."),
         "{stderr}"
     );
     assert_eq!(p.read("a.py"), NOTED_FIXED);

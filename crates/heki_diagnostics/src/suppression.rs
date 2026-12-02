@@ -47,7 +47,7 @@ pub fn parse_inline_ignores(
 /// The form, the codes, and the byte range of the code list in `part` of one directive.
 ///
 /// A `# noqa:` list ends at the first word that is not `*`, a code as Ruff reads one (uppercase
-/// letters, then digits), or a rule name (`names_a_rule`, which Ruff does not read). The words
+/// letters, then digits, also several written together), or a rule name (`names_a_rule`, which Ruff does not read). The words
 /// after it are a note (`# noqa: F401 re-export`) and belong to no list.
 fn parse_directive<'a>(
     part: &'a str,
@@ -89,10 +89,19 @@ fn codes_in(list: &str, sep: impl Fn(char) -> bool) -> Vec<&str> {
         .collect()
 }
 
-/// Whether `word` is a code as Ruff reads one in a `# noqa:` list: uppercase letters, then digits.
+/// Whether `word` is a code as Ruff reads one in a `# noqa:` list: uppercase letters, then digits,
+/// or several such codes written together (`F401F841`, which Ruff reads as two with a warning).
 fn is_ruff_code(word: &str) -> bool {
-    let digits = word.trim_start_matches(|c: char| c.is_ascii_uppercase());
-    digits.len() < word.len() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    let mut rest = word;
+    while !rest.is_empty() {
+        let digits = rest.trim_start_matches(|c: char| c.is_ascii_uppercase());
+        let after = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+        if digits.len() == rest.len() || after.len() == digits.len() {
+            return false;
+        }
+        rest = after;
+    }
+    !word.is_empty()
 }
 
 /// Whether a code of a suppression names the rule (`code` or `slug`, case-insensitive). `*`
