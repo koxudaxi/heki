@@ -651,7 +651,7 @@ pub fn allowed_pattern(
 
 /// The candidates of the project `index` analyzes, the census's, ranked and capped: what `cfg`
 /// and the rules `current` ignores leave to propose. `tests`: the files holding test code
-/// ([`heki_effect::code_kind::is_test_code`]: a test file, or one defining a test function), which no
+/// ([`heki_effect::code_kind::is_test_module`]: the test files), which no
 /// contract is drawn from and no effect boundary covers: a boundary is about the program's
 /// layers. `apart`: those files and the files of samples and vendored code (docs/recommend.md,
 /// "What heki cannot see"), which no contract is drawn from either and no effect boundary

@@ -1967,8 +1967,23 @@ pub fn check_project(
         }
         same
     });
+    if let Some(tests) = cx.relax_slowdown_tests() {
+        out.retain(|d| !slowdown_in_test_code(&cx, d, tests));
+    }
     gates::add_contract_facts(config, selection, &mut out);
     Ok(out)
+}
+
+/// Whether `d` reports slower code in test code, which `relax-slowdown-in-tests` leaves out.
+fn slowdown_in_test_code(
+    cx: &CheckContext<'_>,
+    d: &Diagnostic,
+    tests: &heki_env::TestFiles,
+) -> bool {
+    find_rule(&d.rule_code).is_some_and(|r| r.consequence == Consequence::Slowdown)
+        && cx
+            .unit(&d.path)
+            .is_some_and(|u| heki_effect::code_kind::is_test_module(&u.input.rel_path, tests))
 }
 
 /// The matchers of the contracts of `config`, for the roles functions have in them and in the
@@ -2020,6 +2035,14 @@ impl<'a> CheckContext<'a> {
     /// The project's test files when `relax-async-in-tests` (on by default) leaves test code alone.
     pub fn relax_tests(&self) -> Option<&'a heki_env::TestFiles> {
         (self.config.lint.relax_async_in_tests)
+            .unwrap_or(true)
+            .then_some(&self.config.test_files)
+    }
+
+    /// The project's test files when `relax-slowdown-in-tests` (on by default) leaves the rules
+    /// that report slower code out of test code.
+    fn relax_slowdown_tests(&self) -> Option<&'a heki_env::TestFiles> {
+        (self.config.lint.relax_slowdown_in_tests)
             .unwrap_or(true)
             .then_some(&self.config.test_files)
     }

@@ -74,9 +74,8 @@ fn relaxed(
     if has_decorator(s, "asynccontextmanager") && name.contains("lifespan") {
         return true;
     }
-    relax_tests.is_some_and(|tests| {
-        heki_effect::code_kind::is_test_code(&key.qualname, &unit.input.rel_path, tests)
-    })
+    relax_tests
+        .is_some_and(|tests| heki_effect::code_kind::is_test_module(&unit.input.rel_path, tests))
 }
 
 /// The code of a boundary report: `EFF105` for the file system, `EFF101` otherwise.
