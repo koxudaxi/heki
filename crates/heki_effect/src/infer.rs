@@ -2466,7 +2466,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `for v in x`) hands no argument facts to the catalog's argument cases.
     fn dunder(&self, o: &Obj, name: &str, chosen: Overloads) -> Option<Ty> {
         let cx = self.cx;
-        if cx.project.member_rebound(&o.class, name, cx.asker()) {
+        if cx.project.member_rebound(&o.class, name, false, cx.asker()) {
             return None;
         }
         let targets = cx.project.method_targets(&o.class, name, false, cx.kb);
@@ -3810,7 +3810,10 @@ impl<'e, 'a> Engine<'e, 'a> {
             return None;
         }
         if let Some(key) = cx.project.mro_definition(class, method, skip_self) {
-            if cx.project.member_rebound(class, method, cx.asker()) {
+            if cx
+                .project
+                .member_rebound(class, method, skip_self, cx.asker())
+            {
                 return None;
             }
             let decl = cx.project.function_decl(&key)?;

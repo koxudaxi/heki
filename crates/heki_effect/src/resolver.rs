@@ -8481,14 +8481,23 @@ impl ProjectDecls {
     /// not, for a read in the code `asker` names: reading it on an instance in test code may then
     /// give another object than the definitions, and calling it anything. A store in production
     /// code is left to the readers of production facts, so production reports do not depend on
-    /// what tests store.
-    pub(crate) fn member_rebound(&self, class: &str, name: &str, asker: Asker) -> bool {
+    /// what tests store. The MRO is read from `class`, or from past `class` itself with
+    /// `skip_self`, as [`Self::mro_definition`] looks (`super().first()`
+    /// calls a base's method, whatever a test binds on the class that calls it).
+    pub(crate) fn member_rebound(
+        &self,
+        class: &str,
+        name: &str,
+        skip_self: bool,
+        asker: Asker,
+    ) -> bool {
         if asker != Asker::Tests {
             return false;
         }
         let mro = self.mro(&self.canonical(class));
-        self.lookup_rebound(&mro, name, Asker::Tests)
-            && !self.lookup_rebound(&mro, name, Asker::Production)
+        let mro = &mro[usize::from(skip_self).min(mro.len())..];
+        self.lookup_rebound(mro, name, Asker::Tests)
+            && !self.lookup_rebound(mro, name, Asker::Production)
     }
 
     /// Whether a class along the MRO of the project class `class` binds `name`, to whatever

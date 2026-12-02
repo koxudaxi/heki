@@ -1116,3 +1116,24 @@ fn a_dotted_patch_in_a_module_without_imports_rebinds_for_test_code() {
     );
     assert_eq!(found(&p), reads_found(&[], false));
 }
+
+/// `super().first()` calls a base's method, whatever a test binds on the class that calls it: a
+/// test's patch of `Child.first` from another test module leaves the call through `super()` exact, while `self.first()` in
+/// the same class may run the double and is not reported.
+#[test]
+fn a_test_patch_of_a_method_leaves_super_calls_of_the_base_exact() {
+    let api = "import time\n\n\nclass Conn:\n    def fetch(self) -> None:\n        time.sleep(1)\n\n\nclass Base:\n    def first(self) -> Conn:\n        return Conn()\n";
+    let test = "from pkg.api import Base, Conn\n\n\nclass Child(Base):\n    def first(self) -> Conn:\n        return Conn()\n\n    async def via_super(self) -> None:\n        super().first().fetch()\n\n    async def via_self(self) -> None:\n        self.first().fetch()\n";
+    let patch = "from tests.test_child import Child\n\n\ndef test_patch(monkeypatch):\n    monkeypatch.setattr(Child, \"first\", lambda self: None)\n";
+    let p = Project::new("rebinds_super");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"rebinds\"\nversion = \"0\"\ndependencies = [\"pytest\"]\n\n[tool.heki.lint]\nrelax-async-in-tests = false\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/api.py", api)
+    .write("tests/__init__.py", "")
+    .write("tests/test_child.py", test)
+    .write("tests/test_patch.py", patch);
+    assert_eq!(found(&p), eff101(&[("tests/test_child.py", 9, "exact")]));
+}
