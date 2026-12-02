@@ -8,7 +8,7 @@ lists the invariants every change must keep, and [Every check](#every-check) bel
 
 ```console
 $ cargo build
-$ cargo test --workspace
+$ cargo test --workspace --profile ci
 $ cargo clippy --workspace --all-targets -- -D warnings
 $ cargo fmt --all -- --check
 ```
@@ -29,7 +29,7 @@ $ cargo fmt --all -- --check
 ### Coverage
 
 ```console
-$ cargo llvm-cov --workspace --show-missing-lines --fail-uncovered-lines 3
+$ cargo llvm-cov --workspace --cargo-profile ci-coverage --show-missing-lines --fail-uncovered-lines 3
 ```
 
 - Every line is covered except three that cannot run: the `_ => {}` arms for assignment,
@@ -67,8 +67,11 @@ $ cargo nextest run --workspace --cargo-profile ci
   and manual runs build the optimized tests and run everything on every platform.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
-- Coverage runs the same way, in the `ci-coverage` profile (the workspace crates as in `dev`: optimizing them changes
-  which lines the report leaves uncovered), in 10 shards: each shard merges its profiles, and one job reports and enforces the limit.
+- Coverage runs the same way, in the `ci-coverage` profile (the workspace crates at `opt-level = 1`:
+  optimizing can only remove counters, so a line can show as uncovered but none is hidden, and the
+  suite runs about 3 times faster than at `opt-level = 0`), in 10 shards. The processes of a test
+  binary share a pool of raw profiles instead of writing one file each; each shard merges its
+  profiles, and one job reports and enforces the limit.
 
 ## Every check
 
@@ -77,9 +80,9 @@ The checks a change passes, each described in the sections below.
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --profile ci
 # Every line is covered except three parser-rejected arms (Coverage above).
-cargo llvm-cov --workspace --summary-only --fail-uncovered-lines 3
+cargo llvm-cov --workspace --cargo-profile ci-coverage --summary-only --fail-uncovered-lines 3
 # The Soundness lane must not depend on the Advisory lane: no `heki_effect` here.
 cargo tree -p heki_soundness -e normal,build,dev
 cargo run -p heki -- rule --all

@@ -21,7 +21,8 @@
 291.5	heki::lsp_oracle	editing::builtin_receivers
 286.6	heki::lsp_oracle	editing::mut115
 283.1	heki::lsp_oracle	editing::configuration
-275.2	heki::e2e_analysis_bounds	child_scopes_size_their_iterables_on_one_index_of_their_creator
+165.1	heki::e2e_analysis_bounds	comprehension_scopes_size_their_iterables_on_one_index_of_their_creator
+110.1	heki::e2e_analysis_bounds	generator_scopes_size_their_iterables_on_one_index_of_their_creator
 265.1	heki::lsp_oracle	editing::eff109
 246.1	heki::lsp_oracle	editing::references
 245.8	heki::lsp_oracle	editing::enum_facts

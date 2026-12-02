@@ -444,7 +444,7 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: coverage-o0
+          shared-key: coverage-o1
           workspaces: ". -> coverage/target"
       - &install-llvm-cov
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
@@ -462,8 +462,10 @@ jobs:
           retention-days: 1
 
   coverage-test:
-    # A shard of the instrumented tests, as in `test`. Every process writes its counters into
-    # its own raw profile (cargo-llvm-cov's file pattern); the shard merges them into one.
+    # A shard of the instrumented tests, as in `test`. The processes of one test binary share a
+    # pool of raw profiles (no `%p` in the file pattern: the runtime adds the counters of each
+    # exiting process to the pooled file, which keeps a shard's profiles in the tens of
+    # megabytes instead of tens of gigabytes); the shard merges them into one.
     name: coverage tests (${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, coverage-build]
     if: *full-run
@@ -495,7 +497,7 @@ jobs:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
-          LLVM_PROFILE_FILE: ${{ github.workspace }}/coverage/target/heki-%p-%14m.profraw
+          LLVM_PROFILE_FILE: ${{ github.workspace }}/coverage/target/heki-%14m.profraw
         run: |
           mkdir -p coverage
           python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
