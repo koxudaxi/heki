@@ -90,6 +90,8 @@ def bfs(graph: dict[int, list[int]], start: int) -> list[int]:
 ```
 
 ## Fix safety
+The rewrite also needs the release order proven: a `list` releases the items it still holds from the last to the first and a `collections.deque` from the first to the last, so every item the queue may hold must be an `int`, `str`, `bytes`, `bool`, or `float` that heki can see (a literal, or a builtin operator on such values). An item that is a parameter, or of another kind, may run a finalizer: the report stays and gets no fix.
+
 Proven safe only when the list is created in the function, never leaves it (not returned,
 stored, or passed to other code except read-only builtins such as `len`), and every use has a
 `deque` equivalent: no sorting, no slicing, no indexes other than `0` and `-1`, no `==`
