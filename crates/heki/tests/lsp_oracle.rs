@@ -12651,8 +12651,11 @@ fn lsp_diagnostics_equal_a_full_check_through_edits_of_a_module_many_import() {
 }
 
 /// The re-analyses an edit queues, side by side or one at a time, publish the same: the server
-/// on one thread and twice on four gives the same diagnostics, in the same order, after each
-/// step.
+/// on one thread and twice on four gives the same diagnostics after each step, the files the
+/// edit affects in the same order, and the edited module as often. The edited module's place
+/// among them is not compared: its delayed change is analyzed when its debounce ends, before or
+/// after the save's analysis of what it affects, whichever the time between the two
+/// notifications makes it (docs/lsp.md, "When the server re-analyzes").
 #[test]
 fn edits_of_a_module_many_import_publish_the_same_on_one_thread_and_on_four() {
     let run = |name: &str, threads: &str| {
@@ -12665,11 +12668,16 @@ fn edits_of_a_module_many_import_publish_the_same_on_one_thread_and_on_four() {
                 s.apply(action);
             }
             s.lsp.settle();
-            let order: Vec<String> = s.lsp.publications[first..]
+            let (edited, affected): (Vec<String>, Vec<String>) = s.lsp.publications[first..]
                 .iter()
                 .map(|u| u.strip_prefix(s.root.as_str()).unwrap().to_owned())
-                .collect();
-            published_after.push((step.name, order, published(&s.lsp, &s.root)));
+                .partition(|file| file == FAN_BASE);
+            published_after.push((
+                step.name,
+                edited.len(),
+                affected,
+                published(&s.lsp, &s.root),
+            ));
         }
         s.lsp.stop(true);
         published_after
