@@ -374,7 +374,7 @@ impl<'a, 'c> Checker<'a, 'c> {
                 }
             }
             for inst in &bb.insts {
-                for op in inst.kind.operands() {
+                for op in f.reads(&inst.kind) {
                     add(op, &mut names);
                 }
             }

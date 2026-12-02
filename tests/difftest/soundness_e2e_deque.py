@@ -487,6 +487,19 @@ def matched_queue(items):
             return out
 
 
+def queue_matched_by_sequence(n):
+    """A `deque` matches a sequence pattern as a list does."""
+    q = []
+    for i in range(n):
+        q.append(i)
+    while len(q) > 1:
+        q.pop(0)
+    match q:
+        case [last]:
+            return last
+    return None
+
+
 def fill_front_with_comment(n):
     q = list()
     for i in range(n):
@@ -573,6 +586,7 @@ def main() -> int:
             run(annotated_queue, items),
             run(unpacked_queue, items),
             run(matched_queue, items),
+            run(queue_matched_by_sequence, n),
         ]
     lines.append(type(deque()).__name__)
     print("\n".join(lines))

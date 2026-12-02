@@ -18,7 +18,7 @@ use heki_ast::{LineIndex, Span};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, JoinMap, KeySet, Memo, Min};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, DictEntry, FnIndex, FunctionId, Inst, InstKind,
-    IrFunction, LoopBound, ModuleBindings, ModuleIr, NaturalLoop, Terminator, VarId,
+    IrFunction, LoopBound, ModuleBindings, ModuleIr, NaturalLoop, PatternTest, Terminator, VarId,
 };
 use heki_kb::{EffectiveSoundnessKb, SoundnessParamEffect};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -246,7 +246,13 @@ impl<'a> ModuleCtx<'a> {
                 });
             }
         }
-        if deque.is_none() && !used_names.contains("collections") {
+        // `dir()` in the module body lists the module's names (`__all__ = [n for n in dir()
+        // ...]`): a new import would be among them.
+        let lists_names = module_fn.blocks.iter().flat_map(|b| &b.insts).any(|i| {
+            matches!(&i.kind, InstKind::Call { callee, callee_var: Some(_), args, kwargs, .. }
+                if callee == "dir" && args.is_empty() && kwargs.is_empty() && builtins.resolves("dir"))
+        });
+        if deque.is_none() && !used_names.contains("collections") && !lists_names {
             deque = Some(DequeRef {
                 spelling: "collections.deque".into(),
                 import: Some(crate::imports::collections_import(source, module_fn)),
@@ -394,6 +400,7 @@ pub fn analyze_module(
             ck: &ck,
             ix: &ix,
             hoisted_names: RefCell::new(FxHashSet::default()),
+            lists_locals: OnceCell::new(),
             set_order: RefCell::default(),
             bindings: BindingOrigins::default(),
         };
@@ -848,6 +855,10 @@ struct SetOrderFacts {
     observers: FxHashMap<VarId, Option<Rc<str>>>,
     types: FxHashMap<VarId, Option<BuiltinKind>>,
     typed_blocks: FxHashSet<BlockId>,
+    /// The element kinds of the operands of the comparisons and operators of the blocks in
+    /// `element_blocks`, by instruction and operand.
+    elements: FxHashMap<(BlockId, usize, VarId), Option<KindMask>>,
+    element_blocks: FxHashSet<BlockId>,
 }
 
 // ============================================================================ evaluation
@@ -860,6 +871,8 @@ struct Rules<'a, 'c> {
     /// Names the function's proven hoists bind: two fixes applied in one pass must not bind
     /// the same name.
     hoisted_names: RefCell<FxHashSet<String>>,
+    /// Whether the function lists its own local names ([`Rules::hoisted_name_listed`]).
+    lists_locals: OnceCell<bool>,
     set_order: RefCell<SetOrderFacts>,
     bindings: BindingOrigins<'a>,
 }
@@ -1665,6 +1678,28 @@ impl<'a, 'c> Rules<'a, 'c> {
         }
     }
 
+    /// Every element of the set `v`, an operand of the comparison or operator at `at`, holds
+    /// there is an `int` / `str` / `bytes` / `bool` / `float`. The operands of a block are
+    /// typed in one step through it.
+    fn scalar_elements(&self, at: (BlockId, usize), v: VarId, facts: &mut SetOrderFacts) -> bool {
+        if facts.element_blocks.insert(at.0) {
+            let elements = self.cx().operand_elements(self.an(), at.0);
+            facts
+                .elements
+                .extend(elements.into_iter().map(|((i, v), m)| ((at.0, i, v), m)));
+        }
+        only_scalars(facts.elements.get(&(at.0, at.1, v)).copied().flatten())
+    }
+
+    /// Why an operation that steps through the set and looks each element up in a set of other
+    /// kinds observes its order: those elements' `__eq__` runs in the order of the set's table,
+    /// which `s |= t` and `s | t` lay out differently.
+    fn compared_in_table_order(&self, who: &str, line: u32) -> String {
+        format!(
+            "{who} is compared with a set whose elements are not known to be `int` / `str` / `bytes` / `bool` / `float` (line {line}): their `__eq__` runs in the order of the set's table"
+        )
+    }
+
     /// What the instruction at `at` does with the iteration order of `u`, a value holding the
     /// accumulated set.
     fn set_use(&self, u: VarId, at: (BlockId, usize), facts: &mut SetOrderFacts) -> SetUse {
@@ -1685,15 +1720,23 @@ impl<'a, 'c> Rules<'a, 'c> {
                 self.ck.name(*lhs)
             )),
             // A set operator's result takes the set's order; an operand that is not an exact
-            // set would hand the set to its reflected operator.
+            // set would hand the set to its reflected operator. `s | t` and `s ^ t` copy `s` and
+            // look the elements of `t` up in the copy, in the order of `t`; `t | s`, `s & t`,
+            // and `s - t` may step through `s` and look each element up in `t`.
             InstKind::BinOp {
                 dst,
-                op: BinOpKind::BitOr | BinOpKind::BitAnd | BinOpKind::BitXor | BinOpKind::Sub,
+                op: op @ (BinOpKind::BitOr | BinOpKind::BitAnd | BinOpKind::BitXor | BinOpKind::Sub),
                 lhs,
                 rhs,
                 ..
             } => match self.defined_type(other(*lhs, *rhs), facts) {
-                Some(Set) => SetUse::PassesOn(*dst),
+                Some(Set)
+                    if (*lhs == u && matches!(op, BinOpKind::BitOr | BinOpKind::BitXor))
+                        || self.scalar_elements(at, other(*lhs, *rhs), facts) =>
+                {
+                    SetUse::PassesOn(*dst)
+                }
+                Some(Set) => SetUse::Observes(self.compared_in_table_order(&who, line)),
                 _ => SetUse::Observes(format!(
                     "{who} is combined with an operand that may not be a set (line {line}), whose reflected operator would receive it"
                 )),
@@ -1703,19 +1746,31 @@ impl<'a, 'c> Rules<'a, 'c> {
                 op: heki_ir::UnaryOpKind::Not,
                 ..
             } => SetUse::OrderFree,
+            // A set is neither a sequence nor a mapping: a `match` shape test only reads its
+            // type.
+            InstKind::Const { dst, .. } => match self.f().pattern_test(*dst) {
+                Some(PatternTest::Shape { .. }) => SetUse::OrderFree,
+                _ => SetUse::Observes(format!(
+                    "{who} is the subject of a class pattern (line {line}), whose `isinstance` hands it to the class's `__instancecheck__`"
+                )),
+            },
             InstKind::Compare {
                 op: CompareOpKind::In | CompareOpKind::NotIn,
                 lhs,
                 rhs,
                 ..
             } if *rhs == u && *lhs != u => SetUse::OrderFree,
-            // The `__eq__` of a builtin value runs no code with the set.
+            // The `__eq__` of a builtin value that is not a set runs no code with the set; two
+            // sets look up each element of one in the other, in the order of its table.
             InstKind::Compare {
                 op: CompareOpKind::Eq | CompareOpKind::NotEq,
                 lhs,
                 rhs,
                 ..
             } => match self.defined_type(other(*lhs, *rhs), facts) {
+                Some(Set) if !self.scalar_elements(at, other(*lhs, *rhs), facts) => {
+                    SetUse::Observes(self.compared_in_table_order(&who, line))
+                }
                 Some(_) => SetUse::OrderFree,
                 None => SetUse::Observes(format!(
                     "{who} is compared with a value of unknown type (line {line}), whose `__eq__` would receive it"
@@ -1790,9 +1845,7 @@ impl<'a, 'c> Rules<'a, 'c> {
                 if allowed.contains(&(b, i)) {
                     continue;
                 }
-                if inst
-                    .kind
-                    .operands()
+                if f.reads(&inst.kind)
                     .iter()
                     .any(|v| f.var_name(*v) == Some(name))
                 {
@@ -2070,6 +2123,35 @@ impl<'a, 'c> Rules<'a, 'c> {
         Some(self.ck.ob(K::SideEffectFree, "set", blocked(why)))
     }
 
+    /// `SideEffectFree(name)` is blocked when the function lists its own local names: `dir()`
+    /// without arguments, or the builtin `dir` held by another name, would show the name a
+    /// hoisting edit binds.
+    fn hoisted_name_listed(&self) -> Option<ProofObligation> {
+        let cx = self.cx();
+        let f = self.f();
+        // `dir(obj)` lists the attributes of `obj`, not the frame's names.
+        let lists_an_object = |site: &UseSite, dir: VarId| {
+            matches!(site, UseSite::Inst(b, i) if matches!(&inst_at(f, (*b, *i)).kind,
+                InstKind::Call { callee_var: Some(c), args, kwargs, .. }
+                    if *c == dir && !(args.is_empty() && kwargs.is_empty())))
+        };
+        let lists_locals = *self.lists_locals.get_or_init(|| {
+            f.blocks.iter().flat_map(|b| &b.insts).any(|inst| {
+                matches!(&inst.kind, InstKind::LoadGlobal { dst, name, .. }
+                    if name == "dir"
+                        && self.m.builtins.resolves(name)
+                        && cx.uses(*dst).iter().any(|site| !lists_an_object(site, *dst)))
+            })
+        });
+        lists_locals.then(|| {
+            self.ck.ob(
+                K::SideEffectFree,
+                "name",
+                blocked("`dir()` lists the function's local names, among them the one the hoisted value would bind"),
+            )
+        })
+    }
+
     /// The loop statement's iterable (`for p in <region>:`), whatever blocks it spans: it runs
     /// after a statement hoisted before the loop (`None`: a `while` loop, whose test is part of
     /// the loop).
@@ -2187,6 +2269,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         obs.push(self.ck.zero_trip_safe(&name, &st, lst));
         obs.push(self.ck.hash_consistent_probe(&self.var(probe), &st, probe));
         obs.extend(self.set_not_builtin());
+        obs.extend(self.hoisted_name_listed());
         // A set cannot hold dicts, lists, or sets: the advice has nothing to build.
         let unhashable = KindMask::of(List)
             .union(KindMask::of(Dict))
@@ -2328,6 +2411,7 @@ impl<'a, 'c> Rules<'a, 'c> {
                 None => established("the constructor cannot raise for these arguments"),
             },
         ));
+        obs.extend(self.hoisted_name_listed());
         // These constructors take at most one argument (more always raise, blocked above).
         let not_profitable = match (callee, args.first()) {
             ("tuple", Some(a)) if st.exact_type(*a) == Some(Tuple) => Some(format!(
@@ -2509,6 +2593,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         obs.push(self.ck.zero_trip_safe(&name, &st, seen));
         obs.push(self.ck.hash_consistent_probe(&self.var(probe), &st, probe));
         obs.extend(self.set_not_builtin());
+        obs.extend(self.hoisted_name_listed());
         let mut edits = Vec::new();
         let probe_name = f.var_name(probe).filter(|n| is_identifier(n));
         if let (Some(pn), Some(rspan)) = (probe_name, self.container_name_span(cmp.span, &name))
@@ -2628,6 +2713,15 @@ impl<'a, 'c> Rules<'a, 'c> {
                         op: heki_ir::UnaryOpKind::Not,
                         ..
                     } => None,
+                    // A `deque` matches a sequence pattern as a list does, with the same length,
+                    // and neither is a mapping; `isinstance` tells the two apart.
+                    InstKind::Const { dst, .. } => match f.pattern_test(*dst) {
+                        Some(PatternTest::Shape { .. }) => None,
+                        _ => Some(format!(
+                            "it is the subject of a class pattern (line {}): `isinstance` tells a `deque` from a `list`",
+                            self.line(off)
+                        )),
+                    },
                     InstKind::Compare {
                         op: CompareOpKind::In | CompareOpKind::NotIn,
                         rhs,

@@ -662,6 +662,25 @@ const ACCUMULATE: &[Expect] = &[
         )],
     ),
     (
+        "list_after_match_on_parameter",
+        &[("OPT101", V::Fix(&["x.append(i)"]))],
+    ),
+    (
+        "set_matched_by_sequence",
+        &[("OPT102", V::Fix(&["s |= {i}"]))],
+    ),
+    (
+        "set_matched_by_class",
+        &[(
+            "OPT102",
+            V::Blocked("SetOrderUnobserved(s): `s` is the subject of a class pattern"),
+        )],
+    ),
+    (
+        "set_differenced_with_unknown",
+        &[("OPT102", V::Blocked(SET_COMPARED))],
+    ),
+    (
         "set_read_in_handler",
         &[(
             "OPT102",
@@ -1197,9 +1216,46 @@ const DEQUE: &[Expect] = &[
     ),
     ("unpacked_queue", &[("OPT120", V::Blocked(UNPACKED_QUEUE))]),
     ("matched_queue", &[("OPT120", V::Blocked(UNPACKED_QUEUE))]),
+    (
+        "queue_matched_by_sequence",
+        &[("OPT120", V::Fix(&["deque([])", "q.popleft()"]))],
+    ),
 ];
 
 const UNPACKED_QUEUE: &str = "DequeEquivalentOps(q): the list is made by unpacking";
+
+/// `dir()` in the module body lists the module's names, so a fix that needs a new
+/// `import collections` is left to be made by hand.
+#[test]
+fn a_module_that_lists_its_names_gets_no_new_import() {
+    let p = Project::new("sound_module_dir");
+    let source = "\
+import os
+
+__all__ = [n for n in dir() if not n.startswith(\"_\")]
+
+
+def drain(n):
+    q = []
+    for i in range(n):
+        q.append(i)
+    out = []
+    while q:
+        out.append(q.pop(0))
+    return out
+
+
+print(drain(3), __all__)
+";
+    p.write("cases.py", source);
+    assert_verdicts(
+        &opt_json(&p, &["--include-size-dependent"]),
+        &[("drain", &[("OPT120", V::Hand)])],
+    );
+    let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+    assert!(stderr.contains("Fixed 0 issue(s)"), "{stderr}");
+    assert_eq!(p.read("cases.py"), source);
+}
 
 #[test]
 fn deque_rules() {
@@ -1218,6 +1274,9 @@ const REGROUPED: &str = "EvalOrderPreserved(update): ";
 const COPY_COMPARES: &str = "EvalOrderPreserved(copy): copying `d` and updating it in place may compare different pairs of keys";
 
 const SET_COPY_COMPARES: &str = "EvalOrderPreserved(copy): copying `s` and updating it in place may compare different pairs of elements";
+
+const SET_COMPARED: &str =
+    "SetOrderUnobserved(s): `s` is compared with a set whose elements are not known";
 
 const RELEASED_IN_OLD_ORDER: &str =
     "EvalOrderPreserved(release): updating `d` in place releases each replaced value";
@@ -1624,6 +1683,33 @@ const COUNTEREXAMPLES: &[Expect] = &[
         "cx_released_before_new_list",
         &[("OPT121", V::Blocked(RELEASED_IN_OTHER_ORDER))],
     ),
+    // `case []` takes the length of `y`, which still holds the old list: disproved, not reported.
+    ("cx_alias_read_by_sequence_pattern", &[]),
+    (
+        "cx_subject_kept_by_instancecheck",
+        &[(
+            "OPT101",
+            V::Blocked("Unique(x): it may be shared: passed to code heki cannot see"),
+        )],
+    ),
+    (
+        "cx_queue_matched_by_class",
+        &[(
+            "OPT120",
+            V::Blocked("DequeEquivalentOps(q): `q` : it is the subject of a class pattern"),
+        )],
+    ),
+    (
+        "cx_set_compared_with_other_elements",
+        &[("OPT102", V::Blocked(SET_COMPARED))],
+    ),
+    (
+        "cx_hoisted_name_listed",
+        &[(
+            "OPT110",
+            V::Blocked("SideEffectFree(name): `dir()` lists the function's local names"),
+        )],
+    ),
 ];
 
 const RELEASED_IN_OTHER_ORDER: &str = "EvalOrderPreserved(release): a `list` releases the items it still holds from the last to the first and a `collections.deque` from the first to the last, and an item of `q`";
@@ -1641,7 +1727,7 @@ fn counterexamples_found_in_m8_stay_unrewritten() {
     let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
     assert!(stderr.contains("Fixed 0 issue(s)"), "{stderr}");
     assert_eq!(p.read("cases.py"), original);
-    assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 61/61"));
+    assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 66/66"));
 }
 
 const RELEASED_120: &[(&str, V)] = &[("OPT120", V::Blocked(RELEASED_IN_OTHER_ORDER))];

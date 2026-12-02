@@ -63,6 +63,10 @@ The fix is applied by `heki check --fix` only when heki proves it safe:
 - evaluating the right-hand side does not rebind or mutate the list;
 - no exception handler can observe an older binding of another name aliasing it.
 
+A `match` statement reads its subject. `case []:` on another name for the old list takes its
+length, and a class pattern such as `case C():` hands the subject to the `__instancecheck__` of
+the class's metaclass, which may keep it. Both count as uses of the list.
+
 Otherwise the diagnostic explains which proof obligation blocks the fix, and nothing is
 rewritten. A disproved candidate is not reported at all: `for v in x: x = x + [v]` terminates,
 but `x.append(v)` would loop forever, so heki says nothing there and never touches it. Type

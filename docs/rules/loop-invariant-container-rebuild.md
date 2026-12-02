@@ -77,7 +77,9 @@ every value it reads is bound outside the loop and not changed inside it, and bu
 the loop cannot raise even when the loop runs zero times (hashable builtin elements). The
 container must be used by the membership test only: `(tmp := list(keys))` followed by
 `tmp.clear()` would clear the one shared container. Calls with `*` arguments (`list(*args)`
-passes the elements of `args`) and method calls with arguments are not hoisted.
+passes the elements of `args`) and method calls with arguments are not hoisted. A function
+that calls `dir()` without arguments keeps its report without the fix, since the hoisted name
+would be among the names it lists.
 
 Not reported when the loop runs a fixed small number of times, when the rebuilt container is
 small whatever the input (`set(paths[:2])`, `tuple(".;:")`), or when nothing is rebuilt:

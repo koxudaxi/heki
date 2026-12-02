@@ -1363,6 +1363,151 @@ def old_released_before_new_list(n):
     return out
 
 
+# ------------------------------------------------------------------------------
+# `match` patterns read their subject without an operand: a sequence pattern takes its length,
+# a class pattern hands it to the class's `__instancecheck__` (default and size-dependent `--fix`)
+# ------------------------------------------------------------------------------
+def cx_alias_read_by_sequence_pattern(n):
+    x = []
+    y = x
+    for i in range(n):
+        x = x + [i]
+    match y:
+        case []:
+            return "empty", x
+        case _:
+            return "not empty", x
+
+
+def old_alias_read_by_sequence_pattern(n):
+    x = []
+    y = x
+    for i in range(n):
+        x.append(i)
+    match y:
+        case []:
+            return "empty", x
+        case _:
+            return "not empty", x
+
+
+KEPT_BY_CHECK = []
+
+
+class KeepsChecked(type):
+    def __instancecheck__(cls, obj):
+        KEPT_BY_CHECK.append(obj)
+        return False
+
+
+class Checked(metaclass=KeepsChecked):
+    pass
+
+
+def cx_subject_kept_by_instancecheck(n):
+    del KEPT_BY_CHECK[:]
+    x = []
+    match x:
+        case Checked():
+            pass
+    for i in range(n):
+        x = x + [i]
+    return KEPT_BY_CHECK
+
+
+def old_subject_kept_by_instancecheck(n):
+    del KEPT_BY_CHECK[:]
+    x = []
+    match x:
+        case Checked():
+            pass
+    for i in range(n):
+        x.append(i)
+    return KEPT_BY_CHECK
+
+
+def cx_queue_matched_by_class(n):
+    q = []
+    for i in range(n):
+        q.append(i)
+    while len(q) > 1:
+        q.pop(0)
+    match q:
+        case list():
+            return "list"
+        case _:
+            return "other"
+
+
+def old_queue_matched_by_class(n):
+    q = collections.deque([])
+    for i in range(n):
+        q.append(i)
+    while len(q) > 1:
+        q.popleft()
+    match q:
+        case list():
+            return "list"
+        case _:
+            return "other"
+
+
+# ------------------------------------------------------------------------------
+# OPT102 (default `--fix`): `s == t` looks each element of `s` up in `t`, in the order of the
+# table of `s`, which `s |= {x}` lays out differently from `s = s | {x}`
+# ------------------------------------------------------------------------------
+
+
+class Labelled:
+    """Equal to the `int` it labels, with its hash; records each comparison."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def __hash__(self):
+        return hash(self.value)
+
+    def __eq__(self, other):
+        CALLS.append(other)
+        return other == self.value
+
+
+def cx_set_compared_with_other_elements():
+    s = set()
+    for x in (185, 163, 272, 939078, 870355, 504, 617613, 779858, 368, 295, 174, 880753, 768360, 400, 37, 200, 408):
+        s = s | {x}
+    return s == {Labelled(x) for x in (185, 163, 272, 939078, 870355, 504, 617613, 779858, 368, 295, 174, 880753, 768360, 400, 37, 200, 408)}
+
+
+def old_set_compared_with_other_elements():
+    s = set()
+    for x in (185, 163, 272, 939078, 870355, 504, 617613, 779858, 368, 295, 174, 880753, 768360, 400, 37, 200, 408):
+        s |= {x}
+    return s == {Labelled(x) for x in (185, 163, 272, 939078, 870355, 504, 617613, 779858, 368, 295, 174, 880753, 768360, 400, 37, 200, 408)}
+
+
+# ------------------------------------------------------------------------------
+# OPT110 / OPT130: `dir()` lists the name a hoisted value binds
+# ------------------------------------------------------------------------------
+def cx_hoisted_name_listed(n):
+    allowed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+    hits = 0
+    for p in range(n):
+        if p in allowed:
+            hits += 1
+    return hits, dir()
+
+
+def old_hoisted_name_listed(n):
+    allowed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+    hits = 0
+    allowed_set = set(allowed)
+    for p in range(n):
+        if p in allowed_set:
+            hits += 1
+    return hits, dir()
+
+
 def run(fn, *args):
     del CALLS[:]
     try:
@@ -1479,6 +1624,23 @@ def main() -> int:
         (cx_popped_then_cleared, old_popped_then_cleared, lambda f: f(3)),
         (cx_left_with_items, old_left_with_items, lambda f: f(2)),
         (cx_released_before_new_list, old_released_before_new_list, lambda f: f(3)),
+        (
+            cx_alias_read_by_sequence_pattern,
+            old_alias_read_by_sequence_pattern,
+            lambda f: f(3),
+        ),
+        (
+            cx_subject_kept_by_instancecheck,
+            old_subject_kept_by_instancecheck,
+            lambda f: f(3),
+        ),
+        (cx_queue_matched_by_class, old_queue_matched_by_class, lambda f: f(3)),
+        (
+            cx_set_compared_with_other_elements,
+            old_set_compared_with_other_elements,
+            lambda f: f(),
+        ),
+        (cx_hoisted_name_listed, old_hoisted_name_listed, lambda f: f(30)),
     ]
     lines = []
     for cx, old, call in pairs:

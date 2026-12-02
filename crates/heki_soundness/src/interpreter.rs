@@ -19,7 +19,7 @@ use heki_ast::Span;
 use heki_ir::walk::{self, FnShape};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, Inst, InstKind,
-    IrFunction, ModuleIr, Terminator, UnaryOpKind, VarId,
+    IrFunction, ModuleIr, PatternTest, Terminator, UnaryOpKind, VarId,
 };
 use heki_kb::{EffectiveSoundnessKb, SoundnessParamEffect};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -464,7 +464,7 @@ impl<'a> FnCtx<'a> {
                 }
             }
             for (i, inst) in bb.insts.iter().enumerate() {
-                for op in inst.kind.operands() {
+                for op in f.reads(&inst.kind) {
                     if let Some(u) = uses.get_mut(op.0 as usize) {
                         u.push(UseSite::Inst(bb.id, i));
                     }
@@ -860,6 +860,18 @@ impl<'a> FnCtx<'a> {
                     None => Self::opaque(st, *dst, "constant", span),
                 }
                 self.after_def(st, *dst, span);
+                match self.f.pattern_test(*dst) {
+                    // `isinstance` hands the subject to the `__instancecheck__` of the class's
+                    // metaclass.
+                    Some(PatternTest::Class { subject, .. }) => {
+                        Self::escape_all(st, [subject], span);
+                    }
+                    // A sequence pattern asks an object of unknown type for its length.
+                    Some(PatternTest::Shape { subject, .. }) if Self::is_untracked(st, subject) => {
+                        Self::escape_all(st, [subject], span);
+                    }
+                    _ => {}
+                }
             }
             InstKind::AllocBuiltin { dst, kind, elems } => {
                 let mut kinds = ElemKinds::Known(KindMask::EMPTY);
@@ -1840,6 +1852,31 @@ impl<'a> FnCtx<'a> {
                         inst.kind.dst().map(|d| (d, st.exact_type(d)))
                     })
                     .collect()
+            })
+    }
+
+    /// The element kinds of the operands of each comparison and binary operator of `bb`, by
+    /// the instruction's index, in the state right before it (`None`: unknown), from one pass
+    /// over the block.
+    pub(crate) fn operand_elements(
+        &self,
+        an: &Analysis,
+        bb: BlockId,
+    ) -> Vec<((usize, VarId), Option<KindMask>)> {
+        an.block_in[bb.0 as usize]
+            .clone()
+            .map_or_else(Vec::new, |mut st| {
+                let mut out = Vec::new();
+                for (i, inst) in self.f.block(bb).insts.iter().enumerate() {
+                    if let InstKind::Compare { lhs, rhs, .. } | InstKind::BinOp { lhs, rhs, .. } =
+                        &inst.kind
+                    {
+                        out.extend([*lhs, *rhs].map(|v| ((i, v), self.elems_of(&st, v))));
+                    }
+                    let mut eff = InstEffects::default();
+                    self.step(&mut st, bb, i, inst, &mut eff);
+                }
+                out
             })
     }
 

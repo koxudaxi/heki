@@ -95,8 +95,9 @@ The rewrite also needs the release order proven: a `list` releases the items it 
 Proven safe only when the list is created in the function, never leaves it (not returned,
 stored, or passed to other code except read-only builtins such as `len`), and every use has a
 `deque` equivalent: no sorting, no slicing, no indexes other than `0` and `-1`, no `==`
-against lists, and no text of it (a replacement field of an f-string, `str()`), which differs
-for a `deque`. An annotation the rewrite cannot turn into a `deque` one (`Sequence[str]`, a
+against lists, no text of it (a replacement field of an f-string, `str()`), which differs
+for a `deque`, and no class pattern of a `match` statement (`case list():`), which tells a
+`deque` from a `list`. An annotation the rewrite cannot turn into a `deque` one (`Sequence[str]`, a
 union) or another annotated declaration of the variable blocks the fix, so that a type checker
 accepts the fixed file. So does any other binding of a variable the list reaches, since a type
 checker gives the variable one type: `s = [...]` before `s = q`, a later `q = [...]` the loop
