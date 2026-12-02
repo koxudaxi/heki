@@ -424,7 +424,7 @@ the baseline must be newer than 0.4.0 before a rewritten baseline is committed.
 
 ## pre-commit
 
-The hook passes the staged Python, stub (`.pyi`), and TOML files to `heki check --touched`, which passes over a
+The hook passes the staged Python, stub (`.pyi`), TOML, and ignore files (`.hekiignore`, `.gitignore`, `.ignore`) to `heki check --touched`, which passes over a
 TOML file that is not part of the configuration. heki follows calls across files, so it still
 analyzes the whole project, but it shows and fails on only the reports in those files and the
 reports whose call chain reaches one of them: after a change to `app/users.py`, the `EFF101` in
@@ -442,9 +442,12 @@ report cannot be told from the code after it, so:
 - With a baseline, every regression is shown and fails the run, wherever it is (see below).
 - A configuration file can change any report, so naming one (`pyproject.toml`, `heki.toml`,
   `.heki.toml`, or `hatch.toml` at the root, a file the configuration
-  [includes](contracts/governance.md#several-configuration-files), the summary snapshot, the baseline)
+  [includes](contracts/governance.md#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
+- An ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any directory level) decides which files
+  are analyzed, so naming one shows every report too: removing an exclusion from `.hekiignore` shows
+  the reports of the file it includes.
 
 pre-commit passes only the files a commit leaves in place, so a commit that deletes a configuration
 file, a stub, or a module does not run the hook for it: the whole-project run in continuous
@@ -586,12 +589,12 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.2 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.14.2 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
 
-`'*.toml'` takes in every configuration file, also one listed in
+The ignore-file pathspecs take in an ignore file at any level; `'*.toml'` takes in every configuration file, also one listed in
 [`include`](contracts/governance.md#several-configuration-files) under another name; heki passes over a
 TOML file that is not part of its configuration. `--diff-filter=d` leaves out deleted files, and
 `xargs -r` skips the run when no Python, stub, or TOML file changed. A path that names no
@@ -599,7 +602,8 @@ analyzed file (a typo, a file outside the analyzed directories, an excluded one)
 warning, and the run goes on with the others. With `--unmatched-paths error` (or
 [`unmatched-paths = "error"`](configuration.md#rule-selection-toolhekilint) in `[tool.heki.lint]`),
 it stops the run with exit code 2 instead, so a wrong path fails the job rather than passing it on
-nothing.
+nothing. A directory given as a path that holds no analyzed file (every Python file in it is
+excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
@@ -609,11 +613,11 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 
 ```yaml
 - run: |
-    deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
+    deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
       uvx heki==0.14.2 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.2 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.14.2 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}

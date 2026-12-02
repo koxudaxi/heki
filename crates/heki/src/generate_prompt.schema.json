@@ -166,6 +166,7 @@
         "ignore",
         "per_file_ignores",
         "heuristic",
+        "preview",
         "fail_on"
       ],
       "additionalProperties": false,
@@ -194,6 +195,10 @@
           "description": "lint.heuristic: whether the heuristic rules run as the exact ones do.",
           "type": "boolean"
         },
+        "preview": {
+          "description": "lint.preview: whether the preview rules run as the rules on by default do.",
+          "type": "boolean"
+        },
         "fail_on": {
           "description": "The least severity whose reports make heki check fail.",
           "enum": ["error", "warning"]
@@ -216,7 +221,7 @@
         },
         "activation": {
           "description": "default: runs without being named; opt-in: only when named; contract: when its contract is declared.",
-          "enum": ["default", "opt-in", "contract"]
+          "enum": ["default", "opt-in", "contract", "preview"]
         },
         "claim": {
           "description": "What a report states: the first paragraph of the rule documentation's section of that name.",

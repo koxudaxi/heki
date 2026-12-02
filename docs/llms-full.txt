@@ -278,8 +278,10 @@ questions, analyzes the project as `heki check` and `heki recommend` do, and wri
   from `requires-python` and the keys `heki recommend` proposes (experimental), commented
   out: `heki check` reports what it reported before until you remove the `#` of a key.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail. A file that does not parse or decode is named in `extend-exclude`, so that the
-  baseline is written and `heki check` passes over it; the summary lists these files.
+  only new reports fail. A file that does not parse or decode is listed in the summary as one to repair and
+  stays checked: the baseline is written without it, and `heki check` exits with 2 until the file is
+  repaired. With `--exclude-unparseable` (or `y` at the question), `heki init` names these files in
+  `extend-exclude` instead, for data that is broken on purpose.
 - When you set up the coding agents, the [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
   `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
@@ -479,7 +481,7 @@ writes to stderr are not colored.
 | ---- | ------- |
 | `0` | no diagnostics, or only warnings and heuristic reports (they are printed) |
 | `1` | an exact error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used; also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), or `--diff` would change files |
-| `2` | configuration error, unknown rule, or a file that cannot be read or has a syntax error; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note; a plain `heki check` run (no `--diff`, no baseline update) over every file prints the reports of the others first, then ends with a line that counts the files with a syntax error or that cannot be decoded and names `heki init` and `extend-exclude` as the way out (on stderr, also with `--output-format json`) |
+| `2` | configuration error, unknown rule, or a file that cannot be read or has a syntax error; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note; a plain `heki check` run (no `--diff`, no baseline update) over every file prints the reports of the others first, then ends with a line that counts the files with a syntax error or that cannot be decoded and names `heki init --exclude-unparseable` and `extend-exclude` as the way out (on stderr, also with `--output-format json`) |
 
 
 ---
@@ -912,7 +914,7 @@ the baseline must be newer than 0.4.0 before a rewritten baseline is committed.
 
 ## pre-commit
 
-The hook passes the staged Python, stub (`.pyi`), and TOML files to `heki check --touched`, which passes over a
+The hook passes the staged Python, stub (`.pyi`), TOML, and ignore files (`.hekiignore`, `.gitignore`, `.ignore`) to `heki check --touched`, which passes over a
 TOML file that is not part of the configuration. heki follows calls across files, so it still
 analyzes the whole project, but it shows and fails on only the reports in those files and the
 reports whose call chain reaches one of them: after a change to `app/users.py`, the `EFF101` in
@@ -930,9 +932,12 @@ report cannot be told from the code after it, so:
 - With a baseline, every regression is shown and fails the run, wherever it is (see below).
 - A configuration file can change any report, so naming one (`pyproject.toml`, `heki.toml`,
   `.heki.toml`, or `hatch.toml` at the root, a file the configuration
-  [includes](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files), the summary snapshot, the baseline)
+  [includes](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
+- An ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any directory level) decides which files
+  are analyzed, so naming one shows every report too: removing an exclusion from `.hekiignore` shows
+  the reports of the file it includes.
 
 pre-commit passes only the files a commit leaves in place, so a commit that deletes a configuration
 file, a stub, or a module does not run the hook for it: the whole-project run in continuous
@@ -1074,12 +1079,12 @@ On a pull request, a project with old findings can report only what the change t
 pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.2 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.14.2 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
 
-`'*.toml'` takes in every configuration file, also one listed in
+The ignore-file pathspecs take in an ignore file at any level; `'*.toml'` takes in every configuration file, also one listed in
 [`include`](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files) under another name; heki passes over a
 TOML file that is not part of its configuration. `--diff-filter=d` leaves out deleted files, and
 `xargs -r` skips the run when no Python, stub, or TOML file changed. A path that names no
@@ -1087,7 +1092,8 @@ analyzed file (a typo, a file outside the analyzed directories, an excluded one)
 warning, and the run goes on with the others. With `--unmatched-paths error` (or
 [`unmatched-paths = "error"`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) in `[tool.heki.lint]`),
 it stops the run with exit code 2 instead, so a wrong path fails the job rather than passing it on
-nothing.
+nothing. A directory given as a path that holds no analyzed file (every Python file in it is
+excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
@@ -1097,11 +1103,11 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 
 ```yaml
 - run: |
-    deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml')
+    deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
       uvx heki==0.14.2 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' | xargs -0 -r uvx heki==0.14.2 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.14.2 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
@@ -2633,6 +2639,14 @@ a generator function, an `async def` the call does not await, or a function an o
 decorator runs on a worker (`@sync_to_async`, `@database_sync_to_async`), whether it is the
 helper, a function the helper hands the value on to, or the function handed over.
 
+A `with` statement in an `async def` runs the `__enter__` and `__exit__` of the project class it opens,
+so a blocking call in one of them is reported at the `with` statement, as a heuristic report. A default
+`heki check` withholds it (it says how many heuristic reports it did not show); `--heuristic`, `lint.heuristic = true`,
+or selecting `EFF101` (`--select EFF101`) shows it. The same call written out as `scope.__enter__()` can be exact, when
+`__enter__` makes the waiting call on every path (a wait under a flag stays heuristic) and the other premises of an exact report (listed on the rule page) hold.
+The rule that fits the call reports it: `EFF101` for a wait, `EFF105`
+for the file system. `async with` is not followed: its `__aenter__` and `__aexit__` run on the loop.
+
 In an [effect boundary](https://heki.koxudaxi.dev/effects/#contracts-for-execution-effects) (`EFF201`, heuristic, contract), a
 call of such a parameter is judged by what every followed call binds it to: the functions, or
 the modules' functions of the member's name, and their effects. With `unresolved = "report"`,
@@ -2646,7 +2660,7 @@ The first page of the docs shows [`EFF101` two helpers below an `async def` and 
 
 The chain a blocking-call report shows (`EFF101`, both tiers, and `EFF105`) is one real path to the call, chosen in this order: a path the call's arguments allow (a helper that dispatches on `isinstance(item, Response)` shows the branch an argument of known class takes), then a path on the normal flow before one through cleanup code (an `except` handler or a `finally` body), then the shortest. Which path is shown never decides whether the report exists or its tier. Output folds many reports into one (`(+N more)`) only when they reach the same blocking call through the same helper: sites that call one API directly still fold together, and sites that reach different blocking calls through different helpers stay separate groups.
 
-The async rules `EFF101`, `EFF105`, and `EFF106` skip test code as pytest finds it (`relax-async-in-tests`, on by default): `test_*` functions, `test_*.py` and `*_test.py` files, `conftest.py`, files under `test/` or `tests/`, an app's `tests.py` (Django's test runner), and the files the `python_files` setting of the pytest settings file in use names (`pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`, the first one pytest takes). When `testpaths` is set, a configured name counts only below those directories, so `python_files = *.py` with `testpaths = tests` leaves `app/models.py` production code. Tier: unchanged; only which files are skipped changes.
+The async rules `EFF101`, `EFF105`, and `EFF106` skip test code as pytest finds it (`relax-async-in-tests`, on by default): the functions of `test_*.py` and `*_test.py` files, `conftest.py`, files under `test/` or `tests/`, an app's `tests.py` (Django's test runner), and the files the `python_files` setting of the pytest settings file in use names (`pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`, the first one pytest takes). When `testpaths` is set, a configured name counts only below those directories, so `python_files = *.py` with `testpaths = tests` leaves `app/models.py` production code. Tier: unchanged; only which files are skipped changes. The rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) skip the same test code under `relax-slowdown-in-tests`, on by default; a report of `EFF105` in test code needs both settings set to `false`. Test code is decided by the file: a `test_*` function in any other file (a statistical `test_causality`, an endpoint `test_connection`, a benchmark in `examples/`) is production code, as pytest collects tests only from the files its `python_files` names.
 
 ## 🔧 Rules to switch on
 
@@ -2701,7 +2715,7 @@ heki reports: `FrameClient.read_frames` starts a task for every item, each using
 
 ### A lock taken again while it is held
 
-`threading.Lock` and `asyncio.Lock` are not reentrant. A method that holds the lock and calls another method that takes it waits for itself. `EFF109` reports the second take, directly or through a call. Tier: exact, default; its heuristic reports, where a helper takes the lock on some paths only, appear with `--heuristic` ([`EFF109`](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/)).
+`threading.Lock` and `asyncio.Lock` are not reentrant. A method that holds the lock and calls another method that takes it waits for itself. `EFF109` reports the second take, directly or through a call. A sync `acquire()` counts when it waits without limit (`acquire()`, `acquire(True)`, `acquire(timeout=-1)`, `acquire(True, -1)`); `blocking=False`, a timeout of 0 or more, and non-literal, starred or unknown arguments are not judged. Tier: exact, default; its heuristic reports, where a helper takes the lock on some paths only, appear with `--heuristic` ([`EFF109`](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/)).
 
 ```python
 # app/m.py
@@ -5356,7 +5370,7 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
 - `--include-size-dependent` runs the size-dependent rules with a rewrite (`OPT110`, `OPT111`,
   `OPT120`, `OPT121`, `OPT130`; not `OPT103`, which has no rewrite), as if `extend-select`
   named them. The flag alone changes no file: with `--fix` it applies their proven
-  rewrites in every function (with `--diff`, it shows them), also over a loop whose trip count
+  rewrites in every function outside test code, which `relax-slowdown-in-tests = false` includes (with `--diff`, it shows them), also over a loop whose trip count
   the data does not decide. After the fixes, the run lists their reports it could not rewrite, each with the obligation that
   blocks it.
 - An unsafe fix may change what the program does, and applies only with `--unsafe-fixes`. One
@@ -5772,11 +5786,13 @@ Candidates are drawn from what the code does, never from names:
   `__init__.py` yet. A scope has at least three functions. A package holding test code names its
   other modules one by one, not by a wildcard. A module each function of which reaches code heki
   does not see (a facade over a native extension, for one) does not qualify: nothing heki saw
-  would back the wall.
+  would back the wall. A boundary is proposed only around code an event loop runs: a scope none of
+  whose functions is an `async def`, or runs on the thread of one, gets no candidate, and the
+  output says how many modules were left out for that reason.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file (Django's `tests.py` and the files the project's pytest `python_files` setting names
-included, below `testpaths` when it is set), or a file defining a `test_*` function or method, nor from examples and documentation code or vendored code (as "What heki
+included, below `testpaths` when it is set), nor from examples and documentation code or vendored code (as "What heki
 cannot see" finds them): none of them is the program's code. Its classes get no ownership
 contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
@@ -5822,7 +5838,8 @@ Every candidate carries the caveat that accesses inside code heki cannot follow 
 ### Blocks and class patterns
 
 The kept candidates of one kind whose entries set the same keys but `name` and `targets` (or
-`scopes`) are one block: its targets are theirs, and its trial their reports, each once. A
+`scopes`) are one block, whatever their confidence (the block sets `unresolved = "report"` only
+when every candidate in it does, and `"ignore"` otherwise): its targets are theirs, and its trial their reports, each once. A
 contract reports every access of one of its targets that it does not allow, whichever target it
 is, so the block reports what its candidates do. A block's confidence is the lowest of its
 candidates', and it is named after its one target or scope, or else after what accesses its
@@ -5937,9 +5954,8 @@ $ heki recommend app
 heki recommend (experimental) on .: 4 file(s), 13 function(s)
 
 1. Quickest safety win: fix EFF101 at app/api.py:5 (get_user), the one exact report of a bug shown now, through 4 place(s): heki check app (Reports now)
-2. Smallest wall for a coding agent: the effect-boundaries table "app.report without blocking calls" (medium): 3 function(s) of app.report reach no blocking call heki sees; with fail = true, heki check fails on an edit that makes one reach a blocking call (Contract candidates; the table is in the keys at the end)
-3. Types to apply: 2 exact group(s) of read-only parameters whose annotation can say so; heki recommend app --focus types --diff | git apply adds them (Types the code already keeps)
-4. Biggest blind spot: 1 call(s) of 1 library name(s) without a catalog entry, which heki takes to have no effect, such as stripe.Charge.create; an [[tool.heki.ecosystem]] entry for a name whose effects you know removes it (What heki cannot see)
+2. Types to apply: 2 exact group(s) of read-only parameters whose annotation can say so; heki recommend app --focus types --diff | git apply adds them (Types the code already keeps)
+3. Biggest blind spot: 1 call(s) of 1 library name(s) without a catalog entry, which heki takes to have no effect, such as stripe.Charge.create; an [[tool.heki.ecosystem]] entry for a name whose effects you know removes it (What heki cannot see)
 
 Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
 
@@ -5950,7 +5966,7 @@ Types the code already keeps
     app/report.py:9  average(rows)          list[int] -> Sequence[int]  public
   Each group states that the parameter itself is never changed, in its function and in every function it is handed to, and that it does not leave them. The edits of a group go together; --output-format json has them.
   After the edit, a type checker reports a change of the parameter in the function and handing it to a `list`, `dict`, or `set` parameter; MUT110 (exact, on) reports handing it to a function without annotations that changes it.
-  public: a name without a leading underscore along it; callers, overriders, and implementers outside the checked files are not known
+  public: a name without a leading underscore along it (a special method is as public as its class); callers, overriders, and implementers outside the checked files are not known
   To apply the exact groups: heki recommend app --focus types --diff | git apply
 
 Rules worth enabling here
@@ -5967,10 +5983,7 @@ What heki cannot see (no report either way)
   if it waits, if it sends a query: what heki check would print if the call waited on the network or sent a database query; a trial, not a fact (Notes)
 
 Contract candidates
-  effect-boundaries  app.report  medium
-    3 function(s) in 1 module(s) reach no blocking call heki sees
-    trial: EFF201 0
-  For every block, accesses inside code heki cannot follow (unresolved calls, libraries without a catalog) are not seen.
+  None here.
 
 What keeps reports heuristic
   1 heuristic report(s) of exact claims: OPT110 1
@@ -5987,16 +6000,11 @@ Notes
   - 1 Python file(s) below the project root were not analyzed (tests/test_users.py): heki takes the analyzed files as the whole project, so what it says about callers, readers, and writers holds for those files only.
   - heki check fails on 1 report(s) shown now (exit code 1): a Ratchet baseline records them, so that it fails only on new ones (`heki check --baseline heki-baseline.toml --update-baseline`, then `baseline = "heki-baseline.toml"` in the configuration).
   - "if it waits" and "if it sends a query" come from a trial run that gives each library name tried a catalog entry with `effects = ["blocking_net", "db_query"]`: what `heki check` would print if the call waited on the network or sent a database query. heki cannot see what these calls do, so no entry for them is in the block; add one in `[[tool.heki.ecosystem]]` if you know.
-  - the contract candidates are invariants the code keeps today, not architectural intent: adopt only the boundaries you intend to keep, give each an actionable `message`, and set `fail = true` on each kept table so that its reports fail `heki check`; consider a CODEOWNERS-protected heki.toml, and put the legacy violations of a stricter wall in a Ratchet baseline, not in an `allowed-*` list.
+  - 1 module(s) reach no blocking call but no `async def` runs their code, so no effect-boundaries contract forbidding blocking calls is proposed for them
 
 pyproject.toml: keys to add or change
   [tool.heki.lint]
   extend-select = ["MUT106"]  # adds MUT106
-
-  [[tool.heki.effect-boundaries]]
-  name = "app.report without blocking calls"
-  scopes = ["app.report:*"]
-  forbid = ["blocking"]
 ```
 
 ## Suggestions
@@ -6088,6 +6096,13 @@ still writes nothing and exits with `0` (`2` when a file cannot be read or parse
 the groups goes to standard error. Run the project's formatter and type checker afterwards, as
 after any `heki check --fix`.
 
+`--only-path <glob>` (repeatable) and `--only-private` narrow what the section, the text, the
+JSON `suggestions.groups` and `--diff` show, while the analysis stays whole-project. A group
+stays when every file it edits matches a glob (the path as the report writes it, or any
+directory above it) and, with `--only-private`, when none of its labels is `public`. A
+special method of a public class, `__init__` for one, counts as public. The groups left out
+are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`).
+
 ## JSON output
 
 `--output-format json` prints one object, described by the JSON Schema at
@@ -6110,7 +6125,7 @@ changes meaning.
 | `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |
 | `contract_blockers` | the sites of accesses heki cannot tie to a class that keep blocks at `unresolved = "ignore"`: how many, the first 5 (`--all`: 50) with the rule, path, line, function, the report as `heki check` writes it, and the candidates and blocks each holds back, and whether the list is cut |
-| `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
+| `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |
 | `contracts_not_tried` | per kind, the candidates past the trial's places (32 of each kind, the configuration's own `write-owners` contracts taking `write-owners` places), which no trial declared |
 | `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the contracts holding it (a name, or `#` and its position), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |
@@ -6144,6 +6159,7 @@ extend-select = ["EFF105"]
 ignore = ["OPT110"]
 per-file-ignores = { "tests/**" = ["EFF"], "scripts/*.py" = ["OPT"] }
 relax-async-in-tests = true
+relax-slowdown-in-tests = true
 fail-on = "warning"                 # warnings and heuristic reports fail heki check too (default: "error")
 
 [tool.heki.lint.severity]
@@ -6289,7 +6305,7 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | `required-version` | none | A [PEP 440](https://peps.python.org/pep-0440/) version specifier made of operators and plain releases (`">=0.2.6"`; no pre-, post-, or dev-release suffix) the running heki must satisfy; an older or newer one stops with an error. See [Requiring a heki version](https://heki.koxudaxi.dev/configuration/#requiring-a-heki-version). |
 | `exclude` | the Ruff defaults (`.git`, `.venv`, `build`, `dist`, `node_modules`, …) | Replaces the excluded paths: globs, matched against the project-relative path and each of its components, and covering everything below a matched directory. |
 | `extend-exclude` | `[]` | Adds excluded paths. |
-| `src` | the detected source roots | Source roots, relative to the project root: the module names of the files below each are relative to it (`src = ["lib"]` names `lib/pkg/net.py` `pkg.net`). See [Module names follow the source roots](https://heki.koxudaxi.dev/configuration/#module-names-follow-the-source-roots). |
+| `src` | the detected source roots | Source roots, relative to the project root: the module names of the files below each are relative to it (`src = ["lib"]` names `lib/pkg/net.py` `pkg.net`). An entry that names no path under the project root gets a warning that points at it; the run goes on. See [Module names follow the source roots](https://heki.koxudaxi.dev/configuration/#module-names-follow-the-source-roots). |
 | `include` | `[]` | Further TOML files of contract tables, their defaults tables, and groups, relative to this file. See [Several configuration files](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files). |
 | `groups` | none | Named lists of entries that a list uses as `@name`, each with an optional reason. See [Named groups](https://heki.koxudaxi.dev/contracts/governance/#named-groups). |
 | `baseline` | none | Ratchet baseline file, relative to the project root, used when `--baseline` is not given: by `heki check`, `--watch`, and the language server. See [Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines). |
@@ -6416,13 +6432,15 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `ignore` | `[]` | Rules to disable. |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too. |
 | `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task) | Rule → `"error"` or `"warning"`. It changes the output and the SARIF level. By default only exact errors make `heki check` fail: a heuristic report counts as a warning, whatever its severity; `fail-on = "warning"` makes warnings and heuristic reports fail it too. |
-| `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: `test_*` functions and the functions nested in them, `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
+| `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
+| `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
 | `heuristic` | `false` | Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`, as the exact rules do. `--heuristic` and `--no-heuristic` override it. |
+| `preview` | `false` | Whether the preview rules run, as the rules on by default do. Without it a preview rule does not run even when its code or name is selected. `--preview` and `--no-preview` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report counts as a warning, whatever its severity: it can be wrong about the code, so at `"error"` only exact errors fail the run. Warnings and heuristic reports are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
-| `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
+| `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
 | `inherited-contract-entries` | `false` | `true`: `heki check` also reports a `Class.attr` entry whose class declares nothing named `attr` itself while a project base class does, naming the base (`declared on Base`), with the entries that match nothing and at their severity. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
 | `baseline-exact` | `false` | `true`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines). |
@@ -6432,9 +6450,14 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error.
 - Every rule is exact or heuristic ([Rule Precision](https://heki.koxudaxi.dev/precision/)). The defaults, a prefix, and
   `ALL` enable the exact rules that are not opt-in, and the contract rules; with
-  `heuristic = true` they also enable the heuristic rules that are not opt-in, as Ruff's
-  `preview` does. Its code or name enables a
-  heuristic rule either way.
+  `heuristic = true` they also enable the heuristic rules that are not opt-in. Its code or name
+  enables a heuristic rule either way.
+- A rule is `stable`, `preview`, or `experimental` (its `stage` in
+  `heki rule --output-format json`). An experimental rule's behavior may still change
+  ([Experimental Features](https://heki.koxudaxi.dev/experimental/)). A preview rule's behavior is stable, and it is a
+  candidate for the default set: it runs only with `preview = true`, then as a rule on by
+  default does, as Ruff's `lint.preview`. Without it, a `select` or `extend-select` entry that
+  would select only preview rules has no effect, and `heki check` warns about it.
 - An exact rule's report that did not establish every premise of its claim (an `OPT` report
   whose rewrite is not proven) is heuristic, and is shown where a heuristic rule would run: with
   `heuristic = true`, or when its code or name is selected.
@@ -6882,7 +6905,7 @@ Options:
           Preview fixes as a unified diff without writing files
 
       --touched <FILE>...
-          Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the baseline) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
+          Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable
@@ -6898,6 +6921,12 @@ Options:
 
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
+
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -6917,7 +6946,7 @@ Options:
           [possible values: error, warning]
 
       --unmatched-paths <SEVERITY>
-          What to do with a path given to report on (`--touched`, a file among PATHS) that names no analyzed file: `warning` (the default) names it and goes on, `error` stops the run with exit code 2 before it reports or rewrites anything (`lint.unmatched-paths`)
+          What to do with a path given to report on (`--touched`, a file among PATHS) that names no analyzed file, or a directory among PATHS with no analyzed file below it: `warning` (the default) names it and goes on, `error` stops the run with exit code 2 before it reports or rewrites anything (`lint.unmatched-paths`)
           
           [possible values: error, warning]
 
@@ -7030,6 +7059,12 @@ Options:
 
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
+
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -7246,6 +7281,12 @@ Options:
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
 
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
 
@@ -7324,6 +7365,12 @@ Options:
       --diff
           With `--focus types`, print the exact suggestion groups as one unified diff that `git apply` or `patch -p1` applies, in place of the report: annotations and the imports they need, nothing else. Writes no file
 
+      --only-path <GLOB>
+          List, and with `--diff` apply, only the suggestion groups whose every file matches this glob or lies in a directory it matches, the path as the report writes it. Repeatable. The analysis is still the whole project's
+
+      --only-private
+          List, and with `--diff` apply, only the suggestion groups of private functions: a leading underscore on the function, an enclosing class, or a module along its name (a special method such as `__init__` is as public as its class)
+
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable
 
@@ -7338,6 +7385,12 @@ Options:
 
       --no-heuristic
           Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
+
+      --preview
+          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
+
+      --no-preview
+          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -7420,6 +7473,9 @@ Options:
 
       --no-baseline
           Do not write a baseline
+
+      --exclude-unparseable
+          Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them; `heki check` then ends with exit code 2 until they are repaired or excluded
 
       --skill <AGENT>
           Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both

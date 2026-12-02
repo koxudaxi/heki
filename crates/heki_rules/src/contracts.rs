@@ -890,6 +890,10 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         suggestions: false,
         dispatch: false,
         class_owners: false,
+        // `EFF105` reports the file-system calls of the same boundary reports.
+        special_methods: ["EFF101", "EFF105"]
+            .iter()
+            .any(|code| selection.is_enabled(code)),
     }
 }
 

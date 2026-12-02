@@ -1877,6 +1877,7 @@ impl Indexed {
             .map(|f| (f.path.as_path(), f.source.as_str()))
             .collect();
         let text_of = |p: &Path| sources.get(p).map(|t| (*t).to_owned());
+        let texts = crate::RunTexts::new(&text_of);
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: self.snapshot.as_ref(),
@@ -1884,7 +1885,7 @@ impl Indexed {
             project_patches_builtins: Some(
                 self.project.files.iter().any(ParsedFile::patches_builtins),
             ),
-            text_of: Some(&text_of),
+            texts: Some(&texts),
             open_premises,
             layout: ProjectLayout {
                 root: &env.root,
