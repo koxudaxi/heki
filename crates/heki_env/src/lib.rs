@@ -4,6 +4,7 @@ mod declared;
 mod defaults;
 mod fold;
 pub mod glob;
+mod markers;
 pub mod problem;
 mod published;
 mod pytest_settings;
@@ -1591,22 +1592,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// digits and dots (`==1.2.*` allowed): a pre-, post-, or development-release suffix or trailing
 /// text is refused, since the comparison would silently drop it.
 pub fn version_satisfies(spec: &str, version: &str) -> Option<bool> {
-    let is_release_only = |clause: &str| {
-        let release = clause
-            .trim()
-            .trim_start_matches(['=', '!', '~', '<', '>'])
-            .trim();
-        let release = release.strip_suffix(".*").unwrap_or(release);
-        release
-            .split('.')
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-    };
-    if !spec.split(',').all(is_release_only) {
-        return None;
-    }
     let clauses = spec
         .split(',')
-        .map(VersionClause::parse)
+        .map(VersionClause::parse_release)
         .collect::<Option<Vec<_>>>()?;
     let release = VersionClause::parse(&format!("=={version}"))?.release;
     Some(clauses.iter().all(|c| c.admits(&release)))
@@ -1671,6 +1659,20 @@ impl VersionClause {
             release,
             wildcard,
         })
+    }
+
+    /// A clause whose version is a release and nothing else (`>= 3.12`, `== 3.12.*`): `None` for
+    /// a pre-, post-, development-release or local suffix and for a malformed release (`3.12.`),
+    /// which `parse` would read as another release.
+    fn parse_release(clause: &str) -> Option<Self> {
+        let parsed = Self::parse(clause)?;
+        let version = (clause.trim())
+            .trim_start_matches(['=', '!', '~', '<', '>'])
+            .trim();
+        let release = version.strip_suffix(".*").unwrap_or(version);
+        (release.split('.'))
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(parsed)
     }
 
     fn admits(&self, version: &[u32]) -> bool {

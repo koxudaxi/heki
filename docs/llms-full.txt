@@ -3107,6 +3107,14 @@ Found 2 diagnostic(s) in 5 file(s).
 
 heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other module, `module-distributions` in `[tool.heki.imports]` says which distribution provides it.
 
+A runtime dependency whose `python_version` or `python_full_version` marker is false on every Python `requires-python` admits installs nothing there, so it does not count as declared; other markers, and markers heki cannot decide, still count. With `requires-python = ">=3.12"`, `dependencies = ["typing-extensions; python_version < '3.12'"]` and `typing-extensions` in the `dev` group, `import typing_extensions` in `pkg/__init__.py` is reported:
+
+```console
+$ heki check --output-format concise
+pkg/__init__.py:1:8: IMP301 [heuristic] `<module>` imports `typing_extensions` while `pkg` loads, and the project declares `typing-extensions`, which provides it, only in the development group `dev`: `import pkg` needs it
+Found 1 diagnostic(s) in 1 file(s).
+```
+
 `IMP104` takes the same files for test code as the async rules (see [Effects](https://heki.koxudaxi.dev/effects/)): pytest's default names, an app's `tests.py`, and the files `python_files` names in the pytest settings file in use, below its `testpaths` when it sets them. A package module that imports one of them is reported (heuristic, experimental, opt-in), and `tests.py` or a configured name is no longer treated as production code.
 
 ## 🧱 Architecture import boundaries
