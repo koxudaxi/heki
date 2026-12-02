@@ -5810,6 +5810,63 @@ fn guarded_writes_in_one_released_region_take_linear_steps() {
     assert_eq!(reported, vec!["C.reset"; n]);
 }
 
+/// A base class whose method binds an attribute, `n` subclasses each calling it holding a lock
+/// of its own and binding the attribute holding that lock on a thread, and one more subclass
+/// calling it with no lock.
+fn sibling_subclasses_calling_a_base_method(n: usize) -> Project {
+    let mut lines: Vec<String> = [
+        "import threading",
+        "",
+        "",
+        "class Base:",
+        "    def _clear(self):",
+        "        self._timer = None",
+        "",
+        "",
+        "class Loop(Base):",
+        "    def update(self):",
+        "        self._clear()",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 0..n {
+        lines.extend([String::new(), String::new(), format!("class T{i}(Base):")]);
+        lines.extend(
+            [
+                "    def __init__(self):",
+                "        self._lock = threading.Lock()",
+                "",
+                "    def update(self):",
+                "        with self._lock:",
+                "            self._clear()",
+                "        threading.Thread(target=self._fired).start()",
+                "",
+                "    def _fired(self):",
+                "        with self._lock:",
+                "            self._timer = None",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    let p = Project::new(&format!("bounds_sibling_subclasses_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// A thousand subclasses calling a base method holding their locks, and one more calling it
+/// with no lock: the calls of the method are read once and the classes each caller's class may
+/// run on are found once, so each subclass's answer reads only the calls that may run on its
+/// instances, not every call of the method again.
+#[test]
+fn a_base_method_called_by_many_sibling_subclasses_reads_its_calls_once() {
+    let found = check_linear(1_000, sibling_subclasses_calling_a_base_method);
+    let reported: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF117")
+        .collect();
+    assert!(reported.is_empty(), "{reported:#?}");
+}
+
 /// A `finally` body of `n` awaits: each helper sleeps, one in two inside a shielded scope of its
 /// own, one in two followed by the re-delivery checkpoint, and the body ends with one.
 fn shielded_cleanups(n: usize) -> Project {

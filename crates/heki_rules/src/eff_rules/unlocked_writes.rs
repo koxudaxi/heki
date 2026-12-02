@@ -7,10 +7,11 @@
 //! [`CALLER_DEPTH`] calls above it ([`GuardedView::entry_held`]): a generator expression made, or
 //! a lambda called, inside `with lock:` runs holding the lock. A method of a base class also
 //! counts as holding one against the writes of a subclass when every call that may run it on an
-//! instance of that subclass is made holding one ([`GuardedView::held_on`]): the two writes
-//! meet only on such an instance. Writes made only while an
-//! object is built (constructors and the functions only they call) or in a child process
-//! after a fork, and writes in test code, neither count as holding a lock nor are reported.
+//! instance of that subclass is made holding one ([`GuardedView::held_on`]), for a write binding
+//! or deleting the attribute: the two writes meet only on such an instance. Writes made only
+//! while an object is built (constructors and the functions only they call) or in a child
+//! process after a fork, and writes in test code, neither count as holding a lock nor are
+//! reported.
 //!
 //! A thread entry is a project function handed to a catalog API running it on another thread
 //! (`threading.Thread(target=f)`, `asyncio.to_thread(f)`, a thread pool's `submit`), or the
@@ -64,7 +65,7 @@ pub struct GuardedView {
     pub entry_held: BTreeSet<FuncKey>,
     /// Methods of the project bases of classes with a guarded attribute, not in
     /// [`Self::entry_held`], each with those classes on whose instances every call of the method
-    /// is made holding a thread lock, up to [`CALLER_DEPTH`] calls above ([`Walk::HeldOn`]).
+    /// is made holding a thread lock, up to [`CALLER_DEPTH`] calls above ([`held_on`]).
     pub held_on: BTreeMap<FuncKey, BTreeSet<String>>,
     /// The after-fork handlers, and the functions only they and the constructors call, up to
     /// [`CALLER_DEPTH`] calls above; the constructors themselves are known by name
@@ -261,12 +262,17 @@ impl GuardedView {
             .collect()
     }
 
-    /// Whether every call of `f` that may run it where a write of `state` is made holds a
-    /// thread lock, up to [`CALLER_DEPTH`] calls above.
-    fn entry_held_for(&self, f: &FuncKey, state: &StateKey) -> bool {
+    /// Whether every call of `f` that may run a write of `kind` in it where it meets a write of
+    /// `state` holds a thread lock, up to [`CALLER_DEPTH`] calls above. A method of a base held
+    /// on the instances of `state`'s class ([`Self::held_on`]) answers only for a write that
+    /// binds or deletes the attribute, which is the instance's own: a change in place changes the
+    /// container the attribute holds, which instances of other classes can share (a class
+    /// attribute of the base, `items: list[int] = []`, or a value handed to each of them).
+    fn entry_held_for(&self, f: &FuncKey, kind: WriteKind, state: &StateKey) -> bool {
         self.entry_held.contains(f)
-            || matches!(state, StateKey::Attr { class, .. }
-                if self.held_on.get(f).is_some_and(|classes| classes.contains(class)))
+            || (kind == WriteKind::Assigns
+                && matches!(state, StateKey::Attr { class, .. }
+                    if self.held_on.get(f).is_some_and(|classes| classes.contains(class))))
     }
 
     /// The last names of the states guarded: an attribute's, a global's.
@@ -317,16 +323,6 @@ enum Walk<'w, 'k> {
     /// Whether every call of it is made holding a thread lock, or in a function that runs so;
     /// a thread entry (among these) runs holding nothing of its callers'.
     Held(&'w FxHashSet<&'k FuncKey>),
-    /// For a method of a project base of a class (among `methods`), whether every call that may
-    /// run it on an instance of the class (`on`) is made holding a thread lock, in a function
-    /// [`Walk::Held`] answers (`held`), or on the caller's `self` in a method this walk answers;
-    /// it has such a call. Any other function answers as [`Walk::Held`] does: a method of the
-    /// class or of a subclass runs only on instances of the class.
-    HeldOn {
-        methods: &'w FxHashSet<&'k FuncKey>,
-        held: &'w BTreeSet<FuncKey>,
-        on: &'w dyn Fn(&CallOf<'k>) -> bool,
-    },
 }
 
 /// A call of a project function, as the walks up its callers read it.
@@ -347,21 +343,6 @@ impl<'k> Walk<'_, 'k> {
             Self::Setup(setup, entries) if entries.contains(f) => Some(false),
             Self::Setup(setup, _) => setup(f).then_some(true),
             Self::Held(entries) => entries.contains(f).then_some(false),
-            Self::HeldOn { methods, held, .. } => (!methods.contains(f)).then(|| held.contains(f)),
-        }
-    }
-
-    /// Whether the call answers the walk, given the functions `above` that answer one call
-    /// further up.
-    fn call_answers(&self, call: &CallOf<'_>, above: &FxHashSet<&FuncKey>) -> bool {
-        match self {
-            Self::Setup(..) => self.answers(call.caller, above),
-            Self::Held(_) => call.held || self.answers(call.caller, above),
-            Self::HeldOn { held, .. } => {
-                call.held
-                    || held.contains(call.caller)
-                    || (call.on_self && self.answers(call.caller, above))
-            }
         }
     }
 
@@ -380,28 +361,15 @@ impl<'k> Walk<'_, 'k> {
         callers: &FxHashMap<&'k FuncKey, Vec<CallOf<'k>>>,
         steps: &Budget,
     ) -> FxHashSet<&'k FuncKey> {
-        let functions: Vec<(&'k FuncKey, &[CallOf<'k>])> = match self {
-            Self::HeldOn { methods, .. } => (methods.iter())
-                .filter_map(|f| Some((*f, callers.get(f)?.as_slice())))
-                .collect(),
-            _ => (callers.iter()).map(|(f, c)| (*f, c.as_slice())).collect(),
-        };
-        let counts = |call: &&CallOf<'k>| match self {
-            Self::HeldOn { on, .. } => on(call),
-            _ => true,
-        };
         // At the depth past the last one looked at, a function answers only by its own.
         let mut above: FxHashSet<&'k FuncKey> = FxHashSet::default();
         for _ in 0..CALLER_DEPTH {
             let call_answers = |call: &CallOf<'_>| {
                 steps.take(1);
-                self.call_answers(call, &above)
+                (call.held && matches!(self, Self::Held(_))) || self.answers(call.caller, &above)
             };
-            above = (functions.iter())
-                .filter(|(f, calls)| {
-                    let mut counted = calls.iter().filter(counts).peekable();
-                    self.own(f).is_none() && counted.peek().is_some() && counted.all(call_answers)
-                })
+            above = (callers.iter())
+                .filter(|(f, calls)| self.own(f).is_none() && calls.iter().all(call_answers))
                 .map(|(f, _)| *f)
                 .collect();
         }
@@ -409,11 +377,35 @@ impl<'k> Walk<'_, 'k> {
     }
 }
 
+/// The calls of a method of a project base of a guarded class, read once by [`held_on`]. A call
+/// is held when it is made holding a thread lock or in a function [`GuardedView::entry_held`]
+/// holds.
+struct BaseMethodCalls<'k> {
+    /// The method's class, as [`ProjectDecls::ancestors_of`] names it.
+    class: String,
+    /// A call that may run the method on any instance (on a receiver other than the caller's
+    /// `self`, or in a function of no class heki knows) is not held.
+    open: bool,
+    /// Such a call is held.
+    held_anywhere: bool,
+    /// The calls on the caller's `self`, by the caller's class, each with the callers of those
+    /// not held.
+    on_self: FxHashMap<String, Vec<&'k FuncKey>>,
+}
+
 /// [`GuardedView::held_on`]: for each class a guarding write of which is made on an instance of
 /// it (`self.<attr>` in its methods) and which has project bases, the methods of those bases
-/// that [`Walk::HeldOn`] answers. A call on the caller's `self` runs on an instance of the
-/// caller's class or of a subclass: it may run on an instance of the class only when one of
-/// those has the class in its MRO. A call on another receiver may run on any instance.
+/// every call of which that may run on an instance of the class is held
+/// ([`BaseMethodCalls`]), or is made on the caller's `self` in a method answering so for the
+/// class one call up, up to [`CALLER_DEPTH`] calls above. Each has such a call. A call on the
+/// caller's `self` runs on an instance of the caller's class or of a subclass: it may run on an
+/// instance of the class only when one of those has the class in its MRO. A call on another
+/// receiver may run on any instance.
+///
+/// The calls of each method are read once, and the guarded classes each caller's class may run
+/// on are found once per caller's class, so a class's answer reads only the calls that may run
+/// on its instances: the cost grows with the calls and the methods each class inherits, not
+/// with the calls times the classes.
 fn held_on<'k>(
     index: &ProjectIndex,
     decls: &ProjectDecls,
@@ -437,51 +429,94 @@ fn held_on<'k>(
             StateKey::Global(_) => None,
         })
         .collect();
-    let mut methods_by_class: Option<FxHashMap<String, Vec<&'k FuncKey>>> = None;
-    let mut out: BTreeMap<FuncKey, BTreeSet<String>> = BTreeMap::new();
-    for class in guarded_classes {
-        let bases = decls.ancestors_of(class);
-        if bases.is_empty() {
+    // Each guarded class with project bases, with those bases.
+    let guarded: BTreeMap<&str, FxHashSet<String>> = (guarded_classes.into_iter())
+        .map(|class| (class, decls.ancestors_of(class).into_iter().collect()))
+        .filter(|(_, bases): &(_, FxHashSet<String>)| !bases.is_empty())
+        .collect();
+    let bases: FxHashSet<&str> = (guarded.values().flatten()).map(String::as_str).collect();
+    // A thread entry runs holding nothing of its callers'.
+    let mut methods: FxHashMap<String, Vec<&'k FuncKey>> = FxHashMap::default();
+    let mut calls_of: FxHashMap<&'k FuncKey, BaseMethodCalls<'k>> = FxHashMap::default();
+    for (f, calls) in (callers.iter()).filter(|(f, _)| !held.contains(**f) && !entries.contains(*f))
+    {
+        steps.take(1);
+        let Some(class) = class_of(f).filter(|c| bases.contains(c.as_str())) else {
             continue;
+        };
+        let mut read = BaseMethodCalls {
+            class: class.clone(),
+            open: false,
+            held_anywhere: false,
+            on_self: FxHashMap::default(),
+        };
+        for call in calls {
+            steps.take(1);
+            let held_call = call.held || held.contains(call.caller);
+            match class_of(call.caller).filter(|_| call.on_self) {
+                Some(caller_class) => {
+                    let unheld = read.on_self.entry(caller_class).or_default();
+                    if !held_call {
+                        unheld.push(call.caller);
+                    }
+                }
+                None if held_call => read.held_anywhere = true,
+                None => read.open = true,
+            }
         }
-        let by_class = methods_by_class.get_or_insert_with(|| {
-            // A thread entry runs holding nothing of its callers'.
-            let mut by_class: FxHashMap<String, Vec<&'k FuncKey>> = FxHashMap::default();
-            for f in (callers.keys()).filter(|f| !held.contains(**f) && !entries.contains(*f)) {
+        calls_of.insert(f, read);
+        methods.entry(class).or_default().push(f);
+    }
+    // The guarded classes an instance of each caller's class or of a subclass may be.
+    let mut meets: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
+    // Each method with each guarded class one of its calls may run on an instance of, with the
+    // callers of those calls not held.
+    let mut unheld_on: FxHashMap<(&'k FuncKey, &str), Vec<&'k FuncKey>> = FxHashMap::default();
+    for (f, calls) in calls_of.iter().filter(|(_, calls)| !calls.open) {
+        for (caller_class, unheld) in &calls.on_self {
+            let met = meets.entry(caller_class.as_str()).or_insert_with(|| {
+                let family =
+                    std::iter::once(caller_class.clone()).chain(decls.subclasses_of(caller_class));
+                let mut met = FxHashSet::default();
+                for c in family {
+                    for m in decls.mro_of(&c) {
+                        steps.take(1);
+                        met.extend(guarded.get_key_value(m.as_str()).map(|(t, _)| *t));
+                    }
+                }
+                met
+            });
+            // Only a method of a base of the class answers for it.
+            for t in met.iter().filter(|t| guarded[**t].contains(&calls.class)) {
+                steps.take(1 + unheld.len());
+                unheld_on.entry((*f, *t)).or_default().extend(unheld);
+            }
+        }
+    }
+    // At the depth past the last one looked at, a method answers for no class.
+    let mut above: FxHashSet<(&'k FuncKey, &str)> = FxHashSet::default();
+    for _ in 0..CALLER_DEPTH {
+        let mut answers = FxHashSet::default();
+        for (t, bases) in &guarded {
+            let inherited = (bases.iter()).flat_map(|b| methods.get(b).into_iter().flatten());
+            for f in inherited {
                 steps.take(1);
-                if let Some(c) = class_of(f) {
-                    by_class.entry(c).or_default().push(*f);
+                let calls = &calls_of[f];
+                let unheld = unheld_on.get(&(*f, *t));
+                let answered = (unheld.into_iter().flatten()).all(|caller| {
+                    steps.take(1);
+                    above.contains(&(*caller, *t))
+                });
+                if !calls.open && (calls.held_anywhere || unheld.is_some()) && answered {
+                    answers.insert((*f, *t));
                 }
             }
-            by_class
-        });
-        let methods: FxHashSet<&'k FuncKey> = (bases.iter())
-            .flat_map(|b| by_class.get(b).into_iter().flatten().copied())
-            .collect();
-        let meets = std::cell::RefCell::new(FxHashMap::<&'k FuncKey, bool>::default());
-        let on = |call: &CallOf<'k>| {
-            if !call.on_self {
-                return true;
-            }
-            *(meets.borrow_mut().entry(call.caller)).or_insert_with(|| {
-                class_of(call.caller).is_none_or(|own| {
-                    std::iter::once(own.clone())
-                        .chain(decls.subclasses_of(&own))
-                        .any(|c| {
-                            steps.take(1);
-                            decls.mro_of(&c).iter().any(|m| m == class)
-                        })
-                })
-            })
-        };
-        let walk = Walk::HeldOn {
-            methods: &methods,
-            held,
-            on: &on,
-        };
-        for f in walk.by_callers(callers, steps) {
-            out.entry(f.clone()).or_default().insert(class.to_owned());
         }
+        above = answers;
+    }
+    let mut out: BTreeMap<FuncKey, BTreeSet<String>> = BTreeMap::new();
+    for (f, t) in above {
+        out.entry(f.clone()).or_default().insert(t.to_owned());
     }
     out
 }
@@ -553,7 +588,7 @@ pub(super) fn run(
             // Where every call that may meet the guarding write holds a lock, the function holds
             // it until it gives one back.
             let unheld = (guards.iter()).find(|(state, _)| {
-                !view.entry_held_for(&key, state) || points.released_entry_at(b, i)
+                !view.entry_held_for(&key, w.kind, state) || points.released_entry_at(b, i)
             });
             if let Some((_, guard)) = unheld
                 && reported.insert(&w.state)

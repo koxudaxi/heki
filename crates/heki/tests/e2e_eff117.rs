@@ -1054,3 +1054,89 @@ fn a_base_method_whose_calls_on_a_subclass_hold_its_lock_is_not_reported_for_a_s
         expected
     );
 }
+
+/// A base class whose methods change a list its body binds and bind a counter, a subclass
+/// calling them holding its lock and writing both holding it on a thread, and a sibling subclass
+/// calling them with no lock.
+const SHARED_ITEMS: &str = r#"import threading
+
+
+class Base:
+    items: list[int] = []
+
+    def clear(self) -> None:
+        self.items.clear()
+
+    def reset(self) -> None:
+        self.count = 0
+
+
+class ThreadGrouper(Base):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def update(self, x: int) -> None:
+        with self._lock:
+            self.clear()
+            self.reset()
+        threading.Thread(target=self._add, args=(x,)).start()
+
+    def _add(self, x: int) -> None:
+        with self._lock:
+            self.items.append(x)
+            self.count = x
+
+
+class LoopGrouper(Base):
+    def update(self) -> None:
+        self.clear()
+        self.reset()
+"#;
+
+#[test]
+fn a_base_method_held_on_a_subclass_is_reported_for_a_change_of_a_container_siblings_share() {
+    let p = Project::new("eff117_shared_items");
+    p.write("m.py", SHARED_ITEMS);
+    let line = |text: &str| {
+        let at = SHARED_ITEMS.lines().position(|l| l.trim() == text);
+        at.unwrap_or_else(|| panic!("{text}")) as u64 + 1
+    };
+    let clear = d(
+        "m.py",
+        line("self.items.clear()"),
+        "Base.clear",
+        "self.items->self._lock",
+    );
+    let reset = d(
+        "m.py",
+        line("self.count = 0"),
+        "Base.reset",
+        "self.count->self._lock",
+    );
+    // The sibling's `clear` changes the list the class body binds, which the subclass's thread
+    // changes too. Binding the counter changes only the sibling's own attribute.
+    assert_eq!(found(&diagnostics(&p, SELECT)), vec![clear.clone()]);
+    // The subclass never calls them: nothing shows how they run on its instances.
+    let uncalled = SHARED_ITEMS.replace(
+        "            self.clear()\n            self.reset()\n",
+        "            pass\n",
+    );
+    p.write("m.py", &uncalled);
+    assert_eq!(found(&diagnostics(&p, SELECT)), vec![clear.clone(), reset]);
+    // A call on another receiver, made holding a lock, may run them on any instance, the
+    // subclass's too.
+    p.write("m.py", &format!("{uncalled}{HELD_FLUSH}"));
+    assert_eq!(found(&diagnostics(&p, SELECT)), vec![clear]);
+}
+
+/// Calls of the base methods on a receiver other than `self`, holding a lock of the module.
+const HELD_FLUSH: &str = "
+
+_flush_lock = threading.Lock()
+
+
+def flush(grouper: Base) -> None:
+    with _flush_lock:
+        grouper.clear()
+        grouper.reset()
+";
