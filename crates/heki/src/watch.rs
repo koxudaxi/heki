@@ -318,6 +318,17 @@ impl Report {
         }
     }
 
+    /// Keep what a file that could not be read gives: the report of one that is not text in its
+    /// encoding, as `heki check` shows it, or the error of the read.
+    fn record_unreadable(&mut self, ws: &Workspace, path: &Path, error: &FileError) {
+        if error.kind.is_report() {
+            self.diags.insert(path.to_path_buf(), ws.file_report(error));
+        } else {
+            self.diags.remove(path);
+            self.errors.insert(path.to_path_buf(), error.clone());
+        }
+    }
+
     /// Apply the files that changed between two polls (`before` -> `now`) to `ws`.
     fn apply(&mut self, ws: &mut Workspace, before: &Stamps, now: &Stamps) {
         // Files to re-analyze once the batch is in the index. A file of the batch is analyzed
@@ -356,13 +367,7 @@ impl Report {
                 // re-analyzed.
                 affected.remove(p);
                 affected.extend(ws.unreadable(p, &texts));
-                let error = FileError::unreadable(p, &e);
-                if error.kind.is_report() {
-                    self.diags.insert(p.clone(), ws.file_report(&error));
-                } else {
-                    self.diags.remove(p);
-                    self.errors.insert(p.clone(), error);
-                }
+                self.record_unreadable(ws, p, &FileError::unreadable(p, &e));
             }
         }
         for (p, out) in ws.refresh_all(affected, &Source::read, &texts) {
