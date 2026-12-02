@@ -409,8 +409,8 @@ fn lsp_debounce_close_and_pending_refresh_of_unopened_files() {
     lsp.diagnostics(&util, <[Value]>::is_empty);
     let stats = lsp.request("heki/stats", Value::Null);
     assert_eq!(
-        stats["edited_reanalyses"], 2,
-        "open + one debounced edit: {stats}"
+        stats["edited_reanalyses"], 1,
+        "one debounced edit; the open of the text the load analyzed only checks it: {stats}"
     );
     // Before the save, one queued caller disappears, another stops parsing, and a third can no
     // longer be read.
@@ -437,7 +437,9 @@ fn lsp_debounce_close_and_pending_refresh_of_unopened_files() {
             .contains("pkg/bad.py:1:13"),
         "{log}"
     );
-    // Closing a document inside the debounce drops its pending analysis.
+    // Closing a document inside the debounce drops its pending analysis. The index took the
+    // blocking text, the disk still holds the first one: the file is analyzed from the disk, and
+    // the caller's report goes, as `heki check` finds.
     lsp.change(&util, 4, UTIL);
     lsp.notify(
         "textDocument/didClose",
@@ -445,6 +447,8 @@ fn lsp_debounce_close_and_pending_refresh_of_unopened_files() {
     );
     lsp.diagnostics(&util, <[Value]>::is_empty);
     let stats = lsp.settle();
+    assert_eq!(lsp.latest[&api], Vec::<Value>::new(), "{stats}");
+    assert!(!p.check(&[]).1.contains("EFF101"));
     assert_eq!(stats["edited_reanalyses"], 3, "{stats}");
     // `api.py`, then `util.py`: the callers `gone.py` (deleted), `bad.py`, and `latin.py` (now
     // modules heki cannot parse or read, still indexed) took their calls of `helper` with them.

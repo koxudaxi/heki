@@ -460,25 +460,19 @@ impl State {
         })
     }
 
-    /// A document was closed (`text`: what it held): the file on the disk is its text again.
-    /// When they differ (an unsaved edit was discarded), the index forgets the editor's text: the
-    /// file is re-analyzed from the disk, stays a module heki knows nothing about when the disk
-    /// text cannot be read, or leaves the project when it is not on the disk or a Deleted event
-    /// reported it, and so is everything that affects. The document's diagnostics leave with it.
-    fn closed(
-        &mut self,
-        path: &Path,
-        uri: Url,
-        text: Option<String>,
-    ) -> (Vec<Publish>, Vec<String>) {
+    /// A document was closed (`was_open`: it was open): the file on the disk is its text again.
+    /// When the index took another text (an unsaved edit was discarded, or one still waiting
+    /// for its debounced analysis), it forgets it: the file is re-analyzed from the disk, stays a
+    /// module heki knows nothing about when the disk text cannot be read, or leaves the project
+    /// when it is not on the disk or a Deleted event reported it, and so is everything that
+    /// affects. The document's diagnostics leave with it.
+    fn closed(&mut self, path: &Path, uri: Url, was_open: bool) -> (Vec<Publish>, Vec<String>) {
         let (mut pubs, mut errors) = (Vec::new(), Vec::new());
         let disk = self.source_of(path);
-        let differs = match &disk {
-            Source::Text(on_disk) => text.as_ref() != Some(on_disk),
-            Source::Unreadable(_) | Source::Gone => true,
-        };
-        let indexed = self.workspace.as_ref().is_some_and(|ws| ws.accepts(path));
-        if text.is_some() && differs && indexed {
+        let differs = self.workspace.as_ref().is_some_and(|ws| {
+            ws.accepts(path) && !matches!(&disk, Source::Text(on_disk) if ws.took(path, on_disk))
+        });
+        if was_open && differs {
             // The run ends before the re-analyses it queued.
             {
                 let read = run_reader(&self.docs, &self.deleted);
@@ -1016,10 +1010,10 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let closed = lock(&self.state).docs.remove(&path).map(|d| d.text);
+        let was_open = lock(&self.state).docs.remove(&path).is_some();
         let uri = params.text_document.uri;
         let ((pubs, errors), gate) =
-            Self::blocking(&work, &self.state, move |st| st.closed(&path, uri, closed)).await;
+            Self::blocking(&work, &self.state, move |st| st.closed(&path, uri, was_open)).await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
     }
 
