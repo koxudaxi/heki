@@ -137,8 +137,11 @@ pub struct LintConfig {
     /// `tests/`). Defaults to `true`; set `false` to check test files (e.g. rule fixtures).
     pub relax_async_in_tests: Option<bool>,
     /// Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`,
-    /// as the exact ones do (Ruff's `preview`). Defaults to `false`.
+    /// as the exact ones do. Defaults to `false`.
     pub heuristic: Option<bool>,
+    /// Whether the preview rules run: then as the rules on by default do, and otherwise not even
+    /// by their code or name, as Ruff's `lint.preview`. Defaults to `false`.
+    pub preview: Option<bool>,
     /// The least severity whose reports make `heki check` fail (exit code 1). Defaults to
     /// `error`: warnings, and heuristic reports, which count as warnings, are reported without
     /// failing the run.
