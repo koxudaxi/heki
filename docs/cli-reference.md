@@ -720,7 +720,7 @@ Examples:
 ## `heki baseline upgrade`
 
 ```text
-Right after upgrading heki, on unchanged code: give the entries the new release keys another way their new keys, record its other new reports in a group `heki-<version>`, and remove the entries that match nothing. Runs only on a baseline an older heki wrote (or one that does not say), over the whole project
+Right after upgrading heki, on unchanged code: give each entry the key the new release gives its reports, record the release's other new reports in a group `heki-<version>`, and remove the entries that match nothing. Runs only on a baseline an older heki wrote (or one that does not say), over the whole project
 
 Usage: heki baseline upgrade [OPTIONS] [PATHS]...
 

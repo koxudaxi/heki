@@ -230,8 +230,11 @@ An entry of a contract rule names, in `contracts`, the contracts its reports are
 `name`, or by its position among the contracts of its kind (from 1) when it has none. The kind
 is the rule's: `call-owners` for `MUT204` (`heki rule --all --output-format json` gives each
 rule's `contract_kind`). The names are no part of the key: renaming or moving a contract never
-makes an entry fail, and the next `--update-baseline` writes the new names. Files before version 7
-name no contracts; `--update-baseline` rewrites a version 5 or 6 file as version 7.
+makes an entry fail, and the next `--update-baseline` writes the new names. The one exception is
+older than version 7: an `EFF201` target starts with the name of its effect boundary, so renaming
+an effect boundary gives its `EFF201` reports new keys, and they need `--update-baseline`. Files
+before version 7 name no contracts, and `--update-baseline` rewrites a version 5 or 6 file as
+version 7.
 
 The recorded set can only shrink:
 

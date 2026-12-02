@@ -1404,8 +1404,8 @@ pub struct RatchetBaseline {
     pub written_by: Option<Release>,
     pub groups: BaselineGroups,
     /// The contracts the reports of each entry that names them are of (version 7). They are no
-    /// part of a key or a count: an entry keeps matching its reports when a contract is renamed
-    /// or moved, and the next write names the contracts again.
+    /// part of a key or a count: renaming or moving a contract changes no key through them, and
+    /// the next write names the contracts again.
     pub contracts: BTreeMap<BaselineKey, BTreeSet<EntryContract>>,
     /// The codes whose entries match each other's reports ([`Self::with_families`]); no part
     /// of the file.
