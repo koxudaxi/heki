@@ -67,7 +67,9 @@ Its premises, each established or no report:
   `python_version` or `python_full_version` marker is false on every Python `requires-python`
   admits (`typing-extensions; python_version < '3.12'` with `requires-python = ">=3.12"`) installs
   nothing there, so it does not count as declared. A marker that holds on some supported Python,
-  that depends on anything else (`sys_platform`), or that heki cannot decide, still counts.
+  that depends on anything else (`sys_platform`), or that heki cannot decide, still counts. A
+  version with a pre-release, post-release, development-release or local part (`3.12.0rc1`) or
+  one that is not well formed (`3.12.`) is not decided, in the marker or in `requires-python`.
 - **No copy**: without `module-distributions`, the project holds no module or package (a
   namespace package too) of the imported module's top-level name in a directory without
   `__init__.py` (`setuptools/_vendor/`), which a `sys.path` entry the code adds may name: the
