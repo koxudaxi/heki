@@ -636,12 +636,90 @@ fn the_skill_is_installed_for_each_agent_named() {
 }
 
 #[test]
+fn files_that_cannot_be_parsed_stay_checked_and_are_listed_to_repair_by_default() {
+    let p = Project::new("init_syntax_error_default");
+    p.write("app.py", BLOCKING);
+    p.write("broken.py", "def (:\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(!config.contains("extend-exclude"), "{config}");
+    assert!(p.dir.join("heki-baseline.toml").exists());
+    assert!(
+        stderr.contains("1 file(s) cannot be parsed or decoded and stay checked: repair them, or run `heki init --force --exclude-unparseable` to exclude them: ./broken.py\n"),
+        "{stderr}"
+    );
+    // The file is checked once it is repaired.
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2, "{stderr}");
+    p.write("broken.py", "x = 1\n");
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
+fn the_question_about_files_that_cannot_be_parsed_is_answered_or_needs_an_option() {
+    let p = Project::new("init_unparseable_question");
+    p.write("app.py", BLOCKING);
+    p.write("broken.py", "def (:\n");
+    let args = [
+        "--config",
+        "heki.toml",
+        "--no-recommend",
+        "--baseline",
+        "--agents-md",
+    ];
+    // Without a terminal the question stops the run and names the option that answers it.
+    let (code, _, stderr) = p.heki(&[&["init"][..], &args].concat());
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("1 file(s) cannot be parsed or decoded: exclude them from the checks (`extend-exclude`) instead of repairing them?\n  = help: pass `--yes` to take the default answers, or answer this question with `--exclude-unparseable`\n"),
+        "{stderr}"
+    );
+    assert!(!p.dir.join("heki.toml").exists());
+    // No: the file stays checked and is listed to repair.
+    let (code, _, stderr) = answered(&p, &args, "n\n");
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!p.read("heki.toml").contains("extend-exclude"));
+    assert!(stderr.contains("stay checked"), "{stderr}");
+    // Yes: it goes to `extend-exclude`.
+    let p = Project::new("init_unparseable_question_yes");
+    p.write("app.py", BLOCKING);
+    p.write("broken.py", "def (:\n");
+    let (code, _, stderr) = answered(&p, &args, "y\n");
+    assert_eq!(code, 0, "{stderr}");
+    assert!(p.read("heki.toml").contains("extend-exclude"));
+}
+
+#[test]
+fn exclude_unparseable_works_without_recommend_and_baseline() {
+    let p = Project::new("init_exclude_only");
+    p.write("app.py", "x = 1\n");
+    p.write("broken.py", "def (:\n");
+    let (code, _, stderr) = p.heki(&[
+        "init",
+        "--yes",
+        "--no-recommend",
+        "--no-baseline",
+        "--exclude-unparseable",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(
+        config.contains("extend-exclude = [\"./broken.py\"]"),
+        "{config}"
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
 fn files_that_cannot_be_analyzed_are_excluded_and_the_baseline_is_written() {
     let p = Project::new("init_syntax_error");
     p.write("app.py", BLOCKING);
     p.write("broken.py", "def (:\n");
     p.write("data/a[1].py", "class A:\n    def f(self\n");
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--exclude-unparseable"]);
     assert_eq!(code, 0, "{stderr}");
     let config = p.read("heki.toml");
     assert!(
@@ -669,7 +747,7 @@ fn a_root_file_that_does_not_parse_leaves_the_same_name_below_checked() {
     p.write("app.py", "def (:\n");
     p.write("pkg/__init__.py", "");
     p.write("pkg/app.py", BLOCKING);
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--exclude-unparseable"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
         p.read("heki.toml")
@@ -713,7 +791,7 @@ fn the_baseline_is_of_the_project_without_the_files_that_do_not_parse() {
     // known; left out, it is the standard library's.
     p.write("time.py", "def (:\n");
     p.write("app.py", BLOCKING);
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--exclude-unparseable"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(p.read("heki-baseline.toml").contains("EFF101"));
     let (code, _, stderr) = p.heki(&["check"]);
@@ -726,7 +804,7 @@ fn a_backslash_in_the_name_of_a_file_that_does_not_parse_is_escaped() {
     let p = Project::new("init_backslash_exclude");
     p.write("app.py", BLOCKING);
     p.write("a\\b.py", "def (:\n");
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--exclude-unparseable"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(p.read("heki.toml").contains("extend-exclude"));
     let (code, _, stderr) = p.heki(&["check"]);
@@ -738,7 +816,7 @@ fn a_file_that_does_not_decode_is_excluded_like_one_that_does_not_parse() {
     let p = Project::new("init_undecodable");
     p.write("a.py", "x = 1\n").write("bad.py", "def f(:\n");
     std::fs::write(p.dir.join("b.py"), b"x = '\xff'\n").unwrap();
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--exclude-unparseable"]);
     assert_eq!(code, 0, "{stderr}");
     let config = p.read("heki.toml");
     assert!(
@@ -765,7 +843,13 @@ fn a_file_that_cannot_be_read_is_not_excluded_though_an_undecodable_one_is_and_k
     p.write("locked.py", "x = 1\n");
     let locked = p.dir.join("locked.py");
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--baseline"]);
+    let (code, _, stderr) = p.heki(&[
+        "init",
+        "--yes",
+        "--no-recommend",
+        "--baseline",
+        "--exclude-unparseable",
+    ]);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(code, 2, "{stderr}");
     // The undecodable file is excluded; the locked one is only reported.

@@ -667,6 +667,9 @@ Options:
       --no-baseline
           Do not write a baseline
 
+      --exclude-unparseable
+          Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them; `heki check` then ends with exit code 2 until they are repaired or excluded
+
       --skill <AGENT>
           Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both
           
