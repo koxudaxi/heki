@@ -13,9 +13,10 @@ use crate::{CheckContext, ModuleUnit};
 use heki_diagnostics::{Certainty, Diagnostic};
 use heki_effect::fresh::{FreshReturn, Source, source};
 use heki_effect::readonly::ContainerKind;
-use heki_effect::{Callee, TypeCtx, Val};
+use heki_effect::{Callee, TypeCtx, Val, items_run_no_project_code};
 use heki_ir::walk::{FnShape, Use};
 use heki_ir::{BlockId, Inst, InstKind, VarId};
+use heki_kb::CopyDepth;
 use rustc_hash::FxHashMap;
 
 /// A change applied to an unnamed value.
@@ -123,8 +124,17 @@ fn item_load(shape: &FnShape<'_>, u: Use, object: VarId) -> bool {
     ))
 }
 
-/// The hooks `copy.copy` and `copy.deepcopy` look up on the class of their argument.
-const COPY_HOOKS: &[&str] = &["__copy__", "__deepcopy__", "__reduce_ex__", "__reduce__"];
+/// The hooks `copy.copy` and `copy.deepcopy` look up on the class of an object they copy: the
+/// copy protocol's own, and the `__new__` and `__setstate__` that rebuild an object from what
+/// its `__reduce_ex__` returns, which are handed the copy.
+const COPY_HOOKS: &[&str] = &[
+    "__copy__",
+    "__deepcopy__",
+    "__reduce_ex__",
+    "__reduce__",
+    "__new__",
+    "__setstate__",
+];
 
 /// What the change's object is, when it is a new builtin container of a kind the change
 /// changes: built, copied, or returned by project functions whose every return is one.
@@ -178,13 +188,19 @@ fn changed(
         // Under R2 the copied value may be of a project subclass that replaces the copy or the
         // change.
         Source::Copied(kind) => {
-            // `copy.copy` and `copy.deepcopy` run the copy hooks of the argument's class.
+            // `copy.copy` and `copy.deepcopy` run the copy hooks of the argument's class. A deep
+            // copy also runs those of every object it reaches, after the copy is in its `memo`
+            // (`_deepcopy_list` stores it before copying the items), so a hook of an item may
+            // keep the copy.
             let hooks_kept = match (made, callee.as_ref()) {
                 (
                     InstKind::Call { args, .. } | InstKind::MethodCall { args, .. },
                     Some(Callee::External(symbol)),
                 ) if symbol.starts_with("copy.") => args.first().is_none_or(|a| {
+                    let deep = cx.kb.lookup(symbol).and_then(|e| e.copy_sanitizer)
+                        == Some(CopyDepth::Deep);
                     class_of(*a).is_none_or(|c| decls.special_methods_not_in_project(c, COPY_HOOKS))
+                        && (!deep || items_run_no_project_code(decls, types.get(a), COPY_HOOKS))
                 }),
                 _ => true,
             };
@@ -195,6 +211,8 @@ fn changed(
                     }
                     InstKind::SubscriptLoad { obj, .. } => class_of(*obj)
                         .is_none_or(|c| decls.method_not_overridden(c, "__getitem__", false)),
+                    // A copy function called by its own name (`deepcopy(x)`) has no receiver
+                    // whose class may replace it; `hooks_kept` covers the hooks it runs.
                     _ => true,
                 };
             Changed {

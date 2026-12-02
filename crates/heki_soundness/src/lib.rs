@@ -141,9 +141,15 @@ impl KindMask {
         self.0 & !other.0 == 0
     }
 
-    /// Kinds whose `==` agrees with `hash()` and whose values are hashable: `int`, `str`,
-    /// `bytes`, `bool`, `float` (`OPT110` / S22).
+    /// Kinds whose `==` agrees with `hash()` and whose values are hashable: the scalars
+    /// (`OPT110` / S22).
     pub fn hash_consistent() -> Self {
+        Self::scalar()
+    }
+
+    /// `int`, `str`, `bytes`, `bool`, `float`: comparing two such values runs no code, and an
+    /// object of these kinds refers to no other object, so releasing it runs no finalizer.
+    pub fn scalar() -> Self {
         [
             BuiltinKind::Int,
             BuiltinKind::Str,
