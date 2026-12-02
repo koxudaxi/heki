@@ -630,6 +630,22 @@ fn element_runs(
     class_method_runs(project, kb, e, true, name)
 }
 
+/// Whether none of the special methods `names` of the items of a value of the inferred value
+/// `val`, one built nowhere the caller sees, may run code of the project ([`items_of_class`]).
+pub fn items_run_no_project_code(
+    project: &ProjectDecls,
+    val: Option<&Val>,
+    names: &[&str],
+) -> bool {
+    let h = Handed {
+        val,
+        built: false,
+        elems: None,
+        followed: false,
+    };
+    !names.iter().any(|name| items_of_class(project, &h, name))
+}
+
 /// [`items_may_define`] of a value built nowhere heki sees, by its class.
 fn items_of_class(project: &ProjectDecls, h: &Handed<'_>, name: &str) -> bool {
     let class = match h.val {

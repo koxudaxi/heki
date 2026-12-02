@@ -322,17 +322,9 @@ impl Cache {
             std::fs::write(self.root.join("CACHEDIR.TAG"), CACHEDIR_TAG)?;
         }
         let body = serde_json::to_vec(found)?;
-        let pack = self.pack(key);
-        // Written aside and renamed over the pack: a run reading it meanwhile reads the old pack
-        // or the new one, never part of one.
-        let aside = pack.with_extension(format!("pack.{}.tmp", std::process::id()));
         let sum = blake3::hash(&body);
         let bytes = [key.header().as_slice(), sum.as_bytes(), &body].concat();
-        std::fs::write(&aside, bytes)
-            .and_then(|()| std::fs::rename(&aside, &pack))
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&aside);
-            })?;
+        heki_ast::write_atomically(&self.pack(key), &bytes)?;
         prune(&folder);
         Ok(())
     }

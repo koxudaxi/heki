@@ -2483,9 +2483,11 @@ impl RatchetBaseline {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), BaselineError> {
-        std::fs::write(path, self.to_toml_string()).map_err(|cause| BaselineError::Write {
-            path: path.to_path_buf(),
-            cause,
+        heki_ast::write_atomically(path, self.to_toml_string().as_bytes()).map_err(|cause| {
+            BaselineError::Write {
+                path: path.to_path_buf(),
+                cause,
+            }
         })
     }
 }
