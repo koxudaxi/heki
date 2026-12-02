@@ -396,7 +396,7 @@ fn the_baseline_question_is_asked_only_when_heki_check_reports_something() {
     let (code, _, stderr) = answered(&p, &["--no-recommend"], "\n\n");
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("heki init in .: Enter takes the answer in capitals.\nWrite the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Checking 1 file(s) as heki check does...\nSet up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
+        stderr.starts_with("heki init in .: Enter takes the answer in capitals.\nWrite the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Set up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
         "{stderr}"
     );
     assert!(!p.dir.join("heki-baseline.toml").exists());
@@ -409,7 +409,7 @@ fn the_baseline_question_is_asked_only_when_heki_check_reports_something() {
     let (code, _, stderr) = answered(&p, &["--no-recommend"], "\n");
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("heki init in .: Enter takes the answer in capitals.\nChecking 1 file(s) as heki check does...\nSet up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
+        stderr.starts_with("heki init in .: Enter takes the answer in capitals.\nSet up coding agents (the Agent Skill, AGENTS.md)? [y/N] Created heki.toml\n"),
         "{stderr}"
     );
 }
@@ -428,7 +428,6 @@ fn the_answers_choose_what_is_written() {
         "heki init in .: Enter takes the answer in capitals.\n",
         "Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Answer y or n.\n",
         "Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] ",
-        "Checking 1 file(s) as heki check does...\n",
         "heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n] ",
         "Set up coding agents (the Agent Skill, AGENTS.md)? [y/N] ",
         "Install the heki Agent Skill for Claude Code in .claude/skills/heki? [Y/n] ",
@@ -1160,24 +1159,34 @@ fn a_default_rule_named_for_its_heuristic_reports_is_said_to_be_on_already() {
     );
 }
 
-/// What `heki init` analyzes is said on stderr while it runs, for a person watching a terminal;
-/// a run whose stderr is no terminal (a script, CI) prints only the summary.
+/// A slow analysis shows a spinner on stderr for a person watching a terminal, erased before
+/// anything else is printed; a run whose stderr is no terminal (a script, CI) prints only the
+/// summary.
 #[test]
-fn the_analyses_are_said_while_they_run_only_on_a_terminal() {
+fn the_analyses_show_a_spinner_only_on_a_terminal() {
     let p = Project::new("init_progress");
     p.write("app.py", BLOCKING).write("lib.py", "x = 1\n");
-    let (code, _, stderr) = answered(&p, &["--yes", "--config", "heki.toml"], "");
-    assert_eq!(code, 0, "{stderr}");
+    let out = heki_command()
+        .args(["init", "--yes", "--config", "heki.toml"])
+        .current_dir(&p.dir)
+        .env("HEKI_PROGRESS_NOW", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(
-        stderr.starts_with(
-            "Checking 2 file(s) as heki check does...\nRunning heki recommend on 2 file(s); it takes longer than heki check...\nCreated heki.toml\n"
-        ),
-        "{stderr}"
+        stderr.starts_with("\r⠋ Analyzing 2 files\x1b[K")
+            && stderr.contains("\r⠋ Analyzing 2 files for heki recommend\x1b[K"),
+        "{stderr:?}"
+    );
+    assert!(
+        stderr.contains("\r\x1b[2KCreated heki.toml\n"),
+        "{stderr:?}"
     );
     let q = Project::new("init_progress_piped");
     q.write("app.py", BLOCKING).write("lib.py", "x = 1\n");
     let (code, _, stderr) = q.heki(&["init", "--yes", "--config", "heki.toml"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(stderr.starts_with("Created heki.toml\n"), "{stderr}");
-    assert!(!stderr.contains("..."), "{stderr}");
+    assert!(stderr.starts_with("Created heki.toml\n"), "{stderr:?}");
+    assert!(!stderr.contains('\x1b'), "{stderr:?}");
 }

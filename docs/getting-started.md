@@ -97,8 +97,8 @@ start from the [starter recipes](adoption.md#starter-recipes).
 ## Set up a repository: `heki init`
 
 `heki check` needs no configuration. To set heki up in a repository, `heki init` asks up to four
-questions, analyzes the project as `heki check` and `heki recommend` do (saying what it analyzes
-while it runs, when stderr is a terminal), and writes:
+questions, analyzes the project as `heki check` and `heki recommend` do (on a terminal, a spinner
+names what it analyzes when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
   from `requires-python` and the keys `heki recommend` proposes (experimental), commented
@@ -119,10 +119,8 @@ while it runs, when stderr is a terminal), and writes:
 $ heki init
 heki init in .: Enter takes the answer in capitals.
 Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
-Checking 5 file(s) as heki check does...
 heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
 Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
-Running heki recommend on 5 file(s); it takes longer than heki check...
 Created heki.toml
 Created heki-baseline.toml (3 entries, 3 diagnostic(s))
 heki.toml holds the keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.

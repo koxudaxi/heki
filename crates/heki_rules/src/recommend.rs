@@ -115,6 +115,9 @@ pub struct Request<'a> {
     pub narrowing: types::Narrowing,
     /// What the advice reads of the disk besides the project.
     pub surroundings: Surroundings,
+    /// Told the phase the advice is in, for a person waiting on it (`Searching contract
+    /// candidates`); one at most per phase.
+    pub phase: &'a dyn Fn(&str),
 }
 
 /// What the advice reads of the disk besides the project's files and configuration, read before
@@ -389,6 +392,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         diff,
         narrowing,
         surroundings,
+        phase,
     } = request;
     let Surroundings {
         left_out: (left_out, left_out_files),
@@ -457,6 +461,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         })
         .map(|f| f.path.as_path())
         .collect();
+    phase("Searching contract candidates");
     let generated = contracts::generate(
         &discovery.index,
         &env.cfg,
@@ -467,6 +472,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     drop((tests, apart));
     // The annotation trial builds its index from the discovery index's files: the discovery
     // index is gone afterwards.
+    phase("Trying type annotations");
     let mut suggestions = types::suggest(&mut discovery, &current, diags, type_checker, shown)?;
     suggestions.narrow(&narrowing);
     if suggestions.tried {
@@ -489,6 +495,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let (mut project, trial) = if tried.is_empty() {
         (project, blind_spots::Trial::default())
     } else {
+        phase("Trying what heki could not see");
         runs.push(Run {
             label: RunLabel::HypotheticalCatalog,
         });
@@ -504,6 +511,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     } else if generated.is_empty() {
         contracts::Section::untried(generated)
     } else {
+        phase("Checking contract candidates");
         let trial = contracts::trial_config(&user, &generated);
         let rules_run = contracts::trial_rules(&generated);
         let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &decls)?;
@@ -525,6 +533,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     // class's targets.
     let mut section = section;
     if let Some(trial) = section.pattern_config(&user) {
+        phase("Checking class patterns");
         let rules_run = section.pattern_rules();
         let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &decls)?;
         project = analyzed;
@@ -542,6 +551,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let unverified = src.is_some() && verification != block::Additions::default();
     let verified = src.is_none() && verification != block::Additions::default();
     if verified {
+        phase("Checking the proposed keys");
         let mut applied = user.clone();
         (applied.lint.extend_select).extend(verification.extend_select.iter().cloned());
         section.declare_in(&mut applied);

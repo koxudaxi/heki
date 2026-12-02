@@ -2340,3 +2340,41 @@ fn the_withheld_count_is_what_the_heuristic_run_prints() {
     );
     assert!(stdout.contains("(+11 more async call sites"), "{stdout}");
 }
+
+/// A slow analysis shows a spinner on stderr for a person watching a terminal, erased before the
+/// report's summary; stdout, which other tools read, never holds it, and a run whose stderr is no
+/// terminal shows none.
+#[test]
+fn a_spinner_shows_only_on_stderr_and_only_on_a_terminal() {
+    let p = Project::new("spinner");
+    p.write("a.py", "x = 1\n").write("b.py", "y = 2\n");
+    let mut cmd = common::heki_command();
+    cmd.args(["check", "--no-cache", "--output-format", "json"])
+        .current_dir(&p.dir)
+        .env("HEKI_PROGRESS_NOW", "1");
+    let (code, stdout, stderr) = outcome(cmd);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.trim(), "[]");
+    assert!(
+        stderr.starts_with("\r⠋ Analyzing 2 files\x1b[K"),
+        "{stderr:?}"
+    );
+    let (_, stdout, stderr) = p.plain(&["--no-cache", "--output-format", "json"]);
+    assert_eq!(stdout.trim(), "[]");
+    assert!(!stderr.contains('\x1b'), "{stderr:?}");
+    // `heki snapshot` and `heki recommend` show one too.
+    for args in [&["snapshot"][..], &["recommend"]] {
+        let out = common::heki_command()
+            .args(args)
+            .current_dir(&p.dir)
+            .env("HEKI_PROGRESS_NOW", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with("\r⠋ Analyzing 2 files\x1b[K"),
+            "{args:?}: {stderr:?}"
+        );
+        assert!(stderr.contains("\r\x1b[2K"), "{args:?}: {stderr:?}");
+    }
+}

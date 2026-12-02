@@ -11,6 +11,7 @@ use crate::check::{
     add_file_reports, finish, not_written, print_diff, selection, shown_bytes, shown_dir,
     shown_errors, shown_path, shown_text, stdout_styles,
 };
+use crate::progress::{Spinner, counted};
 use crate::{ColorChoice, InitArgs, OutputFormat, SkillAgent, failure, on_off, skill};
 use anyhow::Result;
 use heki_diagnostics::{
@@ -37,8 +38,8 @@ const CLAUDE_MD: &str = "CLAUDE.md";
 /// Where GitHub reads the code owners from, in its order.
 const CODEOWNERS: [&str; 3] = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
 
-/// Test hook: the answers are read from the standard input, and the progress is printed, as with
-/// a terminal, which a test cannot open. Not a setting.
+/// Test hook: the answers are read from the standard input as from a terminal, which a test
+/// cannot open. Not a setting.
 const TERMINAL_ENV: &str = "HEKI_INIT_TERMINAL";
 
 /// The lines around the heki section of an instruction file, so that a run finds the one it
@@ -136,7 +137,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     };
     let baseline_choice = on_off(args.baseline, args.no_baseline);
     let analysis = if run_recommend || baseline_choice != Some(false) || args.exclude_unparseable {
-        Some(analyze(&root, &config_path, &base.text(), &asker)?)
+        Some(analyze(&root, &config_path, &base.text())?)
     } else {
         None
     };
@@ -170,7 +171,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
             excluded: &excluded,
             ..base.clone()
         };
-        Some(analyze(&root, &config_path, &config.text(), &asker)?)
+        Some(analyze(&root, &config_path, &config.text())?)
     };
     let mut problems = Vec::new();
     let baseline = match (&analysis, baseline_choice) {
@@ -194,10 +195,6 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         Some(analysis) => {
             problems.extend(failure::of_files(unread(&analysis.project.errors)));
             if run_recommend {
-                asker.progress(&format!(
-                    "Running heki recommend on {} file(s); it takes longer than heki check...",
-                    analysis.project.files.len()
-                ));
                 Some(advise(&root, analysis)?)
             } else {
                 None
@@ -477,44 +474,24 @@ fn refuse_replacing(path: &Path, force: bool) -> Result<()> {
 }
 
 /// Asks the questions the options leave open: on stderr, the answers read from stdin, or with
-/// `--yes` the default answers. It also says on stderr what the run is doing while it analyzes,
-/// when stderr is a terminal: on a large project an analysis takes a minute or more.
+/// `--yes` the default answers.
 struct Asker {
     yes: bool,
     terminal: bool,
-    /// Whether stderr is a terminal: the progress is for a person waiting.
-    watched: bool,
     /// What the first question is preceded by, until it is asked.
     intro: Cell<Option<String>>,
 }
 
 impl Asker {
     fn new(yes: bool, root: &Path) -> Self {
-        let hook = std::env::var_os(TERMINAL_ENV).is_some();
         Self {
             yes,
-            terminal: std::io::stdin().is_terminal() || hook,
-            watched: std::io::stderr().is_terminal() || hook,
+            terminal: std::io::stdin().is_terminal() || std::env::var_os(TERMINAL_ENV).is_some(),
             intro: Cell::new(Some(format!(
                 "heki init in {}: Enter takes the answer in capitals.",
                 shown_dir(root)
             ))),
         }
-    }
-
-    /// Say on stderr what the run does next, when someone watches it: after the line that
-    /// opens the questions, when some are still to come.
-    fn progress(&self, line: &str) {
-        if !self.watched {
-            return;
-        }
-        if !self.yes
-            && self.terminal
-            && let Some(intro) = self.intro.take()
-        {
-            eprintln!("{intro}");
-        }
-        eprintln!("{line}");
     }
 
     /// The answer to `question`, whose default is `default` and whose answer `options` give
@@ -736,7 +713,7 @@ struct Analysis {
     diags: Vec<Diagnostic>,
 }
 
-fn analyze(root: &Path, config: &Path, text: &str, asker: &Asker) -> Result<Analysis> {
+fn analyze(root: &Path, config: &Path, text: &str) -> Result<Analysis> {
     let paths = [root.to_path_buf()];
     let project = Project::load(&ProjectOptions {
         paths: &paths,
@@ -744,13 +721,14 @@ fn analyze(root: &Path, config: &Path, text: &str, asker: &Asker) -> Result<Anal
         config_text: Some(text),
         ..ProjectOptions::default()
     })?;
-    asker.progress(&format!(
-        "Checking {} file(s) as heki check does...",
-        project.files.len() + project.errors.len()
+    let spinner = Spinner::start(format!(
+        "Analyzing {}",
+        counted(project.files.len(), "file")
     ));
     let selection = selection(&Selectors::default(), &project)?;
     let indexed = Indexed::build(project, selection, None, Facts::Check)?;
     let (mut diags, _) = indexed.diagnose()?;
+    drop(spinner);
     add_file_reports(&mut diags, &indexed.project.errors);
     let Indexed {
         project,
@@ -928,6 +906,10 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
     let paths = [root.to_path_buf()];
     let errors = shown_errors(&analysis.project.errors);
     let surroundings = Surroundings::read(&analysis.project, &shown_text)?;
+    let spinner = Spinner::start(format!(
+        "Analyzing {} for heki recommend",
+        counted(analysis.project.files.len(), "file")
+    ));
     Ok(recommend(Request {
         project: analysis.project,
         root: shown_dir(root),
@@ -944,6 +926,7 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
         diff: false,
         narrowing: Narrowing::default(),
         surroundings,
+        phase: &|phase| spinner.phase(phase),
     })?)
 }
 

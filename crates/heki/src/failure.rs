@@ -154,10 +154,8 @@ pub(crate) fn print(format: OutputFormat, problem: &Problem) {
             at.path = PathBuf::from(github_escape(&path_text(&at.path)));
         }
     }
-    eprint!(
-        "{}",
-        render_problem(&problem, &Stylesheet::plain(), &file_line)
-    );
+    let text = render_problem(&problem, &Stylesheet::plain(), &file_line);
+    crate::progress::hidden(|| eprint!("{text}"));
 }
 
 /// The problems of files that could not be read, parsed, or fixed.

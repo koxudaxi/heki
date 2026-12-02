@@ -17,6 +17,7 @@ mod help;
 mod init;
 mod inspect;
 mod open_premises;
+mod progress;
 mod prompt;
 mod recommend;
 mod schemas;

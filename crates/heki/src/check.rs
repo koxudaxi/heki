@@ -6,6 +6,7 @@
 
 use crate::cache::{Cache, Command, Findings, Key};
 use crate::failure;
+use crate::progress::{Spinner, counted};
 use crate::{AnalysisArgs, CheckArgs, ColorChoice, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
@@ -260,10 +261,15 @@ fn analyze(
             touched,
         });
     }
+    let spinner = Spinner::start(format!(
+        "Analyzing {}",
+        counted(sources.files.len(), "file")
+    ));
     let project = sources.parse()?;
     let touched = Touched::of_run(args, paths, &project)?;
     let indexed = Indexed::build(project, selection, snapshot, Facts::Check)?;
     let (found, hidden) = find(args, &indexed, judges_unmatched)?;
+    drop(spinner);
     if let Some((cache, key)) = &cache
         && !args.diff
     {
@@ -1947,9 +1953,14 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
         ..ProjectOptions::default()
     })?;
     warn_files_not_analyzed(&paths, &project, OutputFormat::Full);
+    let spinner = Spinner::start(format!(
+        "Analyzing {}",
+        counted(project.files.len(), "file")
+    ));
     let index = project.index(IndexFacts::snapshot());
     let units = project.units();
     let snap = SummarySnapshot::build(&units, &index);
+    drop(spinner);
     if args.write {
         let path = project.env.root.join(SNAPSHOT_FILE);
         if !project.errors.is_empty() {
@@ -2140,11 +2151,13 @@ pub(crate) fn heuristic_hint(rules_off: usize, reports_withheld: usize) {
 /// so text from the project (a file name, a baseline entry, an error message) never starts a
 /// line of its own.
 pub(crate) fn log_line(format: OutputFormat, line: &str) {
-    if matches!(format, OutputFormat::Github) {
-        eprintln!("{}", github_escape(line));
-    } else {
-        eprintln!("{line}");
-    }
+    crate::progress::hidden(|| {
+        if matches!(format, OutputFormat::Github) {
+            eprintln!("{}", github_escape(line));
+        } else {
+            eprintln!("{line}");
+        }
+    });
 }
 
 /// Syntax / read errors make the run fail with exit code 2 after the report.
