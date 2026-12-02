@@ -759,7 +759,7 @@ impl ProjectDecls {
         match default {
             FieldDefault::Required | FieldDefault::None | FieldDefault::Value => true,
             FieldDefault::Named(name) => matches!(
-                self.symbol(&self.object_named(name)),
+                self.symbol(&self.object_named(name, super::Asker::Production)),
                 super::Symbol::Function(..) | super::Symbol::Class(_)
             ),
             FieldDefault::Other => false,
@@ -1287,9 +1287,9 @@ fn named_objects(t: &Ty) -> &[String] {
 /// on different paths ([`ProjectDecls::named_on_paths`]), else the one through re-exports and
 /// module aliases ([`ProjectDecls::object_named`]).
 fn objects_named(project: &ProjectDecls, fqn: &str) -> Vec<String> {
-    match project.named_on_paths(fqn) {
+    match project.named_on_paths(fqn, super::Asker::Production) {
         Some(t) => named_objects(&t).to_vec(),
-        None => vec![project.object_named(fqn)],
+        None => vec![project.object_named(fqn, super::Asker::Production)],
     }
 }
 
@@ -1489,9 +1489,9 @@ fn unbound_field(project: &ProjectDecls, default: &FieldDefault) -> BoundObjects
     match default {
         // The call raises `TypeError`, or the field holds `None`.
         FieldDefault::Required | FieldDefault::None => BoundObjects::nothing(),
-        FieldDefault::Named(name) => {
-            BoundObjects::of(BTreeSet::from([project.object_named(name).into()]))
-        }
+        FieldDefault::Named(name) => BoundObjects::of(BTreeSet::from([project
+            .object_named(name, super::Asker::Production)
+            .into()])),
         FieldDefault::Value | FieldDefault::Other => BoundObjects::Open,
     }
 }
@@ -2915,7 +2915,7 @@ impl ProjectDecls {
                 !base_init
                     && !d.members.contains("__setattr__")
                     && self.own_method(c, attr).is_none()
-                    && self.class_aliases(c, attr).is_none()
+                    && self.class_aliases(c, attr, super::Asker::Production).is_none()
                     && !self.stores_any_attr(c, d)
                     // Built once for every reader of the declarations: asks as production code.
                     && !self.rebound_elsewhere(&format!("{c}.{attr}"), super::Asker::Production)

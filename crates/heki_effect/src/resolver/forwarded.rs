@@ -366,7 +366,7 @@ pub(super) fn callee<'p>(
     project: &'p ProjectDecls,
     call: &ForwardingCall,
 ) -> Option<(FuncKey, &'p FunctionDecl)> {
-    let Ty::Ref(fqn) = project.named_ty(&call.callee) else {
+    let Ty::Ref(fqn) = project.named_ty(&call.callee, super::Asker::Production) else {
         return None;
     };
     // Built once for every reader of the declarations: asks as production code.

@@ -1001,6 +1001,12 @@ const EXACT_FETCH_PATCHED: &str = "from unittest import mock\n\nfrom pkg import 
 const EXACT_FETCH_UNPATCHED: &str = "from unittest import mock\n\nfrom pkg import exact_fetch\n\n\ndef fake(url):\n    return url\n\n\ndef test_fetch():\n    with mock.patch.object(exact_fetch, \"other\", fake):\n        pass\n";
 const EXACT_FETCH_TEST_USE: &str =
     "from pkg import exact_fetch\n\n\nasync def test_serve():\n    exact_fetch.fetch(\"u\")\n";
+// A table of a blocking function, called through by a test, which another test changes in place.
+const EXACT_TABLE: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n\n\nHANDLERS = {\"run\": fetch}\n";
+const EXACT_TABLE_TEST_USE: &str = "from pkg import exact_table\n\n\nasync def test_serve():\n    exact_table.HANDLERS[\"run\"](\"u\")\n";
+const EXACT_TABLE_CHANGED: &str = "from pkg import exact_table\n\n\ndef fake(url):\n    return url\n\n\ndef test_swap():\n    exact_table.HANDLERS[\"run\"] = fake\n";
+const EXACT_TABLE_KEPT: &str =
+    "from pkg import exact_table\n\n\ndef test_swap():\n    assert exact_table.HANDLERS\n";
 // A class whose module star-imports another module after it: the import binds the class's name
 // again once that module defines it, and may bind it to anything while the project has no such
 // module; an instance made through the name is then of either class, or of none heki knows.
@@ -2023,10 +2029,37 @@ fn steps_exact_effects() -> Vec<Step> {
         )
         .present(&[("tests/test_exact_fetch_use.py", "EFF101")])
         .absent(&[("tests/test_exact_fetch_use.py", "EFF101 [heuristic]")]),
+        // A test module's change in place of another module's table counts for test code alone
+        // (`Elsewhere::globals_in_tests`, compared as `DeclKeys::grown_globals`).
+        Step::new(
+            "a test calls through a table no test changes",
+            vec![
+                Action::Create("pkg/exact_table.py", EXACT_TABLE.to_owned()),
+                Action::Create(
+                    "tests/test_exact_table_use.py",
+                    EXACT_TABLE_TEST_USE.to_owned(),
+                ),
+                Action::Create("tests/test_exact_table.py", EXACT_TABLE_KEPT.to_owned()),
+            ],
+        )
+        .present(&[("tests/test_exact_table_use.py", "EFF101")]),
+        Step::new(
+            "another test changes the table in place",
+            vec![save("tests/test_exact_table.py", EXACT_TABLE_CHANGED)],
+        )
+        .absent(&[("tests/test_exact_table_use.py", "EFF101")]),
+        Step::new(
+            "the other test stops changing it",
+            vec![save("tests/test_exact_table.py", EXACT_TABLE_KEPT)],
+        )
+        .present(&[("tests/test_exact_table_use.py", "EFF101")]),
         Step::new(
             "the test's call is removed",
             vec![
                 Action::Delete("tests/test_exact_fetch_use.py"),
+                Action::Delete("tests/test_exact_table_use.py"),
+                Action::Delete("tests/test_exact_table.py"),
+                Action::Delete("pkg/exact_table.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),

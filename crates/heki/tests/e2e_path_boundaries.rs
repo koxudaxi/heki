@@ -371,6 +371,13 @@ def test_h():
         "from pathlib import Path\n\nfrom tests import conftest\n\nconftest.DATA = Path(\"elsewhere\")\n",
     );
     assert_eq!(lines(&reports_of(&p)), [6]);
+    // A module that is no test module rebinds it for every reader.
+    let p = project("path_rebound_in_production", "", test);
+    p.write(
+        "tools/regenerate.py",
+        "from pathlib import Path\n\nfrom tests import conftest\n\nconftest.DATA = Path(\"elsewhere\")\n",
+    );
+    assert_eq!(lines(&reports_of(&p)), [6]);
 }
 
 #[test]

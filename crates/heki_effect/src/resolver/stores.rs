@@ -3902,6 +3902,10 @@ pub(super) struct Elsewhere {
     globals: FxHashMap<String, StoredElsewhere>,
     attrs: FxHashMap<String, FxHashMap<String, StoredElsewhere>>,
     unnamed: FxHashSet<String>,
+    /// The globals of other modules a test module stores into by name, or whose object it
+    /// changes in place (`cfg.HANDLERS["run"] = f`): a store for the code of test modules alone
+    /// ([`ProjectDecls::global_stored_elsewhere`]).
+    globals_in_tests: FxHashSet<String>,
     /// The modules a test module stores into under a name heki cannot read: a rebinding for the
     /// code of test modules alone ([`ProjectDecls::global_rebound_by_store`]).
     unnamed_in_tests: FxHashSet<String>,
@@ -4028,9 +4032,13 @@ impl Elsewhere {
             }
         }
         out.extend(self.unnamed.symmetric_difference(&after.unnamed).cloned());
-        let in_tests = self
+        let in_tests = (self
             .unnamed_in_tests
-            .symmetric_difference(&after.unnamed_in_tests);
+            .symmetric_difference(&after.unnamed_in_tests))
+        .chain(
+            self.globals_in_tests
+                .symmetric_difference(&after.globals_in_tests),
+        );
         out.extend(in_tests.cloned());
         let untyped = (self.untyped_attrs).symmetric_difference(&after.untyped_attrs);
         out.extend(untyped.map(|attr| untyped_key(attr)));
@@ -4139,15 +4147,17 @@ impl ProjectDecls {
             for class in &stores.unnamed_on_classes {
                 seen_by(&mut out.unnamed_on_classes, self.canonical(class), by);
             }
-            // A test module's stores into the globals of another module run only under the test
-            // runner, never in production: the code of test modules alone sees them, as
-            // rebindings (`ProjectDecls::rebound_in_tests`).
-            let globals = (!m.test_module).then_some(&stores.globals);
-            for (fqn, t) in globals.into_iter().flatten() {
+            for (fqn, t) in &stores.globals {
                 let fqn = self.canonical(fqn);
                 let Some((module, rest)) = owner(&fqn, m) else {
                     continue;
                 };
+                // A test module's stores into the globals of another module run only under the
+                // test runner, never in production: the code of test modules alone sees them.
+                if m.test_module {
+                    out.globals_in_tests.insert(fqn);
+                    continue;
+                }
                 let name = fqn[fqn.len() - rest..].to_owned();
                 touched.entry(module).or_default().globals.insert(name);
                 out.globals.entry(fqn).or_default().join(t);
@@ -4243,18 +4253,33 @@ impl ProjectDecls {
         let fqn = self.canonical_value(fqn)?;
         let (m, name) = self.split_module(&fqn)?;
         let entries = m.tables.get(name)?;
-        let touched = self.global_stored_elsewhere(m, &fqn) || self.rebound_elsewhere(&fqn, asker);
+        let touched =
+            self.global_stored_elsewhere(m, &fqn, asker) || self.rebound_elsewhere(&fqn, asker);
         (!touched).then_some(&**entries)
     }
 
     /// Whether another project module stores into the global `fqn` of `m`, by name in any
     /// spelling (`lib.f = g`, `setattr(lib, "f", g)`) or under a name heki cannot read
     /// (`setattr(lib, name, g)`), or changes the object it holds in place
-    /// (`lib.HANDLERS[kind] = run`).
-    pub(super) fn global_stored_elsewhere(&self, m: &ModuleDecls, fqn: &str) -> bool {
+    /// (`lib.HANDLERS[kind] = run`). A test module's store counts only for the code of test
+    /// modules (`asker`).
+    pub(super) fn global_stored_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, fqn));
         self.read(|k| note(&mut k.grown_globals, &m.module_name));
-        self.elsewhere.globals.contains_key(fqn) || self.elsewhere.unnamed.contains(&m.module_name)
+        self.elsewhere.globals.contains_key(fqn)
+            || self.elsewhere.unnamed.contains(&m.module_name)
+            || self.stored_by_tests(m, fqn, asker)
+    }
+
+    /// Whether a test module stores into the global `fqn` of `m` by name, changes the object it
+    /// holds in place, or stores into `m` under a name heki cannot read: stores that
+    /// [`Self::global_type`] leaves out, which only the code of test modules (`asker`) sees.
+    pub(super) fn stored_by_tests(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
+        self.read(|k| note(&mut k.grown_globals, fqn));
+        self.read(|k| note(&mut k.grown_globals, &m.module_name));
+        asker == Asker::Tests
+            && (self.elsewhere.globals_in_tests.contains(fqn)
+                || self.elsewhere.unnamed_in_tests.contains(&m.module_name))
     }
 
     /// [`Self::global_stored_elsewhere`] for a store binding the name to an object

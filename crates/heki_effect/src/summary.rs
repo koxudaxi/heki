@@ -3142,7 +3142,7 @@ impl<'a> Extractor<'a> {
                 recv, method, args, ..
             } => match self.val(*recv)? {
                 Val::Ref(owner) => {
-                    let fqn = project.object_named(&format!("{owner}.{method}"));
+                    let fqn = project.object_named(&format!("{owner}.{method}"), self.cx.asker());
                     if fqn == "builtins.object.__new__"
                         || method == "__new__"
                             && project.is_project_class(owner)
@@ -3166,9 +3166,10 @@ impl<'a> Extractor<'a> {
                 }
                 // `self.factory(...)` of a class body binding `factory` to a class.
                 Val::Inst(class, _) | Val::Class(class)
-                    if let Some((named, _)) = project.class_alias(class, method) =>
+                    if let Some((named, _)) =
+                        project.class_alias(class, method, self.cx.asker()) =>
                 {
-                    let fqn = project.object_named(named);
+                    let fqn = project.object_named(named, self.cx.asker());
                     project.is_project_class(&fqn).then_some(fqn)
                 }
                 recv => self
@@ -3539,13 +3540,16 @@ impl<'a> Extractor<'a> {
             Some(_) => return None,
             None => match self.val(recv)? {
                 Val::Ref(owner) if !project.is_project_class(owner) => {
-                    let member = project.object_named(&format!("{owner}.{method}"));
+                    let member =
+                        project.object_named(&format!("{owner}.{method}"), self.cx.asker());
                     let (callable, ..) = self.cx.global_partial(&member)?;
                     callable.val()?.class_object(project)?.to_owned()
                 }
                 Val::Ref(owner) | Val::Inst(owner, _) | Val::Class(owner) => {
-                    let partial = project.class_aliases(owner, method)?.partial?;
-                    project.object_named(&partial.callable)
+                    let partial = project
+                        .class_aliases(owner, method, self.cx.asker())?
+                        .partial?;
+                    project.object_named(&partial.callable, self.cx.asker())
                 }
                 _ => return None,
             },

@@ -336,7 +336,8 @@ Missed findings close as heki learns more:
   (`KEY: Final = "_key"`), also when imported, re-exported, or bound to another `Final` name, a
   module-level string bound once in its module, or a class constant declared `ClassVar` or
   `Final` and bound once (`Model.KEY`, `self.KEY`, `cls.KEY`).
-- **Not followed** for a module-level name without `Final` that another module rebinds or deletes,
+- **Not followed** for a module-level name without `Final` that another module rebinds or deletes
+  (in test code, also one with `Final` that a test rebinds),
   one bound in a loop, or before a star import that may rebind it or on only some of the paths
   after it (`if flag: from m import *` / `else: KEY = "x"`), a class constant stored on its
   class or an instance outside the class body (`Model.KEY = "x"`; from another module, only one
