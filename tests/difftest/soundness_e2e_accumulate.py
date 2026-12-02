@@ -558,6 +558,24 @@ def set_given_object_by_add(obj, n):
     return len(s)
 
 
+def set_given_object_by_update(obj, n):
+    """`.update` with two iterables puts an element of unknown kind into the set."""
+    s = {0}
+    s.update([obj], [1])
+    for i in range(n):
+        s = s | {i}
+    return len(s)
+
+
+def set_updated_from_scalar_iterables(n):
+    """`.update` with two iterables of `str` and `int` elements: comparing two runs no code."""
+    s = {0}
+    s.update("ab", [1])
+    for i in range(n):
+        s = s | {i}
+    return len(s)
+
+
 def set_merged_with_changed_operand(obj, n):
     """The right operand gets an element of unknown kind after it is built."""
     t = {0}
@@ -798,6 +816,8 @@ def main() -> int:
             run(set_of_parameter_elements, items),
             run(set_started_from_parameter, items, n),
             run(set_given_object_by_add, object(), n),
+            run(set_given_object_by_update, object(), n),
+            run(set_updated_from_scalar_iterables, n),
             run(set_merged_with_changed_operand, object(), n),
             run(set_of_int_subclass, n),
             run(set_returned, items),

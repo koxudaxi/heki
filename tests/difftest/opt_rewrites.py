@@ -266,7 +266,8 @@ def cx_dcg(items):
 
 def naive_dcg(items):
     found = {}
-    for site in items:
+    for i in range(len(items)):
+        site = {"k": i}
         found.update(site)
     return found
 
@@ -427,7 +428,7 @@ def main() -> int:
             (sd_queue, (n,)),
             (sd_front_insert, (n,)),
             (cx_s24, (n,)),
-            (cx_dcg, ([{"k": i, f"x{i}": i} for i in range(n)],)),
+            (cx_dcg, (items,)),
             (cx_s9b, (items,)),
             (neg_alias_after, (items,)),
             (neg_prefix_snapshots, (items,)),
@@ -447,8 +448,7 @@ def main() -> int:
     assert run(cx_s23) != run(naive_s23)
     assert run(cx_s24, 2) != run(naive_s24, 2)
     assert run(cx_s26) != run(naive_s26)
-    dcg_items = [{"k": 1, "a": 10}, {"k": 2, "b": 20}]
-    assert run(cx_dcg, dcg_items) != run(naive_dcg, dcg_items)
+    assert run(cx_dcg, [0, 1]) != run(naive_dcg, [0, 1])
     assert run(cx_s27) != run(naive_s27)
     assert run(cx_s9b, [999]) != run(naive_s9b, [999])
     assert run(cx_s22) != run(naive_s22)

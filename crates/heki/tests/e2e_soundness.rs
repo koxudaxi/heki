@@ -530,6 +530,11 @@ const ACCUMULATE: &[Expect] = &[
     ("set_of_parameter_elements", SET_COPIED_102),
     ("set_started_from_parameter", SET_COPIED_102),
     ("set_given_object_by_add", SET_COPIED_102),
+    ("set_given_object_by_update", SET_COPIED_102),
+    (
+        "set_updated_from_scalar_iterables",
+        &[("OPT102", V::Fix(&["s |= {i}"]))],
+    ),
     ("set_merged_with_changed_operand", SET_COPIED_102),
     ("set_of_int_subclass", SET_COPIED_102),
     (
@@ -1465,6 +1470,14 @@ const COUNTEREXAMPLES: &[Expect] = &[
         &[("OPT102", V::Blocked(SET_COPY_COMPARES))],
     ),
     (
+        "cx_set_updated_from_two_iterables",
+        &[("OPT102", V::Blocked(SET_COPY_COMPARES))],
+    ),
+    (
+        "cx_set_alias_updated_from_three_iterables",
+        &[("OPT102", V::Blocked(SET_COPY_COMPARES))],
+    ),
+    (
         "cx_set_iterated_after_growth",
         &[(
             "OPT102",
@@ -1618,7 +1631,7 @@ fn counterexamples_found_in_m8_stay_unrewritten() {
     let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
     assert!(stderr.contains("Fixed 0 issue(s)"), "{stderr}");
     assert_eq!(p.read("cases.py"), original);
-    assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 59/59"));
+    assert!(run_python(&p.dir, "cases.py").contains("old rewrites diverge: 61/61"));
 }
 
 const RELEASED_120: &[(&str, V)] = &[("OPT120", V::Blocked(RELEASED_IN_OTHER_ORDER))];

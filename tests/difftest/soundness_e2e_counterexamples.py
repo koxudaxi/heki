@@ -933,6 +933,55 @@ def old_set_copy_compares_other_elements():
     return len(s)
 
 
+class CountedKey:
+    """Keys of one hash whose `__eq__` records each comparison."""
+
+    def __hash__(self):
+        return 7
+
+    def __eq__(self, other):
+        CALLS.append("eq")
+        return self is other
+
+
+def cx_set_updated_from_two_iterables(keys):
+    s = {0}
+    s.update(keys, [1])
+    s.discard(keys[0])
+    for _ in range(1):
+        s = s | {7}
+    return len(s)
+
+
+def old_set_updated_from_two_iterables(keys):
+    s = {0}
+    s.update(keys, [1])
+    s.discard(keys[0])
+    for _ in range(1):
+        s |= {7}
+    return len(s)
+
+
+def cx_set_alias_updated_from_three_iterables(keys):
+    s = {0}
+    t = s
+    t.update([1], keys, [2])
+    t.discard(keys[0])
+    for _ in range(1):
+        s = s | {7}
+    return len(s)
+
+
+def old_set_alias_updated_from_three_iterables(keys):
+    s = {0}
+    t = s
+    t.update([1], keys, [2])
+    t.discard(keys[0])
+    for _ in range(1):
+        s |= {7}
+    return len(s)
+
+
 # ------------------------------------------------------------------------------
 # OPT130: what the hoisted constructor shares, expands, or receives
 # ------------------------------------------------------------------------------
@@ -1393,6 +1442,16 @@ def main() -> int:
             cx_set_copy_compares_other_elements,
             old_set_copy_compares_other_elements,
             lambda f: f(),
+        ),
+        (
+            cx_set_updated_from_two_iterables,
+            old_set_updated_from_two_iterables,
+            lambda f: f([CountedKey() for _ in range(5)]),
+        ),
+        (
+            cx_set_alias_updated_from_three_iterables,
+            old_set_alias_updated_from_three_iterables,
+            lambda f: f([CountedKey() for _ in range(5)]),
         ),
         (cx_rebuilt_container_changed, old_rebuilt_container_changed, lambda f: f(5)),
         (
