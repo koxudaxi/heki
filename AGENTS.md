@@ -49,7 +49,7 @@ user documentation (`docs/`) and the rule pages (`crates/heki_rules/rule-docs/`)
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --profile ci
 cargo tree -p heki_soundness -e normal,build,dev   # no heki_effect in it
 cargo build --release -p heki
 python3.15 scripts/build_docs.py --heki target/release/heki --check
