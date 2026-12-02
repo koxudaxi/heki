@@ -1238,20 +1238,40 @@ fn recording(args: &CheckArgs) -> &'static str {
     }
 }
 
-/// The files of a run that do not parse or decode, by their baseline paths.
-struct Unparsed(FxHashSet<String>);
+/// The files of a run that do not parse or decode: the module each would define, and its
+/// baseline path.
+struct Unparsed(Vec<(String, String)>);
 
 impl Unparsed {
-    fn of(errors: &[FileError], key_path: &dyn Fn(&Path) -> String) -> Self {
-        let reported = errors.iter().filter(|e| e.kind.is_report());
-        Self(reported.map(|e| key_path(&e.path)).collect())
+    fn of<T, C>(project: &Project<T, C>, key_path: &dyn Fn(&Path) -> String) -> Self {
+        let reported: FxHashSet<&Path> = (project.errors.iter())
+            .filter(|e| e.kind.is_report())
+            .map(|e| e.path.as_path())
+            .collect();
+        let files = (project.unread.iter())
+            .filter(|m| reported.contains(m.path.as_path()))
+            .map(|m| (m.module_name.clone(), key_path(&m.path)));
+        Self(files.collect())
     }
 
-    /// Whether the entry `key` waits for a run that reads its file: an entry of a file that
-    /// does not parse, other than the one of its own report, holds reports no run sees until
-    /// the file parses again.
+    /// The files that do not parse whose reports the entry `key` holds: its own file, other
+    /// than for the entry of that file's own report, or the files of the modules of a group.
+    /// The entry waits for a run that reads them, since no run sees those reports until then.
+    fn files_of(&self, key: &BaselineKey) -> Vec<&str> {
+        let members = if key.is_group() {
+            key.members()
+        } else {
+            BTreeSet::new()
+        };
+        let own = |path: &String| key.rule_code != INVALID_SYNTAX && *path == key.path;
+        (self.0.iter())
+            .filter(|(module, path)| members.contains(module.as_str()) || own(path))
+            .map(|(_, path)| path.as_str())
+            .collect()
+    }
+
     fn waits(&self, key: &BaselineKey) -> bool {
-        key.rule_code != INVALID_SYNTAX && self.0.contains(&key.path)
+        !self.files_of(key).is_empty()
     }
 }
 
@@ -1284,8 +1304,7 @@ fn upgradable<T, C>(
         .into());
     }
     let waiting: BTreeSet<&str> = (baseline.counts.keys())
-        .filter(|key| unparsed.waits(key))
-        .map(|key| key.path.as_str())
+        .flat_map(|key| unparsed.files_of(key))
         .collect();
     if !waiting.is_empty() {
         let files: Vec<String> = waiting.iter().map(|f| format!("`{f}`")).collect();
@@ -1500,7 +1519,7 @@ fn report(
     let not_shown = (touched)
         .filter(|_| recorded.is_none())
         .map_or(0, |t| t.failing_not_shown(&diags, fail_on));
-    let unparsed = Unparsed::of(&project.errors, &key_path);
+    let unparsed = Unparsed::of(project, &key_path);
     let upgrade = match (&baseline_path, &recorded) {
         (Some(bp), Some(recorded)) if args.upgrade_baseline => {
             upgradable(bp, recorded, project, &unparsed)?;
@@ -1549,9 +1568,11 @@ fn report(
             let run = analyzed.rules_run();
             let checked = project.files.iter().map(|f| f.rel.as_str()).collect();
             let withheld = baseline.counts_of(&analyzed.found.withheld, &key_path);
-            // A report withheld because `lint.heuristic` is off still matches its entry.
-            let judged =
-                (cmp.stale_entries.iter()).filter(|e| covered(&e.key) && shown(&e.key, &e.within));
+            // A report withheld because `lint.heuristic` is off still matches its entry. An entry
+            // that waits for a file that does not parse is judged by a run that reads the file,
+            // as `--update-baseline` keeps it.
+            let judged = (cmp.stale_entries.iter())
+                .filter(|e| covered(&e.key) && shown(&e.key, &e.within) && !unparsed.waits(&e.key));
             for entry in judged {
                 let StaleEntry {
                     key,

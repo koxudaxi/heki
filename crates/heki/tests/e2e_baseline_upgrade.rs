@@ -551,6 +551,23 @@ fn an_upgrade_is_refused_while_a_file_with_entries_does_not_parse() {
     let (code, stderr) = check(&p);
     assert_eq!(code, 0, "{stderr}");
 
+    // A group entry holds the reports of each of its modules.
+    let p = project("up_unparsed_group", "", "");
+    p.write("pkg/a.py", "from pkg import b\n")
+        .write("pkg/b.py", "def f(:\n");
+    let file = "version = 5\nentries = [\n  { rule_code = \"IMP101\", target = \"pkg.a, pkg.b\", heuristic = 1 },\n  \
+                { rule_code = \"invalid-syntax\", path = \"pkg/b.py\", target = \"\" },\n]\n";
+    p.write("base.toml", file);
+    let (code, stdout, stderr) = upgrade(&p, &["--heuristic"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "baseline `base.toml` has entries in 1 file(s) that do not parse or decode: `pkg/b.py`"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(p.read("base.toml"), file);
+
     // A file kept broken on purpose has no entry but its own report: the upgrade runs.
     let p = project("up_broken_data", USE, "");
     p.write("pkg/data.py", "def f(:\n").write(

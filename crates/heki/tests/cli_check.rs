@@ -1044,6 +1044,9 @@ fn baselines_and_snapshots_are_kept_when_a_file_fails_to_parse() {
     );
     p.write("b.py", "def f(x):\n    x.append(1)\n")
         .write("b.toml", &with_report);
+    let (code, _, stderr) = p.heki(&["--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("can shrink"), "{stderr}");
     let (code, _, stderr) = p.heki(&update);
     assert_eq!(code, 0, "{stderr}");
     let rewritten = read("b.toml");
@@ -1065,6 +1068,50 @@ fn baselines_and_snapshots_are_kept_when_a_file_fails_to_parse() {
         (read("b.toml"), read(".heki-summary-snapshot.json")),
         (baseline, snap)
     );
+}
+
+#[test]
+fn a_group_entry_waits_for_a_module_that_does_not_parse() {
+    let p = Project::new("keep_group_on_errors");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP101\"]\nreport-unused-suppressions = true\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/a.py", "from pkg import b\n")
+    .write("pkg/b.py", "from pkg import a\n");
+    let check = ["--baseline", "b.toml"];
+    let update = ["--baseline", "b.toml", "--update-baseline"];
+    let (code, _, stderr) = p.heki(&update);
+    assert_eq!(code, 0, "{stderr}");
+    let read = || std::fs::read_to_string(p.dir.join("b.toml")).unwrap();
+    let group = "  { rule_code = \"IMP101\", target = \"pkg.a, pkg.b\", heuristic = 1 },\n";
+    assert!(read().contains(group), "{}", read());
+    // With `pkg/b.py` broken the run sees no cycle. An entry holds the file's report, and the
+    // group entry waits for a run that reads the file: no note, no unused entry, and an update
+    // keeps it.
+    let with_report = read().replace(
+        "entries = [\n",
+        "entries = [\n  { rule_code = \"invalid-syntax\", path = \"pkg/b.py\", target = \"\" },\n",
+    );
+    p.write("b.toml", &with_report)
+        .write("pkg/b.py", "def f(:\n");
+    let (code, _, stderr) = p.heki(&check);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("baseline entry"), "{stderr}");
+    let (code, _, stderr) = p.heki(&update);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(read().contains(group), "{}", read());
+    // Repaired, the cycle is the entry's again, and only the entry of the report goes.
+    p.write("pkg/b.py", "from pkg import a\n");
+    let (code, _, stderr) = p.heki(&update);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        read().contains(group) && !read().contains("invalid-syntax"),
+        "{}",
+        read()
+    );
+    assert_eq!(p.heki(&check).0, 0);
 }
 
 /// An `async def` with `n` blocking calls on lines of their own (from line 4).
