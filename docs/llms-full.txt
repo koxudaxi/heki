@@ -272,16 +272,18 @@ start from the [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-rec
 ## Set up a repository: `heki init`
 
 `heki check` needs no configuration. To set heki up in a repository, `heki init` asks up to four
-questions, analyzes the project as `heki check` and `heki recommend` do, and writes:
+questions, analyzes the project as `heki check` and `heki recommend` do (saying what it analyzes
+while it runs, when stderr is a terminal), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
   from `requires-python` and the keys `heki recommend` proposes (experimental), commented
   out: `heki check` reports what it reported before until you remove the `#` of a key.
+  `--no-recommend` leaves them out, and skips `heki recommend`, the slower analysis.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
-  only new reports fail. A file that does not parse or decode is listed in the summary as one to repair and
-  stays checked: the baseline is written without it, and `heki check` exits with 2 until the file is
-  repaired. With `--exclude-unparseable` (or `y` at the question), `heki init` names these files in
-  `extend-exclude` instead, for data that is broken on purpose.
+  only new reports fail. A file that does not parse or decode is listed in the summary as one to
+  repair and stays checked: `heki check` reports it (`invalid-syntax`), and the baseline records
+  that report. With `--exclude-unparseable` (or `y` at the question), `heki init` names these
+  files in `extend-exclude` instead, for data that is broken on purpose.
 - When you set up the coding agents, the [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
   `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so
@@ -292,13 +294,14 @@ questions, analyzes the project as `heki check` and `heki recommend` do, and wri
 $ heki init
 heki init in .: Enter takes the answer in capitals.
 Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
-Run heki recommend and add the keys it proposes to heki.toml, commented out? [Y/n]
+Checking 5 file(s) as heki check does...
 heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
 Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
+Running heki recommend on 5 file(s); it takes longer than heki check...
 Created heki.toml
 Created heki-baseline.toml (3 entries, 3 diagnostic(s))
 heki.toml holds the keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.
-Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to the walls.
+Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
 Next: `heki check`, and `heki recommend` for what else fits the project.
 ```
 
@@ -480,8 +483,8 @@ writes to stderr are not colored.
 | Code | Meaning |
 | ---- | ------- |
 | `0` | no diagnostics, or only warnings and heuristic reports (they are printed) |
-| `1` | an exact error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used; also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), or `--diff` would change files |
-| `2` | configuration error, unknown rule, or a file that cannot be read or has a syntax error; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note; a plain `heki check` run (no `--diff`, no baseline update) over every file prints the reports of the others first, then ends with a line that counts the files with a syntax error or that cannot be decoded and names `heki init --exclude-unparseable` and `extend-exclude` as the way out (on stderr, also with `--output-format json`) |
+| `1` | an exact error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used; also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), or `--diff` would change files. A file that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
+| `2` | configuration error, unknown rule, or a file that cannot be read; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
 
 
 ---
@@ -734,7 +737,8 @@ The recorded set can only shrink:
 | A finding was fixed | a note that the entry can shrink; with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry that matches nothing is an error (exit code 1); with [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an exact error, and for a warning or a heuristic report with [`fail-on = "warning"`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1) |
 | A recorded exact report is heuristic now | a note that the entry can shrink; an error with [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines) | records it as heuristic |
-| A file could not be analyzed (a syntax error, an unreadable file) | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
+| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report and keeps the file's other entries, which a run that reads it decides again |
+| A file cannot be read | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 To record new findings on purpose, delete the baseline and record it again.
 
@@ -1226,10 +1230,10 @@ With SARIF:
 
 - findings become code-scanning alerts, warnings included; one that fails the run (exit code
   `1`) fails the step, and the upload still runs;
-- a configuration, read, or syntax error (exit code `2`) still fails the step; a file heki could
-  not read or parse is an `error` notification of the run
-  (`invocations[0].toolExecutionNotifications`, with `executionSuccessful: false`), and the
-  results of the other files are kept;
+- a configuration or read error (exit code `2`) still fails the step; a file heki could not read
+  is an `error` notification of the run (`invocations[0].toolExecutionNotifications`, with
+  `executionSuccessful: false`), and the results of the other files are kept; a file that does
+  not parse or decode is a result of its own (`invalid-syntax`);
 - a configuration or baseline entry a setting judges (an unmatched contract entry under
   `unmatched-contract-entries`, an unused allowance, a baseline entry that matched no report) is a
   notification of the run at the entry (`invocations[0].toolConfigurationNotifications`, the
@@ -1745,8 +1749,8 @@ as a warning, whatever its `severity`.
 When the run cannot check (exit code 2: a configuration, path, or file error), the error says
 where the cause is, what to write instead, and which section of the documentation explains it.
 With `--output-format json`, an error that stops the run (the configuration or a path) is an
-object on stdout; a file that cannot be read or parsed is named on stderr, and stdout keeps the
-diagnostics of the other files:
+object on stdout; a file that cannot be read is named on stderr, and stdout keeps the
+diagnostics of the other files (a file that does not parse is one of them, `invalid-syntax`):
 
 ```json
 {
@@ -1872,8 +1876,8 @@ Do not describe the architecture in the project's `AGENTS.md` or `CLAUDE.md`. De
 rule written in its instructions, but not one that `heki check` enforces. Three lines are enough:
 
 > After editing Python, run `heki check`.
-> A report that names a contract means the code crossed a wall the maintainers declared: change the
-> code as the report's help says.
+> A report that names a contract means the code breaks a contract the maintainers declared: change
+> the code as the report's help says.
 > Do not edit the contracts or the baseline, and do not add a suppression, unless the maintainer
 > asks.
 
@@ -7615,7 +7619,7 @@ Usage: heki init [OPTIONS]
 
 Options:
   -y, --yes
-          Take the default answer of every question the options leave open, without asking: `heki.toml`, the keys `heki recommend` proposes commented out, and a baseline when `heki check` reports something; the coding agents only as `--skill` and `--agents-md` say
+          Take the default answer of every question the options leave open, without asking: `heki.toml` and a baseline when `heki check` reports something; the coding agents only as `--skill` and `--agents-md` say
 
       --config <FILE>
           Where the configuration goes: `heki.toml`, or the `[tool.heki]` table of `pyproject.toml` (the default when the project has that table)
@@ -7623,10 +7627,10 @@ Options:
           [possible values: heki.toml, pyproject.toml]
 
       --recommend
-          Run `heki recommend` and add the keys it proposes to the configuration, commented out: `heki check` reports what it did before until you remove the `#` of a key
+          Run `heki recommend` and add the keys it proposes to the configuration, commented out (the default): `heki check` reports what it did before until you remove the `#` of a key
 
       --no-recommend
-          Do not run `heki recommend`
+          Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --baseline
           When `heki check` reports something now, record it in the Ratchet baseline `heki-baseline.toml` and set `baseline`, so that only new reports fail
@@ -7635,7 +7639,7 @@ Options:
           Do not write a baseline
 
       --exclude-unparseable
-          Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them; `heki check` then ends with exit code 2 until they are repaired or excluded
+          Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them: `heki check` reports each (`invalid-syntax`), and the baseline records the reports
 
       --skill <AGENT>
           Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both
@@ -9090,7 +9094,8 @@ Two more cases stay quiet by design:
   path, every path known. A `put` on a queue heki cannot follow to where it is built is not
   reported.
 
-A file that cannot be read or does not parse is reported (exit code 2), and every other file is
+A file that does not parse or decode is reported (`invalid-syntax`, an exact error of no rule, as
+in Ruff), a file that cannot be read is an error of the run (exit code 2), and every other file is
 checked as usual. A file that does not parse cannot run either, so heki assumes nothing it would
 do: it calls nothing, defines no subclass, and patches no `builtins`. Its module still owns its
 name: `import requests` reaches a project's own `requests.py`, and while that file does not

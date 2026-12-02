@@ -500,12 +500,12 @@ impl RuleSelection {
         self.exact_reports_only.contains(code)
     }
 
-    /// Remove the heuristic reports of the rules that show only their exact ones, and return
-    /// how many were removed. Callers apply it after inline suppressions and before baselines,
-    /// fixes, and folding, so that those see what is shown and the count is what
-    /// `lint.heuristic` would add.
-    pub fn withhold_heuristic(&self, diags: &mut Vec<Diagnostic>) -> usize {
-        self.take_heuristic(diags).len()
+    /// Remove the heuristic reports of the rules that show only their exact ones, and count
+    /// them as output would show them, folded ([`crate::FoldedCount`]). Callers apply it after
+    /// inline suppressions and before baselines, fixes, and folding, so that those see what is
+    /// shown and the count is what `lint.heuristic` would add.
+    pub fn withhold_heuristic(&self, diags: &mut Vec<Diagnostic>) -> crate::FoldedCount {
+        crate::FoldedCount::of(&self.take_heuristic(diags))
     }
 
     /// [`Self::withhold_heuristic`], returning the reports it removed.
@@ -708,7 +708,7 @@ mod tests {
         assert!(
             selection.withholds_heuristic("OPT110") && !selection.withholds_heuristic("OPT111")
         );
-        assert_eq!(selection.withhold_heuristic(&mut diags), 1);
+        assert_eq!(selection.withhold_heuristic(&mut diags).shown(), 1);
         let left: Vec<_> = diags
             .iter()
             .map(|d| (d.rule_code.as_str(), d.certainty))

@@ -578,11 +578,11 @@ fn a_package_name_over_a_submodule_is_open_when_the_init_is_unread() {
     assert_eq!(code, 1, "{stderr}");
     assert!(stdout.contains("pkg/users.py:5:12: EFF101 "), "{stdout}");
     p.write("pkg/unread/__init__.py", "print \"done\"\n");
-    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
-    assert_eq!(code, 2, "{stdout}");
+    let (code, stdout, _) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}");
     assert!(
-        stderr.contains("error: pkg/unread/__init__.py:1:7: syntax error: "),
-        "{stderr}"
+        stdout.contains("pkg/unread/__init__.py:1:7: invalid-syntax syntax error: "),
+        "{stdout}"
     );
     assert!(!stdout.contains("EFF101"), "{stdout}");
 }
@@ -828,11 +828,11 @@ fn a_star_import_of_an_unread_module_binds_open_names() {
     assert_eq!(code, 1, "{stderr}");
     assert!(stdout.contains("pkg/users.py:5:12: EFF101 "), "{stdout}");
     p.write("pkg/star/_impl.py", "print \"done\"\n");
-    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
-    assert_eq!(code, 2, "{stdout}");
+    let (code, stdout, _) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}");
     assert!(
-        stderr.contains("pkg/star/_impl.py:1:7: syntax error: "),
-        "{stderr}"
+        stdout.contains("pkg/star/_impl.py:1:7: invalid-syntax syntax error: "),
+        "{stdout}"
     );
     assert!(!stdout.contains("EFF101"), "{stdout}");
 }

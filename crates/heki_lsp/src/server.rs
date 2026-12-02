@@ -238,7 +238,14 @@ impl State {
             .as_ref()
             .map(|ws| ws.indexed().cloned().collect());
         let (mut ws, errors) = match loaded {
-            Ok((ws, errors)) => (ws, errors.iter().map(ToString::to_string).collect()),
+            // A file that does not parse or decode is a report of its own (`Workspace::diagnose`).
+            Ok((ws, errors)) => (
+                ws,
+                (errors.iter())
+                    .filter(|e| !e.kind.is_report())
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             Err(e) => {
                 self.workspace = None;
                 self.baseline = e.baseline_path();
@@ -264,9 +271,7 @@ impl State {
             .into_iter()
             .map(|p| {
                 let diags = match texts.get(&p) {
-                    Some(file) if ws.accepts(&p) => {
-                        ws.diagnose(&p, &file.text, &texts).unwrap_or_default()
-                    }
+                    Some(file) if ws.accepts(&p) => ws.diagnose(&p, &file.text, &texts),
                     _ => Vec::new(),
                 };
                 (p, diags)
@@ -282,40 +287,32 @@ impl State {
     }
 
     /// Re-analyze one document (or saved file) and queue the files it affects.
-    fn reanalyze(&mut self, path: &Path, text: &str) -> (Option<Publish>, Option<String>) {
+    fn reanalyze(&mut self, path: &Path, text: &str) -> Option<Publish> {
         let read = run_reader(&self.docs, &self.deleted);
         let texts = RunTexts::new(&read);
-        let Some(ws) = self.workspace.as_mut() else {
-            return (None, None);
-        };
+        let ws = self.workspace.as_mut()?;
         if !ws.accepts(path) {
-            return (
-                publish(&mut self.diags, &self.docs, &texts, path, Vec::new()),
-                None,
-            );
+            return publish(&mut self.diags, &self.docs, &texts, path, Vec::new());
         }
         let outcome = ws.edit(path, text, &texts);
         // Analyzed against the current index: no queued re-analysis of it is left to do.
         self.pending.remove(path);
         self.pending.extend(outcome.affected);
-        (
-            publish(
-                &mut self.diags,
-                &self.docs,
-                &texts,
-                path,
-                outcome.diagnostics,
-            ),
-            outcome.error.as_ref().map(ToString::to_string),
+        publish(
+            &mut self.diags,
+            &self.docs,
+            &texts,
+            path,
+            outcome.diagnostics,
         )
     }
 
     /// Re-analyze every queued file and, in turn, what those re-analyses affect; a queued
     /// file that is neither open nor readable has no diagnostics (`State::source_of`).
-    fn flush_pending(&mut self) -> (Vec<Publish>, Vec<String>) {
+    fn flush_pending(&mut self) -> Vec<Publish> {
         let pending = std::mem::take(&mut self.pending);
         if pending.is_empty() {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         }
         let ws = self
             .workspace
@@ -325,11 +322,10 @@ impl State {
         let read = run_reader(docs, deleted);
         let texts = RunTexts::new(&read);
         let results = ws.refresh_all(pending, &|p| source_of(docs, deleted, p), &texts);
-        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+        let mut pubs = Vec::new();
         for (path, outcome) in results {
             match outcome {
                 Some(outcome) => {
-                    errors.extend(outcome.error.as_ref().map(ToString::to_string));
                     pubs.extend(publish(
                         &mut self.diags,
                         docs,
@@ -341,7 +337,7 @@ impl State {
                 None => pubs.extend(clear(&mut self.diags, docs, &path)),
             }
         }
-        (pubs, errors)
+        pubs
     }
 
     /// Files changed on the disk (`workspace/didChangeWatchedFiles`): a created or changed
@@ -381,7 +377,7 @@ impl State {
             let (pubs, errors, _) = self.load();
             return (pubs, errors);
         }
-        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+        let mut pubs = Vec::new();
         let changes: Vec<(PathBuf, FileChangeType)> = changes
             .into_iter()
             .filter(|(path, _)| self.workspace.as_ref().is_some_and(|ws| ws.accepts(path)))
@@ -393,11 +389,7 @@ impl State {
                 continue;
             }
             match self.source_of(&path) {
-                Source::Text(text) => {
-                    let (p, e) = self.reanalyze(&path, &text);
-                    pubs.extend(p);
-                    errors.extend(e);
-                }
+                Source::Text(text) => pubs.extend(self.reanalyze(&path, &text)),
                 gone_or_unreadable => {
                     let read = run_reader(&self.docs, &self.deleted);
                     let texts = RunTexts::new(&read);
@@ -412,10 +404,8 @@ impl State {
                 }
             }
         }
-        let (more, more_errors) = self.flush_pending();
-        pubs.extend(more);
-        errors.extend(more_errors);
-        (pubs, errors)
+        pubs.extend(self.flush_pending());
+        (pubs, Vec::new())
     }
 
     /// Whether a package marker that appeared or disappeared (`src/__init__.py`, a root
@@ -471,7 +461,7 @@ impl State {
         uri: Url,
         text: Option<String>,
     ) -> (Vec<Publish>, Vec<String>) {
-        let (mut pubs, mut errors) = (Vec::new(), Vec::new());
+        let mut pubs = Vec::new();
         let disk = self.source_of(path);
         let differs = match &disk {
             Source::Text(on_disk) => text.as_ref() != Some(on_disk),
@@ -489,7 +479,6 @@ impl State {
                         let outcome = ws.edit(path, &on_disk, &texts);
                         self.pending.remove(path);
                         self.pending.extend(outcome.affected);
-                        errors.extend(outcome.error.as_ref().map(ToString::to_string));
                     }
                     Source::Unreadable(_) => {
                         let affected = ws.unreadable(path, &texts);
@@ -502,9 +491,7 @@ impl State {
                     }
                 }
             }
-            let (more, more_errors) = self.flush_pending();
-            pubs.extend(more);
-            errors.extend(more_errors);
+            pubs.extend(self.flush_pending());
         }
         self.diags.remove(path);
         pubs.push(Publish {
@@ -513,7 +500,7 @@ impl State {
             diagnostics: Vec::new(),
             version: None,
         });
-        (pubs, errors)
+        (pubs, Vec::new())
     }
 }
 
@@ -919,10 +906,8 @@ impl LanguageServer for Backend {
         );
         let ((pubs, errors), gate) = Self::blocking(&work, &self.state, move |st| {
             let text = st.docs.get(&path).map(|d| d.text.clone());
-            let (p, e) = text
-                .map(|text| st.reanalyze(&path, &text))
-                .unwrap_or_default();
-            (p.into_iter().collect(), e.into_iter().collect())
+            let p = text.and_then(|text| st.reanalyze(&path, &text));
+            (p.into_iter().collect(), Vec::new())
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
@@ -960,8 +945,8 @@ impl LanguageServer for Backend {
                 let Some(text) = st.docs.get(&path).map(|d| d.text.clone()) else {
                     return (Vec::new(), Vec::new());
                 };
-                let (p, e) = st.reanalyze(&path, &text);
-                (p.into_iter().collect(), e.into_iter().collect())
+                let p = st.reanalyze(&path, &text);
+                (p.into_iter().collect(), Vec::new())
             })
             .await;
             Self::send(&work, &client, gate, pubs, errors).await;
@@ -989,13 +974,9 @@ impl LanguageServer for Backend {
             let Some(text) = st.text_of(&path) else {
                 return (Vec::new(), Vec::new());
             };
-            let (p, e) = st.reanalyze(&path, &text);
-            let (mut pubs, mut errors): (Vec<Publish>, Vec<String>) =
-                (p.into_iter().collect(), e.into_iter().collect());
-            let (more, more_errors) = st.flush_pending();
-            pubs.extend(more);
-            errors.extend(more_errors);
-            (pubs, errors)
+            let mut pubs: Vec<Publish> = st.reanalyze(&path, &text).into_iter().collect();
+            pubs.extend(st.flush_pending());
+            (pubs, Vec::new())
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;

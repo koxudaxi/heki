@@ -103,6 +103,7 @@ mod stored_syntax_errors {
     struct Stored {
         path: OsString,
         position: Option<(u32, u32)>,
+        span: Option<heki_ast::Span>,
         message: String,
     }
 
@@ -115,6 +116,7 @@ mod stored_syntax_errors {
             .map(|e| Stored {
                 path: e.path.clone().into_os_string(),
                 position: e.position,
+                span: e.span,
                 message: e.message.clone(),
             })
             .collect();
@@ -130,6 +132,7 @@ mod stored_syntax_errors {
             .map(|s| FileError {
                 path: s.path.into(),
                 position: s.position,
+                span: s.span,
                 message: s.message,
                 kind: FileErrorKind::Syntax,
             })

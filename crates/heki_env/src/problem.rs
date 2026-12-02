@@ -158,8 +158,17 @@ impl JsonSchema for Docs {
     }
 }
 
-/// The page of the rule named `slug`.
+/// The name of the report of a file that does not parse or decode, which is of no rule: the
+/// name Ruff and ty give a syntax error. A Python file that is not text in its encoding is a
+/// syntax error to Python too.
+pub const INVALID_SYNTAX: &str = "invalid-syntax";
+
+/// The page of the rule named `slug`; for [`INVALID_SYNTAX`], the section on the files heki checks,
+/// which says how to leave a file out.
 pub fn rule_page(slug: &str) -> String {
+    if slug == INVALID_SYNTAX {
+        return Docs::CheckedFiles.url();
+    }
     format!("{SITE}rules/{slug}/")
 }
 

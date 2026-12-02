@@ -639,12 +639,14 @@ fn render_full(
         let path = path_text(&d.path);
         let severity = styles.severity(d.severity);
         let label = d.certainty.label().map(|l| format!(", {l}"));
+        // A report of no rule (`invalid-syntax`) has a name only.
+        let slug = (d.rule_slug != d.rule_code).then(|| format!(" ({})", d.rule_slug));
         let _ = writeln!(
             out,
-            "{} {} ({}) [{}{}] {}",
+            "{} {}{} [{}{}] {}",
             styles.location(&path, d.line, d.column),
             paint(styles.rule_code, &d.rule_code),
-            d.rule_slug,
+            slug.unwrap_or_default(),
             paint(severity, d.severity.word()),
             label.unwrap_or_default(),
             d.message

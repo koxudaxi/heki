@@ -41,7 +41,7 @@ pub use contracts::{
     ContractRoles, MAX_INVALIDATIONS, contract_table_of_rule, declares_ownership, import_facts,
     inspect_facts, opt_in_facts, recommend_facts, summary_contracts, typed_writes,
 };
-pub use eff_rules::{GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
+pub use eff_rules::{FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
 pub use gates::entry_contracts;
 pub use heki_diagnostics::Certainty;
 pub use imp_rules::{

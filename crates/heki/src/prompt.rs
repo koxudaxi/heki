@@ -6,14 +6,14 @@
 //! command writes no file and exits with 0 once the prompt is printed.
 
 use crate::check::{
-    RunBaseline, Touched, check_selectors, fail_on, load_and_index, show_paths, shown_dir,
-    shown_errors, shown_text,
+    RunBaseline, Touched, add_file_reports, check_selectors, fail_on, load_and_index, show_paths,
+    shown_dir, shown_errors, shown_text,
 };
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::{Diagnostic, Stylesheet, render};
 use heki_env::{HekiConfig, Severity};
-use heki_rules::project::{CommandPaths, Facts, ProjectEnv, baseline_key};
+use heki_rules::project::{CommandPaths, Facts, ProjectEnv};
 use heki_rules::{
     Activation, CORE_RULES, Certainty, EffectiveSelectors, RuleMeta, RuleSelection,
     fold_root_causes, heuristic_hint,
@@ -167,12 +167,13 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     )?;
     let (mut diags, withheld) = indexed.diagnose()?;
     let project = &indexed.project;
+    add_file_reports(&mut diags, &project.errors);
     let baseline = RunBaseline::load(args, &project.env)?;
     let touched = Touched::of_run(args, &paths, project)?;
     if let Some(touched) = &touched {
         touched.warn(args.output_format);
     }
-    baseline.keep_shown(&mut diags, &baseline_key(&project.files), touched.as_ref())?;
+    baseline.keep_shown(&mut diags, &project.baseline_key(), touched.as_ref())?;
     let baseline = baseline.path;
     fold_root_causes(&mut diags);
     show_paths(&mut diags, &std::env::current_dir().unwrap_or_default());
@@ -197,7 +198,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
         heuristic_rules_off: selection.heuristic_off().iter().copied().collect(),
         diagnostics: Diagnostics::of(
             &diags,
-            project.files.len(),
+            project.files.len() + project.errors.iter().filter(|e| e.kind.is_report()).count(),
             Touched::shown(touched.as_ref(), &withheld),
             shown_errors(&project.errors),
         ),

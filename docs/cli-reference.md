@@ -655,7 +655,7 @@ Usage: heki init [OPTIONS]
 
 Options:
   -y, --yes
-          Take the default answer of every question the options leave open, without asking: `heki.toml`, the keys `heki recommend` proposes commented out, and a baseline when `heki check` reports something; the coding agents only as `--skill` and `--agents-md` say
+          Take the default answer of every question the options leave open, without asking: `heki.toml` and a baseline when `heki check` reports something; the coding agents only as `--skill` and `--agents-md` say
 
       --config <FILE>
           Where the configuration goes: `heki.toml`, or the `[tool.heki]` table of `pyproject.toml` (the default when the project has that table)
@@ -663,10 +663,10 @@ Options:
           [possible values: heki.toml, pyproject.toml]
 
       --recommend
-          Run `heki recommend` and add the keys it proposes to the configuration, commented out: `heki check` reports what it did before until you remove the `#` of a key
+          Run `heki recommend` and add the keys it proposes to the configuration, commented out (the default): `heki check` reports what it did before until you remove the `#` of a key
 
       --no-recommend
-          Do not run `heki recommend`
+          Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --baseline
           When `heki check` reports something now, record it in the Ratchet baseline `heki-baseline.toml` and set `baseline`, so that only new reports fail
@@ -675,7 +675,7 @@ Options:
           Do not write a baseline
 
       --exclude-unparseable
-          Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them; `heki check` then ends with exit code 2 until they are repaired or excluded
+          Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them: `heki check` reports each (`invalid-syntax`), and the baseline records the reports
 
       --skill <AGENT>
           Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both

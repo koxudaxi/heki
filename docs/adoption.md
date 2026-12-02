@@ -244,7 +244,8 @@ The recorded set can only shrink:
 | A finding was fixed | a note that the entry can shrink; with [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1); with [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an exact error, and for a warning or a heuristic report with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1) |
 | A recorded exact report is heuristic now | a note that the entry can shrink; an error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
-| A file could not be analyzed (a syntax error, an unreadable file) | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
+| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report and keeps the file's other entries, which a run that reads it decides again |
+| A file cannot be read | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 To record new findings on purpose, delete the baseline and record it again.
 
@@ -736,10 +737,10 @@ With SARIF:
 
 - findings become code-scanning alerts, warnings included; one that fails the run (exit code
   `1`) fails the step, and the upload still runs;
-- a configuration, read, or syntax error (exit code `2`) still fails the step; a file heki could
-  not read or parse is an `error` notification of the run
-  (`invocations[0].toolExecutionNotifications`, with `executionSuccessful: false`), and the
-  results of the other files are kept;
+- a configuration or read error (exit code `2`) still fails the step; a file heki could not read
+  is an `error` notification of the run (`invocations[0].toolExecutionNotifications`, with
+  `executionSuccessful: false`), and the results of the other files are kept; a file that does
+  not parse or decode is a result of its own (`invalid-syntax`);
 - a configuration or baseline entry a setting judges (an unmatched contract entry under
   `unmatched-contract-entries`, an unused allowance, a baseline entry that matched no report) is a
   notification of the run at the entry (`invocations[0].toolConfigurationNotifications`, the

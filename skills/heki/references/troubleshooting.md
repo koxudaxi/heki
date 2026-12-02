@@ -16,7 +16,8 @@ interpreter to run.
 
 `0`: nothing fails the run. `1`: a diagnostic fails it (an exact `error`, a report of a contract
 with `fail = true`, or any diagnostic with `--fail-on warning`: a heuristic one counts as a
-warning); the output lists it. `2`: a configuration, I/O, or syntax error (below).
+warning; a file that does not parse or decode is an `invalid-syntax` diagnostic); the output lists
+it. `2`: a configuration or I/O error (below).
 
 ## The whole project reports what `--touched` did not show
 
@@ -57,8 +58,9 @@ example, `select` written in `[tool.heki]` belongs in `[tool.heki.lint]`.
 
 ## `heki check` exits with 2 and still prints diagnostics
 
-A file could not be read or did not parse. heki checks the other files and names the failed one
-on stderr; nothing the failed file does is known, so fix it first.
+A file could not be read. heki checks the other files and names the failed one on stderr; nothing
+the failed file does is known, so fix it first. A file that does not parse is an `invalid-syntax`
+diagnostic instead (exit code 1), and nothing it does is known either.
 
 ## A diagnostic seems wrong
 

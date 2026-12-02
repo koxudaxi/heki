@@ -712,17 +712,24 @@ fn additions(
     section: &contracts::Section,
     current: &RuleSelection,
 ) -> block::Additions {
-    let mut extend_select: Vec<String> = rules
+    let (on_now, off): (Vec<&rules::RuleAdvice>, Vec<&rules::RuleAdvice>) = rules
         .iter()
         .filter(|r| r.in_block)
+        .partition(|r| r.enabled_now);
+    let mut extend_select: Vec<String> = off
+        .into_iter()
         .map(|r| r.code.clone())
         .chain(section.rules_to_select(current))
         .collect();
     extend_select.sort();
     extend_select.dedup();
+    let mut heuristic_of: Vec<String> = on_now.into_iter().map(|r| r.code.clone()).collect();
+    heuristic_of.sort();
+    heuristic_of.dedup();
     let (write_owners, read_owners, effect_boundaries) = section.block_entries();
     block::Additions {
         extend_select,
+        heuristic_of,
         write_owners,
         read_owners,
         effect_boundaries,
@@ -744,7 +751,7 @@ fn reports_now(
         .filter(|d| current.is_enabled(&d.rule_code))
         .cloned()
         .collect();
-    let withheld_heuristic = current.withhold_heuristic(&mut now);
+    let withheld_heuristic = current.withhold_heuristic(&mut now).shown();
     let failing = |judged: &[Diagnostic]| judged.iter().filter(|d| d.fails_run(fail_on)).count();
     // With a baseline, `heki check` judges the regressions only.
     let split = baseline.map(|baseline| {

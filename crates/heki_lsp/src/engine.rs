@@ -12,16 +12,16 @@ use heki_effect::{
 pub use heki_rules::Selectors;
 use heki_rules::project::{
     ExcludeSet, Facts, FileError, IndexFacts, ParsedFile, Project, ProjectEnv, ProjectError,
-    ProjectOptions, RulesRun, discovers, exclude_set, parse_source, retain_unsuppressed,
+    ProjectOptions, RulesRun, discovers, exclude_set, parse_source, rel_posix, retain_unsuppressed,
     unread_module,
 };
 use heki_rules::{
-    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, MemberName, ModuleUnit,
-    ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SelectionError,
-    SentinelTestKey, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts, check_project,
-    circular_failure_files, class_member_names, deep_copy_files, dependency_report_files,
-    example_digest, example_digests, family_readers, import_cycle_files, kept_removals_in,
-    lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
+    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, MemberName,
+    ModuleUnit, ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE,
+    SelectionError, SentinelTestKey, SnapshotError, StaleWriteKey, SummarySnapshot, chain_facts,
+    check_project, circular_failure_files, class_member_names, deep_copy_files,
+    dependency_report_files, example_digest, example_digests, family_readers, import_cycle_files,
+    kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -257,9 +257,6 @@ pub struct EditOutcome {
     /// diagnostics show call sites or container changes of this file that moved, and every
     /// checked file when the project starts or stops patching `builtins`.
     pub affected: Vec<PathBuf>,
-    /// Why the file has no diagnostics: a syntax error (the file then stays in the index as a
-    /// module heki knows nothing about, as a file `heki check` cannot parse does).
-    pub error: Option<FileError>,
 }
 
 /// What a check of one file finds ([`Workspace::checked`]), reduced on its own thread to what
@@ -273,8 +270,8 @@ struct Checked {
     chains: bool,
     /// Whether a report of `heki_rules::EXAMPLE_RULES` was found.
     examples: bool,
-    /// How many heuristic reports of exact rules were withheld.
-    withheld: usize,
+    /// The heuristic reports of exact rules that were withheld, counted as output folds them.
+    withheld: FoldedCount,
     /// The other files the reports point into.
     shown: FxHashSet<PathBuf>,
 }
@@ -390,7 +387,7 @@ pub struct Workspace {
     example_reports: FxHashSet<PathBuf>,
     /// The heuristic reports of exact rules the latest check of each file withheld
     /// (`RuleSelection::withhold_heuristic`).
-    withheld: FxHashMap<PathBuf, usize>,
+    withheld: FxHashMap<PathBuf, FoldedCount>,
     /// What the latest check of each file read of the declarations (what its summary read is
     /// in its `FileSummary`).
     check_reads: CheckReads,
@@ -818,9 +815,14 @@ impl Workspace {
         &self.selection
     }
 
-    /// The heuristic reports of exact rules the latest checks of the files withheld.
+    /// The heuristic reports of exact rules the latest checks of the files withheld, counted as
+    /// output prints them: reports sharing a root cause across the files folded into one.
     pub fn withheld_heuristic(&self) -> usize {
-        self.withheld.values().sum()
+        let mut all = FoldedCount::default();
+        for count in self.withheld.values() {
+            all.add(count);
+        }
+        all.shown()
     }
 
     /// The files in the index.
@@ -936,7 +938,12 @@ impl Workspace {
         } else {
             self.example_reports.remove(path);
         }
-        self.withheld.insert(path.to_path_buf(), withheld);
+        // Most files withhold nothing: they keep no entry.
+        if withheld.is_empty() {
+            self.withheld.remove(path);
+        } else {
+            self.withheld.insert(path.to_path_buf(), withheld);
+        }
         self.shown.insert(path.to_path_buf(), shown);
         self.check_reads.insert(path.to_path_buf(), reads);
         diags
@@ -993,14 +1000,23 @@ impl Workspace {
     }
 
     /// Diagnostics of `text` as `path` against the current index (the summaries are unchanged).
-    pub fn diagnose(
-        &mut self,
-        path: &Path,
-        text: &str,
-        texts: &RunTexts<'_>,
-    ) -> Result<Vec<Diagnostic>, FileError> {
-        let parsed = self.parse(path, text)?;
-        Ok(self.check(&parsed, texts))
+    pub fn diagnose(&mut self, path: &Path, text: &str, texts: &RunTexts<'_>) -> Vec<Diagnostic> {
+        match self.parse(path, text) {
+            Ok(parsed) => self.check(&parsed, texts),
+            Err(e) => self.file_report(&e),
+        }
+    }
+
+    /// The report of the file of `error`, which does not parse or decode, as `heki check` shows
+    /// it against the Ratchet baseline ([`FileError::diagnostic`]); none for a file that cannot
+    /// be read.
+    pub fn file_report(&self, error: &FileError) -> Vec<Diagnostic> {
+        let mut diags: Vec<Diagnostic> = error.diagnostic().into_iter().collect();
+        if let Some((_, baseline)) = &self.baseline {
+            let rel = rel_posix(&error.path, &self.env.root);
+            baseline.keep_file_regressions(&mut diags, &|_| rel.clone());
+        }
+        diags
     }
 
     /// Files other than `path` whose latest diagnostics point into `path`.
@@ -1609,9 +1625,8 @@ impl Workspace {
             Ok(parsed) => parsed,
             Err(e) => {
                 let outcome = EditOutcome {
-                    diagnostics: Vec::new(),
+                    diagnostics: self.file_report(&e),
                     affected: self.unreadable(path, texts),
-                    error: Some(e),
                 };
                 return (outcome, None);
             }
@@ -1678,7 +1693,6 @@ impl Workspace {
         let outcome = EditOutcome {
             diagnostics,
             affected,
-            error: None,
         };
         let update = Reanalyzed {
             summary_changed: summarized.update.summary_changed,
@@ -1906,7 +1920,9 @@ impl Workspace {
         v
     }
 
-    /// Diagnostics of every indexed file, read from the disk.
+    /// Diagnostics of every indexed file, read from the disk, and the errors of those that can
+    /// no longer be read (a file that does not parse or decode has its report among the
+    /// diagnostics).
     pub fn diagnose_all(
         &mut self,
         texts: &RunTexts<'_>,
@@ -1935,6 +1951,9 @@ impl Workspace {
                     Ok((checked, path)) => {
                         let d = self.take_check(&path, checked);
                         out.insert(path, d);
+                    }
+                    Err(e) if e.kind.is_report() => {
+                        out.insert(e.path.clone(), self.file_report(&e));
                     }
                     Err(e) => errors.push(e),
                 }
@@ -2013,6 +2032,7 @@ mod tests {
         std::fs::write(dir.join("a.py"), "x = 1\n").unwrap();
         std::fs::write(dir.join("b.py"), "y = 2\n").unwrap();
         std::fs::write(dir.join("c.py"), "z = 3\n").unwrap();
+        std::fs::write(dir.join("d.py"), "w = 4\n").unwrap();
         let paths = [dir.clone()];
         let opts = ProjectOptions {
             paths: &paths,
@@ -2027,28 +2047,42 @@ mod tests {
         )
         .unwrap();
         assert!(errors.is_empty(), "{errors:?}");
-        // After indexing (a race a process cannot set up portably), `b.py` stops being UTF-8
-        // and `c.py` stops parsing: both errors are reported, `a.py` is still checked.
+        // After indexing (a race a process cannot set up portably), `b.py` stops being UTF-8,
+        // `c.py` stops parsing, and `d.py` is deleted: the first two are reports of their own,
+        // the last an error, and `a.py` is still checked.
         std::fs::write(dir.join("b.py"), b"\xff\xfe").unwrap();
         std::fs::write(dir.join("c.py"), "def f(:\n").unwrap();
+        std::fs::remove_file(dir.join("d.py")).unwrap();
         let (diags, errors) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
+        let reports = |file: &str| {
+            diags[&dir.join(file)]
+                .iter()
+                .map(|d| (d.rule_code.as_str(), d.line, d.column, d.message.as_str()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(reports("a.py"), []);
         assert_eq!(
-            diags.keys().cloned().collect::<Vec<_>>(),
-            vec![dir.join("a.py")]
+            reports("b.py"),
+            [(
+                "invalid-syntax",
+                1,
+                1,
+                "the file is not text in its encoding: stream did not contain valid UTF-8"
+            )]
         );
-        assert_eq!(errors.len(), 2, "{errors:?}");
+        let c = reports("c.py");
         assert_eq!(
-            (&errors[0].path, errors[0].position),
-            (&dir.join("b.py"), None)
+            (c.len(), c[0].0, c[0].1, c[0].2),
+            (1, "invalid-syntax", 1, 7)
         );
-        assert!(errors[0].message.contains("valid UTF-8"), "{errors:?}");
+        assert!(c[0].3.starts_with("syntax error: "), "{c:?}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(
-            (&errors[1].path, errors[1].position),
-            (&dir.join("c.py"), Some((1, 7)))
-        );
-        assert!(
-            errors[1].message.starts_with("syntax error: "),
-            "{errors:?}"
+            (&errors[0].path, errors[0].kind),
+            (
+                &dir.join("d.py"),
+                heki_rules::project::FileErrorKind::Unreadable
+            )
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

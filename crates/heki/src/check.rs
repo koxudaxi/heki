@@ -16,13 +16,14 @@ use heki_diagnostics::{
     github_escape, path_bytes, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
+use heki_env::problem::INVALID_SYNTAX;
 use heki_env::{
     Docs, HekiConfig, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries,
 };
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
-    Project, ProjectEnv, ProjectFile, ProjectOptions, ProjectSources, RulesRun, baseline_key,
-    canonical, canonical_allowing_missing, imports_left_out, paths_leave_out, rel_posix,
+    Project, ProjectEnv, ProjectFile, ProjectOptions, ProjectSources, RulesRun, canonical,
+    canonical_allowing_missing, imports_left_out, paths_leave_out, rel_posix,
 };
 use heki_rules::{
     RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,
@@ -697,9 +698,10 @@ impl Touched {
         touched.is_none_or(|t| t.files.contains(&d.path))
     }
 
-    /// How many of `diags` a run with `touched` shows.
+    /// How many of `diags` a run with `touched` shows, counted as output prints them: reports
+    /// sharing a root cause folded into one ([`heki_rules::FoldedCount`]).
     pub(crate) fn shown(touched: Option<&Self>, diags: &[Diagnostic]) -> usize {
-        diags.iter().filter(|d| Self::shows(touched, d)).count()
+        heki_rules::FoldedCount::of(diags.iter().filter(|d| Self::shows(touched, d))).shown()
     }
 
     /// Drop the reports of `diags`, the reports left after a baseline when `compared`, that a run
@@ -871,7 +873,7 @@ fn fix_in_memory(
     let mut a = first;
     let last = loop {
         let mut shown = a.found.diags.clone();
-        let key_path = baseline_key(&a.project.files);
+        let key_path = a.project.baseline_key();
         baseline.keep_shown(&mut shown, &key_path, a.touched.as_ref())?;
         // The next pass replaces `a`, which the keys borrow.
         drop(key_path);
@@ -1026,7 +1028,13 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
             &run.last.project.errors,
             args.output_format,
         );
-        let mut errors = failure::of_files(shown);
+        // A file that does not parse has no fix: it is told of, but fails no preview.
+        let (reports, failed): (Vec<&FileError>, Vec<&FileError>) =
+            shown.into_iter().partition(|e| e.kind.is_report());
+        for problem in failure::of_files(reports) {
+            failure::print(args.output_format, &problem);
+        }
+        let mut errors = failure::of_files(failed);
         errors.extend(run.refused.iter().map(Problem::new));
         return finish(args.output_format, &errors, code);
     }
@@ -1413,7 +1421,8 @@ fn report(
     styles: &Stylesheet,
 ) -> Result<ExitCode> {
     let project = &analyzed.project;
-    let key_path = baseline_key(&project.files);
+    add_file_reports(&mut diags, &project.errors);
+    let key_path = project.baseline_key();
     let RunBaseline {
         path: baseline_path,
         recorded,
@@ -1551,9 +1560,10 @@ fn report(
         }
     }
     if let Some(bp) = baseline_path.as_ref().filter(|_| args.update_baseline) {
-        if !project.errors.is_empty() {
-            failure::print(fmt, &not_written("baseline", bp, project.errors.len()));
-            return finish(fmt, &failure::of_files(&project.errors), ExitCode::SUCCESS);
+        let unread: Vec<&FileError> = failures(&project.errors).collect();
+        if !unread.is_empty() {
+            failure::print(fmt, &not_written("baseline", bp, unread.len()));
+            return finish(fmt, &failure::of_files(unread), ExitCode::SUCCESS);
         }
         // A run decides the entries whose files it covers and whose rule it ran there, and keeps
         // the others: a run with `--select` knows nothing of the reports of the rules it left
@@ -1561,8 +1571,16 @@ fn report(
         // group it reports that a kept entry holds is that entry's: the entry may hold modules
         // the run does not see, so it stays and the group is not counted beside it.
         let run = analyzed.rules_run();
+        let unparsed: FxHashSet<String> = (project.errors.iter())
+            .filter(|e| e.kind.is_report())
+            .map(|e| key_path(&e.path))
+            .collect();
+        // The other entries of a file that does not parse wait for a run that reads it: a
+        // syntax error while recording loses no entry.
         let decided = |key: &BaselineKey| {
-            covered(key) && run.runs_entry_rule(key, &project.entry_files(key).0)
+            covered(key)
+                && run.runs_entry_rule(key, &project.entry_files(key).0)
+                && (key.rule_code == INVALID_SYNTAX || !unparsed.contains(&key.path))
         };
         let kept: Vec<(&BaselineKey, Tally)> = (left_to_own_code.into_iter())
             .filter(|(key, left)| !decided(key) && left.count > 0)
@@ -1638,7 +1656,7 @@ fn report(
                     "Left out {left_out} finding(s) of contracts with `baseline = \"never\"`: a baseline never holds them."
                 );
             }
-            return finish(fmt, &failure::of_files(&project.errors), ExitCode::SUCCESS);
+            return finish(fmt, &[], ExitCode::SUCCESS);
         }
     }
 
@@ -1646,7 +1664,8 @@ fn report(
     report_unused_allowances(analyzed, &mut notices)?;
     report_unused_decorators(analyzed, &mut notices)?;
     note_imports_left_out(project, &analyzed.found.imports, fmt)?;
-    let errors = Touched::errors(touched, &project.errors, fmt);
+    let errors: Vec<&FileError> =
+        failures(Touched::errors(touched, &project.errors, fmt)).collect();
     // Suppressions and the baseline saw every report; only output folds them, among the ones
     // it shows.
     fold_root_causes(&mut diags);
@@ -1695,7 +1714,10 @@ fn report(
             &diags,
             errors.len(),
             failed,
-            project.files.len(),
+            (
+                project.files.len(),
+                project.errors.iter().filter(|e| e.kind.is_report()).count(),
+            ),
             baseline_path.is_some(),
             touched.map(Touched::file_count),
         );
@@ -1726,31 +1748,29 @@ fn report(
     } else {
         ExitCode::SUCCESS
     };
-    let finished = finish(
+    finish(
         args.output_format,
         &failure::of_files(errors.iter().copied()),
         code,
-    );
-    if touched.is_none() {
-        unparsable_note(&errors, fmt);
-    }
-    finished
+    )
 }
 
-/// The last line of a run without `--touched` that met files that do not parse or decode, in every
-/// format: the way out is `heki init`, or `extend-exclude`. An unreadable file is not one
-/// `heki init` excludes, so it is not counted.
-fn unparsable_note(errors: &[&FileError], fmt: OutputFormat) {
-    let count = errors
-        .iter()
-        .filter(|e| e.kind.is_excluded_by_init())
-        .count();
-    if count > 0 {
-        log!(
-            fmt,
-            "{count} file(s) could not be parsed or decoded; repair them, run `heki init --exclude-unparseable` to exclude them in a project without a configuration, or add them to `extend-exclude`"
-        );
+/// Add to `diags`, in report order, the reports of the files of `errors` that do not parse or
+/// decode ([`FileError::diagnostic`]): a baseline then records them, and they fail the run as
+/// the exact errors they are.
+pub(crate) fn add_file_reports(diags: &mut Vec<Diagnostic>, errors: &[FileError]) {
+    for report in errors.iter().filter_map(FileError::diagnostic) {
+        let at = diags.partition_point(|d| d.sort_key() <= report.sort_key());
+        diags.insert(at, report);
     }
+}
+
+/// The file errors that fail the run (exit code 2): the files that cannot be read or changed
+/// while fixing. The others are reports ([`add_file_reports`]).
+pub(crate) fn failures<'e>(
+    errors: impl IntoIterator<Item = &'e FileError>,
+) -> impl Iterator<Item = &'e FileError> {
+    errors.into_iter().filter(|e| !e.kind.is_report())
 }
 
 /// A `--update-baseline` the run refused: it fails whatever the reports' severity.
@@ -2030,11 +2050,13 @@ pub(crate) fn not_written(what: &str, path: &Path, failed: usize) -> Problem {
 /// `--touched` names. Only a run of everything that passes says that all checks passed: a run
 /// over touched files says what it looked at, every regression with a baseline, and the reports
 /// that touch the files without one.
+/// `files`: the files analyzed, and those that do not parse or decode, which a run over the
+/// whole of them checked too (each has its report).
 fn summary(
     diags: &[Diagnostic],
     errors: usize,
     failed: bool,
-    files: usize,
+    (files, unparsed): (usize, usize),
     baseline: bool,
     touched: Option<usize>,
 ) {
@@ -2044,12 +2066,13 @@ fn summary(
         "diagnostic(s)"
     };
     let found = diags.len();
+    let checked = files + unparsed;
     let scope = match touched.filter(|_| !baseline) {
-        None => format!("in {files} file(s)"),
+        None => format!("in {checked} file(s)"),
         Some(touched) => format!("for {touched} touched file(s) ({files} file(s) analyzed)"),
     };
     let line = match (found, errors, failed, touched) {
-        (0, 0, false, None) => format!("All checks passed ({files} file(s))."),
+        (0, 0, false, None) => format!("All checks passed ({checked} file(s))."),
         (0, 0, false, Some(_)) if baseline => format!("No Ratchet regressions {scope}."),
         (0, 0, false, Some(touched)) => format!(
             "No reports in or through {touched} touched file(s) ({files} file(s) analyzed)."
@@ -2082,7 +2105,12 @@ pub(crate) fn rule_pages(diags: &[Diagnostic]) {
         .collect();
     for (code, slug) in rules {
         let page = heki_env::problem::rule_page(slug);
-        eprintln!("{code} ({slug}): `heki rule {code}`, {page}");
+        // A report of no rule (`invalid-syntax`) has a name and a page only.
+        if code == slug {
+            eprintln!("{code}: {page}");
+        } else {
+            eprintln!("{code} ({slug}): `heki rule {code}`, {page}");
+        }
     }
 }
 

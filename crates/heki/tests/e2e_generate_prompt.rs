@@ -563,13 +563,15 @@ fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() 
     );
     let regressions = concise(&p, &["--baseline", "b.toml"]);
     assert!(
-        regressions.len() == 2 && regressions.iter().all(|l| l.starts_with("more.py:")),
+        regressions.len() == 3
+            && regressions[0].starts_with("broken.py:1:7: invalid-syntax ")
+            && regressions[1..].iter().all(|l| l.starts_with("more.py:")),
         "{regressions:?}"
     );
     let diagnostics = section(&text, "Diagnostics");
     assert!(
         diagnostics.starts_with(&format!(
-            "`heki check` reported 2 diagnostic(s) in 3 file(s), among the reports the baseline \
+            "`heki check` reported 3 diagnostic(s) in 4 file(s), among the reports the baseline \
              does not allow:\n\n```text\n{}\n```\n",
             regressions.join("\n")
         )),

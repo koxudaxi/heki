@@ -478,7 +478,8 @@ fn a_typing_stub_importing_builtins_patches_nothing() {
 #[test]
 fn a_file_that_does_not_parse_is_reported_and_the_others_are_checked() {
     // A Python 2 file cannot run, so nothing it would do is assumed: the other files are checked
-    // as usual, its `builtins` patch blocks no fix, and the run fails with exit code 2.
+    // as usual, its `builtins` patch blocks no fix, and it is a report of its own, as is a file
+    // that is not UTF-8 (Python takes both for syntax errors).
     let p = Project::new("disc_syntax_error_file");
     p.write("pkg/__init__.py", "")
         .write(
@@ -495,49 +496,45 @@ fn a_file_that_does_not_parse_is_reported_and_the_others_are_checked() {
         );
     std::fs::write(p.dir.join("pkg/bytes.py"), b"x = '\xff'\n").unwrap();
     let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
-    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(code, 1, "{stderr}");
     assert!(stdout.contains("pkg/api.py:5:5: EFF101 "), "{stdout}");
     assert!(stdout.contains("pkg/build.py:4:9: OPT101 "), "{stdout}");
     assert!(
-        stderr.contains("error: pkg/py2.py:3:7: syntax error: "),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains(
-            "error: pkg/bytes.py: cannot read the file: stream did not contain valid UTF-8"
-        ),
-        "{stderr}"
-    );
-    // JSON holds the diagnostics only; SARIF also carries the file, as an error notification
-    // of a run that did not execute successfully.
-    let (_, stdout, _) = p.check(&["--output-format", "json"]);
-    let diags: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(diags.as_array().map(Vec::len), Some(2), "{stdout}");
-    let (code, stdout, _) = p.check(&["--output-format", "sarif"]);
-    assert_eq!(code, 2);
-    let sarif: Value = serde_json::from_str(&stdout).unwrap();
-    let run = &sarif["runs"][0];
-    assert_eq!(run["results"].as_array().map(Vec::len), Some(2), "{stdout}");
-    let invocation = &run["invocations"][0];
-    assert_eq!(invocation["executionSuccessful"], false, "{stdout}");
-    // The unreadable file has no position.
-    assert_eq!(
-        invocation["toolExecutionNotifications"][0]["locations"][0],
-        json!({ "physicalLocation": { "artifactLocation": { "uri": "pkg/bytes.py", "uriBaseId": "%SRCROOT%" } } })
-    );
-    let notification = &invocation["toolExecutionNotifications"][1];
-    assert_eq!(notification["level"], "error");
-    assert!(
-        notification["message"]["text"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("syntax error: ")),
+        stdout.contains("pkg/py2.py:3:7: invalid-syntax syntax error: "),
         "{stdout}"
     );
-    let place = &notification["locations"][0]["physicalLocation"];
+    assert!(
+        stdout.contains(
+            "pkg/bytes.py:1:1: invalid-syntax the file is not text in its encoding: stream did not contain valid UTF-8"
+        ),
+        "{stdout}"
+    );
+    // JSON and SARIF hold them among the diagnostics; the run executed successfully.
+    let (_, stdout, _) = p.check(&["--output-format", "json"]);
+    let diags: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(diags.as_array().map(Vec::len), Some(4), "{stdout}");
+    let (code, stdout, _) = p.check(&["--output-format", "sarif"]);
+    assert_eq!(code, 1);
+    let sarif: Value = serde_json::from_str(&stdout).unwrap();
+    let run = &sarif["runs"][0];
+    assert_eq!(run["results"].as_array().map(Vec::len), Some(4), "{stdout}");
+    assert_eq!(
+        run["invocations"][0]["executionSuccessful"], true,
+        "{stdout}"
+    );
+    let syntax = (run["results"].as_array().unwrap().iter())
+        .find(|r| {
+            r["ruleId"] == "invalid-syntax"
+                && r["message"]["text"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("syntax error: "))
+        })
+        .unwrap();
+    let place = &syntax["locations"][0]["physicalLocation"];
     assert_eq!(place["artifactLocation"]["uri"], "pkg/py2.py");
-    assert_eq!(place["region"], json!({ "startLine": 3, "startColumn": 7 }));
+    assert_eq!(place["region"]["startLine"], 3, "{place}");
     let (code, _, stderr) = p.check(&["--fix"]);
-    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(code, 1, "{stderr}");
     assert!(p.read("pkg/build.py").contains("xs.append(item)"));
     // Once every file reads and parses, the run executes successfully.
     p.write("pkg/py2.py", "print(\"done\")\n")
@@ -575,9 +572,12 @@ fn a_module_that_does_not_parse_leaves_the_names_under_it_unresolved() {
         "def get(url):\n    return url\nprint \"done\"\n",
     );
     let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
-    assert_eq!((code, stdout.as_str()), (2, ""), "{stderr}");
-    assert!(
-        stderr.contains("error: requests.py:3:7: syntax error: "),
+    assert_eq!(
+        (code, stdout.as_str()),
+        (
+            1,
+            "requests.py:3:7: invalid-syntax syntax error: Simple statements must be separated by newlines or semicolons (1 error(s))\n"
+        ),
         "{stderr}"
     );
     // A name imported from a project module that does not parse resolves to nothing either.
@@ -593,7 +593,8 @@ fn a_module_that_does_not_parse_leaves_the_names_under_it_unresolved() {
     assert!(concise(&p).1.contains("pkg/use.py:5:12: EFF101 "));
     p.write("pkg/net.py", &format!("{net}print \"done\"\n"));
     let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
-    assert_eq!((code, stdout.as_str()), (2, ""), "{stderr}");
+    assert_eq!(code, 1, "{stderr}");
+    assert!(!stdout.contains("EFF101"), "{stdout}");
     // So is a class of it that an annotation names: iterating its instance runs no query.
     std::fs::remove_dir_all(p.dir.join("pkg")).unwrap();
     p.write(
@@ -603,7 +604,8 @@ fn a_module_that_does_not_parse_leaves_the_names_under_it_unresolved() {
     assert!(concise(&p).1.contains("rows.py:5:16: EFF101 [heuristic] "));
     p.write("sqlalchemy/orm.py", "print \"done\"\n");
     let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
-    assert_eq!((code, stdout.as_str()), (2, ""), "{stderr}");
+    assert_eq!(code, 1, "{stderr}");
+    assert!(!stdout.contains("EFF101"), "{stdout}");
 }
 
 #[test]

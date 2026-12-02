@@ -589,15 +589,25 @@ fn file_errors_say_what_to_do_with_the_file() {
         stderr.contains("unexpected argument '--profile'"),
         "{stderr}"
     );
-    // A file that does not parse is reported after the others are checked.
+    // A file that does not parse is a report among the others, with what to do with it.
     p.write("b.py", "def f(:\n");
-    let (code, _, stderr) = p.heki(&["check", "--output-format", "concise"]);
-    assert_eq!(code, 2, "{stderr}");
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stderr}");
     assert!(
-        stderr.contains(
-            "error: b.py:1:7: syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error, or exclude the file with `extend-exclude`\n"
+        stdout.contains(
+            "b.py:1:7: invalid-syntax [error] syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error, or exclude the file with `extend-exclude`\n"
         ),
-        "{stderr}"
+        "{stdout}"
+    );
+    // A file that is not UTF-8 too.
+    std::fs::write(p.dir.join("b.py"), b"x = '\xff'\n").unwrap();
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stdout.contains(
+            "b.py:1:1: invalid-syntax [error] the file is not text in its encoding: stream did not contain valid UTF-8\n"
+        ) && stdout.contains("  = help: save the file as UTF-8 text, or exclude it with `extend-exclude`\n"),
+        "{stdout}"
     );
 }
 
