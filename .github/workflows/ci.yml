@@ -186,7 +186,7 @@ jobs:
           shared-key: test-build-o1
           workspaces: ${{ runner.os == 'Linux' && 'sdist-tree -> target' || '. -> target' }}
       - &install-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           # install-action checks the download against the checksum it pins for this version.
           tool: cargo-nextest@0.9.152
@@ -447,7 +447,7 @@ jobs:
           shared-key: coverage-o1
           workspaces: ". -> coverage/target"
       - &install-llvm-cov
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.152
       # Incremental on purpose, overriding the CARGO_INCREMENTAL=0 that rust-toolchain and rust-cache
