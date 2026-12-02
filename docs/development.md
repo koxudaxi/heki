@@ -29,7 +29,7 @@ $ cargo fmt --all -- --check
 ### Coverage
 
 ```console
-$ cargo llvm-cov --workspace --cargo-profile ci-coverage --show-missing-lines --fail-uncovered-lines 3
+$ cargo llvm-cov --workspace --profile ci-coverage --show-missing-lines --fail-uncovered-lines 3
 ```
 
 - Every line is covered except three that cannot run: the `_ => {}` arms for assignment,
@@ -82,7 +82,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --profile ci
 # Every line is covered except three parser-rejected arms (Coverage above).
-cargo llvm-cov --workspace --cargo-profile ci-coverage --summary-only --fail-uncovered-lines 3
+cargo llvm-cov --workspace --profile ci-coverage --summary-only --fail-uncovered-lines 3
 # The Soundness lane must not depend on the Advisory lane: no `heki_effect` here.
 cargo tree -p heki_soundness -e normal,build,dev
 cargo run -p heki -- rule --all

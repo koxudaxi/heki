@@ -98,7 +98,8 @@ opt-level = 3
 # the dependencies optimized. Coverage measures only the workspace crates. Optimizing can only
 # remove counters, so it can make a line show as uncovered, never hide one; the report at
 # opt-level 1 has the same uncovered lines as at opt-level 0 and the suite runs about 3 times
-# faster.
+# faster. The build must stay incremental (the default; CI does not set CARGO_INCREMENTAL): rustc then keeps
+# small functions in the crate that defines them, and the report keeps their counters on macOS too.
 [profile.ci-coverage]
 inherits = "dev"
 opt-level = 1
