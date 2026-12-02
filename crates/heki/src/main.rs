@@ -762,7 +762,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 preview: args.modes.preview(),
                 ..heki_lsp::Selectors::default()
             };
-            Ok(if heki_lsp::run_stdio(selectors, stack::thread_stack())? {
+            Ok(if heki_lsp::run_stdio(selectors)? {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)

@@ -44,12 +44,19 @@ impl Lsp {
     /// [`SERVER_THREADS`].
     pub fn start_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
         let (command, options) = args.split_first().expect("a server command");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_heki"))
+        let mut server = Command::new(env!("CARGO_BIN_EXE_heki"));
+        server
             .arg(command)
             .arg("--heuristic")
             .args(options)
             .envs(std::iter::once(SERVER_THREADS).chain(env.iter().copied()))
-            .current_dir(dir)
+            .current_dir(dir);
+        Self::spawn(server)
+    }
+
+    /// Start the server `command` runs, talking to it over the command's stdin and stdout.
+    pub fn spawn(mut command: Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
