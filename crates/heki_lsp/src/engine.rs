@@ -622,10 +622,10 @@ struct EcosystemFacts {
 }
 
 impl Workspace {
-    /// Index every Python file under `paths` (IR is dropped once the files are summarized, before
-    /// propagation). `overrides` replaces the disk text of open documents. `baseline` replaces
-    /// the Ratchet baseline of the configuration (`--baseline`). `facts`: [`Facts::Inspect`] for
-    /// the language server, [`Facts::Check`] for `heki check --watch`.
+    /// Index every Python file under `paths` (each file's IR is dropped once its summary is made,
+    /// before propagation). `overrides` replaces the disk text of open documents. `baseline`
+    /// replaces the Ratchet baseline of the configuration (`--baseline`). `facts`:
+    /// [`Facts::Inspect`] for the language server, [`Facts::Check`] for `heki check --watch`.
     pub fn load(
         opts: &ProjectOptions<'_>,
         selectors: &Selectors,
@@ -634,6 +634,13 @@ impl Workspace {
         texts: &RunTexts<'_>,
     ) -> Result<(Self, Vec<FileError>), EngineError> {
         let project = Project::load(opts).map_err(EngineError::Project)?;
+        let patching_builtins = project
+            .files
+            .iter()
+            .filter(|f| f.patches_builtins())
+            .map(|f| f.path.clone())
+            .collect();
+        let (project, parsed) = project.split_parses();
         let env_cfg = &project.env.cfg;
         let selection =
             RuleSelection::resolve(&env_cfg.lint, selectors).map_err(EngineError::Selection)?;
@@ -655,20 +662,16 @@ impl Workspace {
             None => None,
         };
         let exclude = exclude_set(env_cfg).map_err(EngineError::Project)?;
-        let patching_builtins = project
-            .files
-            .iter()
-            .filter(|f| f.patches_builtins())
-            .map(|f| f.path.clone())
-            .collect();
         let IndexFacts {
             contracts,
             typed_writes,
             opt_in,
         } = IndexFacts::of(facts, env_cfg, &project.env.kb, &selection)
             .map_err(EngineError::Rules)?;
+        // Each file's IR and semantic model go as soon as its summary is made.
         let (summaries, decls) = summarize_project_with_reads(
-            &project.inputs(),
+            project.files.iter().zip(parsed).collect(),
+            |(file, module)| file.input_of(module),
             &project.unread,
             &project.env.kb,
             Some(&project.env.soundness_kb),
@@ -718,14 +721,14 @@ impl Workspace {
             class_members: heki_rules::reads_class_members(env_cfg),
         };
         let example_owners = ExampleOwners::new(env_cfg);
-        // Every file's IR, semantic model, and text go before propagation: only the index stays.
+        // Every file's text goes before propagation: only the index stays.
         let Project {
             env,
-            files: parsed,
+            files: sources,
             errors,
             ..
         } = project;
-        drop(parsed);
+        drop(sources);
         let index = ProjectIndex::build_for(summaries, contracts, typed_writes, opt_in);
         // What the help of contract reports names comes from the propagated summaries.
         if let Some(owners) = &example_owners {

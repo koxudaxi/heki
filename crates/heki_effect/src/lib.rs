@@ -3934,23 +3934,13 @@ impl Default for OptInFacts {
 /// of the project declarations (`FileSummary::decl_reads`), for an index that incremental
 /// updates keep current, and both passes of the declarations they were made against, which
 /// [`ProjectIndex::reanalyze_module_cached`] keeps current: pass 1 is what an edit of an
-/// unchanged module computes again. [`ProjectIndex::build_with`] propagates the summaries; it
-/// needs no IR, so the caller can drop the modules first.
-pub fn summarize_project_with_reads(
-    modules: &[ModuleInput<'_>],
-    unread: &[UnreadModule],
-    kb: &EffectiveEcosystemKb,
-    soundness: Option<&EffectiveSoundnessKb>,
-    contracts: Option<&dyn Contracts>,
-    opt_in: OptInFacts,
-) -> (Vec<FileSummary>, DeclPasses) {
-    summarize_recording_reads(modules, unread, kb, soundness, contracts, opt_in)
-}
-
-/// The summaries of `modules`, each recording what it read of the project declarations, then one
-/// per `unread` module.
-fn summarize_recording_reads(
-    modules: &[ModuleInput<'_>],
+/// unchanged module computes again. The summaries come in the order of `modules`, then one per
+/// `unread` module. `input` gives the analysis input of a module. Each module is dropped as soon
+/// as its summary is made, and [`ProjectIndex::build_with`] propagates the summaries without
+/// any IR.
+pub fn summarize_project_with_reads<M: Send>(
+    modules: Vec<M>,
+    input: impl Fn(&M) -> ModuleInput<'_> + Sync,
     unread: &[UnreadModule],
     kb: &EffectiveEcosystemKb,
     soundness: Option<&EffectiveSoundnessKb>,
@@ -3958,15 +3948,20 @@ fn summarize_recording_reads(
     opt_in: OptInFacts,
 ) -> (Vec<FileSummary>, DeclPasses) {
     let (unread, known) = unread_summaries(unread);
-    let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), true);
+    let inputs: Vec<ModuleInput<'_>> = modules.iter().map(&input).collect();
+    let (decls, own) = resolver::project_decls_for(&inputs, kb, Some(known), true);
+    drop(inputs);
     // A module's local summary depends on it and the declarations only (indexed collect: input
-    // order); a recording keeps the reads of the thread it runs on.
+    // order); a recording keeps the reads of the thread it runs on. The declarations are
+    // complete, so nothing reads a module's IR after its summary: the IR of every module and
+    // the summaries of the server's facts would otherwise be held at once.
     let mut files: Vec<FileSummary> = modules
-        .par_iter()
+        .into_par_iter()
         .zip(own)
-        .map(|(m, own)| {
+        .map(|(module, own)| {
             let completed = decls.completed();
-            summary::summarize_module(m, completed, kb, soundness, own, true, contracts, opt_in)
+            let m = input(&module);
+            summary::summarize_module(&m, completed, kb, soundness, own, true, contracts, opt_in)
         })
         .collect();
     files.extend(unread);

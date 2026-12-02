@@ -159,6 +159,21 @@ impl<T> ProjectFile<T> {
             analysis: map(self.analysis),
         }
     }
+
+    /// The analysis input of this file with `module`, its parse.
+    pub fn input_of<'a>(&'a self, module: &'a ParsedModule) -> ModuleInput<'a> {
+        ModuleInput {
+            path: self.path.clone(),
+            rel_path: self.rel.clone(),
+            module_name: self.module_name.clone(),
+            is_package: self.is_package,
+            root_is_package: self.root_is_package,
+            test_module: self.test_module,
+            content_hash: String::new(),
+            semantic: &module.semantic,
+            ir: &module.ir,
+        }
+    }
 }
 
 /// The module imports `builtins` or touches `__builtins__` when it runs: it may patch builtin
@@ -175,17 +190,7 @@ impl ParsedFile {
     }
 
     pub fn input(&self) -> ModuleInput<'_> {
-        ModuleInput {
-            path: self.path.clone(),
-            rel_path: self.rel.clone(),
-            module_name: self.module_name.clone(),
-            is_package: self.is_package,
-            root_is_package: self.root_is_package,
-            test_module: self.test_module,
-            content_hash: String::new(),
-            semantic: &self.semantic,
-            ir: &self.ir,
-        }
+        self.input_of(&self.analysis)
     }
 
     pub fn unit(&self) -> ModuleUnit<'_> {
@@ -1562,6 +1567,13 @@ impl Project {
 
     /// Split off the analysis payloads when only the source text is needed for reporting.
     pub fn into_sources(self) -> (ProjectSources<()>, Vec<ParsedModule>) {
+        let (sources, parsed) = self.split_parses();
+        (sources.without_catalogs(), parsed)
+    }
+
+    /// The project without its files' parses, and the parses in file order: a caller can drop
+    /// each parse once it is done with it.
+    pub fn split_parses(self) -> (ProjectSources<Catalogs>, Vec<ParsedModule>) {
         let mut parsed = Vec::with_capacity(self.files.len());
         let sources = self.map_files(|files| {
             files
@@ -1569,7 +1581,7 @@ impl Project {
                 .map(|f| f.map_analysis(|data| parsed.push(data)))
                 .collect()
         });
-        (sources.without_catalogs(), parsed)
+        (sources, parsed)
     }
 
     /// Distinct runtime imports whose possible targets a partial-project check must look up.
