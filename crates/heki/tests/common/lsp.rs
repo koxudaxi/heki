@@ -234,25 +234,20 @@ impl Lsp {
         stats
     }
 
-    /// The first `publishDiagnostics` for `uri` satisfying `pred` (backlog first). Once the
-    /// server is idle it publishes nothing more, so the test fails then if none came.
+    /// The diagnostics the client shows for `uri` once the server is idle and everything it
+    /// published has arrived: the last publication for the file, which must satisfy `pred`. A
+    /// check after an edit therefore never passes on an earlier publication still in the
+    /// backlog. A file the edit did not republish shows what it showed before, as in an editor.
     pub fn diagnostics(&mut self, uri: &str, pred: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-        let matches = |m: &Value| {
-            m["method"] == "textDocument/publishDiagnostics"
-                && m["params"]["uri"] == uri
-                && pred(m["params"]["diagnostics"].as_array().unwrap())
+        self.settle();
+        let Some(shown) = self.latest.get(uri) else {
+            panic!("the server is idle and published no diagnostics of {uri}");
         };
-        if self.backlog.iter().all(|m| !matches(m)) {
-            self.settle();
-        }
-        let Some(i) = self.backlog.iter().position(matches) else {
-            panic!(
-                "the server is idle and published no diagnostics of {uri} that match; latest: {:#?}",
-                self.latest.get(uri)
-            )
-        };
-        let msg = self.backlog.remove(i);
-        msg["params"]["diagnostics"].as_array().unwrap().clone()
+        assert!(
+            pred(shown),
+            "the server is idle and shows other diagnostics of {uri}: {shown:#?}"
+        );
+        shown.clone()
     }
 
     /// Wait until the server has applied `n` open documents (`heki/stats`): notifications are

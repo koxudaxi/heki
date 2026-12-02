@@ -2915,26 +2915,59 @@ mod tests {
 
     #[test]
     fn parses_heki_and_noqa_inline_suppressions() {
-        assert_eq!(parse_inline_ignores("# heki: ignore"), Some(vec![]));
+        let parse =
+            |comment: &str| parse_inline_ignores(comment, |word| word == "async-blocking-call");
+        assert_eq!(parse("# heki: ignore"), Some(vec![]));
         assert_eq!(
-            parse_inline_ignores("# heki: ignore[EFF101, MUT201]"),
+            parse("# heki: ignore[EFF101, MUT201]"),
             Some(vec!["EFF101".into(), "MUT201".into()])
         );
-        assert_eq!(
-            parse_inline_ignores("# noqa: EFF101"),
-            Some(vec!["EFF101".into()])
-        );
-        assert_eq!(parse_inline_ignores("# noqa"), Some(vec![]));
-        assert_eq!(parse_inline_ignores("# heki: nothing"), None);
+        assert_eq!(parse("# noqa: EFF101"), Some(vec!["EFF101".into()]));
+        assert_eq!(parse("# noqa"), Some(vec![]));
+        assert_eq!(parse("# heki: nothing"), None);
         for unfinished in [
             "# heki: ignore[",
             "# heki: ignore[EFF101",
             "# heki: ignore[]",
             "# heki: ignore[ , ]",
         ] {
-            assert_eq!(parse_inline_ignores(unfinished), None, "{unfinished}");
+            assert_eq!(parse(unfinished), None, "{unfinished}");
         }
-        assert_eq!(parse_inline_ignores("# ordinary comment"), None);
+        assert_eq!(parse("# ordinary comment"), None);
+    }
+
+    /// A `# noqa:` list ends at the first word that is neither a code (uppercase letters, then
+    /// digits, as Ruff reads one), `*`, nor a rule name: the rest is a note, as in Ruff.
+    #[test]
+    fn a_noqa_list_ends_at_the_first_word_that_is_not_a_code() {
+        let parse =
+            |comment: &str| parse_inline_ignores(comment, |word| word == "async-blocking-call");
+        let codes = |list: &[&str]| Some(list.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>());
+        for (comment, expected) in [
+            ("# noqa: F401 kept for side effects", codes(&["F401"])),
+            ("# noqa: F401, EFF101 kept", codes(&["F401", "EFF101"])),
+            ("# noqa: E501 F401 re-export", codes(&["E501", "F401"])),
+            ("# noqa: E501,F401,because", codes(&["E501", "F401"])),
+            ("# noqa: E501 note F401", codes(&["E501"])),
+            ("# noqa: E501, note, F401", codes(&["E501"])),
+            ("# noqa: E501 f401", codes(&["E501"])),
+            ("# noqa: F401 -- kept", codes(&["F401"])),
+            ("# noqa: F401 Kept", codes(&["F401"])),
+            (
+                "# noqa: EFF101, async-blocking-call kept",
+                codes(&["EFF101", "async-blocking-call"]),
+            ),
+            (
+                "# noqa: async-blocking-call re-export",
+                codes(&["async-blocking-call"]),
+            ),
+            ("# noqa: *  kept", codes(&["*"])),
+            ("# noqa: kept for side effects", None),
+            ("# noqa: re-export", None),
+            ("# noqa:", None),
+        ] {
+            assert_eq!(parse(comment), expected, "{comment}");
+        }
     }
 
     #[test]
@@ -2949,7 +2982,7 @@ mod tests {
             spans.push(Span { start, end });
             offset += u32::try_from(line.len()).unwrap();
         }
-        let ign = InlineIgnores::from_comments(src, &spans);
+        let ign = InlineIgnores::from_comments(src, &spans, |word| word == "async-blocking-call");
         assert!(ign.is_suppressed(1, "EFF101", "async-blocking-call"));
         assert!(!ign.is_suppressed(1, "MUT201", "write-owner-violation"));
         assert!(ign.is_suppressed(2, "MUT201", "write-owner-violation"));
@@ -2964,7 +2997,7 @@ mod tests {
         // range, reversed) suppresses nothing instead of panicking.
         let src = "a = 1  # heki: ignore\n";
         let spans = [Span { start: 7, end: 400 }, Span { start: 9, end: 8 }];
-        let ign = InlineIgnores::from_comments(src, &spans);
+        let ign = InlineIgnores::from_comments(src, &spans, |_| false);
         assert!(!ign.is_suppressed(1, "EFF101", "async-blocking-call"));
     }
 

@@ -35,12 +35,24 @@ pub struct Suppression {
 /// and `# noqa` / `# noqa: EFF101` compatibility) from one comment directive.
 /// `Some(empty)` suppresses every rule: only the bare forms do. A bracketed list without its
 /// closing `]` or without a rule (`# heki: ignore[`, `# heki: ignore[]`) suppresses nothing.
-pub fn parse_inline_ignores(comment: &str) -> Option<Vec<String>> {
-    parse_directive(comment).map(|(_, codes, _)| codes.into_iter().map(str::to_owned).collect())
+/// `names_a_rule` says which words of a `# noqa:` list are rule names (see [`parse_directive`]).
+pub fn parse_inline_ignores(
+    comment: &str,
+    names_a_rule: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    parse_directive(comment, &names_a_rule)
+        .map(|(_, codes, _)| codes.into_iter().map(str::to_owned).collect())
 }
 
 /// The form, the codes, and the byte range of the code list in `part` of one directive.
-fn parse_directive(part: &str) -> Option<(SuppressionForm, Vec<&str>, Range<usize>)> {
+///
+/// A `# noqa:` list ends at the first word that is not `*`, a code as Ruff reads one (uppercase
+/// letters, then digits, also several written together), or a rule name (`names_a_rule`, which Ruff does not read). The words
+/// after it are a note (`# noqa: F401 re-export`) and belong to no list.
+fn parse_directive<'a>(
+    part: &'a str,
+    names_a_rule: &impl Fn(&str) -> bool,
+) -> Option<(SuppressionForm, Vec<&'a str>, Range<usize>)> {
     let offset = |s: &str| s.as_ptr() as usize - part.as_ptr() as usize;
     let trimmed = part.trim_start_matches('#').trim();
     if let Some(rest) = trimmed.strip_prefix("heki:") {
@@ -58,7 +70,11 @@ fn parse_directive(part: &str) -> Option<(SuppressionForm, Vec<&str>, Range<usiz
         return Some((SuppressionForm::Noqa, Vec::new(), 0..0));
     }
     if lower.starts_with("noqa:") {
-        let items = codes_in(&trimmed["noqa:".len()..], |c| c == ',' || c.is_whitespace());
+        let items: Vec<&str> =
+            codes_in(&trimmed["noqa:".len()..], |c| c == ',' || c.is_whitespace())
+                .into_iter()
+                .take_while(|word| *word == "*" || is_ruff_code(word) || names_a_rule(word))
+                .collect();
         let list = offset(items.first()?)..offset(items.last()?) + items.last()?.len();
         return Some((SuppressionForm::Noqa, items, list));
     }
@@ -71,6 +87,21 @@ fn codes_in(list: &str, sep: impl Fn(char) -> bool) -> Vec<&str> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+/// Whether `word` is a code as Ruff reads one in a `# noqa:` list: uppercase letters, then digits,
+/// or several such codes written together (`F401F841`, which Ruff reads as two with a warning).
+fn is_ruff_code(word: &str) -> bool {
+    let mut rest = word;
+    while !rest.is_empty() {
+        let digits = rest.trim_start_matches(|c: char| c.is_ascii_uppercase());
+        let after = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+        if digits.len() == rest.len() || after.len() == digits.len() {
+            return false;
+        }
+        rest = after;
+    }
+    !word.is_empty()
 }
 
 /// Whether a code of a suppression names the rule (`code` or `slug`, case-insensitive). `*`
@@ -89,8 +120,13 @@ pub struct InlineIgnores {
 impl InlineIgnores {
     /// Build from the file's comment token spans (`heki_ast::ParsedModule::comment_spans`), so
     /// a `#` inside a string literal is never read as a comment. One comment may carry several
-    /// directives (`# type: ignore  # heki: ignore[EFF101]`).
-    pub fn from_comments(source: &str, comments: &[Span]) -> Self {
+    /// directives (`# type: ignore  # heki: ignore[EFF101]`). `names_a_rule` says which words of
+    /// a `# noqa:` list are rule names.
+    pub fn from_comments(
+        source: &str,
+        comments: &[Span],
+        names_a_rule: impl Fn(&str) -> bool,
+    ) -> Self {
         let index = LineIndex::from_source(source);
         let mut out = Self::default();
         for &comment in comments {
@@ -101,7 +137,7 @@ impl InlineIgnores {
             let hashes: Vec<usize> = text.match_indices('#').map(|(i, _)| i).collect();
             for (n, &hash) in hashes.iter().enumerate() {
                 let part = &text[hash + 1..hashes.get(n + 1).copied().unwrap_or(text.len())];
-                let Some((form, codes, list)) = parse_directive(part) else {
+                let Some((form, codes, list)) = parse_directive(part, &names_a_rule) else {
                     continue;
                 };
                 let at = |i: usize| comment.start + u32::try_from(hash + 1 + i).unwrap_or(0);
@@ -247,6 +283,13 @@ impl Suppression {
 mod tests {
     use super::*;
 
+    /// The rule names these tests use, as the rule table would answer.
+    fn names_a_rule(word: &str) -> bool {
+        ["async-blocking-call", "write-owner-violation"]
+            .iter()
+            .any(|name| word.eq_ignore_ascii_case(name))
+    }
+
     /// The comment spans of `src` as the tokenizer gives them, for sources whose `#` all start
     /// comments.
     fn comments(src: &str) -> Vec<Span> {
@@ -302,8 +345,43 @@ mod tests {
             ),
             ("x = 1  # heki: ignore[EFF101]", &[0], "x = 1"),
             ("x = 1 # heki: ignore[EFF101]\r\n", &[0], "x = 1\r\n"),
+            (
+                "x = 1  # noqa: F401, EFF101 kept for side effects\n",
+                &[1],
+                "x = 1  # noqa: F401 kept for side effects\n",
+            ),
+            (
+                "x = 1  # noqa: EFF101, F401 re-export\n",
+                &[0],
+                "x = 1  # noqa: F401 re-export\n",
+            ),
+            (
+                "x = 1  # noqa: F401 EFF101 E501,because\n",
+                &[1],
+                "x = 1  # noqa: F401, E501,because\n",
+            ),
+            (
+                "x = 1  # noqa: async-blocking-call, F401 kept\n",
+                &[0],
+                "x = 1  # noqa: F401 kept\n",
+            ),
+            (
+                "x = 1  # noqa: EFF101 kept for side effects\n",
+                &[0],
+                "x = 1\n",
+            ),
+            (
+                "x = 1  # noqa: EFF101 kept  # type: ignore\n",
+                &[0],
+                "x = 1  # type: ignore\n",
+            ),
+            (
+                "x = 1  # type: ignore  # noqa:EFF101,because\n",
+                &[0],
+                "x = 1  # type: ignore\n",
+            ),
         ] {
-            let ignores = InlineIgnores::from_comments(src, &comments(src));
+            let ignores = InlineIgnores::from_comments(src, &comments(src), names_a_rule);
             assert_eq!(ignores.suppressions().len(), 1, "{src:?}");
             let edit = ignores.suppressions()[0].without(src, unused);
             let mut out = src.to_owned();
@@ -337,7 +415,7 @@ mod tests {
             ("#\n# heki: ignore[EFF101]\nx = 1\n", "#\n\nx = 1\n"),
             ("# heki: ignore[EFF101]", ""),
         ] {
-            let ignores = InlineIgnores::from_comments(src, &comments(src));
+            let ignores = InlineIgnores::from_comments(src, &comments(src), names_a_rule);
             let edit = ignores.suppressions()[0].without(src, &[0]);
             let mut out = src.to_owned();
             out.replace_range(
@@ -351,7 +429,7 @@ mod tests {
     #[test]
     fn a_comment_may_hold_suppressions_of_both_forms() {
         let src = "x = 1  # heki: ignore[EFF101]  # noqa: F401, MUT201\n";
-        let ignores = InlineIgnores::from_comments(src, &comments(src));
+        let ignores = InlineIgnores::from_comments(src, &comments(src), names_a_rule);
         let forms: Vec<_> = ignores
             .suppressions()
             .iter()
