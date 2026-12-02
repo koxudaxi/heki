@@ -251,3 +251,24 @@ fn a_comprehension_over_the_parameter_gives_an_exact_origin() {
     let tiers: Vec<String> = eff103(&p).into_iter().map(|r| r.1).collect();
     assert_eq!(tiers, vec!["exact"]);
 }
+
+/// Overriding methods that each hand on the items of a different parameter, and an argument
+/// whose origin cannot be followed, give no exact origin.
+#[test]
+fn callees_disagreeing_on_the_parameter_or_an_open_argument_give_no_exact_origin() {
+    let p = Project::new("passed_items_disagree");
+    p.write(
+        "app.py",
+        "import sqlite3\n\nfrom elsewhere import fetch\n\n\n\
+         class Left:\n    def pick(self, xs, ys):\n        return list(xs)\n\n\n\
+         class Right(Left):\n    def pick(self, xs, ys):\n        return [str(y) for y in ys]\n\n\n\
+         def same(xs):\n    return list(xs)\n\n\n\
+         def run(conn: sqlite3.Connection, ids, side: Left):\n    \
+         for i in side.pick(ids, ids):\n        conn.execute(\"SELECT ?\", (i,))\n    \
+         for i in same(fetch()):\n        conn.execute(\"SELECT ?\", (i,))\n    \
+         grown = [1]\n    grown.append(ids)\n    \
+         for i in same(grown):\n        conn.execute(\"SELECT ?\", (i,))\n",
+    );
+    let tiers: Vec<String> = eff103(&p).into_iter().map(|r| r.1).collect();
+    assert_eq!(tiers, vec!["heuristic", "heuristic", "heuristic"]);
+}
