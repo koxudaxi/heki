@@ -13,6 +13,7 @@ use heki_diagnostics::{Diagnostic, Stylesheet, render, sort_diagnostics};
 use heki_effect::ModuleLayout;
 use heki_env::{LintConfig, Problem};
 use heki_lsp::{EditOutcome, Source, Workspace};
+use heki_rules::RunTexts;
 use heki_rules::project::{
     Facts, FileError, ProjectEnv, ProjectOptions, collect_files, display_path, exclude_set,
 };
@@ -182,6 +183,7 @@ impl Watcher<'_> {
             &crate::check::check_selectors(self.args),
             self.args.analysis.baseline.as_deref(),
             Facts::Check,
+            &RunTexts::new(&Source::read_text),
         )?;
         Ok(Loaded {
             ws,
@@ -223,6 +225,7 @@ impl Watcher<'_> {
         let no_config = LintConfig::default();
         let lint = ws.map_or(&no_config, |ws| &ws.env.cfg.lint);
         let fail_on = crate::check::fail_on(self.args, lint);
+        let lines = heki_diagnostics::FileLines::default();
         print!(
             "{}",
             render(
@@ -230,7 +233,7 @@ impl Watcher<'_> {
                 &failures,
                 crate::check::format_of(self.args.output_format, fail_on),
                 self.styles,
-                &heki_diagnostics::file_line
+                &|path, line| lines.line(path, line)
             )
         );
         let errors = crate::failure::of_files(report.errors.values());
@@ -278,7 +281,7 @@ struct Report {
 impl Report {
     /// Everything a freshly loaded workspace reports.
     fn of(ws: &mut Workspace, errors: Vec<FileError>) -> Self {
-        let (diags, more) = ws.diagnose_all();
+        let (diags, more) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
         Self {
             diags,
             errors: errors
@@ -325,6 +328,7 @@ impl Report {
         // against the index as the files before it left it: what a later one changes for it
         // queues it again.
         let mut affected: BTreeSet<PathBuf> = BTreeSet::new();
+        let texts = RunTexts::new(&Source::read_text);
         let changed: Vec<(&PathBuf, Source)> = now
             .iter()
             .filter(|(p, s)| before.get(*p).is_none_or(|b| !s.same_as(b)))
@@ -340,13 +344,13 @@ impl Report {
             .filter(|p| !now.contains_key(*p))
             .chain(deleted)
         {
-            affected.extend(ws.remove(gone));
+            affected.extend(ws.remove(gone, &texts));
             self.diags.remove(gone);
             self.errors.remove(gone);
         }
         for (p, source) in changed {
             if let Source::Text(text) = source {
-                let out = ws.edit(p, &text);
+                let out = ws.edit(p, &text, &texts);
                 affected.remove(p);
                 affected.extend(out.affected.iter().cloned());
                 self.record(p, Some(out));
@@ -355,12 +359,12 @@ impl Report {
                 // `heki check`: its facts leave the index, and what they affected is
                 // re-analyzed.
                 affected.remove(p);
-                affected.extend(ws.unreadable(p));
+                affected.extend(ws.unreadable(p, &texts));
                 self.diags.remove(p);
                 self.errors.insert(p.clone(), FileError::unreadable(p, &e));
             }
         }
-        for (p, out) in ws.refresh_all(affected, &Source::read) {
+        for (p, out) in ws.refresh_all(affected, &Source::read, &texts) {
             self.record(&p, out);
         }
     }
@@ -423,9 +427,12 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
                     let listed = (w.opts().config_file().as_deref())
                         .map(heki_env::included_files)
                         .unwrap_or_default();
-                    for included in listed {
-                        if !config_files.contains(&included) {
-                            config_files.push(included);
+                    // Likewise a baseline that does not exist yet: creating it reloads.
+                    let baseline = (e.downcast_ref::<heki_lsp::EngineError>())
+                        .and_then(heki_lsp::EngineError::baseline_path);
+                    for watched in listed.into_iter().chain(baseline) {
+                        if !config_files.contains(&watched) {
+                            config_files.push(watched);
                         }
                     }
                     config = stamps_of(&config_files, &config);

@@ -698,6 +698,29 @@ pub fn file_line(path: &Path, line: u32) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Source files read from the disk once per path, with their line index: one render prints many
+/// excerpts of the same file.
+#[derive(Default)]
+pub struct FileLines {
+    files: std::cell::RefCell<BTreeMap<PathBuf, Option<(String, heki_ast::LineIndex)>>>,
+}
+
+impl FileLines {
+    /// Line `line` (1-based) of the file at `path`; the file is read on the first request.
+    pub fn line(&self, path: &Path, line: u32) -> Option<String> {
+        let mut files = self.files.borrow_mut();
+        let (text, index) = files
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                let text = heki_ast::read_source(path).ok()?;
+                let index = heki_ast::LineIndex::from_source(&text);
+                Some((text, index))
+            })
+            .as_ref()?;
+        index.line_text(text, line).map(str::to_owned)
+    }
+}
+
 /// The text of `line` before 1-based byte column `column` (cut back to a character boundary).
 fn before_column(line: &str, column: u32) -> &str {
     let mut end = usize::try_from(column.saturating_sub(1))
@@ -1640,6 +1663,28 @@ impl RatchetBaseline {
         out
     }
 
+    /// What each entry of this baseline allows the reports of its own code once the reports of
+    /// `current` of the other code of its family took their part ([`Self::family_moves`]).
+    pub fn left_to_own_code(
+        &self,
+        current: &BTreeMap<BaselineKey, Tally>,
+    ) -> BTreeMap<&BaselineKey, Tally> {
+        let mut left: BTreeMap<&BaselineKey, Tally> = self
+            .counts
+            .iter()
+            .map(|(key, &allowed)| (key, allowed))
+            .collect();
+        for (_, entry, moved) in self.family_moves(current) {
+            let tally = left.get_mut(&entry).expect("an entry of this baseline");
+            tally.count -= moved.count;
+            tally.heuristic = tally
+                .heuristic
+                .saturating_sub(moved.heuristic)
+                .min(tally.count);
+        }
+        left
+    }
+
     /// The regressions of [`Self::compare`]: the keys of `current` past their entries. Each key
     /// looks up its own entry, and a group the entries of its rule sharing a module with it.
     fn regressions(&self, current: &BTreeMap<BaselineKey, Tally>) -> Vec<Regression> {
@@ -1730,16 +1775,18 @@ impl RatchetBaseline {
         current: &BTreeMap<BaselineKey, Tally>,
     ) -> Vec<(BaselineKey, BaselineKey, Tally)> {
         let found = |key: &BaselineKey| current.get(key).copied().unwrap_or_default();
-        let mut spare: BTreeMap<&BaselineKey, u32> = (self.counts.iter())
-            .map(|(entry, allowed)| (entry, allowed.count.saturating_sub(found(entry).count)))
-            .collect();
+        // An entry's room is set up when a report first considers it.
+        let mut spare: BTreeMap<&BaselineKey, u32> = BTreeMap::new();
         let mut out = Vec::new();
         for (key, &reports) in current {
             let own = self.counts.get(key).copied().unwrap_or_default();
             let mut past = reports.count.saturating_sub(own.count);
             let mut heuristic = reports.heuristic;
             for entry in self.counterpart_entries(key) {
-                let room = spare.get_mut(entry).expect("an entry of this baseline");
+                let room = spare.entry(entry).or_insert_with(|| {
+                    let allowed = self.counts.get(entry).copied().unwrap_or_default();
+                    allowed.count.saturating_sub(found(entry).count)
+                });
                 let count = past.min(*room);
                 if count > 0 {
                     let moved = Tally {

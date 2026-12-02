@@ -32,6 +32,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::ModuleLayout;
 use heki_env::Explain as _;
 use heki_rules::project::{Facts, IGNORE_FILES, ProjectOptions, canonical, find_root};
+use heki_rules::{FileText, RunTexts};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -195,46 +196,7 @@ impl State {
     }
 
     fn text_of(&self, path: &Path) -> Option<String> {
-        match self.source_of(path) {
-            Source::Text(text) => Some(text),
-            Source::Unreadable(_) | Source::Gone => None,
-        }
-    }
-
-    fn uri_of(&self, path: &Path) -> Option<Url> {
-        match self.docs.get(path) {
-            Some(d) => Some(d.uri.clone()),
-            None => Url::from_file_path(path).ok(),
-        }
-    }
-
-    fn publish_for(&mut self, path: &Path, mut diags: Vec<Diagnostic>) -> Option<Publish> {
-        let uri = self.uri_of(path)?;
-        // Per file: the document always shows its own boundaries (docs/lsp.md).
-        heki_rules::fold_root_causes(&mut diags);
-        // Positions are converted with the text; a file without diagnostics needs none (it may
-        // be gone).
-        let text = if diags.is_empty() {
-            String::new()
-        } else {
-            self.text_of(path)?
-        };
-        let lines = LineIndex::from_source(&text);
-        let lsp = diags
-            .iter()
-            .map(|d| convert::diagnostic(d, &text, &lines, &|p| self.text_of(p)))
-            .collect();
-        // Analyses run on the documents as they are under the state lock, so the version now
-        // is the version analyzed.
-        let version = self.docs.get(path).map(|d| d.version);
-        self.diags
-            .insert(path.to_path_buf(), Published { version, diags });
-        Some(Publish {
-            path: path.to_path_buf(),
-            uri,
-            diagnostics: lsp,
-            version,
-        })
+        self.source_of(path).text()
     }
 
     /// Index the workspace (again, when the configuration or an ignore file changed), then
@@ -263,7 +225,9 @@ impl State {
             removed: Some(&removed),
             ..ProjectOptions::default()
         };
-        let loaded = Workspace::load(&opts, &self.selectors, None, Facts::Inspect);
+        let read = run_reader(&self.docs, &self.deleted);
+        let texts = RunTexts::new(&read);
+        let loaded = Workspace::load(&opts, &self.selectors, None, Facts::Inspect, &texts);
         self.included = self.included_config_files();
         self.pending.clear();
         let mut files: BTreeSet<PathBuf> =
@@ -277,7 +241,10 @@ impl State {
             Err(e) => {
                 self.workspace = None;
                 self.baseline = e.baseline_path();
-                let pubs = files.iter().filter_map(|p| self.clear(p)).collect();
+                let pubs = files
+                    .iter()
+                    .filter_map(|p| clear(&mut self.diags, &self.docs, p))
+                    .collect();
                 // What `heki check` prints for the same configuration.
                 let problem = e.explain().locate(opts.config_file().as_deref());
                 let text = heki_diagnostics::render_problem(
@@ -295,8 +262,10 @@ impl State {
         let checked: Vec<(PathBuf, Vec<Diagnostic>)> = files
             .into_iter()
             .map(|p| {
-                let diags = match self.text_of(&p) {
-                    Some(text) if ws.accepts(&p) => ws.diagnose(&p, &text).unwrap_or_default(),
+                let diags = match texts.get(&p) {
+                    Some(file) if ws.accepts(&p) => {
+                        ws.diagnose(&p, &file.text, &texts).unwrap_or_default()
+                    }
                     _ => Vec::new(),
                 };
                 (p, diags)
@@ -306,36 +275,36 @@ impl State {
         self.workspace = Some(ws);
         let pubs = checked
             .into_iter()
-            .filter_map(|(p, diags)| self.publish_for(&p, diags))
+            .filter_map(|(p, diags)| publish(&mut self.diags, &self.docs, &texts, &p, diags))
             .collect();
         (pubs, errors, Some(n))
     }
 
-    /// Empty diagnostics for a file that left the project.
-    fn clear(&mut self, path: &Path) -> Option<Publish> {
-        self.diags.remove(path);
-        Some(Publish {
-            uri: self.uri_of(path)?,
-            path: path.to_path_buf(),
-            diagnostics: Vec::new(),
-            version: None,
-        })
-    }
-
     /// Re-analyze one document (or saved file) and queue the files it affects.
     fn reanalyze(&mut self, path: &Path, text: &str) -> (Option<Publish>, Option<String>) {
+        let read = run_reader(&self.docs, &self.deleted);
+        let texts = RunTexts::new(&read);
         let Some(ws) = self.workspace.as_mut() else {
             return (None, None);
         };
         if !ws.accepts(path) {
-            return (self.publish_for(path, Vec::new()), None);
+            return (
+                publish(&mut self.diags, &self.docs, &texts, path, Vec::new()),
+                None,
+            );
         }
-        let outcome = ws.edit(path, text);
+        let outcome = ws.edit(path, text, &texts);
         // Analyzed against the current index: no queued re-analysis of it is left to do.
         self.pending.remove(path);
         self.pending.extend(outcome.affected);
         (
-            self.publish_for(path, outcome.diagnostics),
+            publish(
+                &mut self.diags,
+                &self.docs,
+                &texts,
+                path,
+                outcome.diagnostics,
+            ),
             outcome.error.as_ref().map(ToString::to_string),
         )
     }
@@ -352,15 +321,23 @@ impl State {
             .as_mut()
             .expect("files are queued only by an analysis of the loaded workspace");
         let (docs, deleted) = (&self.docs, &self.deleted);
-        let results = ws.refresh_all(pending, &|p| source_of(docs, deleted, p));
+        let read = run_reader(docs, deleted);
+        let texts = RunTexts::new(&read);
+        let results = ws.refresh_all(pending, &|p| source_of(docs, deleted, p), &texts);
         let (mut pubs, mut errors) = (Vec::new(), Vec::new());
         for (path, outcome) in results {
             match outcome {
                 Some(outcome) => {
                     errors.extend(outcome.error.as_ref().map(ToString::to_string));
-                    pubs.extend(self.publish_for(&path, outcome.diagnostics));
+                    pubs.extend(publish(
+                        &mut self.diags,
+                        docs,
+                        &texts,
+                        &path,
+                        outcome.diagnostics,
+                    ));
                 }
-                None => pubs.extend(self.clear(&path)),
+                None => pubs.extend(clear(&mut self.diags, docs, &path)),
             }
         }
         (pubs, errors)
@@ -421,14 +398,16 @@ impl State {
                     errors.extend(e);
                 }
                 gone_or_unreadable => {
+                    let read = run_reader(&self.docs, &self.deleted);
+                    let texts = RunTexts::new(&read);
                     let ws = self.workspace.as_mut().expect("checked above");
                     let affected = match gone_or_unreadable {
-                        Source::Gone => ws.remove(&path),
-                        _ => ws.unreadable(&path),
+                        Source::Gone => ws.remove(&path, &texts),
+                        _ => ws.unreadable(&path, &texts),
                     };
                     self.pending.extend(affected);
                     self.pending.remove(&path);
-                    pubs.extend(self.clear(&path));
+                    pubs.extend(clear(&mut self.diags, &self.docs, &path));
                 }
             }
         }
@@ -499,22 +478,27 @@ impl State {
         };
         let indexed = self.workspace.as_ref().is_some_and(|ws| ws.accepts(path));
         if text.is_some() && differs && indexed {
-            let ws = self.workspace.as_mut().expect("checked above");
-            match disk {
-                Source::Text(on_disk) => {
-                    let outcome = ws.edit(path, &on_disk);
-                    self.pending.remove(path);
-                    self.pending.extend(outcome.affected);
-                    errors.extend(outcome.error.as_ref().map(ToString::to_string));
-                }
-                Source::Unreadable(_) => {
-                    let affected = ws.unreadable(path);
-                    self.pending.extend(affected);
-                }
-                Source::Gone => {
-                    let affected = ws.remove(path);
-                    self.pending.extend(affected);
-                    self.pending.remove(path);
+            // The run ends before the re-analyses it queued.
+            {
+                let read = run_reader(&self.docs, &self.deleted);
+                let texts = RunTexts::new(&read);
+                let ws = self.workspace.as_mut().expect("checked above");
+                match disk {
+                    Source::Text(on_disk) => {
+                        let outcome = ws.edit(path, &on_disk, &texts);
+                        self.pending.remove(path);
+                        self.pending.extend(outcome.affected);
+                        errors.extend(outcome.error.as_ref().map(ToString::to_string));
+                    }
+                    Source::Unreadable(_) => {
+                        let affected = ws.unreadable(path, &texts);
+                        self.pending.extend(affected);
+                    }
+                    Source::Gone => {
+                        let affected = ws.remove(path, &texts);
+                        self.pending.extend(affected);
+                        self.pending.remove(path);
+                    }
                 }
             }
             let (more, more_errors) = self.flush_pending();
@@ -537,10 +521,7 @@ impl State {
 fn related_text(texts: &FxHashMap<PathBuf, Option<String>>, path: &Path) -> Option<String> {
     match texts.get(path) {
         Some(text) => text.clone(),
-        None => match Source::read(path) {
-            Source::Text(text) => Some(text),
-            Source::Unreadable(_) | Source::Gone => None,
-        },
+        None => Source::read(path).text(),
     }
 }
 
@@ -592,6 +573,72 @@ fn loaded_files_registration(paths: &[PathBuf]) -> Registration {
         method: "workspace/didChangeWatchedFiles".into(),
         register_options: serde_json::to_value(options).ok(),
     }
+}
+
+/// What one run of the server reads of the files it does not analyze (the places its reports
+/// point into, the configuration): the text [`source_of`] finds, the documents as they are now.
+fn run_reader<'s>(
+    docs: &'s FxHashMap<PathBuf, Doc>,
+    deleted: &'s FxHashSet<PathBuf>,
+) -> impl Fn(&Path) -> Option<String> + Sync + 's {
+    move |p| source_of(docs, deleted, p).text()
+}
+
+/// An open document's URI, else the file's.
+fn uri_of(docs: &FxHashMap<PathBuf, Doc>, path: &Path) -> Option<Url> {
+    match docs.get(path) {
+        Some(d) => Some(d.uri.clone()),
+        None => Url::from_file_path(path).ok(),
+    }
+}
+
+/// The diagnostics of `path` to publish, recorded in `published`; their positions are converted
+/// with the texts of the run that found them.
+fn publish(
+    published: &mut FxHashMap<PathBuf, Published>,
+    docs: &FxHashMap<PathBuf, Doc>,
+    texts: &RunTexts<'_>,
+    path: &Path,
+    mut diags: Vec<Diagnostic>,
+) -> Option<Publish> {
+    let uri = uri_of(docs, path)?;
+    // Per file: the document always shows its own boundaries (docs/lsp.md).
+    heki_rules::fold_root_causes(&mut diags);
+    // Positions are converted with the text; a file without diagnostics needs none (it may be
+    // gone).
+    let lsp = if diags.is_empty() {
+        Vec::new()
+    } else {
+        let own = texts.get(path)?;
+        (diags.iter())
+            .map(|d| convert::diagnostic(d, &own, texts))
+            .collect()
+    };
+    // Analyses run on the documents as they are under the state lock, so the version now is the
+    // version analyzed.
+    let version = docs.get(path).map(|d| d.version);
+    published.insert(path.to_path_buf(), Published { version, diags });
+    Some(Publish {
+        path: path.to_path_buf(),
+        uri,
+        diagnostics: lsp,
+        version,
+    })
+}
+
+/// Empty diagnostics for a file that left the project.
+fn clear(
+    published: &mut FxHashMap<PathBuf, Published>,
+    docs: &FxHashMap<PathBuf, Doc>,
+    path: &Path,
+) -> Option<Publish> {
+    published.remove(path);
+    Some(Publish {
+        uri: uri_of(docs, path)?,
+        path: path.to_path_buf(),
+        diagnostics: Vec::new(),
+        version: None,
+    })
 }
 
 /// `workspace/didChangeWatchedFiles` registration for Python files and the configuration.
@@ -1015,14 +1062,19 @@ impl LanguageServer for Backend {
         if hits.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let lines = LineIndex::from_source(&text);
+        let read = |p: &Path| related_text(&texts, p);
+        let run = RunTexts::new(&read);
+        let own = FileText {
+            lines: LineIndex::from_source(&text),
+            text,
+        };
         let lsp: Vec<_> = hits
             .iter()
-            .map(|d| convert::diagnostic(d, &text, &lines, &|p| related_text(&texts, p)))
+            .map(|d| convert::diagnostic(d, &own, &run))
             .collect();
         let target = convert::EditTarget { uri: &uri, version };
         let refs: Vec<_> = hits.iter().collect();
-        let actions = convert::code_actions(&target, &text, &lines, &refs, &lsp);
+        let actions = convert::code_actions(&target, &own.text, &own.lines, &refs, &lsp);
         Ok(Some(
             actions
                 .into_iter()

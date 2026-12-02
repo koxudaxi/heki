@@ -8,6 +8,7 @@
 use crate::TextEdit;
 use crate::style::{Stylesheet, paint};
 use anstyle::Style;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 fn conflicts(a: &TextEdit, b: &TextEdit) -> bool {
@@ -17,6 +18,31 @@ fn conflicts(a: &TextEdit, b: &TextEdit) -> bool {
 fn valid(source: &str, e: &TextEdit) -> bool {
     let (s, t) = (e.span.start as usize, e.span.end as usize);
     s <= t && t <= source.len() && source.is_char_boundary(s) && source.is_char_boundary(t)
+}
+
+/// The accepted edits by start offset. They never conflict with each other, so their starts are
+/// distinct and their spans do not overlap: an edit conflicts with an accepted one only if it
+/// is the accepted edit at or just before its start, or the one just after it.
+#[derive(Default)]
+struct AcceptedEdits<'a>(BTreeMap<u32, &'a TextEdit>);
+
+impl<'a> AcceptedEdits<'a> {
+    fn conflicts_with(&self, e: &TextEdit) -> bool {
+        let before = self.0.range(..=e.span.start).next_back();
+        let after = self.0.range(e.span.start + 1..).next();
+        before
+            .into_iter()
+            .chain(after)
+            .any(|(_, a)| conflicts(a, e))
+    }
+
+    fn extend(&mut self, edits: &'a [TextEdit]) {
+        self.0.extend(edits.iter().map(|e| (e.span.start, e)));
+    }
+
+    fn back_to_front(&self) -> impl Iterator<Item = &'a TextEdit> + '_ {
+        self.0.values().rev().copied()
+    }
 }
 
 /// Apply the fix groups that do not overlap; returns the new text and the indices of the
@@ -30,7 +56,7 @@ pub fn apply_fixes(source: &str, groups: &[&[TextEdit]]) -> (String, Vec<usize>)
             .min()
             .unwrap_or(u32::MAX)
     });
-    let mut accepted: Vec<&TextEdit> = Vec::new();
+    let mut accepted = AcceptedEdits::default();
     let mut applied = Vec::new();
     for i in order {
         let g = groups[i];
@@ -41,16 +67,15 @@ pub fn apply_fixes(source: &str, groups: &[&[TextEdit]]) -> (String, Vec<usize>)
         if g.is_empty()
             || self_overlap
             || g.iter().any(|e| !valid(source, e))
-            || g.iter().any(|e| accepted.iter().any(|a| conflicts(a, e)))
+            || g.iter().any(|e| accepted.conflicts_with(e))
         {
             continue;
         }
-        accepted.extend(g.iter());
+        accepted.extend(g);
         applied.push(i);
     }
-    accepted.sort_by_key(|e| std::cmp::Reverse(e.span.start));
     let mut out = source.to_owned();
-    for e in accepted {
+    for e in accepted.back_to_front() {
         out.replace_range(e.span.start as usize..e.span.end as usize, &e.replacement);
     }
     applied.sort_unstable();
@@ -378,6 +403,72 @@ mod tests {
         TextEdit {
             span: Span { start, end },
             replacement: r.into(),
+        }
+    }
+
+    /// An independent oracle for the choice: each edit of a group is checked against every
+    /// accepted edit, with no index over their positions.
+    fn choose_by_scanning_every_accepted_edit(source: &str, groups: &[&[TextEdit]]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        order.sort_by_key(|&i| {
+            groups[i]
+                .iter()
+                .map(|e| e.span.start)
+                .min()
+                .unwrap_or(u32::MAX)
+        });
+        let mut accepted: Vec<&TextEdit> = Vec::new();
+        let mut applied = Vec::new();
+        for i in order {
+            let g = groups[i];
+            let self_overlap = g
+                .iter()
+                .enumerate()
+                .any(|(j, a)| g.iter().skip(j + 1).any(|b| conflicts(a, b)));
+            if g.is_empty()
+                || self_overlap
+                || g.iter().any(|e| !valid(source, e))
+                || g.iter().any(|e| accepted.iter().any(|a| conflicts(a, e)))
+            {
+                continue;
+            }
+            accepted.extend(g.iter());
+            applied.push(i);
+        }
+        applied.sort_unstable();
+        applied
+    }
+
+    #[test]
+    fn the_chosen_groups_equal_the_scan_of_every_accepted_edit() {
+        let source = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(2);
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |bound: u32| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u32::try_from((state >> 33) % u64::from(bound)).unwrap()
+        };
+        for round in 0..400 {
+            let len = u32::try_from(source.len()).unwrap();
+            let owned: Vec<Vec<TextEdit>> = (0..1 + next(12))
+                .map(|_| {
+                    (0..next(4))
+                        .map(|_| {
+                            let start = next(len + 2);
+                            let width = [0, 0, 1, 2, 5][next(5) as usize];
+                            edit(start, start + width, "r")
+                        })
+                        .collect()
+                })
+                .collect();
+            let groups: Vec<&[TextEdit]> = owned.iter().map(Vec::as_slice).collect();
+            let (_, applied) = apply_fixes(&source, &groups);
+            assert_eq!(
+                applied,
+                choose_by_scanning_every_accepted_edit(&source, &groups),
+                "round {round}: {owned:?}"
+            );
         }
     }
 
