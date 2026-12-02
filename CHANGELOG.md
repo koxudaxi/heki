@@ -7,6 +7,328 @@ configuration keys, diagnostics, and output formats, except what the
 [stability policy](docs/adoption.md#stability-on-the-way-to-10) keeps stable; each change is listed
 under "Breaking changes".
 
+## [0.15.0] - 2026-12-02
+
+### Breaking changes
+
+- Contracts judge the code of a class statement the module body runs (its bases, keywords, and body
+  outside its methods) in the class (`pkg.m:Cls`, a nested class as `pkg.m:Outer.Inner`), no longer
+  in `<module>`; its decorators stay with the module body, and a class made in a function stays that
+  function's. A contract pattern that named `<module>` for such code (`allowed-callers =
+  ["pkg.m:<module>"]`, or `[!<]*` meant as "every function") now needs the class, and a baseline
+  entry recorded under `<module>` for it no longer matches: run `heki baseline upgrade` once after
+  upgrading (#1039, #1011).
+- A patch call binds the name it replaces again, as an assignment of the same target does:
+  `monkeypatch.setattr(api, "run", f)`, `monkeypatch.setattr("pkg.api.run", f)`,
+  `monkeypatch.delattr(api, "run")`, `mock.patch("pkg.api.run")` and `mock.patch.object(api, "run")`
+  in a `with`, started, or as a decorator, `mock.patch.multiple(api, run=f)`, and the same calls of
+  `mocker.patch*`. Where the binding runs decides who sees it. A patch or an assignment in a test
+  file (under `tests/` or `test/`, `test_*.py`, `*_test.py`, `conftest.py`) runs only under the test
+  runner, so only calls in test files lose their single target, and production code keeps its
+  reports whatever the tests patch. A patch in production code (a pytest plugin the package ships)
+  binds the name again for every caller, as an assignment there does. A call through a rebound name
+  has its exact report turned heuristic, with or without the patch's `new`, and a method call on
+  what a replaced class builds loses its report. A patch of another name, of an attribute of a local
+  object, or of a name outside the project changes nothing (#930, #861).
+- An assignment in a test file to a global of a project module (`api.run = f` in a test) no longer
+  costs production code its reports. Before, calls through the name lost their single target
+  everywhere, and a display or constant the name held stopped counting as fixed (#930, #861).
+- Test code is decided by the file, in every rule: `test_*.py`, `*_test.py`, `conftest.py`,
+  `tests.py`, a file under `tests/` or `test/`, and a file the pytest settings name in
+  `python_files`. A `test_*` function in any other file is production code, so `EFF101` now reports
+  the blocking calls of an `async def test_connection()` route handler, and `relax-async-in-tests`
+  and `heki recommend` no longer count it as test code. The rules that report slower code (`EFF102`,
+  `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) no longer report in test files, as
+  `relax-async-in-tests` already left `EFF101` out there. A test that loops over a few items or
+  builds a list the slow way costs nothing in production, and these reports were noise. `heki check
+  --fix` no longer applies their rewrites in test files either. Rules that report a bug (`EFF116`,
+  `MUT119`) still report in tests. `relax-slowdown-in-tests = false` under `[tool.heki.lint]` brings
+  the old reports back; a report of `EFF105` in test code needs `relax-async-in-tests = false` as
+  well (#1075).
+- A `pyproject.toml` that is not valid TOML is now an error (exit 2) even when `heki.toml` is the
+  active configuration, because heki reads its package metadata. Before, the file was skipped
+  without a message (#1090, #1078).
+- `heki init` no longer writes the files that do not parse or decode into `extend-exclude` by
+  default. It lists them as files to repair and keeps checking them, so a module that had a syntax
+  error only at init time is not excluded for good. The configuration and the baseline are written
+  as before and the exit code stays 0; `heki check` exits with 2 until those files are repaired.
+  Pass `--exclude-unparseable` (or answer `y` to the question in an interactive run) to exclude them
+  as before, for data that is broken on purpose (#1091, #1080).
+- `--output-format github` and `--output-format sarif` print paths relative to the root of the
+  checkout (`GITHUB_WORKSPACE` when set, else the top of the Git working tree, else the working
+  directory), not to the working directory. Run from a subdirectory, a report of `api.py` now names
+  `services/payments/api.py`, so GitHub annotations and Code Scanning find the file. SARIF locations
+  also carry `uriBaseId` `%SRCROOT%`. The other formats are unchanged (#1095, #1082).
+- The configuration and baseline entries a setting judges (an unmatched contract entry or unused
+  group under `unmatched-contract-entries`, an entry `unused-allowances` reports, a baseline entry
+  or exempting decorator under `report-unused-suppressions`, a baseline entry under `baseline-exact`
+  or `baseline-reasons`) now reach the GitHub and SARIF output, not only stderr. `--output-format
+  github` writes each as an annotation at the entry, titled by the setting (`heki
+  unmatched-contract-entries`), and a file heki could not read or parse as an `error` annotation
+  titled `heki`. `--output-format sarif` lists them in
+  `invocations[0].toolConfigurationNotifications` with the setting as `descriptor.id`, and
+  `executionSuccessful` is `false` when one of them is an error. Exit codes, the text formats and
+  the JSON array are unchanged (#1109, #1097).
+- `heki check` now names a directory among PATHS that holds no analyzed file (it has no Python file,
+  or every one is excluded) in a warning, and stops the run with exit code 2 under
+  `--unmatched-paths error` or `lint.unmatched-paths = "error"`. A mistyped `extend-exclude` no
+  longer turns a CI check into a run over nothing, silently (#1105, #1102).
+- A new baseline, and a version 5 baseline that `--update-baseline` rewrites, is version 6: version
+  5 plus `written-by`, the heki release that wrote it. heki 0.14.2 and earlier cannot read it and
+  stop with `the baseline has version 6; this heki reads versions 1 to 5`. Baselines of versions 3
+  and 4 keep their layout until `heki baseline upgrade` writes them as version 6 (#1108).
+- `EFF101`, `EFF102` and `EFF103` read the name passed to `sqlite3.connect` by SQLite's own rules
+  for database names. With `uri=True`, a `file:` URI is percent-decoded, its last `mode` option
+  counts, and `vfs=memdb` is in memory, so `sqlite3.connect("file:db0?mode=%6demory", uri=True)` is
+  no longer reported as waiting on a file. A file whose name or unknown URI option merely contains
+  `mode=memory` (`"mode=memory.sqlite3"`, `"file:app.db?app_mode=memory"` with `uri=True`) is now
+  reported. Without `uri=True`, a `file:` name is a file only when its URI reading is one too, since
+  some SQLite builds read URIs without the flag: `sqlite3.connect("file::memory:")` is no longer
+  taken as in memory, and still gets no exact report (#1134, #1111).
+- A catalog call whose argument cases only decide the class of the result (for example
+  `httpx.Client(transport=...)`, `shutil.copy(src, dst)`) keeps its effects certain when that
+  argument comes from a parameter, so some reports that were heuristic are now exact (#1124, #1110).
+- `EFF101` follows the `__enter__` and `__exit__` that `with` statements run on instances of project
+  classes, as it follows the same methods called directly. A `with` statement in an `async def`
+  whose manager blocks in `__enter__` or `__exit__` is now reported (heuristic tier). Code that was
+  clean before can gain reports (#1120, #1114).
+- `IMP301` no longer counts a dependency whose environment marker is false on every Python
+  `project.requires-python` admits (`typing-extensions; python_version < '3.12'` with
+  `requires-python = ">=3.12"`) as declared, so it now reports imports of a distribution that only a
+  development group still installs (#1122, #1116).
+- `EFF102`, `EFF103` and `DATA101` follow a loop over what a project function returns of its own
+  parameter's items (`for i in sorted_unique(ids)`) to the argument's origin, so reports on such
+  loops can turn exact (#1104).
+
+### Added
+
+- `write-owners` takes `universe`, a list of class patterns (subclasses included). With
+  `unlisted-attributes = "report"` or `"inventory"`, `MUT201` reports each attribute a class of the
+  universe declares itself (in its body, or on `self` in its own initializer, also by a constant
+  `setattr`) that no target of any `write-owners` contract names, at the declaration. The universe
+  changes no other report. A `universe` entry written with a trailing `+` names no class, and the
+  report says subclasses are already covered (#1042, #1007).
+- `heki baseline upgrade` runs once, right after a heki release, on unchanged code. It writes an
+  entry under the key the release gives its report when the two differ in one part (function or
+  target), records the release's other new reports in the group `heki-<version>`, removes entries
+  that match no report, and prints the changes by cause (`--output-format json` for each change). It
+  covers the whole project and refuses a baseline that this heki or a newer one wrote (#1108).
+- `lint.preview` (`--preview`, `--no-preview`) and the `preview` stage of a rule, as Ruff's
+  `lint.preview`: a preview rule's behavior is stable and it is a candidate for the default set. It
+  runs only with preview on, then as a rule on by default does; without it, selecting it by its code
+  or name has no effect and `heki check` warns about it. `heki rule --output-format json` gives each
+  rule its `stage` (`stable`, `preview`, or `experimental`). No rule is in preview yet (#1087).
+- A `src` entry that names no path under the project root now gets a warning with the file and line
+  of the entry. Module resolution takes the entry as a source root, so a misspelled one (`src =
+  ["scr"]`) silently dropped the links between files and the run printed `All checks passed` (#1119,
+  #1113).
+- `heki recommend` keeps the report it prints in the cache of `heki check`: a run over unchanged
+  files, configuration, options, baseline, type checker configuration, and saved summary snapshot
+  prints the stored report byte for byte without analyzing the project. It takes `-n` / `--no-cache`
+  (`HEKI_NO_CACHE`) and `--cache-dir` (`HEKI_CACHE_DIR`, `cache-dir`) as `heki check` does, and
+  `heki clean` removes its results too (#1036, #979).
+- `heki recommend --only-path <glob>` (repeatable) and `--only-private` narrow the type suggestions,
+  the text, the JSON and `--diff` alike while the analysis stays whole-project. The JSON
+  `suggestions.narrowed_out` counts what they left out. A special method of a public class is now
+  labelled `public` (#1093, #983).
+
+### Changed
+
+- `heki check` looks its stored result up before it parses any Python file or loads its catalogs, so
+  a run over unchanged files returns right after reading them. `heki check --fix` and `--diff` also
+  take a stored result that holds no fix they would apply (#1040).
+- `heki recommend` proposes an `effect-boundaries` contract forbidding blocking calls only around
+  code an event loop runs (an `async def` or what it runs on its thread). Modules no `async def`
+  runs are left out, and the output says how many (#1093, #980).
+- Contract candidates of `heki recommend` with the same allowances are one table with all their
+  targets, whatever their confidence. The table keeps `unresolved = "report"` only when every
+  candidate in it does (#1093, #982).
+- `EFF105` reports of `zipfile.ZipFile`, the members of an archive heki cannot place (`read`,
+  `open`, `writestr`, `testzip`), `torch.load`, `torch.save` and `pandas.read_sas` move from exact
+  to heuristic unless the argument is established as a path: the argument may be a file object held
+  in memory. `pandas.read_sas` also reads URLs, so a string establishes a path only as a file name;
+  a URL literal is a network call, not an `EFF105` report (#1073, #911).
+- `OPT120` / `OPT121`: the size-dependent `collections.deque` fix is offered only when every item
+  the list may hold is an `int`, `str`, `bytes`, `bool` or `float`. A `list` releases the items it
+  still holds from the last to the first and a `deque` from the first to the last, so a finalizer
+  (`__del__`) or a weak-reference callback of an item would see another order after the fix. Other
+  queues keep the report without a fix (#1136, #1112).
+- The code-scanning example in the adoption guide fails the step when heki fails the run and uploads
+  the SARIF file with `if: always()`. The old example (`|| test "$?" -eq 1`) passed a run that
+  failed on a configuration error such as an unmatched contract entry; update a workflow copied from
+  it (#1109, #1097).
+- `heki check --watch` and the language server work out what `EFF117` reads of the whole project
+  (the functions threads run and the writes made holding a lock) once for each state of the project
+  instead of once in every file check, and a file check compares the file's reports with the Ratchet
+  baseline without going through every other file's entries. Reports are unchanged. On a generated
+  project of 201 files with `EFF117` selected, the first report went from about 0.42 s to about 0.13
+  s; on one of 200 files with 4,000 baseline entries, it now takes as long as without a baseline
+  (#1035, #1028, #1024).
+- `heki check --watch` and the language server build the whole-index tables of `MUT201`, `IMP101`,
+  `IMP201`, and the read-only returns of `MUT202` once for each state of the project instead of once
+  in every file check, and compute each file's example digests for contract reports in one walk.
+  Their load runs the declaration and summary passes in parallel and keeps the first pass of each
+  module as the module's text gives it, so the first edit of a module after the load no longer
+  analyzes it again. An edit re-analyzes the files it affects in waves side by side. Reports are
+  unchanged. On a project of 436 source files with contracts, the first report of the engine went
+  from about 8.3 s to about 3.0 s with #1050, and a refresh after an edit of a module 107 files
+  depend on from about 44 s to about 27 s with #1046, on a 20-thread host. The peak heap of
+  `--watch` on the memory gate project grew from 69.7 MiB to 81.3 MiB with #1041, which keeps both
+  passes (#1041, #1046, #1049, #1050, #1051, #1052, #979, #993).
+- The baseline match of a file in `--watch` and the language server sets up the count of an entry
+  only when a report of the file first considers it, so a file with no reports no longer pays for
+  the whole baseline: with 800 files without reports and a baseline of 20,000 entries, the first
+  report went from about 165 ms to about 106 ms. `report-unused-suppressions` and
+  `exemption-without-reason` find the function of a comment from one table per file, so a file with
+  4,000 functions went from about 342 ms to about 73 ms. `heki check --watch --output-format full`
+  reads and indexes each file once per render, not once per report. Reports are unchanged (#1058,
+  #1066, #1054, #1055, #1056).
+- `heki check --fix` chooses the fixes to apply in time proportional to their number. Before, 16k,
+  32k and 64k fixes in one file took 52, 206 and 997 ms to choose; now 11, 19 and 117 ms. The chosen
+  fixes are the same (#1103, #1101).
+- On the corpus of 378 projects, the default output of 0.15.0 holds 443 reports in 78 projects,
+  where 0.14.2 held 480 in 82. 17 exact `EFF101` reports are added, all in `async def test_*`
+  handlers of files that are not test files (#1075). 54 are removed: 43 exact `EFF102`, `EFF103`,
+  `OPT101` and `OPT113` reports in test files (#1075), 10 exact `EFF101` reports that fold into one
+  report of 14 sites that share a blocking call (#1075), and 1 exact `OPT102` report (#1064). One
+  report changes its message. With every rule selected, the output holds 18,919 reports, 2,575 exact
+  and 16,344 heuristic, where 0.14.2 held 19,777, 2,582 and 17,195. 242 are added, 46 of them under
+  another function or target than before, 1,100 removed, and 273 change their message or certainty.
+  Most of the removed reports are in test files (#1075). The added reports are calls through a name
+  that a test file patches, which production code gets back (#930), and the calls a `with` statement
+  makes (#1120). Calls that were heuristic turn exact in 8 `EFF105` reports (#1124). The corpus has
+  no contracts, so the contract changes above show only on projects that declare them.
+
+### Fixed
+
+- `unlisted-attributes = "inventory"` now reports a class attribute whose value reads a name of the
+  same spelling (`seed = seed` in a class body). It was left out of the inventory, so a table of
+  every attribute of the contract classes could look complete without it (#1042, #896).
+- The default `heki check --fix` no longer rewrites `OPT102` dict merges (`d = {**d, ...}`, `d = d |
+  other`) when copying the dict could run a key's `__eq__` or overwriting could run a finalizer in
+  another order. The fix is offered when the keys heki sees entering the dict are `int`, `str`,
+  `bytes`, `bool` or `float` values, and, when one update inserts several entries, their values are
+  too. Keys taken from a parameter or an unknown iterable, `None` keys, keys of copied dicts and
+  non-scalar values lose the fix and keep the report, which names `EvalOrderPreserved(copy)` or
+  `EvalOrderPreserved(release)` as the blocker (#1064, #1053).
+- The default `heki check --fix` no longer rewrites the `OPT102` set merge `s = s | t` to `s |= t`
+  when the two could compare different pairs of elements with a user `__eq__`. The fix is offered
+  when the elements heki sees entering `s` or `t` are `int`, `str`, `bytes`, `bool` or `float`
+  values; elements taken from a parameter or an unknown iterable, objects, and instances of
+  subclasses lose the fix and keep the report, which names `EvalOrderPreserved(copy)` as the blocker
+  (#1064, #1067).
+- A write that fails partway (a full disk, a file size limit) no longer leaves a truncated file.
+  `heki check --fix`, `--update-baseline`, `heki snapshot --write`, `heki init`,
+  `--report-suppressed` and `--walk-steps` write the new text next to the file and rename it over
+  the file only once it is all written; on failure the file stays as it was. The file's permissions
+  are kept and a symbolic link stays a link (#1085, #1068).
+- `heki check --fix` and `--diff` work from the reports `heki check` shows: a report the Ratchet
+  baseline holds is no longer previewed or fixed, and a baseline that cannot be read stops the run
+  (exit code 2) before any file is written (#1086, #1069).
+- `heki check --select ... --update-baseline` keeps the entries of the rules the run did not run,
+  instead of dropping them so that the next full run failed (#1086, #1071).
+- `heki server` answers on a many-core host under a limit on virtual memory (`ulimit -v`). The
+  threads that handle the protocol keep the platform's default stack, the analyses and code actions
+  run on the analysis threads, and on Linux those threads reserve at most half of the limit, so a
+  24-thread host under 8 GiB no longer leaves `initialize` without an answer (the same cap applies
+  to `heki check` and the other analyzing commands). A host that cannot create the server's threads
+  now gets an error and exit code 2 instead of a server that never answers (#1107, #1070).
+- The `heki-pre-commit` mirror passed only Python files to the hook, so a commit that changed only
+  `heki.toml` or a `.pyi` stub skipped it. The mirror now copies the hook definition of each heki
+  release, and its release run fails if the two differ; update the mirror's `rev` to this release to
+  get the fix (#1084, #1077).
+- An unknown key in the `[tool.heki]` table of a `pyproject.toml` that is not the active
+  configuration no longer drops that file's package metadata, which silenced `IMP301` and the other
+  import rules. The table is ignored, as Ruff ignores an inactive `[tool.ruff]`. The file's
+  `requires-python` and source roots count again, so the target version and the reports of a project
+  that relied on the old fallback can change (#1090, #1078).
+- `heki snapshot <dir> --write` no longer drops the records of packages outside the given
+  directories, which let a `MUT103` regression there pass. A write over directories below the
+  project root now rewrites the records of the modules it analyzes and keeps the rest; a write over
+  the whole project still rebuilds the file and drops the records of deleted code. A partial write
+  whose files import project modules outside the given directories exits 2 and writes nothing,
+  because their records would miss the effects those modules add; name those directories too or
+  write over the whole project (#1094, #1079).
+- The language server now watches the baseline file it loaded whatever its name, so editing
+  `accepted.baseline` reloads the workspace like editing a `.toml` baseline, and it watches the
+  files the configuration pulls in with `include` (#1089, #1081, #1131).
+- With several workspace folders, the language server checks the first one and now tells the client
+  with a warning which folders are not checked (#1089, #1083).
+- The language server reads each file once per diagnostics run: the line numbers of related
+  locations and their positions in the editor share one read of the file, instead of reading it
+  again for every location. The line numbers now also come from an open document's text rather than
+  the file on disk (#1145, #1130).
+- `heki check --watch` resumes after a reload fails on a missing Ratchet baseline: the baseline path
+  joins the watched files, so creating the file reloads and the next report comes without touching
+  `heki.toml` (#1066, #1057).
+- The fix that removes an unused suppression comment on a line of its own no longer joins two lines
+  of a program. When the line before ends with a `\` continuation, the comment is removed and its
+  line break kept, so the next line does not become part of the statement (which could change what
+  the program computes). Lines 1 and 2 keep their break too, so an encoding declaration on line 3
+  does not move into them. `heki check --fix` and the language server's quick fix share the change
+  (#1106, #1096).
+- `--touched` counts the `pyproject.toml` of a workspace member (`[tool.uv.workspace]`, Hatch, PDM)
+  as a change that can move any report, as the root configuration is: adding or editing it shows
+  every report of the project, where it showed none (#1105, #1099).
+- `--touched` counts an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any directory level)
+  as a change that can move any report: removing an exclusion shows the reports of the file it
+  includes, where it showed none. The pre-commit hook passes these files too, so a commit that
+  stages only one runs the hook, and the CI examples in the documentation name them in their `git
+  diff` pathspecs (#1105, #1126).
+- A Ratchet baseline now holds a site whose report moves between an unresolved code and its resolved
+  code in the same function, in both directions. The four pairs are `MUT207` and `MUT204`, `MUT206`
+  and `MUT203`, `MUT205` and `MUT201`, and `IMP202` and `IMP201`. A release that resolves a call or
+  a read, or one that stops resolving it, no longer turns a baselined site into a new report. The
+  entries of such a pair share their count, so a second site of either code still counts as a
+  regression (#1047, #975).
+- `heki clean` no longer deletes folders by their name. It removed every folder named `.heki_cache`
+  below the working directory, user files in it included, and kept a cache folder set with
+  `cache-dir`. It now removes only the cache folder `heki check` uses from the same directory
+  (`--cache-dir`, `HEKI_CACHE_DIR`, `cache-dir` of the configuration or of `--config`, else
+  `.heki_cache` in the project root), and only when heki made it: in it, the results heki wrote,
+  then the folder once nothing else is left. Any other file in it stays and is named, and a folder
+  heki did not make (one that existed before `cache-dir` named it) is reported and left as it is.
+  The `CACHEDIR.TAG` heki writes now names heki; caches made by 0.14.2 are still recognized (#1142,
+  #1125).
+- `heki init --dry-run` now prints the baseline file as a diff too, next to the configuration.
+  Applying the preview with `git apply` gave a project where `heki check` exited 2, because the
+  configuration named a baseline the preview left out (#1140, #1132).
+- `heki check --diff` (and `heki init --dry-run`, `heki recommend --diff`) writes a file name that
+  is not valid UTF-8 in the patch header as `git diff` does, quoted with octal escapes
+  (`"a/f\377\376.py"`), instead of with U+FFFD replacement characters. `git apply` edits that file
+  and no other (#1143, #1133).
+- `heki inspect` lists the `readonly-returns` contract of a `MUT202` report. It listed no contract
+  for it, because its table of rules and contracts lacked `MUT202` (#1065, #1059).
+- `cls = factory or Base; cls().method()` no longer gives an exact report through `Base.method`
+  while the project rebinds the name `Base` elsewhere. The join of a class object with a read of its
+  name now takes the read as the class only while the name holds its definition, so the call of
+  `cls()` is no longer taken for an instance of the first definition (#1088, #690).
+- A store under a name heki cannot read on a project class (`setattr(Stream, name, value)` at module
+  level, in a function, or through `cls`) is now kept per class, so `Stream.objects.count()` in a
+  loop is no longer an exact `EFF103` claim (#1076, #685).
+- A `__new__`, `__iter__` or hook stored on a class from a test module no longer changes what
+  `MUT201` and the library-view questions say about production code (#1076, #970).
+- `EFF103` finds the subclasses of a catalog class through a project module that re-exports it
+  (`from lib.models import Base` in `app/bridge.py`, then a class deriving from `app.bridge.Base`).
+  The subclass was indexed under another name than the catalog's, so a method it binds was not seen
+  and the catalog's method stayed an exact claim (#1123, #691).
+- `EFF109` now treats `Lock.acquire(timeout=-1)`, `acquire(True, -1)` and `acquire(blocking=True,
+  timeout=-1)` as the unbounded wait they are, the same as `acquire()`. The arguments are normalized
+  against the documented signature `acquire(blocking=True, timeout=-1)` first. `blocking=False`, a
+  timeout of zero or more, and an argument that is not a literal stay unreported (#1121, #1115).
+- `EFF101` no longer reports a request through an `httpx.Client` built with a `WSGITransport`,
+  `ASGITransport` or `MockTransport` as a network wait; one built with another transport or with
+  `mounts` gets heuristic reports only. A client built without a transport, or with
+  `httpx.HTTPTransport`, is reported as before (#1124, #1110).
+- `EFF101` no longer reports `socket.getaddrinfo` with `None` as the host (no resolver is asked) or
+  `Popen.communicate` with a zero timeout (it polls the pipes and the child once and returns or
+  raises `TimeoutExpired`). Other forms are unchanged (#1138, #1128, #1129).
+- `MUT119` no longer reports a change of a `copy.deepcopy` result as exact when an item of the
+  copied value may keep the copy (its `__deepcopy__` finds the copy in the memo): such a report is
+  heuristic now, and a plain run leaves it out. A copy of a value whose class may be a project
+  subclass that keeps the rebuilt object in `__new__` or `__setstate__` is heuristic too (#1141,
+  #1127).
+
 ## [0.14.2] - 2026-12-01
 
 ### Breaking changes
@@ -4774,6 +5096,7 @@ The first public preview.
 - Wheels for Linux (x86_64 and aarch64 with glibc, x86_64 with musl), macOS (arm64 and x86_64),
   and Windows (x86_64), and a source distribution.
 
+[0.15.0]: https://github.com/koxudaxi/heki/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/koxudaxi/heki/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/koxudaxi/heki/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/koxudaxi/heki/compare/v0.13.0...v0.14.0
