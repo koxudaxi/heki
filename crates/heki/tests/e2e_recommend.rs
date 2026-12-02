@@ -32,6 +32,10 @@ async def get_user(user_id: int) -> dict[str, str]:
 
 async def get_cached(user_id: int, fresh: bool) -> dict[str, str]:
     return maybe_load(user_id, fresh)
+
+async def get_rows(rows):
+    from app.lists import collect
+    return collect(rows)
 ";
 
 /// `OPT101` exact once, and heuristic once (the rewrite of a list the loop body hands to a call
@@ -145,12 +149,13 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
     }
     assert_eq!(
         rest,
-        "heki recommend (experimental) on .: 8 file(s), 20 function(s)\n\
+        "heki recommend (experimental) on .: 8 file(s), 21 function(s)\n\
          \n\
          1. Quickest safety win: fix EFF101 at app/api.py:4 (get_user), the one exact report of a \
          bug shown now, through 4 place(s): heki check (Reports now)\n\
          2. Smallest wall for a coding agent: the effect-boundaries table \"app.lists without \
-         blocking calls\" (medium): 3 function(s) of app.lists reach no blocking call heki sees; \
+         blocking calls\" (medium): 3 function(s) of app.lists reach no blocking call heki sees, called from \
+         1 other module(s); \
          with fail = true, heki check fails on an edit that makes one reach a blocking call \
          (Contract candidates; the table is in the keys at the end)\n\
          3. Biggest blind spot: 1 call(s) heki does not resolve through a parameter without \
@@ -179,7 +184,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \n\
          Contract candidates\n\
          \x20 effect-boundaries  app.lists  medium\n\
-         \x20   3 function(s) in 1 module(s) reach no blocking call heki sees; 1 reach code heki \
+         \x20   3 function(s) in 1 module(s) reach no blocking call heki sees; called from 1 other \
+         module(s); 1 reach code heki \
          does not see (app.lists.logged_names)\n\
          \x20   trial: EFF201 0\n\
          \x20 For every block, accesses inside code heki cannot follow (unresolved calls, \
@@ -299,7 +305,7 @@ fn the_json_object_names_the_project_and_its_run() {
     );
     assert_eq!(
         report["analyzed"],
-        json!({"files": 8, "functions": 20, "errors": [], "paths": ["."],
+        json!({"files": 8, "functions": 21, "errors": [], "paths": ["."],
                "left_out": {"python_files": 0, "files": [], "truncated": false}})
     );
     // The contract trial and the verification run with the block: `app/lists.py` keeps an
@@ -1087,8 +1093,9 @@ fn the_takeaways_come_first_one_of_each_kind() {
              a bug shown now, through 4 place(s): heki check (Reports now)",
             "Smallest wall for a coding agent: the effect-boundaries table \"scopes of app \
              without blocking calls\" (medium): 11 function(s) of app.lists and 1 more reach no \
-             blocking call heki sees; with fail = true, heki check fails on an edit that makes \
-             one reach a blocking call (Contract candidates; the table is in the keys at the end)",
+             blocking call heki sees, called from 1 other module(s); with fail = true, heki check \
+             fails on an edit that makes one reach a blocking call (Contract candidates; the \
+             table is in the keys at the end)",
             "Biggest blind spot: 1 call(s) heki does not resolve through a parameter without \
              annotation or a value annotated `Any` or `object`; an annotation naming the class \
              lets heki follow them (What heki cannot see)",
@@ -3017,6 +3024,10 @@ fn a_module_heki_sees_none_of_gets_no_wall() {
         .write(
             "app/facade.py",
             &format!("import fastnative\n\n\n{}", three("fastnative.run(x)")),
+        )
+        .write(
+            "app/serve.py",
+            "from app import facade, pure\n\n\nasync def serve(x):\n    return pure.a(x) + facade.a(x)\n",
         );
     let (_, report, _) = recommend_json(&p, &[]);
     let contracts = report["contracts"].to_string();

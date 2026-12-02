@@ -15,7 +15,7 @@ use crate::project::{ParsedFile, Project, display_path, module_of, parse_source,
 use heki_ast::LineIndex;
 use heki_diagnostics::{Certainty, RatchetBaseline};
 use heki_effect::ProjectDeclarations;
-use heki_effect::code_kind::{is_sample, is_test_code, is_vendored};
+use heki_effect::code_kind::{is_sample, is_test_module, is_vendored};
 use heki_effect::{
     BLOCKING_EFFECTS, FuncKey, ModuleLayout, ProjectIndex, is_source_dir, is_stub,
     module_name_for_path, module_precedence, module_prefix, resolve_relative_module,
@@ -215,9 +215,9 @@ pub enum Code {
 }
 
 impl Code {
-    /// Where the function `qualname` in the project file `rel` is.
-    pub(super) fn of(rel: &str, qualname: &str, tests: &TestFiles) -> Self {
-        if is_test_code(qualname, rel, tests) {
+    /// Where the project file `rel` is.
+    pub(super) fn of(rel: &str, tests: &TestFiles) -> Self {
+        if is_test_module(rel, tests) {
             Self::Test
         } else if is_vendored(rel) {
             Self::Vendored
@@ -340,9 +340,9 @@ impl Discovered {
         let rels: FxHashMap<&Path, &str> = (files.iter())
             .map(|f| (f.path.as_path(), f.rel.as_str()))
             .collect();
-        let code = |path: &Path, function: &FuncKey| {
+        let code = |path: &Path| {
             let rel = rels.get(path).copied().unwrap_or_default();
-            Code::of(rel, &function.qualname, tests)
+            Code::of(rel, tests)
         };
         let reaches_blocking = |function: &FuncKey| {
             index.summary(function).is_some_and(|s| {
@@ -377,9 +377,9 @@ impl Discovered {
                     SymbolCalls {
                         symbol: s.symbol.to_owned(),
                         code: (s.sites.iter())
-                            .map(|site| code(site.path, site.function))
+                            .map(|site| code(site.path))
                             .find(|c| *c == Code::Own)
-                            .or_else(|| s.sites.first().map(|site| code(site.path, site.function)))
+                            .or_else(|| s.sites.first().map(|site| code(site.path)))
                             .unwrap_or_default(),
                         counts: s.counts.into(),
                         if_waits: None,
@@ -398,7 +398,7 @@ impl Discovered {
                 reason: u.reason.as_str().to_owned(),
                 parameter: u.reason.parameter().map(str::to_owned),
                 names: u.names.iter().map(|n| (*n).to_owned()).collect(),
-                code: code(u.path, u.function),
+                code: code(u.path),
                 reaches_blocking: reaches_blocking(u.function),
                 counts: u.counts.into(),
                 examples: examples(&u.sites),
