@@ -147,6 +147,6 @@ pub(crate) fn write(
     touched: Option<&Touched>,
 ) -> Result<()> {
     let text = serde_json::to_string_pretty(&document(hidden, project, touched))? + "\n";
-    std::fs::write(path, text).map_err(|e| failure::unwritable(path, &e))?;
+    heki_ast::write_atomically(path, text.as_bytes()).map_err(|e| failure::unwritable(path, &e))?;
     Ok(())
 }
