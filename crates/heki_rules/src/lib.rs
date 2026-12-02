@@ -279,7 +279,7 @@ impl RuleMeta {
 /// together. Only `OPT101` and `OPT102`, whose rewrite is faster for every input, run by default.
 const PROVEN_OPT_TIER: Certainty = Certainty::Exact;
 
-/// Core v1.0 rule catalog (empirically validated in Stage 0-A + `dcg` study).
+/// Core v1.0 rule catalog (empirically validated on a measurement corpus and a `dcg` study).
 pub const CORE_RULES: &[RuleMeta] = &[
     RuleMeta {
         code: "MUT101",

@@ -25,7 +25,7 @@ opaque_to_layer3 = true
 
 # --- Subprocess ---
 # `subprocess.Popen` itself spawns without blocking and is deliberately NOT registered;
-# only `.wait()` / `.communicate()` block (Stage 0-A finding).
+# only `.wait()` / `.communicate()` block (a corpus measurement).
 
 [[entries]]
 symbol = "subprocess.run"

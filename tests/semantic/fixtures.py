@@ -1,4 +1,4 @@
-"""Semantic regression fixtures derived from Stage 0-A (18.1M LOC) and `dcg` (196k LOC).
+"""Semantic regression fixtures derived from a measurement corpus (18.1M LOC) and `dcg` (196k LOC).
 
 Each fixture documents expected `heki` diagnostics (TP) and mandatory non-diagnostics (TN)
 for Milestones M4-M6.

@@ -11124,7 +11124,7 @@ impl<'a> Extractor<'a> {
             return;
         }
         let case = entry.case_for(|i, k| passed.fact((i, k), |v| self.arg_fact(v)));
-        // Stage 0-A filters: an awaited call never blocks the loop itself; loop-sensitive
+        // An awaited call never blocks the loop itself; loop-sensitive
         // effects (`DbQuery`, `UnpooledClientAlloc`, ...) are kept for EFF102 / EFF103. A schema
         // or setting statement is no data query, though running it still blocks.
         let ddl = self.runs_ddl(&symbol, args.first().copied());

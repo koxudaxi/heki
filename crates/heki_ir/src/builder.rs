@@ -2309,7 +2309,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     // -------------------------------------------------------------------------
     fn lower_for(&mut self, f: &'a ast::StmtFor) {
         let iter_span = Span::from(f.iter.range());
-        // INVARIANT (Stage 0-A): `for.iter` and `MakeIter` live in `preheader` (depth `d`),
+        // INVARIANT: `for.iter` and `MakeIter` live in `preheader` (depth `d`),
         // STRICTLY OUTSIDE the loop body (depth `d + 1`).
         let iterable = self.lower_expr(&f.iter);
         let iter_var = self.fresh_var(None);
