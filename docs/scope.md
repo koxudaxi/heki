@@ -676,7 +676,7 @@ tests left out of it, is not known.
 
 ## Measured and not taken
 
-These shapes were measured on the Stage 0-A corpus (378 packages, 30.75 million lines) and not built.
+These shapes were measured on the measurement corpus (378 packages, 30.75 million lines) and not built.
 Each failed the bar for a default rule: at least 10 % of the judged sample harmful, and no false exact
 claim.
 

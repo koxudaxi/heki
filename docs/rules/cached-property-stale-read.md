@@ -14,7 +14,7 @@ Opt-in: reading a `@cached_property` that a method of its class family can leave
 Checks for functions that read a `@functools.cached_property` that a method can leave stale: a
 method that changes an attribute the property reads without invalidating the cached value, as
 `MUT101` reports it. The rule is opt-in: enable it with `--extend-select MUT111` or
-`extend-select = ["MUT111"]`. Its exact reports are true claims (census on the Stage 0-A corpus:
+`extend-select = ["MUT111"]`. Its exact reports are true claims (census on the measurement corpus:
 60 exact reports, none false; holdout: 2, none false), but at most 2 of the 60 show real harm,
 below the 10% share a default rule needs: they read values that the writers behind them leave
 stale only in setup or on objects nothing reads again.
