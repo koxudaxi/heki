@@ -708,6 +708,27 @@ fn watch_fails_on_a_file_that_cannot_be_read() {
     }
 }
 
+/// A Ratchet baseline holds the report of a file that does not parse, as for `heki check`: a
+/// file that breaks later is a new report.
+#[test]
+fn watch_compares_the_reports_of_files_that_do_not_parse_with_the_baseline() {
+    let p = Project::new("watch_baseline_syntax");
+    p.write("a.py", "x = 1\n").write("broken.py", "def f(:\n");
+    assert_eq!(p.check(&["--baseline", "b.toml", "--update-baseline"]).0, 0);
+    let (child, rx) = spawn_watch(
+        &p,
+        &["--baseline", "b.toml", "--output-format", "concise"],
+        "1",
+    );
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    p.write("a.py", "def g(:\n");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.starts_with("a.py:1:7: invalid-syntax "), "{stdout}");
+}
+
 #[test]
 fn watch_keeps_reporting_unchanged_files_that_do_not_parse() {
     let p = Project::new("watch_persistent_errors");

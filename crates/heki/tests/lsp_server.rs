@@ -209,12 +209,16 @@ fn lsp_alias_and_files_outside_the_project() {
     lsp.notify("initialized", json!({}));
     let diags = lsp.diagnostics(&a, |d| !d.is_empty());
     assert_eq!(codes(&diags), vec!["OPT101"]);
-    // A syntax error clears the diagnostics instead of keeping stale ones.
+    // A syntax error replaces the diagnostics with its own report, as `heki check` shows it.
     lsp.notify(
         "textDocument/didChange",
         json!({"textDocument": {"uri": a, "version": 2}, "contentChanges": [{"text": "def f(:\n"}]}),
     );
-    lsp.diagnostics(&a, <[Value]>::is_empty);
+    let diags = lsp.diagnostics(&a, |d| codes(d) == ["invalid-syntax"]);
+    assert_eq!(
+        diags[0]["range"]["start"],
+        json!({"line": 0, "character": 6})
+    );
     // Code actions on an unknown document.
     let none = lsp.request(
         "textDocument/codeAction",
@@ -428,14 +432,12 @@ fn lsp_debounce_close_and_pending_refresh_of_unopened_files() {
     let related = diags[0]["relatedInformation"].as_array().unwrap();
     assert_eq!(related[0]["location"]["uri"], api);
     assert_eq!(related[1]["location"]["uri"], util);
-    let log = lsp.log("syntax error");
-    assert_eq!(log["params"]["type"], 2);
-    assert!(
-        log["params"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("pkg/bad.py:1:13"),
-        "{log}"
+    // The caller that stops parsing is a report of its own, as `heki check` shows it.
+    let bad = uri(&p.dir.join("pkg/bad.py"));
+    let diags = lsp.diagnostics(&bad, |d| codes(d) == ["invalid-syntax"]);
+    assert_eq!(
+        diags[0]["range"]["start"],
+        json!({"line": 0, "character": 12})
     );
     // Closing a document inside the debounce drops its pending analysis.
     lsp.change(&util, 4, UTIL);

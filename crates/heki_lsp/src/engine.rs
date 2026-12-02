@@ -1781,11 +1781,17 @@ impl Workspace {
                     queue.extend(outcome.affected.iter().cloned());
                     Some(outcome)
                 }
-                Source::Unreadable(_) => {
+                Source::Unreadable(cause) => {
                     speculated.clear();
                     wave = restart;
                     queue.extend(self.unreadable(&path, texts));
-                    None
+                    // A file that is not text in its encoding is a report of its own, as for
+                    // `heki check`; one that cannot be read has no diagnostics.
+                    let error = FileError::unreadable(&path, &cause);
+                    error.kind.is_report().then(|| EditOutcome {
+                        diagnostics: self.file_report(&error),
+                        affected: Vec::new(),
+                    })
                 }
                 Source::Gone => {
                     speculated.clear();
