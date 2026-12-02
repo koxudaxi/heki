@@ -527,7 +527,7 @@ def f(n):
 def g(items):
     q = []
     for x in items:
-        q.append(x)
+        q.append(1)
     out = []
     while q:
         out.append(q.pop(0))

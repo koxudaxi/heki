@@ -273,6 +273,108 @@ fn a_copy_hook_of_a_subclass_makes_the_report_heuristic() {
     assert!(stdout.contains("\"certainty\": \"heuristic\""), "{stdout}");
 }
 
+/// `(line, certainty)` of every `MUT119` report.
+fn tiers(diags: &[Value]) -> Vec<(u64, String)> {
+    diags
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT119")
+        .map(|d| {
+            let tier = d["certainty"].as_str().unwrap().to_owned();
+            (d["line"].as_u64().unwrap(), tier)
+        })
+        .collect()
+}
+
+/// A deep copy runs the copy hooks of every object it reaches after the copy is in its `memo`:
+/// an item whose `__deepcopy__` keeps the copy it finds there keeps the appended value readable,
+/// whether `deepcopy` is called through its module or by its own name. A shallow copy runs no
+/// hook of an item, and the items of a `bytearray` are integers.
+const ITEM_HOOKS: &str = r#"import copy
+from copy import deepcopy
+
+REGISTRY = []
+
+
+class Item:
+    def __init__(self, parent):
+        self.parent = parent
+
+    def __deepcopy__(self, memo):
+        new = Item(copy.deepcopy(self.parent, memo))
+        REGISTRY.append(new)
+        return new
+
+
+def run(parent: list[Item], data: bytearray, d: dict):
+    copy.deepcopy(parent).append("registered")
+    copy.copy(parent).append("lost")
+    copy.deepcopy(data).extend(b"c")
+    copy.deepcopy(d).clear()
+    deepcopy(parent).append("registered")
+    deepcopy(data).extend(b"c")
+"#;
+
+/// A project subclass whose `__setstate__` or `__new__` keeps the object rebuilding a copy keeps
+/// the copy of a value of its builtin base; a builtin type no project class derives from does not.
+const REBUILT: &str = r#"import copy
+
+REGISTRY = []
+
+
+class Kept(dict):
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        REGISTRY.append(self)
+
+
+class Interned(set):
+    def __new__(cls, *args):
+        self = super().__new__(cls, *args)
+        REGISTRY.append(self)
+        return self
+
+
+def run(d: dict, s: set, xs: list):
+    copy.copy(d).clear()
+    copy.copy(s).add(1)
+    copy.copy(xs).append(1)
+"#;
+
+#[test]
+fn a_copy_is_exact_only_when_no_hook_handed_the_copy_may_keep_it() {
+    let p = Project::new("mut119_item_hooks");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/items.py", ITEM_HOOKS);
+    let tier = |t: &str| t.to_owned();
+    assert_eq!(
+        tiers(&diagnostics(&p)),
+        [
+            (18, tier("heuristic")),
+            (19, tier("exact")),
+            (20, tier("exact")),
+            (21, tier("heuristic")),
+            (22, tier("heuristic")),
+            (23, tier("exact")),
+        ]
+    );
+    // A plain run leaves out the deep copies whose items may keep the copy.
+    let (_, stdout, _) = p.heki(&["check", "--output-format", "json"]);
+    let plain: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(reported(&plain), at("items.py", &[19, 20, 23]));
+
+    let p = Project::new("mut119_rebuilt");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/rebuilt.py", REBUILT);
+    assert_eq!(
+        tiers(&diagnostics(&p)),
+        [
+            (20, tier("heuristic")),
+            (21, tier("heuristic")),
+            (22, tier("exact")),
+        ]
+    );
+}
+
 /// What other objects are handed: a deep copy whose `memo` the caller passes keeps the copy there,
 /// and a deletion hands its key to the container's `__delitem__`. A property read that a subclass
 /// answers from a class attribute runs no getter heki resolves, directly or through a function

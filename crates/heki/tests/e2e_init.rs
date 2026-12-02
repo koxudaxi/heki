@@ -197,6 +197,69 @@ fn a_dry_run_writes_nothing() {
 }
 
 #[test]
+fn a_dry_run_patch_applied_gives_a_project_that_checks_clean() {
+    let p = Project::new("init_dry_run_patch");
+    p.write("app.py", BLOCKING);
+    let (code, patch, stderr) =
+        p.heki(&["init", "--yes", "--no-recommend", "--baseline", "--dry-run"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(patch.contains("+++ b/heki-baseline.toml\n"), "{patch}");
+    assert!(!p.dir.join("heki-baseline.toml").exists());
+    let mut child = std::process::Command::new("git")
+        .args(["apply", "-"])
+        .current_dir(&p.dir)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(patch.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "{patch}");
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
+fn a_dry_run_without_a_baseline_shows_only_the_configuration() {
+    let p = Project::new("init_dry_run_no_baseline");
+    p.write("app.py", BLOCKING);
+    let (code, stdout, stderr) = p.heki(&[
+        "init",
+        "--yes",
+        "--no-recommend",
+        "--no-baseline",
+        "--dry-run",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("+++ b/heki.toml\n"), "{stdout}");
+    assert!(!stdout.contains("heki-baseline.toml"), "{stdout}");
+}
+
+#[test]
+fn a_dry_run_diffs_a_replaced_baseline_against_the_file() {
+    let p = Project::new("init_dry_run_replaced_baseline");
+    p.write("app.py", BLOCKING);
+    p.write("heki-baseline.toml", "# old baseline\n");
+    let (code, patch, stderr) = p.heki(&[
+        "init",
+        "--yes",
+        "--no-recommend",
+        "--baseline",
+        "--force",
+        "--dry-run",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        patch.contains("--- a/heki-baseline.toml\n+++ b/heki-baseline.toml\n")
+            && patch.contains("-# old baseline\n"),
+        "{patch}"
+    );
+}
+
+#[test]
 fn an_existing_configuration_is_replaced_only_with_force() {
     let p = Project::new("init_existing");
     p.write("heki.toml", "[lint]\nselect = [\"EFF\"]\n");
