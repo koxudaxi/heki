@@ -139,9 +139,9 @@ fn build_thread_pool() -> anyhow::Result<()> {
             Err(work) => std::thread::Builder::new().spawn(work).map(drop),
         }
     });
-    if let Some(threads) = threads_within_limit() {
-        pool = pool.num_threads(threads);
-    }
+    // Zero leaves the size to rayon (`RAYON_NUM_THREADS`, else a thread per CPU), as not
+    // setting it does.
+    pool = pool.num_threads(threads_within_limit().unwrap_or(0));
     #[cfg(feature = "count-alloc")]
     let pool = pool.num_threads(1).use_current_thread();
     pool.build_global()
@@ -155,9 +155,19 @@ fn build_thread_pool() -> anyhow::Result<()> {
 /// threads of 256 MiB and their arenas fill 8 GiB, and the next thread cannot start. `None`
 /// without a limit, or where the analysis threads have the default stack.
 fn threads_within_limit() -> Option<usize> {
-    let stacks = address_space_limit()? / 2 / thread_stack()?;
+    threads_for_limit(address_space_limit(), thread_stack(), requested_threads())
+}
+
+/// [`threads_within_limit`] for a given limit, stack, and requested pool size, so that it runs
+/// on every platform, not only where a limit exists.
+fn threads_for_limit(
+    limit: Option<usize>,
+    stack: Option<usize>,
+    requested: usize,
+) -> Option<usize> {
+    let stacks = limit? / 2 / stack?;
     let room = stacks.saturating_sub(1).max(1);
-    (room < requested_threads()).then_some(room)
+    (room < requested).then_some(room)
 }
 
 /// The size rayon gives the pool: `RAYON_NUM_THREADS`, or a thread per logical CPU.
@@ -184,4 +194,42 @@ fn address_space_limit() -> Option<usize> {
 #[cfg(not(target_os = "linux"))]
 fn address_space_limit() -> Option<usize> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::threads_for_limit;
+
+    /// Small stacks keep every limit within a 32-bit `usize`; only the ratios matter.
+    const STACK: usize = 1 << 20;
+
+    /// A limit that holds `stacks` analysis stacks within its half.
+    const fn limit_for(stacks: usize) -> usize {
+        stacks * 2 * STACK
+    }
+
+    #[test]
+    fn a_limit_on_virtual_memory_caps_the_pool_at_the_stacks_it_holds() {
+        let cases = [
+            // No limit, or analysis threads on the default stack: the pool is not changed.
+            (None, Some(STACK), 24, None),
+            (Some(limit_for(16)), None, 24, None),
+            // Sixteen stacks, and the command's own thread is one of them.
+            (Some(limit_for(16)), Some(STACK), 24, Some(15)),
+            // The limit holds as many stacks as the pool asks for, or more.
+            (Some(limit_for(64)), Some(STACK), 24, None),
+            (Some(limit_for(16)), Some(STACK), 15, None),
+            // Not even two stacks fit: one thread is left.
+            (Some(limit_for(1)), Some(STACK), 24, Some(1)),
+            (Some(0), Some(STACK), 24, Some(1)),
+        ];
+
+        for (limit, stack, requested, expected) in cases {
+            assert_eq!(
+                threads_for_limit(limit, stack, requested),
+                expected,
+                "limit {limit:?}, stack {stack:?}, requested {requested}"
+            );
+        }
+    }
 }
