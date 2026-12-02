@@ -176,7 +176,7 @@ pub fn read_source(path: &Path) -> io::Result<String> {
 
 /// Encode and write a Python source file (nothing is written when the text cannot be encoded).
 pub fn write_source(path: &Path, text: &str) -> io::Result<()> {
-    std::fs::write(path, encode_source(text)?)
+    crate::write_atomically(path, &encode_source(text)?)
 }
 
 #[cfg(test)]

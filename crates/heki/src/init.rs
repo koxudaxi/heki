@@ -422,7 +422,8 @@ struct TextFile {
 }
 
 fn write_text(path: &Path, text: &str) -> Result<()> {
-    std::fs::write(path, text).map_err(|e| failure::unwritable(&shown_path(path), &e))?;
+    heki_ast::write_atomically(path, text.as_bytes())
+        .map_err(|e| failure::unwritable(&shown_path(path), &e))?;
     Ok(())
 }
 
