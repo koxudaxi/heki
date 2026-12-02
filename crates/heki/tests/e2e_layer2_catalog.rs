@@ -358,7 +358,12 @@ fn httpx_requests_wait_for_certain_through_the_default_transport_only() {
                 "httpx.Client.get"
             ),
             d(63, "EFF101", "proxied", "httpx.Client.get"),
-            d(67, "EFF101 [heuristic]", "proxy_unknown", "httpx.Client.get"),
+            d(
+                67,
+                "EFF101 [heuristic]",
+                "proxy_unknown",
+                "httpx.Client.get"
+            ),
             d(74, "EFF101", "reassigned", "httpx.Client.get"),
             d(78, "EFF101", "annotated", "httpx.Client.get"),
             d(86, "EFF101", "through_helper_default", "httpx.Client.get"),

@@ -5318,10 +5318,7 @@ mod tests {
                             return_type: Some(HTTPX_OTHER_TRANSPORT.into()),
                             ..ArgCase::default()
                         },
-                        transport(
-                            HTTPX_LOCAL_CLASSES,
-                            HTTPX_LOCAL_TRANSPORT,
-                        ),
+                        transport(HTTPX_LOCAL_CLASSES, HTTPX_LOCAL_TRANSPORT),
                         ArgCase {
                             passed: true,
                             ..transport(&[], HTTPX_OTHER_TRANSPORT)
