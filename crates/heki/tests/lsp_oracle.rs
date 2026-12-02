@@ -10478,10 +10478,10 @@ fn lsp_range(root: &str, location_uri: &Value, range: &Value) -> Range {
     (file.to_owned(), at(&range["start"]), at(&range["end"]))
 }
 
-/// The latest diagnostics the server published, by file.
+/// The latest diagnostics the server published for the files under `root`, by file.
 fn published(lsp: &Lsp, root: &str) -> BTreeMap<String, Vec<Diag>> {
     let mut by_file = BTreeMap::new();
-    for (u, diags) in &lsp.latest {
+    for (u, diags) in lsp.latest.iter().filter(|(u, _)| u.starts_with(root)) {
         let list: Vec<Diag> = diags
             .iter()
             .map(|d| Diag {
@@ -12439,9 +12439,11 @@ fn completed_facts_files() -> Vec<(&'static str, String)> {
 }
 
 /// Start the server over `files` with `config`, wait for its index, then open every Python file
-/// with its text, one at a time: each is the first analysis of the unchanged text after the
-/// load, which changes nothing (Early Cutoff), not even the module's pass-1 declarations, which
-/// an edit computes from the text as the load does. Returns what did change.
+/// with its text and a comment line after it, one at a time: each is the first analysis of the
+/// file after the load, of a text that means the same, which changes nothing (Early Cutoff), not
+/// even the module's pass-1 declarations, which an edit computes from the text as the load does
+/// (the server only checks a document opened with the text the load analyzed). Returns what
+/// did change.
 fn first_edits_after_load(name: &str, config: &str, files: &[(&str, String)]) -> Vec<String> {
     let p = Project::new(name);
     p.write("pyproject.toml", config);
@@ -12461,7 +12463,10 @@ fn first_edits_after_load(name: &str, config: &str, files: &[(&str, String)]) ->
         .iter()
         .filter(|(rel, _)| rel.ends_with(".py") || rel.ends_with(".pyi"));
     for (n, (rel, text)) in python.enumerate() {
-        lsp.open(&format!("{}/{rel}", uri(&p.dir)), text);
+        lsp.open(
+            &format!("{}/{rel}", uri(&p.dir)),
+            &format!("{text}\n# opened\n"),
+        );
         lsp.opened(n + 1);
         let after = lsp.settle();
         let edited = before["edited_reanalyses"].as_u64().unwrap() + 1;
@@ -12646,8 +12651,11 @@ fn lsp_diagnostics_equal_a_full_check_through_edits_of_a_module_many_import() {
 }
 
 /// The re-analyses an edit queues, side by side or one at a time, publish the same: the server
-/// on one thread and twice on four gives the same diagnostics, in the same order, after each
-/// step.
+/// on one thread and twice on four gives the same diagnostics after each step, the files the
+/// edit affects in the same order, and the edited module as often. The edited module's place
+/// among them is not compared: its delayed change is analyzed when its debounce ends, before or
+/// after the save's analysis of what it affects, whichever the time between the two
+/// notifications makes it (docs/lsp.md, "When the server re-analyzes").
 #[test]
 fn edits_of_a_module_many_import_publish_the_same_on_one_thread_and_on_four() {
     let run = |name: &str, threads: &str| {
@@ -12660,11 +12668,16 @@ fn edits_of_a_module_many_import_publish_the_same_on_one_thread_and_on_four() {
                 s.apply(action);
             }
             s.lsp.settle();
-            let order: Vec<String> = s.lsp.publications[first..]
+            let (edited, affected): (Vec<String>, Vec<String>) = s.lsp.publications[first..]
                 .iter()
                 .map(|u| u.strip_prefix(s.root.as_str()).unwrap().to_owned())
-                .collect();
-            published_after.push((step.name, order, published(&s.lsp, &s.root)));
+                .partition(|file| file == FAN_BASE);
+            published_after.push((
+                step.name,
+                edited.len(),
+                affected,
+                published(&s.lsp, &s.root),
+            ));
         }
         s.lsp.stop(true);
         published_after
@@ -15063,4 +15076,127 @@ fn lsp_diagnostics_equal_a_full_check_for_special_methods_across_modules() {
         .absent(&[("pkg/site.py", "EFF201")]),
     ];
     run_steps(s, &steps);
+}
+
+/// The workspace folders of one session, each a project with its own configuration: `a` keeps
+/// the default severities, `b` makes `EFF101` a warning.
+fn folders_session() -> (Lsp, [(Project, String); 2]) {
+    let util = "def helper():\n    return 1\n";
+    let api = "from pkg.util import helper\n\n\nasync def handler():\n    helper()\n";
+    let a = Project::new("oracle_folder_a");
+    let b = Project::new("oracle_folder_b");
+    b.write(
+        "pyproject.toml",
+        "[tool.heki.lint.severity]\nEFF101 = \"warning\"\n",
+    );
+    for p in [&a, &b] {
+        p.write("pkg/__init__.py", "")
+            .write("pkg/util.py", util)
+            .write("pkg/api.py", api);
+    }
+    let mut lsp = Lsp::start(&a.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "workspaceFolders": [
+                {"uri": uri(&a.dir), "name": "a"},
+                {"uri": uri(&b.dir), "name": "b"},
+            ],
+            "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    let folders = [a, b].map(|p| {
+        let root = format!("{}/", uri(&p.dir));
+        (p, root)
+    });
+    for (_, root) in &folders {
+        for (rel, text) in [("pkg/util.py", util), ("pkg/api.py", api)] {
+            lsp.open(&format!("{root}{rel}"), text);
+        }
+    }
+    (lsp, folders)
+}
+
+/// What the server shows in each folder that differs from `heki check` there.
+fn folder_differences(lsp: &mut Lsp, folders: &[(Project, String)], step: &str) -> Vec<String> {
+    lsp.settle();
+    let mut out = Vec::new();
+    for (p, root) in folders {
+        out.extend(
+            differences(&published(lsp, root), &cli(p))
+                .into_iter()
+                .map(|d| format!("step `{step}`, folder {root}: {d}")),
+        );
+    }
+    out
+}
+
+#[test]
+fn each_workspace_folder_shows_what_heki_check_finds_there() {
+    let (mut lsp, folders) = folders_session();
+    let blocking = "import time\n\n\ndef helper():\n    time.sleep(1)\n";
+    let mut out = folder_differences(&mut lsp, &folders, "initial index");
+    for (i, (p, root)) in folders.iter().enumerate() {
+        p.write("pkg/util.py", blocking);
+        let u = format!("{root}pkg/util.py");
+        lsp.change(&u, 2, blocking);
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": u}, "text": blocking}),
+        );
+        let step = format!("the helper of folder {i} blocks");
+        out.extend(folder_differences(&mut lsp, &folders, &step));
+    }
+    // Each folder reports the call with its own severity.
+    let severities: Vec<u64> = folders
+        .iter()
+        .map(|(_, root)| {
+            lsp.latest[&format!("{root}pkg/api.py")][0]["severity"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(severities, [1, 2]);
+    // A configuration change of one folder reloads that folder only.
+    let (a, a_root) = &folders[0];
+    a.write(
+        "pyproject.toml",
+        "[tool.heki.lint]\nignore = [\"EFF101\"]\n",
+    );
+    lsp.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": format!("{a_root}pyproject.toml"), "type": 2}]}),
+    );
+    out.extend(folder_differences(
+        &mut lsp,
+        &folders,
+        "folder 0 ignores EFF101",
+    ));
+    assert_eq!(
+        lsp.latest[&format!("{a_root}pkg/api.py")],
+        Vec::<Value>::new()
+    );
+    // Without its folder, a file belongs to no project and shows nothing; back, it shows what
+    // `heki check` finds again.
+    let (b, b_root) = &folders[1];
+    let folder_b = json!([{"uri": uri(&b.dir), "name": "b"}]);
+    lsp.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({"event": {"added": [], "removed": folder_b}}),
+    );
+    lsp.settle();
+    assert_eq!(
+        lsp.latest[&format!("{b_root}pkg/api.py")],
+        Vec::<Value>::new()
+    );
+    lsp.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({"event": {"added": folder_b, "removed": []}}),
+    );
+    out.extend(folder_differences(&mut lsp, &folders, "folder 1 is back"));
+    assert!(!lsp.latest[&format!("{b_root}pkg/api.py")].is_empty());
+    lsp.stop(true);
+    assert!(out.is_empty(), "{}", out.join("\n"));
 }

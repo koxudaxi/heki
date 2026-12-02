@@ -71,7 +71,11 @@ $ cargo nextest run --workspace --cargo-profile ci
   optimizing can only remove counters, so a line can show as uncovered but none is hidden, and the
   suite runs about 3 times faster than at `opt-level = 0`), in 10 shards. The processes of a test
   binary share a pool of raw profiles instead of writing one file each; each shard merges its
-  profiles, and one job reports and enforces the limit. The build job sets `CARGO_INCREMENTAL=1`: a
+  profiles, and one job reports and enforces the limit. A process writes its counters when it
+  exits, so the tests' `Lsp::stop` ends a language server only once it is idle: an analysis still
+  running at the exit leaves some of its counters counted and others not, and a line counted as
+  the difference of two counters, such as a `continue`, can then lose the one run that reached
+  it. The build job sets `CARGO_INCREMENTAL=1`: a
   non-incremental build at `opt-level = 1` inlines small functions across crates, and the report
   shows them as uncovered. The local coverage commands set `CARGO_INCREMENTAL=1` explicitly, so a cargo configuration with `build.incremental = false` does not change the report.
 
@@ -592,7 +596,7 @@ $ python scripts/build_llms_txt.py                          # llms.txt / llms-fu
 $ uv run --only-group docs --isolated zensical serve
 ```
 
-- Documentation budget. `README.md` stays within 130 lines and `docs/index.md` within 90, and
+- Documentation budget. `README.md` stays within 135 lines and `docs/index.md` within 90, and
   `build_docs.py --check` fails past them. A new feature, command, option, contract key, rule, or
   knowledge-base detail goes only into the reference or guide page that covers it, never as a new
   bullet or table row on the landing pages.

@@ -813,18 +813,9 @@ The configuration, the baseline, and the CI files that decide this (`pyproject.t
 the audit file shows what suppressions hide, and a weakened configuration or baseline is the
 code owners' to review.
 
-## Stability on the way to 1.0
+## Before 1.0
 
-On the way to 1.0, heki keeps these stable: the exit codes `0`, `1`, and `2`, the exact rules that
-run by default, the format of the Ratchet baseline, the contract tables `write-owners`,
-`read-owners`, `call-owners`, `readonly-returns`, `invalidation`, and `effect-boundaries` with
-`fail = true` and `[lint] fail = [...]`, and the `json`, `sarif`, and `github` output formats, and
-`heki init`: its questions, its options, the files it writes, its exit codes, and its refusal to
-replace a file without `--force`. A change to one of them is listed under "Breaking changes" in
-the release notes. The experimental features can change in any release: `heki recommend`,
-`heki inspect`, `heki skill`, `--generate-prompt`, the keys `heki init` proposes and the Agent
-Skill it installs, and the rules marked experimental
-([Experimental Features](experimental.md) has the list).
+heki is pre-1.0, and any release can change what it reports, its options, and its formats. The release notes list each change, and the changes that need an action from you under "Breaking changes", with the steps. After raising the pinned version, run `heki baseline upgrade` once ([After upgrading heki](adoption.md#after-upgrading-heki)).
 
 ## Rolling out rules
 
