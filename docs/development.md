@@ -29,7 +29,7 @@ $ cargo fmt --all -- --check
 ### Coverage
 
 ```console
-$ cargo llvm-cov --workspace --profile ci-coverage --show-missing-lines --fail-uncovered-lines 3
+$ CARGO_INCREMENTAL=1 cargo llvm-cov --workspace --profile ci-coverage --show-missing-lines --fail-uncovered-lines 3
 ```
 
 - Every line is covered except three that cannot run: the `_ => {}` arms for assignment,
@@ -73,7 +73,7 @@ $ cargo nextest run --workspace --cargo-profile ci
   binary share a pool of raw profiles instead of writing one file each; each shard merges its
   profiles, and one job reports and enforces the limit. The build job sets `CARGO_INCREMENTAL=1`: a
   non-incremental build at `opt-level = 1` inlines small functions across crates, and the report
-  shows them as uncovered. Run a local coverage build with `CARGO_INCREMENTAL` unset or `1`.
+  shows them as uncovered. The local coverage commands set `CARGO_INCREMENTAL=1` explicitly, so a cargo configuration with `build.incremental = false` does not change the report.
 
 ## Every check
 
@@ -84,7 +84,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --profile ci
 # Every line is covered except three parser-rejected arms (Coverage above).
-cargo llvm-cov --workspace --profile ci-coverage --summary-only --fail-uncovered-lines 3
+CARGO_INCREMENTAL=1 cargo llvm-cov --workspace --profile ci-coverage --summary-only --fail-uncovered-lines 3
 # The Soundness lane must not depend on the Advisory lane: no `heki_effect` here.
 cargo tree -p heki_soundness -e normal,build,dev
 cargo run -p heki -- rule --all
