@@ -88,10 +88,14 @@ under "Breaking changes".
 - A catalog call whose argument cases only decide the class of the result (for example
   `httpx.Client(transport=...)`, `shutil.copy(src, dst)`) keeps its effects certain when that
   argument comes from a parameter, so some reports that were heuristic are now exact (#1124, #1110).
-- `EFF101` follows the `__enter__` and `__exit__` that `with` statements run on instances of project
-  classes, as it follows the same methods called directly. A `with` statement in an `async def`
-  whose manager blocks in `__enter__` or `__exit__` is now reported (heuristic tier). Code that was
-  clean before can gain reports (#1120, #1114).
+- Every rule now follows the special methods an operation runs on an instance of a project class (a
+  subscript's `__getitem__`, `__setitem__` or `__delitem__`, a comparison, `in`, a truth test,
+  `len()`, and the `__enter__` and `__exit__` of a `with` block), as the contract rules already did.
+  A `with` statement in an `async def` whose manager blocks in `__enter__` or `__exit__` is now an
+  `EFF101` report (heuristic tier). Heuristic reports of the other rules that follow calls
+  (`MUT107`, `MUT112`, `MUT113`, `MUT115`, `EFF102`, `EFF103`, `EFF106`, `EFF114`, `EFF117`) can
+  appear or name another call path, and `EFF114` no longer reports an `except` clause that re-raises
+  through a context manager whose `__exit__` always raises (#1120, #1162, #1114).
 - `IMP301` no longer counts a dependency whose environment marker is false on every Python
   `project.requires-python` admits (`typing-extensions; python_version < '3.12'` with
   `requires-python = ">=3.12"`) as declared, so it now reports imports of a distribution that only a
@@ -195,9 +199,9 @@ under "Breaking changes".
   and 16,344 heuristic, where 0.14.2 held 19,777, 2,582 and 17,195. 242 are added, 46 of them under
   another function or target than before, 1,100 removed, and 273 change their message or certainty.
   Most of the removed reports are in test files (#1075). The added reports are calls through a name
-  that a test file patches, which production code gets back (#930), and the calls a `with` statement
-  makes (#1120). Calls that were heuristic turn exact in 8 `EFF105` reports (#1124). The corpus has
-  no contracts, so the contract changes above show only on projects that declare them.
+  that a test file patches, which production code gets back (#930), and the special methods
+  operations run (#1120). Calls that were heuristic turn exact in 8 `EFF105` reports (#1124). The
+  corpus has no contracts, so the contract changes above show only on projects that declare them.
 
 ### Fixed
 
