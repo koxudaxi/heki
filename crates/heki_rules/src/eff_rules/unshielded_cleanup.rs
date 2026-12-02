@@ -16,7 +16,7 @@
 //!   where heki does not follow: open, and no report when no call is unshielded.
 
 use crate::eff_rules::recursion_handlers::{
-    Clause, class_named, clause_chain, is_star_clause, type_expression, type_expression_inst,
+    Clause, Takes, class_named, clause_chain, clause_takes, is_star_clause,
 };
 use crate::{CheckContext, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
@@ -26,7 +26,7 @@ use heki_effect::{
     code_kind,
 };
 use heki_ir::walk::FnShape;
-use heki_ir::{BlockId, BuiltinKind, FunctionKind, InstKind, IrFunction, VarId};
+use heki_ir::{BlockId, FunctionKind, InstKind, IrFunction, VarId};
 use heki_kb::ExecEffectKind;
 use rustc_hash::FxHashSet;
 
@@ -59,14 +59,6 @@ impl Cleanup {
     }
 }
 
-/// Whether an `except` clause takes the cancellation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Takes {
-    Yes,
-    No,
-    Unknown,
-}
-
 pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled("EFF118", unit) {
         return;
@@ -79,7 +71,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
             continue;
         }
         let key = CheckContext::key(unit, f);
-        if code_kind::is_test_code(&key.qualname, &unit.input.rel_path, &cx.config.test_files) {
+        if code_kind::is_test_module(&unit.input.rel_path, &cx.config.test_files) {
             continue;
         }
         let cleanups = cleanups_of(f, unit.source, &tcx, cx.decls);
@@ -225,30 +217,16 @@ fn cleanups_of(
     out
 }
 
+/// Whether the clause takes the cancellation: its classes include `BaseException`, a
+/// cancellation class, or the class `anyio.get_cancelled_exc_class()` returns.
 fn takes_cancellation(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
     decls: &ProjectDecls,
     clause: &Clause<'_>,
 ) -> Takes {
-    if clause.types.is_empty() {
-        return Takes::Yes;
-    }
-    // A name the clause reads without an instruction (a parameter) is of no class heki knows.
-    let Some(root) = type_expression(shape.f, clause.test) else {
-        return Takes::Unknown;
-    };
-    let classes: Vec<VarId> = match type_expression_inst(shape.f, clause.test) {
-        Some(InstKind::AllocBuiltin {
-            kind: BuiltinKind::Tuple,
-            elems,
-            ..
-        }) => elems.clone(),
-        _ => vec![root],
-    };
-    let named = |v: VarId| class_named(shape, tcx, decls, clause.test, v);
-    let mut takes = Takes::No;
-    for class in classes {
+    clause_takes(shape, tcx, decls, clause, |class, fqn| {
+        let named = |v: VarId| class_named(shape, tcx, decls, clause.test, v);
         // `except anyio.get_cancelled_exc_class():` names the class the call returns.
         let called = match shape.defining(class).map(|(_, i)| &i.kind) {
             Some(InstKind::Call {
@@ -263,17 +241,16 @@ fn takes_cancellation(
         if called.as_deref() == Some(CANCELLED_CLASS_CALL) {
             return Takes::Yes;
         }
-        match named(class).as_deref() {
-            Some("builtins.BaseException") => return Takes::Yes,
-            Some(fqn) if CANCELLATION_CLASSES.contains(&fqn) => return Takes::Yes,
+        match fqn {
+            Some("builtins.BaseException") => Takes::Yes,
+            Some(fqn) if CANCELLATION_CLASSES.contains(&fqn) => Takes::Yes,
             // A builtin, a class of the project, or a library class that is no cancellation
             // (`OSError`, `httpx.HTTPError`): each is an `Exception`, which the cancellation is
             // not.
-            Some(_) => {}
-            None => takes = Takes::Unknown,
+            Some(_) => Takes::No,
+            None => Takes::Unknown,
         }
-    }
-    takes
+    })
 }
 
 fn report(

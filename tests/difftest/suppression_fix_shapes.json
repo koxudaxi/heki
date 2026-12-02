@@ -1,0 +1,98 @@
+[
+  {
+    "name": "after a continued line",
+    "source": "x = 1 \\\n# heki: ignore[EFF101]\n+ 2\nprint(x)\n",
+    "fixed": "x = 1 \\\n\n+ 2\nprint(x)\n",
+    "old": "x = 1 \\\n+ 2\nprint(x)\n"
+  },
+  {
+    "name": "after a continued line, CRLF",
+    "source": "x = 1 \\\r\n# heki: ignore[EFF101]\r\n+ 2\r\nprint(x)\r\n",
+    "fixed": "x = 1 \\\r\n\r\n+ 2\r\nprint(x)\r\n",
+    "old": "x = 1 \\\r\n+ 2\r\nprint(x)\r\n"
+  },
+  {
+    "name": "after a continued line, CR",
+    "source": "x = 1 \\\r# heki: ignore[EFF101]\r+ 2\rprint(x)\r",
+    "fixed": "x = 1 \\\r\r+ 2\rprint(x)\r",
+    "old": "x = 1 \\\r+ 2\rprint(x)\r"
+  },
+  {
+    "name": "indented, after a continued line",
+    "source": "x = 1 \\\n    # heki: ignore[EFF101]\n+ 2\nprint(x)\n",
+    "fixed": "x = 1 \\\n\n+ 2\nprint(x)\n",
+    "old": "x = 1 \\\n+ 2\nprint(x)\n"
+  },
+  {
+    "name": "inside brackets after a continued line",
+    "source": "x = (1 + \\\n# heki: ignore[EFF101]\n2)\nprint(x)\n",
+    "fixed": "x = (1 + \\\n\n2)\nprint(x)\n"
+  },
+  {
+    "name": "after code on a continued line",
+    "source": "x = 1 + \\\n    2  # heki: ignore[EFF101]\nprint(x)\n",
+    "fixed": "x = 1 + \\\n    2\nprint(x)\n"
+  },
+  {
+    "name": "last line after a continued line",
+    "source": "x = 1 \\\n# heki: ignore[EFF101]\n",
+    "fixed": "x = 1 \\\n\n",
+    "old": "x = 1 \\\n"
+  },
+  {
+    "name": "last line after a continued line, no final break",
+    "source": "x = 1 \\\n# heki: ignore[EFF101]",
+    "fixed": "x = 1 \\\n\n",
+    "old": "x = 1 \\\n"
+  },
+  {
+    "name": "last line after a continued line, CRLF, no final break",
+    "source": "x = 1 \\\r\n# heki: ignore[EFF101]",
+    "fixed": "x = 1 \\\r\n\r\n",
+    "old": "x = 1 \\\r\n"
+  },
+  {
+    "name": "between two continued lines",
+    "source": "x = 1 \\\n# heki: ignore[EFF101]\n+ 2 \\\n+ 3\nprint(x)\n",
+    "fixed": "x = 1 \\\n\n+ 2 \\\n+ 3\nprint(x)\n",
+    "old": "x = 1 \\\n+ 2 \\\n+ 3\nprint(x)\n"
+  },
+  {
+    "name": "two directive lines after a continued line",
+    "source": "x = 1 \\\n# heki: ignore[EFF101]\n# heki: ignore[EFF101]\n+ 2\nprint(x)\n",
+    "fixed": "x = 1 \\\n\n+ 2\nprint(x)\n",
+    "old": "x = 1 \\\n+ 2\nprint(x)\n"
+  },
+  {
+    "name": "after a line holding only a backslash",
+    "source": "if True:\n    x = 1\n    \\\n# heki: ignore[EFF101]\n    print(x)\n",
+    "fixed": "if True:\n    x = 1\n    \\\n\n    print(x)\n"
+  },
+  {
+    "name": "after a blank line after a continued line",
+    "source": "x = 1 \\\n\n# heki: ignore[EFF101]\n+ 2\nprint(x)\n",
+    "fixed": "x = 1 \\\n\n+ 2\nprint(x)\n"
+  },
+  {
+    "name": "after a comment that ends with a backslash",
+    "source": "x = 1  # note \\\n# heki: ignore[EFF101]\n+ 2\nprint(x)\n",
+    "fixed": "x = 1  # note \\\n\n+ 2\nprint(x)\n"
+  },
+  {
+    "name": "first line above an encoding declaration",
+    "source": "# heki: ignore[EFF101]\n#\n# -*- coding: latin-1 -*-\nprint(len('é'))\n",
+    "fixed": "\n#\n# -*- coding: latin-1 -*-\nprint(len('é'))\n",
+    "old": "#\n# -*- coding: latin-1 -*-\nprint(len('é'))\n"
+  },
+  {
+    "name": "second line above an encoding declaration",
+    "source": "#\n# heki: ignore[EFF101]\n# -*- coding: latin-1 -*-\nprint(len('é'))\n",
+    "fixed": "#\n\n# -*- coding: latin-1 -*-\nprint(len('é'))\n",
+    "old": "#\n# -*- coding: latin-1 -*-\nprint(len('é'))\n"
+  },
+  {
+    "name": "a later line",
+    "source": "x = 1\ny = 2\n# heki: ignore[EFF101]\nprint(x)\n",
+    "fixed": "x = 1\ny = 2\nprint(x)\n"
+  }
+]

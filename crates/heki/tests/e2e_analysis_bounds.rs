@@ -8077,8 +8077,13 @@ fn boundary_candidates_of_thousands_of_modules_are_one_pass_over_their_names() {
         "app/net.py",
         "import requests\n\n\ndef get(u):\n    return requests.get(u, timeout=5)\n",
     );
+    // The first function of each module is a coroutine: a wall against blocking calls is proposed
+    // only around code an event loop runs.
     let body: String = (0..3)
-        .map(|j| format!("def f{j}(x):\n    return x + {j}\n\n\n"))
+        .map(|j| {
+            let def = if j == 0 { "async def" } else { "def" };
+            format!("{def} f{j}(x):\n    return x + {j}\n\n\n")
+        })
         .collect();
     for i in 0..modules {
         p.write(&format!("app/p{}/__init__.py", i % packages), "")

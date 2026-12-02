@@ -158,3 +158,6 @@ credentials. A client shared across parties needs all three reset before each pa
 
 ## Fix safety
 No automatic fix.
+
+## Options
+- `lint.relax-slowdown-in-tests` (default `true`): skip test code. Set it to `false` to report here too.
