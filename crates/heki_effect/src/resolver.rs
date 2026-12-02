@@ -13959,6 +13959,21 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// The least type covering `a` and `b` ([`Ty::join`]). A read of a class's name joined with
+    /// a class object of that class (`factory or Base`) is the class object only while the name
+    /// holds the class ([`ProjectDecls::holds_definition`]): the class object covers neither an
+    /// object another binding puts in the name nor one heki cannot name.
+    pub(crate) fn join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        match (a, b) {
+            (Ty::Ref(name), Ty::Class(class)) | (Ty::Class(class), Ty::Ref(name))
+                if name == class && self.project.holds_definition(name, self.asker()) =>
+            {
+                Some(Ty::Class(class.clone()))
+            }
+            _ => a.join(b),
+        }
+    }
+
     /// Instance produced by calling the object `fqn` as the call reaches it (`through`), if
     /// known; `arg` tells what the call passes (for the catalog's argument cases). Through a
     /// project name that may hold another object than its definition, the call gives what

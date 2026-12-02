@@ -1012,6 +1012,13 @@ const EXACT_MADE_ON_A_BRANCH: &str = "import os\nimport time\n\n\ndef _define():
 const EXACT_MADE_LOCAL: &str = "import time\n\n\ndef _define():\n    class Made:\n        def __init__(self):\n            time.sleep(1)\n\n\n_define()\n";
 const EXACT_MADE_USE: &str =
     "from pkg import exact_made\n\n\nasync def serve():\n    exact_made.Made()\n";
+// A value that is either a class object a parameter holds by its type or a read of the class's
+// name: the method called on what it makes is the class's while no module binds the name again.
+const EXACT_JOINED: &str =
+    "import time\n\n\nclass Base:\n    def method(self):\n        time.sleep(1)\n";
+const EXACT_JOINED_USE: &str = "from pkg.exact_joined import Base\n\n\nasync def serve(factory: type[Base] | None = None):\n    cls = factory or Base\n    cls().method()\n";
+const EXACT_JOINED_PATCH: &str = "def make():\n    return object\n";
+const EXACT_JOINED_PATCH_STORES: &str = "from pkg import exact_joined\n\n\ndef make():\n    return object\n\n\nexact_joined.Base = make()\n";
 // The base's method gets decorators: `typing.final` returns the method it is handed, and a
 // decorator outside the ones heki knows may replace it, also one named `final` that another
 // library defines.
@@ -1832,7 +1839,8 @@ fn steps_kept_values() -> Vec<Step> {
 /// (`EffectSummary::must_exec`, compared by Early Cutoff), and every binding of the name called
 /// that may be its last in the module or class body of another file, a star import after the
 /// definition included, which binds what the module it imports defines
-/// (`ProjectDecls::name_holds`), also for the class of an instance made through the name.
+/// (`ProjectDecls::name_holds`), also for the class of an instance made through the name and
+/// for a class object joined with a read of the class's name (`TypeCtx::join`).
 fn steps_exact_effects() -> Vec<Step> {
     vec![
         Step::new(
@@ -2106,6 +2114,28 @@ fn steps_exact_effects() -> Vec<Step> {
         )
         .present(&[("pkg/exact_use.py", "EFF101")])
         .absent(&[("pkg/exact_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "a class object joined with a read of the class's name is called",
+            vec![
+                Action::Create("pkg/exact_joined.py", EXACT_JOINED.to_owned()),
+                Action::Create("pkg/exact_joined_use.py", EXACT_JOINED_USE.to_owned()),
+                Action::Create("pkg/exact_joined_patch.py", EXACT_JOINED_PATCH.to_owned()),
+            ],
+        )
+        .present(&[("pkg/exact_joined_use.py", "EFF101")]),
+        Step::new(
+            "another module binds the class's name again",
+            vec![save("pkg/exact_joined_patch.py", EXACT_JOINED_PATCH_STORES)],
+        )
+        .absent(&[
+            ("pkg/exact_joined_use.py", "EFF101"),
+            ("pkg/exact_joined_use.py", "EFF101 [heuristic]"),
+        ]),
+        Step::new(
+            "it stops binding the name",
+            vec![save("pkg/exact_joined_patch.py", EXACT_JOINED_PATCH)],
+        )
+        .present(&[("pkg/exact_joined_use.py", "EFF101")]),
     ]
 }
 
