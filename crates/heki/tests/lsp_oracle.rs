@@ -1235,6 +1235,12 @@ const LOCKED_LIST_RUN: &str =
 // A thread class, and its subclass in another module whose `run` calls the appending function.
 const LOCKED_LIST_BASE: &str = "import threading\n\n\nclass Worker(threading.Thread):\n    pass\n";
 const LOCKED_LIST_FEED: &str = "from pkg.locked_list import add\nfrom pkg.locked_list_base import Worker\n\n\nclass Feeder(Worker):\n    def run(self):\n        add(\"fed\")\n";
+// A base class's method writing a timer, a subclass in another module calling it holding its
+// lock and writing the timer holding it on a timer thread, and a sibling subclass in a third
+// module calling it without a lock.
+const TIMER_BASE: &str = "class Base:\n    def __init__(self):\n        self._timer = None\n\n    def _clear(self):\n        self._timer = None\n";
+const TIMER_THREAD: &str = "import threading\n\nfrom pkg.timer_base import Base\n\n\nclass ThreadTimer(Base):\n    def __init__(self):\n        super().__init__()\n        self._lock = threading.Lock()\n\n    def update(self):\n        with self._lock:\n            self._clear()\n            self._timer = threading.Timer(1.0, self._fired)\n            self._timer.start()\n\n    def _fired(self):\n        with self._lock:\n            self._timer = None\n";
+const TIMER_LOOP: &str = "from pkg.timer_base import Base\n\n\nclass LoopTimer(Base):\n    async def update(self):\n        self._clear()\n";
 
 // A `finally` body awaiting a helper in another module that sleeps (`EFF118`), and a third module
 // calling the function holding the cleanup.
@@ -8436,7 +8442,9 @@ fn steps_eff115() -> Vec<Step> {
 /// list cleared without the lock is reported comes from a third module, which starts or stops
 /// running the locked writer on a thread: neither the writer nor the guarded states change. It
 /// also comes from a thread class's subclass whose `run` calls the writer, and from the base
-/// class in a module of its own, which stops or starts being a thread class.
+/// class in a module of its own, which stops or starts being a thread class. Whether a base
+/// class's method is reported comes from the subclass's module, whose calls of it hold the lock
+/// or not, and from the sibling subclass's module, where a class derives from both or not.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -8454,6 +8462,14 @@ fn steps_eff117() -> Vec<Step> {
         LOCKED_LIST_RUN.replace(
             "    add(line)\n",
             "    threading.Thread(target=add, args=(line,)).start()\n",
+        )
+    );
+    let stopped = format!("{TIMER_THREAD}\n    def stop(self):\n        self._clear()\n");
+    let both = format!(
+        "{}\n\nclass Both(LoopTimer, ThreadTimer):\n    pass\n",
+        TIMER_LOOP.replace(
+            "from pkg.timer_base import Base\n",
+            "from pkg.timer_base import Base\nfrom pkg.timer_thread import ThreadTimer\n",
         )
     );
     vec![
@@ -8542,6 +8558,35 @@ fn steps_eff117() -> Vec<Step> {
             vec![save("pkg/locked_list_feed.py", &unfed)],
         )
         .absent(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "a subclass calls a base method holding its lock and a sibling calls it without one",
+            vec![
+                Action::Create("pkg/timer_base.py", TIMER_BASE.to_owned()),
+                Action::Create("pkg/timer_thread.py", TIMER_THREAD.to_owned()),
+                Action::Create("pkg/timer_loop.py", TIMER_LOOP.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/timer_base.py", "EFF117")]),
+        Step::new(
+            "the subclass also calls the method without its lock",
+            vec![save("pkg/timer_thread.py", &stopped)],
+        )
+        .present(&[("pkg/timer_base.py", "EFF117")]),
+        Step::new(
+            "it calls the method only holding its lock again",
+            vec![save("pkg/timer_thread.py", TIMER_THREAD)],
+        )
+        .absent(&[("pkg/timer_base.py", "EFF117")]),
+        Step::new(
+            "a class in the sibling's module derives from both subclasses",
+            vec![save("pkg/timer_loop.py", &both)],
+        )
+        .present(&[("pkg/timer_base.py", "EFF117")]),
+        Step::new(
+            "the class deriving from both is gone",
+            vec![save("pkg/timer_loop.py", TIMER_LOOP)],
+        )
+        .absent(&[("pkg/timer_base.py", "EFF117")]),
     ]
 }
 

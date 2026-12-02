@@ -865,3 +865,192 @@ fn a_process_pool_runs_no_thread_entry() {
         "{diags:#?}"
     );
 }
+
+/// A base class whose methods write a timer, a subclass calling them holding its lock and
+/// writing the timer holding it on a timer thread, and a sibling subclass that has neither.
+const TIMERS: &str = r#"import asyncio
+import threading
+
+
+class Base:
+    def __init__(self) -> None:
+        self._timer: threading.Timer | asyncio.TimerHandle | None = None
+
+    def _clear_timer(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _clear_all(self) -> None:
+        self._drop()
+
+    def _drop(self) -> None:
+        self._timer = None
+"#;
+
+const THREAD_GROUPER: &str = r#"import threading
+
+from pkg.timers import Base
+
+
+class ThreadGrouper(Base):
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+
+    def update(self) -> None:
+        with self._lock:
+            self._clear_timer()
+            self._clear_all()
+            self._timer = threading.Timer(1.0, self._fired)
+            self._timer.start()
+
+    def _fired(self) -> None:
+        with self._lock:
+            self._timer = None
+"#;
+
+const LOOP_GROUPER: &str = r#"import asyncio
+
+from pkg.timers import Base
+
+
+class LoopGrouper(Base):
+    async def update(self) -> None:
+        self._clear_timer()
+        self._clear_all()
+        self._timer = asyncio.get_running_loop().call_later(1.0, self._clear_timer)
+"#;
+
+/// The `EFF117` reports of the timer project, with `edit` applied to its modules: the path,
+/// the line, and the reported function with the line's text.
+fn timer_reports(name: &str, edit: impl Fn(&str, &str) -> String) -> Vec<(String, u64, String)> {
+    let p = Project::new(name);
+    p.write("pkg/__init__.py", "");
+    let mut sources = Vec::new();
+    for (path, source) in [
+        ("pkg/timers.py", TIMERS),
+        ("pkg/thread_grouper.py", THREAD_GROUPER),
+        ("pkg/loop_grouper.py", LOOP_GROUPER),
+    ] {
+        let edited = edit(path, source);
+        p.write(path, &edited);
+        sources.push((path, edited));
+    }
+    let diags = diagnostics(&p, SELECT);
+    found(&diags)
+        .into_iter()
+        .map(|(path, line, qualname, _)| {
+            let source = &sources.iter().find(|(p, _)| *p == path).unwrap().1;
+            let text = source.lines().nth(line as usize - 1).unwrap().trim();
+            (path, line, format!("{qualname}: {text}"))
+        })
+        .collect()
+}
+
+/// The subclass's calls of the base methods without its lock.
+const STOP_UNLOCKED: &str = "
+    def stop(self) -> None:
+        self._clear_timer()
+        self._clear_all()
+";
+
+/// Calls of the base methods on a receiver other than `self`.
+const FLUSH: &str = "
+
+def flush(grouper: Base) -> None:
+    grouper._clear_timer()
+    grouper._clear_all()
+";
+
+/// A class deriving from both subclasses.
+const BOTH: &str = "
+
+class Both(LoopGrouper, ThreadGrouper):
+    pass
+";
+
+/// A thread of the base class writing the timer holding a lock of the base's module.
+const BASE_THREAD: &str = "
+    def watch(self) -> None:
+        threading.Thread(target=self._tick).start()
+
+    def _tick(self) -> None:
+        with _guard:
+            self._timer = None
+";
+
+#[test]
+fn a_base_method_whose_calls_on_a_subclass_hold_its_lock_is_not_reported_for_a_sibling() {
+    let line = |source: &str, text: &str| {
+        let at = source.lines().position(|l| l == text);
+        at.unwrap_or_else(|| panic!("{text}")) as u64 + 1
+    };
+    let writes = |source: &str| {
+        vec![
+            (
+                "pkg/timers.py".to_owned(),
+                line(source, "            self._timer = None"),
+                "Base._clear_timer: self._timer = None".to_owned(),
+            ),
+            (
+                "pkg/timers.py".to_owned(),
+                line(source, "        self._timer = None"),
+                "Base._drop: self._timer = None".to_owned(),
+            ),
+        ]
+    };
+    let only = |module: &'static str, change: fn(&str) -> String| {
+        move |path: &str, source: &str| {
+            if path == module {
+                change(source)
+            } else {
+                source.to_owned()
+            }
+        }
+    };
+    // Every call that may run the base methods on a `ThreadGrouper` holds its lock, also the
+    // call of the helper one call further down; the sibling's calls never run on one.
+    assert_eq!(timer_reports("eff117_timers", |_, s| s.to_owned()), vec![]);
+    // The subclass also calls them without the lock.
+    let stop = only("pkg/thread_grouper.py", |s| format!("{s}{STOP_UNLOCKED}"));
+    assert_eq!(timer_reports("eff117_timers_stop", stop), writes(TIMERS));
+    // A call on a receiver other than `self` may run them on any instance.
+    let flush = only("pkg/loop_grouper.py", |s| format!("{s}{FLUSH}"));
+    assert_eq!(timer_reports("eff117_timers_flush", flush), writes(TIMERS));
+    // A class deriving from both makes the sibling's calls run on a `ThreadGrouper` too.
+    let both = only("pkg/loop_grouper.py", |s| {
+        let import = "from pkg.thread_grouper import ThreadGrouper\nfrom pkg.timers import Base\n";
+        format!("{s}{BOTH}").replace("from pkg.timers import Base\n", import)
+    });
+    assert_eq!(timer_reports("eff117_timers_both", both), writes(TIMERS));
+    // The subclass never calls them: nothing shows how they run on its instances.
+    let uncalled = only("pkg/thread_grouper.py", |s| {
+        s.replace(
+            "            self._clear_timer()\n            self._clear_all()\n",
+            "",
+        )
+    });
+    assert_eq!(
+        timer_reports("eff117_timers_uncalled", uncalled),
+        writes(TIMERS)
+    );
+    // A guarding write of the base class itself meets the writes on every instance, the
+    // sibling's own write too.
+    let base_guard = |s: &str| {
+        let guarded = "import threading\n\n_guard = threading.Lock()\n";
+        format!("{s}{BASE_THREAD}").replace("import threading\n", guarded)
+    };
+    let base_thread = only("pkg/timers.py", base_guard);
+    let sibling = (
+        "pkg/loop_grouper.py".to_owned(),
+        line(LOOP_GROUPER, "        self._timer = asyncio.get_running_loop().call_later(1.0, self._clear_timer)"),
+        "LoopGrouper.update: self._timer = asyncio.get_running_loop().call_later(1.0, self._clear_timer)".to_owned(),
+    );
+    let mut expected = vec![sibling];
+    expected.extend(writes(&base_guard(TIMERS)));
+    assert_eq!(
+        timer_reports("eff117_timers_base_thread", base_thread),
+        expected
+    );
+}
