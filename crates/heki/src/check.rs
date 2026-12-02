@@ -31,7 +31,7 @@ use heki_rules::{
     fold_root_causes, recommend,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -1238,13 +1238,32 @@ fn recording(args: &CheckArgs) -> &'static str {
     }
 }
 
+/// The files of a run that do not parse or decode, by their baseline paths.
+struct Unparsed(FxHashSet<String>);
+
+impl Unparsed {
+    fn of(errors: &[FileError], key_path: &dyn Fn(&Path) -> String) -> Self {
+        let reported = errors.iter().filter(|e| e.kind.is_report());
+        Self(reported.map(|e| key_path(&e.path)).collect())
+    }
+
+    /// Whether the entry `key` waits for a run that reads its file: an entry of a file that
+    /// does not parse, other than the one of its own report, holds reports no run sees until
+    /// the file parses again.
+    fn waits(&self, key: &BaselineKey) -> bool {
+        key.rule_code != INVALID_SYNTAX && self.0.contains(&key.path)
+    }
+}
+
 /// Whether `heki baseline upgrade` may rewrite `baseline`, recorded at `path`, from the run over
-/// `project`: an older heki wrote it, or it does not say, and the run covers the whole project
-/// (the upgraded file names this heki as the writer of every entry).
+/// `project`: an older heki wrote it, or it does not say, the run covers the whole project, and
+/// no entry waits for a file that does not parse (`unparsed`). The upgraded file names this heki
+/// as the writer of every entry, so it holds no entry the run did not see.
 fn upgradable<T, C>(
     path: &Path,
     baseline: &RatchetBaseline,
     project: &Project<T, C>,
+    unparsed: &Unparsed,
 ) -> Result<()> {
     if let Some(writer) = baseline.written_by.filter(|_| !baseline.upgradable()) {
         return Err(Problem::new(format!(
@@ -1261,6 +1280,22 @@ fn upgradable<T, C>(
             "`heki baseline upgrade` covers the whole project, and the paths of this run leave files out",
         )
         .help("run it from the project root without paths")
+        .docs(Docs::Baselines)
+        .into());
+    }
+    let waiting: BTreeSet<&str> = (baseline.counts.keys())
+        .filter(|key| unparsed.waits(key))
+        .map(|key| key.path.as_str())
+        .collect();
+    if !waiting.is_empty() {
+        let files: Vec<String> = waiting.iter().map(|f| format!("`{f}`")).collect();
+        return Err(Problem::new(format!(
+            "baseline `{}` has entries in {} file(s) that do not parse or decode: {}",
+            shown_text(path),
+            waiting.len(),
+            files.join(", ")
+        ))
+        .help("`heki baseline upgrade` upgrades the entries of the files it analyzes: repair these files, which `heki check` reports as `invalid-syntax`, and run it again")
         .docs(Docs::Baselines)
         .into());
     }
@@ -1465,9 +1500,10 @@ fn report(
     let not_shown = (touched)
         .filter(|_| recorded.is_none())
         .map_or(0, |t| t.failing_not_shown(&diags, fail_on));
+    let unparsed = Unparsed::of(&project.errors, &key_path);
     let upgrade = match (&baseline_path, &recorded) {
         (Some(bp), Some(recorded)) if args.upgrade_baseline => {
-            upgradable(bp, recorded, project)?;
+            upgradable(bp, recorded, project, &unparsed)?;
             // A report withheld because `lint.heuristic` is off still matches its entry.
             let reports: Vec<Diagnostic> = (diags.iter().chain(&analyzed.found.withheld))
                 .cloned()
@@ -1577,16 +1613,11 @@ fn report(
         // group it reports that a kept entry holds is that entry's: the entry may hold modules
         // the run does not see, so it stays and the group is not counted beside it.
         let run = analyzed.rules_run();
-        let unparsed: FxHashSet<String> = (project.errors.iter())
-            .filter(|e| e.kind.is_report())
-            .map(|e| key_path(&e.path))
-            .collect();
-        // The other entries of a file that does not parse wait for a run that reads it: a
-        // syntax error while recording loses no entry.
+        // A syntax error while recording loses no entry.
         let decided = |key: &BaselineKey| {
             covered(key)
                 && run.runs_entry_rule(key, &project.entry_files(key).0)
-                && (key.rule_code == INVALID_SYNTAX || !unparsed.contains(&key.path))
+                && !unparsed.waits(key)
         };
         let kept: Vec<(&BaselineKey, Tally)> = (left_to_own_code.into_iter())
             .filter(|(key, left)| !decided(key) && left.count > 0)

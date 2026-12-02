@@ -606,7 +606,7 @@ fn file_errors_say_what_to_do_with_the_file() {
     assert!(
         stdout.contains(
             "b.py:1:1: invalid-syntax [error] the file is not text in its encoding: stream did not contain valid UTF-8\n"
-        ) && stdout.contains("  = help: save the file as UTF-8 text, or exclude it with `extend-exclude`\n"),
+        ) && stdout.contains("  = help: save the file as UTF-8 text and change or remove an encoding declaration (`# -*- coding: ... -*-`) that names another encoding, or exclude the file with `extend-exclude`\n"),
         "{stdout}"
     );
 }

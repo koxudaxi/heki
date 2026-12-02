@@ -300,9 +300,9 @@ impl State {
 
     /// Index folder `i` (again, when its configuration or an ignore file changed), then publish
     /// the diagnostics of the files it showed or has now: open documents, files published
-    /// before, and, when it is indexed again, every file that entered its project (as a created
-    /// file's are). Returns the number of indexed files (`None`: the configuration is invalid;
-    /// nothing in the folder is analyzed).
+    /// before, the files that do not parse or decode, and, when it is indexed again, every file
+    /// that entered its project (as a created file's are). Returns the number of indexed files
+    /// (`None`: the configuration is invalid; nothing in the folder is analyzed).
     fn load(&mut self, i: usize) -> (Vec<Publish>, Vec<String>, Option<usize>) {
         let shown_before: BTreeSet<PathBuf> = (self.shown_files())
             .filter(|p| owner(&self.folders, p) == Some(i))
@@ -342,13 +342,20 @@ impl State {
         let folder = &mut self.folders[i];
         folder.included = folder.included_config_files();
         folder.pending.clear();
-        let (workspace, errors) = match loaded {
+        let (workspace, errors, reported) = match loaded {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
                 // A file that does not parse or decode is a report of its own
-                // (`Workspace::diagnose`).
-                let failed = errors.iter().filter(|e| !e.kind.is_report());
-                (Some(ws), failed.map(ToString::to_string).collect())
+                // (`Workspace::diagnose`), published with the others: only a failed read is
+                // logged.
+                let (reported, failed): (Vec<FileError>, Vec<FileError>) =
+                    errors.into_iter().partition(|e| e.kind.is_report());
+                let reported = reported.into_iter().map(|e| e.path).collect();
+                (
+                    Some(ws),
+                    failed.iter().map(ToString::to_string).collect(),
+                    reported,
+                )
             }
             Err(e) => {
                 folder.baseline = e.baseline_path();
@@ -359,7 +366,7 @@ impl State {
                     &heki_diagnostics::Stylesheet::plain(),
                     &heki_diagnostics::file_line,
                 );
-                (None, vec![text.trim_end().to_owned()])
+                (None, vec![text.trim_end().to_owned()], Vec::new())
             }
         };
         let indexed = workspace.as_ref().map(|ws| ws.stats().indexed_files);
@@ -373,6 +380,10 @@ impl State {
         self.folders[i].workspace = workspace;
         let mut files = shown_before;
         files.extend(entered);
+        let reported: Vec<PathBuf> = (reported.into_iter())
+            .filter(|p| owner(&self.folders, p) == Some(i))
+            .collect();
+        files.extend(reported);
         let now_shown: Vec<PathBuf> = (self.shown_files())
             .filter(|p| owner(&self.folders, p).is_none_or(|o| o == i))
             .cloned()

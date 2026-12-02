@@ -1292,8 +1292,9 @@ impl FileError {
             FileErrorKind::Syntax => {
                 "fix the syntax error, or exclude the file with `extend-exclude`"
             }
+            // Saved as UTF-8, a file still decodes as its encoding declaration says.
             FileErrorKind::Undecodable => {
-                "save the file as UTF-8 text, or exclude it with `extend-exclude`"
+                "save the file as UTF-8 text and change or remove an encoding declaration (`# -*- coding: ... -*-`) that names another encoding, or exclude the file with `extend-exclude`"
             }
             FileErrorKind::Unreadable | FileErrorKind::ChangedWhileFixing => return None,
         };

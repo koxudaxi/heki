@@ -264,6 +264,41 @@ fn lsp_alias_and_files_outside_the_project() {
     lsp.stop(false);
 }
 
+#[test]
+fn lsp_first_load_publishes_files_that_do_not_parse_or_decode() {
+    let p = Project::new("lsp_first_load_reports");
+    p.write("pyproject.toml", "[tool.heki]\nbaseline = \"base.toml\"\n")
+        .write("a.py", "def f(:\n")
+        .write("held.py", "def g(:\n")
+        .write(
+            "base.toml",
+            "version = 5\nentries = [\n  { rule_code = \"invalid-syntax\", path = \"held.py\", target = \"\" },\n]\n",
+        );
+    std::fs::write(p.dir.join("b.py"), b"x = '\xff'\n").unwrap();
+    let mut lsp = Lsp::start(&p.dir, &["lsp"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    // No document is open: the reports come from the first load, against the baseline, which
+    // holds the one of `held.py`.
+    lsp.diagnostics(&uri(&p.dir.join("a.py")), |d| {
+        codes(d) == ["invalid-syntax"]
+    });
+    let diags = lsp.diagnostics(&uri(&p.dir.join("b.py")), |d| {
+        codes(d) == ["invalid-syntax"]
+    });
+    assert!(
+        diags[0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("not text in its encoding")),
+        "{diags:?}"
+    );
+    lsp.diagnostics(&uri(&p.dir.join("held.py")), <[Value]>::is_empty);
+    lsp.stop(true);
+}
+
 const UNSAVED: &str = "from functools import cached_property\n\n\nclass Box:\n    def __init__(self):\n        self.items = []\n        self._setup()\n\n    def _setup(self):\n        self.items.append(0)\n\n    @cached_property\n    def total(self):\n        return len(self.items)\n\n    def add(self, x):\n        self.items.append(x)\n\n\ndef build(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
 
 #[test]
