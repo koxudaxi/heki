@@ -1273,6 +1273,36 @@ fn an_implementation_in_test_code_is_a_candidate_only_for_test_code() {
     );
 }
 
+/// A production class whose base a test file defines implements a protocol on its own for
+/// production code, which does not see the base: a call there runs it.
+#[test]
+fn a_production_implementer_under_a_test_base_is_one_for_production_code() {
+    check_marks_in(
+        "test_base_implementer",
+        TEST_IMPLEMENTERS_CONFIG,
+        &[
+            (
+                "pkg/store.py",
+                "from typing import Protocol\n\n\nclass Reader(Protocol):\n    def read(self) -> None: ...\n",
+            ),
+            (
+                "pkg/real.py",
+                "import time\n\nfrom tests.base import FakeReader\n\n\nclass RealReader(FakeReader):\n    def read(self) -> None:\n        time.sleep(0.01)\n",
+            ),
+            (
+                "pkg/api.py",
+                "from pkg.store import Reader\n\n\nasync def run(reader: Reader) -> None:\n    reader.read()  # EFF101 [heuristic]\n",
+            ),
+            ("tests/__init__.py", ""),
+            (
+                "tests/base.py",
+                "class FakeReader:\n    def read(self) -> None:\n        pass\n",
+            ),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// Calls that keep their candidates: unpacking with `*`, or with `**` a mapping the function does
 /// not build, may pass what a candidate takes, no candidate can take the call, a candidate's
 /// parameters or the receiver it binds (a static method on one path and a plain one on the
