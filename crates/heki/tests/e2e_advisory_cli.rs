@@ -112,11 +112,18 @@ fn target_version_defaults_to_the_lower_bound_of_requires_python() {
     );
     assert!(!as_py311(&["--config", "cfg/pyproject.toml"]));
     assert!(as_py311(&["--config", "cfg/custom.toml"]));
-    // A malformed `requires-python` (or project `pyproject.toml`) only loses the bound.
+    // A malformed `requires-python` value only loses the bound.
     p.write("cfg/pyproject.toml", "[project]\nrequires-python = 311\n");
     assert!(!as_py311(&["--config", "cfg/pyproject.toml"]));
-    pyproject("[project\n", "");
-    assert!(!as_py311(&["--config", "cfg/custom.toml"]));
+    // A project `pyproject.toml` that is not valid TOML is an error even when another
+    // configuration is active.
+    p.write("pyproject.toml", "[project\n");
+    let (code, stdout, stderr) = p.check(&["--config", "cfg/custom.toml"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.starts_with("error: pyproject.toml:1:9: the configuration file is not valid TOML: "),
+        "{stderr}"
+    );
 }
 
 #[test]

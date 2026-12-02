@@ -58,7 +58,11 @@ The file's name decides, as Ruff reads `pyproject.toml` and `ruff.toml`:
   holds the same keys at its top level, without the `tool.heki` prefix (`[lint]`,
   `[[ecosystem]]`).
 
-heki never ignores a setting. These are configuration errors (exit code 2):
+heki never ignores a setting of the file it reads. A `[tool.heki]` table in the project's
+`pyproject.toml` is not read when the settings come from `heki.toml`, `.heki.toml`, or a `--config`
+file, so nothing in it is checked, but the rest of that `pyproject.toml` still gives the default
+target version and the source roots; a `pyproject.toml` that is not valid TOML is a configuration
+error (exit code 2) in that case too. These are configuration errors (exit code 2):
 
 - an unknown key in any of heki's tables;
 - a `[tool.heki]` table in a file that is not named `pyproject.toml`;
