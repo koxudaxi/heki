@@ -2,7 +2,7 @@
 //! suppressions -> fixes -> Ratchet baseline -> output. Exit codes: 0 nothing that fails the run,
 //! 1 a report at the `fail-on` severity (an error by default; with a baseline, only regressions
 //! are reported), a baseline update refused, or pending `--diff` changes, 2 configuration / I/O /
-//! unknown rule / syntax errors.
+//! unknown rule errors.
 
 use crate::cache::{Cache, Command, Findings, Key};
 use crate::failure;

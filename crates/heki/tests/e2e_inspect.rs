@@ -252,18 +252,82 @@ fn a_symbol_naming_no_single_function_exits_2_with_an_error_object() {
     );
 }
 
+/// A file that does not parse is named on stderr by its `invalid-syntax` report, as `heki check`
+/// prints it, and the functions of the other files are inspected as without it: the report says
+/// it is incomplete, and the run exits with 0.
 #[test]
 fn a_file_that_does_not_parse_leaves_the_report_incomplete() {
     let p = users_project("inspect_incomplete");
     p.write("pkg/broken.py", "def f(:\n");
+    let report = "pkg/broken.py:1:7: invalid-syntax [error] syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error, or exclude the file with `extend-exclude`\n";
     let (code, v, err) = inspect(&p, &["fetch"]);
-    assert_eq!(code, 2);
+    assert_eq!(code, 0, "{err}");
     assert_eq!(v["complete"], false);
     assert_eq!(v["errors"].as_array().unwrap().len(), 1);
-    assert!(err.contains("pkg/broken.py"), "{err}");
+    assert!(
+        err.contains(report) && !err.lines().any(|l| l.starts_with("error: ")),
+        "{err}"
+    );
+    let (code, out, err) = p.heki(&["inspect", "fetch"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("pkg/broken.py:1:7: syntax error"), "{out}");
+    assert!(err.contains(report), "{err}");
     let (code, v, _) = inspect(&p, &["nothing"]);
     assert_eq!(code, 2);
+    assert_eq!(v["error"]["kind"], "unknown");
     assert_eq!(v["error"]["errors"].as_array().unwrap().len(), 1);
+}
+
+/// A symbol whose function would be in a file that does not parse names no function heki sees:
+/// it says so, and the run exits with 2. A name is in the module of the longest module it starts
+/// with, so a module below a package that does not parse is still searched.
+#[test]
+fn a_function_in_a_file_that_does_not_parse_is_an_error_that_says_so() {
+    let p = users_project("inspect_unparsed_function");
+    p.write("pkg/broken.py", "def f(:\n");
+    let message = "`pkg/broken.py` does not parse: heki sees none of its functions";
+    for symbol in [
+        "pkg.broken.f",
+        "pkg.broken",
+        "pkg/broken.py::f",
+        "pkg/broken.py:1",
+    ] {
+        let (code, v, err) = inspect(&p, &[symbol]);
+        assert_eq!(code, 2, "{symbol}: {err}");
+        assert_eq!(v["error"]["kind"], "invalid_syntax", "{symbol}");
+        assert_eq!(v["error"]["message"], message, "{symbol}");
+        assert_eq!(v["error"]["errors"].as_array().unwrap().len(), 1);
+        assert!(
+            err.contains("pkg/broken.py:1:7: invalid-syntax [error]")
+                && err.contains(&format!("error: {message}\n  = help: fix the file as its `invalid-syntax` report says: heki inspects its functions once it parses\n")),
+            "{symbol}: {err}"
+        );
+    }
+    // A sibling module and one below a package that does not parse are other modules.
+    p.write("pkg/__init__.py", "def g(:\n");
+    let (code, v, _) = inspect(&p, &["pkg.users.nothing"]);
+    assert_eq!(
+        (code, &v["error"]["kind"]),
+        (2, &serde_json::json!("unknown"))
+    );
+    let (code, v, _) = inspect(&p, &["pkg.nothing"]);
+    assert_eq!(code, 2);
+    assert_eq!(
+        v["error"]["message"],
+        "`pkg/__init__.py` does not parse: heki sees none of its functions"
+    );
+    let (code, v, err) = inspect(&p, &["pkg.users.fetch"]);
+    assert_eq!(
+        (code, &v["complete"]),
+        (0, &serde_json::json!(false)),
+        "{err}"
+    );
+    // A path to no file of the project is still outside it.
+    let (code, v, _) = inspect(&p, &["pkg/missing.py::f"]);
+    assert_eq!(
+        (code, &v["error"]["kind"]),
+        (2, &serde_json::json!("outside_project"))
+    );
 }
 
 #[test]
@@ -1988,7 +2052,7 @@ fn symbols_on_standard_input_that_name_no_function_are_their_error_objects() {
     assert!(out.contains("\"kind\": \"invalid\""), "{out}");
     assert!(!err.contains("pkg/broken.py"), "{err}");
     let (code, entries) = inspect_each_json(&p, "fetch\n", &[]);
-    assert_eq!((code, entries[0]["complete"].as_bool()), (2, Some(false)));
+    assert_eq!((code, entries[0]["complete"].as_bool()), (0, Some(false)));
 }
 
 const MORE: &str = r#"import copy
@@ -2382,10 +2446,11 @@ fn the_text_form_shows_every_kind_of_fact() {
         "MUT112",
     ]);
     has(&out, "m.Model.name");
+    // The report names a file that does not parse, and the run exits as without it.
     owned.write("broken.py", "def f(:\n");
     let (code, out, _) = owned.heki(&["inspect", "--heuristic", "other.nothing"]);
-    assert_eq!(code, 2);
-    has(&out, "error: ");
+    assert_eq!(code, 0);
+    has(&out, "error: broken.py:1:7: syntax error: ");
     let users = users_project("inspect_text_unknown");
     users.write("pkg/calls.py", "from pkg.users import fetch\n\n\ndef far(u):\n    return fetch(u)\n\n\ndef vague(x):\n    return x.thing()\n");
     let (_, out, _) = users.heki(&["inspect", "--heuristic", "pkg.calls.vague"]);

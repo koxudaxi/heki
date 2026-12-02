@@ -489,6 +489,10 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
   says what to do (in JSON, `error.help`; a misspelled name gets the functions whose names look
   like it) and lists the functions to choose from (`error.candidates`, `error.suggestions`,
   `error.methods`, or `error.functions`).
+- A file that does not parse or decode is named on stderr by its `invalid-syntax` report, and
+  the other files are inspected as without it: the report is not `complete`. A name of a
+  function or module of that file exits with 2 (`error.kind` `invalid_syntax`): heki sees none
+  of its functions.
 - With `-` for the name, the names are read from standard input, one per line, and heki analyzes
   the project once for all of them: the JSON output is an array of the objects, in the order of
   the names, and the text output one section per function. Here a glob names each function it

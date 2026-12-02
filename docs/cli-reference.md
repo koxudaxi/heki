@@ -2,9 +2,9 @@
 
 # CLI Reference
 
-Exit codes: `0` no diagnostic that fails the run (warnings and heuristic reports are reported without failing it), `1` an exact `error` diagnostic, or any diagnostic with `--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration / I/O / syntax errors.
+Exit codes: `0` no diagnostic that fails the run (warnings and heuristic reports are reported without failing it), `1` an exact `error` diagnostic, or any diagnostic with `--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration / I/O errors.
 
-A file that cannot be read or does not parse does not stop the run: `heki check` reports its error, checks and reports the other files, and exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; the names under its module resolve to nothing. GitHub output writes such a file as an `error` annotation, and SARIF output lists it as an `error` notification of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`).
+A file that cannot be read or does not parse does not stop the run: `heki check` checks and reports the other files. A file that does not parse or decode is a report of its own, `invalid-syntax` (an exact `error`). A file that cannot be read is an error of the run, which exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; the names under its module resolve to nothing. GitHub output writes a file that cannot be read as an `error` annotation, and SARIF output lists it as an `error` notification of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`). `heki recommend`, `heki inspect`, and `heki dump-open-premises` name a file that does not parse by its report on stderr and go on as without it.
 
 The configuration and baseline entries a setting judges (`unmatched-contract-entries`, `unused-allowances`, `report-unused-suppressions`, `baseline-exact`, `baseline-reasons`) are written to stderr in every format, as annotations at the entry in GitHub output, and as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), which then did not execute successfully. JSON output holds the diagnostics only.
 
@@ -49,7 +49,7 @@ Documentation:
 Exit codes:
   0  no diagnostic fails the run
   1  a diagnostic at the `fail-on` severity (an exact `error` by default; a heuristic one counts as a `warning`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
-  2  a configuration, path, read, or syntax error; the error says what to do and links the documentation
+  2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:
   heki check
@@ -218,7 +218,7 @@ Documentation:
 Exit codes:
   0  no diagnostic fails the run
   1  a diagnostic at the `fail-on` severity (an exact `error` by default; a heuristic one counts as a `warning`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
-  2  a configuration, path, read, or syntax error; the error says what to do and links the documentation
+  2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:
   heki check src tests
@@ -514,7 +514,7 @@ Documentation:
 
 Exit codes:
   0  the report of each function is printed
-  2  a symbol names no single function (the error lists the candidates), or a file could not be analyzed
+  2  a symbol names no single function (the error lists the candidates) or one of a file that does not parse, or a file could not be read
 
 Examples:
   heki inspect pkg.users.fetch
@@ -629,7 +629,7 @@ Documentation:
 
 Exit codes:
   0  the advice is printed
-  2  a configuration, path, read, or syntax error; the error says what to do and links the documentation
+  2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:
   heki recommend

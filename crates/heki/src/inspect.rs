@@ -1,8 +1,10 @@
 //! `heki inspect <SYMBOL> [PATHS]...`: the report of one function, from the analysis `heki
 //! check` runs for the same configuration and selection. With `-` for the symbol, the symbols
 //! are read from standard input, one per line, and every function they name is reported on from
-//! that one analysis, as an array. Exit codes: 0 inspected, 2 when a symbol names no single
-//! function or a file could not be analyzed (the reports are still printed).
+//! that one analysis, as an array. A file that does not parse or decode is named on stderr by its
+//! `invalid-syntax` report, and the functions of the other files are inspected as without it.
+//! Exit codes: 0 inspected, 2 when a symbol names no single function (a function of a file that
+//! does not parse among them) or a file could not be read (the reports are still printed).
 
 use crate::check::{
     baseline_path, load_and_index, selectors, shown_errors, warn_files_not_analyzed,
@@ -17,7 +19,9 @@ use heki_rules::inspect::{
     Functions, GlobMatches, InspectInputs, InspectQuery, InspectReport, Inspector, MAX_CALLERS,
     MAX_CANDIDATES, Resolution, Symbol, render_text, resolve_line,
 };
-use heki_rules::project::{CommandPaths, Facts, Indexed, ParsedFile, canonical, regressed};
+use heki_rules::project::{
+    CommandPaths, Facts, FileError, Indexed, ParsedFile, canonical, regressed, unread_module,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -50,6 +54,9 @@ impl Failure {
         };
         match self.kind {
             "invalid" => problem.help(SYMBOL_FORMS),
+            "invalid_syntax" => problem.help(
+                "fix the file as its `invalid-syntax` report says: heki inspects its functions once it parses",
+            ),
             "outside_project" => problem.help(
                 "name a Python file `heki check` checks, relative to the working directory, or pass its directory as a path",
             ),
@@ -85,8 +92,9 @@ pub(crate) fn run(args: &InspectArgs) -> Result<ExitCode> {
     })
 }
 
-/// `--imports`: the import facts of the modules the symbol names. Exit codes as for a
-/// function: 2 when it names no module of the project, or a file could not be analyzed.
+/// `--imports`: the import facts of the modules the symbol names, the module of a file that does
+/// not parse among them (its imports unknown). Exit codes as for a function: 2 when it names no
+/// module of the project, or a file could not be read.
 fn run_imports(args: &InspectArgs) -> Result<ExitCode> {
     let json = args.output_format == ReportFormat::Json;
     let paths = CommandPaths::of(&args.paths);
@@ -100,7 +108,7 @@ fn run_imports(args: &InspectArgs) -> Result<ExitCode> {
     )?;
     warn_files_not_analyzed(&paths, &indexed.project, OutputFormat::Full);
     let errors = shown_errors(&indexed.project.errors);
-    let problems = crate::failure::of_files(&indexed.project.errors);
+    let problems = crate::failure::of_unanalyzed(&indexed.project.errors);
     let report = match imports_report(&indexed, &args.symbol) {
         Ok(report) => report,
         Err(failure) => {
@@ -158,7 +166,7 @@ fn run_function(args: &InspectArgs) -> Result<ExitCode> {
         .transpose()?;
     let (errors, problems) = indexed.as_ref().map_or_else(Default::default, |i| {
         let errors = &i.project.errors;
-        (shown_errors(errors), crate::failure::of_files(errors))
+        (shown_errors(errors), crate::failure::of_unanalyzed(errors))
     });
     let decls = indexed.as_ref().map(|i| i.index.project_decls());
     let files = indexed.as_ref().map(Files::new);
@@ -292,17 +300,55 @@ struct Files<'p> {
     files: &'p [ParsedFile],
     by_path: FxHashMap<&'p Path, &'p ParsedFile>,
     by_canonical: OnceCell<FxHashMap<PathBuf, &'p ParsedFile>>,
+    /// The files that do not parse or decode, each with the module it would define.
+    unparsed: Vec<(&'p FileError, String)>,
 }
 
 impl<'p> Files<'p> {
     fn new(indexed: &'p Indexed) -> Self {
-        let files = &indexed.project.files;
+        let project = &indexed.project;
+        let files = &project.files;
+        let (root, layout) = (&project.env.root, &project.env.layout);
+        let unparsed = (project.errors.iter())
+            .filter(|e| e.kind.is_report())
+            .map(|e| (e, unread_module(&e.path, root, layout).module_name))
+            .collect();
         Self {
             index: &indexed.index,
             files,
             by_path: files.iter().map(|f| (f.path.as_path(), f)).collect(),
             by_canonical: OnceCell::new(),
+            unparsed,
         }
+    }
+
+    /// Why `path`, a file `heki check` would check, names no file of the project: it does not
+    /// parse, or it is not one.
+    fn not_named(&self, path: &Path) -> Failure {
+        let wanted = canonical(path).ok();
+        let is_wanted = |e: &FileError| canonical(&e.path).ok().is_some_and(|p| Some(p) == wanted);
+        (self.unparsed.iter())
+            .find(|(e, _)| is_wanted(e))
+            .map_or_else(|| outside(path), |(e, _)| in_unparsed(e))
+    }
+
+    /// The file that does not parse or decode that `name`, a dotted name of no function of the
+    /// project, is in: the module of that file is the longest module the name starts with.
+    fn unparsed_of(&self, name: &str) -> Option<&'p FileError> {
+        let length = |module: &str| {
+            let rest = name.strip_prefix(module)?;
+            (rest.is_empty() || rest.starts_with('.')).then_some(module.len())
+        };
+        let parsed = self
+            .files
+            .iter()
+            .filter_map(|f| length(&f.module_name))
+            .max();
+        (self.unparsed.iter())
+            .filter_map(|(e, module)| Some((length(module)?, *e)))
+            .filter(|(len, _)| parsed.is_none_or(|p| *len > p))
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, e)| e)
     }
 
     /// The file of the project `path` names (as given, relative to the working directory).
@@ -331,6 +377,17 @@ impl<'p> Files<'p> {
     }
 }
 
+/// A symbol in a file that does not parse or decode: heki sees none of its functions. The
+/// file's `invalid-syntax` report says why.
+fn in_unparsed(error: &FileError) -> Failure {
+    let path = path_text(&crate::check::shown_path(&error.path));
+    Failure {
+        kind: "invalid_syntax",
+        message: format!("`{path}` does not parse: heki sees none of its functions"),
+        listed: None,
+    }
+}
+
 fn outside(path: &Path) -> Failure {
     Failure {
         kind: "outside_project",
@@ -349,13 +406,19 @@ fn resolve(
     globs: GlobMatches,
 ) -> std::result::Result<Resolution, Failure> {
     Ok(match symbol {
-        Symbol::Name(text) => functions.resolve_name(text, None, globs),
+        // The module of a file that does not parse is known by its name alone.
+        Symbol::Name(text) => match functions.resolve_name(text, None, globs) {
+            found @ (Resolution::Unknown(_) | Resolution::Module(..)) => {
+                (files.unparsed_of(text)).map_or(Ok(found), |e| Err(in_unparsed(e)))?
+            }
+            found => found,
+        },
         Symbol::InFile { path, name } => {
-            let file = files.named(path).ok_or_else(|| outside(path))?;
+            let file = files.named(path).ok_or_else(|| files.not_named(path))?;
             functions.resolve_name(name, Some(&file.module_name), globs)
         }
         Symbol::Line { path, line } => {
-            let file = files.named(path).ok_or_else(|| outside(path))?;
+            let file = files.named(path).ok_or_else(|| files.not_named(path))?;
             Resolution::Function {
                 key: resolve_line(&file.unit(), *line),
                 from: Some("line"),
@@ -428,7 +491,7 @@ struct ErrorBody {
     candidates: Option<Vec<Candidate>>,
     /// The page of the documentation that explains it.
     docs: Option<heki_env::Docs>,
-    /// With `kind` `unknown`: the files heki could not analyze.
+    /// With `kind` `unknown` or `invalid_syntax`: the files heki could not analyze.
     #[serde(skip_serializing_if = "Option::is_none")]
     errors: Option<Vec<String>>,
     /// With `kind` `module`: the top-level functions of the module.
@@ -437,8 +500,9 @@ struct ErrorBody {
     /// What to do about it, one step per entry.
     help: Vec<String>,
     /// `invalid` (the symbol does not parse), `outside_project` (it names a file heki did not
-    /// check), `unknown`, `ambiguous`, `class`, or `module`.
-    #[schemars(extend("enum" = ["invalid", "outside_project", "unknown", "ambiguous", "class", "module"]))]
+    /// check), `invalid_syntax` (it names a function or module of a file that does not parse or
+    /// decode), `unknown`, `ambiguous`, `class`, or `module`.
+    #[schemars(extend("enum" = ["invalid", "outside_project", "invalid_syntax", "unknown", "ambiguous", "class", "module"]))]
     kind: &'static str,
     /// What is wrong with the symbol.
     message: String,
@@ -464,7 +528,7 @@ fn error_object(
     let mut error = ErrorBody {
         candidates: None,
         docs: problem.docs,
-        errors: (failure.kind == "unknown").then(|| errors.to_vec()),
+        errors: matches!(failure.kind, "unknown" | "invalid_syntax").then(|| errors.to_vec()),
         functions: None,
         help: problem.help,
         kind: failure.kind,

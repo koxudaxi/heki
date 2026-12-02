@@ -1,8 +1,9 @@
 //! `heki recommend [PATHS]...` (experimental): advice on the configuration of a project, from the
-//! analysis `heki check` runs on it ([`heki_rules::recommend`]). Exit codes: 0 the report was
-//! printed, 2 configuration, I/O, or syntax errors (the report of the other files is still
-//! printed). It changes no file of the project; a run over unchanged files prints the report kept
-//! in the cache ([`crate::cache`]).
+//! analysis `heki check` runs on it ([`heki_rules::recommend`]). A file that does not parse or
+//! decode is named on stderr by its `invalid-syntax` report, and the advice is on the other files.
+//! Exit codes: 0 the report was printed, 2 configuration or I/O errors (the report of the other
+//! files is still printed). It changes no file of the project; a run over unchanged files prints
+//! the report kept in the cache ([`crate::cache`]).
 
 use crate::cache::{Cache, Command, Key, Printed};
 use crate::check::{
@@ -55,7 +56,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
     let (printed, problems) = match cached {
         Some(pack) => {
             let printed = pack.restore(&mut sources);
-            (printed, crate::failure::of_files(&sources.errors))
+            (printed, crate::failure::of_unanalyzed(&sources.errors))
         }
         None => {
             let project = sources.parse()?;
@@ -71,7 +72,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
             if let Some((cache, key)) = &cache {
                 cache.write(key, &errors, &printed, OutputFormat::Full);
             }
-            (printed, crate::failure::of_files(&errors))
+            (printed, crate::failure::of_unanalyzed(&errors))
         }
     };
     std::io::stdout().write_all(&printed.stdout)?;

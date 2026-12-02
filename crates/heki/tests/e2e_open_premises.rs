@@ -1912,3 +1912,41 @@ fn a_client_through_a_protocol_leaves_the_targets_incomplete() {
     let closed = open.replace("m: Maker", "m: Real");
     exact("op_client_protocol_closed", EFF102, &closed, "EFF102");
 }
+
+/// A file that does not parse is named on stderr by its `invalid-syntax` report, and the reports
+/// of the other files are printed as without it, with exit code 0.
+#[test]
+fn a_file_that_does_not_parse_is_named_by_its_report() {
+    let p = Project::new("open_premises_unparsed");
+    p.write(
+        "ok.py",
+        "import time\n\n\nasync def h():\n    time.sleep(1)\n",
+    );
+    let (_, alone, _) = p.heki(&["dump-open-premises", "--select", EFF101, "."]);
+    p.write("bad.py", "def f(:\n");
+    let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", EFF101, "."]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, alone);
+    assert_eq!(
+        stderr,
+        "bad.py:1:7: invalid-syntax [error] syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error, or exclude the file with `extend-exclude`\n\n"
+    );
+    // A file that cannot be read fails the run.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = p.dir.join("bad.py");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A process that reads every file anyway (root) cannot see the failure.
+        if std::fs::read(&locked).is_err() {
+            let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", EFF101, "."]);
+            assert_eq!(code, 2, "{stderr}");
+            assert_eq!(stdout, alone);
+            assert!(
+                stderr.starts_with("error: bad.py: cannot read the file: "),
+                "{stderr}"
+            );
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+}

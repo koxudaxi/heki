@@ -28,6 +28,12 @@ const LINKS: &[(&str, Docs)] = &[
 
 const ERROR_EXIT: (u8, &str) = (
     2,
+    "a configuration, path, or read error; the error says what to do and links the documentation",
+);
+
+/// The exit code 2 of a command that needs every file to parse.
+const UNPARSED_ERROR_EXIT: (u8, &str) = (
+    2,
     "a configuration, path, read, or syntax error; the error says what to do and links the documentation",
 );
 
@@ -149,7 +155,7 @@ pub(crate) const RULE: LongHelp = LongHelp {
 
 pub(crate) const SNAPSHOT: LongHelp = LongHelp {
     reference: Some(Docs::CliSnapshot),
-    exit_codes: &[(0, "the snapshot is printed or written"), ERROR_EXIT],
+    exit_codes: &[(0, "the snapshot is printed or written"), UNPARSED_ERROR_EXIT],
     examples: &[(
         "heki snapshot --write",
         "save the summaries `MUT103` compares with",
@@ -159,7 +165,7 @@ pub(crate) const SNAPSHOT: LongHelp = LongHelp {
 
 pub(crate) const ASSUMPTIONS: LongHelp = LongHelp {
     reference: Some(Docs::CliAssumptions),
-    exit_codes: &[(0, "the hazards are listed"), ERROR_EXIT],
+    exit_codes: &[(0, "the hazards are listed"), UNPARSED_ERROR_EXIT],
     examples: &[("heki assumptions src", "the hazards of one directory")],
     machine_output: &[("heki assumptions --json", "the hazards as a JSON array")],
 };
@@ -170,7 +176,7 @@ pub(crate) const INSPECT: LongHelp = LongHelp {
         (0, "the report of each function is printed"),
         (
             2,
-            "a symbol names no single function (the error lists the candidates), or a file could not be analyzed",
+            "a symbol names no single function (the error lists the candidates) or one of a file that does not parse, or a file could not be read",
         ),
     ],
     examples: &[
