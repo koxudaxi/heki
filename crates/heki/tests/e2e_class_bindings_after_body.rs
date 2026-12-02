@@ -60,6 +60,18 @@ fn a_store_under_a_name_heki_cannot_read_on_a_class_object_opens_its_lookups() {
             false,
         ),
         (
+            "through_cls_of_a_hook_that_gets_the_class",
+            "app/models.py",
+            "from django.db import models\n\n\nclass Stream(models.Model):\n    def __init_subclass__(cls, name: str = \"x\", **kw: object) -> None:\n        setattr(cls, name, object())\n\n\nclass Other(models.Model):\n    pass\n",
+            false,
+        ),
+        (
+            "through_a_union_of_class_objects",
+            "app/patch.py",
+            "from app.models import Other, Stream\n\n\ndef install(flag: bool, name: str, value: object) -> None:\n    klass = Stream if flag else Other\n    setattr(klass, name, value)\n",
+            false,
+        ),
+        (
             "on_an_instance",
             "app/patch.py",
             "from app.models import Stream\n\n\ndef install(name: str, value: object) -> None:\n    setattr(Stream(), name, value)\n",
