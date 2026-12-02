@@ -816,7 +816,9 @@ jobs:
     # class of the change allow. In the middle of a stack only the always-on jobs run; at a full
     # position the release scripts run for every class, the docs tests for `docs` alone, and
     # every other job for `code` alone.
-    if: always()
+    # Not `always()`: a run cancelled by a newer push would still wait for a runner to start this
+    # job, so a cancel would not end the run while runners are scarce.
+    if: ${{ !cancelled() }}
     needs:
       - changes
       - fmt
