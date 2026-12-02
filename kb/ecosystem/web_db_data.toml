@@ -9960,9 +9960,11 @@ opaque_to_layer3 = true
 # Readers of files are `blocking_fs` (EFF105, opt-in); SQL readers run a query. A reader's
 # source decides its I/O: a URL literal is downloaded (`urlopen` for `http(s)://` / `ftp://`,
 # fsspec for the object stores), an in-memory buffer (`io.StringIO` / `io.BytesIO`) is parsed
-# without I/O. `read_hdf` / `read_spss` take local paths only; `read_sas` is not listed as
-# reading URLs. A reader of URLs is not established to touch the file system for a source heki
-# cannot evaluate, which may be a URL (`emits = "may-avoid-the-file-system"`).
+# without I/O. `read_hdf` / `read_spss` take local paths only. A reader of URLs is not
+# established to touch the file system for a source heki cannot evaluate, which may be a URL
+# (`emits = "may-avoid-the-file-system"`). `read_sas` reads URLs and buffers too: it touches the
+# file system on every call only for a source heki establishes as a local path (a file name or a
+# path object), as another string may be a URL and another object a buffer in memory.
 
 [[entries]]
 symbol = "pandas.read_csv"
@@ -10082,8 +10084,12 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "pandas.read_sas"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 cases = [
+    { arg = 0, param = "filepath_or_buffer", prefix = ["http://", "https://", "ftp://", "s3://", "gs://", "gcs://", "az://", "abfs://", "abfss://", "hdfs://", "sftp://"], effects = ["blocking_net"] },
     { arg = 0, param = "filepath_or_buffer", instance_of = ["io.StringIO", "io.BytesIO"], effects = [] },
+    { arg = 0, param = "filepath_or_buffer", names_file = true, emits = "always" },
+    { arg = 0, param = "filepath_or_buffer", instance_of = ["pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always" },
 ]
 opaque_to_layer3 = true
 
@@ -10224,21 +10230,29 @@ opaque_to_layer3 = true
 
 # --- Data: torch serialization ---
 # `torch.load(f)` / `torch.save(obj, f)` read and write the file `f` names (EFF105, opt-in); an
-# in-memory buffer is read or written without I/O.
+# in-memory buffer is read or written without I/O. Only an `f` heki establishes as a path (a
+# string or a path object) is a file on every call; any other file object may be a buffer
+# (`emits = "may-avoid-the-file-system"`).
 
 [[entries]]
 symbol = "torch.load"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 cases = [
     { arg = 0, param = "f", instance_of = ["io.BytesIO"], effects = [] },
+    { arg = 0, param = "f", names_file = true, emits = "always" },
+    { arg = 0, param = "f", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always" },
 ]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "torch.save"
 effects = ["blocking_fs"]
+emits = "may-avoid-the-file-system"
 cases = [
     { arg = 1, param = "f", instance_of = ["io.BytesIO"], effects = [] },
+    { arg = 1, param = "f", names_file = true, emits = "always" },
+    { arg = 1, param = "f", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath"], emits = "always" },
 ]
 opaque_to_layer3 = true
 

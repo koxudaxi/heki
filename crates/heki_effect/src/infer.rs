@@ -104,18 +104,17 @@ impl<'c> Passed<'c> {
         position: usize,
         names_param: impl Fn(&str) -> bool,
     ) -> Option<VarId> {
-        if self.unknown {
+        // `star_from` is the index of a starred argument in `args`, so a position before it is a
+        // written positional one.
+        if self.star_from.is_some_and(|s| position >= usize::from(s)) {
             return None;
         }
-        match self.star_from {
-            Some(s) if position >= usize::from(s) => None,
-            _ if position < self.args.len() => Some(self.args[position]),
-            Some(_) => None,
-            None => self
-                .kwargs
-                .iter()
-                .find_map(|(name, v)| names_param(name.as_deref()?).then_some(*v)),
+        if let Some(&argument) = self.args.get(position) {
+            return Some(argument);
         }
+        self.kwargs
+            .iter()
+            .find_map(|(name, v)| names_param(name.as_deref()?).then_some(*v))
     }
 
     /// The overloads of a library function the call may run.

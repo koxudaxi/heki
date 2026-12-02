@@ -349,6 +349,13 @@ pub trait StubLayers {
         self.layer(name).0.get(Tag::Alias, name).unwrap_or(name)
     }
 
+    /// The library class whose members an instance of `class` has: `class` itself, or the
+    /// library class it is a state of when the layers know one (a catalog class:
+    /// `zipfile.ZipFile(path)`, a `zipfile.ZipFile` opened on a path).
+    fn instance_class<'a>(&'a self, class: &'a str) -> &'a str {
+        class
+    }
+
     /// What calling the module function `fqn` returns.
     fn function(&self, fqn: &str) -> Option<StubCall<'_>> {
         call_row(self, self.canonical(fqn))
@@ -421,7 +428,7 @@ fn along_mro<'t, L: StubLayers + ?Sized, T>(
     name: &str,
     row: impl Fn(&str) -> Option<T>,
 ) -> Option<StubMember<'t, T>> {
-    let class = layers.canonical(class);
+    let class = layers.canonical(layers.instance_class(class));
     let declared = |owner: &str| {
         let key = format!("{owner}.{name}");
         let (rows, origin) = layers.layer(&key);
