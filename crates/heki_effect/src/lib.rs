@@ -1785,9 +1785,10 @@ pub struct InstanceTest {
 #[serde(rename_all = "snake_case")]
 pub enum ValueTest {
     /// The value is the argument the call's cases test: the first case it passes gives the
-    /// outcome, `otherwise` when it passes none. The cases keep only their tests.
+    /// outcome, `otherwise` when it passes none. The cases keep only their tests, and what the
+    /// call making them passes as `uri` (a call heki cannot read it from passes an unknown one).
     Cases {
-        cases: Vec<(heki_kb::ArgCase, bool)>,
+        cases: Vec<(heki_kb::ArgCase, heki_kb::sqlite::UriFlag, bool)>,
         otherwise: bool,
     },
     /// The value is the call's receiver, or the object the receiver was returned from by calls

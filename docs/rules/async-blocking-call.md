@@ -203,8 +203,10 @@ Each step of the chain is established, not assumed:
   connection was opened from included: a statement on a SQLAlchemy engine or another DB-API
   connection opened from a value heki does not know waits. `sqlite3.connect` is the one
   exception, as its in-memory form is common: a SQLite connection waits only when heki
-  establishes that it was opened on a file (a literal or a module constant without an in-memory
-  form, or a path built from such parts and `__file__`, also a module constant bound to such a
+  establishes that it was opened on a file (a literal or a module constant SQLite opens as a
+  file, a `file:` name read by SQLite's URI rules as `uri=True` reads it and, without `uri=True`,
+  only when that reading names a file too, or a path built from parts that each name a file by
+  themselves and `__file__`, also a module constant bound to such a
   path and read in a function or another module, unless another module rebinds it), and any
   other may be in memory. A local or a module global annotated with the connection's or the
   cursor's class (`cur: sqlite3.Cursor = conn.execute(...)`) keeps where it was opened, and so

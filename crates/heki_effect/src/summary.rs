@@ -11343,6 +11343,23 @@ impl<'a> Extractor<'a> {
             .fold(0, |mask, e| mask | crate::effect_bit(*e))
     }
 
+    /// A case of a catalog entry with its tests only ([`crate::ValueTest::Cases`]), and what
+    /// the call passes as the `uri` the case reads.
+    fn case_tests(
+        &self,
+        case: &heki_kb::ArgCase,
+        passed: &Passed<'_>,
+    ) -> (heki_kb::ArgCase, heki_kb::sqlite::UriFlag) {
+        let uri = case.uri_flag(|i, k| passed.fact((i, k), |v| self.arg_fact(v)));
+        let tests = heki_kb::ArgCase {
+            effects: None,
+            return_type: None,
+            emits: None,
+            ..case.clone()
+        };
+        (tests, uri)
+    }
+
     /// The effects of a call of `entry` (`symbol`) that selects no case which the call has on
     /// every call when its callers pass a value that passes a test of the function's parameter
     /// (`MustExec::given`): the parameter is the argument every case tests, and a case, or
@@ -11377,16 +11394,19 @@ impl<'a> Extractor<'a> {
             };
             let test = if let Some(param) = argument {
                 let otherwise = waits(None);
-                let mut cases: Vec<(heki_kb::ArgCase, bool)> = entry
+                let mut cases: Vec<_> = entry
                     .cases
                     .iter()
-                    .map(|c| (case_tests(c), waits(Some(c))))
+                    .map(|c| {
+                        let (tests, uri) = self.case_tests(c, &passed);
+                        (tests, uri, waits(Some(c)))
+                    })
                     .collect();
                 // Cases after the last one deciding otherwise than passing none give the same.
-                while cases.last().is_some_and(|(_, w)| *w == otherwise) {
+                while cases.last().is_some_and(|(_, _, w)| *w == otherwise) {
                     cases.pop();
                 }
-                let some = otherwise || cases.iter().any(|(_, w)| *w);
+                let some = otherwise || cases.iter().any(|(_, _, w)| *w);
                 some.then_some((param, crate::ValueTest::Cases { cases, otherwise }))
             } else if let Some((param, library, methods)) = &receiver {
                 let kb = self.cx.kb;
@@ -11510,13 +11530,16 @@ impl<'a> Extractor<'a> {
             .and_then(|v| self.own_param(v))
         {
             for &e in effects {
-                let mut cases: Vec<(heki_kb::ArgCase, bool)> = entry
+                let mut cases: Vec<_> = entry
                     .cases
                     .iter()
-                    .map(|c| (case_tests(c), entry.effects_in(Some(c)).contains(&e)))
+                    .map(|c| {
+                        let (tests, uri) = self.case_tests(c, &passed);
+                        (tests, uri, entry.effects_in(Some(c)).contains(&e))
+                    })
                     .collect();
                 // Cases after the last one without the effect give what passing none does.
-                while cases.last().is_some_and(|(_, keeps)| *keeps) {
+                while cases.last().is_some_and(|(_, _, keeps)| *keeps) {
                     cases.pop();
                 }
                 if !cases.is_empty() {
@@ -11648,16 +11671,6 @@ fn on_every_call(emits: heki_kb::Emits, e: ExecEffectKind) -> bool {
         heki_kb::Emits::MayAvoidTheFileSystem => e != ExecEffectKind::BlockingFs,
         heki_kb::Emits::UnlessConfiguredOtherwise => false,
         _ => !matches!(e, ExecEffectKind::BlockingDb | ExecEffectKind::DbQuery),
-    }
-}
-
-/// A case of a catalog entry with its tests only ([`crate::ValueTest::Cases`]).
-fn case_tests(case: &heki_kb::ArgCase) -> heki_kb::ArgCase {
-    heki_kb::ArgCase {
-        effects: None,
-        return_type: None,
-        emits: None,
-        ..case.clone()
     }
 }
 

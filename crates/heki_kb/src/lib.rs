@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
+pub mod sqlite;
 pub mod stubs;
 pub use stubs::{
     OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSignature,
@@ -922,6 +923,12 @@ pub struct ArgCase {
     pub contains: Vec<String>,
     /// A value established to name a file ([`ArgFact::names_file`]).
     pub names_file: bool,
+    /// A database name `sqlite3.connect` opens there ([`sqlite::sqlite_opens`]): a string
+    /// literal, or for `disk` also a value established to name a file.
+    pub sqlite_database: Option<sqlite::SqliteOpens>,
+    /// The keyword whose argument turns URI names on for `sqlite_database`
+    /// ([`sqlite::uri_flag`]).
+    pub uri: Option<String>,
     /// An integer literal, or a string literal of decimal digits only.
     pub numeric: bool,
     /// Another argument of the same call that must pass its tests too (its own `also` is not
@@ -948,9 +955,9 @@ pub enum ArgLiteral {
 pub struct ArgFact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub literal: Option<LiteralValue>,
-    /// The value is established to name a file: a literal or a module constant bound once with
-    /// no in-memory form (`":memory:"`, `file::memory:`, `mode=memory`), `__file__`, or a path
-    /// built only from such parts.
+    /// The value is established to name a file: a literal or a module constant bound once that
+    /// names a database file by itself ([`sqlite::part_names_file`]), `__file__`, or a path built
+    /// only from such parts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub names_file: bool,
     /// The class of the value, when it is an instance of a known one.
@@ -1044,19 +1051,34 @@ impl std::hash::Hash for LiteralValue {
 }
 
 impl ArgCase {
+    /// What the call passing `arg` says about reading `file:` names as URIs, by the keyword
+    /// the case names.
+    pub fn uri_flag(
+        &self,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+    ) -> sqlite::UriFlag {
+        let fact = self
+            .uri
+            .as_deref()
+            .and_then(|keyword| arg(None, Some(keyword)));
+        sqlite::uri_flag(fact.as_ref())
+    }
+
     /// Whether the call's arguments pass the case's tests, those of its `also` argument too.
     fn selected_by(
         &self,
         arg: &mut impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
     ) -> bool {
         let mut passes = |case: &Self| {
-            arg(case.arg, case.param.as_deref()).is_some_and(|fact| case.holds(&fact))
+            let uri = case.uri_flag(&mut *arg);
+            arg(case.arg, case.param.as_deref()).is_some_and(|fact| case.holds(&fact, uri))
         };
         passes(self) && self.also.as_deref().is_none_or(passes)
     }
 
-    /// Whether an argument `fact` describes passes every test the case sets.
-    pub fn holds(&self, fact: &ArgFact) -> bool {
+    /// Whether an argument `fact` describes passes every test the case sets, on a call whose
+    /// `uri` argument is `uri`.
+    pub fn holds(&self, fact: &ArgFact, uri: sqlite::UriFlag) -> bool {
         let literal = fact.literal.as_ref();
         let text = match literal {
             Some(LiteralValue::Str(s)) => Some(s.as_str()),
@@ -1084,6 +1106,16 @@ impl ArgCase {
         let file = !self.names_file || fact.names_file;
         let address =
             !self.numeric_address || text.is_some_and(|t| t.parse::<std::net::IpAddr>().is_ok());
+        let database = self.sqlite_database.is_none_or(|opens| match text {
+            Some(t) => sqlite::sqlite_opens(t, uri == sqlite::UriFlag::On) == opens,
+            // A name heki cannot read as one literal is composed of parts. Where `file:` names
+            // are URIs (or may be) a part may carry `mode=memory`, so no part proves a file;
+            // otherwise the plain reading holds, as it does for the parts it proves to name
+            // files (this does not exclude a SQLite built with `SQLITE_USE_URI`).
+            None => {
+                opens == sqlite::SqliteOpens::Disk && fact.names_file && uri == sqlite::UriFlag::Off
+            }
+        });
         let number = !self.numeric
             || matches!(literal, Some(LiteralValue::Int(_)))
             || text.is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()));
@@ -1097,6 +1129,7 @@ impl ArgCase {
             && number
             && contains
             && file
+            && database
     }
 }
 
@@ -5086,21 +5119,15 @@ mod tests {
                         };
                         vec![
                             in_memory(ArgCase {
-                                one_of: s(&[":memory:"]),
-                                ..ArgCase::default()
-                            }),
-                            in_memory(ArgCase {
-                                prefix: s(&["file::memory:"]),
-                                ..ArgCase::default()
-                            }),
-                            in_memory(ArgCase {
-                                contains: s(&["mode=memory"]),
+                                sqlite_database: Some(sqlite::SqliteOpens::Memory),
+                                uri: Some("uri".into()),
                                 ..ArgCase::default()
                             }),
                             ArgCase {
                                 arg: Some(0),
                                 param: Some("database".into()),
-                                names_file: true,
+                                sqlite_database: Some(sqlite::SqliteOpens::Disk),
+                                uri: Some("uri".into()),
                                 return_type: Some(SQLITE3_FILE.into()),
                                 emits: Some(Emits::Always),
                                 ..ArgCase::default()
@@ -7668,7 +7695,12 @@ mod tests {
                         || case.numeric_address
                         || case.numeric
                         || !case.contains.is_empty()
-                        || case.names_file,
+                        || case.names_file
+                        || case.sqlite_database.is_some(),
+                    "{symbol}"
+                );
+                assert!(
+                    case.uri.is_none() || case.sqlite_database.is_some(),
                     "{symbol}"
                 );
                 assert!(
@@ -8032,6 +8064,12 @@ mod tests {
             effects: Some(Vec::new()),
             ..ArgCase::default()
         };
+        let marked = ArgCase {
+            arg: Some(0),
+            contains: s(&["mode=memory"]),
+            effects: Some(Vec::new()),
+            ..ArgCase::default()
+        };
         let address = ArgCase {
             arg: Some(0),
             numeric_address: true,
@@ -8043,6 +8081,9 @@ mod tests {
             (&local, text("localhost"), true),
             (&local, text("localhost.example.com"), false),
             (&local, inst("builtins.str"), false),
+            (&marked, text("x.db?mode=memory"), true),
+            (&marked, text("x.db"), false),
+            (&marked, inst("builtins.str"), false),
             (&address, text("127.0.0.1"), true),
             (&address, text("::1"), true),
             (&address, text("2001:db8::8a2e:370:7334"), true),
@@ -8072,7 +8113,11 @@ mod tests {
             (&numeric, flags(&["socket.AI_PASSIVE"]), false),
             (&numeric, lit(LiteralValue::Int(4)), false),
         ] {
-            assert_eq!(case.holds(&fact), holds, "{case:?} {fact:?}");
+            assert_eq!(
+                case.holds(&fact, sqlite::UriFlag::Off),
+                holds,
+                "{case:?} {fact:?}"
+            );
         }
         let e = EcosystemEntry {
             cases: vec![off.clone(), url.clone()],
