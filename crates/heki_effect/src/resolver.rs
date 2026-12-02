@@ -8476,12 +8476,19 @@ impl ProjectDecls {
         self.function_taken_along(&self.mro(class), name, asker)
     }
 
-    /// Whether a class along the MRO of `class` binds the member `name` again past its body
-    /// (`Pool.first = f`, a patch of it: [`Self::lookup_rebound`]), for a read in the code `asker`
-    /// names: reading it on an instance may then give another object than the definitions, and
-    /// calling it anything.
+    /// Whether a test binds the member `name` again along the MRO of `class` past its body
+    /// (`Pool.first = f`, a patch of it: [`Self::lookup_rebound`]) where production code does
+    /// not, for a read in the code `asker` names: reading it on an instance in test code may then
+    /// give another object than the definitions, and calling it anything. A store in production
+    /// code is left to the readers of production facts, so production reports do not depend on
+    /// what tests store.
     pub(crate) fn member_rebound(&self, class: &str, name: &str, asker: Asker) -> bool {
-        self.lookup_rebound(&self.mro(&self.canonical(class)), name, asker)
+        if asker != Asker::Tests {
+            return false;
+        }
+        let mro = self.mro(&self.canonical(class));
+        self.lookup_rebound(&mro, name, Asker::Tests)
+            && !self.lookup_rebound(&mro, name, Asker::Production)
     }
 
     /// Whether a class along the MRO of the project class `class` binds `name`, to whatever

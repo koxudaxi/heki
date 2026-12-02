@@ -1089,8 +1089,9 @@ fn a_test_rebinding_reaches_every_read_of_test_code_alone() {
     }
 }
 
-/// A test module without imports patches by a dotted name, which needs none; a production
-/// module's store reaches production code too.
+/// A test module without imports patches by a dotted name, which needs none. A production
+/// module's store of the same method leaves both kinds of code as they were: what a test stores
+/// is the only rebinding that test code sees and production code does not.
 #[test]
 fn a_dotted_patch_in_a_module_without_imports_rebinds_for_test_code() {
     let cases: &[(&str, &str, &[u64])] = &[
@@ -1113,7 +1114,5 @@ fn a_dotted_patch_in_a_module_without_imports_rebinds_for_test_code() {
         "pass",
         &[("pkg/patching.py", install)],
     );
-    let mut kept = reads_found(&[23], false);
-    kept.retain(|(file, line, ..)| !(file == "pkg/api.py" && *line == 53));
-    assert_eq!(found(&p), kept);
+    assert_eq!(found(&p), reads_found(&[], false));
 }
