@@ -14461,7 +14461,7 @@ fn lsp_diagnostics_equal_a_full_check_for_fixture_scopes() {
         ("pkg/frame.py", FIXTURE_SCOPE_FRAME.to_owned()),
         (
             "pkg/helpers.py",
-            "def change_part(x):\n    x.part[0] = 1\n".to_owned(),
+            "def change_part(x):\n    x[0].append(1)\n".to_owned(),
         ),
         ("tests/conftest.py", FIXTURE_SCOPE_CONFTEST.to_owned()),
         ("tests/test_a.py", FIXTURE_SCOPE_TEST.to_owned()),

@@ -99,6 +99,14 @@ struct CopySite<'a> {
     keywords_known: bool,
 }
 
+impl CopySite<'_> {
+    /// Whether the copy may share what the copied value holds at an attribute
+    /// ([`Step::AttrHolder`]).
+    fn shares_attributes(&self) -> bool {
+        !matches!(self.kind, CopyKind::Container { .. })
+    }
+}
+
 /// One level of a copy: what the first load from the copy reads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Level {
@@ -113,6 +121,16 @@ enum Level {
 enum Step {
     Below,
     Holder,
+    /// A holder whose part is read as an attribute. A builtin container holds nothing at an
+    /// attribute, so a copy read this way is no builtin container's copy, and a copy method
+    /// of another class copies as deeply as that class makes it.
+    AttrHolder,
+}
+
+impl Step {
+    fn holds(self) -> bool {
+        self != Self::Below
+    }
 }
 
 /// What a value's object is to the copies of the function on every path to its use
@@ -365,7 +383,12 @@ impl<'a> Mut202Fn<'a> {
                     } else {
                         CopyKind::Other
                     }
-                } else if method == "copy" && call.args.is_empty() && call.kwargs.is_empty() {
+                } else if method == "copy" {
+                    // A builtin container's `copy()` takes no arguments: one called with some
+                    // is a method of another class, which copies as deeply as that class makes it.
+                    if !(call.args.is_empty() && call.kwargs.is_empty()) {
+                        return None;
+                    }
                     CopyKind::Container {
                         made: None,
                         reads: &["copy"],
@@ -578,7 +601,8 @@ impl<'a> Mut202Fn<'a> {
     /// loads, element accessors, the steps of iterating a part (not a copy: iterating a copy
     /// is how a container is changed while looping over it), and copies of copies. A load of
     /// a level the copy was given a value of its own, or that a store into the copy
-    /// dominating the load rebinds, reads no part of it. None past the budget.
+    /// dominating the load rebinds, reads no part of it, and neither does an attribute load
+    /// from a builtin container's copy ([`Step::AttrHolder`]). None past the budget.
     fn copies_below(&self, facts: &BelowCopies<'a>, v: VarId, step: Step) -> Option<usize> {
         let shape = &self.ix.shape;
         // A copy of state that may outlive the call is the copy its parts are below; a copy of
@@ -590,7 +614,12 @@ impl<'a> Mut202Fn<'a> {
                 .copied()
                 .filter(|s| facts.borrowed[*s].0)
         };
-        let own = |(w, step): (VarId, Step)| Witness(seed(w).filter(|_| step == Step::Holder));
+        let holds_through = |site: usize, step: Step| match step {
+            Step::Below => false,
+            Step::Holder => true,
+            Step::AttrHolder => facts.sites[site].shares_attributes(),
+        };
+        let own = |(w, step): (VarId, Step)| Witness(seed(w).filter(|s| holds_through(*s, step)));
         let next = |(w, step): (VarId, Step), out: &mut Vec<(VarId, Step)>| match shape.def(w) {
             Def::Phi(b, i) => out.extend(
                 (self.f.block(b).phis[i as usize].incoming.iter())
@@ -599,11 +628,13 @@ impl<'a> Mut202Fn<'a> {
             ),
             Def::Inst(b, i) => {
                 let inst = &self.f.block(b).insts[i as usize];
-                if step == Step::Holder {
+                if step.holds() {
                     out.push((w, Step::Below));
                     // A copy of a copy, or of a part of one, holds those parts too.
-                    if let Some(&site) = facts.by_dst.get(&w).filter(|_| seed(w).is_none()) {
-                        out.push((facts.sites[site].copied, Step::Holder));
+                    if let Some(&site) = facts.by_dst.get(&w).filter(|_| seed(w).is_none())
+                        && holds_through(site, step)
+                    {
+                        out.push((facts.sites[site].copied, step));
                     }
                 }
                 match &inst.kind {
@@ -613,7 +644,7 @@ impl<'a> Mut202Fn<'a> {
                         in_place: true,
                         ..
                     } => out.push((*lhs, step)),
-                    _ if step == Step::Holder => {}
+                    _ if step.holds() => {}
                     InstKind::IterNext { iter, .. } => {
                         if let Some(InstKind::MakeIter { iterable, .. }) =
                             shape.inst(*iter).map(|i| &i.kind)
@@ -626,7 +657,11 @@ impl<'a> Mut202Fn<'a> {
                         if let Some((container, level)) = self.load_of(kind)
                             && !self.rebound_before(facts, container, &level, (b, i))
                         {
-                            out.push((container, Step::Holder));
+                            let step = match level {
+                                Level::Attr(_) => Step::AttrHolder,
+                                Level::Key(_) => Step::Holder,
+                            };
+                            out.push((container, step));
                         }
                     }
                 }
@@ -842,13 +877,23 @@ impl<'a> Mut202Fn<'a> {
             let below = self.copies_below(facts, var, Step::Below);
             let changes_part = facts_run.iter().any(|f| f.changes_param_state(p, None));
             let site = below.filter(|_| changes_part).or_else(|| {
-                let changes_below = facts_run.iter().any(|f| {
-                    f.changed_param_attrs
-                        .get(&p)
-                        .is_some_and(|attrs| f.changes_param_state(p, Some(attrs)))
-                });
+                // What a builtin container's copy shares is its items, never an attribute.
+                let changes_below = |copy: &CopySite<'_>| {
+                    facts_run.iter().any(|f| {
+                        f.changed_param_attrs.get(&p).is_some_and(|attrs| {
+                            let shared: BTreeSet<String> = (attrs.iter())
+                                .filter(|a| {
+                                    copy.shares_attributes()
+                                        || a.as_str() == heki_effect::ELEMENTS_PATH
+                                })
+                                .cloned()
+                                .collect();
+                            f.changes_param_state(p, Some(&shared))
+                        })
+                    })
+                };
                 let copy = facts.by_dst.get(&shape.copy_root(var)).copied();
-                copy.filter(|s| changes_below && facts.borrowed[*s].0)
+                copy.filter(|s| facts.borrowed[*s].0 && changes_below(&facts.sites[*s]))
             });
             if let Some(site) = site {
                 let hop = CallHop {
