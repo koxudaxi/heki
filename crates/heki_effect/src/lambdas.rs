@@ -169,16 +169,15 @@ pub fn held_lambdas<'m>(
         }
     }
     let mut passed: FxHashMap<FunctionId, Vec<(String, String)>> = FxHashMap::default();
-    if let Some((project, module)) = decls {
-        for argument in passed_arguments(ir, project, module, false) {
-            let Some(lambda) = argument.lambda else {
-                continue;
-            };
-            let found = passed.entry(lambda).or_default();
-            let entry = (argument.callee, argument.param);
-            if !found.contains(&entry) {
-                found.push(entry);
-            }
+    let passed_lambdas = decls
+        .map(|(project, module)| passed_arguments(ir, project, module, false))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|argument| Some((argument.lambda?, (argument.callee, argument.param))));
+    for (lambda, entry) in passed_lambdas {
+        let found = passed.entry(lambda).or_default();
+        if !found.contains(&entry) {
+            found.push(entry);
         }
     }
     (ir.functions.iter())
