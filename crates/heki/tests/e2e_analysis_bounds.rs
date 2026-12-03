@@ -6078,6 +6078,55 @@ fn guarded_writes_through_a_long_alias_chain_read_each_copy_root_once() {
     assert_eq!(reported, vec!["C.reset"; n]);
 }
 
+/// `n` classes with nothing in common, each building `self.items`, writing it on a thread holding
+/// its own lock, and writing it again with no lock.
+fn unrelated_classes_guarding_one_attribute(n: usize) -> Project {
+    let mut lines = vec!["import threading".to_owned()];
+    for i in 0..n {
+        lines.extend(
+            [
+                "",
+                "",
+                &format!("class C{i}:"),
+                "    def __init__(self):",
+                "        self._lock = threading.Lock()",
+                "        self.items = []",
+                "",
+                "    def start(self):",
+                "        threading.Thread(target=self._tick).start()",
+                "",
+                "    def _tick(self):",
+                "        with self._lock:",
+                "            self.items = self.items + [1]",
+                "",
+                "    def reset(self):",
+                "        self.items = []",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    let p = Project::new(&format!("bounds_unrelated_guarded_classes_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Thousands of classes guarding an attribute of the same name, none related to another: the
+/// classes a guarded state is related to are found from its MRO and from the classes holding it
+/// in theirs, never by reading the MRO of each class that guards the name. The walks count no
+/// steps for it, so the shape holds the reports and the walks around them.
+#[test]
+fn unrelated_classes_guarding_one_attribute_name_are_not_read_per_state() {
+    let n = 2_000;
+    let found = check_linear(n, unrelated_classes_guarding_one_attribute);
+    let reported: Vec<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF117")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    let expected: Vec<String> = (0..n).map(|i| format!("C{i}.reset")).collect();
+    assert_eq!(reported, expected);
+}
+
 /// A project selecting `EFF110` with the module `m` of `lines` after a coroutine `load` using a
 /// session one operation at a time.
 fn fanout_module(name: &str, lines: Vec<String>) -> Project {
@@ -12826,6 +12875,72 @@ fn tested_starts_in_nested_branches_read_their_tests_within_the_function_budget(
         .map(|d| d["qualname"].as_str().unwrap())
         .collect();
     assert_eq!(reported, ["start"]);
+}
+
+/// A constructor making `n` branches between a call on `self` that starts a thread through a
+/// chain of `n` helpers and a call of a helper writing a dict holding no lock, which the
+/// thread clears holding one, and a method calling that helper `n` times.
+fn constructor_starts_through_a_chain(n: usize) -> Project {
+    let mut lines: Vec<String> = [
+        "import threading",
+        "",
+        "",
+        "class Cache:",
+        "    def __init__(self, flags):",
+        "        self.lock = threading.Lock()",
+        "        self.items = {}",
+        "        self._start_0()",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 0..n {
+        lines.extend([
+            format!("        if flags[{i}]:"),
+            format!("            self.items[{i}] = {i}"),
+        ]);
+    }
+    lines.extend(
+        [
+            "        self._fill()",
+            "",
+            "    def _loop(self):",
+            "        with self.lock:",
+            "            self.items.clear()",
+            "",
+            "    def _fill(self):",
+            "        self.items[\"x\"] = 1",
+            "",
+            "    def rebuild(self):",
+        ]
+        .map(str::to_owned),
+    );
+    lines.extend((0..n).map(|_| "        self._fill()".to_owned()));
+    for i in 0..n {
+        lines.push(String::new());
+        lines.push(format!("    def _start_{i}(self):"));
+        lines.push(if i + 1 == n {
+            "        threading.Thread(target=self._loop).start()".to_owned()
+        } else {
+            format!("        self._start_{}()", i + 1)
+        });
+    }
+    let p = Project::new(&format!("bounds_constructor_starts_through_a_chain_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Whether a thread start can run before a call walks the blocks once from each call and
+/// start of the constructor, and none from a function with more calls than it orders; whether
+/// a helper starts a thread walks each helper of the chain once. The write after the start runs
+/// on the constructing thread beside the thread.
+#[test]
+fn constructor_starts_through_a_chain_order_its_calls_in_linear_steps() {
+    let found = check_linear(2_000, constructor_starts_through_a_chain);
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF117")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["Cache._fill"]);
 }
 
 /// A project whose Python environment holds `n` packages, each declaring a function whose result

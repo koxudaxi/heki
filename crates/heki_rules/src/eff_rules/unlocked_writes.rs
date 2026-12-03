@@ -9,9 +9,9 @@
 //! counts as holding one against the writes of a subclass when every call that may run it on an
 //! instance of that subclass is made holding one ([`GuardedView::held_on`]), for a write binding
 //! or deleting the attribute: the two writes meet only on such an instance. Writes made only
-//! while an object is built (constructors and the functions only they call) or in a child
-//! process after a fork, and writes in test code, neither count as holding a lock nor are
-//! reported.
+//! while an object is built (constructors and the functions only they call before a thread
+//! start, [`CallOf::after_start`]) or in a child process after a fork, and writes in test code,
+//! neither count as holding a lock nor are reported.
 //!
 //! A thread entry is a project function handed to a catalog API running it on another thread
 //! (`threading.Thread(target=f)`, `asyncio.to_thread(f)`, a thread pool's `submit`), or the
@@ -29,7 +29,8 @@ use crate::{CheckContext, ModuleUnit, SitesBySpan, project};
 use heki_diagnostics::Diagnostic;
 use heki_effect::Runner;
 use heki_effect::guarded::{
-    self, AfterStarts, FoundDead, LockKey, LockPoints, OneThread, StateKey, StateWrite, WriteKind,
+    self, After, AfterStarts, FoundDead, LockKey, LockPoints, OneThread, StateKey, StateWrite,
+    WriteKind,
 };
 use heki_effect::{
     Asker, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, UnawaitedHandoff, anchors_call_site,
@@ -82,7 +83,8 @@ pub enum Off {
     /// Never: no call heki sees runs it so.
     #[default]
     None,
-    /// Only while an object is built: called on `self` in code that runs only then.
+    /// Only while an object is built: called on `self` in code that runs only then, before
+    /// every thread start there.
     Setup,
     /// On a main thread, at any time: no project code calls it, or such code does.
     Main,
@@ -90,8 +92,8 @@ pub enum Off {
 
 /// Which threads can run a function ([`GuardedView::runs`]), joined over its calls: a thread
 /// entry runs on its own threads, a function no project code calls on a main thread, and a call
-/// runs its callee where the caller runs, except a call on `self` made while the object is built,
-/// which shares nothing yet.
+/// runs its callee where the caller runs, except a call on `self` made while the object is built
+/// and before a thread start there, which shares nothing yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Runs {
     pub threads: Threads,
@@ -123,6 +125,20 @@ pub enum Single {
     Instance(String),
 }
 
+/// What an attribute a lock guards holds, for the writes that change it in place
+/// ([`GuardedView::holds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Holds {
+    /// An object the instance makes: the methods bind it through `self` only to objects they
+    /// make, and the class body does not bind it before a constructor does.
+    Own,
+    /// Possibly an object handed in (a parameter, a global), which other objects can hold.
+    Handed,
+    /// The class's: its body binds the name, and no constructor binds it through `self`, so
+    /// `self.<name>` reads the object every instance shares.
+    Class,
+}
+
 /// What `EFF117` reads of the whole project ([`Self::of`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GuardedView {
@@ -133,6 +149,8 @@ pub struct GuardedView {
     pub runs: BTreeMap<FuncKey, Runs>,
     /// The thread entries with at most one live thread, for the states [`Single`] says.
     pub single: BTreeMap<FuncKey, Single>,
+    /// What each guarded attribute of an instance holds, when not [`Holds::Handed`].
+    pub holds: BTreeMap<StateKey, Holds>,
     /// The threaded functions whose threads heki knows every start of, each with the innermost
     /// function scope holding all those starts ([`started_in`]); the others are absent.
     pub started_in: BTreeMap<FuncKey, FuncKey>,
@@ -148,7 +166,38 @@ pub struct GuardedView {
     /// ([`Self::is_setup_only`]) and not kept, as most functions of a project with classes.
     setup_only: BTreeSet<FuncKey>,
     /// The guarded attributes of instances by name, each with the classes writing it.
-    by_attr: BTreeMap<String, Vec<String>>,
+    by_attr: BTreeMap<String, Lineage>,
+}
+
+/// The classes that hold something under one attribute name. Those related to another class
+/// (in its MRO, or holding it in theirs) are found from its MRO and an index of the MROs of the
+/// classes held, so an unrelated class is never read: an attribute name many unrelated classes
+/// share costs one MRO per class, not one per class and state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Lineage {
+    classes: BTreeSet<String>,
+    /// Each class in the MRO of one of `classes`, with those of `classes` whose MRO holds it.
+    below: BTreeMap<String, Vec<String>>,
+}
+
+impl Lineage {
+    fn new(decls: &ProjectDecls, classes: impl IntoIterator<Item = String>) -> Self {
+        let classes: BTreeSet<String> = classes.into_iter().collect();
+        let mut below: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for class in &classes {
+            for base in decls.mro_of(class) {
+                below.entry(base).or_default().push(class.clone());
+            }
+        }
+        Self { classes, below }
+    }
+
+    /// The classes of `self` in `mro`, the MRO of `class`, or holding `class` in theirs, sorted.
+    fn related(&self, class: &str, mro: &[String]) -> BTreeSet<&String> {
+        let bases = mro.iter().filter_map(|base| self.classes.get(base));
+        let subclasses = self.below.get(class).into_iter().flatten();
+        bases.chain(subclasses).collect()
+    }
 }
 
 /// Whether handing the function to a thread runs its body: a coroutine function or a generator
@@ -185,15 +234,13 @@ impl GuardedView {
         // Each thread entry with where its threads start, and how many each start makes.
         let mut starts: FxHashMap<&FuncKey, Starts> = FxHashMap::default();
         let mut made: FxHashMap<&FuncKey, Vec<Option<OneStart<'_>>>> = FxHashMap::default();
+        // The project functions each function calls, and those handing one to a thread.
+        let mut callees: FxHashMap<&FuncKey, Vec<&FuncKey>> = FxHashMap::default();
+        let mut starters: FxHashSet<&FuncKey> = FxHashSet::default();
         for file in index.files.values() {
             for site in &file.call_sites {
-                for bc in site.project_callees() {
-                    callers.entry(&bc.callee).or_default().push(CallOf {
-                        caller: &site.caller,
-                        held: site.locks.thread(),
-                        on_self: site.recv_is_self,
-                    });
-                }
+                let calls = callees.entry(&site.caller).or_default();
+                calls.extend(site.project_callees().iter().map(|bc| &bc.callee));
             }
             for (caller, handoffs) in file.unawaited_handoffs() {
                 for handoff in handoffs {
@@ -201,6 +248,7 @@ impl GuardedView {
                         Some(RunsOn::Thread) => {
                             let one = one_start(index, caller, handoff);
                             for c in handoff.callees.iter().filter(|c| runs_body(index, c)) {
+                                starters.insert(caller);
                                 entries.insert(c);
                                 (starts.entry(c).or_default()).join(&Starts::In(caller.clone()));
                                 made.entry(c).or_default().push(one.clone());
@@ -230,6 +278,28 @@ impl GuardedView {
         }
         // Index walks expand each function once per run: counted, never limited.
         let steps = Budget::unmetered("heki_rules::eff_rules::unlocked_writes::GuardedView");
+        let starts_thread = starts_thread(&callees, &starters, &steps);
+        for file in index.files.values() {
+            for site in &file.call_sites {
+                let after_start = match site.after.as_deref() {
+                    None => false,
+                    Some(After::Start) => true,
+                    Some(After::Calls(before)) => before.iter().any(|&i| {
+                        (file.call_sites.get(i as usize)).is_none_or(|before| {
+                            (before.project_callees().iter()).any(|bc| starts_thread(&bc.callee))
+                        })
+                    }),
+                };
+                for bc in site.project_callees() {
+                    callers.entry(&bc.callee).or_default().push(CallOf {
+                        caller: &site.caller,
+                        held: site.locks.thread(),
+                        on_self: site.recv_is_self,
+                        after_start,
+                    });
+                }
+            }
+        }
         let is_setup = |f: &FuncKey| forks.contains(f) || is_constructor(f);
         let (setup, held) = (Walk::Setup(&is_setup, &entries), Walk::Held(&entries));
         let (setup_callers, held_callers) = (
@@ -290,16 +360,21 @@ impl GuardedView {
             &entry_held,
             &steps,
         );
-        let mut by_attr: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut classes_of: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for state in guards.keys() {
             if let StateKey::Attr { class, attr } = state {
-                by_attr.entry(attr.clone()).or_default().push(class.clone());
+                classes_of.entry(attr).or_default().push(class.clone());
             }
         }
+        let by_attr: BTreeMap<String, Lineage> = (classes_of.into_iter())
+            .map(|(attr, classes)| (attr.to_owned(), Lineage::new(decls, classes)))
+            .collect();
+        let holds = holds(index, decls, &by_attr, &guards);
         Self {
             guards,
             runs,
             single,
+            holds,
             started_in,
             entry_held,
             held_on,
@@ -322,10 +397,18 @@ impl GuardedView {
     /// on threads of two entries, on a thread and on a main thread, or on two threads of one
     /// entry unless it has at most one live thread for the state ([`Self::single`]). Runs only on
     /// main threads, or only while objects are built, are not told apart from one thread.
-    fn overlap(&self, decls: &ProjectDecls, f: &Runs, g: &Runs, state: &StateKey) -> bool {
+    fn overlap(
+        &self,
+        decls: &ProjectDecls,
+        (f, g): (&Runs, &Runs),
+        state: &StateKey,
+        both_change: bool,
+    ) -> bool {
         let threads = match (&f.threads, &g.threads) {
             (Threads::None, _) | (_, Threads::None) => false,
-            (Threads::One(a), Threads::One(b)) => a != b || !self.single_for(decls, a, state),
+            (Threads::One(a), Threads::One(b)) => {
+                a != b || !self.single_for(decls, a, state, both_change)
+            }
             _ => true,
         };
         threads || (f.threaded() && g.off == Off::Main) || (f.off == Off::Main && g.threaded())
@@ -334,13 +417,25 @@ impl GuardedView {
     /// Whether the entry has at most one live thread writing `state`: in the process for any
     /// state, or for each object for an attribute, under the premise that threads started for
     /// two objects write two instances; for each instance of a `threading.Thread` subclass, for
-    /// an attribute of that instance.
-    fn single_for(&self, decls: &ProjectDecls, entry: &FuncKey, state: &StateKey) -> bool {
+    /// an attribute of that instance. Two writes changing in place the object an attribute holds
+    /// (`both_change`) meet on that object, which every instance shares when it is the class's
+    /// ([`Holds::Class`]), and two thread objects share when it is handed to both: for such
+    /// writes, the run of a `threading.Thread` subclass needs an object the instance makes
+    /// ([`Holds::Own`]), and another start one that is not the class's.
+    fn single_for(
+        &self,
+        decls: &ProjectDecls,
+        entry: &FuncKey,
+        state: &StateKey,
+        both_change: bool,
+    ) -> bool {
+        let holds = self.holds.get(state).copied().unwrap_or(Holds::Handed);
         match (self.single.get(entry), state) {
             (Some(Single::Process), _) => true,
-            (Some(Single::Object), StateKey::Attr { .. }) => true,
+            (Some(Single::Object), StateKey::Attr { .. }) => !both_change || holds != Holds::Class,
             (Some(Single::Instance(own)), StateKey::Attr { class, .. }) => {
-                decls.mro_of(class).contains(own) || decls.mro_of(own).contains(class)
+                (decls.mro_of(class).contains(own) || decls.mro_of(own).contains(class))
+                    && (!both_change || holds == Holds::Own)
             }
             _ => false,
         }
@@ -389,9 +484,9 @@ impl GuardedView {
     }
 
     /// Whether what a write in any file is reported against differs between `self` and `other`
-    /// ([`Self::unplaced_guards`]).
+    /// ([`Self::unplaced_guards`]), or what a guarded attribute holds ([`Self::holds`]).
     pub fn guards_differ(&self, other: &Self) -> bool {
-        self.unplaced_guards() != other.unplaced_guards()
+        self.unplaced_guards() != other.unplaced_guards() || self.holds != other.holds
     }
 
     /// The states guarded, each with its writers, their locks and kinds of write, and which
@@ -443,10 +538,9 @@ impl GuardedView {
                 .flat_map(|(state, guards)| guards.iter().map(move |g| (state, g)))
                 .collect(),
             StateKey::Attr { class, attr } => {
-                let mro = decls.mro_of(class);
-                let related = |c: &String| mro.contains(c) || decls.mro_of(c).contains(class);
-                (self.by_attr.get(attr).into_iter().flatten())
-                    .filter(|c| related(c))
+                let related =
+                    (self.by_attr.get(attr)).map(|c| c.related(class, &decls.mro_of(class)));
+                (related.into_iter().flatten())
                     .flat_map(|c| {
                         let state = StateKey::Attr {
                             class: c.clone(),
@@ -459,6 +553,73 @@ impl GuardedView {
             }
         }
     }
+}
+
+/// The bindings of an attribute by the class of the method: whether it is a constructor, and
+/// whether every binding there is an object the method makes.
+type Bindings = BTreeMap<String, Vec<(bool, bool)>>;
+
+/// [`GuardedView::holds`]: for each guarded attribute of an instance, from the bindings the
+/// methods of its class, its bases, and its subclasses make through `self`
+/// ([`guarded::GuardFacts::self_stores`]), and the names the class bodies along its MRO bind.
+fn holds(
+    index: &ProjectIndex,
+    decls: &ProjectDecls,
+    by_attr: &BTreeMap<String, Lineage>,
+    guards: &BTreeMap<StateKey, Vec<Guard>>,
+) -> BTreeMap<StateKey, Holds> {
+    // Each guarded attribute's bindings.
+    let mut stored: FxHashMap<&str, Bindings> = FxHashMap::default();
+    for file in index.files.values() {
+        for (key, s) in &file.functions {
+            let Some(facts) = s.guarded.as_ref() else {
+                continue;
+            };
+            let Some((class, _)) = key.qualname.rsplit_once('.') else {
+                continue;
+            };
+            for (attr, &made) in &facts.self_stores {
+                if let Some((attr, _)) = by_attr.get_key_value(attr) {
+                    let class = format!("{}.{class}", key.module);
+                    (stored.entry(attr).or_default().entry(class).or_default())
+                        .push((is_constructor(key), made));
+                }
+            }
+        }
+    }
+    let mut stores = FxHashMap::default();
+    for (attr, by_class) in stored {
+        let lineage = Lineage::new(decls, by_class.keys().cloned());
+        stores.insert(attr, (by_class, lineage));
+    }
+    let mut out = BTreeMap::new();
+    for state in guards.keys() {
+        let StateKey::Attr { class, attr } = state else {
+            continue;
+        };
+        let mro = decls.mro_of(class);
+        let stores: Vec<(&String, bool, bool)> = (stores.get(attr.as_str()).into_iter())
+            .flat_map(|(by_class, lineage)| {
+                (lineage.related(class, &mro).into_iter())
+                    .flat_map(|c| by_class[c].iter().map(move |&(ctor, made)| (c, ctor, made)))
+            })
+            .collect();
+        let in_constructor =
+            (stores.iter()).any(|(c, constructor, _)| *constructor && mro.contains(c));
+        let in_body = mro.iter().any(|c| {
+            (decls.class_decl(c))
+                .is_some_and(|d| d.body_attrs.binary_search_by(|a| (**a).cmp(attr)).is_ok())
+        });
+        let holds = if in_body && !in_constructor {
+            Holds::Class
+        } else if !stores.is_empty() && stores.iter().all(|(.., made)| *made) {
+            Holds::Own
+        } else {
+            continue;
+        };
+        out.insert(state.clone(), holds);
+    }
+    out
 }
 
 /// The innermost function scope holding both `a` and `b`, whose names nest a scope as
@@ -541,7 +702,8 @@ impl Join for Reached {
 /// [`GuardedView::runs`] and [`GuardedView::started_in`]: for each function, the [`Runs`] and
 /// the starts of every thread entry reaching it over project calls (`entries`), joined over
 /// its callers ([`Closure`]: each function expanded once). A call on `self` in a function that
-/// runs only while objects are built (`built`) runs the callee then too, and goes no further.
+/// runs only while objects are built (`built`), made before every thread start there, runs the
+/// callee then too, and goes no further.
 fn started_in<'k>(
     functions: impl Iterator<Item = &'k FuncKey>,
     entries: &FxHashMap<&'k FuncKey, Starts>,
@@ -551,7 +713,7 @@ fn started_in<'k>(
 ) -> (BTreeMap<FuncKey, Runs>, BTreeMap<FuncKey, FuncKey>) {
     let closure: Closure<&'k FuncKey, Reached> = Closure::new();
     let (mut runs, mut started_in) = (BTreeMap::new(), BTreeMap::new());
-    let in_setup = |c: &CallOf<'_>| c.on_self && built(c.caller);
+    let in_setup = |c: &CallOf<'_>| c.on_self && built(c.caller) && !c.after_start;
     for f in functions {
         let own = |g: &FuncKey| {
             let calls = callers.get(g).map_or(&[][..], Vec::as_slice);
@@ -598,6 +760,39 @@ fn started_in<'k>(
         }
     }
     (runs, started_in)
+}
+
+/// Whether a function, or a project function it calls, hands a function to a thread
+/// ([`starts_thread`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct StartsThread(bool);
+
+impl Join for StartsThread {
+    fn join(&mut self, other: &Self) -> bool {
+        let grew = other.0 && !self.0;
+        self.0 |= other.0;
+        grew
+    }
+}
+
+/// Whether a function starts a thread, itself (`starters`) or through the project functions it
+/// calls (`callees`), joined over its callees ([`Closure`]: each function expanded once). An
+/// open answer may start one.
+fn starts_thread<'k>(
+    callees: &'k FxHashMap<&'k FuncKey, Vec<&'k FuncKey>>,
+    starters: &'k FxHashSet<&'k FuncKey>,
+    steps: &'k Budget,
+) -> impl Fn(&'k FuncKey) -> bool {
+    let closure: Closure<&'k FuncKey, StartsThread> = Closure::new();
+    move |f| {
+        let own = |g: &'k FuncKey| StartsThread(starters.contains(g));
+        let next = |g: &'k FuncKey, out: &mut Vec<&'k FuncKey>| {
+            out.extend(callees.get(g).into_iter().flatten().copied());
+        };
+        (closure.ask(steps, f, own, next))
+            .open_means(Rc::new(StartsThread(true)))
+            .0
+    }
 }
 
 /// A start of a thread entry that makes at most one live thread ([`one_start`]).
@@ -665,8 +860,9 @@ fn single(made: Vec<Option<OneStart<'_>>>) -> Option<Single> {
 
 /// What a walk up the callers of a function asks ([`Walk::by_callers`]).
 enum Walk<'w, 'k> {
-    /// Whether it runs only while objects are built: a function `setup` accepts, or one whose
-    /// every caller does so; a thread entry (among the second) does not, whoever else calls it.
+    /// Whether it runs only while objects are built: a function `setup` accepts, or one every
+    /// call of which is made there before a thread start; a thread entry (among the second) does
+    /// not, whoever else calls it.
     Setup(&'w dyn Fn(&FuncKey) -> bool, &'w FxHashSet<&'k FuncKey>),
     /// Whether every call of it is made holding a thread lock, or in a function that runs so;
     /// a thread entry (among these) runs holding nothing of its callers'.
@@ -682,6 +878,9 @@ struct CallOf<'k> {
     /// The receiver is the calling method's `self`: the callee runs on the instance the caller
     /// runs on.
     on_self: bool,
+    /// A thread start of the caller, made there or in a project function it calls, can run
+    /// before the call: the object the caller builds may be shared with that thread by then.
+    after_start: bool,
 }
 
 impl<'k> Walk<'_, 'k> {
@@ -714,7 +913,10 @@ impl<'k> Walk<'_, 'k> {
         for _ in 0..CALLER_DEPTH {
             let call_answers = |call: &CallOf<'_>| {
                 steps.take(1);
-                (call.held && matches!(self, Self::Held(_))) || self.answers(call.caller, &above)
+                match self {
+                    Self::Held(_) => call.held || self.answers(call.caller, &above),
+                    Self::Setup(..) => !call.after_start && self.answers(call.caller, &above),
+                }
             };
             above = (callers.iter())
                 .filter(|(f, calls)| self.own(f).is_none() && calls.iter().all(call_answers))
@@ -917,7 +1119,14 @@ pub(super) fn run(
         let writes: Vec<(StateWrite, Vec<(&StateKey, &Guard)>)> = (writes.into_iter())
             .filter_map(|(w, guards)| {
                 let on_thread = |(state, g): &(&StateKey, &Guard)| {
-                    g.writer != key && view.overlap(cx.decls, &runs, &view.runs(&g.writer), state)
+                    let both_change = w.kind == WriteKind::Changes && g.kind == WriteKind::Changes;
+                    g.writer != key
+                        && view.overlap(
+                            cx.decls,
+                            (&runs, &view.runs(&g.writer)),
+                            state,
+                            both_change,
+                        )
                 };
                 let mut before_start = |(_, g): &(&StateKey, &Guard)| {
                     !threaded

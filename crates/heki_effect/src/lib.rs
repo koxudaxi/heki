@@ -3073,6 +3073,10 @@ pub struct CallSite {
     /// suspended (`MUT113`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub result_held: bool,
+    /// What of the caller can run before the call, for a call with project callees, with
+    /// [`OptInFacts::guarded`] (`None`: nothing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Box<guarded::After>>,
     /// A reference site that is a base of a class statement (`class Derived(Base)`): the class
     /// it makes holds the base, and constructing that class runs the base's initialization
     /// unless it overrides it ([`Contracts::reference_bases`]).

@@ -54,8 +54,10 @@ thread pool (or of an executor of unknown kind), `anyio.to_thread.run_sync`,
 function or a generator function handed to a thread is no entry (the thread only creates the
 object), nor is a function `loop.run_in_executor` hands to a process pool. A function a thread
 runs is not taken for one that only construction runs, even when a constructor calls it too. A
-call on `self` made only while the object is built runs the callee then, not later on the
-caller's threads. A function no project code calls runs on a main thread.
+call on `self` made only while the object is built, before every thread start that the building
+function makes there or through the project functions it calls, runs the callee then, not later
+on the caller's threads. A call after such a start runs while the started thread runs. A
+function no project code calls runs on a main thread.
 
 The rule reports the first such write of each state in a function, with a write made holding
 the lock in another function as a related location.
@@ -63,9 +65,9 @@ the lock in another function as a related location.
 It does not report:
 
 - a write in a constructor (`__init__`, `__new__`, `__post_init__`, `__init_subclass__`), in an
-  `os.register_at_fork(after_in_child=...)` handler, or in a function only those call (up to two
-  calls above): the object or the child process is not shared yet. Nor does a write there make
-  the state one a lock guards.
+  `os.register_at_fork(after_in_child=...)` handler, or in a function only those call before
+  they start a thread (up to two calls above): the object or the child process is not shared
+  yet. Nor does a write there make the state one a lock guards.
 - a write made before every thread that runs the other writer is started, in the function that
   starts all of them: no path from such a start (a `threading.Thread(target=...)`, an executor's
   `submit`, or the like, made there or in a scope nested there) reaches the write, and the
@@ -80,9 +82,16 @@ It does not report:
   of `self` when it is an attribute. It is also the `run` of a `threading.Thread` subclass, for an
   attribute of the thread object. A start in a module body, or one kept in a global, makes one
   thread in the process, for any state. The others make one per object, for an attribute of an
-  instance. A pool's `submit` or `map`, `asyncio.to_thread`, a start in a loop or a
+  instance. Two writes that change in place the container an attribute holds meet on that
+  container: when the class body binds the name and no constructor binds it through `self`, the
+  container is the class's, which every instance shares, and only a start in a module body keeps
+  them apart. For the `run` of a `threading.Thread` subclass, the container must be one the
+  thread object owns: every binding of the attribute through `self` in the methods of its
+  classes is an object the method makes (a new container, an instance a class call makes), not
+  a parameter or a global. A pool's `submit` or `map`, `asyncio.to_thread`, a start in a loop or a
   comprehension, a start without that test or testing another attribute, two entries reaching the
-  writes, and a write that also runs on a main thread (a direct call of `run`) stay reported.
+  writes, and a write that also runs on a main thread (a direct call of `run`, a call on `self`
+  after the start in a constructor) stay reported.
 - a write in test code.
 - state no writer changes holding a lock, and a write where heki finds any thread lock held,
   whether or not it is the one the other writer holds.
@@ -110,9 +119,13 @@ Its premises:
   locked write made before the thread running the other writer starts, and a second call of the
   function that starts the threads while those an earlier call started still run are not told
   apart. One thread per object (a start in a constructor, or after the test of an attribute)
-  assumes that threads started for two objects write two instances, the reverse of R1; two
+  assumes that threads started for two objects write two instances, the reverse of R1, and for
+  a container changed in place, that one handed to the object is not handed to another; two
   threads making the start at once, both finding no live thread, and an attribute set to
-  another value while its thread still runs are not told apart.
+  another value while its thread still runs are not told apart. One thread per
+  `threading.Thread` object takes a container as the object's own from the bindings through
+  `self` in the methods of its classes. Open: a binding through another receiver
+  (`worker.results = shared`).
 - **Threaded**: a thread entry heki resolves reaches one of the two writes, and runs of the two
   functions can overlap: on threads of two entries, on a thread and on a main thread, or on two
   threads of one entry. Open: one path is enough, the callers are the ones the project shows,

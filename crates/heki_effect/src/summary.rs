@@ -369,9 +369,12 @@ fn extract_module(
             imported_by_name.extend(facts.imports);
             loads_dynamically |= facts.loads_dynamically;
             unawaited.extend(facts.unawaited);
+            // The class body's call indices become indices into the function's.
+            let base = u32::try_from(sites.len()).unwrap_or(u32::MAX);
             let in_function = |site: CallSite| CallSite {
                 flow: None,
                 on_every_return: run_through(site.on_every_return, ran),
+                after: site.after.map(|after| Box::new(rebased(*after, base))),
                 ..site
             };
             sites.extend(facts.sites.into_iter().map(in_function));
@@ -379,9 +382,15 @@ fn extract_module(
             let nested = facts.class_runs.into_iter();
             class_runs.extend(nested.map(|(id, run)| (id, run_through(run, ran))));
         }
+        // Site-list indices of the function become indices into the file's call sites.
+        let offset = u32::try_from(file.call_sites.len()).unwrap_or(u32::MAX);
+        for site in &mut sites {
+            site.after = site
+                .after
+                .take()
+                .map(|after| Box::new(rebased(*after, offset)));
+        }
         if let Some(mut flow) = flow {
-            // Site-list indices of the function become indices into the file's call sites.
-            let offset = u32::try_from(file.call_sites.len()).unwrap_or(u32::MAX);
             let rebase = |f: &mut SiteFlow| {
                 f.next_call = f.next_call.map(|i| i.saturating_add(offset));
             };
@@ -700,6 +709,16 @@ fn add_state_changes(into: &mut EffectSummary, other: Option<&SharedStateFacts>)
         f.changed.extend(other.changed.iter().cloned());
         f.handed.extend(other.handed.iter().cloned());
     });
+}
+
+/// `after` with each call index moved by `offset`.
+fn rebased(after: guarded::After, offset: u32) -> guarded::After {
+    match after {
+        guarded::After::Calls(calls) => {
+            guarded::After::Calls(calls.iter().map(|i| i.saturating_add(offset)).collect())
+        }
+        guarded::After::Start => guarded::After::Start,
+    }
 }
 
 /// Building by pushes leaves spare capacity in the call-site containers, and a file's summary
@@ -4830,6 +4849,7 @@ impl<'a> Extractor<'a> {
             dispatch: None,
             result_discarded: false,
             result_held: false,
+            after: None,
             is_base: false,
             is_read: false,
             arguments: None,
@@ -9139,6 +9159,7 @@ impl<'a> Extractor<'a> {
                         result_discarded: false,
                         queues: None,
                         result_held: false,
+                        after: None,
                         is_base: false,
                         is_read: false,
                         arguments,
@@ -10405,6 +10426,7 @@ impl<'a> Extractor<'a> {
             result_discarded: false,
             queues: None,
             result_held: false,
+            after: None,
             is_base: false,
             is_read: false,
             arguments: None,
@@ -10764,12 +10786,15 @@ impl<'a> Extractor<'a> {
         })
     }
 
-    /// `EFF117`: the thread locks the function returns holding, and its writes of shared state
-    /// made holding a named one.
+    /// `EFF117`: the thread locks the function returns holding, its writes of shared state made
+    /// holding a named one, the attributes it binds through `self`, and what can run before each
+    /// of its calls with project callees.
     fn guarded_facts(&mut self) {
+        self.calls_after();
         let returns_alive = guarded::returns_alive(self.cx, self.shape, &self.types, &self.live);
+        let self_stores = self.self_stores();
         let points = self.thread_lock_points();
-        if points.is_empty() && returns_alive.is_none() {
+        if points.is_empty() && returns_alive.is_none() && self_stores.is_empty() {
             return;
         }
         let locked_writes: Vec<guarded::LockedWrite> = if points.is_empty() {
@@ -10794,9 +10819,59 @@ impl<'a> Extractor<'a> {
             returns_holding: points.returns_holding().clone(),
             locked_writes,
             returns_alive,
+            self_stores,
         };
         if !facts.is_empty() {
             self.summary.guarded = Some(Box::new(facts));
+        }
+    }
+
+    /// [`guarded::GuardFacts::self_stores`] of a method.
+    fn self_stores(&self) -> BTreeMap<String, bool> {
+        let mut out: BTreeMap<String, bool> = BTreeMap::new();
+        if self.self_vars.is_empty() {
+            return out;
+        }
+        let callees = self.callees_by_result();
+        for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
+            if let InstKind::AttrStore { obj, attr, value } = &inst.kind
+                && self.self_vars.contains(obj)
+            {
+                let made = self.made_here(*value, &callees);
+                *out.entry(attr.clone()).or_insert(true) &= made;
+            }
+        }
+        out
+    }
+
+    /// [`CallSite::after`] of the function's calls with project callees: the thread starts are
+    /// its handoffs to a thread, each at the call making it.
+    fn calls_after(&mut self) {
+        let mut at_span: FxHashMap<Span, Position> = FxHashMap::default();
+        for bb in &self.f.blocks {
+            for (i, inst) in bb.insts.iter().enumerate() {
+                if crate::anchors_call_site(&inst.kind) {
+                    at_span.entry(inst.span).or_insert((bb.id, i));
+                }
+            }
+        }
+        let calls: Vec<(u32, Option<Position>)> = (self.sites.iter().enumerate())
+            .filter(|(_, site)| !site.project_callees().is_empty())
+            .map(|(i, site)| {
+                let index = u32::try_from(i).unwrap_or(u32::MAX);
+                (index, at_span.get(&site.span).copied())
+            })
+            .collect();
+        if calls.is_empty() {
+            return;
+        }
+        let starts: Vec<Option<Position>> = (self.unawaited.iter())
+            .filter(|h| h.runs_on == Some(heki_kb::RunsOn::Thread))
+            .map(|h| at_span.get(&h.span).copied())
+            .collect();
+        let after = guarded::calls_after(self.shape, &calls, &starts);
+        for (&(i, _), after) in calls.iter().zip(after) {
+            self.sites[i as usize].after = after.map(Box::new);
         }
     }
 
@@ -12261,6 +12336,7 @@ fn role_site(
         result_discarded: false,
         queues: site.queues.clone(),
         result_held: false,
+        after: None,
         is_base: false,
         is_read: false,
         arguments: None,

@@ -1489,6 +1489,32 @@ const ONE_THREAD: &[(&str, &str, &str)] = &[
 "#,
     ),
     (
+        "BuiltThenCalled",
+        "        self._t = threading.Thread(target=self._work)\n        self._t.start()\n        \
+         self._reset()\n",
+        "",
+    ),
+    (
+        "StartedThenCalled",
+        "        self.start()\n        self._reset()\n",
+        r#"    def start(self):
+        if self.is_running():
+            return
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+"#,
+    ),
+    (
+        "CalledThenStarted",
+        "        self._reset()\n        self.start()\n",
+        r#"    def start(self):
+        if self.is_running():
+            return
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+"#,
+    ),
+    (
         "OtherAttr",
         "        self._u = None\n",
         r#"    def start(self):
@@ -1564,7 +1590,10 @@ const ONE_THREAD: &[(&str, &str, &str)] = &[
 /// The module-level shapes: a thread started once in the module body and one a function
 /// starts after finding the thread a global holds not alive, each writing a global; a thread
 /// started from a method writing a global; `threading.Thread` subclasses whose `run` writes an
-/// attribute of the thread object, also runs when called by hand, or writes a global.
+/// attribute of the thread object, also runs when called by hand, or writes a global; threads
+/// started in a constructor changing a dict their class body binds (by calls), without and with
+/// the constructor binding the instance's own; and `threading.Thread` subclasses changing a list
+/// handed to them, a copy they make, and a dict their class body binds.
 const ONE_THREAD_MODULE: &str = r#"
 
 _mlock = threading.Lock()
@@ -1696,6 +1725,85 @@ class GlobalRun(threading.Thread):
     def _clear(self):
         global _runs
         _runs = 0
+
+
+def _new_dict():
+    return {}
+
+
+class ClassCache:
+    cache: dict = _new_dict()
+    hits: dict = _new_dict()
+
+    def __init__(self, url):
+        self.url = url
+        threading.Thread(target=self._loop).start()
+
+    def _loop(self):
+        self._store()
+        with _mlock:
+            self.cache.clear()
+
+    def _store(self):
+        self.cache[self.url] = self.url
+
+
+class OwnCache:
+    cache: dict = {}
+
+    def __init__(self, url):
+        self.url = url
+        self.cache = {}
+        threading.Thread(target=self._loop).start()
+
+    def _loop(self):
+        self._store()
+        with _mlock:
+            self.cache.clear()
+
+    def _store(self):
+        self.cache[self.url] = self.url
+
+
+class HandedResults(threading.Thread):
+    def __init__(self, results: list):
+        super().__init__()
+        self.results = results
+
+    def run(self):
+        self._save()
+        with _mlock:
+            self.results.clear()
+
+    def _save(self):
+        self.results.append(1)
+
+
+class OwnResults(threading.Thread):
+    def __init__(self, results: list):
+        super().__init__()
+        self.results = list(results)
+        self.n = 0
+
+    def run(self):
+        self._save()
+        with _mlock:
+            self.results.clear()
+
+    def _save(self):
+        self.results.append(1)
+
+
+class ClassSeen(threading.Thread):
+    seen: dict = {}
+
+    def run(self):
+        self._record()
+        with _mlock:
+            self.seen.clear()
+
+    def _record(self):
+        self.seen[1] = True
 "#;
 
 fn one_thread_module() -> String {
@@ -1723,8 +1831,11 @@ fn one_thread_module() -> String {
 /// object, a write after the start on the caller's thread, a test of another attribute, a test
 /// a subclass overrides to return false, a test through two calls or through a method heki
 /// does not resolve, a constructor start beside a tested one, no test, a start on both edges of
-/// the test, a `run` also called by hand, a `run` writing a global, and a write in a cycle no
-/// project code enters stay reported.
+/// the test, a `run` also called by hand, a `run` writing a global, a write in a cycle no
+/// project code enters, a call on `self` after the start in a constructor (made there or through
+/// a start with the test), a change of a container a class body binds, and one of a list handed
+/// to a `Thread` subclass stay reported. A call before the start in a constructor, and a change
+/// of a container the instance makes, are not.
 #[test]
 fn an_entry_with_at_most_one_live_thread_is_not_reported_against_itself() {
     let p = Project::new("eff117_one_thread");
@@ -1742,8 +1853,12 @@ fn an_entry_with_at_most_one_live_thread_is_not_reported_against_itself() {
                 "Below._reset",
                 "BothEdges._reset",
                 "BuiltAndTested._reset",
+                "BuiltThenCalled._reset",
+                "ClassCache._store",
+                "ClassSeen._record",
                 "DirectRun._reset",
                 "GlobalRun._clear",
+                "HandedResults._save",
                 "InComprehension._reset",
                 "InLoop._reset",
                 "Indirect._reset",
@@ -1752,6 +1867,7 @@ fn an_entry_with_at_most_one_live_thread_is_not_reported_against_itself() {
                 "OtherAttr._reset",
                 "Overridden._reset",
                 "PerRequest._reset",
+                "StartedThenCalled._reset",
                 "StarterInLoop._reset",
                 "Submit._reset",
                 "ToThread._reset",

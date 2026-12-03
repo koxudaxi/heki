@@ -27,7 +27,7 @@ use heki_ir::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A thread lock as the code names it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -102,6 +102,55 @@ pub struct StateWrite {
     pub at: (BlockId, usize),
 }
 
+/// What of its caller can run before a call with project callees ([`crate::CallSite::after`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum After {
+    /// These calls of the caller with project callees, by their index among the file's call
+    /// sites, and no thread start of the caller.
+    Calls(Box<[u32]>),
+    /// A thread start of the caller, or one of more calls and starts than [`ORDERED_EVENTS`].
+    Start,
+}
+
+/// How many calls and thread starts of a function [`calls_after`] orders: past that, every call
+/// may come after a start.
+pub const ORDERED_EVENTS: usize = 64;
+
+/// For each call of a function with project callees (`calls`: the index [`After::Calls`] names
+/// it by, and its instruction when heki places it), what can run before it ([`After`]): the
+/// other such calls and the thread starts (`starts`) from which a path reaches it. A call or
+/// start heki does not place may run before any. Each call or start is one walk over the
+/// blocks, and there are at most [`ORDERED_EVENTS`] of them.
+pub fn calls_after(
+    shape: &FnShape<'_>,
+    calls: &[(u32, Option<(BlockId, usize)>)],
+    starts: &[Option<(BlockId, usize)>],
+) -> Vec<Option<After>> {
+    if calls.len() + starts.len() > ORDERED_EVENTS {
+        return vec![Some(After::Start); calls.len()];
+    }
+    let reach_of = |at: &Option<(BlockId, usize)>| at.map(|at| AfterStarts::of(shape, &[at]));
+    let from_calls: Vec<Option<AfterStarts>> = calls.iter().map(|(_, at)| reach_of(at)).collect();
+    let from_starts: Vec<Option<AfterStarts>> = starts.iter().map(reach_of).collect();
+    let reaches = |from: &Option<AfterStarts>, to: Option<(BlockId, usize)>| match (from, to) {
+        (Some(from), Some((b, i))) => from.after(b, i),
+        _ => true,
+    };
+    (calls.iter())
+        .map(|&(_, at)| {
+            if from_starts.iter().any(|from| reaches(from, at)) {
+                return Some(After::Start);
+            }
+            let before: Vec<u32> = (calls.iter().zip(&from_calls))
+                .filter(|(_, from)| reaches(from, at))
+                .map(|(&(index, _), _)| index)
+                .collect();
+            (!before.is_empty()).then(|| After::Calls(before.into_boxed_slice()))
+        })
+        .collect()
+}
+
 /// A write of shared state made holding a lock heki names ([`GuardFacts::locked_writes`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LockedWrite {
@@ -127,6 +176,10 @@ pub struct GuardFacts {
     /// makes every value it returns true (`return self._t is not None and self._t.is_alive()`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returns_alive: Option<StateKey>,
+    /// The attributes a method binds through `self`, each with whether every such binding is
+    /// an object the method makes itself (a new container, an instance a class call makes).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub self_stores: BTreeMap<String, bool>,
 }
 
 impl GuardFacts {
@@ -134,6 +187,7 @@ impl GuardFacts {
         self.returns_holding.is_empty()
             && self.locked_writes.is_empty()
             && self.returns_alive.is_none()
+            && self.self_stores.is_empty()
     }
 
     /// Copy with every source location zeroed (Early Cutoff).
