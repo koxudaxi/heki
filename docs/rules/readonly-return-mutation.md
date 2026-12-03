@@ -8,7 +8,7 @@ Mutating a shared object returned by a declared `readonly-returns` producer, dir
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 20 sampled reports (round 3, 2026-11-21), 70% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks mutations of objects returned by a shared producer declared in

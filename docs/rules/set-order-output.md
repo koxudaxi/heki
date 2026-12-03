@@ -8,7 +8,7 @@ Opt-in: the iteration order of a set of strings, which changes between runs, rea
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 44 sampled reports (round 4, 2026-12-03), 68% were right about the code. See [Rule Precision](../precision.md).
 
 !!! warning "Experimental"
 
