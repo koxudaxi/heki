@@ -374,6 +374,119 @@ fn the_summary_snapshot_meets_its_schema() {
     assert_eq!(declared_top(&schema).len(), 2);
 }
 
+/// A configuration that sets keys of every kind: the file the schema must accept and the reader
+/// reads.
+const CONFIGURATION: &str = r#"
+target-version = "py312"
+extend-exclude = ["generated"]
+cache-dir = ".cache"
+
+[lint]
+select = ["MUT201"]
+fail-on = "warning"
+relax-async-in-tests = false
+inline-suppressions = "report"
+baseline-reasons = "required"
+
+[lint.severity]
+MUT201 = "warning"
+
+[write-owners-defaults]
+unresolved = "report"
+protocol-subclasses = false
+unused-allowances = "warning"
+
+[[write-owners]]
+name = "facts"
+targets = ["pkg.m.Node.name"]
+allowed-writers = ["pkg.m:store"]
+attribution = "lexical"
+fail = true
+
+[[import-boundaries]]
+name = "layers"
+importers = ["pkg.*"]
+forbidden-imports = ["json"]
+reach = "import-time"
+
+[imports]
+cycle-edges = ["body", "lazy"]
+
+[groups]
+stores = ["pkg.m:store"]
+"#;
+
+#[test]
+fn the_configuration_schema_names_the_default_of_every_key() {
+    let schema = schema("config-1");
+    // The path a project that reads the defaults of a kind takes.
+    let defaults = &schema["properties"]["write-owners-defaults"]["properties"];
+    assert_eq!(defaults["unresolved"]["default"], json!("ignore"));
+    assert_eq!(defaults["protocol-subclasses"]["default"], json!(true));
+    assert_eq!(defaults["fresh-objects"]["default"], json!("allow"));
+    assert_eq!(defaults["unresolved"]["enum"], json!(["ignore", "report"]));
+    // A defaults table does not take the keys that name one contract.
+    for key in ["name", "targets", "source", "entry-sources"] {
+        assert!(defaults.get(key).is_none(), "{key}");
+    }
+    let lint = &schema["properties"]["lint"]["properties"];
+    assert_eq!(lint["fail-on"]["default"], json!("error"));
+    assert_eq!(lint["relax-async-in-tests"]["default"], json!(true));
+    assert_eq!(lint["preview"]["default"], json!(false));
+    assert_eq!(
+        schema["properties"]["cache-dir"]["default"],
+        json!(".heki_cache")
+    );
+    let imports = &schema["properties"]["import-boundaries"]["items"]["properties"];
+    assert_eq!(imports["reach"]["default"], json!("statement"));
+    assert_eq!(
+        schema["properties"]["call-owners-defaults"]["properties"]["subclasses"]["default"],
+        json!(true)
+    );
+}
+
+fn heki_toml_project(name: &str, config: &str, files: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    p.write("heki.toml", config);
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    p
+}
+
+#[test]
+fn the_configuration_schema_accepts_what_heki_reads_and_rejects_what_it_refuses() {
+    let schema = schema("config-1");
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/m.py", "def store():\n    pass\n"),
+    ];
+    let p = heki_toml_project("schema_config", CONFIGURATION, &files);
+    assert_valid(&schema, &baseline_json(CONFIGURATION));
+    assert_ne!(
+        p.heki(&["check"]).0,
+        2,
+        "the reader refuses the configuration"
+    );
+
+    let refused = [
+        ("[lint]\nignor = [\"EFF\"]\n", "a misspelled key"),
+        (
+            "[[write-owners]]\nname = \"a\"\ntargets = [\"x\"]\nunresolved = \"maybe\"\n",
+            "a word the key does not take",
+        ),
+        ("[lint]\nselect = \"EFF\"\n", "a string for a list"),
+    ];
+    for (config, what) in refused {
+        let p = heki_toml_project("schema_config_refused", config, &files);
+        assert!(
+            !errors(&schema, &baseline_json(config)).is_empty(),
+            "{what}"
+        );
+        assert_eq!(p.heki(&["check"]).0, 2, "{what}");
+    }
+}
+
 // A baseline file is TOML; the schema describes its values as JSON.
 fn baseline_json(text: &str) -> Value {
     serde_json::to_value(text.parse::<toml::Table>().unwrap()).unwrap()

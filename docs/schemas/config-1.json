@@ -1,0 +1,2925 @@
+{
+  "$id": "https://heki.koxudaxi.dev/schemas/config-1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Top-level `[tool.heki]` or `heki.toml` configuration.",
+  "properties": {
+    "baseline": {
+      "type": "string"
+    },
+    "cache-dir": {
+      "default": ".heki_cache",
+      "description": "The cache folder of `heki check`, relative to the project root (`.heki_cache` when\nunset); `--cache-dir` and `HEKI_CACHE_DIR` override it.",
+      "type": "string"
+    },
+    "call-owners": {
+      "default": [],
+      "items": {
+        "additionalProperties": false,
+        "description": "`[[tool.heki.call-owners]]` contract for `MUT204`: who may call a function or method, or\nconstruct a class (the call side of `write-owners` / `read-owners`).",
+        "properties": {
+          "allowance-reasons": {
+            "default": "optional",
+            "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+            "enum": [
+              "optional",
+              "required"
+            ],
+            "type": "string"
+          },
+          "allowed-callers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed-protocols": {
+            "default": [],
+            "description": "Project protocols, as for `WriteOwnerRule`: a call through a value typed with one that\ndeclares the method is allowed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "attribution": {
+            "default": "call-graph",
+            "description": "`\"lexical\"` or `\"call-graph\"` (default), as for `WriteOwnerRule`.",
+            "enum": [
+              "call-graph",
+              "lexical"
+            ],
+            "type": "string"
+          },
+          "baseline": {
+            "default": "allow",
+            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "A baseline records the findings like any other report.",
+                "type": "string"
+              },
+              {
+                "const": "never",
+                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "entry-sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Where entries of the table's lists are defined, by entry (`\"path:line\"` as for\n`source`), when the table holds entries of several origins: reports point there instead\nof at the entry. Metadata only.",
+            "type": "object"
+          },
+          "exempt-decorators": {
+            "default": [],
+            "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+            "items": {
+              "additionalProperties": false,
+              "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "reasons": {
+                  "default": "required",
+                  "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                  "enum": [
+                    "optional",
+                    "required"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "exempt-methods": {
+            "default": [],
+            "description": "Methods allowed to call the targets: a method name or a dotted pattern.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fail": {
+            "default": false,
+            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "type": "boolean"
+          },
+          "forbidden-callers": {
+            "default": [],
+            "description": "When set, only calls by these functions are reported (see `WriteOwnerRule`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "include-overrides": {
+            "default": false,
+            "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+            "type": "boolean"
+          },
+          "message": {
+            "description": "The help of every `MUT204` report of this contract.",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "own-receiver": {
+            "default": "report",
+            "description": "`\"allow\"` or `\"report\"` (default), as for `WriteOwnerRule`: a call of a method bound to\nthe receiver of the method it is judged in.",
+            "enum": [
+              "report",
+              "allow"
+            ],
+            "type": "string"
+          },
+          "protocol-subclasses": {
+            "default": true,
+            "description": "Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.",
+            "type": "boolean"
+          },
+          "references": {
+            "default": "ignore",
+            "description": "`\"calls\"`: a reference to a target that hands it on to be called later (`[decide]`,\n`return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of\nit; `\"calls-and-bases\"` also a class statement naming a class target among its bases;\n`\"reads\"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,\nKeys)`); `\"ignore\"` (default) none of them.",
+            "enum": [
+              "ignore",
+              "calls",
+              "calls-and-bases",
+              "reads"
+            ],
+            "type": "string"
+          },
+          "source": {
+            "description": "Where the contract is defined, as `\"path:line\"` with the path relative to the project\nroot, when the table is generated from another file: reports point there instead of at\nthe table. Metadata only.",
+            "type": "string"
+          },
+          "subclasses": {
+            "default": true,
+            "description": "`false`: a class target names the class itself (constructing a subclass is no call of\nit); `true` (default) covers its subclasses. `Class.method` targets cover the method's\noverrides either way.",
+            "type": "boolean"
+          },
+          "targets": {
+            "default": [],
+            "description": "Project functions, methods (`Class.method`, overrides in subclasses included), or classes\n(constructing them), as dotted names or globs, each optionally with an argument list of\nvalues by parameter, by position, or bare (`DataType(is_dict=True)`,\n`builtins.str.split(\"#\")`, `*(0=\"#\")`, `*(stacklevel>2)`, `*(stacklevel!=1,2)`,\n`*(stacklevel=<dynamic>)`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "targets-call-each-other": {
+            "default": "allow",
+            "description": "`\"allow\"` (default): the targets may call each other, as the operation they make up is\nchecked where it is called; `\"report\"`: each target is judged like the one target of a\ncontract with the same keys, so a call of one target by another is reported.",
+            "enum": [
+              "allow",
+              "report"
+            ],
+            "type": "string"
+          },
+          "unresolved": {
+            "default": "ignore",
+            "description": "`\"report\"`: also report (`MUT207`) calls of a method named like a target on an object\nof unknown class; `\"ignore\"` (default) does not.",
+            "enum": [
+              "ignore",
+              "report"
+            ],
+            "type": "string"
+          },
+          "unused-allowances": {
+            "default": "ignore",
+            "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+            "oneOf": [
+              {
+                "const": "ignore",
+                "description": "Not reported.",
+                "type": "string"
+              },
+              {
+                "const": "warning",
+                "description": "A warning: the run does not fail.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "An error: the run fails.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "call-owners-defaults": {
+      "additionalProperties": false,
+      "description": "The value of a key that a table of `call-owners` leaves out. `name`, `targets`, `source`, `entry-sources` identify or locate one contract, so a defaults table does not take them.",
+      "properties": {
+        "allowance-reasons": {
+          "default": "optional",
+          "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+          "enum": [
+            "optional",
+            "required"
+          ],
+          "type": "string"
+        },
+        "allowed-callers": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed-protocols": {
+          "default": [],
+          "description": "Project protocols, as for `WriteOwnerRule`: a call through a value typed with one that\ndeclares the method is allowed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attribution": {
+          "default": "call-graph",
+          "description": "`\"lexical\"` or `\"call-graph\"` (default), as for `WriteOwnerRule`.",
+          "enum": [
+            "call-graph",
+            "lexical"
+          ],
+          "type": "string"
+        },
+        "baseline": {
+          "default": "allow",
+          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+          "oneOf": [
+            {
+              "const": "allow",
+              "description": "A baseline records the findings like any other report.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+              "type": "string"
+            }
+          ]
+        },
+        "exempt-decorators": {
+          "default": [],
+          "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+          "items": {
+            "additionalProperties": false,
+            "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "reasons": {
+                "default": "required",
+                "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                "enum": [
+                  "optional",
+                  "required"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "exempt-methods": {
+          "default": [],
+          "description": "Methods allowed to call the targets: a method name or a dotted pattern.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fail": {
+          "default": false,
+          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "type": "boolean"
+        },
+        "forbidden-callers": {
+          "default": [],
+          "description": "When set, only calls by these functions are reported (see `WriteOwnerRule`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include-overrides": {
+          "default": false,
+          "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "The help of every `MUT204` report of this contract.",
+          "type": "string"
+        },
+        "own-receiver": {
+          "default": "report",
+          "description": "`\"allow\"` or `\"report\"` (default), as for `WriteOwnerRule`: a call of a method bound to\nthe receiver of the method it is judged in.",
+          "enum": [
+            "report",
+            "allow"
+          ],
+          "type": "string"
+        },
+        "protocol-subclasses": {
+          "default": true,
+          "description": "Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.",
+          "type": "boolean"
+        },
+        "references": {
+          "default": "ignore",
+          "description": "`\"calls\"`: a reference to a target that hands it on to be called later (`[decide]`,\n`return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of\nit; `\"calls-and-bases\"` also a class statement naming a class target among its bases;\n`\"reads\"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,\nKeys)`); `\"ignore\"` (default) none of them.",
+          "enum": [
+            "ignore",
+            "calls",
+            "calls-and-bases",
+            "reads"
+          ],
+          "type": "string"
+        },
+        "subclasses": {
+          "default": true,
+          "description": "`false`: a class target names the class itself (constructing a subclass is no call of\nit); `true` (default) covers its subclasses. `Class.method` targets cover the method's\noverrides either way.",
+          "type": "boolean"
+        },
+        "targets-call-each-other": {
+          "default": "allow",
+          "description": "`\"allow\"` (default): the targets may call each other, as the operation they make up is\nchecked where it is called; `\"report\"`: each target is judged like the one target of a\ncontract with the same keys, so a call of one target by another is reported.",
+          "enum": [
+            "allow",
+            "report"
+          ],
+          "type": "string"
+        },
+        "unresolved": {
+          "default": "ignore",
+          "description": "`\"report\"`: also report (`MUT207`) calls of a method named like a target on an object\nof unknown class; `\"ignore\"` (default) does not.",
+          "enum": [
+            "ignore",
+            "report"
+          ],
+          "type": "string"
+        },
+        "unused-allowances": {
+          "default": "ignore",
+          "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+          "oneOf": [
+            {
+              "const": "ignore",
+              "description": "Not reported.",
+              "type": "string"
+            },
+            {
+              "const": "warning",
+              "description": "A warning: the run does not fail.",
+              "type": "string"
+            },
+            {
+              "const": "error",
+              "description": "An error: the run fails.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ecosystem": {
+      "default": [],
+      "items": {
+        "additionalProperties": false,
+        "description": "`[[tool.heki.ecosystem]]` user addition / override of a Layer 2 ecosystem KB entry.\n\n`effects` holds Execution Effect names exactly as spelled in `kb/ecosystem/*.toml`\n(snake_case, e.g. `\"blocking_net\"`); `heki_kb` validates them when merging. An override\nsets the keys it lists (a key left out stays as it is) on the built-in entry for the same `symbol`, whose\nother keys stay.",
+        "properties": {
+          "async-safe": {
+            "type": "boolean"
+          },
+          "attribute-type": {
+            "description": "The class of what reading the attribute `symbol` names on an instance of a library\nclass gives (`package.module.Client.chat`); it takes no other key.",
+            "type": "string"
+          },
+          "copy-sanitizer": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "`copy-sanitizer`: the depth of the copy the call returns (`\"shallow\"` / `\"deep\"`, validated\nby `heki_kb`), or `true` for a shallow copy and `false` for none."
+          },
+          "effects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "excluded": {
+            "type": "boolean"
+          },
+          "non-reentrant-lock": {
+            "description": "`EFF109`: an instance of this class is a lock its holder cannot take again.",
+            "type": "boolean"
+          },
+          "offloads-blocking-arg": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "one-at-a-time": {
+            "description": "`EFF110`: tasks may not be inside this method on one object at once (`\"always\"`,\n`\"when_unbound\"`, `\"unbinds\"`, validated by `heki_kb`).",
+            "type": "string"
+          },
+          "return-type": {
+            "description": "The class of the instances the call returns (a factory).",
+            "type": "string"
+          },
+          "symbol": {
+            "default": "",
+            "type": "string"
+          },
+          "sync-lock-or-tx": {
+            "description": "`EFF106`: a `with` over an instance of this class, or over the call's result, holds a\nsynchronous lock or a database transaction.",
+            "type": "boolean"
+          },
+          "writes-in-order": {
+            "additionalProperties": false,
+            "description": "`EFF112`: the call writes an argument, or serializes it into text, in the order of its\nelements.",
+            "properties": {
+              "arg": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "param": {
+                "type": "string"
+              },
+              "sorted-by": {
+                "type": "string"
+              },
+              "sorted-by-default": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "effect-boundaries": {
+      "default": [],
+      "items": {
+        "additionalProperties": false,
+        "description": "`[[tool.heki.effect-boundaries]]` contract for `EFF201`: effects that must not be reached,\ndirectly or through calls, from the functions of `scopes`.",
+        "properties": {
+          "allow-reads": {
+            "default": [],
+            "description": "`Class.attr` reads the boundary allows: every other reached read of `read-universe` (or\nof `read-targets`) is reported.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allow-writes": {
+            "default": [],
+            "description": "`Class.attr` writes the boundary allows: every other reached write of `write-universe`\n(or of `write-targets`) is reported.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowance-reasons": {
+            "default": "optional",
+            "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+            "enum": [
+              "optional",
+              "required"
+            ],
+            "type": "string"
+          },
+          "allowed-callees": {
+            "default": [],
+            "description": "Callees (dotted patterns) whose effects are allowed: paths through them are not\nfollowed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "baseline": {
+            "default": "allow",
+            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "A baseline records the findings like any other report.",
+                "type": "string"
+              },
+              {
+                "const": "never",
+                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "call-targets": {
+            "default": [],
+            "description": "Functions, methods, or classes (construction) of `calls`, as for `call-owners` targets,\nor functions and classes outside the project by their full name (`os.getenv`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "entry-sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Where entries of the table's lists are defined, by entry (`\"path:line\"` as for\n`source`), when the table holds entries of several origins: reports point there instead\nof at the entry. Metadata only.",
+            "type": "object"
+          },
+          "exempt-decorators": {
+            "default": [],
+            "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+            "items": {
+              "additionalProperties": false,
+              "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "reasons": {
+                  "default": "required",
+                  "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                  "enum": [
+                    "optional",
+                    "required"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "fail": {
+            "default": false,
+            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "type": "boolean"
+          },
+          "forbid": {
+            "default": [],
+            "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,\n`reads-targets`, `calls`, `reads-environment`, `writes-environment`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fresh-objects": {
+            "default": "allow",
+            "description": "`\"allow\"` (default) or `\"report\"`, as for `write-owners`: whether writes that construct\nthe object they write count as writes of the boundary.",
+            "enum": [
+              "allow",
+              "report"
+            ],
+            "type": "string"
+          },
+          "import-probes": {
+            "default": "allow",
+            "description": "`\"allow\"` (default) or `\"report\"`: whether `reads-environment` also forbids the imports\nthat probe whether a module is installed (`try: import yaml` / `except ImportError:`).",
+            "enum": [
+              "allow",
+              "report"
+            ],
+            "type": "string"
+          },
+          "include-overrides": {
+            "default": false,
+            "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+            "type": "boolean"
+          },
+          "lambda-parameters": {
+            "default": [],
+            "description": "The classes of the parameters of the lambdas the lambda scopes select, by position: a\nclass or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,\nany class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position\nas it is.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "description": "The help of every `EFF201` report of this contract.",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "read-targets": {
+            "default": [],
+            "description": "`Class.attr` targets of `reads-targets`, or attributes of modules outside the project by\ntheir full name (`sys.platform`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "read-universe": {
+            "default": [],
+            "description": "`Class.attr` entries whose reads are reported unless `allow-reads` names them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "references": {
+            "default": "ignore",
+            "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"reads\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `call-targets` entry on (or using it otherwise) counts as a\ncall of it for `calls`.",
+            "enum": [
+              "ignore",
+              "calls",
+              "calls-and-bases",
+              "reads"
+            ],
+            "type": "string"
+          },
+          "scopes": {
+            "default": [],
+            "description": "Modules, classes, or functions (dotted patterns) whose functions are checked, lambdas, and\nthe functions calls pass.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source": {
+            "description": "Where the contract is defined, as `\"path:line\"` with the path relative to the project\nroot, when the table is generated from another file: reports point there instead of at\nthe table. Metadata only.",
+            "type": "string"
+          },
+          "unresolved": {
+            "default": "ignore",
+            "description": "`\"report\"`: also report what the boundary cannot judge in its scopes' reach: a call heki\ncannot resolve, a function it does not model or whose body only a stub declares, a write\nof an attribute `write-targets` or `write-universe` names on an object of unknown class,\nand a read of one `read-targets` or `read-universe` names on such an object or under a\nname computed at run time; `\"ignore\"` (default) does not.",
+            "enum": [
+              "ignore",
+              "report"
+            ],
+            "type": "string"
+          },
+          "unused-allowances": {
+            "default": "ignore",
+            "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+            "oneOf": [
+              {
+                "const": "ignore",
+                "description": "Not reported.",
+                "type": "string"
+              },
+              {
+                "const": "warning",
+                "description": "A warning: the run does not fail.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "An error: the run fails.",
+                "type": "string"
+              }
+            ]
+          },
+          "write-targets": {
+            "default": [],
+            "description": "`Class.attr` targets of `writes-targets`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "write-universe": {
+            "default": [],
+            "description": "`Class.attr` entries whose writes are reported unless `allow-writes` names them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "effect-boundaries-defaults": {
+      "additionalProperties": false,
+      "description": "The value of a key that a table of `effect-boundaries` leaves out. `name`, `targets`, `source`, `entry-sources` identify or locate one contract, so a defaults table does not take them.",
+      "properties": {
+        "allow-reads": {
+          "default": [],
+          "description": "`Class.attr` reads the boundary allows: every other reached read of `read-universe` (or\nof `read-targets`) is reported.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allow-writes": {
+          "default": [],
+          "description": "`Class.attr` writes the boundary allows: every other reached write of `write-universe`\n(or of `write-targets`) is reported.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowance-reasons": {
+          "default": "optional",
+          "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+          "enum": [
+            "optional",
+            "required"
+          ],
+          "type": "string"
+        },
+        "allowed-callees": {
+          "default": [],
+          "description": "Callees (dotted patterns) whose effects are allowed: paths through them are not\nfollowed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "baseline": {
+          "default": "allow",
+          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+          "oneOf": [
+            {
+              "const": "allow",
+              "description": "A baseline records the findings like any other report.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+              "type": "string"
+            }
+          ]
+        },
+        "call-targets": {
+          "default": [],
+          "description": "Functions, methods, or classes (construction) of `calls`, as for `call-owners` targets,\nor functions and classes outside the project by their full name (`os.getenv`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exempt-decorators": {
+          "default": [],
+          "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+          "items": {
+            "additionalProperties": false,
+            "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "reasons": {
+                "default": "required",
+                "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                "enum": [
+                  "optional",
+                  "required"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "fail": {
+          "default": false,
+          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "type": "boolean"
+        },
+        "forbid": {
+          "default": [],
+          "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,\n`reads-targets`, `calls`, `reads-environment`, `writes-environment`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fresh-objects": {
+          "default": "allow",
+          "description": "`\"allow\"` (default) or `\"report\"`, as for `write-owners`: whether writes that construct\nthe object they write count as writes of the boundary.",
+          "enum": [
+            "allow",
+            "report"
+          ],
+          "type": "string"
+        },
+        "import-probes": {
+          "default": "allow",
+          "description": "`\"allow\"` (default) or `\"report\"`: whether `reads-environment` also forbids the imports\nthat probe whether a module is installed (`try: import yaml` / `except ImportError:`).",
+          "enum": [
+            "allow",
+            "report"
+          ],
+          "type": "string"
+        },
+        "include-overrides": {
+          "default": false,
+          "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+          "type": "boolean"
+        },
+        "lambda-parameters": {
+          "default": [],
+          "description": "The classes of the parameters of the lambdas the lambda scopes select, by position: a\nclass or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,\nany class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position\nas it is.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "message": {
+          "description": "The help of every `EFF201` report of this contract.",
+          "type": "string"
+        },
+        "read-targets": {
+          "default": [],
+          "description": "`Class.attr` targets of `reads-targets`, or attributes of modules outside the project by\ntheir full name (`sys.platform`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "read-universe": {
+          "default": [],
+          "description": "`Class.attr` entries whose reads are reported unless `allow-reads` names them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "references": {
+          "default": "ignore",
+          "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"reads\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `call-targets` entry on (or using it otherwise) counts as a\ncall of it for `calls`.",
+          "enum": [
+            "ignore",
+            "calls",
+            "calls-and-bases",
+            "reads"
+          ],
+          "type": "string"
+        },
+        "scopes": {
+          "default": [],
+          "description": "Modules, classes, or functions (dotted patterns) whose functions are checked, lambdas, and\nthe functions calls pass.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unresolved": {
+          "default": "ignore",
+          "description": "`\"report\"`: also report what the boundary cannot judge in its scopes' reach: a call heki\ncannot resolve, a function it does not model or whose body only a stub declares, a write\nof an attribute `write-targets` or `write-universe` names on an object of unknown class,\nand a read of one `read-targets` or `read-universe` names on such an object or under a\nname computed at run time; `\"ignore\"` (default) does not.",
+          "enum": [
+            "ignore",
+            "report"
+          ],
+          "type": "string"
+        },
+        "unused-allowances": {
+          "default": "ignore",
+          "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+          "oneOf": [
+            {
+              "const": "ignore",
+              "description": "Not reported.",
+              "type": "string"
+            },
+            {
+              "const": "warning",
+              "description": "A warning: the run does not fail.",
+              "type": "string"
+            },
+            {
+              "const": "error",
+              "description": "An error: the run fails.",
+              "type": "string"
+            }
+          ]
+        },
+        "write-targets": {
+          "default": [],
+          "description": "`Class.attr` targets of `writes-targets`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "write-universe": {
+          "default": [],
+          "description": "`Class.attr` entries whose writes are reported unless `allow-writes` names them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "exclude": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "extend-exclude": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "groups": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A group written as a table.",
+            "properties": {
+              "entries": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "reason": {
+                "description": "Why the entries are listed: shown wherever one of them is reported.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "A group of `[groups]`: a list of entries, or a table of them with the reason they are\nlisted."
+      },
+      "default": {},
+      "description": "Named lists of entries: an entry `@name` of a list of a contract, a defaults table, or\nanother group stands for the group's entries. The loaders write them out.",
+      "type": "object"
+    },
+    "import-boundaries": {
+      "default": [],
+      "items": {
+        "additionalProperties": false,
+        "description": "`[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of\n`importers` may import. Module patterns are whole module names or globs; `<stdlib>`,\n`<project>`, and `<third-party>` name groups.",
+        "properties": {
+          "allowance-reasons": {
+            "default": "optional",
+            "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+            "enum": [
+              "optional",
+              "required"
+            ],
+            "type": "string"
+          },
+          "allowed-imports": {
+            "default": [],
+            "description": "The modules the importers may import: every other import is reported.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "baseline": {
+            "default": "allow",
+            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "A baseline records the findings like any other report.",
+                "type": "string"
+              },
+              {
+                "const": "never",
+                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "entry-sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Where entries of the table's lists are defined, by entry (`\"path:line\"` as for\n`source`), when the table holds entries of several origins: reports point there instead\nof at the entry. Metadata only.",
+            "type": "object"
+          },
+          "exempt-decorators": {
+            "default": [],
+            "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+            "items": {
+              "additionalProperties": false,
+              "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "reasons": {
+                  "default": "required",
+                  "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                  "enum": [
+                    "optional",
+                    "required"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "exempt-importers": {
+            "default": [],
+            "description": "The modules of `importers` that are not judged.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fail": {
+            "default": false,
+            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "type": "boolean"
+          },
+          "forbidden-imports": {
+            "default": [],
+            "description": "When set, only imports of these modules are reported (less the allowed ones).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ignored-imports": {
+            "default": [],
+            "description": "`\"importer -> imported\"` pairs of module patterns whose imports the contract accepts.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "importers": {
+            "description": "The modules judged; every module when unset.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "description": "The help of every `IMP201` report of this contract.",
+            "type": "string"
+          },
+          "module-reads": {
+            "default": "ignore",
+            "description": "`\"report\"`: a module an importer reaches by value without importing it\n(`pkg._impl.helper()`, `sys.modules[\"pkg._impl\"]`) counts as an import of it;\n`\"ignore\"` (default) does not.",
+            "enum": [
+              "ignore",
+              "report"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "reach": {
+            "default": "statement",
+            "description": "`\"statement\"` (default): each import statement or call is judged; `\"import-time\"`: what\nloading an importer loads while it loads; `\"all\"`: what any chain of imports that run\nleads to.",
+            "enum": [
+              "statement",
+              "import-time",
+              "all"
+            ],
+            "type": "string"
+          },
+          "relative-imports": {
+            "default": [],
+            "description": "The modules the importers may import only through a relative import (`from . import\nb`): one they import by its full name is reported, whatever the other lists say.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source": {
+            "description": "Where the contract is defined, as `\"path:line\"` with the path relative to the project\nroot, when the table is generated from another file: reports point there instead of at\nthe table. Metadata only.",
+            "type": "string"
+          },
+          "type-checking": {
+            "default": "ignore",
+            "description": "`\"report\"`: imports under `if TYPE_CHECKING:` count too; `\"ignore\"` (default) does not.",
+            "enum": [
+              "ignore",
+              "report"
+            ],
+            "type": "string"
+          },
+          "unresolved": {
+            "default": "ignore",
+            "description": "`\"report\"`: also report (`IMP202`) the imports whose module heki cannot name;\n`\"ignore\"` (default) does not.",
+            "enum": [
+              "ignore",
+              "report"
+            ],
+            "type": "string"
+          },
+          "unused-allowances": {
+            "default": "ignore",
+            "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+            "oneOf": [
+              {
+                "const": "ignore",
+                "description": "Not reported.",
+                "type": "string"
+              },
+              {
+                "const": "warning",
+                "description": "A warning: the run does not fail.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "An error: the run fails.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "import-boundaries-defaults": {
+      "additionalProperties": false,
+      "description": "The value of a key that a table of `import-boundaries` leaves out. `name`, `targets`, `source`, `entry-sources` identify or locate one contract, so a defaults table does not take them.",
+      "properties": {
+        "allowance-reasons": {
+          "default": "optional",
+          "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+          "enum": [
+            "optional",
+            "required"
+          ],
+          "type": "string"
+        },
+        "allowed-imports": {
+          "default": [],
+          "description": "The modules the importers may import: every other import is reported.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "baseline": {
+          "default": "allow",
+          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+          "oneOf": [
+            {
+              "const": "allow",
+              "description": "A baseline records the findings like any other report.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+              "type": "string"
+            }
+          ]
+        },
+        "exempt-decorators": {
+          "default": [],
+          "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+          "items": {
+            "additionalProperties": false,
+            "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "reasons": {
+                "default": "required",
+                "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                "enum": [
+                  "optional",
+                  "required"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "exempt-importers": {
+          "default": [],
+          "description": "The modules of `importers` that are not judged.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fail": {
+          "default": false,
+          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "type": "boolean"
+        },
+        "forbidden-imports": {
+          "default": [],
+          "description": "When set, only imports of these modules are reported (less the allowed ones).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ignored-imports": {
+          "default": [],
+          "description": "`\"importer -> imported\"` pairs of module patterns whose imports the contract accepts.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "importers": {
+          "description": "The modules judged; every module when unset.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "message": {
+          "description": "The help of every `IMP201` report of this contract.",
+          "type": "string"
+        },
+        "module-reads": {
+          "default": "ignore",
+          "description": "`\"report\"`: a module an importer reaches by value without importing it\n(`pkg._impl.helper()`, `sys.modules[\"pkg._impl\"]`) counts as an import of it;\n`\"ignore\"` (default) does not.",
+          "enum": [
+            "ignore",
+            "report"
+          ],
+          "type": "string"
+        },
+        "reach": {
+          "default": "statement",
+          "description": "`\"statement\"` (default): each import statement or call is judged; `\"import-time\"`: what\nloading an importer loads while it loads; `\"all\"`: what any chain of imports that run\nleads to.",
+          "enum": [
+            "statement",
+            "import-time",
+            "all"
+          ],
+          "type": "string"
+        },
+        "relative-imports": {
+          "default": [],
+          "description": "The modules the importers may import only through a relative import (`from . import\nb`): one they import by its full name is reported, whatever the other lists say.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type-checking": {
+          "default": "ignore",
+          "description": "`\"report\"`: imports under `if TYPE_CHECKING:` count too; `\"ignore\"` (default) does not.",
+          "enum": [
+            "ignore",
+            "report"
+          ],
+          "type": "string"
+        },
+        "unresolved": {
+          "default": "ignore",
+          "description": "`\"report\"`: also report (`IMP202`) the imports whose module heki cannot name;\n`\"ignore\"` (default) does not.",
+          "enum": [
+            "ignore",
+            "report"
+          ],
+          "type": "string"
+        },
+        "unused-allowances": {
+          "default": "ignore",
+          "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+          "oneOf": [
+            {
+              "const": "ignore",
+              "description": "Not reported.",
+              "type": "string"
+            },
+            {
+              "const": "warning",
+              "description": "A warning: the run does not fail.",
+              "type": "string"
+            },
+            {
+              "const": "error",
+              "description": "An error: the run fails.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "imports": {
+      "additionalProperties": false,
+      "description": "`[tool.heki.imports]`: which imports the import rules count, and which distributions\nprovide the modules they import.",
+      "properties": {
+        "cycle-edges": {
+          "description": "The timing classes of the imports `IMP101` follows (`\"body\"`, `\"lazy\"`, `\"function\"`,\n`\"type-checking\"`); unset: `[\"body\"]`, the imports that run while a module loads.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "module-distributions": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "The distributions that may provide a module outside the project, by the module (it and\nthe modules below it): `IMP301` and `IMP302` take them instead of the catalog's and of\nthe distributions named like the module.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "include": {
+      "default": [],
+      "description": "Further files of contract tables, their defaults tables, and groups, relative to this\nfile.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "invalidation": {
+      "default": [],
+      "items": {
+        "additionalProperties": false,
+        "description": "`[[tool.heki.invalidation]]` contract for `MUT208`: a write to one of `targets` must be\nfollowed, on every path to a normal return, by a call that reaches one of `invalidators`.",
+        "properties": {
+          "allowance-reasons": {
+            "default": "optional",
+            "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+            "enum": [
+              "optional",
+              "required"
+            ],
+            "type": "string"
+          },
+          "baseline": {
+            "default": "allow",
+            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "A baseline records the findings like any other report.",
+                "type": "string"
+              },
+              {
+                "const": "never",
+                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "entry-sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Where entries of the table's lists are defined, by entry (`\"path:line\"` as for\n`source`), when the table holds entries of several origins: reports point there instead\nof at the entry. Metadata only.",
+            "type": "object"
+          },
+          "exempt-decorators": {
+            "default": [],
+            "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+            "items": {
+              "additionalProperties": false,
+              "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "reasons": {
+                  "default": "required",
+                  "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                  "enum": [
+                    "optional",
+                    "required"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "exempt-writers": {
+            "default": [],
+            "description": "Functions (dotted patterns) whose writes need no announcement of their own: the\nowner's operations, which announce or batch the change themselves.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fail": {
+            "default": false,
+            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "type": "boolean"
+          },
+          "include-overrides": {
+            "default": false,
+            "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+            "type": "boolean"
+          },
+          "invalidators": {
+            "default": [],
+            "description": "Functions or methods (dotted patterns) whose call announces the change.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "description": "The help of every `MUT208` report of this contract.",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "source": {
+            "description": "Where the contract is defined, as `\"path:line\"` with the path relative to the project\nroot, when the table is generated from another file: reports point there instead of at\nthe table. Metadata only.",
+            "type": "string"
+          },
+          "targets": {
+            "default": [],
+            "description": "`Class.attr` targets whose writes must be announced (subclasses included).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unused-allowances": {
+            "default": "ignore",
+            "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+            "oneOf": [
+              {
+                "const": "ignore",
+                "description": "Not reported.",
+                "type": "string"
+              },
+              {
+                "const": "warning",
+                "description": "A warning: the run does not fail.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "An error: the run fails.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "invalidation-defaults": {
+      "additionalProperties": false,
+      "description": "The value of a key that a table of `invalidation` leaves out. `name`, `targets`, `source`, `entry-sources` identify or locate one contract, so a defaults table does not take them.",
+      "properties": {
+        "allowance-reasons": {
+          "default": "optional",
+          "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+          "enum": [
+            "optional",
+            "required"
+          ],
+          "type": "string"
+        },
+        "baseline": {
+          "default": "allow",
+          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+          "oneOf": [
+            {
+              "const": "allow",
+              "description": "A baseline records the findings like any other report.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+              "type": "string"
+            }
+          ]
+        },
+        "exempt-decorators": {
+          "default": [],
+          "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+          "items": {
+            "additionalProperties": false,
+            "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "reasons": {
+                "default": "required",
+                "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                "enum": [
+                  "optional",
+                  "required"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "exempt-writers": {
+          "default": [],
+          "description": "Functions (dotted patterns) whose writes need no announcement of their own: the\nowner's operations, which announce or batch the change themselves.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fail": {
+          "default": false,
+          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "type": "boolean"
+        },
+        "include-overrides": {
+          "default": false,
+          "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+          "type": "boolean"
+        },
+        "invalidators": {
+          "default": [],
+          "description": "Functions or methods (dotted patterns) whose call announces the change.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "message": {
+          "description": "The help of every `MUT208` report of this contract.",
+          "type": "string"
+        },
+        "unused-allowances": {
+          "default": "ignore",
+          "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+          "oneOf": [
+            {
+              "const": "ignore",
+              "description": "Not reported.",
+              "type": "string"
+            },
+            {
+              "const": "warning",
+              "description": "A warning: the run does not fail.",
+              "type": "string"
+            },
+            {
+              "const": "error",
+              "description": "An error: the run fails.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "library-types": {
+      "additionalProperties": false,
+      "description": "`[tool.heki.library-types]`: the environment library declarations are read from.",
+      "properties": {
+        "discover-python": {
+          "default": false,
+          "description": "Without `python`, take the first virtual environment found in the usual places.",
+          "type": "boolean"
+        },
+        "python": {
+          "description": "A virtual environment or prefix directory, or a Python executable inside one, relative to\nthe project root.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "lint": {
+      "additionalProperties": false,
+      "description": "`[tool.heki.lint]` section (Ruff + `t-linter` conventions, kebab-case).",
+      "properties": {
+        "baseline-exact": {
+          "default": false,
+          "description": "`true`: a baseline entry that allows more than the run found (a smaller count, fewer\nexact sites, a group of fewer modules) fails `heki check`, as one that matched no report\ndoes. Defaults to `false`: such an entry gets a note.",
+          "type": "boolean"
+        },
+        "baseline-reasons": {
+          "default": "optional",
+          "description": "`\"required\"`: a baseline entry in no group (of a version 4 baseline, whose groups give\nreasons) fails `heki check`. Defaults to `\"optional\"`.",
+          "enum": [
+            "optional",
+            "required"
+          ],
+          "type": "string"
+        },
+        "extend-select": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fail": {
+          "default": [],
+          "description": "Rules (codes, names, or prefixes, as `select` takes them) whose reports fail the run\nwhatever their tier and severity, as `fail = true` does for the reports of a contract.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fail-on": {
+          "default": "error",
+          "description": "The least severity whose reports make `heki check` fail (exit code 1). Defaults to\n`error`: warnings, and heuristic reports, which count as warnings, are reported without\nfailing the run.",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "type": "string"
+        },
+        "heuristic": {
+          "default": false,
+          "description": "Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`,\nas the exact ones do. Defaults to `false`.",
+          "type": "boolean"
+        },
+        "ignore": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "inherited-contract-entries": {
+          "default": false,
+          "description": "`true`: a `Class.attr` contract entry that `Class` itself declares nothing of, where only\na project base class declares `attr`, is reported with the entries that match nothing\n(as many as `unmatched-contract-entries` reports). Defaults to `false`: the entry names\nthe inherited attribute.",
+          "type": "boolean"
+        },
+        "inline-suppressions": {
+          "default": "allow",
+          "description": "`lint.inline-suppressions`: whether a comment may suppress heki rules on its line\n(`# heki: ignore[...]`, `# noqa`).",
+          "oneOf": [
+            {
+              "default": "allow",
+              "enum": [
+                "allow"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "report",
+              "description": "The comment still suppresses, and is a report of its own: the exceptions belong in the\nbaseline.",
+              "type": "string"
+            }
+          ]
+        },
+        "per-file-ignores": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "preview": {
+          "default": false,
+          "description": "Whether the preview rules run: then as the rules on by default do, and otherwise not even\nby their code or name, as Ruff's `lint.preview`. Defaults to `false`.",
+          "type": "boolean"
+        },
+        "relax-async-in-tests": {
+          "default": true,
+          "description": "`EFF101` / `EFF105` / `EFF106` context relaxation for test code (`test_*.py` and `*_test.py` files, `conftest.py`, and files under\n`tests/`). Defaults to `true`; set `false` to check test files (e.g. rule fixtures).",
+          "type": "boolean"
+        },
+        "relax-slowdown-in-tests": {
+          "default": true,
+          "description": "Whether the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the\n`OPT` rules) skip test code, found as `relax-async-in-tests` finds it. Defaults to `true`;\nset `false` to report slower code in tests too.",
+          "type": "boolean"
+        },
+        "report-unused-suppressions": {
+          "default": false,
+          "description": "Report the codes of suppression comments that suppressed no report of a rule that ran,\nthe baseline entries that matched no report, and the decorators `exempt-decorators` lists\nthat hid none. Defaults to `false`.",
+          "type": "boolean"
+        },
+        "require-suppression-codes": {
+          "default": false,
+          "description": "Report `# heki: ignore` comments that name no rule. Defaults to `false`.",
+          "type": "boolean"
+        },
+        "select": {
+          "description": "Unset: the default rules. An empty list selects no rule before\n`extend-select`, as in Ruff.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "severity": {
+          "additionalProperties": {
+            "default": "error",
+            "description": "Diagnostic severity override (matches `t-linter` / `ty`).",
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "unmatched-contract-entries": {
+          "description": "`lint.unmatched-contract-entries`: how `heki check` reports a contract entry that names no\ndefinition, attribute, method, or `__dict__` key in the analyzed files.",
+          "oneOf": [
+            {
+              "const": "warning",
+              "description": "A warning: the run does not fail.",
+              "type": "string"
+            },
+            {
+              "const": "error",
+              "description": "An error: the run fails.",
+              "type": "string"
+            },
+            {
+              "const": "ignore",
+              "description": "Not reported.",
+              "type": "string"
+            }
+          ]
+        },
+        "unmatched-paths": {
+          "default": "warning",
+          "description": "What `heki check` does with a path it is given to report on (`--touched`, a file among\nPATHS) that names no analyzed file, or a directory among PATHS with no analyzed file below\nit: `warning` (the default) names it and goes on, `error` stops the run with exit code 2\nbefore it reports.",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "path-boundaries": {
+      "default": [],
+      "items": {
+        "additionalProperties": false,
+        "description": "`[[tool.heki.path-boundaries]]` contract for `EFF202` (experimental): the functions of `scopes`\nmust not read, copy, or list (`forbid`) files whose path is built from a constant path below\none of `roots`.",
+        "properties": {
+          "baseline": {
+            "default": "allow",
+            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "A baseline records the findings like any other report.",
+                "type": "string"
+              },
+              {
+                "const": "never",
+                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "entry-sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Where entries of the table's lists are defined, by entry (`\"path:line\"` as for\n`source`), when the table holds entries of several origins: reports point there instead\nof at the entry. Metadata only.",
+            "type": "object"
+          },
+          "exempt-scopes": {
+            "default": [],
+            "description": "The functions of `scopes` that are not checked.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fail": {
+            "default": false,
+            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "type": "boolean"
+          },
+          "forbid": {
+            "default": [],
+            "description": "The forbidden operations: `read`, `copy`, `list`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "description": "The help of every `EFF202` report of this contract.",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "roots": {
+            "default": [],
+            "description": "Directories relative to the project root (`tests/data/expected`), `/`-separated.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sanitizers": {
+            "default": [],
+            "description": "Project functions (dotted patterns) whose result may be read or copied, though it names a\nfile below a root; listing it is still forbidden.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scopes": {
+            "default": [],
+            "description": "Modules, classes, or functions (dotted patterns) whose functions are checked.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source": {
+            "description": "Where the contract is defined, as `\"path:line\"` with the path relative to the project\nroot, when the table is generated from another file: reports point there instead of at\nthe table. Metadata only.",
+            "type": "string"
+          },
+          "unresolved": {
+            "default": "ignore",
+            "description": "`\"report\"`: also report the operations on a path heki cannot place (a parameter, a call\nresult, a path relative to the working directory); `\"ignore\"` (default) does not.",
+            "enum": [
+              "ignore",
+              "report"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "path-boundaries-defaults": {
+      "additionalProperties": false,
+      "description": "The value of a key that a table of `path-boundaries` leaves out. `name`, `targets`, `source`, `entry-sources` identify or locate one contract, so a defaults table does not take them.",
+      "properties": {
+        "baseline": {
+          "default": "allow",
+          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+          "oneOf": [
+            {
+              "const": "allow",
+              "description": "A baseline records the findings like any other report.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+              "type": "string"
+            }
+          ]
+        },
+        "exempt-scopes": {
+          "default": [],
+          "description": "The functions of `scopes` that are not checked.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fail": {
+          "default": false,
+          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "type": "boolean"
+        },
+        "forbid": {
+          "default": [],
+          "description": "The forbidden operations: `read`, `copy`, `list`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "message": {
+          "description": "The help of every `EFF202` report of this contract.",
+          "type": "string"
+        },
+        "roots": {
+          "default": [],
+          "description": "Directories relative to the project root (`tests/data/expected`), `/`-separated.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sanitizers": {
+          "default": [],
+          "description": "Project functions (dotted patterns) whose result may be read or copied, though it names a\nfile below a root; listing it is still forbidden.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scopes": {
+          "default": [],
+          "description": "Modules, classes, or functions (dotted patterns) whose functions are checked.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unresolved": {
+          "default": "ignore",
+          "description": "`\"report\"`: also report the operations on a path heki cannot place (a parameter, a call\nresult, a path relative to the working directory); `\"ignore\"` (default) does not.",
+          "enum": [
+            "ignore",
+            "report"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "read-owners": {
+      "default": [],
+      "items": {
+        "additionalProperties": false,
+        "description": "`[[tool.heki.read-owners]]` contract for `MUT203` (the read side of `write-owners`).",
+        "properties": {
+          "allowance-reasons": {
+            "default": "optional",
+            "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+            "enum": [
+              "optional",
+              "required"
+            ],
+            "type": "string"
+          },
+          "allowed-protocols": {
+            "default": [],
+            "description": "Project protocols, as for `WriteOwnerRule`: a read through a value typed with one that\ndeclares the attribute is allowed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed-readers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "attribution": {
+            "default": "call-graph",
+            "description": "`\"lexical\"` or `\"call-graph\"` (default), as for `WriteOwnerRule`.",
+            "enum": [
+              "call-graph",
+              "lexical"
+            ],
+            "type": "string"
+          },
+          "baseline": {
+            "default": "allow",
+            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "A baseline records the findings like any other report.",
+                "type": "string"
+              },
+              {
+                "const": "never",
+                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "entry-sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Where entries of the table's lists are defined, by entry (`\"path:line\"` as for\n`source`), when the table holds entries of several origins: reports point there instead\nof at the entry. Metadata only.",
+            "type": "object"
+          },
+          "exempt-decorators": {
+            "default": [],
+            "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+            "items": {
+              "additionalProperties": false,
+              "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "reasons": {
+                  "default": "required",
+                  "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                  "enum": [
+                    "optional",
+                    "required"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "exempt-methods": {
+            "default": [],
+            "description": "Methods allowed to read the targets: a method name or a dotted pattern.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fail": {
+            "default": false,
+            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "type": "boolean"
+          },
+          "forbidden-readers": {
+            "default": [],
+            "description": "When set, only reads by these functions are reported (see `WriteOwnerRule`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "include-overrides": {
+            "default": false,
+            "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+            "type": "boolean"
+          },
+          "message": {
+            "description": "The help of every `MUT203` report of this contract.",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "own-receiver": {
+            "default": "report",
+            "description": "`\"allow\"` or `\"report\"` (default), as for `WriteOwnerRule`.",
+            "enum": [
+              "report",
+              "allow"
+            ],
+            "type": "string"
+          },
+          "protocol-subclasses": {
+            "default": true,
+            "description": "Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.",
+            "type": "boolean"
+          },
+          "source": {
+            "description": "Where the contract is defined, as `\"path:line\"` with the path relative to the project\nroot, when the table is generated from another file: reports point there instead of at\nthe table. Metadata only.",
+            "type": "string"
+          },
+          "targets": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unresolved": {
+            "default": "ignore",
+            "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"ignore\"` (default) does not.",
+            "enum": [
+              "ignore",
+              "report"
+            ],
+            "type": "string"
+          },
+          "unused-allowances": {
+            "default": "ignore",
+            "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+            "oneOf": [
+              {
+                "const": "ignore",
+                "description": "Not reported.",
+                "type": "string"
+              },
+              {
+                "const": "warning",
+                "description": "A warning: the run does not fail.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "An error: the run fails.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "read-owners-defaults": {
+      "additionalProperties": false,
+      "description": "The value of a key that a table of `read-owners` leaves out. `name`, `targets`, `source`, `entry-sources` identify or locate one contract, so a defaults table does not take them.",
+      "properties": {
+        "allowance-reasons": {
+          "default": "optional",
+          "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+          "enum": [
+            "optional",
+            "required"
+          ],
+          "type": "string"
+        },
+        "allowed-protocols": {
+          "default": [],
+          "description": "Project protocols, as for `WriteOwnerRule`: a read through a value typed with one that\ndeclares the attribute is allowed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed-readers": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attribution": {
+          "default": "call-graph",
+          "description": "`\"lexical\"` or `\"call-graph\"` (default), as for `WriteOwnerRule`.",
+          "enum": [
+            "call-graph",
+            "lexical"
+          ],
+          "type": "string"
+        },
+        "baseline": {
+          "default": "allow",
+          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+          "oneOf": [
+            {
+              "const": "allow",
+              "description": "A baseline records the findings like any other report.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+              "type": "string"
+            }
+          ]
+        },
+        "exempt-decorators": {
+          "default": [],
+          "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+          "items": {
+            "additionalProperties": false,
+            "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "reasons": {
+                "default": "required",
+                "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                "enum": [
+                  "optional",
+                  "required"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "exempt-methods": {
+          "default": [],
+          "description": "Methods allowed to read the targets: a method name or a dotted pattern.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fail": {
+          "default": false,
+          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "type": "boolean"
+        },
+        "forbidden-readers": {
+          "default": [],
+          "description": "When set, only reads by these functions are reported (see `WriteOwnerRule`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include-overrides": {
+          "default": false,
+          "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "The help of every `MUT203` report of this contract.",
+          "type": "string"
+        },
+        "own-receiver": {
+          "default": "report",
+          "description": "`\"allow\"` or `\"report\"` (default), as for `WriteOwnerRule`.",
+          "enum": [
+            "report",
+            "allow"
+          ],
+          "type": "string"
+        },
+        "protocol-subclasses": {
+          "default": true,
+          "description": "Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.",
+          "type": "boolean"
+        },
+        "unresolved": {
+          "default": "ignore",
+          "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"ignore\"` (default) does not.",
+          "enum": [
+            "ignore",
+            "report"
+          ],
+          "type": "string"
+        },
+        "unused-allowances": {
+          "default": "ignore",
+          "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+          "oneOf": [
+            {
+              "const": "ignore",
+              "description": "Not reported.",
+              "type": "string"
+            },
+            {
+              "const": "warning",
+              "description": "A warning: the run does not fail.",
+              "type": "string"
+            },
+            {
+              "const": "error",
+              "description": "An error: the run fails.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "readonly-returns": {
+      "default": [],
+      "items": {
+        "additionalProperties": false,
+        "description": "`[[tool.heki.readonly-returns]]` contract for `MUT202`.",
+        "properties": {
+          "baseline": {
+            "default": "allow",
+            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "A baseline records the findings like any other report.",
+                "type": "string"
+              },
+              {
+                "const": "never",
+                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "deep": {
+            "default": false,
+            "type": "boolean"
+          },
+          "entry-sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Where entries of the table's lists are defined, by entry (`\"path:line\"` as for\n`source`), when the table holds entries of several origins: reports point there instead\nof at the entry. Metadata only.",
+            "type": "object"
+          },
+          "fail": {
+            "default": false,
+            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "type": "boolean"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "producers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source": {
+            "description": "Where the contract is defined, as `\"path:line\"` with the path relative to the project\nroot, when the table is generated from another file: reports point there instead of at\nthe table. Metadata only.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "readonly-returns-defaults": {
+      "additionalProperties": false,
+      "description": "The value of a key that a table of `readonly-returns` leaves out. `name`, `targets`, `source`, `entry-sources` identify or locate one contract, so a defaults table does not take them.",
+      "properties": {
+        "baseline": {
+          "default": "allow",
+          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+          "oneOf": [
+            {
+              "const": "allow",
+              "description": "A baseline records the findings like any other report.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+              "type": "string"
+            }
+          ]
+        },
+        "deep": {
+          "default": false,
+          "type": "boolean"
+        },
+        "fail": {
+          "default": false,
+          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "type": "boolean"
+        },
+        "producers": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "required-version": {
+      "description": "A PEP 440 specifier the running heki must satisfy (`>=0.2.6`). An older heki\nrefuses the file before it reads any other key.",
+      "type": "string"
+    },
+    "src": {
+      "description": "Source roots: project-relative directories whose files are named\nrelative to them. Unset: heki detects them.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "target-version": {
+      "type": "string"
+    },
+    "write-owners": {
+      "default": [],
+      "items": {
+        "additionalProperties": false,
+        "description": "`[[tool.heki.write-owners]]` contract for `MUT201`.",
+        "properties": {
+          "allowance-reasons": {
+            "default": "optional",
+            "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+            "enum": [
+              "optional",
+              "required"
+            ],
+            "type": "string"
+          },
+          "allowed-protocols": {
+            "default": [],
+            "description": "Project protocols (class patterns, their subclasses included): a write through a value\ntyped with one that declares the attribute is allowed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed-writers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed-writers-decorated-by": {
+            "default": [],
+            "description": "Decorators that mark the functions `allowed-writers` may name, written as\n`exempt-decorators` entries are: the object the decorator is bound to\n(`pkg.store.store_operation`); see `allowed-writers-marked-by`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed-writers-marked-by": {
+            "default": [],
+            "description": "With this or `allowed-writers-decorated-by`: every function an `allowed-writers` entry\nnames must be one of these (function patterns, as `allowed-writers` takes them) or carry\none of those decorators; `heki check` over the whole project reports an entry that names\nanother function with the entries that match nothing.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "attribution": {
+            "default": "call-graph",
+            "description": "`\"lexical\"`: a write is judged in the function that holds it; `\"call-graph\"` (default):\na private helper hands its writes to its callers, and a function that only runs inside\nallowed writers is allowed.",
+            "enum": [
+              "call-graph",
+              "lexical"
+            ],
+            "type": "string"
+          },
+          "baseline": {
+            "default": "allow",
+            "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+            "oneOf": [
+              {
+                "const": "allow",
+                "description": "A baseline records the findings like any other report.",
+                "type": "string"
+              },
+              {
+                "const": "never",
+                "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "entry-sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Where entries of the table's lists are defined, by entry (`\"path:line\"` as for\n`source`), when the table holds entries of several origins: reports point there instead\nof at the entry. Metadata only.",
+            "type": "object"
+          },
+          "exempt-decorators": {
+            "default": [],
+            "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+            "items": {
+              "additionalProperties": false,
+              "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "reasons": {
+                  "default": "required",
+                  "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                  "enum": [
+                    "optional",
+                    "required"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "exempt-methods": {
+            "default": [],
+            "description": "Construction / copy methods allowed to write the targets (`__deepcopy__`,\n`Model.copy_deep`): a method name or a dotted pattern.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fail": {
+            "default": false,
+            "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+            "type": "boolean"
+          },
+          "forbid-cached-property-on": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "forbidden-writers": {
+            "default": [],
+            "description": "When set, only writes by these functions (dotted patterns) are reported; `allowed-writers`\nand `exempt-methods` stay exceptions inside them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fresh-objects": {
+            "default": "allow",
+            "description": "`\"allow\"` (default) or `\"report\"`: whether writes that construct the object they write\n(allocated in the same call chain, held by nobody else yet) are reported.",
+            "enum": [
+              "allow",
+              "report"
+            ],
+            "type": "string"
+          },
+          "include-overrides": {
+            "default": false,
+            "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+            "type": "boolean"
+          },
+          "message": {
+            "description": "The help of every `MUT201` report of this contract (`use Store.set_fields() instead`).",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "own-receiver": {
+            "default": "report",
+            "description": "`\"allow\"`: a write through the receiver of the method it is judged in (`self`, `cls`,\n`super()`) is allowed; `\"report\"` (default) judges it like any other.",
+            "enum": [
+              "report",
+              "allow"
+            ],
+            "type": "string"
+          },
+          "protocol-subclasses": {
+            "default": true,
+            "description": "`false`: an `allowed-protocols` pattern names the protocols it matches only, not their\nsubprotocols; `true` (default) covers them.",
+            "type": "boolean"
+          },
+          "source": {
+            "description": "Where the contract is defined, as `\"path:line\"` with the path relative to the project\nroot, when the table is generated from another file: reports point there instead of at\nthe table. Metadata only.",
+            "type": "string"
+          },
+          "targets": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "universe": {
+            "default": [],
+            "description": "Class patterns, their subclasses included, as `forbid-cached-property-on` takes them:\nwith `unlisted-attributes` set to `\"report\"` or `\"inventory\"`, each attribute one of\nthese classes declares itself (in its class body, or on `self` in its own initializer)\nthat no target of any `write-owners` contract names is reported (`MUT201`). Empty by\ndefault.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unlisted-attributes": {
+            "default": "ignore",
+            "description": "`\"report\"`: also report (`MUT201`) a write of an attribute of an object of a target's\nclass that no target of any `write-owners` contract covering the class names (the\nattribute-level twin of `unlisted-dict-keys`); `\"inventory\"`: also the attributes the\nclass body declares and the class's own initializers set, which `\"report\"` leaves out;\n`\"ignore\"` (default) reports none.",
+            "enum": [
+              "ignore",
+              "report",
+              "inventory"
+            ],
+            "type": "string"
+          },
+          "unlisted-dict-keys": {
+            "default": "ignore",
+            "description": "`\"report\"`: also report (`MUT201`) a constant key written through the namespace of an\nobject of a target's class (`obj.__dict__[KEY] = v`, `vars(obj)`) that no target of any\n`write-owners` contract covering the class names; `\"ignore\"` (default) does not.",
+            "enum": [
+              "ignore",
+              "report"
+            ],
+            "type": "string"
+          },
+          "unresolved": {
+            "default": "ignore",
+            "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"ignore\"` (default) does not.",
+            "enum": [
+              "ignore",
+              "report"
+            ],
+            "type": "string"
+          },
+          "unused-allowances": {
+            "default": "ignore",
+            "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+            "oneOf": [
+              {
+                "const": "ignore",
+                "description": "Not reported.",
+                "type": "string"
+              },
+              {
+                "const": "warning",
+                "description": "A warning: the run does not fail.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "An error: the run fails.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "write-owners-defaults": {
+      "additionalProperties": false,
+      "description": "The value of a key that a table of `write-owners` leaves out. `name`, `targets`, `source`, `entry-sources` identify or locate one contract, so a defaults table does not take them.",
+      "properties": {
+        "allowance-reasons": {
+          "default": "optional",
+          "description": "`\"required\"`: each entry of the allowing keys comes from a group\nwith a reason; `\"optional\"` (default) asks for none. Metadata only.",
+          "enum": [
+            "optional",
+            "required"
+          ],
+          "type": "string"
+        },
+        "allowed-protocols": {
+          "default": [],
+          "description": "Project protocols (class patterns, their subclasses included): a write through a value\ntyped with one that declares the attribute is allowed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed-writers": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed-writers-decorated-by": {
+          "default": [],
+          "description": "Decorators that mark the functions `allowed-writers` may name, written as\n`exempt-decorators` entries are: the object the decorator is bound to\n(`pkg.store.store_operation`); see `allowed-writers-marked-by`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed-writers-marked-by": {
+          "default": [],
+          "description": "With this or `allowed-writers-decorated-by`: every function an `allowed-writers` entry\nnames must be one of these (function patterns, as `allowed-writers` takes them) or carry\none of those decorators; `heki check` over the whole project reports an entry that names\nanother function with the entries that match nothing.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attribution": {
+          "default": "call-graph",
+          "description": "`\"lexical\"`: a write is judged in the function that holds it; `\"call-graph\"` (default):\na private helper hands its writes to its callers, and a function that only runs inside\nallowed writers is allowed.",
+          "enum": [
+            "call-graph",
+            "lexical"
+          ],
+          "type": "string"
+        },
+        "baseline": {
+          "default": "allow",
+          "description": "Whether a Ratchet baseline may hold the findings of a contract (`baseline`).",
+          "oneOf": [
+            {
+              "const": "allow",
+              "description": "A baseline records the findings like any other report.",
+              "type": "string"
+            },
+            {
+              "const": "never",
+              "description": "The findings stay out of a baseline: the contract lists every allowed site itself.",
+              "type": "string"
+            }
+          ]
+        },
+        "exempt-decorators": {
+          "default": [],
+          "description": "Decorators that exempt the scope they mark from the contract, each with whether it must\nstate a reason.",
+          "items": {
+            "additionalProperties": false,
+            "description": "An `exempt-decorators` entry: a decorator (`pytest.mark.allow_fail`) that exempts the scope it\nmarks from the contract. With `reasons = \"required\"` (default), only a call with one\nnon-empty string literal and no keywords exempts (`@pytest.mark.allow_fail(\"why\")`); a bare\none is reported (`exemption-without-reason`) and exempts nothing.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "reasons": {
+                "default": "required",
+                "description": "Whether a contract's allowances must state a reason (`allowance-reasons`).",
+                "enum": [
+                  "optional",
+                  "required"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "exempt-methods": {
+          "default": [],
+          "description": "Construction / copy methods allowed to write the targets (`__deepcopy__`,\n`Model.copy_deep`): a method name or a dotted pattern.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fail": {
+          "default": false,
+          "description": "`true`: the reports of this contract make `heki check` fail (exit code 1) whatever their\ntier and severity, apart from the ones a baseline or a suppression hides; `false`\n(default): they fail the run only as `lint.fail-on` says.",
+          "type": "boolean"
+        },
+        "forbid-cached-property-on": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "forbidden-writers": {
+          "default": [],
+          "description": "When set, only writes by these functions (dotted patterns) are reported; `allowed-writers`\nand `exempt-methods` stay exceptions inside them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fresh-objects": {
+          "default": "allow",
+          "description": "`\"allow\"` (default) or `\"report\"`: whether writes that construct the object they write\n(allocated in the same call chain, held by nobody else yet) are reported.",
+          "enum": [
+            "allow",
+            "report"
+          ],
+          "type": "string"
+        },
+        "include-overrides": {
+          "default": false,
+          "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "The help of every `MUT201` report of this contract (`use Store.set_fields() instead`).",
+          "type": "string"
+        },
+        "own-receiver": {
+          "default": "report",
+          "description": "`\"allow\"`: a write through the receiver of the method it is judged in (`self`, `cls`,\n`super()`) is allowed; `\"report\"` (default) judges it like any other.",
+          "enum": [
+            "report",
+            "allow"
+          ],
+          "type": "string"
+        },
+        "protocol-subclasses": {
+          "default": true,
+          "description": "`false`: an `allowed-protocols` pattern names the protocols it matches only, not their\nsubprotocols; `true` (default) covers them.",
+          "type": "boolean"
+        },
+        "universe": {
+          "default": [],
+          "description": "Class patterns, their subclasses included, as `forbid-cached-property-on` takes them:\nwith `unlisted-attributes` set to `\"report\"` or `\"inventory\"`, each attribute one of\nthese classes declares itself (in its class body, or on `self` in its own initializer)\nthat no target of any `write-owners` contract names is reported (`MUT201`). Empty by\ndefault.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unlisted-attributes": {
+          "default": "ignore",
+          "description": "`\"report\"`: also report (`MUT201`) a write of an attribute of an object of a target's\nclass that no target of any `write-owners` contract covering the class names (the\nattribute-level twin of `unlisted-dict-keys`); `\"inventory\"`: also the attributes the\nclass body declares and the class's own initializers set, which `\"report\"` leaves out;\n`\"ignore\"` (default) reports none.",
+          "enum": [
+            "ignore",
+            "report",
+            "inventory"
+          ],
+          "type": "string"
+        },
+        "unlisted-dict-keys": {
+          "default": "ignore",
+          "description": "`\"report\"`: also report (`MUT201`) a constant key written through the namespace of an\nobject of a target's class (`obj.__dict__[KEY] = v`, `vars(obj)`) that no target of any\n`write-owners` contract covering the class names; `\"ignore\"` (default) does not.",
+          "enum": [
+            "ignore",
+            "report"
+          ],
+          "type": "string"
+        },
+        "unresolved": {
+          "default": "ignore",
+          "description": "`\"report\"`: also report (`MUT205`) writes of an attribute named like a target on an\nobject of unknown class, and computed attribute names written on a target class;\n`\"ignore\"` (default) does not.",
+          "enum": [
+            "ignore",
+            "report"
+          ],
+          "type": "string"
+        },
+        "unused-allowances": {
+          "default": "ignore",
+          "description": "Whether `heki check` reports the entries of a contract's allowing keys that allowed no access\nin a run over the whole project (`unused-allowances`).",
+          "oneOf": [
+            {
+              "const": "ignore",
+              "description": "Not reported.",
+              "type": "string"
+            },
+            {
+              "const": "warning",
+              "description": "A warning: the run does not fail.",
+              "type": "string"
+            },
+            {
+              "const": "error",
+              "description": "An error: the run fails.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "title": "heki.toml and [tool.heki]",
+  "type": "object"
+}

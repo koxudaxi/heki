@@ -24,7 +24,7 @@ fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec
     let rules = schema.as_object().unwrap();
     for (keyword, rule) in rules {
         match keyword.as_str() {
-            "$schema" | "$id" | "$defs" | "title" | "description" | "format" => {}
+            "$schema" | "$id" | "$defs" | "title" | "description" | "format" | "default" => {}
             "$ref" => {
                 let name = rule.as_str().unwrap().strip_prefix("#/$defs/").unwrap();
                 check(root, &root["$defs"][name], value, at, errors);

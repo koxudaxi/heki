@@ -19,10 +19,10 @@ use toml_edit::TableLike;
 
 /// A table of the configuration: `lint`, a contract, or an entry of one (`ecosystem`); the
 /// empty path is the top level.
-struct Table {
-    path: &'static str,
+pub(crate) struct Table {
+    pub(crate) path: &'static str,
     /// `None` for a table whose keys are the user's: rule codes, globs.
-    keys: Option<Vec<String>>,
+    pub(crate) keys: Option<Vec<String>>,
 }
 
 fn keys_of<T: Default + Serialize>() -> Option<Vec<String>> {
@@ -37,7 +37,7 @@ fn keys_of<T: Default + Serialize>() -> Option<Vec<String>> {
     )
 }
 
-fn tables() -> &'static [Table] {
+pub(crate) fn tables() -> &'static [Table] {
     static TABLES: OnceLock<Vec<Table>> = OnceLock::new();
     TABLES.get_or_init(|| {
         let table = |path, keys| Table { path, keys };

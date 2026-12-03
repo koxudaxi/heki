@@ -81,6 +81,7 @@ pub(crate) fn json_schema(target: JsonSchemaTarget) -> String {
             "error-1",
             "What a failed command writes with --output-format json",
         ),
+        T::Config1 => heki_env::config_schema("config-1", "heki.toml and [tool.heki]"),
     };
     let mut text = serde_json::to_string_pretty(&schema).expect("a schema serializes");
     text.push('\n');

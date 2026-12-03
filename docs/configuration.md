@@ -22,6 +22,21 @@ fail-on = "warning"                 # warnings and heuristic reports fail heki c
 OPT103 = "warning"
 ```
 
+## Editor completion and defaults
+
+[config-1](schemas/config-1.json) is the JSON Schema of `heki.toml`: every key with its type, the
+words it takes, and its default, also for the keys of the `<contract>-defaults` tables and of
+`[lint]`. For completion and checking of `heki.toml` in Taplo or Even Better TOML, put this on the
+first line of the file:
+
+```toml
+#:schema https://heki.koxudaxi.dev/schemas/config-1.json
+```
+
+`heki check --output-format-json-schema config-1` prints the schema of the heki you run. A key
+without a `default` has none: heki derives the value from the project (`target-version`, `src`),
+or the key does nothing until it is set (`message`).
+
 ## Where heki finds the configuration
 
 1. The project root is the nearest directory at or above the first path given (the current
