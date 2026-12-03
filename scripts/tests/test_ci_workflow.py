@@ -231,7 +231,7 @@ def test_the_gate(workflow: dict[str, Any]) -> None:
 
     assert run_gate(workflow, docs, stack_full=True, change="docs") == 0
     assert run_gate(workflow, stack, stack_full=True, change="docs") == 1
-    assert run_gate(workflow, docs | {"test-linux"}, stack_full=True, change="docs") == 1
+    assert run_gate(workflow, docs | {"coverage-test"}, stack_full=True, change="docs") == 1
 
     assert run_gate(workflow, stack, stack_full=True, change="changelog") == 0
     assert run_gate(workflow, docs, stack_full=True, change="changelog") == 1
@@ -315,7 +315,7 @@ def cache_steps(workflow: dict[str, Any]) -> list[dict[str, Any]]:
 
 PUSH_ONLY_SAVE_CONDITIONS = {
     "github.event_name == 'push' && steps.heki.outputs.cache-hit != 'true'",
-    "runner.os == 'Linux' && github.event_name == 'push'",
+    "github.event_name == 'push'",
 }
 """The conditions a step that writes one of heki's caches may have: a push to main, nothing else."""
 
@@ -335,6 +335,26 @@ def test_only_a_push_to_main_writes_the_heki_caches(
     for step in cache_steps(docs_workflow):
         if uses(step, "Swatinem/rust-cache"):
             assert step["with"]["save-if"] == "${{ github.event_name == 'push' }}"
+    sccache = [step for job in workflow["jobs"].values() for step in job["steps"]]
+    sccache = [step for step in sccache if "SCCACHE_GHA_ENABLED" in step.get("env", {})]
+    assert sccache
+    for step in sccache:
+        assert step["env"]["SCCACHE_GHA_RW_MODE"] == (
+            "${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}"
+        ), step
+
+
+def test_sccache_never_wraps_an_incremental_build(workflow: dict[str, Any]) -> None:
+    """sccache refuses to compile with `CARGO_INCREMENTAL=1`, which the coverage builds need."""
+    for name, job in workflow["jobs"].items():
+        steps = job["steps"]
+        incremental = [s for s in steps if str(s.get("env", {}).get("CARGO_INCREMENTAL")) == "1"]
+        wrapped = [s for s in steps if "RUSTC_WORKSPACE_WRAPPER" in s.get("env", {})]
+        has_sccache = any(uses(s, "mozilla-actions/sccache-action") for s in steps)
+        assert not (incremental and (wrapped or has_sccache)), name
+        assert bool(wrapped) == has_sccache, name
+        for step in wrapped:
+            assert step["env"]["RUSTC_WORKSPACE_WRAPPER"] == "${{ env.SCCACHE_PATH }}", name
 
 
 def cache_key_files(step: dict[str, Any]) -> list[str]:
@@ -348,7 +368,7 @@ def heki_cache_keys(workflow: dict[str, Any], docs_workflow: dict[str, Any]) -> 
     def steps(job: dict[str, Any], action: str) -> list[dict[str, Any]]:
         return [step for step in job["steps"] if uses(step, action)]
 
-    archive = steps(workflow["jobs"]["test-build-linux"], "actions/cache/save")
+    archive = steps(workflow["jobs"]["coverage-build"], "actions/cache/save")
     restore = steps(workflow["jobs"]["docs-tests"], "actions/cache/restore")
     binary = steps(docs_workflow["jobs"]["build"], "actions/cache/restore")
     assert len(archive) == len(restore) == len(binary) == 1
@@ -428,7 +448,7 @@ def test_a_documentation_change_keeps_the_heki_cache_keys(
 def test_the_docs_tests_archive_holds_the_tests_it_runs(workflow: dict[str, Any]) -> None:
     archive = next(
         s
-        for s in workflow["jobs"]["test-build-linux"]["steps"]
+        for s in workflow["jobs"]["coverage-build"]["steps"]
         if s.get("name") == "Archive the tests that read the documentation"
     )
     steps = {s.get("name"): s for s in workflow["jobs"]["docs-tests"]["steps"]}
@@ -442,3 +462,26 @@ def test_the_docs_tests_archive_holds_the_tests_it_runs(workflow: dict[str, Any]
     assert "--archive-file docs-tests.tar.zst" in archive["run"]
     assert "--archive-file docs-tests.tar.zst" in build
     assert "--archive-file docs-tests.tar.zst" in run
+
+
+def test_linux_runs_its_tests_once_from_the_source_distribution(workflow: dict[str, Any]) -> None:
+    """The coverage shards are the Linux test run: no other Linux job runs the suite, and they
+    run it from the unpacked source distribution it was built from. The docs tests run a part of
+    it, for a documentation change alone, when the coverage jobs do not run."""
+    jobs = workflow["jobs"]
+
+    def step(name: str, text: str) -> dict[str, Any]:
+        return next(s for s in jobs[name]["steps"] if text in s.get("run", ""))
+
+    runners = {
+        name
+        for name, job in jobs.items()
+        if job["runs-on"] == "ubuntu-24.04"
+        and any("cargo nextest run" in s.get("run", "") for s in job["steps"])
+    }
+    assert runners == {"coverage-test", "docs-tests"}
+    assert "--manifest-path sdist-tree/Cargo.toml" in step("coverage-build", "--workspace")["run"]
+    unpack = step("coverage-build", "tar -xzf dist/")["run"]
+    for name in runners:
+        assert "--workspace-remap sdist-tree" in step(name, "cargo nextest run")["run"], name
+        assert step(name, "tar -xzf dist/")["run"] == unpack, name

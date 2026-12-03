@@ -145,20 +145,17 @@ jobs:
             fi
           done
 
-  # The test binaries, built once per platform in the `ci` profile (optimized dependencies and
-  # workspace crates, see Cargo.toml) and archived for that platform's `test` shards, which wait
-  # for their own build only. Linux builds them from the unpacked source distribution, so its
-  # shards run every test from it:
-  # platforms without a wheel build from the source distribution, and packagers run its
-  # tests, so it must carry every file the build and the tests embed or read (`pyproject.toml`).
-  # The other platforms build the checkout.
-  test-build-linux:
+  # The test binaries of macOS and Windows, built once per platform from the checkout in the `ci`
+  # profile (optimized dependencies and workspace crates, see Cargo.toml) and archived for that
+  # platform's `test` shards, which wait for their own build only. Linux runs its tests once, in
+  # the coverage jobs below.
+  test-build-macos:
     name: build tests (${{ matrix.os }})
     needs: changes
     if: *full-run
     strategy:
       matrix:
-        os: [ubuntu-24.04]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     steps: &test-build-steps
       - name: Allow long paths in git checkouts
@@ -169,88 +166,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: runner.os == 'Linux'
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
-          command: sdist
-          args: --out dist
-      - name: Unpack the source distribution
-        if: runner.os == 'Linux'
-        run: &unpack-sdist |
-          mkdir sdist-tree
-          tar -xzf dist/*.tar.gz -C sdist-tree --strip-components 1
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # The cache key of the three jobs; rust-cache adds the platform to it.
+          # The cache key of the build jobs. rust-cache adds the platform to it.
           shared-key: test-build-o1
-          workspaces: ${{ runner.os == 'Linux' && 'sdist-tree -> target' || '. -> target' }}
       - &install-nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           # install-action checks the download against the checksum it pins for this version.
           tool: cargo-nextest@0.9.152
-      # A pull request builds the workspace crates on Windows and macOS at `opt-level` 0: the
-      # dependencies stay at 3 (`[profile.ci.package."*"]`) and come from the cache of main's
-      # build, only the crates of the workspace are compiled, in about half the time. `test-macos`
-      # and `test-windows` leave out the tests that need the optimized binary (`lsp_oracle`;
-      # Linux builds at 1 and runs it). The variable is set on this
-      # step alone because `rust-cache` puts the `CARGO_*` variables into its key; `1` is what
-      # `Cargo.toml` says.
+      # A pull request builds the workspace crates at `opt-level` 0: the dependencies stay at 3
+      # (`[profile.ci.package."*"]`) and come from the cache of main's build, only the crates of
+      # the workspace are compiled, in about half the time. `test-macos` and `test-windows` leave
+      # out the tests that need the optimized binary (`lsp_oracle`, which the coverage shards
+      # run). The variable is set on this step alone because `rust-cache` puts the `CARGO_*`
+      # variables into its key. `1` is what `Cargo.toml` says.
       - name: Build and archive the tests
         shell: bash
         env:
-          TREE: ${{ runner.os == 'Linux' && 'sdist-tree' || '.' }}
           CARGO_NET_GIT_FETCH_WITH_CLI: ${{ runner.os == 'Windows' && 'true' || 'false' }}
-          CARGO_PROFILE_CI_OPT_LEVEL: ${{ runner.os != 'Linux' && github.event_name == 'pull_request' && '0' || '1' }}
+          CARGO_PROFILE_CI_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
         run: >-
           cargo nextest archive --workspace --locked --cargo-profile ci
-          --manifest-path "$TREE/Cargo.toml" --archive-file tests.tar.zst
-      # A documentation pull request runs the tests of `docs-tests` from main's build when the code
-      # is the same. A push to main archives those binaries of the build above (`-E` selects
-      # binaries only and builds nothing more) and caches the archive under a hash of every file
-      # the build reads (the crates, the catalogs and the files they embed, the manifests, and
-      # this workflow: the toolchain pin, the profile, nextest's version). `test_ci_workflow.py`
-      # checks that the hash covers what the crates embed and no page but CHANGELOG.md, which
-      # `heki version` embeds. Only pushes save it: a pull request's cache is not shared with
-      # main or other pull requests.
-      - name: Archive the tests that read the documentation
-        if: runner.os == 'Linux' && github.event_name == 'push'
-        env:
-          BINARIES: >-
-            (package(heki) & (binary(e2e_readme_examples) | binary(e2e_agent_skill)
-            | binary(e2e_experimental) | binary(lsp_server) | binary(e2e_cli_errors)))
-            | (package(heki_rules) & kind(lib))
-        run: >-
-          cargo nextest archive --workspace --locked --cargo-profile ci
-          --manifest-path sdist-tree/Cargo.toml -E "$BINARIES" --archive-file docs-tests.tar.zst
-      - if: runner.os == 'Linux' && github.event_name == 'push'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: docs-tests.tar.zst
-          key: &docs-tests-key >-
-            docs-tests-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**',
-            'kb/**', 'skills/**', 'tests/**', 'CHANGELOG.md', 'pyproject.toml',
-            '.github/workflows/ci.yml') }}
+          --archive-file tests.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ matrix.os }}
-          path: |
-            tests.tar.zst
-            dist/*.tar.gz
+          path: tests.tar.zst
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-
-  test-build-macos:
-    name: build tests (${{ matrix.os }})
-    needs: changes
-    if: *full-run
-    strategy:
-      matrix:
-        os: [macos-15]
-    runs-on: ${{ matrix.os }}
-    steps: *test-build-steps
 
   test-build-windows:
     name: build tests (${{ matrix.os }})
@@ -266,18 +212,29 @@ jobs:
   # spreads the slow tests of `scripts/ci_test_durations.tsv` over the shards by their measured
   # time and the others by the length of their names, and starts the slowest first. The tests
   # read the files of the tree they were built in (`CARGO_MANIFEST_DIR`) and run `heki` from
-  # where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out (or unpacks) the same tree
-  # at the same path and extracts the binaries back into it.
-  test-linux:
+  # where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out the same tree at the same
+  # path and extracts the binaries back into it.
+  test-macos:
+    # The account runs at most 5 macOS jobs at once. A pull request runs 2 shards of the tests
+    # without `lsp_oracle` (5 minutes each): its build and shards take 3 jobs, so the macOS jobs of
+    # two pull requests seldom wait for each other. Every other run runs all tests in 4 shards.
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
-    needs: [changes, test-build-linux]
+    needs: [changes, test-build-macos]
     if: *full-run
+    # A pull request runs the binaries `test-build-macos` built at `opt-level` 0 and leaves out
+    # `lsp_oracle`, 80 % of the suite's time, which would take several times as long there: it
+    # compares the language server with `heki check` on one machine, over files in a temporary
+    # directory, and no part of it depends on the platform. The coverage shards on Linux run it on
+    # pull requests too, and every push to main, release, and manual run builds the optimized
+    # binaries and runs all of it on every platform. `test-windows` shares the list.
+    env: &skipped-on-pull-request
+      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'heki::lsp_oracle' || '' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
-        shard: [1, 2, 3, 4]
-        shards: [4]
+        os: [macos-15]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3, 4]') }}
+        shards: ${{ fromJSON(github.event_name == 'pull_request' && '[2]' || '[4]') }}
     runs-on: ${{ matrix.os }}
     steps: &test-steps
       # The checkout holds `scripts/ci_test_shards.py`; the tests run from the archive.
@@ -287,9 +244,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tests-${{ matrix.os }}
-      - name: Unpack the source distribution
-        if: runner.os == 'Linux'
-        run: *unpack-sdist
       - id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -302,38 +256,13 @@ jobs:
         shell: bash
         env:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
-          TREE: ${{ runner.os == 'Linux' && 'sdist-tree' || '.' }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
         run: |
           python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
             --skip-binary "${SKIPPED_ON_PULL_REQUEST:-}" --out "$RUNNER_TEMP/shard.toml"
-          cargo nextest run --archive-file tests.tar.zst --extract-to "$TREE" --extract-overwrite \
-            --workspace-remap "$TREE" --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
-
-  test-macos:
-    # The account runs at most 5 macOS jobs at once. A pull request runs 2 shards of the tests
-    # without `lsp_oracle` (5 minutes each): its build and shards take 3 jobs, so the macOS jobs of
-    # two pull requests seldom wait for each other. Every other run runs all tests in 4 shards.
-    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
-    needs: [changes, test-build-macos]
-    if: *full-run
-    # A pull request runs the binaries `test-build-macos` built at `opt-level` 0 and leaves out
-    # `lsp_oracle`, 80 % of the suite's time, which would take several times as long there: it
-    # compares the language server with `heki check` on one machine, over files in a temporary
-    # directory, and no part of it depends on the platform. Linux (pull requests too) and the
-    # coverage shards run it, and every push to main, release, and manual run builds the
-    # optimized binaries and runs all of it on every platform. `test-windows` shares the list.
-    env: &skipped-on-pull-request
-      SKIPPED_ON_PULL_REQUEST: ${{ github.event_name == 'pull_request' && 'heki::lsp_oracle' || '' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15]
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3, 4]') }}
-        shards: ${{ fromJSON(github.event_name == 'pull_request' && '[2]' || '[4]') }}
-    runs-on: ${{ matrix.os }}
-    steps: *test-steps
+          cargo nextest run --archive-file tests.tar.zst --extract-to . --extract-overwrite \
+            --workspace-remap . --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
 
   test-windows:
     # A pull request runs the binaries `test-build-windows` built at `opt-level` 0 and leaves out
@@ -352,83 +281,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps: *test-steps
 
-  docs-tests:
-    # A documentation change runs the tests that read the documentation and compare it with the
-    # binary, built and run as `test-linux` builds and runs them (from the source distribution, in
-    # the `ci` profile):
-    # - `e2e_readme_examples`: the examples of README.md, `docs/index.md`, and `docs/fixes.md`;
-    # - `e2e_agent_skill`: the pages the Agent Skill links (`docs/coding-agents.md`, llms.txt);
-    # - `e2e_experimental`: `build_docs.py` on copies of README.md, ARCHITECTURE.md,
-    #   zensical.toml, CHANGELOG.md, and the pages;
-    # - `lsp_server`: the site address in zensical.toml, which the server's rule links name;
-    # - `e2e_cli_errors`: the section of CHANGELOG.md `heki version --changelog` prints;
-    # - `heki_rules`, `docs_links`: the page and heading of every link heki prints.
-    # The binaries come from the archive main's `test-build-linux` caches for the same code; a
-    # pull request whose code main has not built (yet) builds them, restoring the cache main's
-    # `test-build-linux` saves. `build_docs.py --check` and `build_llms_txt.py --check` run in
-    # the docs workflow.
-    name: docs tests
-    needs: changes
-    if: >-
-      needs.changes.outputs.class == 'docs'
-      && (github.event.pull_request.stack == null
-      || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
-      || github.event.pull_request.stack.position == github.event.pull_request.stack.size)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: archive
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: docs-tests.tar.zst
-          key: *docs-tests-key
-      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
-          command: sdist
-          args: --out dist
-      - name: Unpack the source distribution
-        run: *unpack-sdist
-      - if: steps.archive.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-      - if: steps.archive.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: test-build-o1
-          workspaces: sdist-tree -> target
-          save-if: false
-      - *install-nextest
-      # One cargo run for both packages: cargo unifies the features of the packages it builds
-      # together, and a separate `-p heki_rules` run rebuilds the dependencies with fewer.
-      - name: Build and archive the tests that read the documentation
-        if: steps.archive.outputs.cache-hit != 'true'
-        run: >-
-          cargo nextest archive --locked --cargo-profile ci --manifest-path sdist-tree/Cargo.toml
-          -p heki -p heki_rules --lib
-          --test e2e_readme_examples --test e2e_agent_skill --test e2e_experimental
-          --test lsp_server --test e2e_cli_errors
-          --archive-file docs-tests.tar.zst
-      - id: python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15"
-          allow-prereleases: true
-      - name: Run the tests that read the documentation
-        env:
-          HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: >-
-          cargo nextest run --archive-file docs-tests.tar.zst --extract-to sdist-tree
-          --extract-overwrite --workspace-remap sdist-tree --no-fail-fast
-          -E 'binary(e2e_readme_examples) | binary(e2e_agent_skill) | binary(e2e_experimental)
-          | (binary(lsp_server) & test(=lsp_session_publishes_fixes_and_cuts_off_unchanged_summaries))
-          | (binary(e2e_cli_errors) & test(=version_prints_the_changelog_of_the_release))
-          | (package(heki_rules) & test(/^docs_links::/))'
-
+  # Linux runs its tests once, instrumented: these jobs are its test run and its coverage gate.
   coverage-build:
-    # The instrumented test binaries, in the `ci` profile. cargo-llvm-cov builds
-    # into `coverage/target`, a directory named `target`, so the shards can extract the archive
-    # back to the path the binaries were built at.
+    # The instrumented test binaries, in the `ci-coverage` profile, built from the unpacked source
+    # distribution, so the shards run every test from it: platforms without a wheel build from
+    # the source distribution, and packagers run its tests, so it must carry every file the build
+    # and the tests embed or read (`include` in `pyproject.toml`). cargo-llvm-cov builds into
+    # `coverage/target`, a directory named `target`, so the shards can extract the archive back to
+    # the path the binaries were built at.
     name: build coverage tests
     needs: changes
     if: *full-run
@@ -439,13 +299,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: sdist
+          args: --out dist
+      - name: Unpack the source distribution
+        run: &unpack-sdist |
+          mkdir sdist-tree
+          tar -xzf dist/*.tar.gz -C sdist-tree --strip-components 1
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
         with:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: coverage-o1
-          workspaces: ". -> coverage/target"
+          # The target directory is relative to the workspace.
+          workspaces: sdist-tree -> ../coverage/target
       - &install-llvm-cov
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -454,24 +323,57 @@ jobs:
       # export: a non-incremental build at opt-level 1 inlines small functions across crates, and
       # the report then shows them as uncovered (`label` in heki_diagnostics, `snapshot` in
       # heki_rules). Measured: the report is the same as at opt-level 0 only with this setting.
+      # sccache refuses incremental builds, so this build compiles the workspace crates itself.
       - run: >-
           cargo llvm-cov nextest-archive --workspace --locked --cargo-profile ci-coverage
-          --archive-file coverage-tests.tar.zst
+          --manifest-path sdist-tree/Cargo.toml --archive-file coverage-tests.tar.zst
         env:
           CARGO_INCREMENTAL: 1
+      # A documentation pull request runs the tests of `docs-tests` from main's build when the code
+      # is the same. A push to main archives those binaries of the build above (`-E` selects
+      # binaries only, and `--no-clean` keeps cargo-llvm-cov from cleaning the workspace crates,
+      # so nothing is built again) and caches the archive under a hash of every file the build
+      # reads (the crates, the catalogs and the files they embed, the manifests, and this
+      # workflow: the toolchain pin, the profile, nextest's version). `test_ci_workflow.py` checks
+      # that the hash covers what the crates embed and no page but CHANGELOG.md, which
+      # `heki version` embeds. Only pushes save it: a pull request's cache is not shared with
+      # main or other pull requests.
+      - name: Archive the tests that read the documentation
+        if: github.event_name == 'push'
+        env:
+          CARGO_INCREMENTAL: 1
+          BINARIES: >-
+            (package(heki) & (binary(e2e_readme_examples) | binary(e2e_agent_skill)
+            | binary(e2e_experimental) | binary(lsp_server) | binary(e2e_cli_errors)))
+            | (package(heki_rules) & kind(lib))
+        run: >-
+          cargo llvm-cov nextest-archive --no-clean --workspace --locked
+          --cargo-profile ci-coverage --manifest-path sdist-tree/Cargo.toml -E "$BINARIES"
+          --archive-file docs-tests.tar.zst
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: docs-tests.tar.zst
+          key: &docs-tests-key >-
+            docs-tests-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**',
+            'kb/**', 'skills/**', 'tests/**', 'CHANGELOG.md', 'pyproject.toml',
+            '.github/workflows/ci.yml') }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-tests
-          path: coverage-tests.tar.zst
+          path: |
+            coverage-tests.tar.zst
+            dist/*.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
   coverage-test:
-    # A shard of the instrumented tests, as in `test`. The processes of one test binary share a
-    # pool of raw profiles (no `%p` in the file pattern: the runtime adds the counters of each
-    # exiting process to the pooled file, which keeps a shard's profiles in the tens of
-    # megabytes instead of tens of gigabytes); the shard merges them into one.
+    # A shard of the instrumented tests, as in `test-macos`, run from the unpacked source
+    # distribution. A failing test fails the shard. The processes of one test binary share a pool
+    # of raw profiles (no `%p` in the file pattern: the runtime adds the counters of each exiting
+    # process to the pooled file, which keeps a shard's profiles in the tens of megabytes instead
+    # of tens of gigabytes), and the shard merges them into one.
     name: coverage tests (${{ matrix.shard }}/${{ matrix.shards }})
     needs: [changes, coverage-build]
     if: *full-run
@@ -498,6 +400,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-tests
+      - name: Unpack the source distribution
+        run: *unpack-sdist
       - name: Run the shard
         env:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
@@ -509,8 +413,8 @@ jobs:
           python scripts/ci_test_shards.py plan --shard "$SHARD" --shards "$SHARDS" \
             --out "$RUNNER_TEMP/shard.toml"
           cargo nextest run --archive-file coverage-tests.tar.zst --extract-to coverage \
-            --extract-overwrite --workspace-remap . --config-file "$RUNNER_TEMP/shard.toml" \
-            --no-fail-fast
+            --extract-overwrite --workspace-remap sdist-tree \
+            --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
       - name: Merge the shard's profiles
         env:
           SHARD: ${{ matrix.shard }}
@@ -550,7 +454,9 @@ jobs:
           merge-multiple: true
       # The report reads the binaries where they were built, and merges every `*.profraw` of
       # its target directory with `llvm-profdata merge`, which also reads the shards' merged
-      # (indexed) profiles.
+      # (indexed) profiles. Its paths are relative to the workspace the binaries were built in.
+      - name: Unpack the source distribution
+        run: *unpack-sdist
       - name: Unpack the binaries and the shards' profiles
         run: |
           mkdir -p coverage
@@ -561,15 +467,102 @@ jobs:
       # Every line is covered except 3 that cannot run: the `_ => {}` arms for assignment,
       # augmented-assignment and `del` targets in `heki_ir/src/builder.rs`, which ruff's parser
       # rejects (see `docs/development.md`). Lower the limit whenever one goes away.
-      - run: cargo llvm-cov report --profile ci-coverage --lcov --output-path lcov.info --fail-uncovered-lines 3
+      - run: >-
+          cargo llvm-cov report --manifest-path sdist-tree/Cargo.toml --profile ci-coverage
+          --lcov --output-path lcov.info --fail-uncovered-lines 3
       # On failure too: the summary lists the uncovered lines, the artifact has the full report.
       - if: always()
-        run: cargo llvm-cov report --profile ci-coverage --summary-only --show-missing-lines
+        run: >-
+          cargo llvm-cov report --manifest-path sdist-tree/Cargo.toml --profile ci-coverage
+          --summary-only --show-missing-lines
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lcov
           path: lcov.info
+
+  docs-tests:
+    # A documentation change runs the tests that read the documentation and compare it with the
+    # binary, built and run as the coverage jobs build and run them (instrumented, from the source
+    # distribution, in the `ci-coverage` profile):
+    # - `e2e_readme_examples`: the examples of README.md, `docs/index.md`, and `docs/fixes.md`;
+    # - `e2e_agent_skill`: the pages the Agent Skill links (`docs/coding-agents.md`, llms.txt);
+    # - `e2e_experimental`: `build_docs.py` on copies of README.md, ARCHITECTURE.md,
+    #   zensical.toml, CHANGELOG.md, and the pages;
+    # - `lsp_server`: the site address in zensical.toml, which the server's rule links name;
+    # - `e2e_cli_errors`: the section of CHANGELOG.md `heki version --changelog` prints;
+    # - `heki_rules`, `docs_links`: the page and heading of every link heki prints.
+    # The binaries come from the archive main's `coverage-build` caches for the same code. A
+    # pull request whose code main has not built (yet) builds them, restoring the cache main's
+    # `coverage-build` saves. `build_docs.py --check` and `build_llms_txt.py --check` run in
+    # the docs workflow.
+    name: docs tests
+    needs: changes
+    if: >-
+      needs.changes.outputs.class == 'docs'
+      && (github.event.pull_request.stack == null
+      || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size)
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_LLVM_COV_TARGET_DIR: coverage/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: archive
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: docs-tests.tar.zst
+          key: *docs-tests-key
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: sdist
+          args: --out dist
+      - name: Unpack the source distribution
+        run: *unpack-sdist
+      - if: steps.archive.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+        with:
+          components: llvm-tools-preview
+      - if: steps.archive.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: coverage-o1
+          workspaces: sdist-tree -> ../coverage/target
+          save-if: false
+      - *install-llvm-cov
+      # One cargo run for both packages: cargo unifies the features of the packages it builds
+      # together, and a separate `-p heki_rules` run rebuilds the dependencies with fewer.
+      # Incremental for the reason `coverage-build` gives.
+      - name: Build and archive the tests that read the documentation
+        if: steps.archive.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: 1
+        run: >-
+          cargo llvm-cov nextest-archive --locked --cargo-profile ci-coverage
+          --manifest-path sdist-tree/Cargo.toml -p heki -p heki_rules --lib
+          --test e2e_readme_examples --test e2e_agent_skill --test e2e_experimental
+          --test lsp_server --test e2e_cli_errors
+          --archive-file docs-tests.tar.zst
+      - id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+          allow-prereleases: true
+      # The instrumented processes write their counters to a pooled file outside the projects the
+      # tests create.
+      - name: Run the tests that read the documentation
+        env:
+          HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/docs-tests-%14m.profraw
+        run: >-
+          cargo nextest run --archive-file docs-tests.tar.zst --extract-to coverage
+          --extract-overwrite --workspace-remap sdist-tree --no-fail-fast
+          -E 'binary(e2e_readme_examples) | binary(e2e_agent_skill) | binary(e2e_experimental)
+          | (binary(lsp_server) & test(=lsp_session_publishes_fixes_and_cuts_off_unchanged_summaries))
+          | (binary(e2e_cli_errors) & test(=version_prints_the_changelog_of_the_release))
+          | (package(heki_rules) & test(/^docs_links::/))'
 
   cpython:
     name: CPython ${{ matrix.python }} (symtable / sentinel / counterexamples)
@@ -586,11 +579,27 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # rust-cache keeps the dependencies only. sccache, on the GitHub Actions cache, keeps the
+      # library crates of the workspace that a push to main compiled, keyed by what each
+      # compilation reads, so a pull request compiles only the crates it changes and those that
+      # depend on them, and the binary. It wraps the workspace crates alone
+      # (`RUSTC_WORKSPACE_WRAPPER`). A pull request reads, only a push to main writes. sccache
+      # cannot cache an incremental build (it refuses `CARGO_INCREMENTAL=1`), so the coverage
+      # build does not use it.
+      - &sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.19.0
+          disable_annotations: true
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
       - run: cargo build -p heki
+        env: &sccache-env
+          RUSTC_WORKSPACE_WRAPPER: ${{ env.SCCACHE_PATH }}
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}
       - name: heki_semantic vs CPython symtable
         run: python tests/symtable_verify/verify_symtable.py --heki target/debug/heki tests/symtable_verify/fixtures/ tests/corpus/
       - name: Import facts vs CPython
@@ -654,7 +663,9 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - *sccache
       - run: cargo build --release -p heki --features count-alloc
+        env: *sccache-env
       # `heki check` (with and without an ownership contract) and the `--watch` engine on a
       # generated project: fails when one's peak heap exceeds its budget in the script. The
       # counting build reads the same bytes on every run.
@@ -674,6 +685,7 @@ jobs:
       # the counting build above runs the parallel work on one thread and cannot see the others.
       - if: matrix.shard == 2
         run: cargo build --release -p heki
+        env: *sccache-env
       - name: Peak RSS within budget
         if: matrix.shard == 2
         run: python3 scripts/check_memory.py --heki target/release/heki --measure rss
@@ -832,10 +844,8 @@ jobs:
       - fmt
       - clippy
       - architecture
-      - test-build-linux
       - test-build-macos
       - test-build-windows
-      - test-linux
       - test-macos
       - test-windows
       - docs-tests
