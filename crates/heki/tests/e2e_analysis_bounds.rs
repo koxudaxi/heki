@@ -12561,6 +12561,43 @@ fn the_parameters_many_lambdas_are_passed_to_are_found_in_one_pass() {
     });
 }
 
+/// A module body passing `rows` functions to a field, half through an identity-typed wrapper and
+/// half through `functools.partial`.
+fn many_functions_passed_to_a_field(rows: usize) -> String {
+    let mut text = String::from(
+        "import functools\nimport time\nfrom collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import ParamSpec, TypeVar\n\nQ = ParamSpec(\"Q\")\nR = TypeVar(\"R\")\n\n\n@dataclass\nclass Spec:\n    name: str\n    run: Callable[[int], None]\n\n\ndef late(function: Callable[Q, R]) -> Callable[Q, R]:\n    return function\n\n\ndef step(value: int, other: int = 0) -> None:\n    time.sleep(1)\n\n\nROWS = (\n",
+    );
+    for i in 0..rows {
+        text.push_str(if i % 2 == 0 {
+            "    Spec(\"x\", run=late(step)),\n"
+        } else {
+            "    Spec(\"x\", run=functools.partial(step, other=1)),\n"
+        });
+    }
+    text.push_str(")\n");
+    text
+}
+
+/// The functions the rows of a table pass to a parameter are found in one pass over the module
+/// and resolved where its body is summarized: a search of the calls for each row, or of the
+/// wrappers for each argument, grows faster than the table.
+#[test]
+fn the_functions_many_rows_pass_are_found_in_one_pass() {
+    let diags = check_linear(LAMBDA_USES, |rows| {
+        let p = Project::new(&format!("bounds_call_arguments_{rows}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [\"m:Spec(run)\"]\nforbid = [\"sleep\"]\n",
+        );
+        p.write("m.py", &many_functions_passed_to_a_field(rows));
+        p
+    });
+    assert!(
+        (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step"),
+        "{diags:?}"
+    );
+}
+
 /// A callee read through a chain of attribute aliases, called once per lambda: the callee's name
 /// is read within a bounded number of steps for each call, so a function with many calls through
 /// the end of a chain does not walk the chain for each of them.

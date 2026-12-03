@@ -693,10 +693,11 @@ pub struct ImportsConfig {
     pub module_distributions: BTreeMap<String, Vec<String>>,
 }
 
-/// An effect-boundary scope naming lambdas: `MODULE:<lambda>`, every lambda of the module,
-/// `MODULE:VALUE:<lambda>`, the lambdas nested in the tuple, list, set, and dict displays of the
-/// value a module-level assignment binds to `VALUE`, or `MODULE:CALLABLE(PARAM)<lambda>`, the
-/// lambdas of the module passed to the parameter `PARAM` of the callable `CALLABLE`.
+/// An effect-boundary scope naming lambdas or the functions calls pass: `MODULE:<lambda>`, every
+/// lambda of the module, `MODULE:VALUE:<lambda>`, the lambdas nested in the tuple, list, set, and
+/// dict displays of the value a module-level assignment binds to `VALUE`,
+/// `MODULE:CALLABLE(PARAM)`, every function the calls of the callable `CALLABLE` in the module pass
+/// to its parameter `PARAM`, or `MODULE:CALLABLE(PARAM)<lambda>`, the lambdas among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LambdaScope {
     pub module: String,
@@ -704,16 +705,18 @@ pub struct LambdaScope {
     pub passed_to: Option<PassedTo>,
 }
 
-/// The parameter of a callable a lambda scope takes the lambdas passed to: `CALLABLE` as the
+/// The parameter of a callable a scope takes the functions passed to: `CALLABLE` as the
 /// scope's module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PassedTo {
     pub callable: String,
     pub param: String,
+    /// The entry ends in `<lambda>`: only the lambdas passed there.
+    pub lambdas_only: bool,
 }
 
 impl LambdaScope {
-    /// The entry's lambda scope, when it ends in `:<lambda>` or `)<lambda>`: `Some(None)` when
+    /// The entry's scope, when it ends in `:<lambda>`, `)<lambda>`, or `)`: `Some(None)` when
     /// what comes before is no dotted module name, optionally followed by `:` and a name, or by
     /// `:`, a dotted name, and a name in parentheses.
     pub fn parse(entry: &str) -> Option<Option<Self>> {
@@ -724,7 +727,9 @@ impl LambdaScope {
                 && s.chars().all(|c| c.is_alphanumeric() || c == '_')
         };
         let dotted = |s: &str| s.split('.').all(name);
-        if let Some(rest) = entry.strip_suffix(")<lambda>") {
+        let passed = (entry.strip_suffix(")<lambda>").map(|rest| (rest, true)))
+            .or_else(|| entry.strip_suffix(')').map(|rest| (rest, false)));
+        if let Some((rest, lambdas_only)) = passed {
             let parsed = rest.split_once(':').and_then(|(module, call)| {
                 let (callable, param) = call.split_once('(')?;
                 (dotted(module) && dotted(callable) && name(param)).then(|| Self {
@@ -733,6 +738,7 @@ impl LambdaScope {
                     passed_to: Some(PassedTo {
                         callable: callable.to_owned(),
                         param: param.to_owned(),
+                        lambdas_only,
                     }),
                 })
             });
@@ -758,8 +764,8 @@ impl LambdaScope {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct EffectBoundaryRule {
     pub name: String,
-    /// Modules, classes, or functions (dotted patterns) whose functions are checked, and lambdas
-    /// ([`LambdaScope`]).
+    /// Modules, classes, or functions (dotted patterns) whose functions are checked, lambdas, and
+    /// the functions calls pass ([`LambdaScope`]).
     pub scopes: Vec<String>,
     /// The class of the first parameter of the lambdas the lambda scopes select (`self` of
     /// `lambda self, _: ...`), as their module names it or by its full dotted name.

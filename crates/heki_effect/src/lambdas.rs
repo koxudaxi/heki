@@ -24,7 +24,7 @@ pub enum Step {
 }
 
 /// A lambda of a module, with the module-level value holding it and the steps from that value to
-/// the lambda through nested displays, and the parameter it is passed to ([`passed_lambdas`]).
+/// the lambda through nested displays, and the parameter it is passed to ([`passed_arguments`]).
 #[derive(Debug, Clone)]
 pub struct HeldLambda {
     pub func: FunctionId,
@@ -83,7 +83,7 @@ type Holder<'m> = Option<(&'m str, Vec<Step>)>;
 /// Every lambda of the module, in function order, with what holds it: a lambda in a tuple, list,
 /// set, or dict display (nested ones included) that the module body binds to a global is held by
 /// that global; the first binding holds it. `decls` gives the parameters lambdas are passed to
-/// ([`passed_lambdas`]).
+/// ([`passed_arguments`]).
 pub fn held_lambdas<'m>(
     ir: &'m ModuleIr,
     decls: Option<(&ProjectDecls, &ModuleDecls)>,
@@ -168,9 +168,19 @@ pub fn held_lambdas<'m>(
             held_by.insert(shape.copy_root(e), held);
         }
     }
-    let mut passed = decls.map_or_else(FxHashMap::default, |(project, module)| {
-        passed_lambdas(ir, project, module)
-    });
+    let mut passed: FxHashMap<FunctionId, Vec<(String, String)>> = FxHashMap::default();
+    if let Some((project, module)) = decls {
+        for argument in passed_arguments(ir, project, module, false) {
+            let Some(lambda) = argument.lambda else {
+                continue;
+            };
+            let found = passed.entry(lambda).or_default();
+            let entry = (argument.callee, argument.param);
+            if !found.contains(&entry) {
+                found.push(entry);
+            }
+        }
+    }
     (ir.functions.iter())
         .filter(|f| is_lambda(&f.id))
         .map(|f| HeldLambda {
@@ -184,20 +194,33 @@ pub fn held_lambdas<'m>(
         .collect()
 }
 
-/// The parameter each lambda of the module is passed to where it is made, as the callee's fqn
-/// and the parameter's name: the lambda, or a copy of it, is an argument of a call naming the
-/// callee by a module-level name or an attribute of one (`PassSpec(...)`,
-/// `specs.PassSpec(...)`), or a subscript of a class naming it ([`subscripted_class`]), by
-/// keyword, or at a position the callee's signature binds
-/// ([`ProjectDecls::callable_parameter`]). A keyword binding no parameter heki knows names
-/// itself (a callable outside the project, `**kwargs`). Every parameter the lambda is passed to
-/// counts, in this call or another.
-fn passed_lambdas(
+/// An argument a call of the module passes to a parameter of a callable ([`passed_arguments`]).
+#[derive(Debug, Clone)]
+pub struct PassedArgument {
+    /// The function making the call.
+    pub caller: FunctionId,
+    /// The callee's fqn and the parameter's name ([`passed_entry`]).
+    pub callee: String,
+    pub param: String,
+    pub value: VarId,
+    /// The lambda the value is, through copies.
+    pub lambda: Option<FunctionId>,
+}
+
+/// The arguments the calls of the module pass, with the callee's fqn and the parameter each
+/// binds; with `every` unset, only the lambdas, made in the function making the call (or a copy
+/// of one). A call counts when it names the callee by a module-level name or an attribute of one
+/// (`PassSpec(...)`, `specs.PassSpec(...)`), or by a subscript of a class naming it
+/// ([`subscripted_class`]); an argument counts by keyword, or at a position the callee's
+/// signature binds ([`ProjectDecls::callable_parameter`]). A keyword binding no parameter heki
+/// knows names itself (a callable outside the project, `**kwargs`).
+pub fn passed_arguments(
     ir: &ModuleIr,
     project: &ProjectDecls,
     module: &ModuleDecls,
-) -> FxHashMap<FunctionId, Vec<(String, String)>> {
-    let mut out: FxHashMap<FunctionId, Vec<(String, String)>> = FxHashMap::default();
+    every: bool,
+) -> Vec<PassedArgument> {
+    let mut out = Vec::new();
     for f in &ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         let mut made: FxHashMap<VarId, FunctionId> = FxHashMap::default();
@@ -218,7 +241,7 @@ fn passed_lambdas(
                 _ => {}
             }
         }
-        if made.is_empty() {
+        if made.is_empty() && !every {
             continue;
         }
         let shape = FnShape::new(f);
@@ -242,15 +265,18 @@ fn passed_lambdas(
                 } => (*recv, Some(method), args, kwargs, star_from),
                 _ => continue,
             };
-            let lambdas =
-                (args.iter().enumerate())
-                    .filter(|(i, _)| star_from.is_none_or(|s| *i < usize::from(s)))
-                    .filter_map(|(i, v)| Some((ArgSlot::Position(i), *made.get(v)?)))
-                    .chain((kwargs.iter()).filter_map(|(k, v)| {
-                        Some((ArgSlot::Keyword(k.as_deref()?), *made.get(v)?))
-                    }));
-            let mut lambdas = lambdas.peekable();
-            if lambdas.peek().is_none() {
+            let counted = |v: &VarId| every || made.contains_key(v);
+            let values = (args.iter().enumerate())
+                .filter(|(i, _)| star_from.is_none_or(|s| *i < usize::from(s)))
+                .filter(|(_, v)| counted(v))
+                .map(|(i, v)| (ArgSlot::Position(i), *v))
+                .chain(
+                    (kwargs.iter())
+                        .filter(|(_, v)| counted(v))
+                        .filter_map(|(k, v)| Some((ArgSlot::Keyword(k.as_deref()?), *v))),
+                );
+            let mut values = values.peekable();
+            if values.peek().is_none() {
                 continue;
             }
             let subscripted = method
@@ -267,7 +293,7 @@ fn passed_lambdas(
             let Some(callee) = subscripted.flatten().or_else(named) else {
                 continue;
             };
-            for (slot, lambda) in lambdas {
+            for (slot, value) in values {
                 let keyword = match slot {
                     ArgSlot::Keyword(name) => Some(name.to_owned()),
                     ArgSlot::Position(_) => None,
@@ -276,11 +302,13 @@ fn passed_lambdas(
                 let Some(param) = bound.map(|(name, _)| name).or(keyword) else {
                     continue;
                 };
-                let found = out.entry(lambda).or_default();
-                let entry = (callee.clone(), param);
-                if !found.contains(&entry) {
-                    found.push(entry);
-                }
+                out.push(PassedArgument {
+                    caller: f.id,
+                    callee: callee.clone(),
+                    param,
+                    value,
+                    lambda: made.get(&value).copied(),
+                });
             }
         }
     }

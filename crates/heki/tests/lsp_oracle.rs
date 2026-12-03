@@ -4353,6 +4353,67 @@ fn steps_lambda_parameter_scopes() -> Vec<Step> {
     ]
 }
 
+fn run_spec(returns: &str) -> String {
+    format!(
+        "from collections.abc import Callable\nfrom dataclasses import dataclass\nfrom typing import ParamSpec, TypeVar\n\nfrom pkg.gate_model import Parser\n\nQ = ParamSpec(\"Q\")\nR = TypeVar(\"R\")\n\n\n@dataclass(frozen=True)\nclass RunSpec:\n    name: str\n    run: Callable[[Parser], None]\n\n\ndef late(function: Callable[Q, R]) -> {returns}:\n    return function\n"
+    )
+}
+
+/// A boundary over the functions passed to one parameter of a dataclass, each defined in another
+/// file than the table: a row passing another function moves the report to that function's
+/// file, and a wrapper in the dataclass's file selects its argument only while its signature
+/// returns its parameter's type.
+fn steps_call_argument_scopes() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [\"pkg.runs:RunSpec(run)\"]\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+    );
+    let runs = |row: &str| {
+        format!(
+            "from pkg.run_more import second\nfrom pkg.run_spec import RunSpec, late\nfrom pkg.run_steps import first\n\nRUNS = (RunSpec(\"a\", run={row}),)\n"
+        )
+    };
+    let step = |name: &str| {
+        format!(
+            "from pkg.gate_model import Parser\n\n\ndef {name}(parser: Parser) -> None:\n    print(parser.results)\n"
+        )
+    };
+    vec![
+        Step::new(
+            "a boundary over the functions a table passes, defined in other files",
+            vec![
+                Action::Create("pkg/gate_model.py", GATE_MODEL.to_owned()),
+                Action::Create("pkg/run_spec.py", run_spec("Callable[Q, R]")),
+                Action::Create("pkg/run_steps.py", step("first")),
+                Action::Create("pkg/run_more.py", step("second")),
+                Action::Create("pkg/runs.py", runs("first")),
+                Action::Configure(config),
+            ],
+        )
+        .present(&[("pkg/run_steps.py", "EFF201")])
+        .absent(&[("pkg/run_more.py", "EFF201")]),
+        Step::new(
+            "the row passes another function",
+            vec![save("pkg/runs.py", &runs("second"))],
+        )
+        .present(&[("pkg/run_more.py", "EFF201")])
+        .absent(&[("pkg/run_steps.py", "EFF201")]),
+        Step::new(
+            "the row passes the first function through an identity-typed wrapper",
+            vec![save("pkg/runs.py", &runs("late(first)"))],
+        )
+        .present(&[("pkg/run_steps.py", "EFF201")])
+        .absent(&[("pkg/run_more.py", "EFF201")]),
+        Step::new(
+            "the wrapper's signature in its file stops returning its parameter's type",
+            vec![save("pkg/run_spec.py", &run_spec("Callable[..., None]"))],
+        )
+        .absent(&[
+            ("pkg/run_steps.py", "EFF201"),
+            ("pkg/run_more.py", "EFF201"),
+        ]),
+    ]
+}
+
 fn gate_states(extra: &str) -> String {
     format!("class State:\n    with_import = True\n    models: list[int] = []\n{extra}")
 }
@@ -11591,6 +11652,7 @@ sessions!(editing, Session::start, {
     lambda_scopes: steps_lambda_scopes,
     boundary_module_names: steps_boundary_module_names,
     lambda_parameter_scopes: steps_lambda_parameter_scopes,
+    call_argument_scopes: steps_call_argument_scopes,
     lambda_parameter_classes: steps_lambda_parameter_classes,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,

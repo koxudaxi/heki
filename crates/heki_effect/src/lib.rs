@@ -3509,6 +3509,12 @@ pub struct OptInTables {
     /// lambda scope). Read through [`FileSummary::lambda_parameters`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lambda_parameters: BTreeSet<String>,
+    /// What the module's calls other than lambdas pass to the parameters of callables, by
+    /// `CALLEE_FQN(PARAM)` ([`lambdas::passed_entry`]; empty unless a scope of an effect boundary
+    /// selects the functions the module's calls pass). Read through
+    /// [`FileSummary::passed_functions`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passed_functions: BTreeMap<String, PassedFunctions>,
     /// The classes whose `class` statement the module body runs, nested classes included, in
     /// source order: the owners the contracts name for the code of their statements
     /// ([`OptInFacts::class_owners`]). Read through [`FileSummary::class_owner_at`].
@@ -3545,6 +3551,16 @@ pub struct UnboundCall {
     /// receiver judges it here, the others its call site.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binds_project: bool,
+}
+
+/// What the calls of one module pass to one parameter of a callable, besides lambdas
+/// ([`OptInTables::passed_functions`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassedFunctions {
+    /// The functions calling a passed value runs.
+    pub functions: BTreeSet<FuncKey>,
+    /// How many arguments hold values heki cannot tie to a function.
+    pub untied: u32,
 }
 
 /// A project function handed to a library call that calls it as a plain function and never
@@ -3644,6 +3660,11 @@ impl FileSummary {
             .iter()
             .flat_map(|t| &t.lambda_parameters)
             .map(String::as_str)
+    }
+
+    /// [`OptInTables::passed_functions`] of the parameter `entry` ([`lambdas::passed_entry`]).
+    pub fn passed_functions(&self, entry: &str) -> Option<&PassedFunctions> {
+        self.opt_in_tables.as_ref()?.passed_functions.get(entry)
     }
 
     /// The file's import sites ([`OptInTables::imports`]; none while the facts are not computed).
