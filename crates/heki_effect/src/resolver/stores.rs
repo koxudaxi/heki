@@ -4554,24 +4554,45 @@ impl ProjectDecls {
     }
 
     /// Whether reading `attr` on an instance of the project class `class` may find a value
-    /// before any store of the instance binds it: the body of a class of its family
-    /// ([`Self::instance_family`]) binds the name or defines `__getattr__` or
-    /// `__getattribute__`, or a store may bind the name through a receiver that may be a class
-    /// object (`cls.attr = v`, [`Self::bound_on_classes`]). Otherwise such a read raises, so
-    /// whatever runs through it sees a value a store bound. The answer is kept for the life of
-    /// the indexes, as [`Self::stored_attr_type`]'s.
+    /// before any store of the instance binds it, over the classes of its family
+    /// ([`Self::instance_family`]):
+    /// - the name is a dunder one, which `object` and the class statement bind,
+    /// - a body binds the name or defines `__getattr__` or `__getattribute__`,
+    /// - a store may bind the name through a receiver that may be a class object
+    ///   (`cls.attr = v`, [`Self::bound_on_classes`]),
+    /// - code heki reads binds one of the hooks once the body has run
+    ///   (`Holder.__getattr__ = missing`, [`Self::bound_after_body`]),
+    /// - or a class has a base outside the project that gives names ([`NAMELESS_BASES`] give
+    ///   none) or a metaclass heki does not know (`ClassDecl::custom_metaclass`). heki does not
+    ///   list the names such a base or metaclass binds, nor whether it supplies a hook.
+    ///
+    /// Otherwise such a read raises, so whatever runs through it sees a value a store bound. The
+    /// answer is kept for the life of the indexes, as [`Self::stored_attr_type`]'s.
     pub(crate) fn found_before_stores(&self, class: &str, attr: &str) -> bool {
         let class = self.canonical(class);
         let key = (class.clone(), attr.to_owned());
         self.kept(&self.found_before_stores, key, || {
-            let names = [attr, "__getattr__", "__getattribute__"];
-            let binds = |decl: &ClassDecl| {
-                (names.iter()).any(|n| decl.body_attrs.binary_search_by(|a| (**a).cmp(n)).is_ok())
+            let hooks = ["__getattr__", "__getattribute__"];
+            let family = self.instance_family(&class);
+            let in_body = |decl: &ClassDecl, name: &str| {
+                decl.body_attrs
+                    .binary_search_by(|a| (**a).cmp(name))
+                    .is_ok()
             };
-            self.bound_on_classes(attr, Asker::Tests)
-                || (self.instance_family(&class).iter())
-                    .filter_map(|c| self.class(c))
-                    .any(binds)
+            let outside_code = |decl: &ClassDecl| {
+                decl.custom_metaclass
+                    || decl.bases.iter().any(|base| {
+                        let base = self.canonical(base);
+                        self.class(&base).is_none() && !NAMELESS_BASES.contains(&base.as_str())
+                    })
+            };
+            let binds = |decl: &ClassDecl| {
+                in_body(decl, attr) || hooks.iter().any(|h| in_body(decl, h)) || outside_code(decl)
+            };
+            is_special_name(attr)
+                || self.bound_on_classes(attr, Asker::Tests)
+                || (hooks.iter()).any(|h| self.bound_after_body(&family, h, Asker::Tests))
+                || (family.iter()).filter_map(|c| self.class(c)).any(binds)
         })
     }
 

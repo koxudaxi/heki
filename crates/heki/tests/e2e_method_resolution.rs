@@ -3882,13 +3882,17 @@ fn an_attribute_has_the_type_every_store_into_an_instance_binds() {
     );
 }
 
-/// Attributes only methods other than `__init__` store (`setup_method`, `setUp`, `connect`), or
-/// only other receivers of the class: the join of every store types them where a read before
-/// the stores run finds nothing, also a store that reads the attribute another store of the
-/// same method binds (`self.active = self.session`). A class-level binding of the name (in a
-/// body of the family, on the class object), `__getattr__`, another class stored by another
-/// method, a subclass or another module, and a value of unknown type leave them untyped.
-const LATER_ATTRS: &str = r#"import unittest
+/// Attributes only methods other than `__init__` store (`setup_method`, `connect`), or only
+/// other receivers of the class: the join of every store types them where a read before the
+/// stores run finds nothing, also a store that reads the attribute another store of the same
+/// method binds (`self.active = self.session`), and in a class whose base is `object`. A
+/// class-level binding of the name (in a body of the family, on the class object),
+/// `__getattr__`, a base outside the project (`unittest.TestCase`, `argparse.Namespace`,
+/// `threading.local`), which may bind any name, another class stored by another method, a
+/// subclass or another module, and a value of unknown type leave them untyped.
+const LATER_ATTRS: &str = r#"import argparse
+import threading
+import unittest
 
 import httpx
 
@@ -3901,12 +3905,36 @@ class TestPlain:
         self.client.get("https://example.com")  # EFF101
 
 
+class Explicit(object):
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
 class TestUnit(unittest.TestCase):
     def setUp(self) -> None:
         self.client = httpx.Client()
 
     async def fetch(self) -> None:
-        self.client.get("https://example.com")  # EFF101
+        self.client.get("https://example.com")
+
+
+class Options(argparse.Namespace):
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class PerThread(threading.local):
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
 
 
 class Conn:
@@ -4060,6 +4088,46 @@ fn an_attribute_only_later_methods_store_has_the_type_of_every_store() {
         ],
         &["EFF101"],
     );
+}
+
+/// A lookup hook bound on a class object after its body (`Hooked.__getattr__ = missing`,
+/// `setattr(...)`) may answer a read before `connect` runs. R1 takes a special method to be
+/// installed under its own name, so such a store of `__getattr__` or `__getattribute__` leaves
+/// the attributes only later methods store untyped on every class, as a class-object store of
+/// the attribute's own name does.
+const HOOKED: &str = r#"import httpx
+
+
+class Hooked:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+def missing(self, name):
+    return httpx.AsyncClient()
+"#;
+
+#[test]
+fn a_lookup_hook_bound_after_the_body_leaves_later_attributes_untyped() {
+    check_marks(
+        "later_attrs_unhooked",
+        &[("pkg/hooked.py", HOOKED)],
+        &["EFF101"],
+    );
+    let unmarked = HOOKED.replace("  # EFF101", "");
+    for (name, install) in [
+        ("later_attrs_getattr", "\n\nHooked.__getattr__ = missing\n"),
+        (
+            "later_attrs_setattr",
+            "\n\nsetattr(Hooked, \"__getattribute__\", missing)\n",
+        ),
+    ] {
+        let hooked = format!("{unmarked}{install}");
+        check_marks(name, &[("pkg/hooked.py", &hooked)], &["EFF101"]);
+    }
 }
 
 /// `setattr` and `vars` called on their module (`builtins.setattr(self, name, v)`) are the
