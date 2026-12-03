@@ -113,6 +113,13 @@ def test_two():
         reports[0]["help"],
         "pass the reason as its one argument: `@pytest.mark.allow_fail(\"...\")`"
     );
+    // The report is of no rule: the footer of the text output points to the contracts, where
+    // `exempt-decorators` is listed.
+    let (_, _, full) = p.heki(&["check", "--output-format", "full"]);
+    assert!(
+        full.ends_with("\nexemption-without-reason (exempt-decorators): https://heki.koxudaxi.dev/configuration/#contracts\n"),
+        "{full}"
+    );
 }
 
 /// pytest applies a class's marks to its methods, and a module's or a class's `pytestmark` to

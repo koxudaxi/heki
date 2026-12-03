@@ -181,10 +181,7 @@ impl InlineIgnores {
             .into_iter()
             .flatten()
             .copied()
-            .filter(move |&i| {
-                let codes = &self.suppressions[i].codes;
-                codes.is_empty() || codes.iter().any(|item| names(item, code, slug))
-            })
+            .filter(move |&i| self.suppressions[i].suppresses(code, slug))
     }
 
     /// True when `line` suppresses the rule (`code` or `slug`, case-insensitive).
@@ -194,6 +191,23 @@ impl InlineIgnores {
 }
 
 impl Suppression {
+    /// Whether it suppresses the rule (`code` or `slug`, case-insensitive) on its line.
+    pub fn suppresses(&self, code: &str, slug: &str) -> bool {
+        self.codes.is_empty() || self.codes.iter().any(|item| names(item, code, slug))
+    }
+
+    /// The directive with its codes as it reads them (`# heki: ignore[EFF101]`, `# noqa`,
+    /// `# noqa: F401, EFF101`), without the note after a `# noqa:` list.
+    pub fn directive(&self) -> String {
+        let codes = self.codes.join(", ");
+        match (self.form, codes.is_empty()) {
+            (SuppressionForm::Heki, true) => "# heki: ignore".to_owned(),
+            (SuppressionForm::Heki, false) => format!("# heki: ignore[{codes}]"),
+            (SuppressionForm::Noqa, true) => "# noqa".to_owned(),
+            (SuppressionForm::Noqa, false) => format!("# noqa: {codes}"),
+        }
+    }
+
     /// The edit that leaves the codes at `unused` (indices into `codes`) out: the list without
     /// them, or, when none is left, the whole suppression with the blanks before it, and its line
     /// when the comment is alone on it (see [`Self::line_removal`]).

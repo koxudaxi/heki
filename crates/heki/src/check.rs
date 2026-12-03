@@ -2176,11 +2176,17 @@ pub(crate) fn rule_pages(diags: &[Diagnostic]) {
         .collect();
     for (code, slug) in rules {
         let page = heki_env::problem::rule_page(slug);
-        // A report of no rule (`invalid-syntax`) has a name and a page only.
-        if code == slug {
-            eprintln!("{code}: {page}");
+        // A report of no rule (`invalid-syntax`, the reports on suppression comments) has no
+        // `heki rule` page: its name, if it has one besides its code, and the page only.
+        let name = if code == slug {
+            code.to_owned()
         } else {
-            eprintln!("{code} ({slug}): `heki rule {code}`, {page}");
+            format!("{code} ({slug})")
+        };
+        if heki_rules::find_rule(code).is_some() {
+            eprintln!("{name}: `heki rule {code}`, {page}");
+        } else {
+            eprintln!("{name}: {page}");
         }
     }
 }

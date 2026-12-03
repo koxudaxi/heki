@@ -389,6 +389,87 @@ fn a_bare_heki_ignore_is_reported_when_codes_are_required_and_still_suppresses()
     assert_eq!(p.read("a.py"), source);
 }
 
+const INLINE_REPORTED: &str =
+    "[tool.heki.lint]\nselect = [\"OPT121\"]\ninline-suppressions = \"report\"\n";
+
+#[test]
+fn inline_suppressions_report_each_comment_that_suppresses_a_heki_rule() {
+    let source = "\
+def fill(items: list[int]) -> None:
+    for i in range(3):
+        items.insert(0, i)  # heki: ignore[OPT121]
+        items.insert(0, -i)  # noqa
+        items.append(i)  # noqa: E501
+";
+    let p = project("inline_reported", INLINE_REPORTED, source);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let reports = json_reports(&stdout);
+    // `# noqa: E501` silences no heki rule.
+    assert_eq!(
+        found(&reports),
+        [
+            (3, "inline-suppression", "# heki: ignore[OPT121]"),
+            (4, "inline-suppression", "# noqa"),
+        ],
+        "{stdout}"
+    );
+    assert_eq!(reports[0]["rule_slug"], "inline-suppressions");
+    assert_eq!(reports[0]["column"], 29);
+    assert_eq!(
+        reports[1]["message"],
+        "`# noqa` suppresses heki rules inline"
+    );
+    assert_eq!(
+        reports[1]["help"],
+        "move the exception to the baseline: remove the comment and run `heki check --update-baseline`"
+    );
+    assert!(reports.iter().all(|d| d["fix"].is_null()), "{stdout}");
+
+    for config in ["", "inline-suppressions = \"allow\"\n"] {
+        let lint = format!("[tool.heki.lint]\nselect = [\"OPT121\"]\n{config}");
+        let p = project("inline_allowed", &lint, source);
+        let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(json_reports(&stdout).is_empty(), "{config}: {stdout}");
+    }
+}
+
+#[test]
+fn inline_suppressions_are_read_as_the_suppressions_read_them_and_still_suppress() {
+    let source = "\
+def fill(n: int) -> list[int]:
+    items: list[int] = []
+    for i in range(n):
+        items.insert(0, i)  # heki: ignore[list-front-insert]
+        items.insert(0, -i)  # noqa: E501, OPT121
+        items.insert(0, 2 * i)  # noqa: E501 see OPT121
+        items.insert(0, 3 * i)  # heki: ignore[OPT121]  # noqa
+        items.insert(0, 4 * i)  # type: ignore  # NOQA: list-front-insert
+        items.append(i)  # noqa: E501
+    return items  # heki: ignore
+";
+    let p = project("inline_forms", INLINE_REPORTED, source);
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let reports = json_reports(&stdout);
+    // The `OPT121` reports the comments name stay hidden. A rule named in the note after a
+    // `noqa` list suppresses nothing (line 6), and a comment with two directives is one report.
+    assert_eq!(
+        found(&reports),
+        [
+            (4, "inline-suppression", "# heki: ignore[list-front-insert]"),
+            (5, "inline-suppression", "# noqa: E501, OPT121"),
+            (6, "OPT121", "items"),
+            (7, "inline-suppression", "# heki: ignore[OPT121]"),
+            (8, "inline-suppression", "# noqa: list-front-insert"),
+            (10, "inline-suppression", "# heki: ignore"),
+        ],
+        "{stdout}"
+    );
+    assert_eq!(reports[4]["column"], 49);
+}
+
 #[test]
 fn baseline_entries_that_matched_nothing_fail_the_run_when_asked() {
     let entry = |path: &str, code: &str, target: &str| {
@@ -667,6 +748,135 @@ fn baseline_entries_of_reports_on_comments_are_judged_by_their_settings() {
         "a.py::f unused-suppression `EFF101` matched no report",
     ] {
         assert!(stderr.contains(entry), "{stderr}");
+    }
+}
+
+/// A baseline records an inline suppression as it records the other reports on comments, so
+/// only a new one fails the run.
+#[test]
+fn a_baseline_records_inline_suppressions_and_a_new_one_fails_the_run() {
+    let lint =
+        "[tool.heki.lint]\ninline-suppressions = \"report\"\nreport-unused-suppressions = true\n";
+    let p = project(
+        "inline_baseline",
+        lint,
+        "import time\n\n\nasync def f():\n    time.sleep(1)  # noqa: EFF101\n",
+    );
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let recorded = p.read("b.toml");
+    assert!(
+        recorded.contains(
+            "{ rule_code = \"inline-suppression\", path = \"a.py\", qualname = \"f\", target = \"# noqa: EFF101\" }"
+        ),
+        "{recorded}"
+    );
+    assert!(!recorded.contains("\"EFF101\""), "{recorded}");
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+
+    p.write(
+        "a.py",
+        "import time\n\n\nasync def f():\n    time.sleep(1)  # noqa: EFF101\n    time.sleep(2)  # heki: ignore\n",
+    );
+    let (code, stdout, stderr) =
+        p.heki(&["check", "--baseline", "b.toml", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        found(&json_reports(&stdout)),
+        [(6, "inline-suppression", "# heki: ignore")],
+        "{stdout}"
+    );
+
+    // Without the comment, its entry matches nothing.
+    p.write("a.py", "async def f():\n    return 1\n");
+    let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("a.py::f inline-suppression `# noqa: EFF101` matched no report"),
+        "{stderr}"
+    );
+}
+
+/// The page of the lint settings, which lists each setting that asks for a report on a
+/// suppression comment.
+const LINT_SETTINGS: &str = "https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint";
+
+/// What the full text output of `heki check` ends with: where each report is explained.
+fn footer(name: &str, config: &str, source: &str) -> String {
+    let p = project(name, config, source);
+    let (_, _, stderr) = p.heki(&["check", "--output-format", "full"]);
+    stderr
+}
+
+/// A report of no rule has no `heki rule` page: the footer points it to the section that lists
+/// the setting asking for it.
+#[test]
+fn the_footer_points_an_unused_suppression_to_its_setting() {
+    let stderr = footer("footer_unused", UNUSED, SUPPRESSED);
+    let line = format!("unused-suppression (report-unused-suppressions): {LINT_SETTINGS}\n");
+    assert!(stderr.ends_with(&line), "{stderr}");
+    assert!(!stderr.contains("heki rule unused-suppression"), "{stderr}");
+}
+
+#[test]
+fn the_footer_points_an_inline_suppression_to_its_setting_and_a_rule_to_its_page() {
+    let config = "[tool.heki.lint]\ninline-suppressions = \"report\"\n";
+    let source =
+        "import time\n\n\nasync def f():\n    time.sleep(1)\n    time.sleep(2)  # noqa: EFF101\n";
+    let stderr = footer("footer_inline", config, source);
+    let lines = format!(
+        "EFF101 (async-blocking-call): `heki rule EFF101`, https://heki.koxudaxi.dev/rules/async-blocking-call/\n\
+         inline-suppression (inline-suppressions): {LINT_SETTINGS}\n"
+    );
+    assert!(stderr.ends_with(&lines), "{stderr}");
+    assert!(!stderr.contains("heki rule inline-suppression"), "{stderr}");
+
+    let p = project("footer_sarif", config, source);
+    let (_, sarif, _) = p.heki(&["check", "--output-format", "sarif"]);
+    let sarif: Value = serde_json::from_str(&sarif).unwrap();
+    let rules = sarif["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap();
+    let inline = rules.iter().find(|r| r["id"] == "inline-suppression");
+    assert_eq!(inline.unwrap()["helpUri"], LINT_SETTINGS, "{sarif}");
+}
+
+/// The server offers `# heki: ignore[CODE]` for a diagnostic unless the project reports every
+/// inline suppression, where the comment it writes would be a report itself.
+#[test]
+fn the_server_offers_no_ignore_comment_when_inline_suppressions_are_reported() {
+    for (config, offered) in [
+        ("", true),
+        ("[tool.heki.lint]\ninline-suppressions = \"allow\"\n", true),
+        (
+            "[tool.heki.lint]\ninline-suppressions = \"report\"\n",
+            false,
+        ),
+    ] {
+        let p = project("ignore_action", config, BLOCKING);
+        let a = uri(&p.dir.join("a.py"));
+        let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+        lsp.request(
+            "initialize",
+            json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+        );
+        lsp.notify("initialized", json!({}));
+        lsp.ready();
+        lsp.open(&a, BLOCKING);
+        let diags = lsp.diagnostics(&a, |d| d.len() == 3);
+        let actions = lsp.code_actions(&a, &diags[0]["range"], &diags[0..1]);
+        let titles: Vec<&str> = actions
+            .iter()
+            .map(|a| a["title"].as_str().unwrap())
+            .collect();
+        let expected: &[&str] = if offered {
+            &["Suppress EFF101 with `# heki: ignore[EFF101]`"]
+        } else {
+            &[]
+        };
+        assert_eq!(titles, expected, "{config}");
+        lsp.stop(true);
     }
 }
 

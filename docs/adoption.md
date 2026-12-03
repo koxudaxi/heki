@@ -759,7 +759,9 @@ For custom tooling, `--output-format json` gives every field: see
 
 A baseline, `report-unused-suppressions`, and `require-suppression-codes` do not stop a new
 `# heki: ignore[EFF101]`, `# noqa: EFF101`, or bare `# noqa` from hiding a report, and the run
-still exits 0. `--report-suppressed <PATH>` writes the reports that inline suppressions hid to a
+still exits 0. [`inline-suppressions = "report"`](configuration.md#reporting-every-inline-suppression)
+makes each such comment a report of its own, for a project that keeps every exception in the
+baseline. `--report-suppressed <PATH>` writes the reports that inline suppressions hid to a
 JSON file, next to any `--output-format`:
 
 ```json

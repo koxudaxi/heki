@@ -147,6 +147,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.fail", r#"["IMP101"]"#),
     ("lint.report-unused-suppressions", "true"),
     ("lint.require-suppression-codes", "true"),
+    ("lint.inline-suppressions", r#""report""#),
     ("lint.unmatched-paths", r#""error""#),
     ("lint.unmatched-contract-entries", r#""error""#),
     ("lint.inherited-contract-entries", "true"),

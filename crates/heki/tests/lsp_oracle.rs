@@ -3537,6 +3537,34 @@ fn steps_unused_suppressions() -> Vec<Step> {
     ]
 }
 
+/// `inline-suppressions = "report"`: a comment that suppresses a heki rule is a report of its own,
+/// and the report it hides stays hidden.
+fn steps_inline_suppressions() -> Vec<Step> {
+    let reporting = CONFIG.replacen(
+        "[tool.heki.lint]\n",
+        "[tool.heki.lint]\ninline-suppressions = \"report\"\n",
+        1,
+    );
+    let suppressed = EXACT_USE.replace("b.fetch(\"u\")\n", "b.fetch(\"u\")  # noqa: EFF101\n");
+    vec![
+        Step::new(
+            "a `noqa` that names `EFF101` is reported, and its report stays hidden",
+            vec![
+                Action::Configure(reporting),
+                save("pkg/exact_use.py", &suppressed),
+            ],
+        )
+        .present(&[("pkg/exact_use.py", "inline-suppression")])
+        .absent(&[("pkg/exact_use.py", "EFF101")]),
+        Step::new(
+            "without the comment, the report shows",
+            vec![save("pkg/exact_use.py", EXACT_USE)],
+        )
+        .present(&[("pkg/exact_use.py", "EFF101")])
+        .absent(&[("pkg/exact_use.py", "inline-suppression")]),
+    ]
+}
+
 /// A catalog argument read from an imported constant (`ModuleDecls::literal_constants`): a sleep
 /// of no time is no wait, one of a second is, and so is one of a constant another module rebinds.
 /// A constant computed from another holds its value too (`heki_ir::ModuleConstants`).
@@ -11759,6 +11787,7 @@ sessions!(editing, Session::start, {
     handed_items: steps_handed_items,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
+    inline_suppressions: steps_inline_suppressions,
     helper_witnesses: steps_helper_witnesses,
     witness_ways: steps_witness_ways,
     imported_constants: steps_imported_constants,
