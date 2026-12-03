@@ -38,7 +38,8 @@ It does not report:
   as `dict(...)`, or a copy) stored under the same key value (`copied[key] = {}`, then
   `copied[key]["seen"] = True`) or appended (`copied.append({})`, then
   `copied[-1].update(extra)`), with nothing between that stores into the copy or hands it to
-  other code. A store of another value (`copied[key] = plan[key]`) keeps the report.
+  other code. A store of another value (`copied[key] = plan[key]`) keeps the report, as does a
+  new object stored into the copied value or handed to a call before the copy's store.
 - a deep copy (`copy.deepcopy`, `model_copy(deep=True)`).
 - an object reached through an attribute of a copy made the way a builtin container is copied
   (`copied = x.copy()`, then `copied.data.append(v)` or `copied.index.name = v`). A builtin

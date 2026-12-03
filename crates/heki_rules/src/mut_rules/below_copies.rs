@@ -182,6 +182,8 @@ pub(super) struct BelowCopies<'a> {
     /// ([`Mut202Fn::stores_into`]), built on the first need.
     uses: RefCell<FxHashMap<VarId, Rc<CopyUses>>>,
     stores: RefCell<FxHashMap<VarId, Rc<Stores>>>,
+    /// The uses handing on each new object a store gives a copy ([`Mut202Fn::handed`]).
+    handed: RefCell<FxHashMap<VarId, Rc<Handed>>>,
     budget: Budget,
 }
 
@@ -204,7 +206,7 @@ struct Stores {
 }
 
 /// A store that names its item by a value ([`GivenItem`]): its block and index in the block,
-/// and whether it stores a new object ([`Mut202Fn::new_object`]).
+/// and whether it stores a new object the copied value cannot reach ([`Mut202Fn::unshared`]).
 struct Given {
     at: (BlockId, u32),
     new: bool,
@@ -229,6 +231,16 @@ enum GivenItem {
 struct Kills {
     in_block: FxHashMap<BlockId, Vec<u32>>,
     above: FxHashSet<BlockId>,
+    complete: bool,
+}
+
+/// The uses of a new object that may hand it to other code ([`Mut202Fn::handed`]): per block,
+/// the indexes of such instructions, sorted, and how many such uses there are in all, phis
+/// included. `complete` unless the uses ran past the budget.
+#[derive(Default)]
+struct Handed {
+    in_block: FxHashMap<BlockId, Vec<u32>>,
+    count: usize,
     complete: bool,
 }
 
@@ -334,6 +346,7 @@ impl<'a> Mut202Fn<'a> {
             held: OnceCell::new(),
             uses: RefCell::default(),
             stores: RefCell::default(),
+            handed: RefCell::default(),
             budget: Budget::of_function("MUT115 copies", self.f),
         };
         facts.borrowed = (facts.sites.iter())
@@ -764,8 +777,8 @@ impl<'a> Mut202Fn<'a> {
     /// (`replace(x, f=v)`, `model_copy(update={"f": v})`) reads none of the copied value's parts
     /// either. Under a key heki cannot read, a store names the load's item only by the same key
     /// value, or at the end of a list the load reads with `c[-1]`, and it gives the item a value
-    /// of its own only when it stores a new object and nothing between it and the load may
-    /// store another one ([`Self::gives_new_object`]).
+    /// of its own only when it stores a new object the copied value cannot reach and nothing
+    /// between it and the load may store another one ([`Self::gives_new_object`]).
     fn rebound_before(
         &self,
         facts: &BelowCopies<'a>,
@@ -797,14 +810,16 @@ impl<'a> Mut202Fn<'a> {
             let Some(key) = key.map(|k| shape.copy_root(k)) else {
                 return false;
             };
-            let items = match shape.int_const(key) {
-                Some(-1) => [GivenItem::Index(-1), GivenItem::Last],
-                Some(n) => [GivenItem::Index(n), GivenItem::Index(n)],
-                None => [GivenItem::Key(key), GivenItem::Key(key)],
+            let (item, last) = match shape.int_const(key) {
+                Some(-1) => (GivenItem::Index(-1), Some(GivenItem::Last)),
+                Some(n) => (GivenItem::Index(n), None),
+                None => (GivenItem::Key(key), None),
             };
-            let mut same = (stores.by_value.iter())
-                .filter(|(item, _)| items.contains(item))
-                .flat_map(|(_, given)| given);
+            let mut same = [Some(item), last]
+                .into_iter()
+                .flatten()
+                .filter_map(|item| stores.by_value.get(&item))
+                .flatten();
             // One step per store a load is checked against.
             let count = same.clone().count();
             return facts.budget.take(count)
@@ -817,12 +832,12 @@ impl<'a> Mut202Fn<'a> {
     }
 
     /// Whether the store `given` into the object of `stores`, which dominates the load at `to`,
-    /// gives the item the load reads a new object: it stores one, and no use of the object
-    /// between them may store another object there or hand the object to other code
-    /// ([`Kills`]). Every path from the store to the load that does not pass the store again
-    /// runs in the store's block after it and in blocks the store's block dominates: a block on
-    /// it the store's block did not dominate would let a path from the entry reach the load
-    /// around the store.
+    /// gives the item the load reads a new object: it stores one the copied value cannot reach,
+    /// and no use of the object between them may store another object there or hand the object
+    /// to other code ([`Kills`]). Every path from the store to the load that does not pass the
+    /// store again runs in the store's block after it and in blocks the store's block dominates:
+    /// a block on it the store's block did not dominate would let a path from the entry reach the
+    /// load around the store.
     fn gives_new_object(&self, stores: &Stores, given: &Given, to: (BlockId, u32)) -> bool {
         let kills = &stores.kills;
         let (from, index) = given.at;
@@ -859,6 +874,61 @@ impl<'a> Mut202Fn<'a> {
                     Some(Source::Built(_) | Source::Copied(_))
                 )
             })
+    }
+
+    /// Whether the store at `at` of the value `value` gives the item a new object the copied
+    /// value cannot reach: a new object ([`Self::new_object`]) that no use before the store
+    /// may have stored into the copied value or handed to a call ([`Self::handed`]). Made in the
+    /// store's block before it, the object is made anew on every path from a later use back to
+    /// the store, so only the uses between the two count. Made elsewhere, every use but the
+    /// store counts, as heki does not tell which of them may run first.
+    fn unshared(&self, facts: &BelowCopies<'a>, value: VarId, at: (BlockId, u32)) -> bool {
+        if !self.new_object(facts, value) {
+            return false;
+        }
+        let root = self.ix.shape.copy_root(value);
+        let handed = self.handed(facts, root);
+        let in_store_block = handed.in_block.get(&at.0).map_or(&[][..], Vec::as_slice);
+        let handed_before = match self.ix.shape.def(root) {
+            Def::Inst(b, made) if b == at.0 && made < at.1 => {
+                let next = in_store_block.partition_point(|i| *i <= made);
+                in_store_block.get(next).is_some_and(|i| *i < at.1)
+            }
+            _ => handed.count > usize::from(in_store_block.binary_search(&at.1).is_ok()),
+        };
+        handed.complete && !handed_before
+    }
+
+    /// [`Handed`] of the object `root`, from its uses ([`Self::copy_uses`]): an instruction that
+    /// may store it, hand it to a call, or put it in another object ([`Self::copy_use_reads`]),
+    /// and a phi, which hands it on to another value. A terminator only tests it or ends the
+    /// function.
+    fn handed(&self, facts: &BelowCopies<'a>, root: VarId) -> Rc<Handed> {
+        if let Some(handed) = facts.handed.borrow().get(&root) {
+            return Rc::clone(handed);
+        }
+        let uses = self.copy_uses(facts, root);
+        let container = (self.builtin_with(facts, root, "__setitem__", false)).is_some();
+        let mut handed = Handed {
+            complete: uses.complete && facts.budget.take(uses.uses.len()),
+            ..Handed::default()
+        };
+        for (v, u) in &uses.uses {
+            let Use::Inst(b, i) = *u else {
+                handed.count += usize::from(matches!(u, Use::Phi(..)));
+                continue;
+            };
+            if !self.copy_use_reads(&self.f.block(b).insts[i as usize].kind, *v, container) {
+                handed.count += 1;
+                handed.in_block.entry(b).or_default().push(i);
+            }
+        }
+        for at in handed.in_block.values_mut() {
+            at.sort_unstable();
+        }
+        let handed = Rc::new(handed);
+        facts.handed.borrow_mut().insert(root, Rc::clone(&handed));
+        handed
     }
 
     /// [`Kills`] of `root` from its `uses`: a store or delete into it, a use that may change
@@ -965,7 +1035,7 @@ impl<'a> Mut202Fn<'a> {
                         .map_or(GivenItem::Key(index), GivenItem::Index);
                     let given = Given {
                         at: (b, i),
-                        new: self.new_object(facts, *value),
+                        new: self.unshared(facts, *value, (b, i)),
                     };
                     stores.by_value.entry(item).or_default().push(given);
                     (*obj, Level::Key(None), Some(*value))
@@ -1043,7 +1113,7 @@ impl<'a> Mut202Fn<'a> {
                 stores.items = true;
                 let given = Given {
                     at,
-                    new: self.new_object(facts, *value),
+                    new: self.unshared(facts, *value, at),
                 };
                 stores
                     .by_value

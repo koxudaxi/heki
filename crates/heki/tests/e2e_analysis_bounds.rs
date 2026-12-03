@@ -7958,6 +7958,36 @@ fn stores_under_a_key_value_list_the_uses_between_once_per_copy() {
     assert_eq!(found, vec![4_004]);
 }
 
+/// Two thousand stores of a new object into a copy, each under a key value of its own, then
+/// two thousand changes under other key values: each change looks up the stores under its own
+/// key value, never the stores under the others.
+#[test]
+fn changes_look_up_only_the_stores_under_their_key_value() {
+    // 2,000 stores and 2,000 changes at the full size.
+    let shape = |k: usize| {
+        let stores = 250 * k;
+        let mut lines = vec![
+            "def changes(p: dict[str, dict[str, int]], ks):".to_owned(),
+            "    c = dict(p)".to_owned(),
+        ];
+        lines.extend((0..stores).map(|i| format!("    c[ks[{i}]] = {{}}")));
+        lines.extend((stores..2 * stores).map(|i| format!("    c[ks[{i}]][\"k\"] = 1")));
+        let p = Project::new(&format!("bounds_key_value_lookups_{k}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT115\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(SCALE, shape)
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT115")
+        .count();
+    // No store names the key value of a change.
+    assert_eq!(found, 2_000);
+}
+
 /// A copied class with a chain of two thousand subclasses, copied and changed below the copy in
 /// a thousand functions: the classes a value of it may be are walked once per question, not
 /// once per subclass along each subclass's bases.
