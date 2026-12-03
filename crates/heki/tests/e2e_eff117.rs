@@ -1281,3 +1281,64 @@ fn a_write_before_every_start_of_the_threads_running_the_locked_writer_is_not_re
         );
     }
 }
+
+/// A method defined in both branches of a version test, each definition writing before it starts
+/// the thread running the locked writer.
+const REDEFINED_START: &str = r#"import sys
+import threading
+
+
+class Cache:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.token = None
+
+    def _refresh(self):
+        with self._lock:
+            self.token = "new"
+
+    if sys.version_info >= (3, 12):
+
+        def enrich(self):
+            self.token = "if branch"
+            threading.Thread(target=self._refresh).start()
+
+    else:
+
+        def enrich(self):
+            self.token = "else branch"
+            threading.Thread(target=self._refresh).start()
+"#;
+
+/// Both definitions have the qualified name `Cache.enrich`, so the threads started in either one
+/// belong to it, and one definition holds no instruction that starts the other's thread. Where
+/// the threads start is then unknown, and the write before the start in each definition stays
+/// reported.
+#[test]
+fn a_write_before_the_start_in_a_method_defined_twice_stays_reported() {
+    let p = Project::new("eff117_redefined_start");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/redefined.py", REDEFINED_START);
+    for version in ["py311", "py315"] {
+        let diags = diagnostics(&p, &["--select", "EFF117", "--target-version", version]);
+        let target = "self.token->self._lock";
+        assert_eq!(
+            found(&diags),
+            vec![
+                d(
+                    "pkg/redefined.py",
+                    line_of(REDEFINED_START, "\"if branch\""),
+                    "Cache.enrich",
+                    target
+                ),
+                d(
+                    "pkg/redefined.py",
+                    line_of(REDEFINED_START, "\"else branch\""),
+                    "Cache.enrich",
+                    target
+                ),
+            ],
+            "{version}: {diags:#?}"
+        );
+    }
+}
