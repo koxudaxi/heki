@@ -729,7 +729,10 @@ pub(crate) fn through_call(
                 }
             }
         }
-        if guards.once_per.is_none() && per_call.is_some() {
+        // A drop anywhere in the caller of what the callee keeps makes each call of the caller
+        // run the effect again: only the loops that do not drop it run it once.
+        let dropped = dropped_loops(site, bc, &callee.kept);
+        if guards.once_per.is_none() && per_call.is_some() && dropped.is_none() {
             guards.once_per = per_call;
             guards.kept = callee
                 .kept
@@ -739,7 +742,7 @@ pub(crate) fn through_call(
             guards.kept.sort();
             guards.kept.dedup();
         }
-        once_loops |= stays & !dropped_loops(site, bc, &callee.kept);
+        once_loops |= stays & !dropped.unwrap_or(0);
     }
     Some(Through { guards, once_loops })
 }
@@ -772,9 +775,9 @@ fn kept_by_caller(slot: &KeptSlot, bc: &BoundCallee) -> Vec<KeptSlot> {
         .collect()
 }
 
-/// The loops around `site` whose body drops one of the slots in `kept`. A callee that keeps
-/// nothing heki can name loses it to any drop.
-fn dropped_loops(site: &CallSite, bc: &BoundCallee, kept: &[KeptSlot]) -> u64 {
+/// The loops around `site` whose body drops one of the slots in `kept`, `None` when the caller
+/// drops none of them. A callee that keeps nothing heki can name loses it to any drop.
+fn dropped_loops(site: &CallSite, bc: &BoundCallee, kept: &[KeptSlot]) -> Option<u64> {
     let holds = |p: u8, i: usize| {
         (bc.params.get(usize::from(p)))
             .and_then(|o| o.binding.as_ref())
@@ -785,7 +788,7 @@ fn dropped_loops(site: &CallSite, bc: &BoundCallee, kept: &[KeptSlot]) -> u64 {
     };
     (site.kept_drops.iter().enumerate())
         .filter(|(i, d)| kept.is_empty() || kept.iter().any(|k| drops(k, *i, d)))
-        .fold(0, |m, (_, d)| m | d.loops)
+        .fold(None, |m, (_, d)| Some(m.unwrap_or(0) | d.loops))
 }
 
 /// Whether a drop of `dropped` (setting it to `None` or deleting it when `resets`) may drop
@@ -889,28 +892,9 @@ fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<(VarId, 
 
 /// The `except AttributeError:` clauses: the first of each `try` that takes an
 /// `AttributeError`, finding unset each attribute its body reads (`try: return self._x`).
+/// Each `try`'s clauses are walked once, from the block its body raises into. Past the
+/// function's budget none is recognized: which ones fit would depend on the order of the trys.
 fn attribute_error_clauses(shape: &FnShape<'_>) -> Vec<StateTest<(VarId, String)>> {
-    error_clauses(
-        shape,
-        "guards::attribute_error_clauses",
-        &["AttributeError"],
-        |kind| match kind {
-            InstKind::AttrLoad { obj, attr, .. } => Some((*obj, attr.clone())),
-            _ => None,
-        },
-    )
-}
-
-/// The first clause of each `try` that takes one of `errors`, finding unset what `read` takes
-/// from each instruction of its body. Each `try`'s clauses are walked once, from the block its
-/// body raises into. Past the function's budget none is recognized: which ones fit would depend
-/// on the order of the trys.
-fn error_clauses<S>(
-    shape: &FnShape<'_>,
-    walk: &'static str,
-    errors: &[&str],
-    read: impl Fn(&InstKind) -> Option<S>,
-) -> Vec<StateTest<S>> {
     let f = shape.f;
     let mut bodies: FxHashMap<BlockId, Vec<BlockId>> = FxHashMap::default();
     for b in &f.blocks {
@@ -918,21 +902,21 @@ fn error_clauses<S>(
             bodies.entry(t).or_default().push(b.id);
         }
     }
-    let budget = Budget::of_function(walk, f);
+    let budget = Budget::of_function("guards::attribute_error_clauses", f);
     let clauses: Answer<Vec<_>> = bodies
         .iter()
         .map(|(dispatch, body)| {
-            error_clause(f, *dispatch, errors, &budget).map(|c| c.map(|c| (c, body)))
+            attribute_error_clause(f, *dispatch, &budget).map(|c| c.map(|c| (c, body)))
         })
         .collect();
     let mut found = Vec::new();
     for ((clause, init), body) in clauses.open_means(Vec::new()).into_iter().flatten() {
         for inst in body.iter().flat_map(|b| &f.block(*b).insts) {
-            if let Some(subject) = read(&inst.kind) {
+            if let InstKind::AttrLoad { obj, attr, .. } = &inst.kind {
                 found.push(StateTest {
                     test: clause,
                     init,
-                    subject,
+                    subject: (*obj, attr.clone()),
                     found: Found::None,
                 });
             }
@@ -942,13 +926,13 @@ fn error_clauses<S>(
     found
 }
 
-/// The first clause of the `try` whose body raises into `dispatch` that takes one of `errors`:
-/// the block ending in its test, and its handler. Each clause tests its types and falls through
-/// to the next one's test; a test whose branch catches nothing ends the clauses.
-fn error_clause(
+/// The first clause of the `try` whose body raises into `dispatch` that takes an
+/// `AttributeError`: the block ending in its test, and its handler. Each clause tests its types
+/// and falls through to the next one's test; a test whose branch catches nothing ends the
+/// clauses.
+fn attribute_error_clause(
     f: &IrFunction,
     dispatch: BlockId,
-    errors: &[&str],
     budget: &Budget,
 ) -> Answer<Option<(BlockId, BlockId)>> {
     let catches = |b: BlockId| match f.block(b).insts.first().map(|i| &i.kind) {
@@ -966,7 +950,7 @@ fn error_clause(
         [dispatch],
         |clause, next| next.extend(test(clause).map(|(_, otherwise)| otherwise)),
         |clause| match test(clause).and_then(|(handler, _)| Some((handler, catches(handler)?))) {
-            Some((handler, types)) if types.iter().any(|t| names_error(t, errors)) => {
+            Some((handler, types)) if types.iter().any(|t| names_attribute_error(t)) => {
                 Visit::Stop((clause, handler))
             }
             Some(_) => Visit::Expand,
@@ -975,11 +959,10 @@ fn error_clause(
     )
 }
 
-/// Whether the text of an `except` clause's type names one of `errors` (alone or in a tuple),
-/// also as `builtins.<error>`.
-fn names_error(text: &str, errors: &[&str]) -> bool {
+/// Whether the text of an `except` clause's type names `AttributeError` (alone or in a tuple).
+fn names_attribute_error(text: &str) -> bool {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-        .any(|w| errors.contains(&w.strip_prefix("builtins.").unwrap_or(w)))
+        .any(|w| w == "AttributeError" || w == "builtins.AttributeError")
 }
 
 /// The attribute an instruction binds by a constant name: `obj.attr = v`,
@@ -1326,9 +1309,8 @@ pub(crate) struct GuardInputs<'f, 'a> {
 pub(crate) struct LocalGuards {
     facts: OnceCell<LocalFacts>,
     regions: OnceCell<Vec<LazyRegion>>,
-    /// The drops in the loops of what a cache or a lazy initialization may keep
-    /// ([`Self::loop_drops`]).
-    dropping: OnceCell<Vec<LoopDrop>>,
+    /// The drops of what a cache or a lazy initialization may keep ([`Self::function_drops`]).
+    dropping: OnceCell<Vec<(BlockId, SlotDrop)>>,
     classes: OnceCell<Classes>,
     /// The blocks of each loop (by header) from which a path comes back to the header without
     /// leaving the loop, along normal and exception edges.
@@ -1542,9 +1524,9 @@ impl LocalGuards {
         kept: &Initialized,
         lp: &NaturalLoop,
     ) -> bool {
-        (self.loop_drops(cx).iter())
-            .filter(|d| d.header == lp.header)
-            .any(|d| self.drops_kept(cx, kept, &d.drop))
+        (self.function_drops(cx).iter())
+            .filter(|(b, _)| cx.shape.in_body(lp, *b))
+            .any(|(_, d)| self.drops_kept(cx, kept, d))
     }
 
     /// Whether a drop of `dropped` ([`Self::kept_drops_of`]) may drop what the lazy
@@ -1559,13 +1541,19 @@ impl LocalGuards {
     }
 
     /// The drops `kind` makes of what a cache or a lazy initialization may keep ([`drops_of`]),
-    /// each with the object whose attribute it drops. A container only the function constructs
-    /// holds no memo kept across calls.
+    /// each with the object whose attribute it drops. A container only the function constructs,
+    /// or the dict `**kwargs` collects in each call, holds no memo kept across calls.
     fn kept_drops_of(&self, cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<SlotDrop> {
         let made_here = |v: VarId| {
+            let collected =
+                (cx.param_index(cx.shape.copy_root(v))).is_some_and(|i| cx.f.params[i].is_kwarg);
             let d = self.derived(cx, v).open_means(Derived::ANY);
-            d.fresh && d.params == 0
+            collected || d.fresh && d.params == 0
         };
+        let stores = matches!(
+            kind,
+            InstKind::AttrStore { .. } | InstKind::StoreGlobal { .. }
+        );
         (drops_of(cx, kind).into_iter())
             .filter_map(|(slot, resets, of)| {
                 let holder = match slot {
@@ -1576,30 +1564,37 @@ impl LocalGuards {
                 Some(SlotDrop {
                     slot,
                     resets,
+                    rebinds: stores && !resets,
                     holder,
                 })
             })
             .collect()
     }
 
-    /// `CallSite::kept_drops` for a site inside `loops`: the drops of its loops, one entry per
-    /// slot and kind, with the loops that make it.
+    /// `CallSite::kept_drops` for a site inside `loops`: the drops of the function, one entry per
+    /// slot and kind, with the loops among `loops` whose body makes it.
     pub(crate) fn kept_drops(
         &self,
         cx: &GuardInputs<'_, '_>,
         loops: &[&NaturalLoop],
     ) -> Vec<KeptDrop> {
         let mut out: Vec<KeptDrop> = Vec::new();
-        for (d, lp) in self.drops_in(cx, loops) {
+        for (b, d) in self.function_drops(cx) {
+            let around = (loops.iter())
+                .filter(|lp| cx.shape.in_body(lp, *b))
+                .fold(0, |m, lp| m | loop_bit(lp));
+            if around == 0 && d.rebinds {
+                continue;
+            }
             match out
                 .iter_mut()
-                .find(|k| k.slot == d.drop.slot && k.resets == d.drop.resets)
+                .find(|k| k.slot == d.slot && k.resets == d.resets)
             {
-                Some(k) => k.loops |= loop_bit(lp),
+                Some(k) => k.loops |= around,
                 None => out.push(KeptDrop {
-                    loops: loop_bit(lp),
-                    resets: d.drop.resets,
-                    slot: d.drop.slot.clone(),
+                    loops: around,
+                    resets: d.resets,
+                    slot: d.slot.clone(),
                 }),
             }
         }
@@ -1611,12 +1606,12 @@ impl LocalGuards {
     fn holds_dropped(&self, cx: &GuardInputs<'_, '_>, var: VarId, loops: &[&NaturalLoop]) -> u64 {
         let drops = self.kept_drops(cx, loops);
         let mut out = 0;
-        for (d, _) in self.drops_in(cx, loops) {
-            let held = (d.drop.holder).is_some_and(|h| self.may_be_same(cx, h, var));
+        for (_, d) in self.function_drops(cx) {
+            let held = (d.holder).is_some_and(|h| self.may_be_same(cx, h, var));
             if held
                 && let Some(i) = drops
                     .iter()
-                    .position(|k| k.slot == d.drop.slot && k.resets == d.drop.resets)
+                    .position(|k| k.slot == d.slot && k.resets == d.resets)
             {
                 out |= 1u64 << i.min(63);
             }
@@ -1624,51 +1619,32 @@ impl LocalGuards {
         out
     }
 
-    /// The drops in the bodies of `loops`, each with its loop.
-    fn drops_in<'s, 'l>(
-        &'s self,
-        cx: &GuardInputs<'_, '_>,
-        loops: &'s [&'l NaturalLoop],
-    ) -> impl Iterator<Item = (&'s LoopDrop, &'l NaturalLoop)> + 's {
-        let drops = self.loop_drops(cx);
-        loops.iter().flat_map(move |lp| {
-            (drops.iter())
-                .filter(move |d| d.header == lp.header)
-                .map(move |d| (d, *lp))
-        })
-    }
-
-    /// The drops of what a cache or a lazy initialization may keep in the body of every loop
-    /// ([`Self::kept_drops_of`]), computed on first use.
-    fn loop_drops(&self, cx: &GuardInputs<'_, '_>) -> &[LoopDrop] {
+    /// The drops in the blocks of the function of what a cache or a lazy initialization may keep
+    /// ([`Self::kept_drops_of`]), each with its block, computed on first use.
+    fn function_drops(&self, cx: &GuardInputs<'_, '_>) -> &[(BlockId, SlotDrop)] {
         self.dropping.get_or_init(|| {
-            let f = cx.f;
-            let mut out = Vec::new();
-            for lp in &f.loops {
-                for i in lp.body.iter().flat_map(|b| &f.block(*b).insts) {
-                    for drop in self.kept_drops_of(cx, &i.kind) {
-                        out.push(LoopDrop {
-                            header: lp.header,
-                            drop,
-                        });
-                    }
-                }
-            }
-            out
+            (cx.f.blocks.iter())
+                .flat_map(|b| {
+                    (b.insts.iter())
+                        .flat_map(|i| self.kept_drops_of(cx, &i.kind))
+                        .map(move |d| (b.id, d))
+                })
+                .collect()
         })
     }
 
-    /// Whether `a` and `b` may be one object by what heki knows of where they come from: one
-    /// value through copies, or values that may come from the same parameter, both from objects
-    /// the function constructs, or one from elsewhere (a global, a call's result).
+    /// Whether `a` and `b` may be one object by what heki knows of where they come from. Only an
+    /// object the function constructs is known apart from one a parameter holds, which existed
+    /// before the call: two parameters may hold one object (`run(pool, pool)`).
     fn may_be_same(&self, cx: &GuardInputs<'_, '_>, a: VarId, b: VarId) -> bool {
         if cx.shape.copy_root(a) == cx.shape.copy_root(b) {
             return true;
         }
         let da = self.derived(cx, a).open_means(Derived::ANY);
         let db = self.derived(cx, b).open_means(Derived::ANY);
-        let elsewhere = |d: Derived| d.params == 0 && !d.fresh;
-        da.params & db.params != 0 || da.fresh && db.fresh || elsewhere(da) || elsewhere(db)
+        let made = |d: Derived| d.fresh && d.params == 0;
+        let passed = |d: Derived| !d.fresh && d.params != 0;
+        !(made(da) && passed(db) || made(db) && passed(da))
     }
 
     /// The guards of an effect site in block `bb`.
@@ -1786,15 +1762,15 @@ impl LocalGuards {
         out
     }
 
-    /// The lazy initializations of items of containers ([`keyed_tests`]): every path from the
-    /// miss to a normal return, or back to the lookup, adds to the container ([`adds_to`]). An
-    /// item is kept once per object holding the container and per key, from the parameters they
-    /// come from: none for a module global or a literal key. A holder that may be an object the
-    /// function constructs keeps nothing past the call, and a key that may be one and comes from
-    /// no parameter misses on every call. Nothing is kept past the call either when the function
-    /// drops the container on a way to the lookup ([`Self::dropped_before`], `slots` holds the
-    /// lazy initializations of attributes and globals), and then only the loops of the function
-    /// that do not drop it run the miss once.
+    /// The lazy initializations of items of dicts ([`keyed_tests`]): every path from the miss to
+    /// a normal return, or back to the lookup, stores under the key ([`adds_to`]). An item is
+    /// kept once per object holding the dict and per key, from the parameters they come from:
+    /// none for a module global or a literal key. A holder that may be an object the function
+    /// constructs keeps nothing past the call, and a key that may be one and comes from no
+    /// parameter misses on every call. Nothing is kept past the call either when the function
+    /// drops the dict anywhere ([`Self::drops_own_memo`], `slots` holds the lazy initializations
+    /// of attributes and globals), and then only the loops of the function that do not drop it
+    /// run the miss once.
     fn keyed_regions(
         &self,
         cx: &GuardInputs<'_, '_>,
@@ -1802,7 +1778,6 @@ impl LocalGuards {
         cells: &mut Cells,
     ) -> Vec<LazyRegion> {
         let mut out = Vec::new();
-        let drops = OnceCell::new();
         for t in keyed_tests(cx) {
             let objects = match (t.container.holder())
                 .map(|h| self.derived(cx, h).open_means(Derived::ANY))
@@ -1822,8 +1797,7 @@ impl LocalGuards {
             };
             let adds = |i: &Inst| adds_to(cx, &t, &i.kind);
             if sets_on_every_way(cx.f, t.test, t.init, true, adds, cells) {
-                let drops = drops.get_or_init(|| self.function_drops(cx));
-                let kept = !self.dropped_before(cx, &t, &initialized, drops, slots);
+                let kept = !self.drops_own_memo(cx, &t, &initialized, slots);
                 out.push(LazyRegion {
                     test: t.test,
                     initialized,
@@ -1835,29 +1809,16 @@ impl LocalGuards {
         out
     }
 
-    /// The drops in the blocks of the function ([`Self::kept_drops_of`]), each with its block.
-    fn function_drops(&self, cx: &GuardInputs<'_, '_>) -> Vec<(BlockId, SlotDrop)> {
-        (cx.f.blocks.iter())
-            .flat_map(|b| {
-                (b.insts.iter())
-                    .flat_map(|i| self.kept_drops_of(cx, &i.kind))
-                    .map(move |d| (b.id, d))
-            })
-            .collect()
-    }
-
-    /// Whether one of `drops` (the function's own) drops the container the lookup `t` looks up
-    /// in a block from which a path leads to the lookup (the lookup's own block, one before it,
-    /// or one of a loop that runs it again), by the test of a drop in a caller's loop
-    /// ([`Self::drops_kept`]): the memo then holds nothing from one call to the next. A lazy
-    /// initialization of the attribute or the global holding the container (one of `slots`)
-    /// runs only while it holds nothing, and drops nothing.
-    fn dropped_before(
+    /// Whether the function drops the dict the lookup `t` looks up, by the test of a drop in a
+    /// caller's loop ([`Self::drops_kept`]): before the lookup it misses again, and between the
+    /// store and the return (`MEMO.pop(key)`) or on another way the next call misses. A lazy
+    /// initialization of the attribute or the global holding the dict (one of `slots`) runs only
+    /// while it holds nothing, and drops nothing.
+    fn drops_own_memo(
         &self,
         cx: &GuardInputs<'_, '_>,
         t: &KeyedTest,
         kept: &Initialized,
-        drops: &[(BlockId, SlotDrop)],
         slots: [&[LazyRegion]; 2],
     ) -> bool {
         let root = |v: VarId| cx.shape.copy_root(v);
@@ -1869,24 +1830,8 @@ impl LocalGuards {
         let in_own_init = |b: BlockId| {
             (slots.iter().copied().flatten()).any(|r| r.blocks[b.0 as usize] && holds_container(r))
         };
-        let dropping: FxHashSet<BlockId> = (drops.iter())
-            .filter(|(b, drop)| self.drops_kept(cx, kept, drop) && !in_own_init(*b))
-            .map(|(b, _)| *b)
-            .collect();
-        if dropping.is_empty() {
-            return false;
-        }
-        let back = |b: BlockId, out: &mut Vec<BlockId>| out.extend_from_slice(cx.shape.preds(b));
-        let drops_here = |b: BlockId| {
-            if dropping.contains(&b) {
-                Visit::Stop(())
-            } else {
-                Visit::Expand
-            }
-        };
-        reach(self.walks(cx.f), [t.test], back, drops_here)
-            .map(|found| found.is_some())
-            .open_means(true)
+        (self.function_drops(cx).iter())
+            .any(|(b, drop)| self.drops_kept(cx, kept, drop) && !in_own_init(*b))
     }
 }
 
@@ -1923,22 +1868,22 @@ fn region_slot(kept: &Initialized) -> Option<(KeptSlot, Option<VarId>)> {
 struct SlotDrop {
     slot: DroppedSlot,
     resets: bool,
+    /// A store of a value other than `None` in an attribute or a global: it rebinds a container
+    /// held there. A call site lists it only from the loops around it, since a function stores
+    /// many attributes and a list of each for every call would grow with their product.
+    rebinds: bool,
     /// The object whose attribute an [`DroppedSlot::Attr`] drop drops.
     holder: Option<VarId>,
 }
 
-/// A drop in the body of a loop.
-struct LoopDrop {
-    header: BlockId,
-    drop: SlotDrop,
-}
-
 /// The drops `kind` makes of what a cache or a lazy initialization may keep, each with whether
 /// it resets an attribute or a global (sets it to `None` or deletes it) and the object whose
-/// attribute it drops, or the container it empties: `f.cache_clear()`; a container
-/// emptied or deleted from (`clear`, `pop`, `popitem`, `remove`, `discard`, `del c[k]`); an
-/// attribute or a global stored or deleted, which rebinds a container held there. The
-/// attribute of an object a module global holds may be a module's global.
+/// attribute it drops, or the container it empties: `f.cache_clear()`, by the function `f` is
+/// (any one when heki cannot tell); a container emptied or deleted from (`clear`, `pop`,
+/// `popitem`, `remove`, `discard`, `del c[k]`), or given `None` under a key (`c[k] = None`),
+/// which a lookup by `c.get(k) is None` misses; an attribute or a global stored or deleted,
+/// which rebinds a container held there. The attribute of an object a module global holds may
+/// be a module's global.
 fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool, Option<VarId>)> {
     let attr = |obj: VarId, a: &str, resets: bool| {
         let module_held = matches!(
@@ -1958,12 +1903,11 @@ fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool
     };
     match kind {
         InstKind::MethodCall { recv, method, .. } if method == "cache_clear" => {
-            let name = match cx.def(cx.shape.copy_root(*recv)) {
-                Some(InstKind::LoadGlobal { name, .. }) => Some(name.clone()),
-                Some(InstKind::AttrLoad { attr, .. }) => Some(attr.clone()),
+            let function = match cx.types.get(&cx.shape.copy_root(*recv)) {
+                Some(Val::Ref(fqn)) => Some(fqn.clone()),
                 _ => None,
             };
-            vec![(DroppedSlot::Cache(name), true, None)]
+            vec![(DroppedSlot::Cache(function), true, None)]
         }
         InstKind::MethodCall { recv, method, .. }
             if matches!(
@@ -1974,6 +1918,7 @@ fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool
             emptied(*recv)
         }
         InstKind::SubscriptDelete { obj, .. } => emptied(*obj),
+        InstKind::SubscriptStore { obj, value, .. } if is_none(cx, value) => emptied(*obj),
         InstKind::AttrDelete { obj, attr: a } => attr(*obj, a, true),
         InstKind::AttrStore {
             obj,
@@ -2013,57 +1958,38 @@ fn container_of(cx: &GuardInputs<'_, '_>, v: VarId) -> Option<Container> {
     }
 }
 
-/// A lookup of `key` in `container` that missed: `test` ends in it, and only the miss leads to
-/// `init`.
+/// A lookup of `key` in the dict `container` that missed: `test` ends in it, and only the miss
+/// leads to `init`.
 struct KeyedTest {
     test: BlockId,
     init: BlockId,
     container: Container,
     key: VarId,
-    /// For a scan ([`scan_test`]), what of an element it compares with the key and returns.
-    scan: Option<Scan>,
+    /// The lookup is a `None` test of `c.get(key)`, which an item `None` also misses.
+    by_get: bool,
 }
 
-/// What of each element of a container a scan compares with the key and returns where they are
-/// equal: the element itself (`None`), or its item at an index (`for key, value in c`).
-struct Scan {
-    compared: Option<usize>,
-    returned: Option<usize>,
+/// The dict classes whose `in` tests the keys and whose items stay until code removes them. A
+/// list's `in` tests its elements, and a cache class may evict an item itself.
+const MEMO_DICTS: &[&str] = &[
+    "builtins.dict",
+    "collections.OrderedDict",
+    "collections.defaultdict",
+];
+
+/// Whether heki infers `v` to be a dict of [`MEMO_DICTS`].
+fn is_memo_dict(cx: &GuardInputs<'_, '_>, v: VarId) -> bool {
+    matches!(cx.types.get(&cx.shape.copy_root(v)),
+        Some(Val::Inst(class, _)) if MEMO_DICTS.contains(&class.as_str()))
 }
 
-impl Scan {
-    /// Whether the scan of a later call finds `element` equal to a key `is_key` accepts, and
-    /// returns it or its item: the key itself, or a tuple or list display with the key and an
-    /// item at the indexes the scan reads.
-    fn finds(
-        &self,
-        cx: &GuardInputs<'_, '_>,
-        element: VarId,
-        is_key: impl Fn(VarId) -> bool,
-    ) -> bool {
-        let display = match cx.def(cx.shape.copy_root(element)) {
-            Some(InstKind::AllocBuiltin {
-                kind: BuiltinKind::Tuple | BuiltinKind::List,
-                elems,
-                ..
-            }) if !elems.iter().any(|e| cx.f.is_unpacked(*e)) => Some(elems),
-            _ => None,
-        };
-        let item = |index: Option<usize>| match index {
-            None => Some(element),
-            Some(i) => display.and_then(|elems| elems.get(i).copied()),
-        };
-        item(self.compared).is_some_and(is_key) && item(self.returned).is_some()
-    }
-}
-
-/// The lookups of a key in a container that outlives the call, each with the block only its
-/// miss leads to: `key in c` (its `else` branch) and `key not in c` (its `then` branch), a
-/// `None` or falsy test of `c.get(key)`, the `except KeyError:` / `except LookupError:` clause
-/// of a `try` whose body reads `c[key]`, and a scan of `c` ([`scan_test`]).
+/// The lookups of a key in a dict that outlives the call ([`is_memo_dict`]), each with the block
+/// only its miss leads to: `key in c` (its `else` branch), `key not in c` (its `then` branch),
+/// and a `None` test of `c.get(key)`.
 fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
     let (shape, f) = (cx.shape, cx.f);
     let def = |v: &VarId| cx.def(*v);
+    let memo = |v: VarId| container_of(cx, v).filter(|_| is_memo_dict(cx, v));
     let mut out = Vec::new();
     for bb in &f.blocks {
         let Terminator::Branch {
@@ -2082,17 +2008,16 @@ fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
             CompareOpKind::NotIn => *then_bb,
             _ => continue,
         };
-        if let Some(container) = container_of(cx, *rhs) {
+        if let Some(container) = memo(*rhs) {
             out.push(KeyedTest {
                 test: bb.id,
                 init,
                 container,
                 key: *lhs,
-                scan: None,
+                by_get: false,
             });
         }
     }
-    out.extend(f.loops.iter().filter_map(|lp| scan_test(cx, lp)));
     out.retain(|t| shape.preds(t.init) == [t.test]);
     let got = |v: &VarId| match def(&shape.copy_root(*v))? {
         InstKind::MethodCall {
@@ -2106,122 +2031,23 @@ fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
             && kwargs.is_empty()
             && (args.len() == 1 || args.len() == 2 && is_none(cx, &args[1])) =>
         {
-            Some((container_of(cx, *recv)?, args[0]))
+            Some((memo(*recv)?, args[0]))
         }
         _ => None,
     };
-    let item = |kind: &InstKind| match kind {
-        InstKind::SubscriptLoad {
-            obj,
-            index,
-            is_slice: false,
-            ..
-        } => Some((container_of(cx, *obj)?, *index)),
-        _ => None,
-    };
-    let missed = unset_branches(shape, &def, got)
-        .into_iter()
-        .chain(error_clauses(
-            shape,
-            "guards::key_error_clauses",
-            &["KeyError", "LookupError"],
-            item,
-        ));
-    out.extend(missed.map(|t| KeyedTest {
-        test: t.test,
-        init: t.init,
-        container: t.subject.0,
-        key: t.subject.1,
-        scan: None,
-    }));
+    let missed = unset_branches(shape, &def, got).into_iter();
+    out.extend(
+        missed
+            .filter(|t| t.found == Found::None)
+            .map(|t| KeyedTest {
+                test: t.test,
+                init: t.init,
+                container: t.subject.0,
+                key: t.subject.1,
+                by_get: true,
+            }),
+    );
     out
-}
-
-/// A `for` loop over a container that outlives the call, as a lookup that misses after the
-/// last element: a comparison (`==`, `is`, `!=`, `is not`) of each element, or of an item of
-/// it, with a key from outside the loop runs in every iteration that goes on to the next
-/// element, and where they are equal the function returns that element or an item of it. Any
-/// other return in the body only returns before the miss, and a `break` reaches the block
-/// after the loop by another edge (no lookup then).
-fn scan_test(cx: &GuardInputs<'_, '_>, lp: &NaturalLoop) -> Option<KeyedTest> {
-    let (shape, f) = (cx.shape, cx.f);
-    let container = container_of(cx, shape.loop_iterable(lp)?)?;
-    let header = f.block(lp.header);
-    let init = (header.terminator.successors().into_iter()).find(|b| !shape.in_body(lp, *b))?;
-    // The `IterNext` that `loop_iterable` found.
-    let element = header.insts.first()?.kind.dst()?;
-    // The element (`None`) or its item at an index that `v` is, through copies.
-    let part = |v: VarId| match cx.def(shape.copy_root(v)) {
-        _ if shape.copy_root(v) == element => Some(None),
-        Some(InstKind::SubscriptLoad {
-            obj,
-            index,
-            is_slice: false,
-            ..
-        }) if shape.copy_root(*obj) == element => match cx.def(*index)? {
-            InstKind::Const {
-                literal: ConstLiteral::Int(i),
-                ..
-            } => usize::try_from(*i).ok().map(Some),
-            _ => None,
-        },
-        _ => None,
-    };
-    let outside = |v: VarId| match shape.def(v) {
-        Def::Inst(b, _) | Def::Phi(b, _) => !shape.in_body(lp, b) || literal_key(cx, v).is_some(),
-        Def::None | Def::Param => true,
-    };
-    let tree = shape.dominators();
-    let latches: Vec<BlockId> = (shape.preds(lp.header).iter().copied())
-        .filter(|b| shape.in_body(lp, *b))
-        .collect();
-    lp.body.iter().find_map(|&b| {
-        let Terminator::Branch {
-            cond,
-            then_bb,
-            else_bb,
-        } = f.block(b).terminator
-        else {
-            return None;
-        };
-        let Some(InstKind::Compare {
-            op:
-                op @ (CompareOpKind::Eq
-                | CompareOpKind::Is
-                | CompareOpKind::NotEq
-                | CompareOpKind::IsNot),
-            lhs,
-            rhs,
-            ..
-        }) = cx.def(cond)
-        else {
-            return None;
-        };
-        let equal = matches!(op, CompareOpKind::Eq | CompareOpKind::Is);
-        let hit = if equal { then_bb } else { else_bb };
-        let (compared, key) = match (part(*lhs), part(*rhs)) {
-            (Some(p), None) if outside(*rhs) => (p, *rhs),
-            (None, Some(p)) if outside(*lhs) => (p, *lhs),
-            _ => return None,
-        };
-        let Terminator::Return(Some(found)) = f.block(hit).terminator else {
-            return None;
-        };
-        let scan = Scan {
-            compared,
-            returned: part(found)?,
-        };
-        latches
-            .iter()
-            .all(|l| tree.dominates(b, *l))
-            .then(|| KeyedTest {
-                test: lp.header,
-                init,
-                container: container.clone(),
-                key,
-                scan: Some(scan),
-            })
-    })
 }
 
 /// The literal `v` is when it is a key equal on every call, although each run evaluates it anew:
@@ -2240,55 +2066,33 @@ fn literal_key<'i>(cx: &GuardInputs<'_, 'i>, v: VarId) -> Option<&'i ConstLitera
     }
 }
 
-/// Whether `kind` adds to the container `t` looks up an item the lookup of a later call finds:
-/// an item store or `setdefault` under the lookup's key, or, after a scan, an element
-/// `append`, `appendleft`, `add` or `insert` adds that the scan finds ([`Scan::finds`]).
+/// Whether `kind` stores in the dict `t` looks up an item the lookup of a later call finds: an
+/// item under the lookup's key, which for a lookup by `c.get(key)` heki infers to be an instance
+/// of a class other than `NoneType`.
 fn adds_to(cx: &GuardInputs<'_, '_>, t: &KeyedTest, kind: &InstKind) -> bool {
     let root = |v: VarId| cx.shape.copy_root(v);
-    let same_key = |k: VarId| {
-        root(k) == root(t.key)
-            || literal_key(cx, k).is_some_and(|l| literal_key(cx, t.key) == Some(l))
+    let InstKind::SubscriptStore {
+        obj,
+        index,
+        value,
+        is_slice: false,
+        ..
+    } = kind
+    else {
+        return false;
     };
-    let (container, found) = match (kind, &t.scan) {
-        (
-            InstKind::SubscriptStore {
-                obj,
-                index,
-                is_slice: false,
-                ..
-            },
-            None,
-        ) => (*obj, same_key(*index)),
-        (
-            InstKind::MethodCall {
-                recv, method, args, ..
-            },
-            None,
-        ) if method == "setdefault" => (*recv, args.first().is_some_and(|k| same_key(*k))),
-        (
-            InstKind::MethodCall {
-                recv,
-                method,
-                args,
-                star_from: None,
-                ..
-            },
-            Some(scan),
-        ) => {
-            let adds = matches!(method.as_str(), "append" | "appendleft" | "add" | "insert");
-            let element = args.get(usize::from(method == "insert"));
-            let found = element.is_some_and(|e| scan.finds(cx, *e, same_key));
-            (*recv, adds && found)
-        }
-        _ => return false,
-    };
-    let same_container = match (container_of(cx, container), &t.container) {
+    let same_key = root(*index) == root(t.key)
+        || literal_key(cx, *index).is_some_and(|l| literal_key(cx, t.key) == Some(l));
+    let instance = matches!(cx.types.get(&root(*value)),
+        Some(Val::Inst(class, _)) if !matches!(class.as_str(), "builtins.NoneType" | "types.NoneType"));
+    let found = !t.by_get || instance;
+    let same_container = match (container_of(cx, *obj), &t.container) {
         (Some(Container::Attr(obj, attr)), Container::Attr(holder, a)) => {
             attr == *a && root(obj) == root(*holder)
         }
         (found, wanted) => found.as_ref() == Some(wanted),
     };
-    same_container && found
+    same_container && same_key && found
 }
 
 impl<'a> GuardInputs<'_, 'a> {

@@ -447,7 +447,7 @@ fn recompute(
     }
     if let Some(params) = s.cached_per_arguments {
         let slot = crate::KeptSlot::Cache {
-            function: name.to_owned(),
+            function: func.fqn(),
         };
         guards::kept_per(&mut s, params, &slot);
     }

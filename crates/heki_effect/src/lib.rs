@@ -1598,9 +1598,9 @@ pub struct EffectSummary {
     /// generator; its body runs where the generator is iterated.
     pub is_generator: bool,
     pub is_cached_property: bool,
-    /// A `functools.cache` or a `functools.lru_cache` that keeps results runs the body at most
-    /// once per distinct arguments: every parameter, a method's receiver too, in this mask
-    /// (`readonly::cache_decorator`).
+    /// A `functools` cache that never evicts runs the body at most once per distinct
+    /// arguments: every parameter, a method's receiver too, in this mask
+    /// (`readonly::unbounded_cache`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_per_arguments: Option<u64>,
     /// What keeps the function's results for later calls with the same arguments: a
@@ -1846,14 +1846,15 @@ pub enum KeptSlot {
     },
     /// A module global set once, or a container held there whose items are kept.
     Global { name: String, container: bool },
-    /// The results a `functools` cache keeps for the function of this name.
+    /// The results a `functools` cache keeps for the function of this fully qualified name.
     Cache { function: String },
 }
 
-/// A drop of what a [`KeptSlot`] may hold, in the loops around a call.
+/// A drop of what a [`KeptSlot`] may hold, in the function of a call.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KeptDrop {
-    /// The loops around the call whose body drops it (bit `d - 1`: the one at depth `d`).
+    /// The loops around the call whose body drops it (bit `d - 1`: the one at depth `d`). A drop
+    /// anywhere in the function makes each of its calls run a callee's kept effect again.
     pub loops: u64,
     /// The attribute or the global is set to `None` or deleted, which also undoes a lazy
     /// initialization. Otherwise it only drops the items of a container: emptied, an item
@@ -1873,7 +1874,8 @@ pub enum DroppedSlot {
     Global(String),
     /// A container heki cannot tell apart from one whose items a memo keeps.
     Container,
-    /// `f.cache_clear()`: the name `f` reads, `None` when heki cannot name it.
+    /// `f.cache_clear()`: the fully qualified name of the function `f` is, `None` when heki
+    /// cannot tell which function it is.
     Cache(Option<String>),
 }
 
@@ -2934,8 +2936,9 @@ pub struct CallSite {
     /// What the lazy initializations of the caller around the call keep (`once_per`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<KeptSlot>,
-    /// The drops in the loops around the call of what a cache or a lazy initialization may
-    /// keep: a call in such a loop does not run once across it by what the drop takes away.
+    /// The drops in the function of what a cache or a lazy initialization may keep: a call does
+    /// not run once per call of the function by what a drop takes away, nor once across a loop
+    /// around it whose body drops it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_drops: Vec<KeptDrop>,
     /// How the callees run when an API runs them for the caller (`Runner`).

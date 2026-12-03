@@ -2054,6 +2054,17 @@ impl<'a> FnIndex<'a> {
         Some((start?, step?))
     }
 
+    /// The iterable of the `for` loop (or comprehension clause) `lp`: the operand of the
+    /// `MakeIter` its header's `IterNext` advances (`None` for a `while` loop).
+    pub fn loop_iterable(&self, lp: &NaturalLoop) -> Option<VarId> {
+        let first = self.f.block(lp.header).insts.first()?;
+        let InstKind::IterNext { iter, .. } = first.kind else {
+            return None;
+        };
+        // The iterator is a `MakeIter`, whose one operand is the iterable.
+        self.shape.inst(iter)?.kind.operands().first().copied()
+    }
+
     /// How many times the loop `f.loops[li]` runs at most, when the code fixes it: its
     /// recorded bound, else what its iterable yields or a test before it caps
     /// ([`Self::fixed_trip`]).
@@ -2081,7 +2092,7 @@ impl<'a> FnIndex<'a> {
         leaf: &mut dyn FnMut(&Inst) -> Option<u32>,
         cap: u32,
     ) -> Option<u32> {
-        let iterable = self.shape.loop_iterable(lp)?;
+        let iterable = self.loop_iterable(lp)?;
         let made_iter = self.f.block(lp.header).insts.first()?.kind.operands();
         // The `MakeIter` of the header's `IterNext`, before the loop.
         let (at, _) = self.shape.defining(*made_iter.first()?)?;
@@ -2102,7 +2113,7 @@ impl<'a> FnIndex<'a> {
         lp: &NaturalLoop,
         leaf: &mut dyn FnMut(&Inst) -> Option<u32>,
     ) -> Answer<Trips> {
-        let Some(iterable) = self.shape.loop_iterable(lp) else {
+        let Some(iterable) = self.loop_iterable(lp) else {
             return self
                 .counted_trips(lp, u32::MAX)
                 .map_or(Answer::Open, |n| Answer::Known(Trips::Fixed(n)));
@@ -3688,7 +3699,7 @@ fn refined_loops(
             if bound == LoopBound::Unbounded
                 && let Some(n) = ix
                     .fixed_trip(lp, &mut |_| None, SMALL_MAX)
-                    .or_else(|| ix.shape.loop_iterable(lp).and_then(|it| passed.of(f, it)))
+                    .or_else(|| ix.loop_iterable(lp).and_then(|it| passed.of(f, it)))
             {
                 bound = if hint.retry_body {
                     LoopBound::RetryPattern

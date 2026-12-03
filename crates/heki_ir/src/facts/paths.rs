@@ -309,7 +309,6 @@ impl<'a> FnIndex<'a> {
                     .any(|p| self.shape.in_loop(li, *p))
             };
             let yields = self
-                .shape
                 .loop_iterable(lp)
                 .filter(|_| dst == cond)
                 .and_then(|it| self.yields_an_item(it, &mut kept, &budget));

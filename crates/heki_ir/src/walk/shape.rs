@@ -362,17 +362,6 @@ impl<'a> FnShape<'a> {
         self.index_of(lp).is_some_and(|li| self.in_loop(li, b))
     }
 
-    /// The iterable of the `for` loop (or comprehension clause) `lp`: the operand of the
-    /// `MakeIter` its header's `IterNext` advances (`None` for a `while` loop).
-    pub fn loop_iterable(&self, lp: &NaturalLoop) -> Option<VarId> {
-        let first = self.f.block(lp.header).insts.first()?;
-        let InstKind::IterNext { iter, .. } = first.kind else {
-            return None;
-        };
-        // The iterator is a `MakeIter`, whose one operand is the iterable.
-        self.inst(iter)?.kind.operands().first().copied()
-    }
-
     /// The index of `lp`, one of `f.loops`, into `f.loops`: its header names it
     /// ([`Self::in_body`]).
     pub fn index_of(&self, lp: &NaturalLoop) -> Option<usize> {

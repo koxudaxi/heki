@@ -73,26 +73,29 @@ a pool, or held by the receiver is not reported. The receiver of a bound method,
 `kombu.utils.cached_property`) runs once per instance in the same way, and a lazy
 initialization of a module global (`global _session`) once per process.
 
-A client a cache keeps is created once per key in the same way. A function decorated with
-`functools.cache`, or with `functools.lru_cache` that keeps results (bare, `lru_cache()`,
-`maxsize` `None` or a number above 0), runs once per distinct arguments. So does a client created only where a
-lookup of a key misses in a container held by an attribute or a module global (`key in
-self._sessions` false, `self._sessions.get(key)` `None`, the `except KeyError:` clause around
-`self._sessions[key]`, or after a `for` loop over the container that compares each element, or
-an item of it, with the key and returns it where they are equal), when every way on stores into
-that container what the lookup finds next time (under that key, or after such a loop an element
-`append`, `add` or `insert` adds with the key where the loop compares it, such as `(key,
-session)`), and the function does not empty or rebind the container before the lookup
-(`self._sessions.clear()` first). The call is not reported unless a data-sized loop around it constructs an
-argument or the object holding the container in each iteration (`session(Key(url))`), or
-drops what is kept: `session.cache_clear()` on the cached function, the container emptied,
-deleted from or rebound (`pool._sessions.clear()`, `del _SESSIONS[key]`, `pool._sessions = {}`),
+A client a cache keeps is created once per key in the same way, while the entry stays in the
+cache. Only a cache that never evicts counts: a function decorated with `functools.cache`, or with
+`functools.lru_cache(maxsize=None)`, runs once per distinct arguments. `@lru_cache`,
+`lru_cache()` and `lru_cache(maxsize=32)` keep 128 or 32 results and may evict one before its key
+comes again, so a call through them stays reported, as does a size an unpacked argument may set
+(`lru_cache(**options)`). So is a client created only where a lookup of a key misses in a dict
+held by an attribute or a module global (`key in self._sessions` false, or
+`self._sessions.get(key)` `None`), when every way on stores the client under that key
+(`self._sessions[key] = session`) and the function never empties, rebinds or evicts from the dict,
+or pops or deletes the item before it returns. heki has to infer the container to be a `dict`: a
+list's `in` tests its elements. The call is not reported unless a data-sized loop around it
+constructs an argument or the object holding the dict in each iteration (`session(Key(url))`), or
+the function or a loop around the call drops what is kept: `cache_clear()` on the cached function
+(by any name, or on a function heki cannot name), the dict emptied, deleted from, given `None`
+under a key, or rebound (`pool._sessions.clear()`, `del _SESSIONS[key]`, `pool._sessions = {}`),
 or a lazily set attribute or global set to `None` or deleted. The drop counts when heki cannot
-tell its container or object apart from the kept one (a copy of it, a container passed in), not
-when it empties another container (`engine.loaded.clear()`) or unsets another object's
-attribute.
-`self._sessions.setdefault(key, requests.Session())` creates the client before `setdefault`
-runs, on every call.
+tell its container or object apart from the kept one (a copy of it, a container passed in, another
+parameter that may be the same object), not when it empties another container
+(`engine.loaded.clear()`). A wrapper that clears the cache or empties the dict before it calls
+the factory runs it again on each call. `self._sessions.setdefault(key, requests.Session())`
+creates the client before `setdefault` runs, on every call. The `except KeyError:` clause around
+`self._sessions[key]`, a falsy test of `get`, and a `for` loop over the container that looks for
+the key are not followed: the call stays reported.
 
 A client created only while a local variable the loop carries is unset (`if conn is None: conn
 = connect()`, `conn = conn or connect()`), or only while a first-iteration flag holds (`if

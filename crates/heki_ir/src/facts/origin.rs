@@ -240,7 +240,7 @@ impl<'m> ItemOrigins<'m> {
         li: usize,
     ) -> Answer<BTreeSet<ItemOrigin>> {
         let ix = self.index(f);
-        let Some(iterable) = ix.f.loops.get(li).and_then(|lp| ix.shape.loop_iterable(lp)) else {
+        let Some(iterable) = ix.f.loops.get(li).and_then(|lp| ix.loop_iterable(lp)) else {
             return Answer::Open;
         };
         self.of_value(budget, f, iterable)
@@ -739,7 +739,7 @@ impl Decision {
             return;
         };
         let (Some(iterable), Some(item)) = (
-            ix.shape.loop_iterable(lp),
+            ix.loop_iterable(lp),
             ix.f.block(lp.header)
                 .insts
                 .first()
