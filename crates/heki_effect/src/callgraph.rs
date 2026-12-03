@@ -21,7 +21,7 @@ use crate::{
     WayFact, WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
-use heki_ir::walk::Budget;
+use heki_ir::walk::{Answer, Budget, Join, Sparse, fixpoint};
 use heki_kb::ExecEffectKind;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -286,8 +286,8 @@ enum Membership {
     OnWhen(Vec<Vec<Need>>),
 }
 
-/// The calls a propagation node makes to nodes, each with its site and callee binding.
-type CycleCalls<'i> = Vec<Vec<(usize, &'i CallSite, &'i BoundCallee)>>;
+/// The calls a propagation node makes to nodes, each with its site, callee binding, and callee.
+type CycleCalls<'i> = Vec<Vec<(usize, &'i CallSite, &'i BoundCallee, &'i EffectSummary)>>;
 
 /// The propagation nodes on a call cycle ([`CallCycle`]): the members of the components, over
 /// the calls whose targets are every implementation they can run ([`CallSite::complete`]) and
@@ -313,11 +313,10 @@ fn on_call_cycles(
         for (path, si) in out.get(f).into_iter().flatten() {
             let site = &index.files[path].call_sites[*si];
             for c in site.project_callees() {
-                let runs = index
-                    .summary(&c.callee)
-                    .is_some_and(|callee| body_runs_on_stack(site, callee));
-                if let (true, Some(&j)) = (runs && site.complete, pos.get(&c.callee)) {
-                    calls[i].push((j, site, c));
+                let runs = (index.summary(&c.callee))
+                    .filter(|callee| site.complete && body_runs_on_stack(site, callee));
+                if let (Some(callee), Some(&j)) = (runs, pos.get(&c.callee)) {
+                    calls[i].push((j, site, c, callee));
                 }
             }
         }
@@ -326,7 +325,7 @@ fn on_call_cycles(
         (calls.iter())
             .map(|out| {
                 let mut to: Vec<usize> = (out.iter())
-                    .filter(|(_, site, bc)| provided || site.provider(bc).is_none())
+                    .filter(|(_, site, bc, _)| provided || site.provider(bc).is_none())
                     .map(|(j, ..)| *j)
                     .collect();
                 to.sort_unstable();
@@ -362,107 +361,140 @@ fn on_call_cycles(
         // visits its members and calls in the order `heki check` does.
         let mut component = component;
         component.sort_unstable();
-        let mut callers: FxHashMap<usize, Vec<(usize, &CallSite, &BoundCallee)>> =
-            FxHashMap::default();
-        let local: FxHashSet<usize> = component.iter().copied().collect();
-        for &g in &component {
-            for &(j, site, bc) in &calls[g] {
-                if local.contains(&j) {
-                    callers.entry(j).or_default().push((g, site, bc));
-                }
+        let local: FxHashMap<usize, usize> = (component.iter().enumerate())
+            .map(|(m, &g)| (g, m))
+            .collect();
+        let member_calls: CycleCalls<'_> = (component.iter())
+            .map(|&g| {
+                (calls[g].iter())
+                    .filter_map(|&(j, site, bc, callee)| Some((*local.get(&j)?, site, bc, callee)))
+                    .collect()
+            })
+            .collect();
+        let mut callers: Vec<Vec<usize>> = vec![Vec::new(); component.len()];
+        for (m, out) in member_calls.iter().enumerate() {
+            for &(to, ..) in out {
+                callers[to].push(m);
             }
+        }
+        for c in &mut callers {
+            c.dedup();
         }
         let budget = Budget::of_graph(
             "call_cycle_members",
-            callers.values().map(Vec::len).sum::<usize>(),
+            member_calls.iter().map(Vec::len).sum::<usize>(),
         );
-        for &f in &component {
+        for (m, &f) in component.iter().enumerate() {
             membership[f] = if unconditional[f] {
                 Membership::On
             } else {
-                returns_to(index, nodes, &callers, f, &budget)
+                returns_to(&member_calls, &callers, m, &budget)
             };
         }
     }
     membership
 }
 
-/// Under which needs the member `f` of a component of call cycles, whose calls `callers` lists
-/// by callee, is on a cycle: the ways its calls come back to it, each as its caller takes the
-/// callee's facts ([`arrival_of`]), joined like [`EffectSummary::add_provided_fact`] (past
-/// [`PROVIDED_LIMIT`] ways, or a way past [`PROVIDED_CHAIN_LIMIT`] needs, whatever the
-/// parameters are). Each call looked at takes a step of `budget`, the component's: past it the
-/// member is on a cycle whatever its parameters are.
+/// Under which needs the member `f` of a component of call cycles is on a cycle: the ways its
+/// calls come back to it, each as its caller takes the callee's facts ([`arrival_of`]). `calls`
+/// and `callers` list the calls between the members, numbered in the component's order. The
+/// facts are those of a [`fixpoint`] over the members, taking steps from `budget`, the
+/// component's: past it the member is on a cycle whatever its parameters are.
 fn returns_to(
-    index: &ProjectIndex,
-    nodes: &[FuncKey],
-    callers: &FxHashMap<usize, Vec<(usize, &CallSite, &BoundCallee)>>,
+    calls: &CycleCalls<'_>,
+    callers: &[Vec<usize>],
     f: usize,
     budget: &Budget,
 ) -> Membership {
-    let mut back: FxHashMap<usize, Arrival<()>> = FxHashMap::default();
-    let mut queue: Vec<usize> = vec![f];
-    while let Some(h) = queue.pop() {
-        let Some(callee) = index.summary(&nodes[h]) else {
-            continue;
-        };
-        // A call of `f` itself has come back, whatever ways `f` comes back by.
-        let (unconditional, ways) = match back.get(&h) {
-            _ if h == f => (Some(()), Vec::new()),
-            Some(Arrival::Always(())) => (Some(()), Vec::new()),
-            Some(Arrival::Provided(ways)) => (None, ways.iter().map(|(n, ())| n.clone()).collect()),
-            Some(Arrival::Never) | None => continue,
-        };
-        for &(g, site, bc) in callers.get(&h).into_iter().flatten() {
-            if !budget.take(1) {
-                return Membership::On;
+    // A member is visited again only when the ways back of a member it calls grow, at most
+    // PROVIDED_LIMIT + 1 times each before they are taken whatever the parameters are.
+    let most_calls = calls.iter().map(Vec::len).max().unwrap_or(0);
+    let spec = Sparse {
+        nodes: calls.len(),
+        // `f` reads no ways back of its own: a call of `f` has come back.
+        readers: &|h, out| {
+            if h != f {
+                out.extend_from_slice(&callers[h]);
             }
-            let ways = ways.iter().map(|n| (n.as_slice(), ()));
-            let arrival = arrival_of(unconditional, ways, |(), ()| false, callee, site, bc);
-            if join_way_back(back.entry(g).or_insert(Arrival::Never), arrival) && g != f {
-                queue.push(g);
-            }
+        },
+        max_visits: u32::try_from(1 + (PROVIDED_LIMIT + 1) * most_calls).unwrap_or(u32::MAX),
+    };
+    let back = fixpoint(budget, spec, |g, back| {
+        // Each visit looks at every call of the member again.
+        if !budget.take(calls[g].len()) {
+            return None;
         }
-    }
-    match back.remove(&f) {
-        Some(Arrival::Always(())) => Membership::On,
-        Some(Arrival::Provided(ways)) => {
+        let mut joined = Arrival::Never;
+        for &(h, site, bc, callee) in &calls[g] {
+            let (unconditional, ways) = match back.get(h) {
+                // A call of `f` itself has come back, whatever ways `f` comes back by.
+                _ if h == f => (Some(()), &[][..]),
+                Some(Arrival::Always(())) => (Some(()), &[][..]),
+                Some(Arrival::Provided(ways)) => (None, &ways[..]),
+                Some(Arrival::Never) | None => continue,
+            };
+            let ways = ways.iter().map(|(needs, ())| (needs.as_slice(), ()));
+            joined.join(&arrival_of(
+                unconditional,
+                ways,
+                |(), ()| false,
+                callee,
+                site,
+                bc,
+            ));
+        }
+        (!matches!(joined, Arrival::Never)).then_some(joined)
+    });
+    match back.map(|back| back.into_vec().swap_remove(f)) {
+        Answer::Known(Some(Arrival::Provided(ways))) if !budget.spent() => {
             Membership::OnWhen(ways.into_iter().map(|(needs, ())| needs).collect())
         }
-        Some(Arrival::Never) | None => Membership::Off,
+        Answer::Known(None | Some(Arrival::Never)) if !budget.spent() => Membership::Off,
+        // Past the budget or the visits, or back whatever the parameters are.
+        Answer::Known(_) | Answer::Open => Membership::On,
     }
 }
 
-/// Join `more` into `into`, the ways a node comes back to a member of its cycle
-/// ([`returns_to`]): whether `into` changed.
-fn join_way_back(into: &mut Arrival<()>, more: Arrival<()>) -> bool {
-    match (&mut *into, more) {
-        (_, Arrival::Never) | (Arrival::Always(()), _) => false,
-        (_, Arrival::Always(())) => {
-            *into = Arrival::Always(());
-            true
-        }
-        (Arrival::Never, Arrival::Provided(ways)) => {
-            *into = Arrival::Provided(Vec::new());
-            join_way_back(into, Arrival::Provided(ways));
-            true
-        }
-        (Arrival::Provided(kept), Arrival::Provided(ways)) => {
-            let mut changed = false;
-            for way in ways {
-                if !kept.contains(&way) {
-                    kept.push(way);
-                    changed = true;
+/// The ways a member of a component of call cycles comes back to another ([`returns_to`]),
+/// joined like [`EffectSummary::add_provided_fact`]: past [`PROVIDED_LIMIT`] ways, or a way past
+/// [`PROVIDED_CHAIN_LIMIT`] needs, whatever the parameters are.
+impl Join for Arrival<()> {
+    fn join(&mut self, other: &Self) -> bool {
+        match (&mut *self, other) {
+            (_, Arrival::Never) | (Arrival::Always(()), _) => false,
+            (_, Arrival::Always(())) => {
+                *self = Arrival::Always(());
+                true
+            }
+            (Arrival::Never, Arrival::Provided(_)) => {
+                *self = Arrival::Provided(Vec::new());
+                self.join(other);
+                true
+            }
+            (Arrival::Provided(kept), Arrival::Provided(ways)) => {
+                let mut grew = false;
+                for way in ways {
+                    if !kept.contains(way) {
+                        kept.push(way.clone());
+                        grew = true;
+                    }
                 }
+                if kept.len() > PROVIDED_LIMIT
+                    || kept
+                        .iter()
+                        .any(|(needs, ())| needs.len() > PROVIDED_CHAIN_LIMIT)
+                {
+                    *self = Arrival::Always(());
+                }
+                grew
             }
-            if kept.len() > PROVIDED_LIMIT
-                || kept
-                    .iter()
-                    .any(|(needs, ())| needs.len() > PROVIDED_CHAIN_LIMIT)
-            {
-                *into = Arrival::Always(());
-            }
-            changed
+        }
+    }
+
+    fn weight(&self) -> usize {
+        match self {
+            Arrival::Provided(ways) => ways.len(),
+            Arrival::Never | Arrival::Always(()) => 1,
         }
     }
 }
@@ -2383,6 +2415,7 @@ enum KeptChain {
 }
 
 /// How a fact of a callee reaches the caller at one call ([`arrival_of`]).
+#[derive(Clone, PartialEq)]
 pub(crate) enum Arrival<T> {
     /// It does not: only implementations of classes the arguments cannot be reach it.
     Never,
