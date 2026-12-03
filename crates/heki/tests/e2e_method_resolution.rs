@@ -5,7 +5,7 @@
 //! statements, module-level names bound twice, a package's name over a submodule of the same
 //! name (`from pkg import parse`), the names a star import binds, the parameters `*` arguments
 //! bind, the candidates of a call (implementations of a protocol, overrides, members of a
-//! union) its arguments can bind, project methods named like container mutators, augmented
+//! union) its arguments can bind, the implementations of a protocol only test code sees, project methods named like container mutators, augmented
 //! assignments, the bases of class statements in functions, what calling and awaiting an
 //! `async def` give, and the types of globals and instance attributes, which every store of
 //! each must agree on.
@@ -1170,6 +1170,136 @@ fn a_call_runs_only_the_candidates_its_arguments_can_bind() {
         CANDIDATES_CONFIG,
         &[("pkg/candidates.py", CANDIDATES), ("pkg/calls.py", CALLS)],
         &["EFF201"],
+    );
+}
+
+const TEST_IMPLEMENTERS_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+relax-async-in-tests = false
+"#;
+
+const TEST_IMPLEMENTERS_STORE: &str = r#"from typing import Protocol
+
+
+class Connection(Protocol):
+    def execute(self, sql: str) -> None: ...
+
+
+class Cache(Protocol):
+    def load(self, key: str) -> None: ...
+
+
+class Store:
+    def __init__(self, conn: Connection) -> None:
+        self.conn = conn
+
+    def save_all(self, rows: list[str]) -> None:
+        for row in rows:
+            self.conn.execute(row)
+"#;
+
+const TEST_IMPLEMENTERS_DISK: &str = r#"import time
+
+
+class DiskCache:
+    def load(self, key: str) -> None:
+        time.sleep(0.01)
+"#;
+
+const TEST_IMPLEMENTERS_API: &str = r#"from pkg.store import Cache, Connection, Store
+
+
+async def handler(conn: Connection, rows: list[str]) -> None:
+    Store(conn).save_all(rows)
+
+
+async def direct(conn: Connection) -> None:
+    conn.execute("select 1")
+
+
+async def cached(cache: Cache) -> None:
+    cache.load("key")  # EFF101 [heuristic]
+"#;
+
+const TEST_IMPLEMENTERS_FAKES: &str = r#"import time
+
+
+class SlowConnection:
+    def execute(self, sql: str) -> None:
+        time.sleep(0.01)
+
+
+class MemoryCache:
+    def load(self, key: str) -> None:
+        pass
+"#;
+
+const TEST_IMPLEMENTERS_TESTS: &str = r#"from pkg.store import Cache, Connection, Store
+from tests.fakes import SlowConnection
+
+
+def test_save_all() -> None:
+    Store(SlowConnection()).save_all(["a", "b"])
+
+
+async def test_direct(conn: Connection) -> None:
+    conn.execute("select 1")  # EFF101 [heuristic]
+
+
+async def test_cached(cache: Cache) -> None:
+    cache.load("key")  # EFF101 [heuristic]
+"#;
+
+/// A class of a test module implements a protocol for test code alone: production code runs
+/// without the tests, so a call through the protocol there never runs the test double (and
+/// with no other implementation stays unresolved), while a call in test code may. A class of
+/// production code implements it for both.
+#[test]
+fn an_implementation_in_test_code_is_a_candidate_only_for_test_code() {
+    check_marks_in(
+        "test_implementers",
+        TEST_IMPLEMENTERS_CONFIG,
+        &[
+            ("pkg/store.py", TEST_IMPLEMENTERS_STORE),
+            ("pkg/disk.py", TEST_IMPLEMENTERS_DISK),
+            ("pkg/api.py", TEST_IMPLEMENTERS_API),
+            ("tests/__init__.py", ""),
+            ("tests/fakes.py", TEST_IMPLEMENTERS_FAKES),
+            ("tests/test_store.py", TEST_IMPLEMENTERS_TESTS),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// A production class whose base a test file defines implements a protocol on its own for
+/// production code, which does not see the base: a call there runs it.
+#[test]
+fn a_production_implementer_under_a_test_base_is_one_for_production_code() {
+    check_marks_in(
+        "test_base_implementer",
+        TEST_IMPLEMENTERS_CONFIG,
+        &[
+            (
+                "pkg/store.py",
+                "from typing import Protocol\n\n\nclass Reader(Protocol):\n    def read(self) -> None: ...\n",
+            ),
+            (
+                "pkg/real.py",
+                "import time\n\nfrom tests.base import FakeReader\n\n\nclass RealReader(FakeReader):\n    def read(self) -> None:\n        time.sleep(0.01)\n",
+            ),
+            (
+                "pkg/api.py",
+                "from pkg.store import Reader\n\n\nasync def run(reader: Reader) -> None:\n    reader.read()  # EFF101 [heuristic]\n",
+            ),
+            ("tests/__init__.py", ""),
+            (
+                "tests/base.py",
+                "class FakeReader:\n    def read(self) -> None:\n        pass\n",
+            ),
+        ],
+        &["EFF101"],
     );
 }
 

@@ -73,7 +73,7 @@ impl<'a> Extractor<'a> {
     fn one_class(&self, var: VarId) -> bool {
         let project = self.cx.project;
         matches!(self.val(var), Some(Val::Inst(c, _))
-            if project.is_project_class(c) && project.protocol_implementers(c).is_none())
+            if project.is_project_class(c) && project.protocol_implementers(c, self.cx.asker()).is_none())
     }
 
     /// The instruction defining the value `var` copies, through copies (`FnShape::copy_root`,
