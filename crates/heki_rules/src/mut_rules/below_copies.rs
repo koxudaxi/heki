@@ -1006,7 +1006,8 @@ impl<'a> Mut202Fn<'a> {
 
     /// [`Handed`] of the object `root`, from its uses ([`Self::copy_uses`]): an instruction that
     /// may store it, hand it to a call, or put it in another object ([`Self::copy_use_reads`]),
-    /// and a phi, which hands it on to another value. A terminator only tests it or ends the
+    /// or that makes an object holding it ([`Self::copy_use_retains`]), and a phi, which hands
+    /// it on to another value. A terminator only tests it or ends the
     /// function.
     fn handed(&self, facts: &BelowCopies<'a>, root: VarId) -> Rc<Handed> {
         if let Some(handed) = facts.handed.borrow().get(&root) {
@@ -1023,7 +1024,8 @@ impl<'a> Mut202Fn<'a> {
                 handed.count += usize::from(matches!(u, Use::Phi(..)));
                 continue;
             };
-            if !self.copy_use_reads(&self.f.block(b).insts[i as usize].kind, *v, container) {
+            let kind = &self.f.block(b).insts[i as usize].kind;
+            if !self.copy_use_reads(kind, *v, container) || self.copy_use_retains(kind, *v) {
                 handed.count += 1;
                 handed.in_block.entry(b).or_default().push(i);
             }
@@ -1743,6 +1745,29 @@ impl<'a> Mut202Fn<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the instruction `kind`, a use of `v`, makes an object that holds `v` or what `v`
+    /// holds: a call of a builtin the catalog gives a shallow copy (`dict`, `list`, `tuple`,
+    /// `set`, `frozenset`) keeps the arguments it is given, passed by position, by name or
+    /// unpacked, and their items. A deep copy keeps neither.
+    fn copy_use_retains(&self, kind: &InstKind, v: VarId) -> bool {
+        let InstKind::Call {
+            callee_var,
+            args,
+            kwargs,
+            ..
+        } = kind
+        else {
+            return false;
+        };
+        (args.contains(&v) || kwargs.iter().any(|(_, a)| *a == v))
+            && matches!(
+                self.tcx.resolve_call(callee_var.and_then(|c| self.types.get(&c))),
+                Callee::External(s)
+                    if self.cx.kb.lookup(&s).and_then(|e| e.copy_sanitizer)
+                        == Some(CopyDepth::Shallow)
+            )
     }
 
     /// Changed below the copy: the instruction `kind` changes the object `changed` holds in

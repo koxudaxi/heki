@@ -1006,7 +1006,8 @@ def returned_after_the_change(plan, key):
 /// the copy's values), also by an earlier change that stores only a constant, below an object
 /// read from the copy that a phi hands on, below a copy method's copy of an object of the
 /// copied value, below what a project call returns, and below a new object after a delete on an
-/// object read from the copy, and below an item read under the key of an iteration of the copy.
+/// object read from the copy, and below an item read under the key of an iteration of the copy,
+/// and below a new object a builtin constructor holds, by name or in its result.
 const GIVEN_SHARED_OBJECTS: &str = r#"def one_path(plan, flag):
     selected = dict(plan)
     for key in plan:
@@ -1285,6 +1286,22 @@ def iterated_below_a_new_object(plan, key):
     selected[key] = {"rows": []}
     for other in selected:
         selected[other]["rows"].append(1)
+
+
+def held_by_a_constructor(plan, key):
+    value = []
+    plan[key] = dict(rows=value)
+    selected = dict(plan)
+    selected[key] = value
+    selected[key].append(1)
+
+
+def held_in_a_constructor_result(plan, key):
+    value = []
+    plan[key] = dict(rows=value)["rows"]
+    selected = dict(plan)
+    selected[key] = value
+    selected[key].append(1)
 "#;
 
 #[test]
@@ -1297,7 +1314,7 @@ fn mut115_reads_a_level_given_a_new_object_on_every_path_as_no_shared_part() {
     assert_eq!(claims(&diags, "pkg/given.py"), vec![], "{diags:#?}");
     let heuristic = [
         6, 13, 20, 28, 35, 43, 51, 59, 66, 72, 79, 85, 94, 105, 113, 126, 134, 137, 144, 151, 158,
-        166, 173, 181, 189, 201, 209, 215, 216, 224, 230, 239, 246, 257, 263, 271, 278,
+        166, 173, 181, 189, 201, 209, 215, 216, 224, 230, 239, 246, 257, 263, 271, 278, 286, 294,
     ]
     .map(|line| (line, false));
     assert_eq!(claims(&diags, "pkg/kept.py"), heuristic, "{diags:#?}");
