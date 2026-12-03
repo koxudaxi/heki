@@ -197,25 +197,24 @@ struct CopyUses {
 
 /// The stores into one object, by level: each one's block and index in the block; whether one
 /// stores an item (under any key); the item stores and appends that name their item by a value
-/// ([`Given`]), by that item; and where the object may be given other items ([`Kills`]).
+/// ([`Given`]), by that item; where the object may be given other items ([`Kills`]); and where
+/// an object it holds may be ([`Mut202Fn::below_kills`]).
 #[derive(Default)]
 struct Stores {
     by_level: FxHashMap<Level, Vec<(BlockId, u32)>>,
     items: bool,
     by_value: FxHashMap<GivenItem, Vec<Given>>,
     kills: Kills,
+    below: Kills,
 }
 
 /// A store that names its item by a value ([`GivenItem`]): its block and index in the block,
 /// whether it stores a new object the copied value cannot reach ([`Mut202Fn::unshared`]), and
-/// whether every object that one holds is new too ([`Mut202Fn::new_all_the_way`]) and nothing
-/// writes into it afterwards ([`Mut202Fn::written_into_new`]), and whether it is a builtin
-/// container.
+/// whether every object that one holds is new too ([`Mut202Fn::new_all_the_way`]).
 struct Given {
     at: (BlockId, u32),
     new: bool,
     new_below: bool,
-    container: bool,
 }
 
 /// The item a [`Given`] store names.
@@ -241,15 +240,22 @@ struct Kills {
 }
 
 impl Kills {
-    /// Whether one of them may run after the instruction at `at`: later in its block, in a block
-    /// it strictly dominates, or anywhere when the uses are incomplete.
-    fn after(&self, (block, index): (BlockId, u32)) -> bool {
+    /// Whether one of them may run between the instruction at `from` and the one at `to`, which
+    /// `from` dominates, or anywhere when the uses are incomplete. Every path from `from` to `to`
+    /// that does not pass `from` again runs in its block after it and in blocks its block
+    /// dominates: a block on it that `from`'s block did not dominate would let a path from the
+    /// entry reach `to` around `from`.
+    fn between(&self, (from, index): (BlockId, u32), to: (BlockId, u32)) -> bool {
+        let next = self.in_block.get(&from).and_then(|at| {
+            let i = at.partition_point(|k| *k <= index);
+            at.get(i).copied()
+        });
         !self.complete
-            || self.above.contains(&block)
-            || self
-                .in_block
-                .get(&block)
-                .is_some_and(|at| at.last().is_some_and(|k| *k > index))
+            || if from == to.0 {
+                next.is_some_and(|k| k < to.1)
+            } else {
+                next.is_some() || self.above.contains(&from)
+            }
     }
 }
 
@@ -796,7 +802,9 @@ impl<'a> Mut202Fn<'a> {
     /// value, or at the end of a list the load reads with `c[-1]`, and it gives the item a value
     /// of its own only when it stores a new object the copied value cannot reach and nothing
     /// between it and the load may store another one ([`Self::gives_new_object`]). Below that
-    /// object, a change is in a new object only when every object it holds is new too.
+    /// object, a change is in a new object only when every object it holds is new too and
+    /// nothing between the two writes into it or into an object read from it
+    /// ([`Self::below_kills`]).
     fn rebound_before(
         &self,
         facts: &BelowCopies<'a>,
@@ -839,7 +847,9 @@ impl<'a> Mut202Fn<'a> {
             let count = same.clone().count();
             return facts.budget.take(count)
                 && same.any(|g| {
-                    before(g.at) && (g.new_below || !below) && self.gives_new_object(&stores, g, at)
+                    before(g.at)
+                        && self.gives_new_object(&stores, g, at)
+                        && (!below || g.new_below && !stores.below.between(g.at, at))
                 });
         }
         let Some(same) = stores.by_level.get(level) else {
@@ -862,59 +872,46 @@ impl<'a> Mut202Fn<'a> {
     /// Whether the store `given` into the object of `stores`, which dominates the load at `to`,
     /// gives the item the load reads a new object: it stores one the copied value cannot reach,
     /// and no use of the object between them may store another object there or hand the object
-    /// to other code ([`Kills`]). Every path from the store to the load that does not pass the
-    /// store again runs in the store's block after it and in blocks the store's block dominates:
-    /// a block on it the store's block did not dominate would let a path from the entry reach the
-    /// load around the store.
+    /// to other code ([`Kills`]).
     fn gives_new_object(&self, stores: &Stores, given: &Given, to: (BlockId, u32)) -> bool {
-        let kills = &stores.kills;
-        let (from, index) = given.at;
-        let next_kill = kills.in_block.get(&from).and_then(|at| {
-            let i = at.partition_point(|k| *k <= index);
-            at.get(i).copied()
-        });
-        let between = if from == to.0 {
-            next_kill.is_some_and(|k| k < to.1)
-        } else {
-            next_kill.is_some() || kills.above.contains(&from)
-        };
-        given.new && kills.complete && !between
+        given.new && !stores.kills.between(given.at, to)
     }
 
     /// Whether the value `value` is a new object on every path: a copy, or a builtin container
     /// built or copied there ([`fresh::source`]: a display, a comprehension, a builtin
     /// constructor, a catalog copy, a slice).
     fn new_object(&self, facts: &BelowCopies<'a>, value: VarId) -> bool {
-        let shape = &self.ix.shape;
-        let value = shape.copy_root(value);
-        facts.by_dst.contains_key(&value)
-            || shape.inst(value).is_some_and(|inst| {
-                let callee = self.call_of(inst).map(|call| call.callee);
-                matches!(
-                    fresh::source(
-                        &inst.kind,
-                        callee.as_ref(),
-                        false,
-                        self.types.get(&value),
-                        |v| self.class_of(v),
-                        self.cx.kb,
-                    ),
-                    Some(Source::Built(_) | Source::Copied(_))
-                )
-            })
+        let value = self.ix.shape.copy_root(value);
+        facts.by_dst.contains_key(&value) || self.built_here(value).is_some()
+    }
+
+    /// Whether the value `value` is a builtin container built there (`Some(true)`: a display, a
+    /// comprehension, a builtin constructor) or copied there (`Some(false)`: a catalog copy, a
+    /// slice), by [`fresh::source`].
+    fn built_here(&self, value: VarId) -> Option<bool> {
+        let inst = self.ix.shape.inst(value)?;
+        let callee = self.call_of(inst).map(|call| call.callee);
+        match fresh::source(
+            &inst.kind,
+            callee.as_ref(),
+            false,
+            self.types.get(&value),
+            |v| self.class_of(v),
+            self.cx.kb,
+        )? {
+            Source::Built(_) => Some(true),
+            Source::Copied(_) => Some(false),
+            Source::Calls { .. } => None,
+        }
     }
 
     /// The store at `at` of the value `value` into an item it names by a value.
     fn given(&self, facts: &BelowCopies<'a>, value: VarId, at: (BlockId, u32)) -> Given {
         let new = self.unshared(facts, value, at);
-        let root = self.ix.shape.copy_root(value);
         Given {
             at,
             new,
             new_below: new && self.new_all_the_way(facts, value),
-            container: self
-                .builtin_with(facts, root, "__setitem__", false)
-                .is_some(),
         }
     }
 
@@ -967,10 +964,11 @@ impl<'a> Mut202Fn<'a> {
                             if self.cx.kb.lookup(symbol).and_then(|e| e.copy_sanitizer)
                                 == Some(CopyDepth::Deep))
                     });
+                    // A copy method called with no argument (`x.copy()`) copies its receiver.
                     if deep {
                         arguments == 1
                     } else {
-                        arguments == 0 && self.new_object(facts, v)
+                        arguments == 0 && self.built_here(v) == Some(true)
                     }
                 }
                 _ => false,
@@ -1038,11 +1036,16 @@ impl<'a> Mut202Fn<'a> {
         handed
     }
 
-    /// [`Kills`] of an object from its `uses`, which is a builtin container when `container`
-    /// is set: a store or delete into it, a use that may change what it holds or hand it to other
-    /// code ([`Self::copy_use_reads`], for which any item use of an object that is no builtin
-    /// container may run the project's code), or a phi.
-    fn kills(&self, facts: &BelowCopies<'a>, container: bool, uses: &CopyUses) -> Kills {
+    /// [`Kills`] of the objects whose `uses` these are, a value of which is a builtin container
+    /// when `container` holds for it: a store or delete into one, a use that may change what it
+    /// holds or hand it to other code ([`Self::copy_use_reads`], for which any item use of an
+    /// object that is no builtin container may run the project's code), or a phi.
+    fn kills(
+        &self,
+        facts: &BelowCopies<'a>,
+        container: impl Fn(VarId) -> bool,
+        uses: &CopyUses,
+    ) -> Kills {
         let dominators = self.ix.shape.dominators();
         let mut kills = Kills {
             complete: uses.complete && facts.budget.take(uses.uses.len()),
@@ -1059,7 +1062,7 @@ impl<'a> Mut202Fn<'a> {
                             | InstKind::AttrStore { .. }
                             | InstKind::AttrDelete { .. }
                     );
-                    if !stores && self.copy_use_reads(kind, *v, container) {
+                    if !stores && self.copy_use_reads(kind, *v, container(*v)) {
                         continue;
                     }
                     kills.in_block.entry(b).or_default().push(i);
@@ -1167,57 +1170,53 @@ impl<'a> Mut202Fn<'a> {
         }
         if !stores.by_value.is_empty() {
             let container = (self.builtin_with(facts, root, "__setitem__", false)).is_some();
-            stores.kills = self.kills(facts, container, &uses);
-            self.written_into_new(facts, root, &uses, &mut stores.by_value);
+            stores.kills = self.kills(facts, |_| container, &uses);
+            stores.below = self.below_kills(facts, root);
         }
         let stores = Rc::new(stores);
         facts.stores.borrow_mut().insert(root, Rc::clone(&stores));
         stores
     }
 
-    /// Takes `new_below` from each new object a store gave an item of the object `root` when
-    /// a load of that item, after the store, is written into: a changing method, a store or
-    /// delete into it, or a call it is handed to ([`Self::kills`] of the loaded value). What it
-    /// was given may be an object of the copied value, so a change below it reaches that.
-    fn written_into_new(
-        &self,
-        facts: &BelowCopies<'a>,
-        root: VarId,
-        uses: &CopyUses,
-        given: &mut FxHashMap<GivenItem, Vec<Given>>,
-    ) {
+    /// [`Kills`] of the objects the object `root` holds, at any depth: the uses of each value
+    /// read from `root` (an item or attribute load, an iteration, a method or builtin that reads
+    /// it), and of each value read from one of those, that may write into it or hand it to other
+    /// code. A value counts as a builtin container only when heki knows it is one, so any item
+    /// use of another may run the project's code. A new object stored into `root` holds what it
+    /// held at the store until one of these runs: one may put an object of the copied value below
+    /// it (`copied[key]["rows"].append(plan[key]["rows"][0])`).
+    fn below_kills(&self, facts: &BelowCopies<'a>, root: VarId) -> Kills {
         let shape = &self.ix.shape;
-        let mut loaded: FxHashMap<GivenItem, CopyUses> = FxHashMap::default();
-        // The value an item load of `root` under a key value defines, and the key value.
-        let item_load = |kind: &InstKind| {
-            let (obj, level) = self.load_of(kind)?;
-            (level == Level::Key(None) && shape.copy_root(obj) == root).then_some(())?;
-            Some((kind.dst()?, self.key_of(kind)?))
+        let container = |v: VarId| {
+            (self.builtin_with(facts, shape.copy_root(v), "__setitem__", false)).is_some()
         };
-        for (_, u) in &uses.uses {
-            let Use::Inst(b, i) = *u else { continue };
-            let Some((dst, key)) = item_load(&self.f.block(b).insts[i as usize].kind) else {
-                continue;
-            };
-            let held = self.copy_uses(facts, shape.copy_root(dst));
-            for item in self.read_items(key).into_iter().flatten() {
-                let all = loaded.entry(item).or_insert_with(|| CopyUses {
-                    uses: Vec::new(),
-                    complete: true,
-                });
-                all.uses.extend(held.uses.iter().cloned());
-                all.complete &= held.complete;
+        let next = |v: VarId, out: &mut Vec<VarId>| {
+            for (used, u) in &self.copy_uses(facts, v).uses {
+                let Use::Inst(b, i) = *u else { continue };
+                let kind = &self.f.block(b).insts[i as usize].kind;
+                if self.copy_use_reads(kind, *used, container(*used))
+                    && let Some(dst) = kind.dst()
+                {
+                    out.push(shape.copy_root(dst));
+                }
             }
-        }
-        for (item, gives) in given {
-            let Some(loaded) = loaded.get(item) else {
-                continue;
-            };
-            let writes = self.kills(facts, gives.iter().all(|g| g.container), loaded);
-            for g in gives {
-                g.new_below &= !writes.after(g.at);
+        };
+        let mut below = CopyUses {
+            uses: Vec::new(),
+            complete: true,
+        };
+        let visit = |v: VarId| {
+            if v != root {
+                let uses = self.copy_uses(facts, v);
+                below.uses.extend(uses.uses.iter().copied());
+                below.complete &= uses.complete;
             }
-        }
+            Visit::<()>::Expand
+        };
+        // Past the budget an object below may be read by a use the walk did not see.
+        let open = reach(&facts.budget, [root], next, visit).is_open();
+        below.complete &= !open;
+        self.kills(facts, container, &below)
     }
 
     /// The items the call `call` of the method `method` of the builtin container `root` stores,
@@ -1706,6 +1705,8 @@ impl<'a> Mut202Fn<'a> {
             }
             InstKind::AttrStore { obj, value, .. } => *obj == v && *value != v,
             InstKind::AttrDelete { obj, .. } => *obj == v,
+            // The iteration that made the iterator was a use of its own.
+            InstKind::IterNext { iter, .. } => *iter == v,
             // An instance's operators, iteration, items, and formatting may run the project's
             // code.
             _ if !container => false,

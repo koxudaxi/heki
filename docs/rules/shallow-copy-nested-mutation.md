@@ -42,10 +42,12 @@ It does not report:
   new object stored into the copied value or handed to a call before the copy's store. Only the
   new object's own level is rebound: a change below it (`copied[key]["tags"].append(x)`) keeps
   the report unless every object the new one holds is new too (a display of constants or of
-  such objects, `dict()`, a deep copy) and nothing writes into it after the store (a method
-  that changes it, an item or attribute store, a call it is handed to), so
-  `copied[key] = {"tags": plan[key]["tags"]}` and `copied[key] = []` followed by
-  `copied[key].append(plan[key][0])` stay reported.
+  such objects, `dict()`, a deep copy) and nothing between the store and the change writes
+  into it or into an object read from it at any depth (a method that changes it, an item or
+  attribute store, a call it is handed to), also through an alias, under another key value or
+  in an iteration of the copy. So `copied[key] = {"tags": plan[key]["tags"]}` and
+  `copied[key] = {"rows": []}` followed by `copied[key]["rows"].append(plan[key]["rows"][0])`
+  stay reported, as does a second change below the new object after a first one.
 - a deep copy (`copy.deepcopy`, `model_copy(deep=True)`).
 - an object reached through an attribute of a copy made the way a builtin container is copied
   (`copied = x.copy()`, then `copied.data.append(v)` or `copied.index.name = v`). A builtin

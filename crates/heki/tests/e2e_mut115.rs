@@ -889,7 +889,8 @@ fn mut115_does_not_report_the_copys_own_changes_deep_copies_or_iterated_copies()
 /// new object (a display, a builtin constructor, a copy) on every path to the change, also one
 /// made before a loop storing it under each key, and one `update` names by a keyword or a
 /// constant key of a dict display, also a change below that object when every object it holds is
-/// new (a display of constants, a constructor called with no argument, a deep copy): no report.
+/// new (a display of constants, a constructor called with no argument, a deep copy) and nothing
+/// wrote into it or into an object read from it since the store: no report.
 const GIVEN_NEW_OBJECTS: &str = r#"import copy
 
 
@@ -960,7 +961,19 @@ def holds_new_objects(plan, rows: list):
     for key in plan:
         selected[key] = {"tags": [], "at": [dict(), None], "rows": copy.deepcopy(rows)}
         selected[key]["tags"].append(1)
+
+
+def holds_a_new_constructor(plan):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = {"at": [dict(), None]}
         selected[key]["at"][0]["x"] = 1
+
+
+def holds_a_deep_copy(plan, rows: list):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = {"rows": copy.deepcopy(rows)}
         selected[key]["rows"][0].append(1)
 "#;
 
@@ -972,7 +985,10 @@ def holds_new_objects(plan, rows: list):
 /// return a view or the object itself), and a new object stored into the copied value before
 /// the copy, by the function or by a helper handed it, also when two copies are given it, and a
 /// change below a new display that holds or unpacks an object of the copied value, or below a
-/// new object after a method, an item store, or a helper wrote into it.
+/// new object after a method, an item store, or a helper wrote into it or into an object read
+/// from it at any depth (also through an alias, under another key value, or in an iteration of
+/// the copy's values), also by an earlier change that stores only a constant, and below a copy
+/// method's copy of an object of the copied value.
 const GIVEN_SHARED_OBJECTS: &str = r#"def one_path(plan, flag):
     selected = dict(plan)
     for key in plan:
@@ -1154,6 +1170,63 @@ def extended_by_a_helper(plan, key, fill):
     fill(selected[key], plan[key])
     for row in selected[key]:
         row["seen"] = True
+
+
+def appended_below_a_new_object(plan):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = {"rows": []}
+        selected[key]["rows"].append(plan[key]["rows"][0])
+        selected[key]["rows"][0]["seen"] = True
+
+
+class Row:
+    def __init__(self):
+        self.tags = []
+
+
+def appended_two_levels_below(plan: dict[str, list[Row]], key):
+    selected = dict(plan)
+    selected[key] = [[]]
+    selected[key][0].append(plan[key][0])
+    selected[key][0][0].tags.append(1)
+
+
+def appended_through_an_alias(plan, key):
+    selected = dict(plan)
+    selected[key] = {"rows": {"top": []}}
+    rows = selected[key]["rows"]
+    rows["top"].append(plan[key]["rows"]["top"][0])
+    selected[key]["rows"]["top"][0]["seen"] = True
+
+
+def appended_under_another_key(plan, key, other):
+    selected = dict(plan)
+    selected[key] = {"rows": []}
+    selected[other]["rows"].append(plan[key]["rows"][0])
+    selected[key]["rows"][0]["seen"] = True
+
+
+def appended_in_an_iteration(plan, key):
+    selected = dict(plan)
+    selected[key] = {"rows": []}
+    for value in selected.values():
+        value["rows"].append(plan[key]["rows"][0])
+    selected[key]["rows"][0]["seen"] = True
+
+
+def copy_method(plan, key):
+    selected = dict(plan)
+    selected[key] = plan[key].copy()
+    selected[key]["rows"].append(1)
+
+
+def changed_after_another_change(plan):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = {"tags": [], "rows": []}
+        selected[key]["tags"].append(1)
+        selected[key]["rows"].append(1)
 "#;
 
 #[test]
@@ -1166,7 +1239,7 @@ fn mut115_reads_a_level_given_a_new_object_on_every_path_as_no_shared_part() {
     assert_eq!(claims(&diags, "pkg/given.py"), vec![], "{diags:#?}");
     let heuristic = [
         6, 13, 20, 28, 35, 43, 51, 59, 66, 72, 79, 85, 94, 105, 113, 126, 134, 137, 144, 151, 158,
-        166, 173, 181,
+        166, 173, 181, 189, 201, 209, 215, 216, 224, 230, 238,
     ]
     .map(|line| (line, false));
     assert_eq!(claims(&diags, "pkg/kept.py"), heuristic, "{diags:#?}");
