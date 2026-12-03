@@ -20,6 +20,7 @@ use heki_effect::{
     TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
 };
 use heki_env::environment::{self, Choices, Process, Selection};
+use heki_env::problem::suppression_settings;
 use heki_env::{
     ConfigError, ConfigLayout, Docs, Explain, HekiConfig, LintConfig, Problem, PythonVersion,
     RuntimeProfile, Setting, Severity,
@@ -2117,7 +2118,7 @@ impl RulesRun<'_> {
     }
 
     fn inline_reported(&self) -> bool {
-        self.lint.inline_suppressions == Some(heki_env::InlineSuppressions::Report)
+        self.lint.reports_inline_suppressions()
     }
 
     fn baseline_exact(&self) -> bool {
@@ -2316,7 +2317,7 @@ fn suppression_report(
         };
         (
             SUPPRESSION_WITHOUT_CODE,
-            "require-suppression-codes",
+            suppression_settings::REQUIRE_CODES,
             "# heki: ignore".to_owned(),
             "`# heki: ignore` names no rule: it suppresses every rule on this line".to_owned(),
             help,
@@ -2347,7 +2348,7 @@ fn suppression_report(
         };
         (
             UNUSED_SUPPRESSION,
-            "report-unused-suppressions",
+            suppression_settings::REPORT_UNUSED,
             names.join(", "),
             format!("No {either} report on this line to suppress"),
             help,
@@ -2380,7 +2381,7 @@ fn inline_suppression_report(s: &Suppression) -> SuppressionReport {
     let directive = s.directive();
     SuppressionReport {
         code: INLINE_SUPPRESSION,
-        setting: "inline-suppressions",
+        setting: suppression_settings::INLINE,
         message: format!("`{directive}` suppresses heki rules inline"),
         target: directive,
         help: "move the exception to the baseline: remove the comment and run \
@@ -2479,7 +2480,7 @@ pub(crate) fn exemption_without_reason(
         let line = unit.lines.line_col(start).0;
         let report = SuppressionReport {
             code: EXEMPTION_WITHOUT_REASON,
-            setting: "exempt-decorators",
+            setting: suppression_settings::EXEMPT_DECORATORS,
             target: decorator.to_owned(),
             message: format!("`{decorator}` states no reason, so it exempts nothing"),
             help: format!("pass the reason as its one argument: `@{decorator}(\"...\")`"),

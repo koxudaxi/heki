@@ -1525,7 +1525,9 @@ is not loaded, as for any other configuration error.
 - `refactor.rewrite.heki` code actions for the proven-safe size-dependent rewrites. A fix whose
   result would not parse is never offered, as `heki check --fix` refuses it.
 - A quick fix that appends `# heki: ignore[CODE]` to the line of any diagnostic, unless a comment
-  cannot go there (the line ends inside a string or with a `\` continuation).
+  cannot go there (the line ends inside a string or with a `\` continuation), or the project sets
+  [`inline-suppressions = "report"`](https://heki.koxudaxi.dev/configuration/#reporting-every-inline-suppression), where
+  the comment would be a report.
 - With [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), a quick fix that
   removes the codes of a suppression comment that suppressed nothing, or the whole comment when
   none is left.
@@ -7035,6 +7037,8 @@ a.py:4:30: inline-suppression `# noqa` suppresses heki rules inline
   setting can record its comments and fail only on new ones. With
   [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry of a comment that is gone is an
   error, as other entries that match nothing are.
+- The language server does not offer the `# heki: ignore[CODE]` quick fix while the setting is
+  `"report"`, as the comment it writes would be a report.
 
 
 ---

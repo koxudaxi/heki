@@ -704,3 +704,5 @@ a.py:4:30: inline-suppression `# noqa` suppresses heki rules inline
   setting can record its comments and fail only on new ones. With
   [`report-unused-suppressions`](#unused-suppressions), an entry of a comment that is gone is an
   error, as other entries that match nothing are.
+- The language server does not offer the `# heki: ignore[CODE]` quick fix while the setting is
+  `"report"`, as the comment it writes would be a report.

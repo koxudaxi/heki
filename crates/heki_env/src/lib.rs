@@ -196,6 +196,11 @@ impl LintConfig {
     pub fn unmatched_paths_severity(&self) -> Severity {
         self.unmatched_paths.unwrap_or(Severity::Warning)
     }
+
+    /// Whether `inline-suppressions` is `"report"`.
+    pub fn reports_inline_suppressions(&self) -> bool {
+        self.inline_suppressions.unwrap_or_default() == InlineSuppressions::Report
+    }
 }
 
 /// `lint.unmatched-contract-entries`: how `heki check` reports a contract entry that names no

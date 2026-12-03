@@ -11,11 +11,12 @@
 //!   (`MUT118`) → `quickfix` that is not preferred; size-dependent `OPT` suggestions →
 //!   `refactor.rewrite.heki`; a fix whose result would not parse is withheld.
 //! - Every diagnostic → a `quickfix` appending `# heki: ignore[CODE]` to its line, unless no
-//!   comment fits there (the line ends inside a string or with a `\` continuation).
+//!   comment fits there (the line ends inside a string or with a `\` continuation), or the
+//!   configuration reports every inline suppression (`lint.inline-suppressions`).
 
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, fix_python_source};
-use heki_env::Severity;
+use heki_env::{LintConfig, Severity};
 use heki_rules::project::is_suppression_report;
 use heki_rules::{FileText, RunTexts, find_rule, fixes_unconditionally};
 use std::collections::HashMap;
@@ -212,13 +213,15 @@ fn applies_cleanly(text: &str, fix: &[heki_diagnostics::TextEdit]) -> bool {
 }
 
 /// Code actions for `diags`, the diagnostics of the document touching the requested range
-/// (`touching`), with their converted forms `lsp_diags`.
+/// (`touching`), with their converted forms `lsp_diags`. `lint` is the configuration of the
+/// document's project.
 pub fn code_actions(
     target: &EditTarget<'_>,
     text: &str,
     lines: &LineIndex,
     diags: &[&Diagnostic],
     lsp_diags: &[tower_lsp::lsp_types::Diagnostic],
+    lint: &LintConfig,
 ) -> Vec<CodeAction> {
     let mut out = Vec::new();
     let parsed = heki_ast::parse_module(text).ok();
@@ -264,7 +267,8 @@ pub fn code_actions(
             });
         }
         // A report on a suppression comment is not itself suppressed: its setting turns it off.
-        if on_suppression {
+        // Under `inline-suppressions = "report"` the comment the action writes would be a report.
+        if on_suppression || lint.reports_inline_suppressions() {
             continue;
         }
         let Some(at) = suppression_point(text, lines, parsed.as_ref(), d.line) else {
@@ -363,11 +367,17 @@ mod tests {
                 lines: LineIndex::from_source(text),
             };
             let lsp = diagnostic(d, &own, &RunTexts::new(&|_: &std::path::Path| None));
-            let titles: Vec<String> =
-                code_actions(&target, text, &own.lines, &[d], std::slice::from_ref(&lsp))
-                    .into_iter()
-                    .map(|a| a.title)
-                    .collect();
+            let titles: Vec<String> = code_actions(
+                &target,
+                text,
+                &own.lines,
+                &[d],
+                std::slice::from_ref(&lsp),
+                &LintConfig::default(),
+            )
+            .into_iter()
+            .map(|a| a.title)
+            .collect();
             titles
         };
         assert_eq!(

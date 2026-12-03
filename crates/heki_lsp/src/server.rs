@@ -1273,7 +1273,7 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return Ok(None);
         };
-        let (text, uri, version, hits, texts) = {
+        let (text, uri, version, hits, texts, lint) = {
             let st = lock(&self.state);
             let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
                 return Ok(None);
@@ -1305,7 +1305,18 @@ impl LanguageServer for Backend {
                 }
             }
             let version = st.versioned_edits.then_some(doc.version);
-            (doc.text.clone(), doc.uri.clone(), version, hits, texts)
+            let lint = (owner(&st.folders, &path))
+                .and_then(|o| st.folders[o].workspace.as_ref())
+                .map(|ws| ws.env.cfg.lint.clone())
+                .unwrap_or_default();
+            (
+                doc.text.clone(),
+                doc.uri.clone(),
+                version,
+                hits,
+                texts,
+                lint,
+            )
         };
         if hits.is_empty() {
             return Ok(Some(Vec::new()));
@@ -1324,7 +1335,7 @@ impl LanguageServer for Backend {
                 .collect();
             let target = convert::EditTarget { uri: &uri, version };
             let refs: Vec<_> = hits.iter().collect();
-            convert::code_actions(&target, &own.text, &own.lines, &refs, &lsp)
+            convert::code_actions(&target, &own.text, &own.lines, &refs, &lsp, &lint)
         })
         .await
         .unwrap_or_default();

@@ -165,13 +165,27 @@ impl JsonSchema for Docs {
 /// syntax error to Python too.
 pub const INVALID_SYNTAX: &str = "invalid-syntax";
 
-/// The page of the rule named `slug`; for [`INVALID_SYNTAX`], the section on the files heki checks,
-/// which says how to leave a file out.
+/// The settings that ask for the reports on suppression comments and exempting decorators. Such
+/// a report is of no rule and takes its setting as its name.
+pub mod suppression_settings {
+    pub const REPORT_UNUSED: &str = "report-unused-suppressions";
+    pub const REQUIRE_CODES: &str = "require-suppression-codes";
+    pub const INLINE: &str = "inline-suppressions";
+    pub const EXEMPT_DECORATORS: &str = "exempt-decorators";
+}
+
+/// The page of the rule named `slug`. A report of no rule has the section that describes it
+/// instead: for [`INVALID_SYNTAX`], the section on the files heki checks, which says how to leave
+/// a file out, and for the name of a setting of [`suppression_settings`], the section that lists
+/// the setting.
 pub fn rule_page(slug: &str) -> String {
-    if slug == INVALID_SYNTAX {
-        return Docs::CheckedFiles.url();
+    use suppression_settings::{EXEMPT_DECORATORS, INLINE, REPORT_UNUSED, REQUIRE_CODES};
+    match slug {
+        INVALID_SYNTAX => Docs::CheckedFiles.url(),
+        REPORT_UNUSED | REQUIRE_CODES | INLINE => Docs::Lint.url(),
+        EXEMPT_DECORATORS => Docs::Contracts.url(),
+        _ => format!("{SITE}rules/{slug}/"),
     }
-    format!("{SITE}rules/{slug}/")
 }
 
 /// A file, and a position in it.
