@@ -7994,6 +7994,127 @@ fn changes_below_many_copies_decide_each_copy_once() {
     assert_eq!(found, 5_000 + 1);
 }
 
+/// Two thousand stores of a new object under one key value of a copy, each on a branch of its
+/// own before a change, and one such store before two thousand changes on branches: the uses
+/// that may store between a store and a change are listed once per copy, each block above them
+/// marked once, and each change checks only the stores under its key value.
+#[test]
+fn stores_under_a_key_value_list_the_uses_between_once_per_copy() {
+    // 2,000 branches per function at the full size.
+    let shape = |k: usize| {
+        let branches = 250 * k;
+        let mut lines = vec![
+            "def stores(p: dict[str, dict[str, int]], xs):".to_owned(),
+            "    c = dict(p)".to_owned(),
+            "    for x in xs:".to_owned(),
+        ];
+        for i in 0..branches {
+            lines.push(format!("        if x == {i}:"));
+            lines.push("            c[x] = {}".to_owned());
+        }
+        lines.push("        c[x][\"k\"] = 1".to_owned());
+        lines.extend(
+            [
+                "",
+                "",
+                "def changes(p: dict[str, dict[str, int]], xs):",
+                "    c = dict(p)",
+                "    for x in xs:",
+                "        c[x] = {}",
+            ]
+            .map(str::to_owned),
+        );
+        for i in 0..branches {
+            lines.push(format!("        if x == {i}:"));
+            lines.push(format!("            c[x][\"k\"] = {i}"));
+        }
+        let p = Project::new(&format!("bounds_key_value_stores_{k}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT115\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found: Vec<u64> = check_linear(SCALE, shape)
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT115")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    // Only the change no store dominates is below the copy.
+    assert_eq!(found, vec![4_004]);
+}
+
+/// Two thousand stores of a new object into a copy, each under a key value of its own, then
+/// two thousand changes under other key values: each change looks up the stores under its own
+/// key value, never the stores under the others.
+#[test]
+fn changes_look_up_only_the_stores_under_their_key_value() {
+    // 2,000 stores and 2,000 changes at the full size.
+    let shape = |k: usize| {
+        let stores = 250 * k;
+        let mut lines = vec![
+            "def changes(p: dict[str, dict[str, int]], ks):".to_owned(),
+            "    c = dict(p)".to_owned(),
+        ];
+        lines.extend((0..stores).map(|i| format!("    c[ks[{i}]] = {{}}")));
+        lines.extend((stores..2 * stores).map(|i| format!("    c[ks[{i}]][\"k\"] = 1")));
+        let p = Project::new(&format!("bounds_key_value_lookups_{k}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT115\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(SCALE, shape)
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT115")
+        .count();
+    // No store names the key value of a change.
+    assert_eq!(found, 2_000);
+}
+
+/// A copy given a new object, then 1,400 reads of it, an alias of each, a read of the item of
+/// each, and a write into that item on a branch of its own, before one more change: the objects
+/// read from the copy, at any depth, are walked once for the whole copy, and each block above a
+/// write is marked once.
+#[test]
+fn objects_read_from_a_new_object_are_walked_once_for_all_changes_below_it() {
+    // 1,400 reads, aliases and writes at the full size, the most a function of this shape keeps
+    // its IR for (`MAX_UNITS`).
+    let shape = |k: usize| {
+        let reads = 175 * k;
+        let mut lines = vec![
+            "def below(p: dict[str, dict[str, list[int]]], key, x):".to_owned(),
+            "    c = dict(p)".to_owned(),
+            "    c[key] = {\"rows\": []}".to_owned(),
+        ];
+        for i in 0..reads {
+            lines.push(format!("    r{i} = c[key]"));
+            lines.push(format!("    a{i} = r{i}"));
+            lines.push(format!("    d{i} = a{i}[\"rows\"]"));
+            lines.push(format!("    if x == {i}:"));
+            lines.push(format!("        d{i}.append({i})"));
+        }
+        lines.push("    c[key][\"rows\"].append(x)".to_owned());
+        let p = Project::new(&format!("bounds_below_kills_{k}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT115\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(SCALE, shape)
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT115")
+        .count();
+    // The first write is in the block of the store, with no write before it. Every other change
+    // has a write into an object read from the new object in a block the store dominates.
+    assert_eq!(found, 1_400);
+}
+
 /// A copied class with a chain of two thousand subclasses, copied and changed below the copy in
 /// a thousand functions: the classes a value of it may be are walked once per question, not
 /// once per subclass along each subclass's bases.
