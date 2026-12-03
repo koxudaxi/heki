@@ -22,7 +22,7 @@ pub use blind_spots::{Blind, BlindCall, BlindSpotReach, UnresolvedReason};
 pub mod cache_flow;
 mod callgraph;
 pub mod cancellation;
-pub use callgraph::{HopGap, MustExplainer, MustGap, SiteMust, call_cycle_at, param_change_at};
+pub use callgraph::{HopGap, MustExplainer, MustGap, SiteMust, call_cycle_parts, param_change_at};
 pub mod capacity;
 pub mod code_kind;
 mod paths;
@@ -274,6 +274,10 @@ pub struct ProvidedWay {
     /// The way runs a function on a call cycle ([`EffectSummary::call_cycle`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub call_cycle: bool,
+    /// The function itself is on a call cycle only through the way: every cycle through it runs
+    /// an implementation the way's needs give ([`CallCycle::On`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_call_cycle: bool,
     /// The paths of parameters the way changes ([`EffectSummary::mutated_param_paths`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mutated_param_paths: BTreeMap<u8, BTreeSet<String>>,
@@ -309,7 +313,10 @@ impl ProvidedWay {
     }
 
     fn is_empty(&self) -> bool {
-        self.exec_effects.is_empty() && !self.call_cycle && self.mutated_param_paths.is_empty()
+        self.exec_effects.is_empty()
+            && !self.call_cycle
+            && !self.on_call_cycle
+            && self.mutated_param_paths.is_empty()
     }
 }
 
@@ -2498,6 +2505,14 @@ impl EffectSummary {
     /// it.
     pub fn only_provided(&self, fact: WayFact<'_>) -> bool {
         self.provided_ways().iter().any(|w| w.holds(fact))
+    }
+
+    /// Whether the function is itself on a call cycle ([`CallCycle::On`]) only through
+    /// subclasses' implementations: some way is on one. Unlike a [`WayFact`], no way of it is ever
+    /// dropped for arriving whatever the parameters are: past the limits the function is on a
+    /// cycle with no way.
+    pub fn on_call_cycle_only_provided(&self) -> bool {
+        self.provided_ways().iter().any(|w| w.on_call_cycle)
     }
 
     /// The way of `needs` (sorted, without repeats), added when there is none.
