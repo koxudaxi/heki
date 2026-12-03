@@ -22,7 +22,7 @@ pub use blind_spots::{Blind, BlindCall, BlindSpotReach, UnresolvedReason};
 pub mod cache_flow;
 mod callgraph;
 pub mod cancellation;
-pub use callgraph::{HopGap, MustExplainer, MustGap, SiteMust, call_cycle_at, param_change_at};
+pub use callgraph::{HopGap, MustExplainer, MustGap, SiteMust, call_cycle_parts, param_change_at};
 pub mod capacity;
 pub mod code_kind;
 mod paths;
@@ -274,6 +274,10 @@ pub struct ProvidedWay {
     /// The way runs a function on a call cycle ([`EffectSummary::call_cycle`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub call_cycle: bool,
+    /// The function itself is on a call cycle only through the way: every cycle through it runs
+    /// an implementation the way's needs give ([`CallCycle::On`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_call_cycle: bool,
     /// The paths of parameters the way changes ([`EffectSummary::mutated_param_paths`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mutated_param_paths: BTreeMap<u8, BTreeSet<String>>,
@@ -284,6 +288,7 @@ impl ProvidedWay {
         match fact {
             WayFact::Exec(e) => self.exec_effects.contains_key(&e),
             WayFact::CallCycle => self.call_cycle,
+            WayFact::OnCallCycle => self.on_call_cycle,
             WayFact::ParamPath(p, path) => self
                 .mutated_param_paths
                 .get(&p)
@@ -297,6 +302,7 @@ impl ProvidedWay {
                 self.exec_effects.remove(&e);
             }
             WayFact::CallCycle => self.call_cycle = false,
+            WayFact::OnCallCycle => self.on_call_cycle = false,
             WayFact::ParamPath(p, path) => {
                 if let Some(paths) = self.mutated_param_paths.get_mut(&p) {
                     paths.remove(path);
@@ -309,7 +315,10 @@ impl ProvidedWay {
     }
 
     fn is_empty(&self) -> bool {
-        self.exec_effects.is_empty() && !self.call_cycle && self.mutated_param_paths.is_empty()
+        self.exec_effects.is_empty()
+            && !self.call_cycle
+            && !self.on_call_cycle
+            && self.mutated_param_paths.is_empty()
     }
 }
 
@@ -318,6 +327,8 @@ impl ProvidedWay {
 pub enum WayFact<'a> {
     Exec(ExecEffectKind),
     CallCycle,
+    /// The function is itself on a call cycle ([`CallCycle::On`]).
+    OnCallCycle,
     /// A parameter and a path of [`EffectSummary::mutated_param_paths`].
     ParamPath(u8, &'a str),
 }

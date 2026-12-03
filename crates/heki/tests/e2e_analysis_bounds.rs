@@ -6678,6 +6678,54 @@ fn many_try_statements_into_one_cycle_are_decided_once_each() {
     assert_eq!(found, n);
 }
 
+/// A ring of two thousand base classes, each with a subclass whose override of the method the
+/// base method calls on `self` goes on to the next base method, and a handler calling each base
+/// method on its subclass: every member is on the cycle only through the overrides, and the
+/// ways each member comes back to itself are looked for within visits proportional to the calls
+/// of the cycle, past which a member is on it whatever its parameters are.
+#[test]
+fn members_of_a_ring_the_overrides_close_are_decided_within_a_budget() {
+    let n = 2_000;
+    let found = check_past_budgets(n, &["call_cycle_members"], |n| {
+        let mut lines = Vec::new();
+        for k in 0..n {
+            lines.extend([
+                format!("class B{k}:"),
+                "    def run(self, key):".to_owned(),
+                "        return self.step(key)".to_owned(),
+                String::new(),
+                "    def step(self, key):".to_owned(),
+                "        return key".to_owned(),
+                String::new(),
+                String::new(),
+                format!("class S{k}(B{k}):"),
+                "    def step(self, key):".to_owned(),
+                format!("        return nxt{k}(self.peer, key)"),
+                String::new(),
+                String::new(),
+                format!("def nxt{k}(x: B{}, key):", (k + 1) % n),
+                "    return x.run(key)".to_owned(),
+                String::new(),
+                String::new(),
+                format!("def call{k}(s: S{k}, key):"),
+                "    try:".to_owned(),
+                "        return s.run(key)".to_owned(),
+                "    except RecursionError:".to_owned(),
+                "        return None".to_owned(),
+                String::new(),
+                String::new(),
+            ]);
+        }
+        eff114_project(
+            "bounds_ring_closed_by_overrides",
+            n,
+            &(lines.join("\n") + "\n"),
+        )
+    });
+    let reported = found.iter().filter(|d| d["rule_code"] == "EFF114").count();
+    assert_eq!(reported, n);
+}
+
 /// A call cycle through four thousand functions, each calling the next inside a `try`: the cycle
 /// is found once, by the components of the propagation.
 #[test]

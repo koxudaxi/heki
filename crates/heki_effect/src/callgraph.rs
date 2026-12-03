@@ -21,6 +21,7 @@ use crate::{
     WayFact, WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
+use heki_ir::walk::Budget;
 use heki_kb::ExecEffectKind;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -190,7 +191,7 @@ pub(crate) fn propagate_with_budget(
     let on_cycle = if index.opt_in.call_cycles {
         on_call_cycles(index, &out, &nodes, &pos)
     } else {
-        vec![false; nodes.len()]
+        vec![Membership::Off; nodes.len()]
     };
 
     for scc in tarjan_scc(nodes.len(), &succ) {
@@ -208,7 +209,7 @@ pub(crate) fn propagate_with_budget(
                 break;
             }
             let in_scc = |k: &FuncKey| pos.get(k).is_some_and(|j| members.contains(j));
-            let new = recompute(index, &out, &nodes[i], &in_scc, on_cycle[i]);
+            let new = recompute(index, &out, &nodes[i], &in_scc, &on_cycle[i]);
             let fresh = Resolver {
                 index,
                 in_scc: &in_scc,
@@ -275,6 +276,19 @@ fn store_fresh_return(index: &mut ProjectIndex, func: &FuncKey, fact: Option<Fre
     }
 }
 
+/// Whether a propagation node is on a call cycle ([`on_call_cycles`]).
+#[derive(Clone)]
+enum Membership {
+    Off,
+    On,
+    /// Only when its parameters are instances of the classes of one of these sets of needs:
+    /// every cycle through it runs an implementation a subclass gives a call on a parameter.
+    OnWhen(Vec<Vec<Need>>),
+}
+
+/// The calls a propagation node makes to nodes, each with its site and callee binding.
+type CycleCalls<'i> = Vec<Vec<(usize, &'i CallSite, &'i BoundCallee)>>;
+
 /// The propagation nodes on a call cycle ([`CallCycle`]): the members of the components, over
 /// the calls whose targets are every implementation they can run ([`CallSite::complete`]) and
 /// whose callee's body runs on the caller's stack ([`body_runs_on_stack`]), of more than one
@@ -283,13 +297,18 @@ fn store_fresh_return(index: &mut ProjectIndex, func: &FuncKey, fact: Option<Fre
 /// there is what heki does not know. A cycle lies within the region a propagation recomputes:
 /// the region holds every function sharing a cycle with an edited one, and every caller of a
 /// changed one, each member of its cycle included.
+///
+/// A member is on a cycle whatever its parameters are when a cycle through it calls no
+/// subclass's implementation chosen by the class of a parameter ([`CallSite::provider`]).
+/// Otherwise it is on one only under the needs of its ways back to itself ([`returns_to`]), as a
+/// caller takes a callee's facts ([`arrival_of`]).
 fn on_call_cycles(
     index: &ProjectIndex,
     out: &OutSites,
     nodes: &[FuncKey],
     pos: &FxHashMap<&FuncKey, usize>,
-) -> Vec<bool> {
-    let mut succ: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+) -> Vec<Membership> {
+    let mut calls: CycleCalls<'_> = vec![Vec::new(); nodes.len()];
     for (i, f) in nodes.iter().enumerate() {
         for (path, si) in out.get(f).into_iter().flatten() {
             let site = &index.files[path].call_sites[*si];
@@ -298,23 +317,154 @@ fn on_call_cycles(
                     .summary(&c.callee)
                     .is_some_and(|callee| body_runs_on_stack(site, callee));
                 if let (true, Some(&j)) = (runs && site.complete, pos.get(&c.callee)) {
-                    succ[i].push(j);
+                    calls[i].push((j, site, c));
                 }
             }
         }
     }
-    let mut on_cycle = vec![false; nodes.len()];
+    let targets = |provided: bool| -> Vec<Vec<usize>> {
+        (calls.iter())
+            .map(|out| {
+                let mut to: Vec<usize> = (out.iter())
+                    .filter(|(_, site, bc)| provided || site.provider(bc).is_none())
+                    .map(|(j, ..)| *j)
+                    .collect();
+                to.sort_unstable();
+                to.dedup();
+                to
+            })
+            .collect()
+    };
+    let cycles = |succ: &[Vec<usize>]| {
+        let mut on = vec![false; succ.len()];
+        for component in tarjan_scc(succ.len(), succ) {
+            if let [only] = component[..]
+                && !succ[only].contains(&only)
+            {
+                continue;
+            }
+            for i in component {
+                on[i] = true;
+            }
+        }
+        on
+    };
+    let succ = targets(true);
+    let unconditional = cycles(&targets(false));
+    let mut membership = vec![Membership::Off; nodes.len()];
     for component in tarjan_scc(nodes.len(), &succ) {
         if let [only] = component[..]
             && !succ[only].contains(&only)
         {
             continue;
         }
-        for i in component {
-            on_cycle[i] = true;
+        // Nodes are sorted by key, so a region of the language server holding the component
+        // visits its members and calls in the order `heki check` does.
+        let mut component = component;
+        component.sort_unstable();
+        let mut callers: FxHashMap<usize, Vec<(usize, &CallSite, &BoundCallee)>> =
+            FxHashMap::default();
+        let local: FxHashSet<usize> = component.iter().copied().collect();
+        for &g in &component {
+            for &(j, site, bc) in &calls[g] {
+                if local.contains(&j) {
+                    callers.entry(j).or_default().push((g, site, bc));
+                }
+            }
+        }
+        let budget = Budget::of_graph(
+            "call_cycle_members",
+            callers.values().map(Vec::len).sum::<usize>(),
+        );
+        for &f in &component {
+            membership[f] = if unconditional[f] {
+                Membership::On
+            } else {
+                returns_to(index, nodes, &callers, f, &budget)
+            };
         }
     }
-    on_cycle
+    membership
+}
+
+/// Under which needs the member `f` of a component of call cycles, whose calls `callers` lists
+/// by callee, is on a cycle: the ways its calls come back to it, each as its caller takes the
+/// callee's facts ([`arrival_of`]), joined like [`EffectSummary::add_provided_fact`] (past
+/// [`PROVIDED_LIMIT`] ways, or a way past [`PROVIDED_CHAIN_LIMIT`] needs, whatever the
+/// parameters are). Each call looked at takes a step of `budget`, the component's: past it the
+/// member is on a cycle whatever its parameters are.
+fn returns_to(
+    index: &ProjectIndex,
+    nodes: &[FuncKey],
+    callers: &FxHashMap<usize, Vec<(usize, &CallSite, &BoundCallee)>>,
+    f: usize,
+    budget: &Budget,
+) -> Membership {
+    let mut back: FxHashMap<usize, Arrival<()>> = FxHashMap::default();
+    let mut queue: Vec<usize> = vec![f];
+    while let Some(h) = queue.pop() {
+        let Some(callee) = index.summary(&nodes[h]) else {
+            continue;
+        };
+        // A call of `f` itself has come back, whatever ways `f` comes back by.
+        let (unconditional, ways) = match back.get(&h) {
+            _ if h == f => (Some(()), Vec::new()),
+            Some(Arrival::Always(())) => (Some(()), Vec::new()),
+            Some(Arrival::Provided(ways)) => (None, ways.iter().map(|(n, ())| n.clone()).collect()),
+            Some(Arrival::Never) | None => continue,
+        };
+        for &(g, site, bc) in callers.get(&h).into_iter().flatten() {
+            if !budget.take(1) {
+                return Membership::On;
+            }
+            let ways = ways.iter().map(|n| (n.as_slice(), ()));
+            let arrival = arrival_of(unconditional, ways, |(), ()| false, callee, site, bc);
+            if join_way_back(back.entry(g).or_insert(Arrival::Never), arrival) && g != f {
+                queue.push(g);
+            }
+        }
+    }
+    match back.remove(&f) {
+        Some(Arrival::Always(())) => Membership::On,
+        Some(Arrival::Provided(ways)) => {
+            Membership::OnWhen(ways.into_iter().map(|(needs, ())| needs).collect())
+        }
+        Some(Arrival::Never) | None => Membership::Off,
+    }
+}
+
+/// Join `more` into `into`, the ways a node comes back to a member of its cycle
+/// ([`returns_to`]): whether `into` changed.
+fn join_way_back(into: &mut Arrival<()>, more: Arrival<()>) -> bool {
+    match (&mut *into, more) {
+        (_, Arrival::Never) | (Arrival::Always(()), _) => false,
+        (_, Arrival::Always(())) => {
+            *into = Arrival::Always(());
+            true
+        }
+        (Arrival::Never, Arrival::Provided(ways)) => {
+            *into = Arrival::Provided(Vec::new());
+            join_way_back(into, Arrival::Provided(ways));
+            true
+        }
+        (Arrival::Provided(kept), Arrival::Provided(ways)) => {
+            let mut changed = false;
+            for way in ways {
+                if !kept.contains(&way) {
+                    kept.push(way);
+                    changed = true;
+                }
+            }
+            if kept.len() > PROVIDED_LIMIT
+                || kept
+                    .iter()
+                    .any(|(needs, ())| needs.len() > PROVIDED_CHAIN_LIMIT)
+            {
+                *into = Arrival::Always(());
+            }
+            changed
+        }
+    }
 }
 
 /// Whether the callee's body runs on the caller's stack at `site`: called there (not a
@@ -330,20 +480,29 @@ fn body_runs_on_stack(site: &CallSite, callee: &EffectSummary) -> bool {
 }
 
 /// Final summary of `func` = its local facts joined with every outgoing edge's transfer;
-/// `on_cycle`: `func` is on a call cycle ([`on_call_cycles`]).
+/// `on_cycle`: whether `func` is on a call cycle ([`on_call_cycles`]).
 fn recompute(
     index: &ProjectIndex,
     out: &FxHashMap<FuncKey, Vec<(PathBuf, usize)>>,
     func: &FuncKey,
     in_scc: &dyn Fn(&FuncKey) -> bool,
-    on_cycle: bool,
+    on_cycle: &Membership,
 ) -> EffectSummary {
     let path = &index.func_files[func];
     let file = &index.files[path];
     let local = &file.local_functions[func];
     let mut s = EffectSummary::clone(local);
-    if on_cycle {
-        s.call_cycle = Some(CallCycle::On);
+    match on_cycle {
+        Membership::Off => {}
+        Membership::On => s.call_cycle = Some(CallCycle::On),
+        Membership::OnWhen(ways) => {
+            s.call_cycle = Some(CallCycle::On);
+            for needs in ways {
+                let way = s.provided_way_mut(needs);
+                way.call_cycle = true;
+                way.on_call_cycle = true;
+            }
+        }
     }
     index.param_capacities.realize(local, &mut s);
     s.sync_driven_only = file
@@ -2297,19 +2456,63 @@ fn plain_arrival(
     arrival_of(unconditional, ways, |(), ()| false, callee, site, bc)
 }
 
-/// Whether the call cycle `facts` (of `callee`, or of iterating its result) reach arrives at
-/// the caller through `bc` at `site` (`EFF114`).
-pub fn call_cycle_at(
+/// The parts of `facts` (of `callee`, or of iterating its result) that hold a call cycle and
+/// arrive at the caller through `bc` at `site` (`EFF114`), each with what it holds and the needs
+/// it arrives under ([`part_needs_at`]): the part `facts` hold whatever the callee's parameters
+/// are (`None`), then each way by its index in [`EffectSummary::provided_ways`].
+pub fn call_cycle_parts(
     facts: &EffectSummary,
     callee: &EffectSummary,
     site: &CallSite,
     bc: &BoundCallee,
-) -> bool {
-    facts.call_cycle.is_some()
-        && !matches!(
-            plain_arrival(facts, callee, WayFact::CallCycle, site, bc),
-            Arrival::Never
-        )
+) -> Vec<(Option<usize>, CallCycle, Vec<Need>)> {
+    let Some(cycle) = facts.call_cycle else {
+        return Vec::new();
+    };
+    let on = cycle == CallCycle::On;
+    let own_on = on && !facts.only_provided(WayFact::OnCallCycle);
+    let own = (own_on || !facts.only_provided(WayFact::CallCycle))
+        .then_some((None, own_on, None))
+        .into_iter();
+    let ways = (facts.provided_ways().iter().enumerate())
+        .filter(|(_, w)| w.call_cycle || w.on_call_cycle)
+        .map(|(i, w)| (Some(i), w.on_call_cycle, Some(w.needs.as_slice())));
+    own.chain(ways)
+        .filter_map(|(part, on, needs)| {
+            let level = if on {
+                CallCycle::On
+            } else {
+                CallCycle::Reaches
+            };
+            Some((part, level, part_needs_at(needs, callee, site, bc)?))
+        })
+        .collect()
+}
+
+/// The needs, in the caller's terms, under which a part of a callee's facts arrives through `bc`
+/// at `site`, as a way of the caller records it ([`arrival_of`]): `None` when the call cannot
+/// take it, empty when it arrives whatever the caller's parameters are. `needs` is the way's,
+/// `None` for the part the callee has whatever its parameters are.
+fn part_needs_at(
+    needs: Option<&[Need]>,
+    callee: &EffectSummary,
+    site: &CallSite,
+    bc: &BoundCallee,
+) -> Option<Vec<Need>> {
+    let mut out = match needs {
+        Some(needs) => needs_at_call(needs, bound_receiver(site, callee), bc)?,
+        None => Vec::new(),
+    };
+    out.extend(site.provider(bc));
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
+/// The class of the receiver `site` binds to the callee's `self`, when it binds one.
+fn bound_receiver<'s>(site: &'s CallSite, callee: &EffectSummary) -> Option<&'s ClassLine> {
+    site.receiver()
+        .filter(|_| site.binds_recv && callee.binds_self())
 }
 
 /// Whether the change of the callee's parameter `p` at `path` that `facts` (of `callee`, or of
@@ -2356,9 +2559,7 @@ pub(crate) fn arrival_of<'w, T: Copy>(
     if let Some(by) = unconditional {
         return runs_with_callee(by);
     }
-    let receiver = site
-        .receiver()
-        .filter(|_| site.binds_recv && callee.binds_self());
+    let receiver = bound_receiver(site, callee);
     let mut always: Option<T> = None;
     let mut forwarded = Vec::new();
     for (needs, by) in ways {

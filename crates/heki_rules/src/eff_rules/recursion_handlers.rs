@@ -25,8 +25,8 @@ use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::resolve_inst;
 use heki_effect::{
-    CallCycle, CallSite, Callee, Facts, FuncKey, ProjectDecls, Runner, SiteRole, TypeCtx, Val,
-    call_cycle_at,
+    CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, Runner, SiteRole, TypeCtx,
+    Val, WayFact, call_cycle_parts,
 };
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{
@@ -187,11 +187,13 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
             }
             let chain = match witness.cycle {
                 CallCycle::On => None,
-                CallCycle::Reaches => match chains.below(cx, &budget, witness.callee) {
-                    Answer::Known(chain) => chain,
-                    // The walk down to the cycle spent the function's budget.
-                    Answer::Open => continue,
-                },
+                CallCycle::Reaches => {
+                    match chains.below(cx, &budget, (witness.callee, witness.part)) {
+                        Answer::Known(chain) => chain,
+                        // The walk down to the cycle spent the function's budget.
+                        Answer::Open => continue,
+                    }
+                }
             };
             let finding = Finding {
                 clause,
@@ -465,13 +467,22 @@ fn header_span(f: &IrFunction, clause: &Clause<'_>) -> Span {
     Span { start, end }
 }
 
-/// A call in the `try` body that runs a call cycle: the site, the callee, and its fact.
+/// A call in the `try` body that runs a call cycle: the site, the callee, its fact, and the part
+/// of the callee's facts the call takes ([`Step`]).
 #[derive(Clone, Copy)]
 struct Witness<'a> {
     site: &'a CallSite,
     callee: &'a FuncKey,
     cycle: CallCycle,
+    part: Option<usize>,
 }
+
+/// A function a chain runs, and the part of its facts the chain takes there: the facts it has
+/// whatever its parameters are (`None`), or its way of that index
+/// ([`heki_effect::EffectSummary::provided_ways`]). A way's facts arrive only when the
+/// parameters are instances of the subclasses it needs, so the chain below goes on through a
+/// call bringing the way's needs, never through a call whose override the receiver cannot run.
+type Step<'a> = (&'a FuncKey, Option<usize>);
 
 /// The call of a `try` body (`body_blocks`, [`Handlers::try_bodies`]) that runs a function on a
 /// call cycle on the function's stack: the first, in block order, of a function on the cycle,
@@ -497,31 +508,48 @@ fn cycle_in_try_body<'a>(
 }
 
 /// A project callee of `site` whose facts that run during the call reach a call cycle: one on
-/// the cycle first.
+/// the cycle first, and the part the callee has whatever its parameters are before a way.
 fn cycle_at<'a>(cx: &CheckContext<'a>, site: &'a CallSite) -> Option<Witness<'a>> {
+    arrivals(cx, site)
+        .into_iter()
+        .map(|(w, _)| w)
+        .max_by_key(|w| (w.cycle, w.part.is_none()))
+}
+
+/// The parts of the facts of `site`'s project callees that run during the call and reach a call
+/// cycle, each with the needs, in the caller's terms, it arrives under
+/// ([`call_cycle_parts`]).
+fn arrivals<'a>(cx: &CheckContext<'a>, site: &'a CallSite) -> Vec<(Witness<'a>, Vec<Need>)> {
     if site.runner == Runner::Worker {
-        return None;
+        return Vec::new();
     }
-    site.project_callees()
-        .iter()
-        .filter_map(|bc| {
-            let callee = cx.index.summary(&bc.callee)?;
-            let delivery = cx.index.delivery(site, callee)?;
-            if delivery.into != Facts::Body {
-                return None;
-            }
-            let facts = callee.facts(delivery.from)?;
-            // A cycle only an override the receiver cannot run reaches is not reached here.
-            let cycle = facts
-                .call_cycle
-                .filter(|_| call_cycle_at(facts, callee, site, bc))?;
-            Some(Witness {
+    let mut out = Vec::new();
+    for bc in site.project_callees() {
+        let Some(callee) = cx.index.summary(&bc.callee) else {
+            continue;
+        };
+        let Some(delivery) = cx.index.delivery(site, callee) else {
+            continue;
+        };
+        if delivery.into != Facts::Body {
+            continue;
+        }
+        let Some(facts) = callee.facts(delivery.from) else {
+            continue;
+        };
+        // The ways of what iterating a plain function's result runs are not its body's.
+        let body_ways = std::ptr::eq(facts, callee);
+        for (part, cycle, needs) in call_cycle_parts(facts, callee, site, bc) {
+            let witness = Witness {
                 site,
                 callee: &bc.callee,
                 cycle,
-            })
-        })
-        .max_by_key(|w| w.cycle)
+                part: part.filter(|_| body_ways),
+            };
+            out.push((witness, needs));
+        }
+    }
+    out
 }
 
 /// The first call from a function down to a function on a call cycle, run on its stack (none
@@ -540,23 +568,23 @@ struct Chain<'a> {
 }
 
 /// The chains below the calls one module's check reports: the call sites of each file a chain
-/// enters, indexed by caller once, and each function's first call down to a call cycle
-/// ([`Hop`]), decided once for all the chains through it (`None`: its calls reach none).
+/// enters, indexed by caller once, and each step's first call down to a call cycle ([`Hop`]),
+/// decided once for all the chains through it (`None`: its calls reach none).
 #[derive(Default)]
 struct CycleChains<'a> {
     sites: FxHashMap<&'a Path, FxHashMap<&'a FuncKey, Vec<&'a CallSite>>>,
-    hops: FxHashMap<&'a FuncKey, Option<Hop<'a>>>,
+    hops: FxHashMap<Step<'a>, Option<Hop<'a>>>,
 }
 
 impl<'a> CycleChains<'a> {
-    /// The chain from `callee`, a function reaching a call cycle, down to a function on it
-    /// (`None` when its calls reach none: the cycle is reached through what iterating its
-    /// result runs). Open when the walk spends `budget`, the reporting function's.
+    /// The chain from `callee`, a step reaching a call cycle, down to a function on it (`None`
+    /// when its calls reach none: the cycle is reached through what iterating its result runs).
+    /// Open when the walk spends `budget`, the reporting function's.
     fn below(
         &mut self,
         cx: &CheckContext<'a>,
         budget: &Budget,
-        callee: &'a FuncKey,
+        callee: Step<'a>,
     ) -> Answer<Option<Chain<'a>>> {
         self.decide(cx, budget, callee).map(|first| {
             let first = first?;
@@ -566,10 +594,10 @@ impl<'a> CycleChains<'a> {
                 && calls.len() < MAX_LISTED_CALLS
             {
                 calls.push(w);
-                // Each function on a decided chain has its own hop decided.
+                // Each step on a decided chain has its own hop decided.
                 call = self
                     .hops
-                    .get(w.callee)
+                    .get(&(w.callee, w.part))
                     .copied()
                     .flatten()
                     .and_then(|h| h.call);
@@ -582,45 +610,56 @@ impl<'a> CycleChains<'a> {
     }
 
     /// The hop of `start`, from a walk down its calls that ends at a function on a call cycle or
-    /// at one whose hop an earlier walk decided: the functions on the way take the hop to the
-    /// next one. A walk ending at neither decides that no function it visited reaches a cycle.
+    /// at a step whose hop an earlier walk decided: the steps on the way take the hop to the next
+    /// one. A walk ending at neither decides that no step it visited reaches a cycle.
     fn decide(
         &mut self,
         cx: &CheckContext<'a>,
         budget: &Budget,
-        start: &'a FuncKey,
+        start: Step<'a>,
     ) -> Answer<Option<Hop<'a>>> {
-        if let Some(hop) = self.hops.get(start) {
+        if let Some(hop) = self.hops.get(&start) {
             return Answer::Known(*hop);
         }
-        let mut reached_by: FxHashMap<&'a FuncKey, Witness<'a>> = FxHashMap::default();
-        let mut visited: Vec<&'a FuncKey> = Vec::new();
+        let mut reached_by: FxHashMap<Step<'a>, (Step<'a>, Witness<'a>)> = FxHashMap::default();
+        let mut visited: Vec<Step<'a>> = Vec::new();
         let (sites, hops) = (&mut self.sites, &self.hops);
         let found = reach(
             budget,
             [start],
-            |k: &'a FuncKey, next| {
+            |step: Step<'a>, next| {
+                let (k, _) = step;
                 let own = cx
                     .index
                     .file_of(k)
                     .and_then(|path| sites_by_caller(cx, sites, path).get(k));
-                for w in own
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|site| cycle_at(cx, site))
-                {
-                    if w.callee != start && !reached_by.contains_key(w.callee) {
-                        next.push(w.callee);
-                        reached_by.insert(w.callee, w);
+                let calls: Vec<(Witness<'a>, Vec<Need>)> = (own.into_iter().flatten())
+                    .flat_map(|site| {
+                        // The one [`cycle_at`] picks at a site first.
+                        let mut at = arrivals(cx, site);
+                        at.reverse();
+                        at.sort_by_key(|(w, _)| std::cmp::Reverse((w.cycle, w.part.is_none())));
+                        at
+                    })
+                    .collect();
+                let wanted = way_needs(cx, step);
+                // Past the limits of the ways, a part holds what any of its calls brings.
+                let joined = calls.iter().any(|(_, needs)| needs == wanted);
+                for (w, needs) in calls {
+                    let to = (w.callee, w.part);
+                    if (!joined || needs == wanted) && to != start && !reached_by.contains_key(&to)
+                    {
+                        next.push(to);
+                        reached_by.insert(to, (step, w));
                     }
                 }
             },
-            |k| {
-                visited.push(k);
-                match hops.get(k) {
-                    Some(Some(hop)) => Visit::Stop((k, hop.member)),
+            |step| {
+                visited.push(step);
+                match hops.get(&step) {
+                    Some(Some(hop)) => Visit::Stop((step, hop.member)),
                     Some(None) => Visit::Prune,
-                    None if on_call_cycle(cx, k) => Visit::Stop((k, k)),
+                    None if on_call_cycle(cx, step) => Visit::Stop((step, step.0)),
                     None => Visit::Expand,
                 }
             },
@@ -628,8 +667,8 @@ impl<'a> CycleChains<'a> {
         match found {
             Answer::Open => Answer::Open,
             Answer::Known(None) => {
-                for k in visited {
-                    self.hops.insert(k, None);
+                for step in visited {
+                    self.hops.insert(step, None);
                 }
                 Answer::Known(None)
             }
@@ -638,18 +677,25 @@ impl<'a> CycleChains<'a> {
                     .entry(end)
                     .or_insert(Some(Hop { call: None, member }));
                 let mut at = end;
-                while let Some(w) = reached_by.remove(at) {
-                    at = &w.site.caller;
+                while let Some((from, w)) = reached_by.remove(&at) {
+                    at = from;
                     let hop = Hop {
                         call: Some(w),
                         member,
                     };
                     self.hops.insert(at, Some(hop));
                 }
-                Answer::Known(self.hops[start])
+                Answer::Known(self.hops[&start])
             }
         }
     }
+}
+
+/// The needs of the part of a function's facts `step` takes, in its own terms: none for the
+/// facts it has whatever its parameters are.
+fn way_needs<'a>(cx: &CheckContext<'a>, (k, part): Step<'a>) -> &'a [Need] {
+    part.and_then(|i| cx.index.summary(k)?.provided_ways().get(i))
+        .map_or(&[], |w| w.needs.as_slice())
 }
 
 /// The call sites of the file at `path`, by caller, indexed the first time a chain enters it.
@@ -667,11 +713,16 @@ fn sites_by_caller<'s, 'a>(
     })
 }
 
-/// Whether the function `k` is on a call cycle.
-fn on_call_cycle(cx: &CheckContext<'_>, k: &FuncKey) -> bool {
-    cx.index
-        .summary(k)
-        .is_some_and(|s| s.call_cycle == Some(CallCycle::On))
+/// Whether the function of `step` is on a call cycle: whatever its parameters are, or through
+/// the way the step takes.
+fn on_call_cycle(cx: &CheckContext<'_>, (k, part): Step<'_>) -> bool {
+    cx.index.summary(k).is_some_and(|s| {
+        s.call_cycle == Some(CallCycle::On)
+            && (!s.only_provided(WayFact::OnCallCycle)
+                || part
+                    .and_then(|i| s.provided_ways().get(i))
+                    .is_some_and(|w| w.on_call_cycle))
+    })
 }
 
 /// Whether the call at `site` never returns normally: each of its project callees, at least one,

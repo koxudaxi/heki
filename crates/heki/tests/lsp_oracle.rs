@@ -3611,12 +3611,15 @@ const SO_BASE: &str = "class Base:\n    def run(self, key):\n        return self
 const SO_DEEP: &str = "from pkg.so_base import Base\n\n\nclass Deep(Base):\n    def _load(self, key):\n        return self._load(key[1:]) if key else key\n";
 const SO_PLAIN: &str = "from pkg.so_base import Base\n\n\nclass Plain(Base):\n    def go(self, key):\n        try:\n            return self.run(key)\n        except RecursionError:\n            return None\n";
 const SO_SUB: &str = "from pkg.so_plain import Plain\n\n\nclass Sub(Plain):\n    def _load(self, key):\n        return self._load(key[1:]) if key else key\n";
+const SO_LOOP: &str = "from pkg.so_base import Base\n\n\nclass Loop(Base):\n    def _load(self, key):\n        return self.run(key[1:]) if key else key\n";
+const SO_SUB_LOOP: &str = "from pkg.so_plain import Plain\n\n\nclass SubLoop(Plain):\n    def _load(self, key):\n        return self.run(key[1:]) if key else key\n";
 
 /// A base method calling a method on `self` reaches each subclass's override of it, and a call
 /// cycle only one subclass's override closes reaches the callers whose receiver can be that
 /// subclass (`EffectSummary::provided`). A subclass of the caller's class added in another
 /// module closes a second cycle: the base method still reaches a cycle, by another way, and the
-/// caller now reaches it.
+/// caller now reaches it. An override calling the base method back puts the base method on a
+/// cycle only for a receiver of that subclass (`ProvidedWay::on_call_cycle`).
 fn steps_override_cycles() -> Vec<Step> {
     vec![
         Step::new(
@@ -3636,6 +3639,21 @@ fn steps_override_cycles() -> Vec<Step> {
         Step::new(
             "the subclass is deleted",
             vec![Action::Delete("pkg/so_sub.py")],
+        )
+        .absent(&[("pkg/so_plain.py", "EFF114")]),
+        Step::new(
+            "another subclass's override calls the base method back",
+            vec![Action::Create("pkg/so_loop.py", SO_LOOP.to_owned())],
+        )
+        .absent(&[("pkg/so_plain.py", "EFF114")]),
+        Step::new(
+            "a subclass of the caller's class calls the base method back",
+            vec![Action::Create("pkg/so_sub_loop.py", SO_SUB_LOOP.to_owned())],
+        )
+        .present(&[("pkg/so_plain.py", "EFF114")]),
+        Step::new(
+            "the subclass calling the base method back is deleted",
+            vec![Action::Delete("pkg/so_sub_loop.py")],
         )
         .absent(&[("pkg/so_plain.py", "EFF114")]),
     ]
