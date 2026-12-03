@@ -21,9 +21,9 @@ binds again. A class holds it in an attribute when its own code puts it there:
 
 - the default of a field of a stdlib `@dataclass` whose generated `__init__` stores it (`init`
   left on, no `__init__` of the class's own, and the field not declared `init=False`):
-  `default: object = MISSING`, `default: object = field(default=MISSING)`;
+  `default: object = MISSING`, `default: object = field(default=MISSING)`.
 - a store in a method: `self.default = MISSING`, or `self.default = default` of a parameter
-  declared `default=MISSING`;
+  declared `default=MISSING`.
 - the default of a public field of a class whose base the catalog describes as keeping a
   hashable default as the object itself (`pydantic.BaseModel`), when nothing may validate the
   default (no `validate_default` in the field's annotation, and no `model_config` or `Config`
@@ -32,7 +32,7 @@ binds again. A class holds it in an attribute when its own code puts it there:
 
 The test is a comparison with `is` or `is not` in any function of the project, on an object
 whose class heki knows (as for `MUT203`). The deep copy is a call of `copy.deepcopy` with one
-argument, of an object of the class or of a subclass; the report is at that call, with the tests
+argument, of an object of the class or of a subclass. The report is at that call, with the tests
 as related locations, so one new deep copy is one new diagnostic under a Ratchet baseline.
 
 A deep copy also copies what the object holds in its attributes. An instance of the class held
@@ -45,13 +45,13 @@ followed.
 It does not report:
 
 - a sentinel that copies as itself (`sentinel("MISSING")`: the builtin from Python 3.15, or
-  `typing_extensions.sentinel`, also through `import typing_extensions as te`; an instance of a
-  class with `__deepcopy__`), or any other value bound to the name;
+  `typing_extensions.sentinel`, also through `import typing_extensions as te`. An instance of a
+  class with `__deepcopy__`), or any other value bound to the name.
 - a sentinel only used as a parameter default or a `dict.get` default, never stored on an
-  instance;
+  instance.
 - a class whose own code (or a base's) decides how it is copied: `__deepcopy__`, `__reduce__`,
-  `__reduce_ex__`, `__getstate__`, `__setstate__`, or a `copyreg` registration;
-- a `copy.deepcopy` call given a `memo` (a `__deepcopy__` passing its memo on);
+  `__reduce_ex__`, `__getstate__`, `__setstate__`, or a `copyreg` registration.
+- a `copy.deepcopy` call given a `memo` (a `__deepcopy__` passing its memo on).
 - comparisons with `==`, and `pickle`, whose copy is made where it is loaded.
 
 ## What a report states
@@ -68,7 +68,7 @@ Its premises:
 - **Held by the class**: `S` is the default of a field that the `__init__` a stdlib dataclass
   generates stores, a method of `C` stores `S` in `self.a` (or a parameter whose default is
   `S`), or `S` is the default of a public field and a base of `C` keeps hashable defaults as
-  they are (R3) with nothing that may validate the default; the store runs no property,
+  they are (R3) with nothing that may validate the default. The store runs no property,
   `__setattr__`, or metaclass of the project.
   Open for the default of a field under another base outside the project, or of a dataclass
   with an `__init__` of its own, which may or may not store it.
@@ -122,7 +122,7 @@ Use instead:
 MISSING = sentinel("MISSING")  # copies as itself
 ```
 
-`sentinel` (PEP 661) is a builtin from Python 3.15; for an older target, import it from
+`sentinel` (PEP 661) is a builtin from Python 3.15. For an older target, import it from
 `typing_extensions` 4.16.0 or later (`from typing_extensions import sentinel`). The help of a
 report names the one the [target version](../scope.md#the-target-python-version) has.
 `typing_extensions` 4.14 and 4.15 spell it `Sentinel`, and `copy.deepcopy` of one of those raises
@@ -135,13 +135,13 @@ give it the name it is bound to.
 - A sentinel bound in a class body, or under another name (`MISSING = UNDEFINED`), is not
   recognized.
 - A deep copy or a test in the body of a class defined at module level (`class Defaults:
-  SPEC = copy.deepcopy(...)`) is not seen; one in a class defined in a function is.
+  SPEC = copy.deepcopy(...)`) is not seen. One in a class defined in a function is.
 
 ## Fix safety
 When the target version is Python 3.15 or later and the file of the report binds the sentinel,
 the report has an unsafe fix: it replaces the `object()` call with `sentinel("NAME")`, `NAME`
 being the name the sentinel is bound to, and needs no import. `heki check --fix` alone never
-applies it; `--fix --unsafe-fixes` does (`--diff --unsafe-fixes` shows it), and the language
+applies it. `--fix --unsafe-fixes` does (`--diff --unsafe-fixes` shows it), and the language
 server offers it as a quick fix. It is unsafe because the object changes: its type is `sentinel`
 instead of `object`, its repr is `NAME` instead of `<object object at 0x...>`, and `pickle` of an
 object holding it stores the sentinel by its name and loads it as the same object, where it made

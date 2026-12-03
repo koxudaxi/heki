@@ -37,13 +37,13 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 
 | Contract table | What it declares |
 | --- | --- |
-| `write-owners` | who may write an attribute (`MUT201`; `MUT205` with `unresolved = "report"`) |
-| `read-owners` | who may read an attribute (`MUT203`; `MUT206` with `unresolved = "report"`) |
-| `call-owners` | who may call a function or construct a class (`MUT204`; `MUT207` with `unresolved = "report"`) |
+| `write-owners` | who may write an attribute (`MUT201` and `MUT205` with `unresolved = "report"`) |
+| `read-owners` | who may read an attribute (`MUT203` and `MUT206` with `unresolved = "report"`) |
+| `call-owners` | who may call a function or construct a class (`MUT204` and `MUT207` with `unresolved = "report"`) |
 | `effect-boundaries` | what a scope must not reach: I/O, writes, reads, or calls (`EFF201`) |
 | `readonly-returns` | results every caller shares (`MUT202`) |
 | `invalidation` | writes that must be announced (`MUT208`) |
-| `import-boundaries` | which modules a module may import (experimental) (`IMP201`; `IMP202` with `unresolved = "report"`) |
+| `import-boundaries` | which modules a module may import (experimental) (`IMP201` and `IMP202` with `unresolved = "report"`) |
 | `path-boundaries` | which files below a directory a scope must not read, copy, or list (experimental) (`EFF202`) |
 
 ## Docs

@@ -28,7 +28,7 @@ Its premises:
 - **In a loop**: the statement is in the body of a loop. Established by the IR.
 - **Rewrite proven safe**: the help says `[safe fix: ...]`, `[proven-safe suggestion: ...]`, or
   `[proven safe; ...]`. A report whose help names a blocking obligation instead (`[not auto-fixable:
-  ...]`) lacks this premise and is heuristic whatever the rule's certainty; the proven reports are
+  ...]`) lacks this premise and is heuristic whatever the rule's certainty. The proven reports are
   the rule's exact tier.
 
 Not part of the claim: how many times the statement runs (one under a branch inside the loop

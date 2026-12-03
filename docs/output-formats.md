@@ -39,7 +39,7 @@ The `github` and `sarif` formats print paths from the root of the checkout, beca
 resolves annotations and Code Scanning locations from it: `GITHUB_WORKSPACE` when it is set, else
 the top of the Git working tree, else the working directory. Run from `services/payments`, they
 print `services/payments/api.py`, not `api.py`. A SARIF location is a relative `uri` with
-`uriBaseId` set to `%SRCROOT%`; a file outside the root keeps its absolute `uri`. Every other
+`uriBaseId` set to `%SRCROOT%`. A file outside the root keeps its absolute `uri`. Every other
 format prints paths relative to the working directory.
 
 ## Where a contract report points
@@ -50,7 +50,7 @@ about, when there is one. For `effect-boundaries` (`EFF201`), `invalidation` (`M
 `import-boundaries` (`IMP201`), that is the entry the access matched, glob or module part
 included: the `call-targets`, `read-targets`, `write-targets`, `write-universe`, or
 `read-universe` entry, or the
-`forbid` token, of a boundary; the `targets` entry of an invalidation contract; the
+`forbid` token, of a boundary. The `targets` entry of an invalidation contract. The
 `forbidden-imports` pattern of a forbidden import, or the `relative-imports` one of a module
 imported by its full name. A report of an access several entries match points at the first,
 the one its `target` names. For the other contracts it is the entry whose text is the report's `target` (a
@@ -81,7 +81,7 @@ without `sites` stands for one site. A call has:
   `heki recommend` gives: `unannotated-parameter`, `unresolved-annotation`, `any-value`,
   `callable-value`, `unbound-name`, `unlisted-protocol`, `call-result`, `attribute`,
   `computed-name`, `too-many-implementations`, `unknown-member`, or `untyped-value`. For a call
-  of a function whose body heki does not model (`eval`, a body too large), `unmodeled-body`; for
+  of a function whose body heki does not model (`eval`, a body too large), `unmodeled-body`. For
   one only a stub declares, `stub-body`. A scope function whose own body is one of these is
   listed at its definition, as its own `function` and `callee`.
 - `parameter`: the parameter a reason is about (`unannotated-parameter`, `unresolved-annotation`),
@@ -114,7 +114,7 @@ names no site, and counts its sites.
 
 The version of a format is part of its schema name. A format with a `version` or
 `schema_version` field (the snapshot, the suppressed report, the baselines, `heki inspect`,
-`heki recommend`, `heki baseline summary`) writes the number its schema is named by; the others (the diagnostics, the rule
+`heki recommend`, `heki baseline summary`) writes the number its schema is named by. The others (the diagnostics, the rule
 metadata, the assumptions, the failure object) have no field and are known by the schema name.
 
 - A change that breaks a reader, such as a field that is removed, renamed, or changes meaning,
@@ -123,7 +123,7 @@ metadata, the assumptions, the failure object) have no field and are known by th
   changes in the release notes. The files of the earlier versions stay published.
 - A field that is added is not breaking. The schema of the version gains the property, and the
   release notes list it. The schemas forbid properties they do not list, because they describe
-  what this release writes; a reader should ignore fields it does not know.
+  what this release writes. A reader should ignore fields it does not know.
 - A baseline is read in every version. `heki check --update-baseline` writes a new file, and a
   version 5 or 6 file, as version 7, and a file before version 5 as version 3 or 4, in its table
-  layout; a file keeps the meaning of its version until then.
+  layout. A file keeps the meaning of its version until then.

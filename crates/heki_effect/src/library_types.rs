@@ -4,4 +4,5 @@
 //! and rows read at run time. Types and signatures only, never effects.
 
 pub mod reader;
+pub mod store;
 pub mod view;

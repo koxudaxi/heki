@@ -14,6 +14,7 @@ use heki_diagnostics::{
     BaselineKey, Certainty, Diagnostic, InlineIgnores, RatchetBaseline, Suppression,
     SuppressionForm,
 };
+use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::{
     Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectIndex,
     TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
@@ -172,6 +173,7 @@ impl<T> ProjectFile<T> {
             path: self.path.clone(),
             rel_path: self.rel.clone(),
             module_name: self.module_name.clone(),
+            source: &self.source,
             is_package: self.is_package,
             root_is_package: self.root_is_package,
             test_module: self.test_module,
@@ -1205,9 +1207,15 @@ impl ProjectEnv<CatalogInputs> {
         })
     }
 
+    /// The catalogs, the ecosystem catalog with the rows of the selected environment.
     fn catalogs(&self) -> Result<Catalogs, ProjectError> {
+        let mut kb = self.catalogs.ecosystem()?;
+        if let Selection::Found(environment) = &self.python {
+            let store = EnvironmentStore::new(environment.clone(), &kb);
+            kb.environment = Some(std::sync::Arc::new(store));
+        }
         Ok(Catalogs {
-            kb: self.catalogs.ecosystem()?,
+            kb,
             soundness_kb: EffectiveSoundnessKb::load_builtin(self.runtime.python_version)?,
         })
     }

@@ -26,6 +26,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::resolve_inst;
 use heki_effect::{
     CallCycle, CallSite, Callee, Facts, FuncKey, ProjectDecls, Runner, SiteRole, TypeCtx, Val,
+    call_cycle_at,
 };
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{
@@ -509,7 +510,11 @@ fn cycle_at<'a>(cx: &CheckContext<'a>, site: &'a CallSite) -> Option<Witness<'a>
             if delivery.into != Facts::Body {
                 return None;
             }
-            let cycle = callee.facts(delivery.from)?.call_cycle?;
+            let facts = callee.facts(delivery.from)?;
+            // A cycle only an override the receiver cannot run reaches is not reached here.
+            let cycle = facts
+                .call_cycle
+                .filter(|_| call_cycle_at(facts, callee, site, bc))?;
             Some(Witness {
                 site,
                 callee: &bc.callee,

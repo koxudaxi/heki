@@ -25,7 +25,8 @@
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
 //! to them, the receivers constructors inject, handed down a long chain of helpers, and the
-//! re-exports and bases the declaration reader follows through library stubs.
+//! re-exports and bases the declaration reader follows through library stubs, and the namespaces
+//! of a Python environment library types read.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -10975,6 +10976,90 @@ fn subclass_needs_on_two_parameters_stay_bounded_down_a_long_chain() {
     );
 }
 
+/// The overrides of the shape above, each closing a call cycle and changing its argument in
+/// place instead of blocking: a way to the cycle or the change keeps no chain, and needs one more
+/// parameter and subclass at each call, until past `PROVIDED_CHAIN_LIMIT` needs the fact is taken
+/// to arrive whatever the arguments are, so what each override keeps stays bounded and the
+/// propagation linear in the chain. A caller passing its parameters may reach the cycle and the
+/// change; one calling an exact instance with an argument no needed subclass can be reaches
+/// neither, unless the override it runs is past the limit.
+#[test]
+fn subclass_cycles_and_changes_on_two_parameters_stay_bounded_down_a_long_chain() {
+    let class = |lines: &mut Vec<String>, head: String, param: String, body: &[&str]| {
+        lines.extend([
+            String::new(),
+            String::new(),
+            head,
+            format!("    def go(self, {param}):"),
+        ]);
+        lines.extend(body.iter().map(|line| format!("        {line}")));
+    };
+    let shape = |n: usize| {
+        let mut lines = Vec::new();
+        class(&mut lines, "class C0:".into(), "x".into(), &["return 1"]);
+        class(
+            &mut lines,
+            "class D0(C0):".into(),
+            "x".into(),
+            &["x.append(1)", "return self.go(x)"],
+        );
+        for k in 1..n {
+            class(
+                &mut lines,
+                format!("class C{k}:"),
+                "x".into(),
+                &["return 1"],
+            );
+            let typed = format!("x: C{}", k - 1);
+            class(
+                &mut lines,
+                format!("class D{k}(C{k}):"),
+                typed,
+                &["return x.go(self)"],
+            );
+        }
+        let (top, below) = (n - 1, n - 2);
+        for (name, params, call) in [
+            (
+                "open_top",
+                format!("a: C{top}, b: C{below}"),
+                "a.go(b)".to_owned(),
+            ),
+            (
+                "exact_top",
+                String::new(),
+                format!("C{top}().go(C{below}())"),
+            ),
+            // `D{k}.go` needs `k` subclasses: within the limit at 32, past it at 33.
+            ("exact_within", String::new(), "D32().go(C31())".to_owned()),
+            ("exact_past", String::new(), "D33().go(C32())".to_owned()),
+        ] {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def {name}({params}):"),
+                "    try:".to_owned(),
+                format!("        {call}"),
+                "    except RecursionError:".to_owned(),
+                "        return None".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_provided_plain_needs_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF114\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(2000, shape);
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF114")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["open_top", "exact_past"]);
+}
+
 /// A receiver a constructor injects (`self.client = client`), called through a long chain of
 /// helpers each handing the holder on (`h{k}(holder)` calling `h{k-1}(holder)`): each helper keeps
 /// the ways the client's subclasses provide as needs on its parameter's attribute, until past
@@ -12427,6 +12512,77 @@ fn a_read_of_an_absent_name_on_a_deep_class_chain_visits_each_class_once() {
     check_linear(2000, |n| {
         let p = Project::new(&format!("bounds_absent_chain_{n}"));
         p.write("m.py", &read_of_an_absent_name_on_a_deep_chain(n));
+        p
+    });
+}
+
+/// A project whose Python environment holds `n` packages, each declaring a function whose result
+/// is a blocking connection: the project imports all of them and calls into the first ten.
+fn environment_packages(p: &Project, n: usize) {
+    let site = ".venv/lib/python3.12/site-packages";
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"app\"\n\n[tool.heki.library-types]\npython = \".venv\"\n",
+    )
+    .write(
+        ".venv/pyvenv.cfg",
+        "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+    );
+    let mut app = String::new();
+    for i in 0..n {
+        p.write(
+            &format!("{site}/ns{i}/__init__.pyi"),
+            "import sqlite3\n\ndef connect() -> sqlite3.Connection: ...\n",
+        );
+        app.push_str(&format!("import ns{i}\n"));
+    }
+    app.push_str("\n\nasync def rows() -> None:\n");
+    for i in 0..10 {
+        app.push_str(&format!("    ns{i}.connect().execute(\"select 1\")\n"));
+    }
+    p.write("app.py", &app);
+}
+
+/// A namespace of the environment is read on the first lookup of a name under it, never for an
+/// import alone: of three hundred packages the project imports, the ten it calls into are read,
+/// and the stored result depends on their files alone.
+#[test]
+fn only_the_environment_namespaces_a_lookup_asks_for_are_read() {
+    let p = Project::new("bounds_environment_namespaces");
+    environment_packages(&p, 300);
+    let mut command = common::heki_command();
+    for var in [
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "CONDA_DEFAULT_ENV",
+        "_CONDA_ROOT",
+    ] {
+        command.env_remove(var);
+    }
+    command
+        .args(["check", "--select", "EFF101", "--output-format", "concise"])
+        .current_dir(&p.dir)
+        .env_remove("HEKI_NO_CACHE");
+    let (code, out, err) = common::output(&mut command);
+    // Heuristic reports, which do not fail the run.
+    assert_eq!(code, 0, "{out}{err}");
+    let reports = out.lines().filter(|line| line.starts_with("app.py:"));
+    assert_eq!(reports.count(), 10, "{out}");
+    let packs = common::packs(&p.dir.join(".heki_cache"));
+    assert_eq!(packs.len(), 1, "{packs:?}");
+    let stored = String::from_utf8_lossy(&std::fs::read(&packs[0]).unwrap()).replace("\\\\", "/");
+    let read: Vec<usize> = (0..300)
+        .filter(|i| stored.contains(&format!("/ns{i}/__init__.pyi")))
+        .collect();
+    assert_eq!(read, (0..10).collect::<Vec<_>>());
+}
+
+/// The analysis of calls into many packages of the environment grows with the calls.
+#[test]
+fn calls_into_many_environment_packages_cost_linear_steps() {
+    check_linear(300, |n| {
+        let p = Project::new(&format!("bounds_environment_calls_{n}"));
+        environment_packages(&p, n.max(10));
         p
     });
 }

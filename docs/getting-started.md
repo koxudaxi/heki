@@ -40,7 +40,7 @@ line, by code or name), or, for the five with a rewrite (not `OPT103`), when
 
 A report of an exact rule that did not establish every premise of its claim, such as an `OPT`
 rewrite heki could not prove safe, is heuristic. A text run says how many heuristic rules and
-reports it left out. `--heuristic` adds them; they can be wrong about the code, and every output
+reports it left out. `--heuristic` adds them. They can be wrong about the code, and every output
 labels them.
 
 heki checks every Python file under the current directory, except the
@@ -134,7 +134,7 @@ them as a patch. A file it would replace (a heki configuration, `heki-baseline.t
 installed skill, a heki section) stops it with exit code 2, before it writes anything, unless
 `--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output gives a project where `heki check` passes.
 
-An option answers each question, and `--yes` takes the default answer of the others; the coding
+An option answers each question, and `--yes` takes the default answer of the others. The coding
 agents are set up with `--yes` only as `--skill` and `--agents-md` say:
 
 ```console
@@ -162,9 +162,9 @@ app/api.py:5:12: EFF101 (async-blocking-call) [error] `app.users.load_user` alwa
 | ---- | ------- |
 | `app/api.py:5:12` | where to look |
 | `EFF101 (async-blocking-call)` | the rule's code and name |
-| `[error]` | its severity: `error` for a bug that can be critical (a wrong result, an exception, a lost update, a deadlock, an event loop held up for every other task, as here, a broken contract), `warning` for slower code or for a bug that is rarely harmful. An exact error makes `heki check` fail; a warning is shown without failing it, unless `--fail-on warning` (`lint.fail-on = "warning"`) is set. A heuristic report adds `heuristic` (`[error, heuristic]`): it can be wrong about the code, as a premise of its claim can be open, so it counts as a warning and fails the run only with `--fail-on warning` |
+| `[error]` | its severity: `error` for a bug that can be critical (a wrong result, an exception, a lost update, a deadlock, an event loop held up for every other task, as here, a broken contract), `warning` for slower code or for a bug that is rarely harmful. An exact error makes `heki check` fail. A warning is shown without failing it, unless `--fail-on warning` (`lint.fail-on = "warning"`) is set. A heuristic report adds `heuristic` (`[error, heuristic]`): it can be wrong about the code, as a premise of its claim can be open, so it counts as a warning and fails the run only with `--fail-on warning` |
 | the message | what heki established, in one sentence: here, that the call to `load_user` always runs `requests.get`, a call that waits on the network, on the event loop |
-| `related` lines | the hops of the chain of calls behind it, to follow it across files; editors show them as related information you can jump to |
+| `related` lines | the hops of the chain of calls behind it, to follow it across files. Editors show them as related information you can jump to |
 | `help` line | what to do about it |
 
 `heki rule EFF101` explains the rule, its exclusions, and what to do instead. The
@@ -271,7 +271,7 @@ $ heki check --output-format json
 
 | Format | Prints |
 | ------ | ------ |
-| `full` (default; `github` in GitHub Actions) | each diagnostic with its source line, call chain, and help |
+| `full` (default, `github` in GitHub Actions) | each diagnostic with its source line, call chain, and help |
 | `concise` | one line per diagnostic: the message, without the help |
 | `json` | every field: also the help, the evidence, the blocker that stops a fix, and the fix edits ([fields](coding-agents.md#after-an-edit-heki-check)) |
 | `github` | GitHub Actions annotations with the message ([CI](adoption.md#continuous-integration)) |
@@ -306,5 +306,5 @@ writes to stderr are not colored.
 | Code | Meaning |
 | ---- | ------- |
 | `0` | no diagnostics, or only warnings and heuristic reports (they are printed) |
-| `1` | an exact error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used; also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](configuration.md#unused-suppressions), or `--diff` would change files. A file that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
-| `2` | configuration error, unknown rule, or a file that cannot be read; with files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
+| `1` | an exact error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used. Also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](configuration.md#unused-suppressions), or `--diff` would change files. A file that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
+| `2` | configuration error, unknown rule, or a file that cannot be read. With files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |

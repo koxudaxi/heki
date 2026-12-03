@@ -6,7 +6,6 @@
 //! bind.
 
 use super::{Bindings, Call, Extractor};
-use crate::library_types::view::LibraryTypes;
 use crate::resolver::{self, Callee, FunctionDecl, Val};
 use crate::{ArgValue, ArgumentValues, FuncKey};
 use heki_ir::walk::{Answer, Def, Facts, Join, Sparse, Use, Visit, fixpoint, reach};
@@ -271,7 +270,7 @@ impl<'a> Extractor<'a> {
 
     fn extract_library_marks(&self, call: &Call<'_>, symbol: &str) -> Option<Box<ArgumentValues>> {
         let marked = self.marked_params(call)?;
-        let types = LibraryTypes::of(self.cx.kb);
+        let types = self.cx.library;
         let Some(signature) = types.signature(symbol) else {
             return self.keyword_marks(call);
         };

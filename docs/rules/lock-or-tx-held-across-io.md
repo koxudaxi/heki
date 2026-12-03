@@ -19,7 +19,7 @@ The held resource must be type-certain:
 
 - an instance of `threading.Lock`, `RLock`, `Semaphore`, `BoundedSemaphore`, or `Condition`,
   created in `__init__` (`self._lock = threading.Lock()`), at module level, locally, or given
-  by an annotated parameter;
+  by an annotated parameter.
 - a transaction started by `sqlalchemy.orm.Session.begin()` / `begin_nested()`,
   `Connection.begin()` / `begin_nested()`, `Engine.begin()`, `sqlmodel.Session.begin()`,
   `django.db.transaction.atomic()`, or `psycopg.Connection.transaction()`.
@@ -31,11 +31,11 @@ until the outer block exits.
 
 It does not report:
 
-- `async with` and async locks (`asyncio.Lock`, `anyio.Lock`, ...);
-- objects whose type is not known, or not a registered lock or transaction;
-- work after the `with` block, and handlers reached only after the block exited;
-- calls offloaded to a thread (`asyncio.to_thread`, `loop.run_in_executor`, ...);
-- database queries inside a transaction, local file I/O, or `time.sleep`;
+- `async with` and async locks (`asyncio.Lock`, `anyio.Lock`, ...).
+- objects whose type is not known, or not a registered lock or transaction.
+- work after the `with` block, and handlers reached only after the block exited.
+- calls offloaded to a thread (`asyncio.to_thread`, `loop.run_in_executor`, ...).
+- database queries inside a transaction, local file I/O, or `time.sleep`.
 - CLI commands, ASGI lifespan handlers, and tests, as for `EFF101`.
 
 ## What a report states
@@ -51,7 +51,7 @@ Its premises:
 - **Resolves**: each call on the chain is to the function shown, through the calls heki resolves.
   Open through a method call: one candidate implementation that leads on is enough.
 - **Reaches**: each function on the chain reaches the next call. Open: one path is enough, and a
-  branch heki cannot decide counts as taken; only the branches the caller's arguments switch off,
+  branch heki cannot decide counts as taken. Only the branches the caller's arguments switch off,
   and the cases listed above, are left out.
 
 ## Why is this bad?
