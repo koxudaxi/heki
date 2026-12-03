@@ -733,8 +733,48 @@ pub fn alive_makes(
     truthy: bool,
     steps: &Budget,
 ) -> Option<AliveTest> {
-    steps.take(1).then_some(())?;
-    let v = shape.copy_root(v);
+    let (v, truthy) = without_not(shape, v, truthy, steps)?;
+    let heki_ir::walk::Def::Phi(b, i) = shape.def(v) else {
+        return alive_test(tcx, shape, types, v, truthy);
+    };
+    let phi = &shape.f.block(b).phis[i as usize];
+    let mut answers = phi.incoming.iter().map(|(_, x)| {
+        let (x, truthy) = without_not(shape, *x, truthy, steps)?;
+        alive_test(tcx, shape, types, x, truthy)
+    });
+    let first = answers.next()??;
+    answers.all(|a| a.as_ref() == Some(&first)).then_some(first)
+}
+
+/// The value `v` negates through `not`s, and whether it is asked true or false then.
+fn without_not(
+    shape: &FnShape<'_>,
+    mut v: VarId,
+    mut truthy: bool,
+    steps: &Budget,
+) -> Option<(VarId, bool)> {
+    loop {
+        steps.take(1).then_some(())?;
+        v = shape.copy_root(v);
+        match shape.inst(v).map(|i| &i.kind) {
+            Some(InstKind::UnaryOp {
+                op: UnaryOpKind::Not,
+                operand,
+                ..
+            }) => (v, truthy) = (*operand, !truthy),
+            _ => return Some((v, truthy)),
+        }
+    }
+}
+
+/// [`alive_makes`] of a value no phi or `not` defines.
+fn alive_test(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    v: VarId,
+    truthy: bool,
+) -> Option<AliveTest> {
     let none = |x: VarId| {
         matches!(
             shape.inst(shape.copy_root(x)).map(|i| &i.kind),
@@ -745,19 +785,7 @@ pub fn alive_makes(
         )
     };
     let state = |x: VarId| state_of(tcx, shape, types, x).map(AliveTest::State);
-    if let heki_ir::walk::Def::Phi(b, i) = shape.def(v) {
-        let phi = &shape.f.block(b).phis[i as usize];
-        let mut answers =
-            (phi.incoming.iter()).map(|(_, x)| alive_makes(tcx, shape, types, *x, truthy, steps));
-        let first = answers.next()??;
-        return answers.all(|a| a.as_ref() == Some(&first)).then_some(first);
-    }
     match &shape.inst(v)?.kind {
-        InstKind::UnaryOp {
-            op: UnaryOpKind::Not,
-            operand,
-            ..
-        } => alive_makes(tcx, shape, types, *operand, !truthy, steps),
         InstKind::Compare { op, lhs, rhs, .. }
             if matches!(op, CompareOpKind::Is | CompareOpKind::IsNot)
                 && (*op == CompareOpKind::IsNot) == truthy =>
@@ -858,8 +886,8 @@ pub fn one_thread(
     }
 }
 
-/// The state an assignment in block `bb` stores the thread object `t` in, directly or through a
-/// copy (`self._t = threading.Thread(...)`, `t = ...; t.start(); self._t = t`).
+/// The state an assignment in block `bb` stores the thread object `t` in, through copies
+/// (`self._t = threading.Thread(...)`, `t = ...; t.start(); self._t = t`).
 fn kept_in(
     tcx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
@@ -868,31 +896,15 @@ fn kept_in(
     t: VarId,
     steps: &Budget,
 ) -> Option<StateKey> {
-    let mut held = vec![t];
-    let mut at = 0;
-    while let Some(&v) = held.get(at) {
-        at += 1;
-        for read in shape.readers(v).iter().take_while(|_| steps.take(1)) {
-            let heki_ir::walk::Use::Inst(b, i) = *read else {
-                continue;
-            };
-            let inst = &shape.f.block(b).insts[i as usize];
-            match &inst.kind {
-                InstKind::Copy { dst, .. } => held.push(*dst),
-                InstKind::AttrStore { value, .. } | InstKind::StoreGlobal { value, .. }
-                    if b == bb && *value == v =>
-                {
-                    if let Some((state, WriteKind::Assigns)) =
-                        state_written(tcx, shape, types, &inst.kind)
-                    {
-                        return Some(state);
-                    }
-                }
-                _ => {}
-            }
+    let insts = shape.f.block(bb).insts.iter().take_while(|_| steps.take(1));
+    insts.map(|inst| &inst.kind).find_map(|kind| match kind {
+        InstKind::AttrStore { value, .. } | InstKind::StoreGlobal { value, .. }
+            if shape.copy_root(*value) == t =>
+        {
+            state_written(tcx, shape, types, kind).map(|(state, _)| state)
         }
-    }
-    None
+        _ => None,
+    })
 }
 
 /// How every path to block `bb` found no live thread in `state`: through an edge of a branch

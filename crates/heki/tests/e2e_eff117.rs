@@ -1367,6 +1367,7 @@ const ONE_THREAD: &[(&str, &str, &str)] = &[
             t = threading.Thread(target=self._work, daemon=True)
             t.start()
             self._t = t
+        return t
 "#,
     ),
     (
