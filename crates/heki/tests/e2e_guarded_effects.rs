@@ -464,7 +464,8 @@ fn cached_properties_run_once_per_instance() {
 /// per key, which the cache keeps, also through a wrapper that clears nothing. Reported: a bounded
 /// cache (`@lru_cache`, `lru_cache()` and `maxsize=32` keep 128 or 32 and may evict), a size an
 /// unpacked argument may set, `maxsize=0`, a decorator beside the cache that may replace the
-/// function, a key the loop constructs in each iteration, a cache the loop clears, also through
+/// function, a second cache stacked on the first, a key the loop constructs in each iteration, a
+/// cache the loop clears, also through
 /// another name for the function, and a wrapper that clears the cache before each call. Clearing
 /// another function's cache keeps it. A keyword a `functools.partial` object holds and
 /// `**kwargs` collects is not known to be the same object on every call: reported.
@@ -552,6 +553,12 @@ def wrapped(key):
     return requests.Session()
 
 
+@functools.cache
+@functools.lru_cache(maxsize=None)
+def stacked(key):
+    return requests.Session()
+
+
 class Api:
     @functools.lru_cache(maxsize=None)
     def client(self, region):
@@ -596,6 +603,7 @@ def made_again(urls):
         bounded("api").get(url)  # EFF102
         bare("api").get(url)  # EFF102
         wrapped("api").get(url)  # EFF102
+        stacked("api").get(url)  # EFF102
         session(Key(url)).get(url)  # EFF102
         collected(Key(url)).get(url)  # EFF102
         retrying("api").get(url)  # EFF102
@@ -629,7 +637,8 @@ fn cached_functions_run_once_per_key() {
 /// every way on from there stores under that key, is kept once per object holding the dict and
 /// per key: after `key in c` or `key not in c`, or a `None` test of `c.get(key)` that stores an
 /// instance, in a dict an attribute or a module global holds, also one the function sets lazily
-/// before the lookup. Reported: a lookup heki cannot show to be a dict's (a list's `in` tests
+/// before the lookup, as `if c is None: c = {}` over a dict heki infers anyway, which drops
+/// nothing. Reported: a lookup heki cannot show to be a dict's (a list's `in` tests
 /// its elements, `c[0] = v` sets an index), a falsy test of `c.get(key)`, the `except KeyError:`
 /// clause around `c[key]`, a scan of the elements, `c.setdefault(key, Session())`, whose
 /// argument is made on every call, a dict held where heki infers no dict (one set to `{}`
@@ -651,6 +660,7 @@ const KEYED: &str = r#"import functools
 import requests
 
 _SESSIONS = {}
+_RENEWED = {}
 _LISTED = [None]
 _LAZY = None
 _engine = None
@@ -688,6 +698,15 @@ def lazy_shared(host):
     return _LAZY[host]
 
 
+def renewed_shared(host):
+    global _RENEWED
+    if _RENEWED is None:
+        _RENEWED = {}
+    if host not in _RENEWED:
+        _RENEWED[host] = requests.Session()
+    return _RENEWED[host]
+
+
 def listed():
     if 0 not in _LISTED:
         _LISTED[0] = requests.Session()
@@ -704,6 +723,7 @@ def refreshed(host):
 class Pool:
     def __init__(self):
         self._sessions = {}
+        self._renewed = {}
         self._instances = []
         self._session = None
         self._lazy = None
@@ -762,6 +782,13 @@ class Pool:
         if key not in self._lazy:
             self._lazy[key] = requests.Session()
         return self._lazy[key]
+
+    def renewed(self, key):
+        if self._renewed is None:
+            self._renewed = {}
+        if key not in self._renewed:
+            self._renewed[key] = requests.Session()
+        return self._renewed[key]
 
     def evicting(self, key):
         if key in self._sessions:
@@ -923,6 +950,8 @@ def caches():
 def kept(pool: Pool, pools: list[Pool], urls):
     for url in urls:
         shared("api").get(url)
+        renewed_shared("api").get(url)
+        pool.renewed("api").get(url)
         pool.by_in("api").get(url)
         pool.by_not_in("api").get(url)
         pool.by_get("api").get(url)
