@@ -276,7 +276,7 @@ impl<'a, 'c> Sizes<'a, 'c> {
     fn passed_trip(&self, lp: &NaturalLoop, creators: &Creators<'_, '_>) -> Option<u32> {
         let f = self.ix.f;
         let (creator, iterable) = f.passed_from?;
-        let it = self.ix.loop_iterable(lp)?;
+        let it = self.ix.shape.loop_iterable(lp)?;
         (f.var_name(it) == Some(".0")).then_some(())?;
         creators.trip(creator, iterable)
     }

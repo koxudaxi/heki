@@ -1783,11 +1783,9 @@ impl LocalGuards {
     fn keyed_regions(&self, cx: &GuardInputs<'_, '_>, cells: &mut Cells) -> Vec<LazyRegion> {
         let mut out = Vec::new();
         for t in keyed_tests(cx) {
-            let holder = match &t.container {
-                Container::Attr(obj, _) => Some(*obj),
-                Container::Global(_) => None,
-            };
-            let objects = match holder.map(|h| self.derived(cx, h).open_means(Derived::ANY)) {
+            let objects = match (t.container.holder())
+                .map(|h| self.derived(cx, h).open_means(Derived::ANY))
+            {
                 Some(d) if d.fresh => continue,
                 Some(d) => d.params,
                 None => 0,
@@ -1981,28 +1979,12 @@ fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
         }
     }
     for lp in &f.loops {
-        let header = f.block(lp.header);
-        let iterable = header.insts.iter().find_map(|i| match &i.kind {
-            InstKind::IterNext { iter, .. } => match def(iter)? {
-                InstKind::MakeIter { iterable, .. } => Some(*iterable),
-                _ => None,
-            },
-            _ => None,
-        });
-        let Terminator::Branch {
-            then_bb, else_bb, ..
-        } = header.terminator
-        else {
-            continue;
-        };
-        let after = [then_bb, else_bb]
-            .into_iter()
+        let exhausted = (f.block(lp.header).terminator.successors().into_iter())
             .find(|b| !shape.in_body(lp, *b));
         let finds =
             (lp.body.iter()).any(|b| matches!(f.block(*b).terminator, Terminator::Return(_)));
-        if let (Some(container), Some(init), true) =
-            (iterable.and_then(|v| container_of(cx, v)), after, finds)
-        {
+        let container = shape.loop_iterable(lp).and_then(|v| container_of(cx, v));
+        if let (Some(container), Some(init), true) = (container, exhausted, finds) {
             out.push(KeyedTest {
                 test: lp.header,
                 init,
@@ -2054,29 +2036,25 @@ fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
     out
 }
 
-/// Whether `kind` adds to the container `t` looks up: an item store or `setdefault` under the
-/// lookup's key, or, after a scan, an item store or `append` / `appendleft` / `add` / `insert`
-/// / `extend` / `update`.
 /// The literal `v` is when it is a key equal on every call, although each run evaluates it anew:
-/// a string, a number, a bool or `None`.
+/// a string, a number, a bool or `None`. A bytes literal holds no value to compare.
 fn literal_key<'i>(cx: &GuardInputs<'_, 'i>, v: VarId) -> Option<&'i ConstLiteral> {
-    match cx.def(cx.shape.copy_root(v))? {
-        InstKind::Const { literal, .. }
-            if matches!(
-                literal,
-                ConstLiteral::Str(_)
-                    | ConstLiteral::Int(_)
-                    | ConstLiteral::Float(_)
-                    | ConstLiteral::Bool(_)
-                    | ConstLiteral::None
-            ) =>
-        {
-            Some(literal)
-        }
-        _ => None,
+    let InstKind::Const { literal, .. } = cx.def(cx.shape.copy_root(v))? else {
+        return None;
+    };
+    match literal {
+        ConstLiteral::Str(_)
+        | ConstLiteral::Int(_)
+        | ConstLiteral::Float(_)
+        | ConstLiteral::Bool(_)
+        | ConstLiteral::None => Some(literal),
+        ConstLiteral::Bytes | ConstLiteral::Ellipsis | ConstLiteral::Other => None,
     }
 }
 
+/// Whether `kind` adds to the container `t` looks up: an item store or `setdefault` under the
+/// lookup's key, or, after a scan, an item store or `append` / `appendleft` / `add` / `insert`
+/// / `extend` / `update`.
 fn adds_to(cx: &GuardInputs<'_, '_>, t: &KeyedTest, kind: &InstKind) -> bool {
     let root = |v: VarId| cx.shape.copy_root(v);
     let same_key = |k: VarId| {

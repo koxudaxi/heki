@@ -303,9 +303,9 @@ fn lazy_initialization_runs_once_per_object() {
 }
 
 /// A lazy initialization written with `hasattr`, `getattr(..., None)`, `try` / `except
-/// AttributeError` (also after a clause that takes another error), or a store through
-/// `object.__setattr__` runs once per object as one under a `None` test does; one under `except
-/// KeyError` runs on every call.
+/// AttributeError` (also after a clause that takes another error, and where the `try` body goes
+/// on to call a method of the attribute), or a store through `object.__setattr__` runs once per
+/// object as one under a `None` test does; one under `except KeyError` runs on every call.
 #[test]
 fn lazy_initialization_spelled_otherwise_runs_once_per_object() {
     let source = r#"import requests
@@ -329,6 +329,13 @@ class Lazy:
         except AttributeError:
             self._pool = requests.Session()
             return self._pool
+
+    def by_try_call(self) -> object:
+        try:
+            return self._used.copy()
+        except AttributeError:
+            self._used = requests.Session()
+            return self._used
 
     def by_setattr(self) -> None:
         if self._conn is None:
@@ -356,6 +363,7 @@ def run(lazy: Lazy, urls: list[str]) -> None:
         lazy.by_hasattr()
         lazy.by_getattr()
         lazy.by_try()
+        lazy.by_try_call()
         lazy.by_setattr()
         lazy.by_other_error()  # EFF102
         lazy.by_second_clause()
@@ -454,7 +462,8 @@ fn cached_properties_run_once_per_instance() {
 /// before the loop, or each item the loop steps through makes one client per key, which the
 /// cache keeps. Reported: `maxsize=0`, which keeps nothing, a decorator beside the cache that
 /// may replace the function, a key the loop constructs in each iteration, and a cache the loop
-/// clears. Clearing another function's cache keeps it.
+/// clears. Clearing another function's cache keeps it. A keyword a `functools.partial` object
+/// holds and `**kwargs` collects is not known to be the same object on every call: reported.
 const CACHE_DECORATED: &str = r#"import functools
 from functools import cache, lru_cache
 
@@ -527,6 +536,9 @@ class Api:
         return requests.Session()
 
 
+retrying = functools.partial(collected, retries=3)
+
+
 def kept(api: Api, urls, region):
     shared = Key("shared")
     for url in urls:
@@ -550,6 +562,7 @@ def made_again(urls):
         wrapped("api").get(url)  # EFF102
         session(Key(url)).get(url)  # EFF102
         collected(Key(url)).get(url)  # EFF102
+        retrying("api").get(url)  # EFF102
 
 
 def cleared(urls):
@@ -582,9 +595,11 @@ fn cached_functions_run_once_per_key() {
 /// unsets a lazily set attribute, also through a copy of it, and a loop that empties a
 /// container heki cannot tell apart from the memo's (a parameter), also for a memo the function
 /// keeps itself in the loop, a pool a module global holds, and a cached method. A literal key
-/// is the same key on every call. A loop that empties another attribute's container or one it
-/// constructs, unsets an attribute of another parameter's object, or empties a container of
-/// the object a module global keeps does not drop the memo.
+/// is the same key on every call, a bytes literal is not known to be. A memo in a container of an
+/// object the function constructs keeps nothing past the call. A lazy attribute of an object a
+/// call returns, set from another call, is kept until a loop unsets it. A loop that empties another
+/// attribute's container or one it constructs, unsets an attribute of another parameter's
+/// object, or empties a container of the object a module global keeps does not drop the memo.
 const KEYED: &str = r#"import functools
 
 import requests
@@ -704,6 +719,11 @@ class Pool:
             self._sessions["main"] = requests.Session()
         return self._sessions["main"]
 
+    def by_bytes(self):
+        if b"main" not in self._sessions:
+            self._sessions[b"main"] = requests.Session()
+        return self._sessions[b"main"]
+
     def other_literal(self):
         if "main" not in self._sessions:
             self._sessions["backup"] = requests.Session()
@@ -736,6 +756,27 @@ def global_lazy():
         _POOL._session = requests.Session()
 
 
+def make_session():
+    return requests.Session()
+
+
+def shared_pool():
+    return _POOL
+
+
+def warm_from_call():
+    pool = shared_pool()
+    if pool._session is None:
+        pool._session = make_session()
+
+
+def local_memo(key):
+    pool = Pool()
+    if key not in pool._sessions:
+        pool._sessions[key] = requests.Session()
+    return pool._sessions[key]
+
+
 def caches():
     return Pool.cached
 
@@ -752,6 +793,7 @@ def kept(pool: Pool, pools: list[Pool], urls):
         pool.by_literal().get(url)
         pool.both()
         pooled("api").get(url)
+        warm_from_call()
     for each in pools:
         each.by_in("api").get("https://example.com/")
 
@@ -763,6 +805,8 @@ def made_again(pool: Pool, urls):
         pool.stores_sometimes("api", True).get(url)  # EFF102
         pool.other_key("api").get(url)  # EFF102
         pool.other_literal().get(url)  # EFF102
+        pool.by_bytes().get(url)  # EFF102
+        local_memo(url).get(url)  # EFF102
         pool.scan_break("api").get(url)  # EFF102
         pool.scan_no_return("api").get(url)  # EFF102
         Pool().by_in("api").get(url)  # EFF102
@@ -789,6 +833,9 @@ def dropped(pool: Pool, urls):
     for url in urls:
         pool.lazy().get(url)  # EFF102
         del same._session
+    for url in urls:
+        warm_from_call()  # EFF102
+        shared_pool()._session = None
 
 
 def dropped_unknown(pool: Pool, cache: dict, urls):
@@ -826,6 +873,13 @@ def own_regions(pool: Pool, cache: dict, urls):
     for url in urls:
         if url not in _SESSIONS:
             _SESSIONS[url] = requests.Session()
+        pool._sessions.clear()
+    for url in urls:
+        if url not in pool._sessions:
+            pool._sessions[url] = requests.Session()
+    for url in urls:
+        if url not in pool._sessions:
+            pool._sessions[url] = requests.Session()  # EFF102
         pool._sessions.clear()
 
 

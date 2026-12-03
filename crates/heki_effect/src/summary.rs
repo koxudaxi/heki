@@ -11984,8 +11984,6 @@ impl Bindings<'_> {
                 || bound_keyword_only < decl.required_keyword_only.count_ones() as usize)
     }
 
-    /// The parameters of `decl` that take their literal defaults: no position or keyword binds
-    /// them, and no unpacking may ([`Self::unpacks`]).
     /// The arguments `*args` and `**kwargs` collect, by their parameter's position: a new tuple
     /// or dict of them in each call, equal from one call to the next when they are. None when
     /// the call unpacks, or a keyword it collects is a value a partial object holds.
@@ -12010,6 +12008,8 @@ impl Bindings<'_> {
             .collect()
     }
 
+    /// The parameters of `decl` that take their literal defaults: no position or keyword binds
+    /// them, and no unpacking may ([`Self::unpacks`]).
     fn defaults<'d>(
         &self,
         call: &Call<'_>,
