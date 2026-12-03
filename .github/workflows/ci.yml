@@ -556,7 +556,10 @@ jobs:
         env:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
           LLVM_PROFILE_FILE: ${{ runner.temp }}/docs-tests-%14m.profraw
+        # A cache hit skips the build step, which is what makes `coverage`, and nextest needs the
+        # directory to exist before it extracts there.
         run: >-
+          mkdir -p coverage &&
           cargo nextest run --archive-file docs-tests.tar.zst --extract-to coverage
           --extract-overwrite --workspace-remap sdist-tree --no-fail-fast
           -E 'binary(e2e_readme_examples) | binary(e2e_agent_skill) | binary(e2e_experimental)
