@@ -28,6 +28,9 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def load_builder():
+    # The generator imports the list of generated files from its own directory, which a module
+    # loaded by its path does not put on the import path.
+    sys.path.insert(0, str(REPO / "scripts"))
     spec = importlib.util.spec_from_file_location("build_typeshed_kb", REPO / "scripts" / "build_typeshed_kb.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

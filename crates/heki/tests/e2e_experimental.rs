@@ -63,6 +63,7 @@ impl DocsTree {
         for rel in [
             "scripts/build_docs.py",
             "scripts/ansi_svg.py",
+            "scripts/generated_files.py",
             "scripts/set_release_versions.py",
             "Cargo.toml",
             "pyproject.toml",

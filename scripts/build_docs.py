@@ -46,43 +46,23 @@ import tempfile
 from pathlib import Path
 
 import ansi_svg
+import generated_files
 import set_release_versions
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
-RULES_DIR = DOCS / "rules"
-CLI_PAGE = DOCS / "cli-reference.md"
-EXPERIMENTAL_PAGE = DOCS / "experimental.md"
+RULES_DIR = ROOT / generated_files.RULES_DIRECTORY
+CLI_PAGE = ROOT / generated_files.CLI_REFERENCE
+EXPERIMENTAL_PAGE = ROOT / generated_files.EXPERIMENTAL_PAGE
 CHANGELOG = ROOT / "CHANGELOG.md"
-PRECISION_PAGE = DOCS / "precision.md"
-GETTING_STARTED_PAGE = DOCS / "getting-started.md"
-RECOMMEND_PAGE = DOCS / "recommend.md"
-RECOMMEND_SCHEMA = DOCS / "schemas" / "recommend-3.json"
-# The other JSON formats, by the name `heki check --output-format-json-schema` takes and the
-# file of `docs/schemas/` it publishes (`generate-prompt` keeps its schema in the binary).
-JSON_SCHEMAS = (
-    "check-1",
-    "report-suppressed-1",
-    "summary-snapshot-1",
-    "baseline-1",
-    "baseline-2",
-    "baseline-3",
-    "baseline-4",
-    "baseline-5",
-    "baseline-6",
-    "baseline-7",
-    "baseline-upgrade-1",
-    "baseline-summary-1",
-    "inspect-1",
-    "inspect-imports-1",
-    "rule-1",
-    "assumptions-1",
-    "error-1",
-)
+PRECISION_PAGE = ROOT / generated_files.PRECISION_PAGE
+GETTING_STARTED_PAGE = ROOT / generated_files.GETTING_STARTED_PAGE
+RECOMMEND_PAGE = ROOT / generated_files.RECOMMEND_PAGE
+RECOMMEND_SCHEMA = ROOT / generated_files.RECOMMEND_SCHEMA
 # The command the example of `docs/recommend.md` runs in the project of its Python blocks.
 RECOMMEND_EXAMPLE = ("recommend", "app")
 README = ROOT / "README.md"
-EXAMPLE_IMAGE = DOCS / "assets" / "example-check.svg"
+EXAMPLE_IMAGE = ROOT / generated_files.EXAMPLE_IMAGE
 # The example of the README, as `crates/heki/tests/e2e_readme_examples.rs` reads it: from its
 # heading to the sentence after its files, which comes before the image of `heki check` on them.
 EXAMPLE_START = "\n## Example\n"
@@ -575,8 +555,8 @@ def outputs(heki: Path, rules: list[dict], registry: dict, precision: dict) -> d
         RECOMMEND_SCHEMA: run(heki, "recommend", "--output-format-json-schema"),
         EXAMPLE_IMAGE: example_image(heki),
     }
-    for name in JSON_SCHEMAS:
-        files[DOCS / "schemas" / f"{name}.json"] = run(
+    for name in generated_files.JSON_SCHEMAS:
+        files[ROOT / generated_files.schema_file(name)] = run(
             heki, "check", "--output-format-json-schema", name
         )
     for r in rules:
@@ -844,6 +824,7 @@ def main() -> int:
                     print(f"  {entry}")
         return 1
     files = outputs(args.heki, rules, registry, precision)
+    generated_files.require_listed(ROOT, files)
     stale = sorted(
         shown(p)
         for p, text in files.items()
