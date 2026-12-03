@@ -8,7 +8,7 @@ Opt-in: consuming a single-pass iterator or generator a second time (the second 
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 15 sampled reports (round 4, 2026-12-03), 87% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 15 sampled reports (round 5, 2026-12-04), 87% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks for a single-pass iterator or generator that is consumed a second time. Once an

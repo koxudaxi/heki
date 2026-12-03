@@ -66,19 +66,58 @@ pub struct Measurement {
     pub round: u32,
     /// The date of the build the round measured.
     pub date: &'static str,
+    /// The classes of the whole sample, the added reports included.
     pub confirmed: u32,
     pub plausible: u32,
     pub benign: u32,
     pub false_claims: u32,
+    /// The reports the build gives that the build of the sample did not, when they are judged
+    /// apart and the shares weigh them by their part of the reports.
+    pub added: Option<Added>,
+}
+
+/// The reports a build adds to the population a sample was drawn from, and the sample judged of
+/// them (docs/precision.md, "Measurements of heuristic reports").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Added {
+    /// The classes of the added reports judged, counted in the classes of the measurement.
+    pub confirmed: u32,
+    pub plausible: u32,
+    pub benign: u32,
+    pub false_claims: u32,
+    /// The reports of the sampled population that the build still gives.
+    pub surviving: u32,
+    /// The reports the build adds to it.
+    pub new: u32,
+}
+
+/// A part of the reports that one sample stands for: the sampled reports still given, or the
+/// added ones.
+struct Stratum {
+    /// The reports of the part that were judged.
+    sample: u32,
+    right: u32,
+    /// The judged reports whose code does real harm.
+    harm: u32,
+    /// The reports of the part in the population.
+    reports: u32,
+}
+
+impl Stratum {
+    /// The 95% Wilson score interval of the share right in the sample of the part, as fractions.
+    fn wilson(&self) -> [f64; 2] {
+        let n = f64::from(self.sample);
+        let share = f64::from(self.right) / n;
+        let z2 = Z_95 * Z_95;
+        let denominator = 1.0 + z2 / n;
+        let center = (share + z2 / (2.0 * n)) / denominator;
+        let half = Z_95 * (share * (1.0 - share) / n + z2 / (4.0 * n * n)).sqrt() / denominator;
+        [center - half, center + half]
+    }
 }
 
 /// The quantile of the standard normal distribution for a two-sided 95% interval.
 const Z_95: f64 = 1.96;
-
-/// `part / whole` as a whole percentage, rounded to the nearest (half up).
-fn percent(part: u32, whole: u32) -> u32 {
-    (100 * part + whole / 2) / whole
-}
 
 impl Measurement {
     pub fn sample(&self) -> u32 {
@@ -90,32 +129,90 @@ impl Measurement {
         self.confirmed + self.plausible + self.benign
     }
 
-    /// The share of the sample right about the code, in percent.
-    pub fn right_percent(&self) -> u32 {
-        percent(self.right(), self.sample())
+    /// The parts of the reports the sample stands for: all of them, or the sampled reports still
+    /// given and the added ones, each with the share of its reports in the population.
+    fn strata(&self) -> Vec<Stratum> {
+        let whole = Stratum {
+            sample: self.sample(),
+            right: self.right(),
+            harm: self.confirmed + self.plausible,
+            reports: 1,
+        };
+        let Some(added) = self.added else {
+            return vec![whole];
+        };
+        let added_right = added.confirmed + added.plausible + added.benign;
+        let added_sample = added_right + added.false_claims;
+        vec![
+            Stratum {
+                sample: whole.sample - added_sample,
+                right: whole.right - added_right,
+                harm: whole.harm - added.confirmed - added.plausible,
+                reports: added.surviving,
+            },
+            Stratum {
+                sample: added_sample,
+                right: added_right,
+                harm: added.confirmed + added.plausible,
+                reports: added.new,
+            },
+        ]
     }
 
-    /// The 95% Wilson score interval of [`Self::right_percent`], in whole percents.
+    /// The share of the reports a count of each part stands for, in percent: the share of the
+    /// part, weighted by the reports of the part. With one part it is the share of the sample.
+    /// The sum is exact, so the rounding is the nearest whole percent, half up.
+    fn weighted_percent(&self, count: fn(&Stratum) -> u32) -> u32 {
+        let (numerator, denominator) = self.weighted_share(count);
+        u32::try_from((100 * numerator + denominator / 2) / denominator)
+            .expect("a share of at most 100%")
+    }
+
+    /// The share as the exact fraction `numerator / denominator`.
+    fn weighted_share(&self, count: fn(&Stratum) -> u32) -> (u128, u128) {
+        let strata = self.strata();
+        let common: u128 = strata.iter().map(|s| u128::from(s.sample)).product();
+        let reports: u128 = strata.iter().map(|s| u128::from(s.reports)).sum();
+        let numerator = strata
+            .iter()
+            .map(|s| u128::from(count(s)) * u128::from(s.reports) * common / u128::from(s.sample))
+            .sum();
+        (numerator, common * reports)
+    }
+
+    /// The share of the reports right about the code, in percent. With added reports it is the
+    /// share of each part weighted by the reports of the part, not the share of the sample.
+    pub fn right_percent(&self) -> u32 {
+        self.weighted_percent(|s| s.right)
+    }
+
+    /// The 95% interval of [`Self::right_percent`], in whole percents: the Wilson score interval
+    /// of the sample. With added reports, the Wilson interval of each part, weighted by the
+    /// reports of the part. Its half-width is the sum of the weighted half-widths, never less than
+    /// the root of the sum of their squares that the standard error of the weighted share gives,
+    /// so it covers at least as often as 95%.
     pub fn interval_percent(&self) -> [u32; 2] {
-        let n = f64::from(self.sample());
-        let share = f64::from(self.right()) / n;
-        let z2 = Z_95 * Z_95;
-        let denominator = 1.0 + z2 / n;
-        let center = (share + z2 / (2.0 * n)) / denominator;
-        let half = Z_95 * (share * (1.0 - share) / n + z2 / (4.0 * n * n)).sqrt() / denominator;
+        let strata = self.strata();
+        let reports: f64 = strata.iter().map(|s| f64::from(s.reports)).sum();
+        let bound = |side: usize| {
+            let weighted = |s: &Stratum| f64::from(s.reports) * s.wilson()[side];
+            strata.iter().map(weighted).sum::<f64>() / reports
+        };
         // Both bounds lie in 0..=1, so the rounded percents fit.
         let whole = |bound: f64| (bound * 100.0).round() as u32;
-        [whole(center - half), whole(center + half)]
+        [whole(bound(0)), whole(bound(1))]
     }
 
-    /// The share of the sample whose code does real harm (confirmed and plausible), in percent.
+    /// The share of the reports whose code does real harm (confirmed and plausible), in percent,
+    /// weighted as [`Self::right_percent`] is.
     pub fn real_harm_percent(&self) -> u32 {
-        percent(self.confirmed + self.plausible, self.sample())
+        self.weighted_percent(|s| s.harm)
     }
 
     /// Whether the share of real harm, exactly, is below `percent`.
     pub fn real_harm_below(&self, percent: u32) -> bool {
-        100 * (self.confirmed + self.plausible) < percent * self.sample()
+        let (numerator, denominator) = self.weighted_share(|s| s.harm);
+        100 * numerator < u128::from(percent) * denominator
     }
 
     /// The counts with the shares derived from them, as the tables print them.
@@ -223,39 +320,48 @@ const REAL_BUGS: &[(&str, u32)] = &[("EFF109", 7)];
 
 /// The latest measurement of each measured rule, in the order the table lists them: the round,
 /// the date of the build it measured, and the sampled reports as confirmed, plausible, benign,
-/// and false (docs/precision.md says how the reviewers of each round classed them).
+/// and false (docs/precision.md says how the reviewers of each round classed them). The sample of
+/// a rule with added reports (`ADDED`) counts them too.
 const MEASURED: &[(&str, u32, &str, [u32; 4])] = &[
-    ("DATA101", 4, "2026-12-03", [14, 6, 22, 8]),
-    ("EFF101", 4, "2026-12-03", [15, 5, 22, 8]),
-    ("EFF102", 4, "2026-12-03", [8, 11, 17, 14]),
-    ("EFF103", 4, "2026-12-03", [8, 10, 22, 10]),
-    ("EFF105", 4, "2026-12-03", [12, 8, 24, 6]),
-    ("EFF106", 4, "2026-12-03", [4, 7, 27, 12]),
-    ("EFF107", 4, "2026-12-03", [5, 1, 4, 3]),
-    ("EFF112", 4, "2026-12-03", [15, 2, 13, 14]),
-    ("EFF114", 4, "2026-12-03", [3, 1, 15, 31]),
-    ("EFF117", 4, "2026-12-03", [9, 9, 7, 25]),
-    ("EFF118", 4, "2026-12-03", [3, 5, 2, 1]),
-    ("IMP101", 4, "2026-12-03", [14, 4, 31, 1]),
-    ("MUT101", 4, "2026-12-03", [7, 3, 35, 5]),
-    ("MUT106", 4, "2026-12-03", [4, 0, 9, 2]),
-    ("MUT107", 4, "2026-12-03", [10, 8, 31, 1]),
-    ("MUT108", 4, "2026-12-03", [1, 0, 48, 1]),
-    ("MUT110", 4, "2026-12-03", [0, 0, 5, 0]),
-    ("MUT111", 4, "2026-12-03", [4, 1, 22, 23]),
-    ("MUT112", 4, "2026-12-03", [9, 3, 17, 21]),
-    ("MUT114", 4, "2026-12-03", [4, 0, 38, 8]),
-    ("MUT115", 4, "2026-12-03", [5, 1, 19, 25]),
-    ("OPT101", 4, "2026-12-03", [0, 0, 1, 0]),
-    ("OPT102", 4, "2026-12-03", [2, 1, 1, 0]),
-    ("OPT103", 4, "2026-12-03", [4, 14, 32, 0]),
-    ("OPT110", 4, "2026-12-03", [1, 15, 34, 0]),
-    ("OPT111", 4, "2026-12-03", [2, 17, 31, 0]),
-    ("OPT112", 4, "2026-12-03", [9, 13, 20, 8]),
-    ("OPT113", 4, "2026-12-03", [7, 13, 21, 9]),
-    ("OPT120", 4, "2026-12-03", [1, 19, 26, 4]),
-    ("OPT121", 4, "2026-12-03", [2, 6, 42, 0]),
-    ("OPT130", 4, "2026-12-03", [3, 10, 15, 0]),
+    ("DATA101", 5, "2026-12-04", [14, 6, 22, 8]),
+    ("EFF101", 5, "2026-12-04", [15, 15, 22, 8]),
+    ("EFF102", 5, "2026-12-04", [8, 11, 17, 13]),
+    ("EFF103", 5, "2026-12-04", [8, 12, 29, 11]),
+    ("EFF105", 5, "2026-12-04", [12, 8, 24, 6]),
+    ("EFF106", 5, "2026-12-04", [4, 7, 27, 12]),
+    ("EFF107", 5, "2026-12-04", [5, 1, 4, 3]),
+    ("EFF112", 5, "2026-12-04", [15, 2, 13, 14]),
+    ("EFF114", 5, "2026-12-04", [3, 1, 15, 28]),
+    ("EFF117", 5, "2026-12-04", [9, 9, 3, 15]),
+    ("EFF118", 5, "2026-12-04", [3, 5, 2, 1]),
+    ("IMP101", 5, "2026-12-04", [14, 4, 31, 1]),
+    ("MUT101", 5, "2026-12-04", [7, 3, 35, 5]),
+    ("MUT106", 5, "2026-12-04", [4, 0, 9, 2]),
+    ("MUT107", 5, "2026-12-04", [10, 8, 31, 1]),
+    ("MUT108", 5, "2026-12-04", [1, 0, 48, 1]),
+    ("MUT110", 5, "2026-12-04", [0, 0, 5, 0]),
+    ("MUT111", 5, "2026-12-04", [4, 1, 22, 23]),
+    ("MUT112", 5, "2026-12-04", [9, 3, 17, 18]),
+    ("MUT114", 5, "2026-12-04", [4, 0, 38, 8]),
+    ("MUT115", 5, "2026-12-04", [5, 1, 19, 7]),
+    ("OPT101", 5, "2026-12-04", [0, 0, 1, 0]),
+    ("OPT102", 5, "2026-12-04", [2, 1, 1, 0]),
+    ("OPT103", 5, "2026-12-04", [4, 14, 32, 0]),
+    ("OPT110", 5, "2026-12-04", [1, 15, 34, 0]),
+    ("OPT111", 5, "2026-12-04", [2, 17, 31, 0]),
+    ("OPT112", 5, "2026-12-04", [9, 13, 20, 8]),
+    ("OPT113", 5, "2026-12-04", [7, 13, 21, 9]),
+    ("OPT120", 5, "2026-12-04", [1, 19, 26, 4]),
+    ("OPT121", 5, "2026-12-04", [2, 6, 42, 0]),
+    ("OPT130", 5, "2026-12-04", [3, 10, 15, 0]),
+];
+
+/// The rules whose measurement judged the reports the build added since the round-4 sample, as
+/// the classes of the added reports judged and the reports of the sampled population the build
+/// still gives and the reports it adds.
+const ADDED: &[(&str, [u32; 4], [u32; 2])] = &[
+    ("EFF101", [0, 10, 0, 0], [900, 265]),
+    ("EFF103", [0, 2, 7, 1], [1761, 109]),
 ];
 
 /// Every certification, in the order the table lists them.
@@ -297,6 +403,16 @@ pub fn measurements() -> impl Iterator<Item = Measurement> {
             plausible,
             benign,
             false_claims,
+            added: ADDED.iter().find(|(code, ..)| *code == rule).map(
+                |&(_, [confirmed, plausible, benign, false_claims], [surviving, new])| Added {
+                    confirmed,
+                    plausible,
+                    benign,
+                    false_claims,
+                    surviving,
+                    new,
+                },
+            ),
         },
     )
 }
@@ -344,12 +460,13 @@ mod tests {
         let [confirmed, plausible, benign, false_claims] = classes;
         Measurement {
             rule: "X",
-            round: 4,
-            date: "2026-12-03",
+            round: 5,
+            date: "2026-12-04",
             confirmed,
             plausible,
             benign,
             false_claims,
+            added: None,
         }
     }
 
@@ -371,5 +488,65 @@ mod tests {
         assert!(!sampled([0, 3, 17, 8]).real_harm_below(10));
         assert!(!sampled([0, 2, 18, 0]).real_harm_below(10));
         assert!(sampled([1, 1, 37, 11]).real_harm_below(10));
+    }
+
+    /// 50 sampled reports of 900 still given, 42 of them right and 20 of real harm, and 10
+    /// added reports of 265, all right and plausible.
+    fn weighted() -> Measurement {
+        Measurement {
+            added: Some(Added {
+                confirmed: 0,
+                plausible: 10,
+                benign: 0,
+                false_claims: 0,
+                surviving: 900,
+                new: 265,
+            }),
+            ..sampled([15, 15, 22, 8])
+        }
+    }
+
+    #[test]
+    fn added_reports_weigh_their_share_of_the_reports() {
+        let m = weighted();
+        assert_eq!(m.sample(), 60);
+        // (42 / 50 * 900 + 10 / 10 * 265) / 1165 is 87.6%, and the sample alone would give 87%.
+        assert_eq!(m.right_percent(), 88);
+        // (20 / 50 * 900 + 10 / 10 * 265) / 1165 is 53.6%.
+        assert_eq!(m.real_harm_percent(), 54);
+        assert!(!m.real_harm_below(53) && m.real_harm_below(54));
+        // Wilson 71.5-91.7% for 42 of 50 and 72.3-100% for 10 of 10, weighted 900 to 265.
+        assert_eq!(m.interval_percent(), [72, 94]);
+    }
+
+    #[test]
+    fn a_part_without_added_reports_is_the_whole_sample() {
+        let counted = Measurement {
+            added: Some(Added {
+                confirmed: 0,
+                plausible: 0,
+                benign: 0,
+                false_claims: 1,
+                surviving: 99,
+                new: 0,
+            }),
+            ..sampled([3, 13, 25, 9])
+        };
+        let plain = sampled([3, 13, 25, 8]);
+        assert_eq!(counted.right_percent(), plain.right_percent());
+        assert_eq!(counted.interval_percent(), plain.interval_percent());
+        assert_eq!(counted.real_harm_percent(), plain.real_harm_percent());
+    }
+
+    #[test]
+    fn the_added_reports_judged_are_part_of_the_sample() {
+        for (code, ..) in ADDED {
+            let m = measurement(code).expect(code);
+            let added = m.added.unwrap();
+            assert!(added.confirmed <= m.confirmed, "{code}");
+            assert!(added.plausible <= m.plausible, "{code}");
+            assert!(added.benign <= m.benign, "{code}");
+            assert!(added.false_claims <= m.false_claims, "{code}");
+        }
     }
 }
