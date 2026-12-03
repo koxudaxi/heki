@@ -5,6 +5,7 @@ use crate::check::warn_each;
 use crate::{EnvironmentArgs, LibraryTypesShowArgs, OutputFormat};
 use anyhow::Result;
 use heki_env::environment::{self, Choices, Environment, Selection, Step};
+use heki_kb::EffectiveEcosystemKb;
 use heki_rules::project::{FileError, Project, ProjectEnv, ProjectOptions};
 use std::path::Path;
 use std::process::ExitCode;
@@ -49,13 +50,21 @@ pub(crate) fn show(args: &LibraryTypesShowArgs) -> Result<ExitCode> {
             }
             notes_section(&mut out, notes);
         }
-        Selection::Found(found) => describe(&mut out, found, &args.paths)?,
+        Selection::Found(found) => {
+            let kb = ProjectEnv::catalog(&project.env.root, &project.env.cfg)?;
+            describe(&mut out, found, &kb, &args.paths)?;
+        }
     }
     print!("{out}");
     Ok(ExitCode::SUCCESS)
 }
 
-fn describe(out: &mut String, env: &Environment, paths: &[std::path::PathBuf]) -> Result<()> {
+fn describe(
+    out: &mut String,
+    env: &Environment,
+    kb: &EffectiveEcosystemKb,
+    paths: &[std::path::PathBuf],
+) -> Result<()> {
     let kind = if env.virtual_env {
         "virtual environment"
     } else {
@@ -87,7 +96,12 @@ fn describe(out: &mut String, env: &Environment, paths: &[std::path::PathBuf]) -
                 (false, true) => "module",
                 (false, false) => "package",
             };
-            out.push_str(&format!("  {}: {} ({kind})\n", d.name, d.path.display()));
+            let standing = standing(kb, &d.name).map_or(String::new(), |s| format!(", {s}"));
+            out.push_str(&format!(
+                "  {}: {} ({kind}{standing})\n",
+                d.name,
+                d.path.display()
+            ));
         }
     }
     notes_section(out, &env.notes);
@@ -95,6 +109,23 @@ fn describe(out: &mut String, env: &Environment, paths: &[std::path::PathBuf]) -
         out.push_str(&file_line(env, path)?);
     }
     Ok(())
+}
+
+/// What becomes of the declarations of the top-level name `name`: the standard library and the
+/// namespaces heki's catalog registers are never read from an environment, also through their
+/// stub packages, and the declarations of a namespace heki bundles stubs for replace them.
+fn standing(kb: &EffectiveEcosystemKb, name: &str) -> Option<String> {
+    if heki_env::is_stdlib_module(name) {
+        return Some("stopped: a standard-library name".to_owned());
+    }
+    if kb.is_opaque_to_layer3(name) {
+        return Some("stopped: registered in heki's catalog".to_owned());
+    }
+    let bundled = (kb.stubs().bundled().iter()).find(|source| source.namespace == name)?;
+    Some(format!(
+        "replaces the bundled stubs of {}",
+        bundled.distribution
+    ))
 }
 
 fn notes_section(out: &mut String, notes: &[String]) {

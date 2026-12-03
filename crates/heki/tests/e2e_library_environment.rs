@@ -738,3 +738,39 @@ fn candidates_that_are_no_environment_are_passed_over_with_a_note() {
         "{out}"
     );
 }
+
+#[test]
+fn show_names_the_declarations_that_are_stopped_or_replace_bundled_stubs() {
+    let p = project("env_stops", OPT_IN);
+    venv(&p, ".venv", "");
+    for (path, text) in [
+        ("json/__init__.pyi", "def dumps(obj: object) -> str: ...\n"),
+        (
+            "requests-stubs/__init__.pyi",
+            "def get(url: str) -> int: ...\n",
+        ),
+        ("dateutil-stubs/__init__.pyi", ""),
+        ("mylib.pyi", "def run() -> int: ...\n"),
+    ] {
+        p.write(&format!(".venv/{SITE}/{path}"), text);
+    }
+    let out = show(&p, &[], &[]);
+    let line = |name: &str| {
+        (out.lines())
+            .find(|l| l.starts_with(&format!("  {name}: ")))
+            .unwrap_or_else(|| panic!("no line for {name}:\n{out}"))
+    };
+    assert!(
+        line("json").ends_with("(package, stopped: a standard-library name)"),
+        "{out}"
+    );
+    assert!(
+        line("requests").ends_with("(stub package, stopped: registered in heki's catalog)"),
+        "{out}"
+    );
+    assert!(
+        line("dateutil").ends_with("(stub package, replaces the bundled stubs of python-dateutil)"),
+        "{out}"
+    );
+    assert!(line("mylib").ends_with("mylib.pyi (module)"), "{out}");
+}

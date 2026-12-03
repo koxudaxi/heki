@@ -1004,3 +1004,61 @@ fn check_and_recommend_keep_their_own_packs_in_one_folder() {
         assert_eq!(modified, old, "{pack:?} was written again");
     }
 }
+
+/// The Python environment library types are read from is part of the key once the project
+/// reads library types: another environment, or a `.pth` file that adds a module root, misses
+/// the stored result. A project that reads none takes it whatever environment is active.
+#[test]
+fn the_python_environment_of_library_types_is_part_of_the_key() {
+    let p = project();
+    p.write("heki.toml", "[library-types]\ndiscover-python = true\n");
+    let venv = |name: &str| {
+        let dir = p.dir.join("envs").join(name);
+        p.write(
+            &format!("envs/{name}/pyvenv.cfg"),
+            "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+        )
+        .write(
+            &format!("envs/{name}/lib/python3.12/site-packages/.keep"),
+            "",
+        );
+        dir
+    };
+    let (a, b) = (venv("a"), venv("b"));
+    let run = |active: &Path| {
+        let mut command = heki_command();
+        for var in ["CONDA_PREFIX", "CONDA_DEFAULT_ENV", "_CONDA_ROOT"] {
+            command.env_remove(var);
+        }
+        command
+            .arg("check")
+            .current_dir(&p.dir)
+            .env_remove("HEKI_NO_CACHE")
+            .env("VIRTUAL_ENV", active);
+        let (code, out, err) = output(&mut command);
+        assert_eq!(code, 1, "{out}{err}");
+        stored(&p.dir)
+    };
+    let first = run(&a);
+    assert_eq!(
+        run(&a),
+        first,
+        "the same environment takes the stored result"
+    );
+    let other = run(&b);
+    assert_ne!(other, first, "another environment misses");
+    let outside = Project::new("cache_env_root");
+    outside.write("extra/.keep", "");
+    p.write(
+        "envs/b/lib/python3.12/site-packages/extra.pth",
+        &format!("{}\n", outside.dir.join("extra").display()),
+    );
+    assert_ne!(run(&b), other, "a new module root misses");
+    p.write("heki.toml", "");
+    let off = run(&a);
+    assert_eq!(
+        run(&b),
+        off,
+        "without library types the environment is no input"
+    );
+}
