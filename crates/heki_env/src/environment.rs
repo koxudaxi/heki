@@ -369,10 +369,10 @@ fn resolve(path: &Path, step: Step, project: &Path) -> Result<Environment, Strin
     let dir = if path.is_dir() {
         path.to_path_buf()
     } else if path.exists() {
-        let parent = path.parent().unwrap_or(Path::new(""));
+        let parent = directory_above(path);
         match parent.file_name().and_then(|n| n.to_str()) {
-            Some("bin" | "Scripts") => parent.parent().unwrap_or(parent).to_path_buf(),
-            _ => parent.to_path_buf(),
+            Some("bin" | "Scripts") => directory_above(&parent),
+            _ => parent,
         }
     } else {
         return Err("no such file or directory".to_owned());
@@ -396,10 +396,10 @@ fn resolve(path: &Path, step: Step, project: &Path) -> Result<Environment, Strin
                 && let Some(home) = &cfg.home
             {
                 let base = match home.file_name().and_then(|n| n.to_str()) {
-                    Some("bin") => home.parent().unwrap_or(home),
-                    _ => home,
+                    Some("bin") => directory_above(home),
+                    _ => home.clone(),
                 };
-                match site_packages(base, cfg.version.as_deref()) {
+                match site_packages(&base, cfg.version.as_deref()) {
                     Ok((_, dirs)) => site_dirs.extend(dirs),
                     Err(e) => notes.push(format!(
                         "the base interpreter's prefix {} has no site-packages: {e}",
@@ -424,6 +424,15 @@ fn resolve(path: &Path, step: Step, project: &Path) -> Result<Environment, Strin
         roots,
         notes,
     })
+}
+
+/// The directory that holds `path`. A relative path of one component (`python.exe`) has the
+/// empty path as its parent, which no listing can read: it is the current directory, `.`.
+fn directory_above(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
 }
 
 /// The Python version `conda-meta/python-<version>-<build>.json` of a Conda prefix names.
@@ -547,10 +556,13 @@ fn roots(site_dirs: &[PathBuf], project: &Path, notes: &mut Vec<String>) -> Vec<
     roots
 }
 
-/// The path lines of the `.pth` file `pth`, as `site` reads them without running anything:
-/// UTF-8 with an optional byte order mark, blank and `#` lines skipped, and `import` lines,
-/// which run code, skipped too. A file that is not UTF-8 is skipped with a note: `site` falls
-/// back to the locale's encoding, and the output must not depend on the locale.
+/// The path lines of the `.pth` file `pth`, as `site` reads them without running anything. The
+/// file is UTF-8 with an optional byte order mark, and its lines end with `\n`, `\r\n` or `\r`.
+/// A line that starts with `#` is a comment, and one that starts with `import ` or `import` and
+/// a tab runs code, so both are skipped, as are blank lines. These are judged on the line as
+/// written. Any other line names a directory: its trailing whitespace is dropped and its leading
+/// whitespace is part of the name. A file that is not UTF-8 is skipped with a note, because
+/// `site` falls back to the locale's encoding and the output must not depend on the locale.
 fn pth_lines(pth: &Path, notes: &mut Vec<String>) -> Vec<String> {
     let Ok(bytes) = std::fs::read(pth) else {
         return Vec::new();
@@ -560,15 +572,14 @@ fn pth_lines(pth: &Path, notes: &mut Vec<String>) -> Vec<String> {
         notes.push(format!("{} is not UTF-8 and was not read", pth.display()));
         return Vec::new();
     };
-    (text.lines())
-        .map(str::trim)
+    (text.split(['\n', '\r']))
         .filter(|line| {
-            !line.is_empty()
+            !line.trim().is_empty()
                 && !line.starts_with('#')
                 && !line.starts_with("import ")
                 && !line.starts_with("import\t")
         })
-        .map(str::to_owned)
+        .map(|line| line.trim_end().to_owned())
         .collect()
 }
 

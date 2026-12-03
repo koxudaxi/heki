@@ -479,10 +479,12 @@ heki reads the environment from its files and never runs its interpreter:
   `include-system-site-packages = true`.
 - Each `.pth` file of a site-packages directory adds the directories its lines name, right after
   that site-packages directory, as `site` adds them. The files are read in name order. A name
-  that starts with `.` or a hidden file is skipped, and so are `import` lines, which run code. A
-  file that is not UTF-8 is skipped with a note, so that the result does not depend on the
-  locale. A directory inside the project is the project's own code, and an editable install
-  through an import hook (`__editable___*_finder.py`) is not read.
+  that starts with `.` or a hidden file is skipped. A line that starts with `#` or `import ` is
+  skipped as written (`import` lines run code), a line that names a directory keeps its leading
+  whitespace and loses its trailing whitespace, as in `site`. A file that is not UTF-8 is
+  skipped with a note, so that the result does not depend on the locale. A directory inside the
+  project is the project's own code, and an editable install through an import hook
+  (`__editable___*_finder.py`) is not read.
 
 A script with inline metadata (a `# /// script` block, PEP 723) does not take the project's
 `.venv`, as ty does not: the script declares its own dependencies. An environment from
@@ -491,7 +493,8 @@ A script with inline metadata (a `# /// script` block, PEP 723) does not take th
 `heki library-types show` prints the environment taken and the step that chose it, the
 directories modules are found in, the `.pyi` declarations they hold (a stub package `N-stubs`
 before the package itself), what was passed over, and for each file it is given whether the file
-takes the environment.
+takes the environment. A file is read as heki reads every source, with the encoding its
+declaration names, and a file that cannot be read or decoded is an error (exit code 2).
 
 ## Ecosystem knowledge: `[[tool.heki.ecosystem]]`
 

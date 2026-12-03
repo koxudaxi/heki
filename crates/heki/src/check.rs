@@ -144,10 +144,11 @@ pub(crate) fn read(
         working_dir: None,
         target_version: analysis.target_version.as_deref(),
         overrides,
+        python: analysis.environment.choices(),
         ..ProjectOptions::default()
     })?;
     warn_missing_source_roots(&project.env.cfg, &project.env.root, format);
-    crate::library_env::for_run(&project.env, &analysis.environment, format)?;
+    crate::library_env::warn(&project.env, format);
     let selection = selection(selectors, &project)?;
     warn_each(format, selection.warnings());
     let snapshot = snapshot_for(

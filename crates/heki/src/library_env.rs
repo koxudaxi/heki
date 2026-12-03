@@ -3,14 +3,15 @@
 
 use crate::check::warn_each;
 use crate::{EnvironmentArgs, LibraryTypesShowArgs, OutputFormat};
-use anyhow::{Result, anyhow};
-use heki_env::environment::{self, Choices, Environment, Process, Selection, Step};
-use heki_rules::project::{Project, ProjectEnv, ProjectOptions};
+use anyhow::Result;
+use heki_env::environment::{self, Choices, Environment, Selection, Step};
+use heki_rules::project::{FileError, Project, ProjectEnv, ProjectOptions};
 use std::path::Path;
 use std::process::ExitCode;
 
 impl EnvironmentArgs {
-    fn choices(&self) -> Choices<'_> {
+    /// What the command line chose, for [`ProjectOptions::python`].
+    pub(crate) fn choices(&self) -> Choices<'_> {
         Choices {
             python: self.python.as_deref(),
             discover: crate::on_off(self.discover_python, self.no_discover_python),
@@ -18,28 +19,9 @@ impl EnvironmentArgs {
     }
 }
 
-/// The environment of the project `env` with the options `args`; a path `--python` or `python`
-/// gives that is no environment is an error.
-fn select<C>(env: &ProjectEnv<C>, args: &EnvironmentArgs) -> Result<Selection> {
-    environment::select(
-        &env.root,
-        &env.cfg.library_types,
-        args.choices(),
-        &Process::current(),
-    )
-    .map_err(|e| anyhow!("the Python environment of `[tool.heki.library-types]`: {e}"))
-}
-
-/// The environment a run of the project `env` takes, with the warnings of its selection printed
-/// in `format`.
-pub(crate) fn for_run<C>(
-    env: &ProjectEnv<C>,
-    args: &EnvironmentArgs,
-    format: OutputFormat,
-) -> Result<Selection> {
-    let selection = select(env, args)?;
-    warn_each(format, selection.warnings());
-    Ok(selection)
+/// Prints the warnings of the environment the project `env` took, in `format`.
+pub(crate) fn warn<C>(env: &ProjectEnv<C>, format: OutputFormat) {
+    warn_each(format, env.python.warnings());
 }
 
 /// `heki library-types show`: the environment taken and the step that chose it, the directories
@@ -49,11 +31,12 @@ pub(crate) fn show(args: &LibraryTypesShowArgs) -> Result<ExitCode> {
     let project = Project::read(&ProjectOptions {
         paths: &args.paths,
         config: args.config.as_deref(),
+        python: args.environment.choices(),
         ..ProjectOptions::default()
     })?;
-    let selection = for_run(&project.env, &args.environment, OutputFormat::Full)?;
+    warn(&project.env, OutputFormat::Full);
     let mut out = String::new();
-    match &selection {
+    match &project.env.python {
         Selection::Off { .. } => out.push_str(
             "No environment: the project reads no library types from a Python environment. Set \
              `python` or `discover-python = true` in `[tool.heki.library-types]`, or pass \
@@ -66,13 +49,13 @@ pub(crate) fn show(args: &LibraryTypesShowArgs) -> Result<ExitCode> {
             }
             notes_section(&mut out, notes);
         }
-        Selection::Found(found) => describe(&mut out, found, &args.paths),
+        Selection::Found(found) => describe(&mut out, found, &args.paths)?,
     }
     print!("{out}");
     Ok(ExitCode::SUCCESS)
 }
 
-fn describe(out: &mut String, env: &Environment, paths: &[std::path::PathBuf]) {
+fn describe(out: &mut String, env: &Environment, paths: &[std::path::PathBuf]) -> Result<()> {
     let kind = if env.virtual_env {
         "virtual environment"
     } else {
@@ -109,8 +92,9 @@ fn describe(out: &mut String, env: &Environment, paths: &[std::path::PathBuf]) {
     }
     notes_section(out, &env.notes);
     for path in paths.iter().filter(|p| p.is_file()) {
-        out.push_str(&file_line(env, path));
+        out.push_str(&file_line(env, path)?);
     }
+    Ok(())
 }
 
 fn notes_section(out: &mut String, notes: &[String]) {
@@ -122,9 +106,11 @@ fn notes_section(out: &mut String, notes: &[String]) {
     }
 }
 
-fn file_line(env: &Environment, path: &Path) -> String {
-    let source = std::fs::read_to_string(path).unwrap_or_default();
-    if env.takes(&source) {
+/// The line for a file among PATHS. The file is decoded as heki decodes every source (PEP 263),
+/// and one that cannot be read or decoded is an error: no text would say it has no metadata.
+fn file_line(env: &Environment, path: &Path) -> Result<String> {
+    let source = heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
+    Ok(if env.takes(&source) {
         format!("{}: takes this environment\n", path.display())
     } else {
         debug_assert_eq!(env.step, Step::ProjectVenv);
@@ -133,5 +119,5 @@ fn file_line(env: &Environment, path: &Path) -> String {
              environment\n",
             path.display()
         )
-    }
+    })
 }

@@ -274,6 +274,16 @@ fn nothing_found_warns_once_and_changes_no_report() {
         out.starts_with("No environment found. Tried, in order:"),
         "{out}"
     );
+    // `--watch` selects the environment too, when it starts.
+    let mut watch = bare(heki_command());
+    watch
+        .args(["check", "--watch"])
+        .current_dir(&p.dir)
+        .env("HEKI_WATCH_MAX_RUNS", "0");
+    let (code, _, err) = slashed(output(&mut watch));
+    assert_eq!(code, 0, "{err}");
+    let warnings = err.matches("warning: no Python environment").count();
+    assert_eq!(warnings, 1, "{err}");
     std::mem::forget(p);
 }
 
@@ -312,6 +322,44 @@ fn a_path_that_is_no_environment_is_an_error() {
     let out = show(&p, &[], &[]);
     assert!(out.contains("prefix/lib/python3.13/site-packages"), "{out}");
     assert!(!out.contains("python3.12"), "{out}");
+}
+
+/// Every command that takes `--python` loads the project, and the load selects the environment:
+/// a path that is no environment fails each of them, and `--python` replaces it for each.
+#[test]
+fn every_command_that_loads_the_project_selects_the_environment() {
+    let p = project(
+        "env_commands",
+        "[tool.heki.library-types]\npython = \"missing\"\n",
+    );
+    venv(&p, "env", "");
+    let commands: [&[&str]; 8] = [
+        &["check"],
+        &["check", "--watch"],
+        &["recommend"],
+        &["inspect", "run"],
+        &["baseline", "upgrade"],
+        &["dump-recommend-facts"],
+        &["dump-open-premises"],
+        &["library-types", "show"],
+    ];
+    let problem = "the Python environment of `[tool.heki.library-types]`";
+    for args in commands {
+        let run = |extra: &[&str]| {
+            let mut command = bare(heki_command());
+            command
+                .args(args)
+                .args(extra)
+                .current_dir(&p.dir)
+                .env("HEKI_WATCH_MAX_RUNS", "0");
+            slashed(output(&mut command))
+        };
+        let (code, _, err) = run(&[]);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(err.contains(problem), "{args:?}: {err}");
+        let (_, _, err) = run(&["--python", "env"]);
+        assert!(!err.contains(problem), "{args:?} --python env: {err}");
+    }
 }
 
 #[test]
@@ -412,6 +460,28 @@ fn layouts_are_read_from_files() {
 }
 
 #[test]
+fn an_interpreter_path_without_a_directory_part_is_read_from_the_current_directory() {
+    let p = project("env_relative_exe", OPT_IN);
+    p.write("win/python.exe", "")
+        .write("win/Lib/site-packages/.keep", "")
+        .write("unix/bin/python", "")
+        .write(&format!("unix/{SITE}/.keep"), "");
+    for (cwd, python, site) in [
+        ("win", "python.exe", "Lib/site-packages"),
+        ("unix", "bin/python", SITE),
+    ] {
+        let mut command = bare(heki_command());
+        command
+            .args(["library-types", "show", "--python", python, ".."])
+            .current_dir(p.dir.join(cwd));
+        let (code, out, err) = slashed(output(&mut command));
+        assert_eq!(code, 0, "{python}: {err}");
+        assert!(out.starts_with("Environment: . (prefix"), "{python}: {out}");
+        assert!(out.contains(&format!("\n  ./{site}\n")), "{python}: {out}");
+    }
+}
+
+#[test]
 fn pth_files_add_roots_as_site_reads_them() {
     let p = project("env_pth", OPT_IN);
     let outside = Project::new("env_pth_roots");
@@ -485,6 +555,38 @@ fn pth_files_add_roots_as_site_reads_them() {
     );
 }
 
+#[test]
+fn pth_lines_keep_their_leading_whitespace_and_are_judged_as_written() {
+    let p = project("env_pth_space", OPT_IN);
+    let outside = Project::new("env_pth_space_env");
+    venv(&outside, "env", "");
+    let site = format!("env/{SITE}");
+    for dir in [" lead", "trail", " #hash", "cr_a", "cr_b"] {
+        outside.write(&format!("{site}/{dir}/.keep"), "");
+    }
+    // A name starts at its first character, also when that is a space or follows one: `site`
+    // judges `#` and `import` on the line as written and drops only trailing whitespace.
+    outside
+        .write(
+            &format!("{site}/a.pth"),
+            "# comment\n lead\ntrail \t\n #hash\n",
+        )
+        // Lines end with `\r` too, as universal newlines read them.
+        .write(&format!("{site}/b.pth"), "cr_a\rcr_b\r\n");
+    let python = outside.dir.join("env").to_string_lossy().into_owned();
+    let out = show(&p, &["--python", &python], &[]);
+    let roots: Vec<&str> = (out.lines())
+        .skip_while(|l| !l.starts_with("Module roots"))
+        .skip(2)
+        .take_while(|l| l.starts_with("  "))
+        .map(|l| {
+            let (_, name) = l.split_once("site-packages/").expect(l);
+            name.split(" (from ").next().expect(l)
+        })
+        .collect();
+    assert_eq!(roots, [" lead", "trail", " #hash", "cr_a", "cr_b"], "{out}");
+}
+
 /// `to` relative to `from`, through the root, for a relative `.pth` line.
 fn pathdiff(to: &Path, from: &Path) -> String {
     let ups = from.components().count() - 1;
@@ -547,6 +649,30 @@ fn scripts_with_inline_metadata_do_not_take_the_project_venv() {
     let active = venv(&p, "active", "");
     let out = show(&p, &["tool.py"], &[("VIRTUAL_ENV", &active)]);
     assert!(out.contains("tool.py: takes this environment"), "{out}");
+}
+
+#[test]
+fn a_file_among_the_paths_is_read_in_its_declared_encoding_or_is_an_error() {
+    let p = project("env_encoding", OPT_IN);
+    venv(&p, ".venv", "");
+    // Latin-1 text under a PEP 263 declaration, with a script block that is no UTF-8.
+    std::fs::write(
+        p.dir.join("latin.py"),
+        b"# -*- coding: latin-1 -*-\n# /// script\n# dependencies = [\"pkg\"]\n# caf\xe9\n# ///\nimport pkg\n",
+    )
+    .unwrap();
+    let out = show(&p, &["latin.py"], &[]);
+    assert!(
+        out.contains("latin.py: has inline script metadata (`# /// script`)"),
+        "{out}"
+    );
+    // Bytes that are no text in the declared (here the default) encoding are not a file without
+    // metadata: the command fails and names the file.
+    std::fs::write(p.dir.join("bad.py"), b"x = '\xff'\n").unwrap();
+    let (code, out, err) = run_in(&p, &["library-types", "show", "bad.py"], &[]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(err.contains("bad.py"), "{err}");
+    assert!(!out.contains("takes this environment"), "{out}");
 }
 
 #[test]

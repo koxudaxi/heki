@@ -330,6 +330,10 @@ impl State {
             working_dir: Some(&paths[0]),
             overrides: Some(&overrides),
             removed: Some(&removed),
+            python: heki_env::environment::Choices {
+                python: self.python.as_deref(),
+                discover: None,
+            },
             ..ProjectOptions::default()
         };
         let loaded = {
@@ -348,7 +352,7 @@ impl State {
         let (workspace, errors, reported) = match loaded {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
-                let environment = environment_warnings(&ws.env, self.python.as_deref());
+                let environment = environment_warnings(&ws.env.python);
                 // A file that does not parse or decode is a report of its own
                 // (`Workspace::diagnose`), published with the others: only a failed read is
                 // logged.
@@ -1422,29 +1426,12 @@ pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
     Ok(shut_down)
 }
 
-/// The warnings of the Python environment the project `env` takes with the editor's `python`
-/// option. The editor sends its interpreter to every project, so a project that reads no
-/// library types gets no warning about it.
-fn environment_warnings(
-    env: &heki_rules::project::ProjectEnv,
-    python: Option<&Path>,
-) -> Vec<String> {
-    use heki_env::environment::{Choices, Process, Selection, select};
-    let choices = Choices {
-        python,
-        discover: None,
-    };
-    match select(
-        &env.root,
-        &env.cfg.library_types,
-        choices,
-        &Process::current(),
-    ) {
-        Ok(Selection::Off { .. }) => Vec::new(),
-        Ok(selection) => selection.warnings(),
-        Err(e) => vec![format!(
-            "the Python environment of `[tool.heki.library-types]`: {e}"
-        )],
+/// The warnings of the Python environment a project took. The editor sends its interpreter to
+/// every project, so a project that reads no library types gets no warning about it.
+fn environment_warnings(python: &heki_env::environment::Selection) -> Vec<String> {
+    match python {
+        heki_env::environment::Selection::Off { .. } => Vec::new(),
+        selection => selection.warnings(),
     }
 }
 

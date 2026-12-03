@@ -68,7 +68,8 @@ project that reads library types
 before the project's `python` key, as `--python` does on the command line. A project without the
 table ignores it. Without the option, the server discovers the environment in its own process
 environment, which is the editor's and often has no `VIRTUAL_ENV`. Problems with the environment
-are logged as warnings.
+are logged as warnings. A path that names no environment is a configuration error, so the project
+is not loaded, as for any other configuration error.
 
 ## What the server provides
 
