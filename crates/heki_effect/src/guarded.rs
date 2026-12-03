@@ -121,13 +121,6 @@ pub struct Written {
     pub stores: Option<Stored>,
 }
 
-impl Written {
-    /// A write of the whole state with no constant heki tells apart.
-    pub fn is_whole(&self) -> bool {
-        self.item.is_none() && self.stores.is_none()
-    }
-}
-
 /// Whether two writes of one state can lose each other's update. Writes of two items of a dict
 /// under different constant keys change different entries. Two stores of one constant in one
 /// place (both bind the attribute or global, or both store under one key) read nothing of the
@@ -207,7 +200,7 @@ pub struct LockedWrite {
     pub state: StateKey,
     pub lock: LockKey,
     pub kind: WriteKind,
-    #[serde(default, skip_serializing_if = "Written::is_whole")]
+    #[serde(default)]
     pub written: Written,
     pub span: Span,
 }

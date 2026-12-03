@@ -787,6 +787,11 @@ class Host:
         with getattr(self, "_worker_lock", contextlib.nullcontext()):
             self.threads.append(0)
 
+    def ensure_bound(self):
+        lock = getattr(self, "_worker_lock", contextlib.nullcontext())
+        with lock:
+            self.threads.append(1)
+
 
 class Filled:
     def __init__(self):
@@ -803,6 +808,9 @@ class Filled:
 
     def drop(self):
         getattr(self, "items", None).pop()
+
+    def add_default(self):
+        getattr(self, "items", []).append(2)
 "#;
 
 #[test]
@@ -825,6 +833,12 @@ fn a_lock_read_with_getattr_and_a_constant_name_is_held() {
                 "pkg/host.py",
                 at("self.threads.append(0)"),
                 "Host.ensure_plain",
+                "self.threads->self._worker_lock"
+            ),
+            d(
+                "pkg/host.py",
+                at("self.threads.append(1)"),
+                "Host.ensure_bound",
                 "self.threads->self._worker_lock"
             ),
             d(
