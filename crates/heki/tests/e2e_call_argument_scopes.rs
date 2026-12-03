@@ -232,6 +232,93 @@ fn the_functions_a_call_passes_are_scopes() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
+const QUALIFIED: &str = "\
+from pkg import model
+from pkg.model import Parser, PassSpec
+
+PASSES = (
+    PassSpec(\"m\", run=model.late(by_module)),
+    PassSpec(\"n\", run=model.late(function=by_module_keyword)),
+    PassSpec(\"o\", run=model.wrap(not_identity)),
+)
+
+
+def by_module(parser: Parser) -> None:
+    print(parser.results)
+
+
+def by_module_keyword(parser: Parser) -> None:
+    print(parser.results)
+
+
+def not_identity(parser: Parser) -> None:
+    print(parser.results)
+";
+
+const FACTORIES: &str = "\
+from collections.abc import Callable
+
+from pkg.model import Parser, PassSpec
+
+PASSES = (
+    PassSpec(\"a\", run=callback_factory),
+    PassSpec(\"b\", run=lambda_factory),
+)
+
+
+def callback_factory(parser: Parser) -> Callable[[Parser], None]:
+    def callback(other: Parser) -> None:
+        print(other.results)
+
+    return callback
+
+
+def lambda_factory(parser: Parser) -> Callable[[Parser], int]:
+    return lambda other: len(parser.results)
+";
+
+/// An identity-typed wrapper called through its module (`model.late(f)`) passes its argument on
+/// as one called by name does, by position and by keyword. A wrapper not typed as identity,
+/// called the same way, does not.
+#[test]
+fn a_wrapper_called_through_its_module_is_seen_through() {
+    let p = project(
+        "call_argument_scopes_module_wrapper",
+        "[\"pkg.qualified:PassSpec(run)\"]",
+    );
+    p.write("pkg/qualified.py", QUALIFIED);
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        vec![
+            report("pkg/qualified.py", "by_module"),
+            report("pkg/qualified.py", "by_module_keyword"),
+        ],
+        "{warnings:?}"
+    );
+}
+
+/// A function a call passes covers the functions and lambdas defined in it, as a scope entry
+/// naming the function does: a factory's inner callback is in scope although the factory never
+/// calls it.
+#[test]
+fn the_functions_defined_in_a_passed_function_are_in_scope() {
+    let p = project(
+        "call_argument_scopes_factories",
+        "[\"pkg.factories:PassSpec(run)\"]",
+    );
+    p.write("pkg/factories.py", FACTORIES);
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        vec![
+            report("pkg/factories.py", "callback_factory.<locals>.callback"),
+            report("pkg/factories.py", "lambda_factory.<locals>.<lambda>"),
+        ],
+        "{warnings:?}"
+    );
+}
+
 /// `<lambda>` keeps the lambdas among the functions passed there: a name passed there is no
 /// scope, and an entry whose calls pass only names selects nothing.
 #[test]

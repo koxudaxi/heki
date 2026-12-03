@@ -338,13 +338,16 @@ by position, in a display, through `PassSpec[...]`):
 - a `functools.partial` object of one of these;
 - the argument of a call of a project function whose signature returns its parameter's type,
   written with a type variable of its module (`def late(function: Callable[Q, R]) ->
-  Callable[Q, R]`, `def keep(value: T) -> T`): `late(run_pass)` selects `run_pass`. heki reads
-  the signature, not the wrapper's body, so a wrapper typed this way that runs other code is
-  read as passing its argument on, and the effects of its own code stay outside the scope.
+  Callable[Q, R]`, `def keep(value: T) -> T`): `late(run_pass)` and, called through its module,
+  `model.late(run_pass)` select `run_pass`. heki reads the signature, not the wrapper's body, so
+  a wrapper typed this way that runs other code is read as passing its argument on, and the
+  effects of its own code stay outside the scope.
 
 A selected function is a scope function as an entry naming it would make it: its reports carry
 its own file and qualified name, wherever it is defined, and a class passed there (which the call
-constructs) is not selected. `lambda-parameters` types the lambdas among them:
+constructs) is not selected. The functions and lambdas defined in it belong to its scope, as for
+a named scope, so a passed factory covers the callback it returns. `lambda-parameters` types the
+lambdas among them:
 
 ```toml
 [[tool.heki.effect-boundaries]]

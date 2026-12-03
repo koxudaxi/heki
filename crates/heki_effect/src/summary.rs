@@ -3927,15 +3927,22 @@ impl<'a> Extractor<'a> {
     }
 
     /// The argument of the call making `v` when its callee is one identity-typed project function
-    /// and the call passes it one argument.
+    /// and the call passes it one argument: a function called by name (`late(f)`) or through its
+    /// module (`model.late(f)`, [`Self::callee_of`]).
     fn identity_wrapped(&self, v: VarId) -> Option<VarId> {
-        let Some(InstKind::Call {
-            callee_var: Some(callee),
+        let kind = &self.defs.get(&self.shape.copy_root(v))?.kind;
+        let (InstKind::Call {
             args,
             kwargs,
             star_from: None,
             ..
-        }) = self.defs.get(&self.shape.copy_root(v)).map(|i| &i.kind)
+        }
+        | InstKind::MethodCall {
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        }) = kind
         else {
             return None;
         };
@@ -3943,8 +3950,7 @@ impl<'a> Extractor<'a> {
             ([argument], []) | ([], [(Some(_), argument)]) => *argument,
             _ => return None,
         };
-        let callee = self.cx.resolve_call(self.val(*callee));
-        let identity = matches!(&callee, Callee::Project(keys, _)
+        let identity = matches!(self.callee_of(kind), Callee::Project(keys, _)
             if keys.len() == 1 && self.cx.project.identity_typed(&keys[0]));
         identity.then_some(argument)
     }

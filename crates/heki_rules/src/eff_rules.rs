@@ -1237,7 +1237,7 @@ pub(crate) struct BoundaryContract {
     lambda_scopes: Vec<LambdaScope>,
     /// The functions other than lambdas the scopes select: what the calls of a module pass to
     /// a parameter ([`passed_functions`]).
-    passed_functions: BTreeSet<FuncKey>,
+    passed_functions: PassedScopes,
     /// The classes of the parameters of the lambdas of the scopes, by position, and the key
     /// giving them ([`heki_env::EffectBoundaryRule::lambda_parameter_entries`]).
     lambda_parameters: (Vec<String>, &'static str),
@@ -1361,6 +1361,32 @@ pub(crate) fn names_function(entries: &[FunctionMatcher], key: &FuncKey) -> bool
     entries.iter().any(|p| p.encloses(key))
 }
 
+/// The functions a call passes that a contract's scopes select, by module and qualname.
+#[derive(Default, PartialEq)]
+struct PassedScopes(BTreeMap<String, BTreeSet<String>>);
+
+impl<'k> FromIterator<&'k FuncKey> for PassedScopes {
+    fn from_iter<I: IntoIterator<Item = &'k FuncKey>>(keys: I) -> Self {
+        let mut by_module = BTreeMap::<String, BTreeSet<String>>::new();
+        for key in keys {
+            by_module
+                .entry(key.module.clone())
+                .or_default()
+                .insert(key.qualname.clone());
+        }
+        Self(by_module)
+    }
+}
+
+impl PassedScopes {
+    /// Whether `key` is a selected function or a function or lambda nested in one, as for a scope
+    /// entry naming the function ([`FunctionMatcher::encloses`]).
+    fn encloses(&self, key: &FuncKey) -> bool {
+        (self.0.get(key.module.as_str()))
+            .is_some_and(|names| crate::with_prefixes(&key.qualname).any(|q| names.contains(q)))
+    }
+}
+
 /// The matchers of the entries `texts` of a key covering the scopes nested in what it names
 /// (`scopes`, `allowed-callees`; [`FunctionMatcher::place`]).
 pub(crate) fn scope_entries(
@@ -1378,7 +1404,7 @@ impl<'r> Boundary<'r> {
     /// (`pkg.gen:<module>`): a scope naming its module (`pkg.*`, `pkg.gen:*`) does not cover it.
     fn in_scope(&self, key: &FuncKey) -> bool {
         if key.qualname != "<module>" {
-            return names_function(&self.scopes, key) || self.passed_functions.contains(key);
+            return names_function(&self.scopes, key) || self.passed_functions.encloses(key);
         }
         let fqn = key.fqn();
         self.scopes
@@ -1902,7 +1928,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             .collect::<Result<Vec<_>, _>>()?;
         let passed_functions = (lambda_scopes.iter())
             .flat_map(|scope| passed_functions(cx, scope))
-            .flat_map(|passed| passed.functions.iter().cloned())
+            .flat_map(|passed| passed.functions.iter())
             .collect();
         if b.self_type.is_some() && !b.lambda_parameters.is_empty() {
             return Err(RuleConfigError::SelfTypeAndLambdaParameters(b.name.clone()));
