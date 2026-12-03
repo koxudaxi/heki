@@ -1408,6 +1408,28 @@ def base_caller(b: Base, key):
         return b.run(key)
     except RecursionError:
         return None
+
+
+def recursive_helper(r: Recursive, key):
+    return r.run(key)
+
+
+def other_helper(o: Other, key):
+    return o.run(key)
+
+
+def through_recursive_helper(r: Recursive, key):
+    try:
+        return recursive_helper(r, key)
+    except RecursionError:
+        return None
+
+
+def through_other_helper(o: Other, key):
+    try:
+        return other_helper(o, key)
+    except RecursionError:
+        return None
 "#;
 
 #[test]
@@ -1423,6 +1445,7 @@ fn a_cycle_a_subclass_closes_through_a_base_method_is_on_it_only_for_that_subcla
             d(path, 16, "Recursive.go"),
             d(path, 44, "recursive_caller"),
             d(path, 51, "base_caller"),
+            d(path, 66, "through_recursive_helper"),
         ]
     );
     assert!(
@@ -1431,6 +1454,52 @@ fn a_cycle_a_subclass_closes_through_a_base_method_is_on_it_only_for_that_subcla
             .unwrap()
             .contains("the recursion of `Base.run`")
     );
+    // A helper holding the subclass reaches the override, the helper of the sibling does not.
+    let chain: Vec<&str> = at(&diags, path, 66)["related"].as_array().unwrap()[1..]
+        .iter()
+        .map(|r| r["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(chain, vec!["`recursive_helper` calls `Base.run`"]);
+}
+
+/// The base method `run` calls three methods on `self`, and each of `n` subclasses overrides
+/// one of them (six at most to a method, as a call resolves to a few implementations only) to
+/// call `run` back. `run` is then on a cycle through each of them, so its receiver tells which
+/// closes it: the sibling's `go` is silent.
+fn closed_by_overrides(n: usize) -> String {
+    let mut src = String::from(
+        "class Base:\n    def run(self, key):\n        self.step0(key)\n        self.step1(key)\n        self.step2(key)\n\n",
+    );
+    for j in 0..3 {
+        src += &format!("    def step{j}(self, key):\n        return key\n\n");
+    }
+    src += "\n";
+    for k in 0..n {
+        src += &format!(
+            "class C{k}(Base):\n    def step{}(self, key):\n        return self.run(key[1:]) if key else key\n\n\n",
+            k / 6
+        );
+    }
+    src += "class Sibling(Base):\n    def go(self, key):\n        try:\n            return self.run(key)\n        except RecursionError:\n            return None\n\n\n";
+    src += "def closed(c: C0, key):\n    try:\n        return c.run(key)\n    except RecursionError:\n        return None\n";
+    src
+}
+
+#[test]
+fn a_cycle_more_than_sixteen_overrides_close_is_on_for_every_receiver() {
+    let reported = |n: usize| -> Vec<String> {
+        let p = Project::new(&format!("eff114_closed_by_{n}_overrides"));
+        p.write("pkg/__init__.py", "")
+            .write("pkg/steps.py", &closed_by_overrides(n));
+        found(&diagnostics(&p, SELECT))
+            .into_iter()
+            .map(|(_, _, qualname)| qualname)
+            .collect()
+    };
+    assert_eq!(reported(16), vec!["closed"]);
+    // Past the sixteen ways a function keeps, `run` is taken to be on the cycle whatever its
+    // parameters are, as the sibling is a receiver of it.
+    assert_eq!(reported(17), vec!["Sibling.go", "closed"]);
 }
 
 /// A lazy mapping whose `__getitem__` loads a key through `self._load`, in three modules: a

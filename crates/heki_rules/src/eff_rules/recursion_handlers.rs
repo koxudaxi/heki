@@ -25,8 +25,8 @@ use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::resolve_inst;
 use heki_effect::{
-    CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, Runner, SiteRole, TypeCtx,
-    Val, WayFact, call_cycle_parts,
+    BoundCallee, CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, Runner, SiteRole,
+    TypeCtx, Val, call_cycle_parts,
 };
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{
@@ -523,33 +523,40 @@ fn arrivals<'a>(cx: &CheckContext<'a>, site: &'a CallSite) -> Vec<(Witness<'a>, 
     if site.runner == Runner::Worker {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    for bc in site.project_callees() {
-        let Some(callee) = cx.index.summary(&bc.callee) else {
-            continue;
-        };
-        let Some(delivery) = cx.index.delivery(site, callee) else {
-            continue;
-        };
-        if delivery.into != Facts::Body {
-            continue;
-        }
-        let Some(facts) = callee.facts(delivery.from) else {
-            continue;
-        };
-        // The ways of what iterating a plain function's result runs are not its body's.
-        let body_ways = std::ptr::eq(facts, callee);
-        for (part, cycle, needs) in call_cycle_parts(facts, callee, site, bc) {
-            let witness = Witness {
-                site,
-                callee: &bc.callee,
-                cycle,
-                part: part.filter(|_| body_ways),
-            };
-            out.push((witness, needs));
-        }
+    (site.project_callees().iter())
+        .flat_map(|bc| callee_arrivals(cx, site, bc).unwrap_or_default())
+        .collect()
+}
+
+/// [`arrivals`] of one callee: none when it has no summary, or the call hands on none of the
+/// facts that run during it.
+fn callee_arrivals<'a>(
+    cx: &CheckContext<'a>,
+    site: &'a CallSite,
+    bc: &'a BoundCallee,
+) -> Option<Vec<(Witness<'a>, Vec<Need>)>> {
+    let callee = cx.index.summary(&bc.callee)?;
+    let delivery = cx.index.delivery(site, callee)?;
+    if delivery.into != Facts::Body {
+        return None;
     }
-    out
+    let facts = callee.facts(delivery.from)?;
+    // The ways of what iterating a plain function's result runs are not its body's.
+    let body_ways = std::ptr::eq(facts, callee);
+    let parts = call_cycle_parts(facts, callee, site, bc).into_iter();
+    Some(
+        parts
+            .map(|(part, cycle, needs)| {
+                let witness = Witness {
+                    site,
+                    callee: &bc.callee,
+                    cycle,
+                    part: part.filter(|_| body_ways),
+                };
+                (witness, needs)
+            })
+            .collect(),
+    )
 }
 
 /// The first call from a function down to a function on a call cycle, run on its stack (none
@@ -718,7 +725,7 @@ fn sites_by_caller<'s, 'a>(
 fn on_call_cycle(cx: &CheckContext<'_>, (k, part): Step<'_>) -> bool {
     cx.index.summary(k).is_some_and(|s| {
         s.call_cycle == Some(CallCycle::On)
-            && (!s.only_provided(WayFact::OnCallCycle)
+            && (!s.on_call_cycle_only_provided()
                 || part
                     .and_then(|i| s.provided_ways().get(i))
                     .is_some_and(|w| w.on_call_cycle))

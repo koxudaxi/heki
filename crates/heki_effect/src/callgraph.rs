@@ -314,7 +314,7 @@ fn on_call_cycles(
             let site = &index.files[path].call_sites[*si];
             for c in site.project_callees() {
                 let runs = (index.summary(&c.callee))
-                    .filter(|callee| site.complete && body_runs_on_stack(site, callee));
+                    .filter(|callee| body_runs_on_stack(site, callee) && site.complete);
                 if let (Some(callee), Some(&j)) = (runs, pos.get(&c.callee)) {
                     calls[i].push((j, site, c, callee));
                 }
@@ -2503,7 +2503,7 @@ pub fn call_cycle_parts(
         return Vec::new();
     };
     let on = cycle == CallCycle::On;
-    let own_on = on && !facts.only_provided(WayFact::OnCallCycle);
+    let own_on = on && !facts.on_call_cycle_only_provided();
     let own = (own_on || !facts.only_provided(WayFact::CallCycle))
         .then_some((None, own_on, None))
         .into_iter();

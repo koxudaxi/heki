@@ -288,7 +288,6 @@ impl ProvidedWay {
         match fact {
             WayFact::Exec(e) => self.exec_effects.contains_key(&e),
             WayFact::CallCycle => self.call_cycle,
-            WayFact::OnCallCycle => self.on_call_cycle,
             WayFact::ParamPath(p, path) => self
                 .mutated_param_paths
                 .get(&p)
@@ -302,7 +301,6 @@ impl ProvidedWay {
                 self.exec_effects.remove(&e);
             }
             WayFact::CallCycle => self.call_cycle = false,
-            WayFact::OnCallCycle => self.on_call_cycle = false,
             WayFact::ParamPath(p, path) => {
                 if let Some(paths) = self.mutated_param_paths.get_mut(&p) {
                     paths.remove(path);
@@ -327,8 +325,6 @@ impl ProvidedWay {
 pub enum WayFact<'a> {
     Exec(ExecEffectKind),
     CallCycle,
-    /// The function is itself on a call cycle ([`CallCycle::On`]).
-    OnCallCycle,
     /// A parameter and a path of [`EffectSummary::mutated_param_paths`].
     ParamPath(u8, &'a str),
 }
@@ -2509,6 +2505,14 @@ impl EffectSummary {
     /// it.
     pub fn only_provided(&self, fact: WayFact<'_>) -> bool {
         self.provided_ways().iter().any(|w| w.holds(fact))
+    }
+
+    /// Whether the function is itself on a call cycle ([`CallCycle::On`]) only through
+    /// subclasses' implementations: some way is on one. Unlike a [`WayFact`], no way of it is ever
+    /// dropped for arriving whatever the parameters are: past the limits the function is on a
+    /// cycle with no way.
+    pub fn on_call_cycle_only_provided(&self) -> bool {
+        self.provided_ways().iter().any(|w| w.on_call_cycle)
     }
 
     /// The way of `needs` (sorted, without repeats), added when there is none.
