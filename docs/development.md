@@ -608,6 +608,11 @@ $ uv run --only-group docs --isolated zensical serve
   `build_docs.py --check` fails past them. A new feature, command, option, contract key, rule, or
   knowledge-base detail goes only into the reference or guide page that covers it, never as a new
   bullet or table row on the landing pages.
+- The terminal GIF of the README (`docs/assets/heki-check.gif`) is recorded from
+  `scripts/demo/heki-check.tape` by `scripts/record_demo.sh`, which needs `vhs` and `gifsicle`
+  (`brew install vhs gifsicle`). The GIF shows what `heki check` printed when it was recorded, so
+  record it again when a change alters that report. `--mp4 PATH` also writes an MP4 of the run for
+  posts, which stays outside the repository.
 - `llms.txt` holds a quick reference (the commands, the exit codes, and the contract tables, each
   with the first sentence of its section in `cli-reference.md` or `configuration.md`), every page
   of the navigation, and the exact rules that run by default. `llms-full.txt` holds the text of

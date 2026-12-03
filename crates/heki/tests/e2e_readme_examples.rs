@@ -1,9 +1,9 @@
 //! The examples of the pages, run through the binary. The example of `README.md` and
 //! `docs/index.md` reports what the image below it shows (`build_docs.py --check` compares the
-//! image with the run), the contract example of `docs/ownership.md` prints the output the page
-//! shows, and the excerpts of the sample project in `tests/sample_service/` in
-//! `docs/getting-started.md` are run on it. The runs on `docs/precision.md` and `docs/scope.md`
-//! print what the pages show.
+//! image with the run) and what `README.md` prints below it, the contract example of
+//! `docs/ownership.md` prints the output the page shows, and the excerpts of the sample project in
+//! `tests/sample_service/` in `docs/getting-started.md` are run on it. The runs on
+//! `docs/precision.md` and `docs/scope.md` print what the pages show.
 
 mod common;
 
@@ -95,6 +95,18 @@ fn the_readme_example_reports_what_the_image_shows() {
         reports[0].contains(": MUT114 (cached-result-mutation) [error] "),
         "{stdout}"
     );
+    // The README prints the report as text where `docs/index.md` shows it as an image.
+    let printed = fenced(between(
+        &readme,
+        "\nBoth files pass Ruff",
+        Some("\n## Contracts (optional)\n"),
+    ));
+    let [("console", console)] = printed[..] else {
+        panic!("one console block after the example: {printed:#?}");
+    };
+    let (command, expected) = console.split_once('\n').unwrap();
+    assert_eq!(command, "$ heki check");
+    assert_excerpt(expected, &stdout, command);
 }
 
 #[test]

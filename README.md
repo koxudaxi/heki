@@ -37,6 +37,8 @@ $ uvx heki init      # write heki.toml and a Ratchet baseline, and set up coding
 
 The baseline holds today's reports, so only new ones fail. A first run on mature code often reports nothing. `heki recommend` then lists the rules, types, and contracts that fit the project. [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix.
 
+![heki check in a terminal reports EFF101, with no configuration, for an async def function that calls a helper, which calls another helper that calls requests.get, and prints the call chain behind the report](https://raw.githubusercontent.com/koxudaxi/heki/main/docs/assets/heki-check.gif)
+
 ## Example
 
 ```python
@@ -63,9 +65,12 @@ def request_headers(region: str, token: str) -> dict[str, str]:
 Each file looks fine on its own, and the types are right. But `lru_cache` hands the same dict to every call with the same `region`, and `request_headers` writes a token into it, so a later caller of `base_headers` for that region sends the token of whoever called `request_headers` last.
 
 Both files pass Ruff and strict type checking (mypy, Pyright, Pyrefly, and ty). `heki check`
-reports `MUT114`.
+reports `MUT114`:
 
-![heki check in a terminal reports MUT114, with no configuration, for a dict that an lru_cache function returned and another file changes in place](https://raw.githubusercontent.com/koxudaxi/heki/main/docs/assets/example-check.svg)
+```console
+$ heki check
+app/api.py:7:5: MUT114 (cached-result-mutation) [error] `request_headers` changes in place the dict that `base_headers` returned; `base_headers` is cached by `functools.lru_cache`
+```
 
 ## Contracts (optional)
 
