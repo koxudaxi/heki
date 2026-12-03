@@ -73,6 +73,7 @@ docs_pages! {
     Include => "configuration/#several-configuration-files",
     DefinedAt => "configuration/#where-a-contract-is-defined",
     Imports => "configuration/#imports-toolhekiimports",
+    LibraryTypes => "configuration/#library-types-toolhekilibrary-types",
     Ecosystem => "configuration/#ecosystem-knowledge-toolhekiecosystem",
     Rules => "rules/",
     Baselines => "adoption/#ratchet-baselines",
@@ -114,6 +115,7 @@ impl Docs {
             "import-boundaries" => Self::ImportBoundaries,
             "path-boundaries" => Self::PathBoundaries,
             "imports" => Self::Imports,
+            "library-types" => Self::LibraryTypes,
             "ecosystem" => Self::Ecosystem,
             "groups" => Self::Groups,
             "include" => Self::Include,
@@ -657,6 +659,7 @@ mod tests {
             ("invalidation", "invalidators", Docs::Invalidation),
             ("import-boundaries", "reach", Docs::ImportBoundaries),
             ("imports", "cycle-edges", Docs::Imports),
+            ("library-types", "python", Docs::LibraryTypes),
             ("lint.severity", "MUT101", Docs::Lint),
         ] {
             assert_eq!(Docs::of_key(table, key), docs, "{table}.{key}");

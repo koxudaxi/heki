@@ -159,6 +159,7 @@ CLI_COMMANDS = [
     (["init"], "heki init"),
     (["baseline", "upgrade"], "heki baseline upgrade"),
     (["baseline", "summary"], "heki baseline summary"),
+    (["library-types", "show"], "heki library-types show"),
     (["clean"], "heki clean"),
     (["skill", "install"], "heki skill install"),
     (["version"], "heki version"),

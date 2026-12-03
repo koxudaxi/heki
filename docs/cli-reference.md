@@ -16,19 +16,20 @@ heki (壁, "wall") is a static checker for Python. It tracks side effects and mu
 Usage: heki <COMMAND>
 
 Commands:
-  check        Check Python files or directories for blocking calls, mutations, imports, and broken contracts
-  server       Start the incremental Language Server Protocol (LSP) server [alias: lsp]
-  rule         Explain a rule, its Proof Obligations, and counterexamples (`ruff rule` style) [alias: explain]
-  snapshot     Manage interprocedural effect summary snapshots (`MUT103`)
-  assumptions  List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
-  inspect      Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
-  recommend    Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
-  init         Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
-  baseline     Work on the Ratchet baseline
-  skill        Experimental: install heki's Agent Skill where a coding agent reads skills
-  version      Print the version of this heki, and with `--changelog` what this release changed
-  clean        Remove the cache of `heki check` and `heki recommend` that a run in the current directory uses: the files heki wrote in it, and the folder when nothing else is in it. A folder without heki's `CACHEDIR.TAG` is left as it is
-  help         Print this message or the help of the given subcommand(s)
+  check          Check Python files or directories for blocking calls, mutations, imports, and broken contracts
+  server         Start the incremental Language Server Protocol (LSP) server [alias: lsp]
+  rule           Explain a rule, its Proof Obligations, and counterexamples (`ruff rule` style) [alias: explain]
+  snapshot       Manage interprocedural effect summary snapshots (`MUT103`)
+  assumptions    List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
+  inspect        Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
+  recommend      Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
+  init           Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+  library-types  The Python environment library types are read from (`[tool.heki.library-types]`)
+  baseline       Work on the Ratchet baseline
+  skill          Experimental: install heki's Agent Skill where a coding agent reads skills
+  version        Print the version of this heki, and with `--changelog` what this release changed
+  clean          Remove the cache of `heki check` and `heki recommend` that a run in the current directory uses: the files heki wrote in it, and the folder when nothing else is in it. A folder without heki's `CACHEDIR.TAG` is left as it is
+  help           Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -135,6 +136,15 @@ Options:
 
       --snapshot <PATH>
           Summary snapshot (`heki snapshot` output) that `MUT103` compares with, in place of `.heki-summary-snapshot.json` at the project root. A file that is missing, unreadable, malformed or of an unsupported version is an error (exit code 2), and so is a run in which `MUT103` is not enabled
+
+      --python <PATH>
+          The Python environment library types are read from, over `library-types.python`: a virtual environment or prefix directory, or a Python executable inside one, read from files and never run. It is taken only when the project reads library types (`python` or `discover-python = true` in `[tool.heki.library-types]`, or `--discover-python`)
+
+      --discover-python
+          Without `python`, take the first of ty's `environment.python`, `VIRTUAL_ENV`, an active Conda or Pixi environment that is not a base one, and `.venv` in the project root (`library-types.discover-python = true`)
+
+      --no-discover-python
+          Find no environment (`library-types.discover-python = false`)
 
       --fail-on <FAIL_ON>
           Exit with code 1 on reports of this severity or higher: `error` (the default), or `warning` to fail on warnings too (`lint.fail-on`). A heuristic report counts as a warning. A report of a contract with `fail = true` fails the run at either
@@ -499,6 +509,15 @@ Options:
       --snapshot <PATH>
           Summary snapshot (`heki snapshot` output) that `MUT103` compares with, in place of `.heki-summary-snapshot.json` at the project root. A file that is missing, unreadable, malformed or of an unsupported version is an error (exit code 2), and so is a run in which `MUT103` is not enabled
 
+      --python <PATH>
+          The Python environment library types are read from, over `library-types.python`: a virtual environment or prefix directory, or a Python executable inside one, read from files and never run. It is taken only when the project reads library types (`python` or `discover-python = true` in `[tool.heki.library-types]`, or `--discover-python`)
+
+      --discover-python
+          Without `python`, take the first of ty's `environment.python`, `VIRTUAL_ENV`, an active Conda or Pixi environment that is not a base one, and `.venv` in the project root (`library-types.discover-python = true`)
+
+      --no-discover-python
+          Find no environment (`library-types.discover-python = false`)
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -603,6 +622,15 @@ Options:
 
       --snapshot <PATH>
           Summary snapshot (`heki snapshot` output) that `MUT103` compares with, in place of `.heki-summary-snapshot.json` at the project root. A file that is missing, unreadable, malformed or of an unsupported version is an error (exit code 2), and so is a run in which `MUT103` is not enabled
+
+      --python <PATH>
+          The Python environment library types are read from, over `library-types.python`: a virtual environment or prefix directory, or a Python executable inside one, read from files and never run. It is taken only when the project reads library types (`python` or `discover-python = true` in `[tool.heki.library-types]`, or `--discover-python`)
+
+      --discover-python
+          Without `python`, take the first of ty's `environment.python`, `VIRTUAL_ENV`, an active Conda or Pixi environment that is not a base one, and `.venv` in the project root (`library-types.discover-python = true`)
+
+      --no-discover-python
+          Find no environment (`library-types.discover-python = false`)
 
   -n, --no-cache
           Read and write no cache: analyze the project again, and keep nothing of the run
@@ -750,6 +778,12 @@ Options:
           Ratchet baseline TOML file (line-number-independent)
       --snapshot <PATH>
           Summary snapshot (`heki snapshot` output) that `MUT103` compares with, in place of `.heki-summary-snapshot.json` at the project root. A file that is missing, unreadable, malformed or of an unsupported version is an error (exit code 2), and so is a run in which `MUT103` is not enabled
+      --python <PATH>
+          The Python environment library types are read from, over `library-types.python`: a virtual environment or prefix directory, or a Python executable inside one, read from files and never run. It is taken only when the project reads library types (`python` or `discover-python = true` in `[tool.heki.library-types]`, or `--discover-python`)
+      --discover-python
+          Without `python`, take the first of ty's `environment.python`, `VIRTUAL_ENV`, an active Conda or Pixi environment that is not a base one, and `.venv` in the project root (`library-types.discover-python = true`)
+      --no-discover-python
+          Find no environment (`library-types.discover-python = false`)
       --output-format <OUTPUT_FORMAT>
           `text`, the changes counted by cause and rule on stderr, or `json` with each change on stdout [default: text] [possible values: text, json]
   -n, --no-cache
@@ -774,6 +808,24 @@ Options:
       --config <CONFIG>                Explicit configuration file whose `baseline` names the file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
       --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-1`) [default: text] [possible values: text, json]
   -h, --help                           Print help
+```
+
+## `heki library-types show`
+
+```text
+Print the Python environment taken and the step that chose it, the directories modules are found in (each site-packages directory, then the directories its `.pth` files name), the `.pyi` declarations they hold, and for each file among PATHS whether it takes the environment
+
+Usage: heki library-types show [OPTIONS] [PATHS]...
+
+Arguments:
+  [PATHS]...  The project's directory, or files of it [default: .]
+
+Options:
+      --config <CONFIG>     Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
+      --python <PATH>       The Python environment library types are read from, over `library-types.python`: a virtual environment or prefix directory, or a Python executable inside one, read from files and never run. It is taken only when the project reads library types (`python` or `discover-python = true` in `[tool.heki.library-types]`, or `--discover-python`)
+      --discover-python     Without `python`, take the first of ty's `environment.python`, `VIRTUAL_ENV`, an active Conda or Pixi environment that is not a base one, and `.venv` in the project root (`library-types.discover-python = true`)
+      --no-discover-python  Find no environment (`library-types.discover-python = false`)
+  -h, --help                Print help
 ```
 
 ## `heki clean`

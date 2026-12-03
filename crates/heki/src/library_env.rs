@@ -1,0 +1,123 @@
+//! The Python environment library types are read from: `--python`, `--discover-python` and
+//! `--no-discover-python` over `[tool.heki.library-types]`, and `heki library-types show`.
+
+use crate::check::warn_each;
+use crate::{EnvironmentArgs, LibraryTypesShowArgs, OutputFormat};
+use anyhow::Result;
+use heki_env::environment::{self, Choices, Environment, Selection, Step};
+use heki_rules::project::{FileError, Project, ProjectEnv, ProjectOptions};
+use std::path::Path;
+use std::process::ExitCode;
+
+impl EnvironmentArgs {
+    /// What the command line chose, for [`ProjectOptions::python`].
+    pub(crate) fn choices(&self) -> Choices<'_> {
+        Choices {
+            python: self.python.as_deref(),
+            discover: crate::on_off(self.discover_python, self.no_discover_python),
+        }
+    }
+}
+
+/// Prints the warnings of the environment the project `env` took, in `format`.
+pub(crate) fn warn<C>(env: &ProjectEnv<C>, format: OutputFormat) {
+    warn_each(format, env.python.warnings());
+}
+
+/// `heki library-types show`: the environment taken and the step that chose it, the directories
+/// modules are found in, the `.pyi` declarations they hold, and, for each file among PATHS,
+/// whether it takes the environment.
+pub(crate) fn show(args: &LibraryTypesShowArgs) -> Result<ExitCode> {
+    let project = Project::read(&ProjectOptions {
+        paths: &args.paths,
+        config: args.config.as_deref(),
+        python: args.environment.choices(),
+        ..ProjectOptions::default()
+    })?;
+    warn(&project.env, OutputFormat::Full);
+    let mut out = String::new();
+    match &project.env.python {
+        Selection::Off { .. } => out.push_str(
+            "No environment: the project reads no library types from a Python environment. Set \
+             `python` or `discover-python = true` in `[tool.heki.library-types]`, or pass \
+             `--discover-python`.\n",
+        ),
+        Selection::Missing { notes } => {
+            out.push_str("No environment found. Tried, in order:\n");
+            for step in environment::DISCOVERY {
+                out.push_str(&format!("  {step}\n"));
+            }
+            notes_section(&mut out, notes);
+        }
+        Selection::Found(found) => describe(&mut out, found, &args.paths)?,
+    }
+    print!("{out}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn describe(out: &mut String, env: &Environment, paths: &[std::path::PathBuf]) -> Result<()> {
+    let kind = if env.virtual_env {
+        "virtual environment"
+    } else {
+        "prefix"
+    };
+    let version = (env.version.as_deref()).map_or(String::new(), |v| format!(", Python {v}"));
+    out.push_str(&format!(
+        "Environment: {} ({kind}{version})\n",
+        env.dir.display()
+    ));
+    out.push_str(&format!("Chosen by: {}\n", env.step));
+    out.push_str("Module roots, in search order:\n");
+    for root in &env.roots {
+        match &root.pth {
+            Some(pth) => out.push_str(&format!(
+                "  {} (from {})\n",
+                root.path.display(),
+                pth.display()
+            )),
+            None => out.push_str(&format!("  {}\n", root.path.display())),
+        }
+    }
+    let found = environment::declarations(&env.roots);
+    if !found.is_empty() {
+        out.push_str("Declarations (.pyi), by top-level name:\n");
+        for d in &found {
+            let kind = match (d.stub_package, d.path.is_file()) {
+                (true, _) => "stub package",
+                (false, true) => "module",
+                (false, false) => "package",
+            };
+            out.push_str(&format!("  {}: {} ({kind})\n", d.name, d.path.display()));
+        }
+    }
+    notes_section(out, &env.notes);
+    for path in paths.iter().filter(|p| p.is_file()) {
+        out.push_str(&file_line(env, path)?);
+    }
+    Ok(())
+}
+
+fn notes_section(out: &mut String, notes: &[String]) {
+    if !notes.is_empty() {
+        out.push_str("Notes:\n");
+        for note in notes {
+            out.push_str(&format!("  {note}\n"));
+        }
+    }
+}
+
+/// The line for a file among PATHS. The file is decoded as heki decodes every source (PEP 263),
+/// and one that cannot be read or decoded is an error: no text would say it has no metadata.
+fn file_line(env: &Environment, path: &Path) -> Result<String> {
+    let source = heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
+    Ok(if env.takes(&source) {
+        format!("{}: takes this environment\n", path.display())
+    } else {
+        debug_assert_eq!(env.step, Step::ProjectVenv);
+        format!(
+            "{}: has inline script metadata (`# /// script`), so the project's `.venv` is not its \
+             environment\n",
+            path.display()
+        )
+    })
+}

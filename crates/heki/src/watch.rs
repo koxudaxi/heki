@@ -164,6 +164,7 @@ impl Watcher<'_> {
             config: self.args.analysis.config.as_deref(),
             working_dir: None,
             target_version: self.args.analysis.target_version.as_deref(),
+            python: self.args.analysis.environment.choices(),
             ..ProjectOptions::default()
         }
     }
@@ -172,6 +173,7 @@ impl Watcher<'_> {
     /// workspace.
     fn load(&self, earlier: (&Stamps, &Stamps)) -> Result<Loaded> {
         let env = ProjectEnv::load(&self.opts())?;
+        crate::library_env::warn(&env, self.args.output_format);
         let config_files = crate::check::project_wide_files(&self.args.analysis, &env);
         let config = stamps_of(&config_files, earlier.1);
         let files = self.scan(&env, earlier.0)?;

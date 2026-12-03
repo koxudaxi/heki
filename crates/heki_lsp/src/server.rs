@@ -248,6 +248,9 @@ impl Folder {
 struct State {
     /// The selection options of `heki server` over the configuration.
     selectors: Selectors,
+    /// The `python` initialization option: the interpreter the editor selected, taken for the
+    /// library types of a project that reads them.
+    python: Option<PathBuf>,
     /// The workspace folders, each checked as a project of its own. A file shows the
     /// diagnostics of the innermost folder whose project has it ([`State::owner`]); every
     /// folder whose project has it analyzes its changes.
@@ -335,6 +338,10 @@ impl State {
             working_dir: Some(&paths[0]),
             overrides: Some(&overrides),
             removed: Some(&removed),
+            python: heki_env::environment::Choices {
+                python: self.python.as_deref(),
+                discover: None,
+            },
             ..ProjectOptions::default()
         };
         let loaded = {
@@ -354,6 +361,7 @@ impl State {
         let (workspace, errors, reported) = match loaded {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
+                let environment = environment_warnings(&ws.env.python);
                 // A file that does not parse or decode is a report of its own
                 // (`Workspace::diagnose`), published with the others: only a failed read is
                 // logged.
@@ -362,7 +370,9 @@ impl State {
                 let reported = reported.into_iter().map(|e| e.path).collect();
                 (
                     Some(ws),
-                    failed.iter().map(ToString::to_string).collect(),
+                    (failed.iter().map(ToString::to_string))
+                        .chain(environment)
+                        .collect(),
                     reported,
                 )
             }
@@ -1060,7 +1070,10 @@ impl LanguageServer for Backend {
             .and_then(|w| w.workspace_edit)
             .and_then(|e| e.document_changes)
             .unwrap_or(false);
+        let python = (params.initialization_options.as_ref())
+            .and_then(|options| options.get("python")?.as_str().map(PathBuf::from));
         let mut st = lock(&self.state);
+        st.python = python;
         st.folders = folders;
         st.watch_files = watch_files;
         st.versioned_edits = versioned_edits;
@@ -1420,6 +1433,15 @@ pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
     // Neither the blocking thread reading stdin nor an analysis in flight is waited for.
     runtime.shutdown_background();
     Ok(shut_down)
+}
+
+/// The warnings of the Python environment a project took. The editor sends its interpreter to
+/// every project, so a project that reads no library types gets no warning about it.
+fn environment_warnings(python: &heki_env::environment::Selection) -> Vec<String> {
+    match python {
+        heki_env::environment::Selection::Off { .. } => Vec::new(),
+        selection => selection.warnings(),
+    }
 }
 
 #[cfg(test)]
