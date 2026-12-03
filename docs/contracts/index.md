@@ -6,13 +6,13 @@ Contracts declare what no type can say. Each kind is an array of tables with its
 
 | Contract | Declares | Rule | Certainty |
 | -------- | -------- | ---- | --------- |
-| [`write-owners`](ownership.md#write-owners) | who may write an attribute | `MUT201`; `MUT205` with `unresolved = "report"` | heuristic |
-| [`read-owners`](ownership.md#read-owners) | who may read an attribute | `MUT203`; `MUT206` with `unresolved = "report"` | heuristic |
-| [`call-owners`](ownership.md#call-owners) | who may call a function or construct a class | `MUT204`; `MUT207` with `unresolved = "report"` | heuristic |
+| [`write-owners`](ownership.md#write-owners) | who may write an attribute | `MUT201` and `MUT205` with `unresolved = "report"` | heuristic |
+| [`read-owners`](ownership.md#read-owners) | who may read an attribute | `MUT203` and `MUT206` with `unresolved = "report"` | heuristic |
+| [`call-owners`](ownership.md#call-owners) | who may call a function or construct a class | `MUT204` and `MUT207` with `unresolved = "report"` | heuristic |
 | [`effect-boundaries`](effects.md#effect-boundaries) | what a scope must not reach: I/O, writes, reads, or calls | `EFF201` | heuristic |
 | [`readonly-returns`](ownership.md#readonly-returns) | results every caller shares | `MUT202` | heuristic |
 | [`invalidation`](ownership.md#invalidation) | writes that must be announced | `MUT208` | heuristic |
-| [`import-boundaries`](imports.md#import-boundaries) | which modules a module may import (experimental) | `IMP201`; `IMP202` with `unresolved = "report"` | heuristic |
+| [`import-boundaries`](imports.md#import-boundaries) | which modules a module may import (experimental) | `IMP201` and `IMP202` with `unresolved = "report"` | heuristic |
 | [`path-boundaries`](effects.md#path-boundaries) | which files below a directory a scope must not read, copy, or list (experimental) | `EFF202` | heuristic |
 
 ## Settings to check first
@@ -71,14 +71,14 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
 - A glob's `*` spans dots (`pkg.parser.*` covers the functions of every module under
   `pkg.parser`), except in the last segment of a target, which names the attribute, function,
   method, or class: `pkg.*._*` names the private members of everything in `pkg`, and no function
-  of a private module whose own name is public; `pkg.api_*` names `pkg.api_commit`, not
+  of a private module whose own name is public. `pkg.api_*` names `pkg.api_commit`, not
   `pkg.api_helpers.api_reset`.
 - A name with a module part, `module:qualname`, names definitions of the project modules the
   part names, never of their submodules. The module part matches the whole module name, exactly
-  or as a glob (`pkg.*:run`), not a suffix; the qualified name after the colon matches the whole
+  or as a glob (`pkg.*:run`), not a suffix. The qualified name after the colon matches the whole
   name inside the module, a `*` spanning dots. `pkg:*` names everything `pkg/__init__.py`
   defines (its functions, classes, methods, nested functions, and module body `<module>`), where
-  `pkg.*` also covers `pkg.sub.user.sub_user`; `pkg.sub:Store.*` names the methods of `Store` in
+  `pkg.*` also covers `pkg.sub.user.sub_user`. `pkg.sub:Store.*` names the methods of `Store` in
   `pkg.sub`. In a `Class.attr` target the module part belongs to the class
   (`pkg.model:DataModel.fields`), and a call target with one is matched whole (`pkg:*` names
   every function, method, and class of `pkg`). Such a name never matches an external symbol, and
@@ -88,7 +88,7 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   `read-owners` target whose qualified name has no dot (`pkg.api:LIMIT`, `pkg.api:*`) names
   the names of the module's namespace ([below](ownership.md#names-of-a-modules-namespace)).
 - A report of a glob target names the member it matched (`reads
-  `pkg.types.DataType._flag``, and through a protocol the member the protocol declares); one
+  `pkg.types.DataType._flag``, and through a protocol the member the protocol declares). One
   report standing for several members lists the others.
 - An access matching several targets of one contract (a target on a class and one on its
   subclass, a protocol's member and its implementation's attribute) is one report of the
@@ -101,11 +101,11 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   is the member Python's name mangling makes of it (`_Parser__cache` in class `Parser`), and a
   name may spell it either way: `pkg.Parser.__run` and `pkg.Parser._Parser__run` (or
   `pkg.Parser._Parser__*`) name the same method. An access is matched as Python runs it: inside
-  `Parser`, `self.__run` reaches `_Parser__run`; outside, a receiver typed `Parser`, a
+  `Parser`, `self.__run` reaches `_Parser__run`. Outside, a receiver typed `Parser`, a
   subclass's `self`, or `type[Parser]` reaches it as `_Parser__run`. A subclass's own private
   name (`self.__run` in `JsonParser`, the member `_JsonParser__run`) is another member, and
   overrides nothing of its base. With `unresolved = "report"`, the last name of such a target
-  counts in both spellings (`__run`, and `_Parser__run` for a class the target names); a
+  counts in both spellings (`__run`, and `_Parser__run` for a class the target names). A
   target without a class (`__run`) names the member of any class (`other.__run()` in class
   `Driver` calls `_Driver__run`).
 - A contract heki cannot use is a configuration error: a target that is not `Class.attr` (or
@@ -228,7 +228,7 @@ fail = true
   itself, and only those with `deep = true` when it changes a value below it.
 - A report that a [baseline](../adoption.md#ratchet-baselines) records, or that an inline
   [suppression](../configuration.md#inline-suppressions) hides, does not fail the run. With `--touched`, the reports
-  the run shows decide; the note about the ones it does not show says how many would fail it.
+  the run shows decide. The note about the ones it does not show says how many would fail it.
 - The closing note of a text run, which counts the reports that do not fail the run, leaves these
   reports out.
 - `fail = true` in a [`<kind>-defaults` table](#defaults-for-the-tables-of-a-kind) applies to
