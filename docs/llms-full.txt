@@ -9028,7 +9028,7 @@ count, which keeps a subset of the reports their census and holdout run checked.
 
 The table below is why the size-dependent `OPT` rewrites are opt-in: almost none of their exact
 reports were of real harm. The bug rules (`EFF`, `MUT`) are a different kind. A report of one names
-a defect, and [Measurements](https://heki.koxudaxi.dev/precision/#measurements) gives the real-harm share of each in its own row.
+a defect, and [Measurements of heuristic reports](https://heki.koxudaxi.dev/precision/#measurements-of-heuristic-reports) gives the real-harm share of each in its own row.
 
 The certification runs of the `OPT` rules classed the harm of their exact reports. The census
 reused the classes of an earlier pre-check, which classed a sample, so some census reports have
@@ -9069,11 +9069,13 @@ across one vendored library.
 | `OPT130` | 0 | - |
 | `OPT113` | 6 | 0 / 0 / 6 |
 
-## Measurements
+## Measurements of heuristic reports
 
 Round 4 sampled up to 50 heuristic reports per rule, for 31 rules, on the measurement corpus. The
-build is the 0.16.0 content, main of 2026-12-03. These are measurements of heuristic reports, not
-certifications. The Certainty column gives each rule's certainty and whether it is experimental.
+build is the 0.16.0 content, main of 2026-12-03. Only heuristic reports were sampled, so the figures
+below say nothing about exact reports, which the Certifications above cover. The Rule's tier column
+gives the tier of the rule itself and whether it is experimental: a rule whose tier is exact also
+gives heuristic reports, where a premise of its claim stays open, and those are what was measured.
 
 The method is the same for every rule. A first reviewer judged every sample. A second reviewer,
 who did not see the first reviewer's verdicts, judged every sample the first called false and a
@@ -9081,8 +9083,8 @@ who did not see the first reviewer's verdicts, judged every sample the first cal
 two disagreed, 157 samples in all, a third reviewer decided from the code. The classes are
 those above.
 
-| Rule | Certainty | Measured | Sample | C / P / B / F | Right about the code | 95% interval | Real harm |
-| ---- | --------- | -------- | -----: | ------------- | -------------------: | ------------ | --------: |
+| Rule | Rule's tier | Measured | Sample | C / P / B / F | Right about the code | 95% interval | Real harm |
+| ---- | ----------- | -------- | -----: | ------------- | -------------------: | ------------ | --------: |
 | `DATA101` | exact | round 4, 2026-12-03 | 50 | 14 / 6 / 22 / 8 | 84% | 71-92% | 40% |
 | `EFF101` | exact | round 4, 2026-12-03 | 50 | 15 / 5 / 22 / 8 | 84% | 71-92% | 40% |
 | `EFF102` | exact | round 4, 2026-12-03 | 50 | 8 / 11 / 17 / 14 | 72% | 58-83% | 38% |
