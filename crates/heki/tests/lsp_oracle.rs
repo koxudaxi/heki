@@ -11993,6 +11993,33 @@ fn lsp_diagnostics_equal_a_full_check_below_a_git_working_tree() {
     run_steps(s, &steps);
 }
 
+// Deleting the configuration the folder was loaded with reloads it with the one `heki check`
+// finds now, above the folder, and a new one in the folder takes over again.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_when_the_loaded_configuration_is_deleted() {
+    let off = "[lint]\nignore = [\"EFF101\"]\n";
+    let around = [
+        ("repo/pyproject.toml", "[tool.heki]\n"),
+        ("repo/proj/heki.toml", off),
+    ];
+    let files = vec![("m.py", GENERATED.to_owned())];
+    let s = Session::start_below_working_tree("lsp_oracle_config_deleted", &around, files);
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(&[("m.py", "EFF101")]),
+        Step::new(
+            "the folder's configuration is deleted",
+            vec![Action::Delete("heki.toml")],
+        )
+        .present(&[("m.py", "EFF101")]),
+        Step::new(
+            "the folder has a configuration again",
+            vec![Action::Write("heki.toml", off.to_owned())],
+        )
+        .absent(&[("m.py", "EFF101")]),
+    ];
+    run_steps(s, &steps);
+}
+
 // The ignore files of the working tree hide files from the server as from `heki check`, and an
 // ignore file above the top of the working tree hides nothing.
 #[test]
