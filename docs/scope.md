@@ -284,7 +284,8 @@ Two more cases stay quiet by design:
 - A client or query created only while an attribute is unset counts once per object, not once
   per loop iteration, and so does a `functools.cached_property` getter. One a `functools` cache
   or a container keyed by the call's arguments keeps counts once per key, unless the loop clears
-  that cache or empties that container. One created only while
+  that cache or empties that container, or the function empties or rebinds the container before
+  its lookup. One created only while
   a module global or a local variable the loop carries is unset (or a first-iteration flag
   holds), or right before the loop ends (`break`, `return`, `raise`), counts once per loop.
 - A blocking wait on a `concurrent.futures.Future` known to be done (`if f.done():`, after

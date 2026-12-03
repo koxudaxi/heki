@@ -78,9 +78,12 @@ A client a cache keeps is created once per key in the same way. A function decor
 `maxsize` `None` or a number above 0), runs once per distinct arguments. So does a client created only where a
 lookup of a key misses in a container held by an attribute or a module global (`key in
 self._sessions` false, `self._sessions.get(key)` `None`, the `except KeyError:` clause around
-`self._sessions[key]`, or after a `for` loop over the container whose body returns what it
-finds), when every way on stores into that container (under that key, or after such a loop by
-`append` / `add`). The call is not reported unless a data-sized loop around it constructs an
+`self._sessions[key]`, or after a `for` loop over the container that compares each element, or
+an item of it, with the key and returns it where they are equal), when every way on stores into
+that container what the lookup finds next time (under that key, or after such a loop an element
+`append`, `add` or `insert` adds with the key where the loop compares it, such as `(key,
+session)`), and the function does not empty or rebind the container before the lookup
+(`self._sessions.clear()` first). The call is not reported unless a data-sized loop around it constructs an
 argument or the object holding the container in each iteration (`session(Key(url))`), or
 drops what is kept: `session.cache_clear()` on the cached function, the container emptied,
 deleted from or rebound (`pool._sessions.clear()`, `del _SESSIONS[key]`, `pool._sessions = {}`),
