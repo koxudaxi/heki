@@ -64,6 +64,11 @@ It does not report:
   `os.register_at_fork(after_in_child=...)` handler, or in a function only those call (up to two
   calls above): the object or the child process is not shared yet; nor does a write there make
   the state one a lock guards;
+- a write made before every thread that runs the other writer is started, in the function that
+  starts all of them: no path from such a start (a `threading.Thread(target=...)`, an executor's
+  `submit`, or the like, made there or in a scope nested there) reaches the write, and the
+  function itself runs on no thread heki resolves. A thread object whose start heki does not tie
+  to its making (the `run` of a `threading.Thread` subclass) leaves the write reported;
 - a write in test code;
 - state no writer changes holding a lock, and a write where heki finds any thread lock held,
   whether or not it is the one the other writer holds;
@@ -87,7 +92,9 @@ Its premises:
   not see (a public method called from outside the project), a helper taking the lock through
   another helper, and a project context manager taking it in `__enter__` may hold one.
 - **Shared**: the write runs after the object or the state is shared. Open: a function that runs
-  before any thread starts, or only on one thread, is not told apart.
+  only on one thread, a helper called before the threads start, a locked write made before the
+  thread running the other writer starts, and a second call of the function that starts the
+  threads while those an earlier call started still run are not told apart.
 - **Threaded**: a thread entry heki resolves reaches one of the two writes. Open: one path is
   enough, and that two threads touch the same instance at once is not established.
 

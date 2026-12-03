@@ -17,21 +17,27 @@
 //! (`threading.Thread(target=f)`, `asyncio.to_thread(f)`, a thread pool's `submit`), or the
 //! `run` method of a `threading.Thread` subclass; the functions it reaches over project calls
 //! can run on that thread. The report needs the unlocked writer or a locked writer to be one.
+//! A thread runs only after it is started, so an unlocked write in a function no thread runs,
+//! before every start of the threads that run the locked writer, all made in that function
+//! ([`GuardedView::started_in`], [`AfterStarts`]), meets none of them.
 
 use crate::{CheckContext, ModuleUnit, SitesBySpan, project};
 use heki_diagnostics::Diagnostic;
 use heki_effect::Runner;
-use heki_effect::guarded::{self, LockKey, LockPoints, StateKey, StateWrite, WriteKind};
+use heki_effect::guarded::{
+    self, AfterStarts, LockKey, LockPoints, StateKey, StateWrite, WriteKind,
+};
 use heki_effect::{
     Asker, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, anchors_call_site, code_kind, ownership,
 };
 use heki_env::TestFiles;
-use heki_ir::walk::{Budget, FnShape, Visit, reach};
+use heki_ir::walk::{Budget, Closure, FnShape, Join};
 use heki_ir::{Inst, InstKind, IrFunction, VarId};
 use heki_kb::RunsOn;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::rc::Rc;
 
 /// How many calls above a function [`GuardedView::entry_held`] and
 /// [`GuardedView::setup_only`] look.
@@ -60,6 +66,9 @@ pub struct GuardedView {
     pub guards: BTreeMap<StateKey, Vec<Guard>>,
     /// The functions a thread heki resolves can run.
     pub threaded: BTreeSet<FuncKey>,
+    /// The threaded functions whose threads heki knows every start of, each with the innermost
+    /// function scope holding all those starts ([`started_in`]); the others are absent.
+    pub started_in: BTreeMap<FuncKey, FuncKey>,
     /// The functions every call of which is made holding a thread lock, up to [`CALLER_DEPTH`]
     /// calls above; no thread entry is one.
     pub entry_held: BTreeSet<FuncKey>,
@@ -104,9 +113,10 @@ impl GuardedView {
             return Self::default();
         }
         let mut callers: FxHashMap<&FuncKey, Vec<CallOf<'_>>> = FxHashMap::default();
-        let mut calls: FxHashMap<&FuncKey, Vec<&FuncKey>> = FxHashMap::default();
         let mut entries: FxHashSet<&FuncKey> = FxHashSet::default();
         let mut forks: FxHashSet<&FuncKey> = FxHashSet::default();
+        // Each thread entry with where its threads start.
+        let mut starts: FxHashMap<&FuncKey, Starts> = FxHashMap::default();
         for file in index.files.values() {
             for site in &file.call_sites {
                 for bc in site.project_callees() {
@@ -115,16 +125,20 @@ impl GuardedView {
                         held: site.locks.thread(),
                         on_self: site.recv_is_self,
                     });
-                    calls.entry(&site.caller).or_default().push(&bc.callee);
                 }
             }
-            for handoff in file.unawaited_handoffs().flat_map(|(_, h)| h) {
-                match handoff.runs_on {
-                    Some(RunsOn::Thread) => {
-                        entries.extend(handoff.callees.iter().filter(|c| runs_body(index, c)))
+            for (caller, handoffs) in file.unawaited_handoffs() {
+                for handoff in handoffs {
+                    match handoff.runs_on {
+                        Some(RunsOn::Thread) => {
+                            for c in handoff.callees.iter().filter(|c| runs_body(index, c)) {
+                                entries.insert(c);
+                                (starts.entry(c).or_default()).join(&Starts::In(caller.clone()));
+                            }
+                        }
+                        Some(RunsOn::ForkChild) => forks.extend(&handoff.callees),
+                        None => {}
                     }
-                    Some(RunsOn::ForkChild) => forks.extend(&handoff.callees),
-                    None => {}
                 }
             }
             for key in file.functions.keys() {
@@ -133,24 +147,17 @@ impl GuardedView {
                     if decls.mro_of(&fqn).iter().any(|c| c == "threading.Thread")
                         && runs_body(index, key)
                     {
+                        // heki does not know where the thread object is started.
                         entries.insert(key);
+                        starts.insert(key, Starts::Unknown);
                     }
                 }
             }
         }
         // Index walks expand each function once per run: counted, never limited.
         let steps = Budget::unmetered("heki_rules::eff_rules::unlocked_writes::GuardedView");
-        let mut threaded: BTreeSet<FuncKey> = BTreeSet::new();
-        // Unmetered: the walk ends, visiting every function a thread entry reaches.
-        let _ = reach(
-            &steps,
-            entries.iter().copied(),
-            |f, out| out.extend(calls.get(f).into_iter().flatten().copied()),
-            |f| {
-                threaded.insert(f.clone());
-                Visit::<()>::Expand
-            },
-        );
+        let functions = index.files.values().flat_map(|file| file.functions.keys());
+        let (threaded, started_in) = started_in(functions, &starts, &callers, &steps);
         let is_setup = |f: &FuncKey| forks.contains(f) || is_constructor(f);
         let (setup, held) = (Walk::Setup(&is_setup, &entries), Walk::Held(&entries));
         let (setup_callers, held_callers) = (
@@ -214,6 +221,7 @@ impl GuardedView {
         Self {
             guards,
             threaded,
+            started_in,
             entry_held,
             held_on,
             setup_only,
@@ -234,7 +242,16 @@ impl GuardedView {
                 .filter(|(f, classes)| b.held_on.get(*f) != Some(*classes))
                 .map(|(f, _)| f)
         };
+        // A write is judged against the scope a guarding writer's threads start in, in that
+        // scope's module.
+        let scopes = |a: &'v Self, b: &'v Self| {
+            (a.started_in.iter())
+                .filter(|(f, scope)| b.started_in.get(*f) != Some(*scope))
+                .map(|(_, scope)| scope)
+        };
         diff(&self.threaded, &other.threaded)
+            .chain(scopes(self, other))
+            .chain(scopes(other, self))
             .chain(diff(&self.entry_held, &other.entry_held))
             .chain(diff(&self.setup_only, &other.setup_only))
             .chain(held_on(self, other))
@@ -313,6 +330,91 @@ impl GuardedView {
             }
         }
     }
+}
+
+/// The innermost function scope holding both `a` and `b`, whose names nest a scope as
+/// `<function>.<locals>.<name>`: `None` when they share none.
+fn common_scope(a: &FuncKey, b: &FuncKey) -> Option<FuncKey> {
+    const NESTED: &str = ".<locals>.";
+    if a.module != b.module {
+        return None;
+    }
+    let shared = (a.qualname.split(NESTED).zip(b.qualname.split(NESTED)))
+        .take_while(|(x, y)| x == y)
+        .count();
+    (shared > 0).then(|| FuncKey {
+        module: a.module.clone(),
+        qualname: a
+            .qualname
+            .split(NESTED)
+            .take(shared)
+            .collect::<Vec<_>>()
+            .join(NESTED),
+    })
+}
+
+/// Whether `inner` is the function `outer` or a scope nested in it: code there runs only after
+/// `outer` made it.
+fn encloses(outer: &FuncKey, inner: &FuncKey) -> bool {
+    outer.module == inner.module
+        && (inner.qualname.strip_prefix(outer.qualname.as_str()))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(".<locals>."))
+}
+
+/// Where the threads reaching a function start ([`started_in`]): none reaches it, all start in
+/// one function scope or the scopes nested in it, or heki does not know.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Starts {
+    #[default]
+    NoThread,
+    In(FuncKey),
+    Unknown,
+}
+
+impl Join for Starts {
+    fn join(&mut self, other: &Self) -> bool {
+        let joined = match (&*self, other) {
+            (s, Self::NoThread) => s.clone(),
+            (Self::NoThread, s) => s.clone(),
+            (Self::In(a), Self::In(b)) => common_scope(a, b).map_or(Self::Unknown, Self::In),
+            _ => Self::Unknown,
+        };
+        let grew = joined != *self;
+        *self = joined;
+        grew
+    }
+}
+
+/// [`GuardedView::threaded`] and [`GuardedView::started_in`]: each function some thread entry
+/// reaches over project calls, with the starts of every entry reaching it (`entries`, joined)
+/// found over its callers ([`Closure`]: each function expanded once).
+fn started_in<'k>(
+    functions: impl Iterator<Item = &'k FuncKey>,
+    entries: &FxHashMap<&'k FuncKey, Starts>,
+    callers: &FxHashMap<&'k FuncKey, Vec<CallOf<'k>>>,
+    steps: &Budget,
+) -> (BTreeSet<FuncKey>, BTreeMap<FuncKey, FuncKey>) {
+    let closure: Closure<&'k FuncKey, Starts> = Closure::new();
+    let (mut threaded, mut started_in) = (BTreeSet::new(), BTreeMap::new());
+    for f in functions {
+        let own = |g: &FuncKey| entries.get(g).cloned().unwrap_or_default();
+        let next = |g: &'k FuncKey, out: &mut Vec<&'k FuncKey>| {
+            out.extend(callers.get(g).into_iter().flatten().map(|c| c.caller));
+        };
+        // An open answer leaves where the threads start unknown: the writes stay reported.
+        let starts = (closure.ask(steps, f, own, next)).open_means(Rc::new(Starts::Unknown));
+        match &*starts {
+            Starts::NoThread => {}
+            Starts::In(scope) => {
+                threaded.insert(f.clone());
+                started_in.insert(f.clone(), scope.clone());
+            }
+            Starts::Unknown => {
+                threaded.insert(f.clone());
+            }
+        }
+    }
+    (threaded, started_in)
 }
 
 /// What a walk up the callers of a function asks ([`Walk::by_callers`]).
@@ -562,14 +664,24 @@ pub(super) fn run(
             continue;
         }
         let threaded = view.threaded.contains(&key);
+        let mut after_starts = None;
         // The guarding writes of each state in another function, on a thread, or any when this
-        // one runs on one.
+        // one runs on one; and not on a thread only this function starts, after this write.
         let writes: Vec<(StateWrite, Vec<(&StateKey, &Guard)>)> = (writes.into_iter())
             .filter_map(|(w, guards)| {
                 let on_thread = |(_, g): &(&StateKey, &Guard)| {
                     g.writer != key && (threaded || view.threaded.contains(&g.writer))
                 };
-                let guards: Vec<_> = guards.into_iter().filter(on_thread).collect();
+                let mut before_start = |(_, g): &(&StateKey, &Guard)| {
+                    !threaded
+                        && (view.started_in.get(&g.writer)).is_some_and(|s| encloses(&key, s))
+                        && !(after_starts.get_or_insert_with(|| after_starts_of(cx, unit, &key, f)))
+                            .as_ref()
+                            .is_none_or(|after| after.after(w.at.0, w.at.1))
+                };
+                let guards: Vec<_> = (guards.into_iter())
+                    .filter(|g| on_thread(g) && !before_start(g))
+                    .collect();
                 (!guards.is_empty()).then_some((w, guards))
             })
             .collect();
@@ -597,6 +709,38 @@ pub(super) fn run(
             }
         }
     }
+}
+
+/// The points of `f` after a thread it or a scope nested in it starts: after an instruction
+/// holding the handoff that makes the thread (a scope nested in `f` runs only after `f` made it).
+/// `None` when such a handoff is in no instruction of `f`.
+fn after_starts_of(
+    cx: &CheckContext<'_>,
+    unit: &ModuleUnit<'_>,
+    key: &FuncKey,
+    f: &IrFunction,
+) -> Option<AfterStarts> {
+    let file = cx.index.files.get(&unit.input.path)?;
+    let handoffs = (file.unawaited_handoffs())
+        .filter(|(scope, _)| encloses(key, scope))
+        .flat_map(|(_, handoffs)| handoffs)
+        .filter(|h| h.runs_on == Some(RunsOn::Thread));
+    // The instructions holding each handoff; unknown when none holds one.
+    let starts: Vec<Vec<_>> = (handoffs.map(|h| {
+        let holding: Vec<_> = (f.blocks.iter())
+            .flat_map(|b| {
+                (b.insts.iter().enumerate())
+                    .filter(|(_, inst)| {
+                        inst.span.start <= h.span.start && h.span.end <= inst.span.end
+                    })
+                    .map(move |(i, _)| (b.id, i))
+            })
+            .collect();
+        (!holding.is_empty()).then_some(holding)
+    }))
+    .collect::<Option<_>>()?;
+    let starts: Vec<_> = starts.into_iter().flatten().collect();
+    Some(AfterStarts::of(&FnShape::new(f), &starts))
 }
 
 /// Whether `f` reads, stores, or deletes an attribute or a global under one of `names`: only

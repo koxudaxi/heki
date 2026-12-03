@@ -498,6 +498,49 @@ impl LockPoints {
     }
 }
 
+/// The points of a function that a path from one of its thread starts reaches, over normal and
+/// exception edges ([`Self::of`]): a point no path reaches runs before every thread the function
+/// starts, in the same call of the function.
+#[derive(Debug, Default)]
+pub struct AfterStarts {
+    /// The blocks a path from a start reaches past the start's own block (a loop reaches it
+    /// again).
+    blocks: FxHashSet<BlockId>,
+    /// The first start of each block holding one.
+    first: FxHashMap<BlockId, usize>,
+}
+
+impl AfterStarts {
+    /// The points after the starts at `starts` (block and instruction).
+    pub fn of(shape: &FnShape<'_>, starts: &[(BlockId, usize)]) -> Self {
+        let mut first: FxHashMap<BlockId, usize> = FxHashMap::default();
+        for &(b, i) in starts {
+            first
+                .entry(b)
+                .and_modify(|at| *at = (*at).min(i))
+                .or_insert(i);
+        }
+        let mut blocks = FxHashSet::default();
+        // Each block is visited once; the walk ends.
+        let steps = Budget::unmetered("heki_effect::guarded::AfterStarts");
+        let _ = reach(
+            &steps,
+            first.keys().flat_map(|&b| shape.succs(b)),
+            |b, out| out.extend(shape.succs(b)),
+            |b| {
+                blocks.insert(b);
+                Visit::<()>::Expand
+            },
+        );
+        Self { blocks, first }
+    }
+
+    /// Whether a path from a start reaches instruction `i` of block `b`.
+    pub fn after(&self, b: BlockId, i: usize) -> bool {
+        self.blocks.contains(&b) || self.first.get(&b).is_some_and(|&at| at < i)
+    }
+}
+
 /// The instructions every path to which passed a `release()` of a lock the function takes
 /// nowhere itself (a forward must-dataflow with one bit, set by those releases).
 fn released_entry(

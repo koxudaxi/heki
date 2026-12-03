@@ -1140,3 +1140,144 @@ def flush(grouper: Base) -> None:
         grouper.clear()
         grouper.reset()
 ";
+
+/// The methods of the start-order shapes, each in a class of its own whose `_refresh` assigns
+/// `self.token` holding `self._lock` ([`start_order_module`]).
+const START_ORDER: &[(&str, &str)] = &[
+    (
+        "Comprehension",
+        r#"    def enrich(self, items):
+        self.token = "first"
+        workers = [threading.Thread(target=self._refresh) for _ in items]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join()
+"#,
+    ),
+    (
+        "Pool",
+        r#"    def enrich(self, items):
+        self.token = None
+        with ThreadPoolExecutor() as ex:
+            for fut in [ex.submit(self._refresh) for _ in items]:
+                fut.result()
+"#,
+    ),
+    (
+        "After",
+        r#"    def enrich(self):
+        threading.Thread(target=self._refresh).start()
+        self.token = "after"
+"#,
+    ),
+    (
+        "OnePath",
+        r#"    def enrich(self, fast):
+        if fast:
+            threading.Thread(target=self._refresh).start()
+        self.token = "maybe after"
+"#,
+    ),
+    (
+        "InLoop",
+        r#"    def enrich(self, items):
+        for _ in items:
+            self.token = "again"
+            threading.Thread(target=self._refresh).start()
+"#,
+    ),
+    (
+        "Nested",
+        r#"    def enrich(self):
+        def go():
+            threading.Thread(target=self._refresh).start()
+
+        go()
+        self.token = "after go"
+"#,
+    ),
+    (
+        "Elsewhere",
+        r#"    def start(self):
+        threading.Thread(target=self._refresh).start()
+
+    def enrich(self):
+        self.token = "first"
+        threading.Thread(target=self._refresh).start()
+"#,
+    ),
+];
+
+/// A thread object whose start heki does not tie to a handoff (a `Thread` subclass's `run`),
+/// running a writer that a handoff also starts.
+const SUBCLASS_START: &str = r#"
+
+class Worker(threading.Thread):
+    def __init__(self, owner: "Owner"):
+        super().__init__()
+        self.owner = owner
+
+    def run(self):
+        self.owner.bump()
+
+
+class Owner:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.count = 0
+
+    def bump(self):
+        with self._lock:
+            self.count += 1
+
+    def kick(self):
+        threading.Thread(target=self.bump).start()
+
+    def enrich(self):
+        self.count = 0
+        Worker(self).start()
+"#;
+
+/// The module of [`START_ORDER`] and [`SUBCLASS_START`].
+fn start_order_module() -> String {
+    let mut out =
+        String::from("import threading\nfrom concurrent.futures import ThreadPoolExecutor\n");
+    for (class, methods) in START_ORDER {
+        out.push_str(&format!(
+            "\n\nclass {class}:\n    def __init__(self):\n        self._lock = threading.Lock()\n        \
+             self.token = None\n\n    def _refresh(self):\n        with self._lock:\n            \
+             self.token = \"new\"\n\n{methods}"
+        ));
+    }
+    out + SUBCLASS_START
+}
+
+/// A write before every start of the threads that run the locked writer, in the function
+/// making them (in a comprehension, by an executor's `submit`), runs before any of them, and is
+/// not reported. A write after a start, after a start on one path, again in a loop starting one,
+/// after a nested scope starting one was made, with the threads also started elsewhere, or with
+/// a thread whose start heki does not see stays reported.
+#[test]
+fn a_write_before_every_start_of_the_threads_running_the_locked_writer_is_not_reported() {
+    let p = Project::new("eff117_start_order");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/start.py", &start_order_module());
+    // Python 3.11 makes a comprehension its own scope: the threads start inside it.
+    for version in ["py311", "py315"] {
+        let diags = diagnostics(&p, &["--select", "EFF117", "--target-version", version]);
+        let reported: Vec<_> = found(&diags).into_iter().map(|f| f.2).collect();
+        assert_eq!(
+            reported,
+            [
+                "After.enrich",
+                "OnePath.enrich",
+                "InLoop.enrich",
+                "Nested.enrich",
+                "Elsewhere.enrich",
+                "Owner.enrich"
+            ],
+            "{version}: {diags:#?}"
+        );
+    }
+}

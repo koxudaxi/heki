@@ -1260,7 +1260,8 @@ impl Workspace {
     /// when the states some writer changes holding a lock, those writers, or whether a thread
     /// runs them changed, every file may report differently (a write in any file is reported
     /// against them); when the functions a thread runs, called only holding a lock, or run only
-    /// while objects are built changed, their files may. Returns those files.
+    /// while objects are built changed, their files may, and so may the files of the functions
+    /// where the threads running a writer start. Returns those files.
     fn note_guarded(&self, before: &ProjectShared) -> Vec<PathBuf> {
         let (Some(before), Some(now)) = (before.guarded_view(), self.project_shared.guarded_view())
         else {
