@@ -16,12 +16,24 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "heki",
-        "applicationCategory": "DeveloperApplication",
-        "programmingLanguage": "Python",
-        "url": "https://heki.koxudaxi.dev/",
-        "codeRepository": "https://github.com/koxudaxi/heki"
+        "@graph": [
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://heki.koxudaxi.dev/#app",
+            "name": "heki",
+            "description": "Python static checker for side effects, mutations, and contracts",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Linux, macOS, Windows",
+            "url": "https://heki.koxudaxi.dev/"
+          },
+          {
+            "@type": "SoftwareSourceCode",
+            "name": "heki",
+            "codeRepository": "https://github.com/koxudaxi/heki",
+            "programmingLanguage": "Rust",
+            "targetProduct": {"@id": "https://heki.koxudaxi.dev/#app"}
+          }
+        ]
       }
     </script>
   {% endif %}
