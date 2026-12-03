@@ -1563,6 +1563,42 @@ class Sorter(Protocol):
 
 class Explicit(Nominal, Protocol):
     def mark(self) -> None: ...
+
+
+class Builder(Protocol):
+    def build(self, values: dict[str, Any]) -> dict[str, Any]: ...
+
+
+class Opener(Protocol):
+    def open(self, *, mode: str) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class Starter(Protocol):
+    def begin(self, *, state: dict) -> None: ...
+
+    def end(self) -> None: ...
+
+
+class Emitter(Protocol):
+    def emit(self, event: str, **fields: object) -> None: ...
+
+
+class Applier(Protocol):
+    def apply(self, *, state: dict) -> None: ...
+
+
+class Factory(Protocol):
+    def make(self) -> Node: ...
+
+
+class Runner(Protocol):
+    def run_case(self, case: dict) -> Leaf: ...
+
+
+class Saver(Protocol):
+    def save(self, state: dict) -> None: ...
 "#;
 
 const SIGNATURES_NODES: &str = r#"from collections import OrderedDict
@@ -1581,13 +1617,17 @@ class Ordered(OrderedDict):
 "#;
 
 /// The classes. Those of the first group cannot take what the protocol's method is declared
-/// to take; those of the second can, or heki cannot tell.
-const SIGNATURES_CLASSES: &str = r#"import time
+/// to take, or return what it is not declared to return; those of the second can, or heki
+/// cannot tell.
+const SIGNATURES_CLASSES: &str = r#"import os
+import time
 from collections.abc import Sequence
 from typing import Any, Dict
 
-from pkg.nodes import Node
+from pkg.nodes import Leaf, Node
 from pkg.protocols import Explicit
+
+FLAG = bool(os.environ.get("FLAG"))
 
 
 class DictSender:
@@ -1693,13 +1733,72 @@ class StrWriter:
 class DictSorter:
     def order(self, rows: dict) -> None:
         time.sleep(1)
+
+
+class ListBuilder:
+    def build(self, source: Any, /) -> list[int]:
+        time.sleep(1)
+        return []
+
+
+class FlagOpener:
+    def open(self, *, flags: str) -> None:
+        pass
+
+    def close(self) -> None:
+        time.sleep(1)
+
+
+class ListStarter:
+    def begin(self, *, state: list) -> None:
+        pass
+
+    def end(self) -> None:
+        time.sleep(1)
+
+
+class PlainEmitter:
+    def emit(self, event: str) -> None:
+        time.sleep(1)
+
+
+class PositionalApplier:
+    def apply(self, state: dict) -> None:
+        time.sleep(1)
+
+
+class LeafFactory:
+    def make(self) -> Leaf:
+        time.sleep(1)
+        return Leaf()
+
+
+class QuietRunner:
+    def run_case(self, case: dict) -> None:
+        time.sleep(1)
+
+
+class TwoWaySaver:
+    if FLAG:
+
+        def save(self, state: dict) -> None:
+            time.sleep(1)
+
+    else:
+
+        def save(self, state: list) -> None:
+            time.sleep(1)
 "#;
 
 const SIGNATURES_CALLS: &str = r#"from pkg.protocols import (
+    Applier,
+    Builder,
     Client,
     Counter,
     Either,
+    Emitter,
     Explicit,
+    Factory,
     Fetcher,
     Flag,
     Job,
@@ -1707,9 +1806,13 @@ const SIGNATURES_CALLS: &str = r#"from pkg.protocols import (
     LeafVisitor,
     Loader,
     Loose,
+    Opener,
     Plain,
+    Runner,
+    Saver,
     Sender,
     Sorter,
+    Starter,
     Store,
     Task,
     Visitor,
@@ -1787,18 +1890,55 @@ async def write(writer: Writer, path) -> None:
 
 async def order(sorter: Sorter, rows) -> None:
     sorter.order(rows)  # EFF101 [heuristic]
+
+
+async def build(builder: Builder) -> None:
+    builder.build({})
+
+
+async def close(opener: Opener) -> None:
+    opener.close()
+
+
+async def end(starter: Starter) -> None:
+    starter.end()
+
+
+async def emit(emitter: Emitter) -> None:
+    emitter.emit("start")
+
+
+async def apply(applier: Applier) -> None:
+    applier.apply(state={})  # EFF101 [heuristic]
+
+
+async def make(factory: Factory) -> None:
+    factory.make()  # EFF101 [heuristic]
+
+
+async def run_case(runner: Runner) -> None:
+    runner.run_case({})  # EFF101 [heuristic]
+
+
+async def save(saver: Saver) -> None:
+    saver.save({})  # EFF101 [heuristic]
 "#;
 
 /// A class with the member names of a protocol implements it only when each method it has for
 /// one of the protocol's can take every call the protocol's method is declared to take: as
-/// many positions, no more required ones, no keyword-only argument the protocol's method does
-/// not require, and, where both declare a parameter's classes, every class the protocol's
-/// method takes (`Sequence` is no `dict`, `object` no `dict`, a `str` no `int`, an `object` no
-/// project class). A class that does not take it is no candidate of any call through the
-/// protocol, also of a member it does take. What heki cannot tell keeps the candidate: no
-/// annotation, `Any`, an ABC or a union that takes the class, a subclass or a numeric
-/// promotion, `*args`, a class outside the project (`Path` for `str`), a project class with a
-/// base outside the project (`Ordered` for `dict`), and a class naming the protocol as a base.
+/// many positions, no more required ones, each keyword-only argument under its name, any
+/// keyword where the protocol's method takes `**kwargs`, no keyword-only argument the
+/// protocol's method does not require, and, where both declare a parameter's classes, every
+/// class the protocol's method takes (`Sequence` is no `dict`, `object` no `dict`, a `str` no
+/// `int`, an `object` no project class, a keyword-only `dict` no `list`). It also returns only
+/// what the protocol's method is declared to return (a `list` is no `dict`). A class that does
+/// not take it is no candidate of any call through the protocol, also of a member it does
+/// take. What heki cannot tell keeps the candidate: no annotation, `Any`, `None`, an ABC or a
+/// union that takes the class, a subclass or a numeric promotion, `*args`, a class outside the
+/// project (`Path` for `str`), a project class with a base outside the project (`Ordered` for
+/// `dict`), definitions of the method on two paths with other annotations, and a class naming
+/// the protocol as a base. A required keyword-only argument binds a positional parameter of the
+/// same name past the positions a call passes (`PositionalApplier`).
 #[test]
 fn a_class_implements_a_protocol_only_where_its_methods_take_the_protocols_calls() {
     check_marks_in(

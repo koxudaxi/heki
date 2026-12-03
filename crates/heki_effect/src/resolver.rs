@@ -1643,6 +1643,55 @@ impl FunctionDecl {
             .get(first..usize::from(self.named_params))?;
         Some(first + named.iter().position(|p| p == name)?)
     }
+
+    /// The keyword-only parameters, by position and name, with whether each has no default
+    /// (`unknown` past the 8th, which [`Self::required_keyword_only`] does not hold).
+    fn keyword_only(&self, unknown: bool) -> impl Iterator<Item = (usize, &str, bool)> {
+        let first = usize::from(self.positional_params);
+        let names = (self.param_names.get(first..usize::from(self.named_params))).unwrap_or(&[]);
+        names.iter().enumerate().map(move |(j, name)| {
+            let bits = u32::try_from(j)
+                .ok()
+                .and_then(|j| self.required_keyword_only.checked_shr(j));
+            (
+                first + j,
+                name.as_str(),
+                bits.map_or(unknown, |bits| bits & 1 == 1),
+            )
+        })
+    }
+
+    /// Whether this method binds every call the method `declared` is declared to take: one
+    /// passing by position between the required and all of `declared`'s positional parameters
+    /// (more with `*args`), each of its required keyword-only parameters, any of its other
+    /// keyword-only ones, and any keyword with `**kwargs`. Positions bind by position only, as an
+    /// implementation may rename its positional parameters. A keyword binds a positional
+    /// parameter only past every position a call passes: a position would bind it too.
+    pub(crate) fn takes_calls_of(&self, declared: &FunctionDecl) -> bool {
+        let (own, passed) = (
+            usize::from(self.positional_params),
+            usize::from(declared.positional_params),
+        );
+        let by_keyword = |at: usize| at >= own || (at >= passed && !declared.has_varargs);
+        let always_given = |name: &str| {
+            declared
+                .keyword_only(true)
+                .any(|(_, n, required)| required && n == name)
+        };
+        let positions = self.has_varargs || (!declared.has_varargs && own >= passed);
+        let keywords = (self.has_kwargs || !declared.has_kwargs)
+            && (declared.keyword_only(true))
+                .all(|(_, name, _)| self.keyword_param(name).map_or(self.has_kwargs, by_keyword));
+        let required_positions = (usize::from(declared.required_positional)
+            ..usize::from(self.required_positional))
+            .all(|at| {
+                let name = self.param_names.get(at).map_or("", String::as_str);
+                by_keyword(at) && self.keyword_param(name) == Some(at) && always_given(name)
+            });
+        let required_keywords =
+            (self.keyword_only(false)).all(|(_, name, required)| !required || always_given(name));
+        positions && keywords && required_positions && required_keywords
+    }
 }
 
 /// What a name an annotation reads is bound to ([`ModuleDecls::lookup`]).
@@ -1952,25 +2001,27 @@ pub struct SparseDecls {
     /// function's items sorted, each once.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub called_items: Box<[FunctionItems]>,
-    /// The classes the annotations of the parameters of the module's methods name, of the
-    /// definitions [`ModuleDecls::functions`] keeps, for the methods with a parameter annotated
-    /// with classes, sorted by qualname ([`ProjectDecls::protocol_implementations`] compares a
-    /// protocol's methods with a candidate's).
+    /// The classes the annotations of the parameters and the return of the module's methods
+    /// name, for the methods with such an annotation whose every definition names the same ones,
+    /// sorted by qualname ([`ProjectDecls::protocol_implementations`] compares a protocol's
+    /// methods with a candidate's).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub method_param_classes: Box<[ParamClasses]>,
+    pub method_signature_classes: Box<[SignatureClasses]>,
 }
 
-/// The classes the annotations of one method's parameters name, by parameter position (the
-/// receiver first): one class, or the members of a union without `None`; none for a parameter
-/// without such an annotation ([`SparseDecls::method_param_classes`]).
+/// The classes the annotations of one method name ([`SparseDecls::method_signature_classes`]):
+/// one class, or the members of a union without `None`, and none for an annotation naming no
+/// class (`None`, `Any`, a type variable).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ParamClasses {
+pub struct SignatureClasses {
     pub qualname: Box<str>,
-    pub params: DeclaredClasses,
+    /// By parameter position, the receiver first.
+    pub params: Box<[DeclaredClasses]>,
+    pub returns: DeclaredClasses,
 }
 
-/// By parameter position, the classes a parameter's annotation names ([`ParamClasses`]).
-pub type DeclaredClasses = Box<[Box<[Box<str>]>]>;
+/// The classes one annotation names ([`SignatureClasses`]).
+pub type DeclaredClasses = Box<[Box<str>]>;
 
 /// The items one function calls of its parameters ([`SparseDecls::called_items`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2502,15 +2553,14 @@ impl ModuleDecls {
         }
     }
 
-    /// The classes the annotations of the parameters of the method `qualname` name
-    /// ([`SparseDecls::method_param_classes`]); `None` when none is annotated with classes.
-    pub(crate) fn param_classes(&self, qualname: &str) -> Option<&DeclaredClasses> {
+    /// [`SparseDecls::method_signature_classes`] of the method `qualname`.
+    pub(crate) fn signature_classes(&self, qualname: &str) -> Option<&SignatureClasses> {
         let all = self
             .sparse
             .as_deref()
-            .map_or(&[][..], |s| &s.method_param_classes);
+            .map_or(&[][..], |s| &s.method_signature_classes);
         let at = all.binary_search_by(|m| (*m.qualname).cmp(qualname)).ok()?;
-        Some(&all[at].params)
+        Some(&all[at])
     }
 
     /// Add `found` to [`SparseDecls::callable_annotations`], keeping them sorted.
@@ -4851,12 +4901,11 @@ impl ProjectDecls {
     }
 
     /// Whether the member `name` of the class `class` can take every call the member `name` of
-    /// the project protocol `protocol` is declared to take, when both are methods: it takes as
-    /// many positions (or `*args`), needs no more of them, needs a keyword-only argument only
-    /// where the protocol's method does too, and each of its parameters declared with classes
-    /// takes every class the protocol's parameter at that position is declared with
-    /// ([`Self::takes_declared`]). Anything else, or a definition whose parameters may not be
-    /// those it binds, is taken to.
+    /// the project protocol `protocol` is declared to take, when both are methods: it binds every
+    /// such call ([`FunctionDecl::takes_calls_of`]), each of its parameters a call binds to one
+    /// of the protocol's method takes every class that one is declared with, and it returns only
+    /// classes the protocol's method is declared to return ([`Self::takes_declared`]). Anything
+    /// else, or a definition whose parameters may not be those it binds, is taken to.
     fn takes_protocol_calls(&self, protocol: &str, class: &str, name: &str) -> bool {
         let method = |class: &str| {
             let key = self.mro_method(class, name)?;
@@ -4875,31 +4924,45 @@ impl ProjectDecls {
         if !plain(d) || !plain(o) {
             return true;
         }
-        let positions =
-            o.has_varargs || (!d.has_varargs && o.positional_params >= d.positional_params);
-        let required = o.required_positional <= d.required_positional
-            && (o.required_keyword_only == 0 || d.required_keyword_only != 0);
-        if !(positions && required) {
+        if !o.takes_calls_of(d) {
             return false;
         }
         let (Some(given), Some(taken)) = (
-            self.method_param_classes(&declared),
-            self.method_param_classes(&own),
+            self.method_signature_classes(&declared),
+            self.method_signature_classes(&own),
         ) else {
             return true;
         };
+        // The parameters a call binds to each other: by position, and by name.
         let shared = usize::from(d.positional_params.min(o.positional_params));
-        (1..shared).all(|i| match (given.get(i), taken.get(i)) {
-            (Some(given), Some(taken)) if !given.is_empty() && !taken.is_empty() => given
-                .iter()
-                .all(|g| taken.iter().any(|t| self.takes_declared(t, g))),
-            _ => true,
-        })
+        let by_name =
+            (d.keyword_only(true)).filter_map(|(at, name, _)| Some((at, o.keyword_param(name)?)));
+        let param = |classes: &SignatureClasses, at: usize| classes.params.get(at).cloned();
+        (1..shared)
+            .map(|at| (at, at))
+            .chain(by_name)
+            .all(|(at, own_at)| {
+                let (taken, given) = (param(taken, own_at), param(given, at));
+                self.takes_declared_classes(&taken.unwrap_or_default(), &given.unwrap_or_default())
+            })
+            && self.takes_declared_classes(&given.returns, &taken.returns)
     }
 
-    /// [`ModuleDecls::param_classes`] of the project function `key`.
-    fn method_param_classes(&self, key: &FuncKey) -> Option<&DeclaredClasses> {
-        self.modules.get(&key.module)?.param_classes(&key.qualname)
+    /// [`ModuleDecls::signature_classes`] of the project function `key`.
+    fn method_signature_classes(&self, key: &FuncKey) -> Option<&SignatureClasses> {
+        self.modules
+            .get(&key.module)?
+            .signature_classes(&key.qualname)
+    }
+
+    /// Whether what an annotation naming the classes `taken` declares may hold every object one
+    /// naming the classes `given` declares: each of `given` is taken by one of `taken`
+    /// ([`Self::takes_declared`]). An annotation naming no class takes and gives anything.
+    fn takes_declared_classes(&self, taken: &[Box<str>], given: &[Box<str>]) -> bool {
+        taken.is_empty()
+            || given
+                .iter()
+                .all(|g| taken.iter().any(|t| self.takes_declared(t, g)))
     }
 
     /// Whether a parameter declared with the class `taken` may take an argument declared with the
@@ -10273,8 +10336,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         .collect();
     // The `Callable[[A, B], R]` parameters of the last definition of each name, as its decl.
     let mut callable_params: BTreeMap<&str, Vec<CallableAnnotation>> = BTreeMap::new();
-    // The classes the parameters of the last definition of each method are annotated with.
-    let mut param_classes: BTreeMap<&str, Option<DeclaredClasses>> = BTreeMap::new();
+    // The classes the annotations of each method name, `None` once two definitions differ.
+    let mut signature_classes: BTreeMap<&str, Option<SignatureClasses>> = BTreeMap::new();
     for f in &input.ir.functions {
         if !is_summarized_function(f) {
             continue;
@@ -10359,22 +10422,24 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
         callable_params.insert(&f.qualname, callable_params_of(f, &decls));
         if f.owner_class_qualname.is_some() {
-            param_classes.insert(&f.qualname, param_classes_of(f, &decls));
+            let found = signature_classes_of(f, &decls);
+            (signature_classes.entry(&f.qualname))
+                .and_modify(|seen| {
+                    if seen.as_ref() != found.as_ref() {
+                        *seen = None;
+                    }
+                })
+                .or_insert(found);
         }
     }
     decls.add_callable_annotations(callable_params.into_values().flatten());
-    let param_classes: Box<[ParamClasses]> = (param_classes.into_iter())
-        .filter_map(|(qualname, params)| {
-            let params = params?;
-            let qualname = qualname.into();
-            Some(ParamClasses { qualname, params })
-        })
-        .collect();
-    if !param_classes.is_empty() {
+    let signature_classes: Box<[SignatureClasses]> =
+        signature_classes.into_values().flatten().collect();
+    if !signature_classes.is_empty() {
         decls
             .sparse
             .get_or_insert_with(Box::default)
-            .method_param_classes = param_classes;
+            .method_signature_classes = signature_classes;
     }
     handed::record(input.ir, &mut decls, &captured_params);
     readonly_metadata(input, &mut decls);
@@ -12494,25 +12559,36 @@ fn callable_params_of(f: &IrFunction, decls: &ModuleDecls) -> Vec<CallableAnnota
         .collect()
 }
 
-/// `FunctionDecl::readonly_params` and `FunctionDecl::mutable_params` of `f`.
-/// [`SparseDecls::method_param_classes`] of the method `f`: `None` when no parameter is annotated
-/// with classes. A variadic parameter's annotation names the class of each item it takes, not of
-/// a position, so it names none here.
-fn param_classes_of(f: &IrFunction, decls: &ModuleDecls) -> Option<DeclaredClasses> {
-    let classes = |p: &heki_ir::ParamInfo| -> Box<[Box<str>]> {
-        let ty = (p.annotation.as_deref())
-            .filter(|_| !p.is_vararg && !p.is_kwarg)
-            .and_then(|a| decls.resolve_annotation_ty(a));
-        match ty {
+/// [`SparseDecls::method_signature_classes`] of the method `f`: `None` when no annotation names
+/// a class. A variadic parameter's annotation names the class of each item it takes, not of a
+/// position, so it names none here.
+fn signature_classes_of(f: &IrFunction, decls: &ModuleDecls) -> Option<SignatureClasses> {
+    let classes = |annotation: Option<&str>| -> DeclaredClasses {
+        match annotation.and_then(|a| decls.resolve_annotation_ty(a)) {
             Some(Ty::Inst(obj)) => Box::new([obj.class.as_str().into()]),
             Some(Ty::Union(objs)) => objs.iter().map(|o| o.class.as_str().into()).collect(),
             _ => Box::default(),
         }
     };
-    let params: DeclaredClasses = f.params.iter().map(classes).collect();
-    params.iter().any(|p| !p.is_empty()).then_some(params)
+    let params: Box<[DeclaredClasses]> = (f.params.iter())
+        .map(|p| {
+            classes(
+                p.annotation
+                    .as_deref()
+                    .filter(|_| !p.is_vararg && !p.is_kwarg),
+            )
+        })
+        .collect();
+    let returns = classes(f.return_annotation.as_deref());
+    let qualname = f.qualname.as_str().into();
+    (params.iter().any(|p| !p.is_empty()) || !returns.is_empty()).then_some(SignatureClasses {
+        qualname,
+        params,
+        returns,
+    })
 }
 
+/// `FunctionDecl::readonly_params` and `FunctionDecl::mutable_params` of `f`.
 fn param_accesses(f: &IrFunction, decls: &ModuleDecls) -> (u64, u64) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let (mut readonly, mut mutable) = (0, 0);
