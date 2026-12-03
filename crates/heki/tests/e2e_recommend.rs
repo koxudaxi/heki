@@ -171,11 +171,11 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          Rules worth enabling here\n\
          \x20 rule    reports  exact  consequence  right about the code (published)  real harm  \
          block\n\
-         \x20 EFF101        1      0  bug          84% (71-92%), n=50, 2026-12-03    40%        \
+         \x20 EFF101        1      0  bug          88% (72-94%), n=60, 2026-12-04    54%        \
          yes (on now: naming it adds its heuristic reports)\n\
-         \x20 OPT101        1      0  slowdown     100% (21-100%), n=1, 2026-12-03   0%         \
+         \x20 OPT101        1      0  slowdown     100% (21-100%), n=1, 2026-12-04   0%         \
          no: slower code, not a bug (on now: naming it adds its heuristic reports)\n\
-         \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-03  32%        \
+         \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        \
          no: slower code, not a bug\n\
          \x20 see the 3 report(s): heki check --extend-select EFF101,OPT101,OPT110\n\
          \x20 No reports here: 30 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
@@ -760,12 +760,12 @@ fn rules_worth_enabling_follow_the_policy() {
     assert_eq!(
         section,
         "  rule    reports  exact  consequence  right about the code (published)  real harm  block\n\
-        \x20 EFF101        1      0  bug          84% (71-92%), n=50, 2026-12-03    40%        yes (on now: naming it adds its heuristic reports)\n\
-        \x20 EFF107        1      -  bug          77% (50-92%), n=13, 2026-12-03    46%        yes\n\
-        \x20 MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-03    27%        yes\n\
-        \x20 MUT107        1      -  bug          98% (90-100%), n=50, 2026-12-03   36%        yes\n\
-        \x20 OPT101        1      0  slowdown     100% (21-100%), n=1, 2026-12-03   0%         no: slower code, not a bug (on now: naming it adds its heuristic reports)\n\
-        \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-03  32%        no: slower code, not a bug\n\
+        \x20 EFF101        1      0  bug          88% (72-94%), n=60, 2026-12-04    54%        yes (on now: naming it adds its heuristic reports)\n\
+        \x20 EFF107        1      -  bug          77% (50-92%), n=13, 2026-12-04    46%        yes\n\
+        \x20 MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes\n\
+        \x20 MUT107        1      -  bug          98% (90-100%), n=50, 2026-12-04   36%        yes\n\
+        \x20 OPT101        1      0  slowdown     100% (21-100%), n=1, 2026-12-04   0%         no: slower code, not a bug (on now: naming it adds its heuristic reports)\n\
+        \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug\n\
         \x20 Optional (experimental, never in the block)\n\
         \x20 EFF110        1      -  bug          not measured                      -          no: experimental\n\
         \x20 see the 7 report(s): heki check --extend-select EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110\n\
@@ -812,7 +812,7 @@ fn rules_worth_enabling_follow_the_policy() {
         &json!({"code": "EFF107", "slug": "unretained-async-task", "certainty": "heuristic",
                 "activation": "opt-in", "experimental": false, "consequence": "bug",
                 "enabled_now": false, "reports": 1, "exact": 0, "heuristic": 1, "baseline": null,
-                "measurement": {"rule": "EFF107", "round": 4, "date": "2026-12-03", "sample": 13,
+                "measurement": {"rule": "EFF107", "round": 5, "date": "2026-12-04", "sample": 13,
                                 "confirmed": 5, "plausible": 1, "benign": 4, "false_claims": 3,
                                 "right_percent": 77, "interval_percent": [50, 92],
                                 "real_harm_percent": 46},
@@ -830,7 +830,7 @@ fn rules_worth_enabling_follow_the_policy() {
     );
     assert_eq!(
         opt101["measurement"],
-        json!({"rule": "OPT101", "round": 4, "date": "2026-12-03", "sample": 1, "confirmed": 0,
+        json!({"rule": "OPT101", "round": 5, "date": "2026-12-04", "sample": 1, "confirmed": 0,
                "plausible": 0, "benign": 1, "false_claims": 0, "right_percent": 100,
                "interval_percent": [21, 100], "real_harm_percent": 0})
     );
@@ -1400,7 +1400,7 @@ fn a_rarely_harmful_bug_is_listed_without_entering_the_block() {
     let (_, out, _) = p.heki(&["recommend", "--select", "EFF101"]);
     assert!(
         out.contains(
-            "\n  MUT110        1      0  minor bug    100% (57-100%), n=5, 2026-12-03   0%         \
+            "\n  MUT110        1      0  minor bug    100% (57-100%), n=5, 2026-12-04   0%         \
              no: a bug that is rarely harmful\n"
         ),
         "{out}"

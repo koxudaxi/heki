@@ -8,7 +8,7 @@ Size-dependent `list.index` / `list.remove` / `list.count` inside a loop (repeat
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` names its code or name, and with `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes and `ALL`. Of 50 sampled reports (round 4, 2026-12-03), 84% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` names its code or name, and with `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes and `ALL`. Of 50 sampled reports (round 5, 2026-12-04), 84% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks `list.index()`, `list.remove()`, and `list.count()` calls that run on every iteration

@@ -8,7 +8,7 @@ Opt-in: changing in place a field that a standard type declares read-only (froze
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 4, 2026-12-03), 98% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 5, 2026-12-04), 98% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks in-place changes of containers held in fields that a standard type declares read-only,

@@ -8,7 +8,7 @@ A cleanup (a `finally` body, an `except` taking the cancellation, an `__aexit__`
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` names its code or name, and with `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes and `ALL`. Of 11 sampled reports (round 4, 2026-12-03), 91% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` names its code or name, and with `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes and `ALL`. Of 11 sampled reports (round 5, 2026-12-04), 91% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks for cleanup code that awaits a call reaching an AnyIO or Trio cancellation checkpoint with
