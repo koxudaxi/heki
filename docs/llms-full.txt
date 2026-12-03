@@ -3005,7 +3005,7 @@ message = "render from data the caller already loaded"
 fail = true
 ```
 
-A scope can name the functions passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(run)"]`: the functions, methods, bound methods, and `functools.partial` objects a table of `PassSpec(...)` calls passes as `run=`, wherever they are defined, and with `<lambda>` (`PassSpec(when)<lambda>`) only the lambdas, so the `when=` gates are judged and the `run` lambdas beside them are not (heuristic, contract). Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. Where the annotation gives a position no class (the type variables of a generic class, `Callable[[P, S], bool]`), the boundary's `lambda-parameters` gives the classes by position, `lambda-parameters = ["app.host.Parser", "app.state.*"]` (a class, a protocol, or the classes of a module by a pattern), and the read, call, and write rules see through them as through an annotation. A read through a parameter of several classes is a read of those that may have the name: one of them, a base, or a subclass declares it or the code stores it, or a class gets names heki cannot list (`__getattr__`, a store under a computed name; a `__setstate__` restoring the namespace from its state is none). A name none of them can have is read as on an object of unknown class. A call through a subscripted class, `PassSpec[Parser, State](https://heki.koxudaxi.dev/...)`, is selected like `PassSpec(...)`, unless the project defines the subscript (a `__class_getitem__` of the class, or a metaclass). See [Configuration: effect-boundaries](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries).
+A scope can name the functions passed to one parameter of a callable, `scopes = ["app.passes:PassSpec(run)"]`: the functions, methods, bound methods, and `functools.partial` objects a table of `PassSpec(...)` calls passes as `run=`, wherever they are defined, and with `<lambda>` (`PassSpec(when)<lambda>`) only the lambdas, so the `when=` gates are judged and the `run` lambdas beside them are not (heuristic, contract). A row filter keeps one row of such a table, `'app.passes:PassSpec(run, name="collect")'`: only the calls passing `name` a string constant the glob matches, a literal or a module name bound once to one, so each row can have its own boundary. Every parameter of such a lambda takes its class from the `Callable[[A, B], R]` annotation of the parameter it is passed to, in any module; each parameter keeps its class only where every use of the lambda gives it the same one, so a use that gives a position another class, or a use with no annotation (the lambda also called or returned), leaves that position without one. Where the annotation gives a position no class (the type variables of a generic class, `Callable[[P, S], bool]`), the boundary's `lambda-parameters` gives the classes by position, `lambda-parameters = ["app.host.Parser", "app.state.*"]` (a class, a protocol, or the classes of a module by a pattern), and the read, call, and write rules see through them as through an annotation. A read through a parameter of several classes is a read of those that may have the name: one of them, a base, or a subclass declares it or the code stores it, or a class gets names heki cannot list (`__getattr__`, a store under a computed name; a `__setstate__` restoring the namespace from its state is none). A name none of them can have is read as on an object of unknown class. A call through a subscripted class, `PassSpec[Parser, State](https://heki.koxudaxi.dev/...)`, is selected like `PassSpec(...)`, unless the project defines the subscript (a `__class_getitem__` of the class, or a metaclass). See [Configuration: effect-boundaries](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries).
 
 A `effect-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline).
 
@@ -3312,7 +3312,7 @@ These three settings change what a contract reports more than their names sugges
 | Setting | Default | What it changes |
 | ------- | ------- | --------------- |
 | [`attribution = "lexical"`](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report) | `"call-graph"` | An access is judged in the function whose code holds it, whoever calls that function. A helper that only allowed functions call is no longer allowed through them, and a private helper reports its own accesses, not at its callers. |
-| [`pkg.passes` in `pkg.passes:PassSpec(when)`](https://heki.koxudaxi.dev/contracts/effects/#scopes-a-call-passes) | none | The module part of a scope a call passes is the module whose code holds the calls. `PassSpec` itself, and the functions passed, may be defined in other modules, and without `<lambda>` the scope takes every function passed there, not only lambdas. |
+| [`pkg.passes` in `pkg.passes:PassSpec(when)`](https://heki.koxudaxi.dev/contracts/effects/#scopes-a-call-passes) | none | The module part of a scope a call passes is the module whose code holds the calls. `PassSpec` itself, and the functions passed, may be defined in other modules, and without `<lambda>` the scope takes every function passed there, not only lambdas. A row filter (`PassSpec(run, name="collect")`) keeps only the calls passing that constant. |
 | [`unresolved = "report"`](https://heki.koxudaxi.dev/contracts/#how-contracts-apply) | `"ignore"` | The contract also reports what it cannot tie to a class or a module, such as an access on an object of unknown class, under the rule the table above names. With the default these accesses are not reported. |
 
 ## Keys the kinds share
@@ -3459,6 +3459,9 @@ references = "ignore"
 - A defaults table is one table, not an array of tables. With no table of its kind it changes
   nothing. In a file that is not a `pyproject.toml` it is written without the `tool.heki`
   prefix (`[call-owners-defaults]`).
+- `lambda-parameters` of `[tool.heki.effect-boundaries-defaults]` goes only to the effect
+  boundaries whose `scopes` hold a lambda or call-argument entry: the others have no lambda to
+  type ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)).
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
 - An error about a value of a defaults table is reported at the defaults table.
@@ -4591,8 +4594,7 @@ import-probes = "report"
 | `name` | `""` | The boundary's name in reports. |
 | `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)), and the functions the calls of a module pass to a parameter with `MODULE:CALLABLE(PARAM)` ([Scopes a call passes](https://heki.koxudaxi.dev/contracts/effects/#scopes-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
-| `self-type` | none | The class of the first parameter of the lambdas the lambda scopes select, as their module names it (`Parser`) or by its full dotted name ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)). |
-| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)). |
+| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is. A defaults table gives it only to the boundaries with a lambda or call-argument scope ([Lambda scopes](https://heki.koxudaxi.dev/contracts/effects/#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, and `Class[*]` / `Class["key"]` the items of a container class, as in `write-owners`. |
 | `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](https://heki.koxudaxi.dev/contracts/effects/#names-of-a-project-module-in-read-entries)). |
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
@@ -4771,14 +4773,14 @@ A `scopes` entry ending in `:<lambda>` names lambdas: `pkg.gates:<lambda>` every
 module `pkg.gates` (in its functions and class bodies too), and `pkg.gates:GATES:<lambda>` the
 lambdas the module-level value `GATES` holds in its tuple, list, set, or dict display, nested
 displays included. The boundary judges their bodies as it judges a function's. A lambda's first
-parameter is typed by the boundary's `self-type`, or else by the annotation of the value holding
-it, which gives the lambda's place a `Callable[[Parser, ...], R]`:
+parameter is typed by the boundary's `lambda-parameters`, or else by the annotation of the value
+holding it, which gives the lambda's place a `Callable[[Parser, ...], R]`:
 
 ```toml
 [[tool.heki.effect-boundaries]]
 name = "gate"
 scopes = ["pkg.gates:GATES:<lambda>"]
-self-type = "Parser"
+lambda-parameters = ["Parser"]
 read-universe = ["Parser.*"]
 allow-reads = ["Parser.config"]
 ```
@@ -4790,7 +4792,7 @@ GATES = (
 )
 ```
 
-Without `self-type`, `GATES: tuple[tuple[str, Callable[[Parser, object], bool]], ...]` types `self`
+Without `lambda-parameters`, `GATES: tuple[tuple[str, Callable[[Parser, object], bool]], ...]` types `self`
 the same way: a tuple by position (or `tuple[X, ...]` by its item), a list, set, or sequence by its
 item, and a dict or mapping by its key or value, also inside `Final`. Only the lambdas a lambda
 scope selects are typed, and when two boundaries type one lambda, the first in the configuration
@@ -4840,8 +4842,8 @@ R]` takes its class from the annotation by position, scope or not: a module func
 a dataclass or `NamedTuple` field (as the generated constructor binds it, a subclass's annotation
 of a field winning), and an `__init__` parameter. `X | None` and `Optional[X]` count as `X`, and
 `Callable[..., R]` types nothing. A lambda that its function also calls, returns, or passes on
-elsewhere keeps a class only where every use gives it the same one. `self-type`, when set, types
-the first parameter instead.
+elsewhere keeps a class only where every use gives it the same one. `lambda-parameters`, when
+set, types the parameters instead.
 
 `lambda-parameters` gives the classes of the selected lambdas' parameters by position, for an
 annotation that gives them none, such as the type variables of a generic class
@@ -4851,9 +4853,12 @@ the lambdas' module names it or by its full dotted name, or `MODULE.GLOB`, every
 leaves its position as it is. A parameter is typed as an annotation of that class, or of the union
 of the classes a pattern matches, would type it, so the read, call, and write rules see through it.
 A pattern of more than eight classes types nothing, as such a union does. The entries win over the
-annotation, and `self-type = "Parser"` is the same as `lambda-parameters = ["Parser"]` (setting
-both is a configuration error, as is the key on a boundary without a lambda scope, or an entry
-naming no class of the lambdas' module):
+annotation. The key on a boundary without a lambda or call-argument scope is a configuration
+error, as is an entry naming no class of the lambdas' module. Set in
+`[tool.heki.effect-boundaries-defaults]`, it goes only to the boundaries with such a scope, so one
+defaults table can type the lambdas of many boundaries next to boundaries over named functions.
+The `self-type` key of earlier releases is removed: `self-type = "Parser"` is now written
+`lambda-parameters = ["Parser"]`.
 
 ```toml
 [[tool.heki.effect-boundaries]]
@@ -4916,10 +4921,39 @@ PASSES = (
 )
 ```
 
+#### Rows a filter keeps
+
+`pkg.passes:PassSpec(run, name="collect")` keeps the calls whose argument for `name` is a string
+constant the glob `collect` matches, and selects what those calls pass to `run`; the other calls
+of the module are not in the scope. The key is a parameter of the callable, passed by keyword or
+at the position its signature gives it, and the constant is a literal or a module-level name bound
+once to one (`NAME = "collect"`, also imported from another module). A call passing the key a
+value of any other kind (a call's result, a name bound twice) is not kept. The entry holds `"`, so
+TOML writes it in single quotes. With one boundary per row and the filter as its key, each row's
+reports name its boundary, and `<lambda>` still keeps the lambdas among the selected values:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "pass:collect"
+scopes = ['pkg.passes:PassSpec(run, name="collect")']
+read-universe = ["Parser.*"]
+allow-reads = ["Parser.config"]
+```
+
+```python
+# pkg/passes.py
+PASSES = (
+    PassSpec("collect", run=steps.collect),  # EFF201 in pkg/steps.py
+    PassSpec("render", run=steps.render),  # another row: not in the scope
+)
+```
+
 An entry that selects no function matches nothing ([Entries that match
 nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)): the module makes no such call, no call passes
-anything to the parameter, or what the calls pass there is no function heki can tie (an item of a
-table, a call's result), which the warning counts.
+anything to the parameter, the filter keeps no call, or what the kept calls pass there is no
+function heki can tie (an item of a table, a call's result), which the warning counts. Each
+alternative of a brace group in the glob is judged by itself: `name="{collect,colect}"` keeps the
+`collect` row and warns that the entry with `colect` matches nothing.
 
 ## `path-boundaries`
 

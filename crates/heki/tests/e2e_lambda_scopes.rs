@@ -1,5 +1,5 @@
 //! Lambdas as effect-boundary scopes end to end through the real binary: `MODULE:<lambda>` and
-//! `MODULE:VALUE:<lambda>`, the first parameter typed by `self-type` or by the annotation of the
+//! `MODULE:VALUE:<lambda>`, the first parameter typed by `lambda-parameters` or by the annotation of the
 //! value holding the lambda, the lambdas of the same function that no scope selects, entries
 //! that select no lambda, and the configuration errors.
 
@@ -66,15 +66,15 @@ fn read(line: u64, attr: &str, sites: u64) -> (u64, String, u64) {
     (line, format!("gate:reads:Parser.{attr}"), sites)
 }
 
-/// `self-type` types the first parameter of the lambdas a value's displays hold: the read of
+/// `lambda-parameters` types the first parameter of the lambdas a value's displays hold: the read of
 /// `self.results` is judged against `read-universe`, and `self.config` is allowed. The lambda
 /// of the same module outside the value is not in the scope; `MODULE:<lambda>` takes it too
 /// (every lambda of the module body is one function to the reports).
 #[test]
-fn self_type_judges_the_lambdas_of_a_value() {
-    let typed = "self-type = \"Parser\"\n";
+fn lambda_parameters_judge_the_lambdas_of_a_value() {
+    let typed = "lambda-parameters = [\"Parser\"]\n";
     let p = project(
-        "lambda_scopes_self_type",
+        "lambda_scopes_typed",
         GATES,
         &config("[\"pkg.gates:GATES:<lambda>\"]", typed),
     );
@@ -89,7 +89,7 @@ fn self_type_judges_the_lambdas_of_a_value() {
     assert_eq!(reports(&p), []);
 }
 
-/// Without `self-type`, the annotation of the value gives the lambda's place a `Callable`
+/// Without `lambda-parameters`, the annotation of the value gives the lambda's place a `Callable`
 /// whose first parameter types it: a tuple by position or by its item, a list, and a dict's
 /// values, through `Final`.
 #[test]
@@ -146,13 +146,13 @@ fn lambda_scope_configuration_errors() {
     for (scopes, extra, error) in [
         (
             "[\"pkg.gates:*\"]",
-            "self-type = \"Parser\"\n",
-            "effect-boundaries `gate` sets `self-type` but has no lambda scope",
+            "lambda-parameters = [\"Parser\"]\n",
+            "effect-boundaries `gate` sets `lambda-parameters` but has no lambda scope",
         ),
         (
             "[\"pkg.gates:GATES:<lambda>\"]",
-            "self-type = \"Parsr\"\n",
-            "`self-type` `Parsr` of effect-boundaries `gate` names no class in `pkg.gates`",
+            "lambda-parameters = [\"Parsr\"]\n",
+            "`lambda-parameters` `Parsr` of effect-boundaries `gate` names no class in `pkg.gates`",
         ),
         (
             "[\"pkg.*:<lambda>\"]",
@@ -189,7 +189,7 @@ LISTED: tuple[list[Parser], ...] = (lambda p: bool(p.results),)
 /// nothing.
 #[test]
 fn a_module_scope_takes_the_lambdas_whole() {
-    let typed = "self-type = \"Parser\"\n";
+    let typed = "lambda-parameters = [\"Parser\"]\n";
     let scopes = "[\"pkg.gates\", \"pkg.gates:GATES:<lambda>\"]";
     let p = project("lambda_scopes_module", GATES, &config(scopes, typed));
     assert_eq!(reports(&p), [read(8, "results", 2)]);

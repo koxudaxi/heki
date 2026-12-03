@@ -260,16 +260,16 @@ fn callables_of_another_module_by_position_and_keyword() {
     );
 }
 
-/// `self-type` types the first parameter of the lambdas such a scope selects, whatever the
-/// annotation says (`plain` has none).
+/// One `lambda-parameters` entry types the first parameter of the lambdas such a scope
+/// selects, whatever the annotation says (`plain` has none).
 #[test]
-fn self_type_types_the_first_parameter_of_the_selected_lambdas() {
+fn one_entry_types_the_first_parameter_of_the_selected_lambdas() {
     let p = project(
-        "lambda_parameter_scopes_self_type",
+        "lambda_parameter_scopes_one_entry",
         &[("pkg/specs.py", SPECS), ("pkg/m.py", USES)],
         &config(
             "[\"pkg.m:plain(when)<lambda>\"]",
-            "self-type = \"pkg.specs.Parser\"\n",
+            "lambda-parameters = [\"pkg.specs.Parser\"]\n",
         ),
     );
     assert_eq!(reports(&p), vec![read(9, "Parser.results", 1)]);

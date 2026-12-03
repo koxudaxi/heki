@@ -1,7 +1,8 @@
 //! The functions a call passes to one parameter of a callable as effect-boundary scopes end to
 //! end through the real binary (`MODULE:CALLABLE(PARAM)`): functions and methods named
 //! directly, bound methods, `functools.partial` objects, the argument of an identity-typed
-//! wrapper, and lambdas, by keyword or by position, and the entries that select nothing.
+//! wrapper, and lambdas, by keyword or by position, the rows a filter keeps
+//! (`MODULE:CALLABLE(PARAM, KEY="GLOB")`), and the entries that select nothing.
 
 mod common;
 
@@ -413,4 +414,161 @@ fn a_function_passed_to_another_parameter_is_no_scope() {
         "{warnings:?}"
     );
     assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+const ROWS: &str = "\
+from pkg.model import Parser, PassSpec
+from pkg.steps import by_keyword, by_position, elsewhere, generic, nested, through_late, wrapped
+
+NAMED = \"named\"
+TWICE = \"twice\"
+TWICE = \"again\"
+
+
+def computed() -> str:
+    return \"computed\"
+
+
+PASSES = (
+    PassSpec(name=\"kw\", run=by_keyword),
+    PassSpec(\"pos\", by_position),
+    PassSpec(NAMED, run=nested),
+    PassSpec(TWICE, run=generic),
+    PassSpec(computed(), run=wrapped),
+    PassSpec(\"lam\", run=lambda parser: print(parser.results)),
+    PassSpec(\"other\", run=elsewhere),
+    PassSpec(\"kw-when\", run=through_late, when=None),
+)
+";
+
+/// A row filter keeps the calls passing its key a string constant the glob matches, by
+/// keyword, by position, or through a module name bound once; a lambda row is kept as a
+/// function row is. A name bound twice and a call's result are no constants: their rows are not
+/// kept and their entries are unmatched. Each alternative of a brace group is judged by itself:
+/// `{other,missing}` keeps the `other` row and warns for `missing`. A glob matching another row
+/// keeps only that row (`kw` is not `kw-when`).
+#[test]
+fn a_row_filter_keeps_the_calls_passing_a_matching_constant() {
+    let p = project(
+        "call_argument_scopes_row_filter",
+        r#"['pkg.rows:PassSpec(run, name="kw")', 'pkg.rows:PassSpec(run, name="pos")', 'pkg.rows:PassSpec(run, name="named")', 'pkg.rows:PassSpec(run, name="twice")', 'pkg.rows:PassSpec(run, name="computed")', 'pkg.rows:PassSpec(run, name="l*")', 'pkg.rows:PassSpec(run, name="{other,missing}")']"#,
+    );
+    p.write("pkg/rows.py", ROWS);
+    let (found, warnings) = reports(&p);
+    let mut expected = vec![
+        report("pkg/steps.py", "by_keyword"),
+        report("pkg/steps.py", "by_position"),
+        report("pkg/steps.py", "nested"),
+        report("pkg/steps.py", "elsewhere"),
+        report("pkg/rows.py", "<module>.<locals>.<lambda>"),
+    ];
+    expected.sort();
+    assert_eq!(found, expected, "{warnings:?}");
+    let filtered = "names no call passing `name` a string constant the filter matches";
+    for entry in [
+        r#"pkg.rows:PassSpec(run, name="twice")"#,
+        r#"pkg.rows:PassSpec(run, name="computed")"#,
+        r#"pkg.rows:PassSpec(run, name="missing")"#,
+    ] {
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains(&format!("`{entry}`")) && w.contains(filtered)),
+            "{entry}: {warnings:?}"
+        );
+    }
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+}
+
+/// A filter whose key or glob does not parse is a configuration error of the boundary.
+#[test]
+fn a_malformed_row_filter_is_a_configuration_error() {
+    for (i, entry) in [
+        r#"pkg.rows:PassSpec(run, name=kw)"#,
+        r#"pkg.rows:PassSpec(run, 1="kw")"#,
+        r#"pkg.rows:PassSpec(run, name="[kw")"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = project(
+            &format!("call_argument_scopes_bad_filter_{i}"),
+            &format!("['{entry}']"),
+        );
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{entry}: {stdout}{stderr}");
+        assert!(
+            stderr.contains(&format!("has the lambda scope `{entry}`")),
+            "{stderr}"
+        );
+    }
+}
+
+/// `lambda-parameters` in the defaults table types the lambdas of the tables with a lambda or
+/// call-argument scope, and a table without one leaves it out. The same key written in such a
+/// table stays an error.
+#[test]
+fn a_defaulted_lambda_parameters_skips_the_tables_without_lambdas() {
+    let p = Project::new("call_argument_scopes_defaults");
+    let config = |own: &str| {
+        format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[tool.heki.effect-boundaries-defaults]\nlambda-parameters = [\"pkg.model.Parser\"]\nread-universe = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"rows\"\nscopes = ['pkg.rows:PassSpec(run, name=\"lam\")']\n\n[[tool.heki.effect-boundaries]]\nname = \"plain\"\nscopes = [\"pkg.steps.by_keyword\"]\n{own}"
+        )
+    };
+    p.write("pyproject.toml", &config(""))
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", MODEL)
+        .write("pkg/steps.py", STEPS)
+        .write("pkg/rows.py", ROWS);
+    let (found, warnings) = reports(&p);
+    assert_eq!(
+        found,
+        vec![
+            report("pkg/rows.py", "<module>.<locals>.<lambda>"),
+            report("pkg/steps.py", "by_keyword"),
+        ],
+        "{warnings:?}"
+    );
+    p.write(
+        "pyproject.toml",
+        &config("lambda-parameters = [\"pkg.model.Parser\"]\n"),
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr
+            .contains("effect-boundaries `plain` sets `lambda-parameters` but has no lambda scope"),
+        "{stderr}"
+    );
+}
+
+/// `self-type` is removed: in a contract table and in the defaults table it is a configuration
+/// error that says what to write instead.
+#[test]
+fn self_type_is_a_configuration_error_naming_lambda_parameters() {
+    let p = project(
+        "call_argument_scopes_self_type",
+        "[\"pkg.tables:PassSpec(run)\"]",
+    );
+    for (header, line) in [
+        (
+            "[[tool.heki.effect-boundaries]]\nname = \"typed\"\nscopes = [\"pkg.tables:PassSpec(run)\"]",
+            "self-type = \"Parser\"",
+        ),
+        (
+            "[tool.heki.effect-boundaries-defaults]",
+            "self-type = \"Parser\"",
+        ),
+    ] {
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n{header}\n{line}\n"),
+        );
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{header}: {stdout}{stderr}");
+        assert!(
+            stderr.contains("`self-type` is removed: write `lambda-parameters = [\"Parser\"]`"),
+            "{stderr}"
+        );
+    }
 }

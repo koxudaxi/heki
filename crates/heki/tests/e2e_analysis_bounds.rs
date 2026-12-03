@@ -12685,6 +12685,73 @@ fn the_functions_many_rows_pass_are_found_in_one_pass() {
     );
 }
 
+/// A row filter over a table whose rows each pass another name keeps its row in one pass: the
+/// constants of the calls are kept with each call, and a search of the rows for each constant
+/// grows faster than the table.
+#[test]
+fn the_row_a_filter_keeps_is_found_in_one_pass() {
+    let diags = check_linear(LAMBDA_USES, |rows| {
+        let p = Project::new(&format!("bounds_call_argument_rows_{rows}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = ['m:Spec(run, name=\"row-1\")']\nforbid = [\"sleep\"]\n",
+        );
+        let text = many_functions_passed_to_a_field(rows);
+        let named = (text.split("Spec(\"x\", ").enumerate())
+            .map(|(i, part)| match i {
+                0 => part.to_owned(),
+                i => format!("Spec(\"row-{i}\", {part}"),
+            })
+            .collect::<String>();
+        p.write("m.py", &named);
+        p
+    });
+    assert!(
+        (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step"),
+        "{diags:?}"
+    );
+}
+
+/// One call passing a function and `fields` string keyword arguments.
+fn one_call_with_many_string_arguments(fields: usize) -> String {
+    let mut text = String::from(
+        "import time\nfrom collections.abc import Callable\n\n\nclass Spec:\n    def __init__(self, run: Callable[[int], None], **fields: str) -> None:\n        self.run = run\n\n\ndef step(value: int) -> None:\n    time.sleep(1)\n\n\nROW = Spec(\n    run=step,\n",
+    );
+    for i in 0..fields {
+        text.push_str(&format!("    field{i}=\"value-{i}\",\n"));
+    }
+    text.push_str(")\n");
+    text
+}
+
+/// The string constants a call passes are kept once and shared by the call's arguments, with or
+/// without a row filter: a copy for each argument holds arguments times arguments entries until
+/// the module is done. No step counter meters the copies, so the shape only checks that the
+/// arguments are still found.
+#[test]
+fn the_string_constants_of_one_call_are_kept_once_for_all_its_arguments() {
+    for (kind, scope) in [
+        ("unfiltered", "m:Spec(run)"),
+        ("filtered", "m:Spec(run, field1=\"value-1\")"),
+    ] {
+        let diags = check_linear(LAMBDA_USES, |fields| {
+            let p = Project::new(&format!("bounds_call_constants_{kind}_{fields}"));
+            p.write(
+                "pyproject.toml",
+                &format!(
+                    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = ['{scope}']\nforbid = [\"sleep\"]\n"
+                ),
+            );
+            p.write("m.py", &one_call_with_many_string_arguments(fields));
+            p
+        });
+        assert!(
+            (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step"),
+            "{scope}: {diags:?}"
+        );
+    }
+}
+
 /// A callee read through a chain of attribute aliases, called once per lambda: the callee's name
 /// is read within a bounded number of steps for each call, so a function with many calls through
 /// the end of a chain does not walk the chain for each of them.

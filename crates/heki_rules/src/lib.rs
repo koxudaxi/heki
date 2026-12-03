@@ -1149,16 +1149,17 @@ pub enum RuleConfigError {
         "effect-boundaries `{0}` sets `import-probes = \"report\"` but does not forbid `reads-environment`"
     )]
     ImportProbesWithoutEnvironment(String),
-    #[error("effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module")]
+    #[error(
+        "effect-boundaries `{boundary}` has the lambda scope `{entry}`, which names no module or has a malformed row filter"
+    )]
     BadLambdaScope { boundary: String, entry: String },
-    #[error("effect-boundaries `{boundary}` sets `{key}` but has no lambda scope")]
-    LambdaTypesWithoutLambdas { boundary: String, key: &'static str },
-    #[error("effect-boundaries `{0}` sets both `self-type` and `lambda-parameters`")]
-    SelfTypeAndLambdaParameters(String),
-    #[error("`{key}` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`")]
+    #[error("effect-boundaries `{0}` sets `lambda-parameters` but has no lambda scope")]
+    LambdaTypesWithoutLambdas(String),
+    #[error(
+        "`lambda-parameters` `{class}` of effect-boundaries `{boundary}` names no class in `{module}`"
+    )]
     LambdaTypeNamesNoClass {
         boundary: String,
-        key: &'static str,
         class: String,
         module: String,
     },
@@ -1330,20 +1331,16 @@ impl Explain for RuleConfigError {
                 boundary(name, "import-probes", None),
             ),
             Self::BadLambdaScope { boundary: name, entry } => (
-                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only, or a callable and its parameter for the functions passed there, with `<lambda>` for the lambdas among them: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`, `\"pkg.gates:PassSpec(when)\"`, `\"pkg.gates:PassSpec(when)<lambda>\"`"),
+                problem.help("write a lambda scope as a module and `<lambda>`, with a module-level value between them for its lambdas only, or a callable and its parameter for the functions passed there, with `<lambda>` for the lambdas among them and `, KEY=\"GLOB\"` for the calls passing KEY a string the glob matches: `\"pkg.gates:<lambda>\"`, `\"pkg.gates:GATES:<lambda>\"`, `\"pkg.gates:PassSpec(when)\"`, `\"pkg.gates:PassSpec(when)<lambda>\"`, `'pkg.gates:PassSpec(when, name=\"strict*\")'`"),
                 boundary(name, "scopes", Some(entry)),
             ),
-            Self::LambdaTypesWithoutLambdas { boundary: name, key } => (
-                problem.help(format!("`{key}` types parameters of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `{key}`")),
-                boundary(name, key, None),
-            ),
-            Self::SelfTypeAndLambdaParameters(name) => (
-                problem.help("`self-type = \"Parser\"` is `lambda-parameters = [\"Parser\"]`: keep one of them"),
+            Self::LambdaTypesWithoutLambdas(name) => (
+                problem.help("`lambda-parameters` types parameters of the lambdas the boundary's lambda scopes select: add one (`\"pkg.gates:<lambda>\"`), or remove `lambda-parameters`"),
                 boundary(name, "lambda-parameters", None),
             ),
-            Self::LambdaTypeNamesNoClass { boundary: name, key, class, .. } => (
+            Self::LambdaTypeNamesNoClass { boundary: name, class, .. } => (
                 problem.help("name a project class as the lambdas' module names it, or by its full dotted name, or the classes of a module by a pattern (`pkg.state.*`)"),
-                boundary(name, key, Some(class)),
+                boundary(name, "lambda-parameters", Some(class)),
             ),
             Self::UnknownMode { section, contract, key, value, values, .. } => (
                 problem.did_you_mean(near(value, values)),

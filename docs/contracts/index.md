@@ -22,7 +22,7 @@ These three settings change what a contract reports more than their names sugges
 | Setting | Default | What it changes |
 | ------- | ------- | --------------- |
 | [`attribution = "lexical"`](ownership.md#how-contracts-report) | `"call-graph"` | An access is judged in the function whose code holds it, whoever calls that function. A helper that only allowed functions call is no longer allowed through them, and a private helper reports its own accesses, not at its callers. |
-| [`pkg.passes` in `pkg.passes:PassSpec(when)`](effects.md#scopes-a-call-passes) | none | The module part of a scope a call passes is the module whose code holds the calls. `PassSpec` itself, and the functions passed, may be defined in other modules, and without `<lambda>` the scope takes every function passed there, not only lambdas. |
+| [`pkg.passes` in `pkg.passes:PassSpec(when)`](effects.md#scopes-a-call-passes) | none | The module part of a scope a call passes is the module whose code holds the calls. `PassSpec` itself, and the functions passed, may be defined in other modules, and without `<lambda>` the scope takes every function passed there, not only lambdas. A row filter (`PassSpec(run, name="collect")`) keeps only the calls passing that constant. |
 | [`unresolved = "report"`](#how-contracts-apply) | `"ignore"` | The contract also reports what it cannot tie to a class or a module, such as an access on an object of unknown class, under the rule the table above names. With the default these accesses are not reported. |
 
 ## Keys the kinds share
@@ -169,6 +169,9 @@ references = "ignore"
 - A defaults table is one table, not an array of tables. With no table of its kind it changes
   nothing. In a file that is not a `pyproject.toml` it is written without the `tool.heki`
   prefix (`[call-owners-defaults]`).
+- `lambda-parameters` of `[tool.heki.effect-boundaries-defaults]` goes only to the effect
+  boundaries whose `scopes` hold a lambda or call-argument entry: the others have no lambda to
+  type ([Lambda scopes](effects.md#lambda-scopes)).
 - A table you add to the file from `heki recommend` takes the defaults like any other, and the
   recommender tries it with them.
 - An error about a value of a defaults table is reported at the defaults table.

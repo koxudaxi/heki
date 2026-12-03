@@ -5,7 +5,7 @@
 //! `heki inspect`, `heki recommend`, the language server) sees the contracts, in their order, that
 //! the one file would give, and a baseline keys its reports as that file would.
 
-use crate::defaults::SUFFIX;
+use crate::defaults::{SUFFIX, takes_default};
 use crate::problem::{LineStarts, line_column, settings_root, tables_at};
 use crate::{
     ALLOWING_KEYS, ConfigError, ConfigLayout, Docs, HekiConfig, Problem, Reasons, Setting,
@@ -500,6 +500,9 @@ const SOURCE: &str = "source";
 /// The key of a contract table naming where its entries are defined.
 const ENTRY_SOURCES: &str = "entry-sources";
 
+/// The key of an effect boundary naming what it judges.
+const SCOPES: &str = "scopes";
+
 impl Origin {
     fn of(file: usize, (table, offset): (&dyn TableLike, Option<usize>)) -> Self {
         let source = table.get(SOURCE).and_then(|item| {
@@ -981,9 +984,19 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                     expanded.insert(key.clone(), groups.expand_field(files, field, &mut used)?);
                 }
                 // A table's own key, else its file's default, else the main file's.
-                for keys in [&defaults[f][k], &defaults[0][k]].into_iter().flatten() {
+                let defaults_of_table = [&defaults[f][k], &defaults[0][k]];
+                let scopes = (expanded.get(SCOPES).cloned()).or_else(|| {
+                    (defaults_of_table.into_iter().flatten())
+                        .find_map(|keys| Some(keys.get(SCOPES)?.0.clone()))
+                });
+                let scope_texts: Vec<String> = match scopes {
+                    Some(Field::List(entries)) => entries.into_iter().map(|e| e.text).collect(),
+                    _ => Vec::new(),
+                };
+                for keys in defaults_of_table.into_iter().flatten() {
                     for (key, (field, groups_of_key)) in keys {
-                        if !expanded.contains_key(key) {
+                        let takes = takes_default(key, scope_texts.iter().map(String::as_str));
+                        if takes && !expanded.contains_key(key) {
                             expanded.insert(key.clone(), field.clone());
                             used.extend(groups_of_key.iter().copied());
                         }

@@ -227,7 +227,6 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("effect-boundaries.allow-reads", r#"["Config.debug"]"#),
     ("effect-boundaries.read-universe", r#"["Config.*"]"#),
     ("effect-boundaries.allowed-callees", r#"["pkg.logging.*"]"#),
-    ("effect-boundaries.self-type", r#""pkg.parser.Parser""#),
     (
         "effect-boundaries.lambda-parameters",
         r#"["pkg.parser.Parser", "pkg.state.*"]"#,
@@ -488,9 +487,17 @@ pub(crate) fn key_at(path: &str, t: &dyn TableLike, offset: usize) -> Option<(St
 /// and the error names the new one.
 const RENAMED_TABLES: &[(&str, &str)] = &[("import-owners", "import-boundaries")];
 
-/// `problem` about the key `key` that `table` does not have, with what to do: the new name of a
-/// renamed table, the table the key belongs in (and the keys its own table takes), the tables of
-/// a table it should not have opened, or the keys its table has.
+/// The keys a release removed, by the contract kind and the key: the key is unknown, also in the
+/// kind's defaults table, and the error says what to write instead.
+const REMOVED_KEYS: &[(&str, &str, &str)] = &[(
+    "effect-boundaries",
+    "self-type",
+    "`self-type` is removed: write `lambda-parameters = [\"Parser\"]`, whose first entry types the first parameter",
+)];
+
+/// `problem` about the key `key` that `table` does not have, with what to do: what replaces a
+/// removed key, the new name of a renamed table, the table the key belongs in (and the keys its
+/// own table takes), the tables of a table it should not have opened, or the keys its table has.
 pub(crate) fn explain_unknown_key(
     problem: Problem,
     layout: ConfigLayout,
@@ -499,6 +506,12 @@ pub(crate) fn explain_unknown_key(
     keys_inside: &[String],
 ) -> Problem {
     let path = child(table, key);
+    let kind = table.strip_suffix(SUFFIX).unwrap_or(table);
+    if let Some((_, _, help)) =
+        (REMOVED_KEYS.iter()).find(|(k, removed, _)| *k == kind && *removed == key)
+    {
+        return problem.help(*help).docs(Docs::of_table(kind));
+    }
     if let Some((old, new)) = RENAMED_TABLES.iter().find(|(old, _)| *old == path) {
         let header = table_name(layout, new);
         return problem

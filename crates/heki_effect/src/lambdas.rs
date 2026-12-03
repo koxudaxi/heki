@@ -7,10 +7,11 @@ use crate::resolver::{ArgSlot, ModuleDecls, ProjectDecls, TypeCtx};
 use crate::types::Elem;
 use crate::types::Ty;
 use heki_ast::Span;
-use heki_env::{LambdaScope, PassedTo};
+use heki_env::{CallConstants, LambdaScope, PassedTo};
 use heki_ir::walk::FnShape;
-use heki_ir::{BuiltinKind, DictEntry, FunctionId, InstKind, IrFunction, ModuleIr, VarId};
+use heki_ir::{BuiltinKind, DictEntry, FunctionId, InstKind, IrFunction, VarId};
 use rustc_hash::FxHashMap;
+use std::rc::Rc;
 
 /// Where a display holds a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,8 +31,9 @@ pub struct HeldLambda {
     pub func: FunctionId,
     pub span: Span,
     pub holder: Option<(String, Vec<Step>)>,
-    /// The callee's fqn and the parameter's name, for each parameter the lambda is passed to.
-    pub passed: Vec<(String, String)>,
+    /// The callee's fqn, the parameter's name, and the string constants of the call, for each
+    /// call passing the lambda to a parameter.
+    pub passed: Vec<(String, String, Rc<CallConstants>)>,
 }
 
 impl HeldLambda {
@@ -53,8 +55,9 @@ impl HeldLambda {
         match &scope.passed_to {
             Some(to) => {
                 let callable = scope_callable(project, module, to);
-                (self.passed.iter())
-                    .any(|(callee, param)| *param == to.param && *callee == callable)
+                (self.passed.iter()).any(|(callee, param, constants)| {
+                    *param == to.param && *callee == callable && to.keeps(constants)
+                })
             }
             None => scope.holder.is_none() || scope.holder.as_deref() == self.holder_name(),
         }
@@ -80,14 +83,12 @@ pub fn passed_entry(callee: &str, param: &str) -> String {
 /// The global holding a value, and the steps from it to the value.
 type Holder<'m> = Option<(&'m str, Vec<Step>)>;
 
-/// Every lambda of the module, in function order, with what holds it: a lambda in a tuple, list,
-/// set, or dict display (nested ones included) that the module body binds to a global is held by
-/// that global; the first binding holds it. `decls` gives the parameters lambdas are passed to
-/// ([`passed_arguments`]).
-pub fn held_lambdas<'m>(
-    ir: &'m ModuleIr,
-    decls: Option<(&ProjectDecls, &ModuleDecls)>,
-) -> Vec<HeldLambda> {
+/// Every lambda of the module `cx` types, in function order, with what holds it: a lambda in a
+/// tuple, list, set, or dict display (nested ones included) that the module body binds to a
+/// global is held by that global; the first binding holds it. Each comes with the parameters it
+/// is passed to ([`passed_arguments`]).
+pub fn held_lambdas<'m>(cx: &TypeCtx<'m>) -> Vec<HeldLambda> {
+    let ir = cx.ir();
     let module = ir.function(ir.module_fn);
     let shape = FnShape::new(module);
     let is_lambda = |id: &FunctionId| ir.function(*id).name == "<lambda>";
@@ -168,12 +169,12 @@ pub fn held_lambdas<'m>(
             held_by.insert(shape.copy_root(e), held);
         }
     }
-    let mut passed: FxHashMap<FunctionId, Vec<(String, String)>> = FxHashMap::default();
-    let passed_lambdas = decls
-        .map(|(project, module)| passed_arguments(ir, project, module, false))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|argument| Some((argument.lambda?, (argument.callee, argument.param))));
+    let mut passed: FxHashMap<FunctionId, Vec<(String, String, Rc<CallConstants>)>> =
+        FxHashMap::default();
+    let passed_lambdas = (passed_arguments(cx, false).into_iter()).filter_map(|argument| {
+        let entry = (argument.callee, argument.param, argument.constants);
+        Some((argument.lambda?, entry))
+    });
     for (lambda, entry) in passed_lambdas {
         let found = passed.entry(lambda).or_default();
         if !found.contains(&entry) {
@@ -204,21 +205,19 @@ pub struct PassedArgument {
     pub value: VarId,
     /// The lambda the value is, through copies.
     pub lambda: Option<FunctionId>,
+    /// The string constants the call passes, shared by every argument of the call.
+    pub constants: Rc<CallConstants>,
 }
 
-/// The arguments the calls of the module pass, with the callee's fqn and the parameter each
-/// binds; with `every` unset, only the lambdas, made in the function making the call (or a copy
-/// of one). A call counts when it names the callee by a module-level name or an attribute of one
+/// The arguments the calls of the module `cx` types pass, with the callee's fqn, the parameter
+/// each binds, and the string constants of the call; with `every` unset, only the lambdas, made
+/// in the function making the call (or a copy of one). A call counts when it names the callee by a module-level name or an attribute of one
 /// (`PassSpec(...)`, `specs.PassSpec(...)`), or by a subscript of a class naming it
 /// ([`subscripted_class`]); an argument counts by keyword, or at a position the callee's
 /// signature binds ([`ProjectDecls::callable_parameter`]). A keyword binding no parameter heki
 /// knows names itself (a callable outside the project, `**kwargs`).
-pub fn passed_arguments(
-    ir: &ModuleIr,
-    project: &ProjectDecls,
-    module: &ModuleDecls,
-    every: bool,
-) -> Vec<PassedArgument> {
+pub fn passed_arguments(cx: &TypeCtx<'_>, every: bool) -> Vec<PassedArgument> {
+    let (ir, project, module) = (cx.ir(), cx.project, cx.module);
     let mut out = Vec::new();
     for f in &ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
@@ -264,17 +263,15 @@ pub fn passed_arguments(
                 } => (*recv, Some(method), args, kwargs, star_from),
                 _ => continue,
             };
-            let counted = |v: &VarId| every || made.contains_key(v);
-            let values = (args.iter().enumerate())
+            let slots = (args.iter().enumerate())
                 .filter(|(i, _)| star_from.is_none_or(|s| *i < usize::from(s)))
-                .filter(|(_, v)| counted(v))
                 .map(|(i, v)| (ArgSlot::Position(i), *v))
                 .chain(
                     (kwargs.iter())
-                        .filter(|(_, v)| counted(v))
                         .filter_map(|(k, v)| Some((ArgSlot::Keyword(k.as_deref()?), *v))),
                 );
-            let mut values = values.peekable();
+            let counted = |v: &VarId| every || made.contains_key(v);
+            let mut values = slots.clone().filter(|(_, v)| counted(v)).peekable();
             if values.peek().is_none() {
                 continue;
             }
@@ -292,13 +289,25 @@ pub fn passed_arguments(
             let Some(callee) = subscripted.flatten().or_else(named) else {
                 continue;
             };
-            for (slot, value) in values {
+            let parameter = |slot: ArgSlot<'_>| {
                 let keyword = match slot {
                     ArgSlot::Keyword(name) => Some(name.to_owned()),
                     ArgSlot::Position(_) => None,
                 };
                 let bound = project.callable_parameter(&callee, slot);
-                let Some(param) = bound.map(|(name, _)| name).or(keyword) else {
+                bound.map(|(name, _)| name).or(keyword)
+            };
+            let def = |v: VarId| shape.inst(v);
+            let constants: Rc<CallConstants> = Rc::new(
+                (slots.clone())
+                    .filter_map(|(slot, v)| {
+                        let text = cx.str_constant_with(v, &def, &FxHashMap::default())?;
+                        Some((parameter(slot)?, text))
+                    })
+                    .collect(),
+            );
+            for (slot, value) in values {
+                let Some(param) = parameter(slot) else {
                     continue;
                 };
                 out.push(PassedArgument {
@@ -307,6 +316,7 @@ pub fn passed_arguments(
                     param,
                     value,
                     lambda: made.get(&value).copied(),
+                    constants: Rc::clone(&constants),
                 });
             }
         }

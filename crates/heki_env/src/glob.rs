@@ -37,6 +37,8 @@ impl PartialEq for AnyGlob {
     }
 }
 
+impl Eq for AnyGlob {}
+
 impl AnyGlob {
     pub fn new(pattern: &str) -> Result<Self, Error> {
         let matchers = globs(pattern)?.iter().map(Glob::compile_matcher).collect();
