@@ -551,6 +551,384 @@ fn line_of(source: &str, needle: &str) -> u64 {
     at.unwrap_or_else(|| panic!("{needle}")) as u64 + 1
 }
 
+/// Writes of one state that cannot lose each other's update: items of a dict under different
+/// constant keys (literals, a module constant, an integer), and stores of one constant in one
+/// place (an attribute, a key), also after a test of the state. An unknown key, a clear, a
+/// rebind, an item of a list, a read-modify-write, other constants (`True` against `1`), a
+/// delete, and a third writer storing another constant meet.
+const KEYS_AND_CONSTANTS: &str = r#"import threading
+
+RESTARTS = "restarts"
+IDLE = "idle"
+
+
+class Pool:
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.stats = {"expired": 0, "leases": 0}
+        threading.Thread(target=self._reap).start()
+
+    def _reap(self):
+        self.stats["expired"] += 1
+        self.stats[RESTARTS] += 1
+        self.stats[2] = 0
+        del self.stats["dead"]
+
+    def lease(self):
+        with self.cv:
+            self.stats["leases"] += 1
+
+
+class Counts:
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.stats = {}
+        self.slots = [0, 0]
+        threading.Thread(target=self._reap).start()
+
+    def _reap(self):
+        with self.cv:
+            self.stats["leases"] += 1
+            self.slots[0] = 1
+
+    def bump(self, key):
+        self.stats[key] += 1
+
+    def drop(self):
+        self.stats.clear()
+
+    def reset(self):
+        self.stats = {}
+
+    def again(self):
+        self.stats["leases"] = 0
+
+    def other_slot(self):
+        self.slots[1] = 1
+
+
+class Executor:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stopped = False
+        self.incomplete = False
+        self.state = None
+        self.marks = {}
+        threading.Thread(target=self._run).start()
+
+    def _run(self):
+        with self._lock:
+            self._stopped = True
+            self.state = IDLE
+            self.marks["seen"] = None
+            if self.incomplete:
+                return
+            self.incomplete = True
+
+    def close(self):
+        self._stopped = True
+        self.incomplete = True
+        self.state = "idle"
+        self.marks["seen"] = None
+
+
+class Flags:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stopped = False
+        self.count = 0
+        self.level = 0
+        self.marks = {}
+        threading.Thread(target=self._run, args=("a",)).start()
+        threading.Thread(target=self.reopen).start()
+
+    def _run(self, key):
+        with self._lock:
+            self.count += 1
+            self.level = 1
+            self.marks[key] = True
+
+    def reopen(self):
+        with self._lock:
+            self._stopped = False
+
+    def stop(self):
+        self._stopped = True
+
+    def zero(self):
+        self.count = 1
+
+    def flag(self):
+        self.level = True
+
+    def forget(self):
+        del self.level
+
+    def mark(self, key):
+        self.marks[key] = True
+"#;
+
+#[test]
+fn writes_that_cannot_lose_an_update_are_not_reported() {
+    let p = Project::new("eff117_keys_constants");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/pool.py", KEYS_AND_CONSTANTS);
+    let at = |needle: &str| line_of(KEYS_AND_CONSTANTS, needle);
+    let diags = diagnostics(&p, SELECT);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/pool.py",
+                at("self.stats[key] += 1"),
+                "Counts.bump",
+                "self.stats->self.cv"
+            ),
+            d(
+                "pkg/pool.py",
+                at("self.stats.clear()"),
+                "Counts.drop",
+                "self.stats->self.cv"
+            ),
+            d(
+                "pkg/pool.py",
+                at("def reset") + 1,
+                "Counts.reset",
+                "self.stats->self.cv"
+            ),
+            d(
+                "pkg/pool.py",
+                at("self.stats[\"leases\"] = 0"),
+                "Counts.again",
+                "self.stats->self.cv"
+            ),
+            d(
+                "pkg/pool.py",
+                at("self.slots[1] = 1"),
+                "Counts.other_slot",
+                "self.slots->self.cv"
+            ),
+            d(
+                "pkg/pool.py",
+                at("def stop") + 1,
+                "Flags.stop",
+                "self._stopped->self._lock"
+            ),
+            d(
+                "pkg/pool.py",
+                at("self.count = 1"),
+                "Flags.zero",
+                "self.count->self._lock"
+            ),
+            d(
+                "pkg/pool.py",
+                at("self.level = True"),
+                "Flags.flag",
+                "self.level->self._lock"
+            ),
+            d(
+                "pkg/pool.py",
+                at("def forget") + 1,
+                "Flags.forget",
+                "self.level->self._lock"
+            ),
+            d(
+                "pkg/pool.py",
+                at("def mark") + 1,
+                "Flags.mark",
+                "self.marks->self._lock"
+            ),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A lock read with `getattr` and a constant name (a literal or a module constant), with or
+/// without a `None` default, is the lock the attribute holds: a `with` over it holds it, and a
+/// write holding it guards the state, which a `getattr` with a constant name also reads. A name
+/// computed at run time, or a default that is no `None`, holds no lock heki sees.
+const GETATTR_LOCKS: &str = r#"import contextlib
+import threading
+
+WORKER_LOCK = "_worker_lock"
+
+
+class Host:
+    def __init__(self):
+        self._start_lock = threading.Lock()
+        self._worker_lock = threading.Lock()
+        self.threads = []
+
+    def start(self):
+        with self._start_lock:
+            t = threading.Thread(target=self.ensure_worker)
+            self.threads.append(t)
+            t.start()
+
+    def ensure_worker(self):
+        lock = getattr(self, "_worker_lock", None)
+        if lock is None:
+            return
+        with lock:
+            self.threads.append(threading.current_thread())
+
+    def ensure_named(self):
+        with getattr(self, WORKER_LOCK):
+            self.threads.append(None)
+
+    def ensure_any(self, name):
+        lock = getattr(self, name, None)
+        if lock is None:
+            return
+        with lock:
+            self.threads.append(name)
+
+    def ensure_plain(self):
+        with getattr(self, "_worker_lock", contextlib.nullcontext()):
+            self.threads.append(0)
+
+    def ensure_bound(self):
+        lock = getattr(self, "_worker_lock", contextlib.nullcontext())
+        with lock:
+            self.threads.append(1)
+
+
+class Filled:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.items = []
+        threading.Thread(target=self._fill).start()
+
+    def _fill(self):
+        with getattr(self, "_lock"):
+            self.items.append(1)
+
+    def clear(self):
+        self.items.clear()
+
+    def drop(self):
+        getattr(self, "items", None).pop()
+
+    def add_default(self):
+        getattr(self, "items", []).append(2)
+"#;
+
+#[test]
+fn a_lock_read_with_getattr_and_a_constant_name_is_held() {
+    let p = Project::new("eff117_getattr_locks");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/host.py", GETATTR_LOCKS);
+    let at = |needle: &str| line_of(GETATTR_LOCKS, needle);
+    let diags = diagnostics(&p, SELECT);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/host.py",
+                at("self.threads.append(name)"),
+                "Host.ensure_any",
+                "self.threads->self._worker_lock"
+            ),
+            d(
+                "pkg/host.py",
+                at("self.threads.append(0)"),
+                "Host.ensure_plain",
+                "self.threads->self._worker_lock"
+            ),
+            d(
+                "pkg/host.py",
+                at("self.threads.append(1)"),
+                "Host.ensure_bound",
+                "self.threads->self._worker_lock"
+            ),
+            d(
+                "pkg/host.py",
+                at("self.items.clear()"),
+                "Filled.clear",
+                "self.items->self._lock"
+            ),
+            d(
+                "pkg/host.py",
+                at("getattr(self, \"items\", None).pop()"),
+                "Filled.drop",
+                "self.items->self._lock"
+            ),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// The builtin `getattr` reads the state the same way when the module `builtins` qualifies it
+/// (under its own name or an `import ... as` name), an import renames it, or a name holds it.
+const GETATTR_SPELLINGS: &str = r#"import builtins
+import builtins as b
+import threading
+from builtins import getattr as get
+
+
+class Spelled:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.items = []
+        threading.Thread(target=self._fill).start()
+
+    def _fill(self):
+        with self._lock:
+            self.items.append(1)
+
+    def qualified(self):
+        builtins.getattr(self, "items").clear()
+
+    def qualified_as(self):
+        b.getattr(self, "items", None).pop()
+
+    def renamed(self):
+        get(self, "items").clear()
+
+    def held(self):
+        read = getattr
+        read(self, "items").clear()
+"#;
+
+#[test]
+fn a_getattr_qualified_renamed_or_held_in_a_name_reads_the_state() {
+    let p = Project::new("eff117_getattr_spellings");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/spelled.py", GETATTR_SPELLINGS);
+    let at = |needle: &str| line_of(GETATTR_SPELLINGS, needle);
+    let diags = diagnostics(&p, SELECT);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/spelled.py",
+                at("builtins.getattr(self, \"items\").clear()"),
+                "Spelled.qualified",
+                "self.items->self._lock"
+            ),
+            d(
+                "pkg/spelled.py",
+                at("b.getattr(self, \"items\", None).pop()"),
+                "Spelled.qualified_as",
+                "self.items->self._lock"
+            ),
+            d(
+                "pkg/spelled.py",
+                at("get(self, \"items\").clear()"),
+                "Spelled.renamed",
+                "self.items->self._lock"
+            ),
+            d(
+                "pkg/spelled.py",
+                at("read(self, \"items\").clear()"),
+                "Spelled.held",
+                "self.items->self._lock"
+            ),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// The classes of one module: a guarding writer in a coroutine function a thread only creates, a
 /// target a constructor also calls, a lock written in two branches of one function.
 const THREAD_ENTRIES: &str = r#"import threading
@@ -867,7 +1245,7 @@ fn a_process_pool_runs_no_thread_entry() {
 }
 
 /// A base class whose methods write a timer, a subclass calling them holding its lock and
-/// writing the timer holding it on a timer thread, and a sibling subclass that has neither.
+/// arming the timer again holding it on a timer thread, and a sibling subclass that has neither.
 const TIMERS: &str = r#"import asyncio
 import threading
 
@@ -907,7 +1285,8 @@ class ThreadGrouper(Base):
 
     def _fired(self) -> None:
         with self._lock:
-            self._timer = None
+            self._timer = threading.Timer(1.0, self._fired)
+            self._timer.start()
 "#;
 
 const LOOP_GROUPER: &str = r#"import asyncio
@@ -977,7 +1356,7 @@ const BASE_THREAD: &str = "
 
     def _tick(self) -> None:
         with _guard:
-            self._timer = None
+            self._timer = threading.Timer(1.0, self._tick)
 ";
 
 #[test]

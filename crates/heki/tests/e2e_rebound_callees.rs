@@ -1082,6 +1082,57 @@ async def unknown_receiver(db) -> object:
     return execute("SELECT 1")
 "#;
 
+/// A local read with `getattr(obj, "name", None)` of an attribute heki cannot type holds no type
+/// yet, so what a test for `None` makes after it is the whole value, as where the attribute is
+/// not read at all: the connection a thread-local stores when it has none, queried after the
+/// branch, and the object a `getattr(...) or Make()` stores in a field no other store types.
+#[test]
+fn a_getattr_with_a_none_default_of_an_untyped_attribute_leaves_the_object_made_after_it() {
+    check_marks(
+        "held_getattr_none_default",
+        &[
+            ("pkg/lazy_conn.py", LAZY_CONNECTION),
+            ("pkg/keys.py", GETATTR_OR_MADE),
+        ],
+    );
+}
+
+const LAZY_CONNECTION: &str = r#"import sqlite3
+import threading
+
+_local = threading.local()
+
+
+async def made_when_unset() -> object:
+    db = getattr(_local, "conn", None)
+    if db is None:
+        db = _local.conn = sqlite3.connect("app.db")  # EFF101
+    return db.execute("SELECT 1")  # EFF101
+"#;
+
+const GETATTR_OR_MADE: &str = r#"import time
+
+
+class AutoKey:
+    def check(self, keyid: str) -> None:
+        time.sleep(1)
+
+
+class Keys:
+    async def run(self, keyid: str) -> None:
+        self.auto_key.check(keyid)  # EFF101
+
+
+class Channel:
+    def __init__(self, auto_key) -> None:
+        self.auto_key = auto_key
+
+    async def handle(self, keyid: str) -> None:
+        keys = Keys.__new__(Keys)
+        keys.auto_key = getattr(self, "auto_key", None) or AutoKey()
+        await keys.run(keyid)
+"#;
+
 /// Classes and functions whose names their own module or another module binds again, after
 /// their statements: by calls (`Made = make()`, `build = by_hand(build)`), by star imports of a
 /// project module defining the name (`Base`), of one importing it from here (`Same`, the same

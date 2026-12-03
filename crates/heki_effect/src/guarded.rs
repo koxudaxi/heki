@@ -13,7 +13,11 @@
 //! Shared state is an attribute of the instance a method runs on, a module global, or an
 //! attribute of a class or module, assigned, or changed in place where heki knows it holds a
 //! builtin container (an item store or delete, a mutating method of the container's class).
-//! Attributes of a `threading.local` are no shared state: every thread sees its own.
+//! An attribute read with `getattr` and a constant name is that attribute, a lock too.
+//! Attributes of a `threading.local` are no shared state: every thread sees its own. A write
+//! also keeps the constant key of the dict item it changes and the constant it stores
+//! ([`Written`]), which tell apart two writes of one state that cannot lose each other's update
+//! ([`may_lose_update`]).
 
 use crate::FuncKey;
 use crate::held::{self, Acquisitions, Change};
@@ -25,6 +29,7 @@ use heki_ir::{
     BlockId, CompareOpKind, ConstLiteral, FunctionKind, Inst, InstKind, IrFunction, Terminator,
     UnaryOpKind, VarId,
 };
+use heki_kb::LiteralValue;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -92,11 +97,49 @@ impl WriteKind {
     }
 }
 
+/// A constant a write stores ([`Written::stores`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stored {
+    None,
+    Literal(LiteralValue),
+}
+
+/// What a write does inside its state, where heki tells two writes of one state apart
+/// ([`may_lose_update`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Written {
+    /// The constant key of the item of a dict the write stores or deletes
+    /// (`self.stats["leases"] += 1`): a string or an integer. A key heki cannot tell (a
+    /// parameter, `True`, a float), an item of another container (`l[-1]` can be `l[2]`), a
+    /// binding, and a method call (`clear()`) write the whole state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<LiteralValue>,
+    /// The constant the write stores in the attribute or global it binds, or in the item of
+    /// [`Self::item`]: `None`, a literal, or a module constant bound once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stores: Option<Stored>,
+}
+
+/// Whether two writes of one state can lose each other's update. Writes of two items of a dict
+/// under different constant keys change different entries. Two stores of one constant in one
+/// place (both bind the attribute or global, or both store under one key) read nothing of the
+/// state, so every order of the two leaves that constant.
+pub fn may_lose_update(a: &Written, b: &Written) -> bool {
+    if let (Some(x), Some(y)) = (&a.item, &b.item)
+        && x != y
+    {
+        return false;
+    }
+    a.stores.is_none() || a != b
+}
+
 /// One write of shared state by a function's own body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateWrite {
     pub state: StateKey,
     pub kind: WriteKind,
+    pub written: Written,
     pub span: Span,
     /// The writing instruction: its block and index.
     pub at: (BlockId, usize),
@@ -157,6 +200,8 @@ pub struct LockedWrite {
     pub state: StateKey,
     pub lock: LockKey,
     pub kind: WriteKind,
+    #[serde(default)]
+    pub written: Written,
     pub span: Span,
 }
 
@@ -254,7 +299,7 @@ fn thread_local_class(tcx: &TypeCtx<'_>, class: &str) -> bool {
 }
 
 /// The object `var` reaches as shared state: an attribute of the method's instance, of a class,
-/// or of a module, or a module global (through copies).
+/// or of a module ([`attribute_got`] included), or a module global (through copies).
 fn state_of(
     tcx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
@@ -264,8 +309,75 @@ fn state_of(
     match &shape.inst(shape.copy_root(var))?.kind {
         InstKind::AttrLoad { obj, attr, .. } => attr_state(tcx, shape, types, *obj, attr),
         InstKind::LoadGlobal { name, .. } => Some(StateKey::Global(tcx.global_fqn(name))),
-        _ => None,
+        kind => {
+            let (obj, attr) = attribute_got(tcx, shape, types, kind)?;
+            attr_state(tcx, shape, types, obj, &attr)
+        }
     }
+}
+
+/// The object and the attribute a call of the builtin `getattr` reads, under a constant name
+/// ([`TypeCtx::str_constant_in`]): `getattr(obj, NAME)`, or `getattr(obj, NAME, None)`, whose
+/// value is the attribute wherever code entering it or calling its methods goes on (`None` has
+/// neither `__enter__` nor `append`).
+fn attribute_got(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    kind: &InstKind,
+) -> Option<(VarId, String)> {
+    let (_, _, args) = crate::resolver::plain_call(kind, &["builtins.getattr"], |v| types.get(&v))?;
+    let (obj, name) = match *args {
+        [obj, name] => (obj, name),
+        [obj, name, default] if is_none(shape, default) => (obj, name),
+        _ => return None,
+    };
+    Some((obj, tcx.str_constant_in(shape, name, types)?))
+}
+
+/// Whether `var` is the constant `None` (through copies).
+fn is_none(shape: &FnShape<'_>, var: VarId) -> bool {
+    shape.inst(shape.copy_root(var)).is_some_and(|i| {
+        matches!(
+            i.kind,
+            InstKind::Const {
+                literal: ConstLiteral::None,
+                ..
+            }
+        )
+    })
+}
+
+/// The constant `var` holds ([`Written::stores`]).
+fn stored(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    var: VarId,
+) -> Option<Stored> {
+    if is_none(shape, var) {
+        return Some(Stored::None);
+    }
+    tcx.literal_in(shape, var, types).map(Stored::Literal)
+}
+
+/// The constant key `index` gives an item of the container `obj` ([`Written::item`]).
+fn item_key(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    obj: VarId,
+    index: VarId,
+) -> Option<LiteralValue> {
+    if container(types, shape.copy_root(obj)) != Some(ContainerKind::Dict) {
+        return None;
+    }
+    (tcx.str_constant_in(shape, index, types)
+        .map(LiteralValue::Str))
+    .or_else(|| {
+        tcx.int_constant_in(shape, index, types)
+            .map(LiteralValue::Int)
+    })
 }
 
 /// The attribute `attr` of `obj` as shared state.
@@ -299,16 +411,37 @@ fn container(types: &FxHashMap<VarId, Val>, var: VarId) -> Option<ContainerKind>
 /// The write of shared state `kind` makes in the function of `shape`: an assignment or deletion
 /// of an attribute of the instance, a class, or a module, or of a global the function declares
 /// `global`; an item store or delete, or a mutating method call, on a builtin container such
-/// state holds.
+/// state holds. With it, what the write does inside the state ([`Written`]).
 pub fn state_written(
     tcx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
     types: &FxHashMap<VarId, Val>,
     kind: &InstKind,
-) -> Option<(StateKey, WriteKind)> {
-    let changed = |obj: VarId| {
+) -> Option<(StateKey, WriteKind, Written)> {
+    let changed = |obj: VarId, written: Written| {
         container(types, shape.copy_root(obj))?;
-        Some((state_of(tcx, shape, types, obj)?, WriteKind::Changes))
+        Some((
+            state_of(tcx, shape, types, obj)?,
+            WriteKind::Changes,
+            written,
+        ))
+    };
+    // The value a binding or an item store stores. A delete stores none.
+    let value = match kind {
+        InstKind::AttrStore { value, .. }
+        | InstKind::StoreGlobal { value, .. }
+        | InstKind::SubscriptStore { value, .. } => Some(*value),
+        _ => None,
+    };
+    let binds = || Written {
+        item: None,
+        stores: value.and_then(|v| stored(tcx, shape, types, v)),
+    };
+    // A slice is no constant, so a slice store has no key.
+    let item = |obj: VarId, index: VarId| {
+        let item = item_key(tcx, shape, types, obj, index);
+        let stores = (item.as_ref().zip(value)).and_then(|(_, v)| stored(tcx, shape, types, v));
+        Written { item, stores }
     };
     match kind {
         InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr } => {
@@ -319,23 +452,25 @@ pub fn state_written(
             Some((
                 attr_state(tcx, shape, types, *obj, attr)?,
                 WriteKind::Assigns,
+                binds(),
             ))
         }
         InstKind::StoreGlobal { name, .. }
         | InstKind::Delete {
             name, global: true, ..
-        } if !shape.f.is_module_body => {
-            Some((StateKey::Global(tcx.global_fqn(name)), WriteKind::Assigns))
-        }
-        InstKind::SubscriptStore { obj, .. } | InstKind::SubscriptDelete { obj, .. } => {
-            changed(*obj)
-        }
+        } if !shape.f.is_module_body => Some((
+            StateKey::Global(tcx.global_fqn(name)),
+            WriteKind::Assigns,
+            binds(),
+        )),
+        InstKind::SubscriptStore { obj, index, .. }
+        | InstKind::SubscriptDelete { obj, index, .. } => changed(*obj, item(*obj, *index)),
         InstKind::MethodCall { recv, method, .. } => {
             let kind = container(types, shape.copy_root(*recv))?;
             if !kind.mutators().contains(&method.as_str()) {
                 return None;
             }
-            changed(*recv)
+            changed(*recv, Written::default())
         }
         _ => None,
     }
@@ -356,10 +491,11 @@ pub fn state_writes(
     let mut out = Vec::new();
     for bb in f.blocks.iter().filter(|b| live.block(b.id)) {
         for (i, inst) in bb.insts.iter().enumerate() {
-            if let Some((state, kind)) = state_written(tcx, shape, types, &inst.kind) {
+            if let Some((state, kind, written)) = state_written(tcx, shape, types, &inst.kind) {
                 out.push(StateWrite {
                     state,
                     kind,
+                    written,
                     span: inst.span,
                     at: (bb.id, i),
                 });
@@ -955,7 +1091,7 @@ fn kept_in(
         InstKind::AttrStore { value, .. } | InstKind::StoreGlobal { value, .. }
             if shape.copy_root(*value) == t =>
         {
-            state_written(tcx, shape, types, kind).map(|(state, _)| state)
+            state_written(tcx, shape, types, kind).map(|(state, ..)| state)
         }
         _ => None,
     })
