@@ -78,7 +78,8 @@ cache. Only a cache that never evicts counts: a function decorated with `functoo
 `functools.lru_cache(maxsize=None)`, runs once per distinct arguments. A method's receiver is
 part of them, also where `*args` collects it, so `Api().client()` makes a client in each
 iteration. A body that never returns normally (it always raises) stores nothing, and a loop that
-catches the exception runs it again. `@lru_cache`,
+catches the exception runs it again. A call inside a `try` whose handler goes round the loop is
+reported for the same reason, since heki does not know which arguments raise. `@lru_cache`,
 `lru_cache()` and `lru_cache(maxsize=32)` keep 128 or 32 results and may evict one before its key
 comes again, so a call through them stays reported, as does a size an unpacked argument may set
 (`lru_cache(**options)`). So is a client created only where a lookup of a key misses in a dict

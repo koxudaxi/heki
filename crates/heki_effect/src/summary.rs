@@ -4824,6 +4824,7 @@ impl<'a> Extractor<'a> {
             once_loops: 0,
             kept: Vec::new(),
             kept_drops: Vec::new(),
+            caught_in_loops: 0,
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
             worker_unstarted: false,
@@ -5292,8 +5293,10 @@ impl<'a> Extractor<'a> {
             site.on_every_return.unreached |=
                 at.is_some_and(|(b, _)| self.dead_blocks.contains(&b));
             if let Some((b, _)) = at {
-                let drops = (self.guards).kept_drops(&self.guard_inputs(), self.loops_around(b));
+                let cx = self.guard_inputs();
+                let drops = (self.guards).kept_drops(&cx, self.loops_around(b));
                 guards::rebase_drops(&mut site, drops);
+                site.caught_in_loops = (self.guards).caught_in_loops(&cx, b, self.loops_around(b));
             }
             if let (Some(events), Some((b, i))) = (self.events.as_mut(), at) {
                 events.calls.push((b, i, base + k));
@@ -9138,6 +9141,7 @@ impl<'a> Extractor<'a> {
                         once_loops: 0,
                         kept: Vec::new(),
                         kept_drops: Vec::new(),
+                        caught_in_loops: 0,
                         runner: Runner::Caller,
                         offloads_to: OffloadsTo::Thread,
                         worker_unstarted: false,
@@ -9372,6 +9376,7 @@ impl<'a> Extractor<'a> {
                             |mut b, one| {
                                 b.derived_params |= one.derived_params;
                                 b.stays_in_loops &= one.stays_in_loops;
+                                b.holds_dropped |= one.holds_dropped;
                                 b
                             },
                         );
@@ -10446,6 +10451,7 @@ impl<'a> Extractor<'a> {
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
             kept: self.guards.kept_at(&cx, bb),
             kept_drops: self.guards.kept_drops(&cx, self.loops_around(bb)),
+            caught_in_loops: self.guards.caught_in_loops(&cx, bb, self.loops_around(bb)),
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
             worker_unstarted: false,
@@ -12330,6 +12336,7 @@ fn role_site(
         // The call's own: `guards::rebase_drops` moves them to the position where the bodies
         // run when that is in this function.
         kept_drops: site.kept_drops.clone(),
+        caught_in_loops: site.caught_in_loops,
         runner: site.runner,
         offloads_to: site.offloads_to,
         worker_unstarted: site.worker_unstarted,

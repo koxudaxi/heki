@@ -730,9 +730,14 @@ pub(crate) fn through_call(
             }
         }
         // A drop anywhere in the caller of what the callee keeps makes each call of the caller
-        // run the effect again: only the loops that do not drop it run it once.
+        // run the effect again: only the loops that do not drop it run it once. So does a loop
+        // that goes round after the call raised, which stored nothing.
         let dropped = dropped_loops(site, bc, &callee.kept);
-        if guards.once_per.is_none() && per_call.is_some() && dropped.is_none() {
+        if guards.once_per.is_none()
+            && per_call.is_some()
+            && dropped.is_none()
+            && site.caught_in_loops == 0
+        {
             guards.once_per = per_call;
             guards.kept = callee
                 .kept
@@ -742,7 +747,7 @@ pub(crate) fn through_call(
             guards.kept.sort();
             guards.kept.dedup();
         }
-        once_loops |= stays & !dropped.unwrap_or(0);
+        once_loops |= stays & !dropped.unwrap_or(0) & !site.caught_in_loops;
     }
     Some(Through { guards, once_loops })
 }
@@ -1499,6 +1504,33 @@ impl LocalGuards {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// `CallSite::caught_in_loops` for a site in block `bb`, inside `loops`: those that go round
+    /// from the handler an exception of the site reaches. heki does not know which exceptions a
+    /// body raises, so any handler may catch it. A `with` statement's exit is passed by: heki
+    /// takes the managers' `__exit__` to raise it again.
+    pub(crate) fn caught_in_loops(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        bb: BlockId,
+        loops: &[&NaturalLoop],
+    ) -> u64 {
+        let exits_with = |b: BlockId| {
+            (cx.f.block(b).insts.first())
+                .is_some_and(|i| matches!(i.kind, InstKind::ExitWith { .. }))
+        };
+        let mut handler = cx.f.block(bb).exc_target;
+        while let Some(exit) = handler.filter(|b| exits_with(*b)) {
+            handler = cx.f.block(exit).exc_target;
+        }
+        let Some(handler) = handler.filter(|_| !loops.is_empty()) else {
+            return 0;
+        };
+        let repeating = self.repeating(cx.shape);
+        (loops.iter())
+            .filter(|lp| repeating[&lp.header].contains(&handler))
+            .fold(0, |m, lp| m | loop_bit(lp))
     }
 
     /// `CallSite::once_loops` for a site in block `bb`, inside `loops`.

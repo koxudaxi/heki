@@ -3094,6 +3094,11 @@ pub struct CallSite {
     /// around it whose body drops it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_drops: Vec<KeptDrop>,
+    /// The loops around the call (bit `d - 1`: the one at depth `d`) whose body holds a handler
+    /// that an exception of the call reaches: the loop goes round after the call raised. A cache
+    /// or a lazy initialization keeps nothing from a call that raised, so the call does not run
+    /// once across such a loop, nor once per call of the function.
+    pub caught_in_loops: u64,
     /// How the callees run when an API runs them for the caller (`Runner`).
     pub runner: Runner,
     /// For a callable an offloading API runs (`Runner::Worker`): where its worker runs it. In

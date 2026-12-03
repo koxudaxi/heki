@@ -635,7 +635,9 @@ fn cached_functions_run_once_per_key() {
 
 /// A cache stores a result only when the body returns: a cached function or a
 /// `cached_property` getter that always raises makes its client again on every call, which a
-/// loop catching the exception repeats. One that returns on some path keeps it.
+/// loop catching the exception repeats. So does any cached call inside a `try` whose handler
+/// goes round the loop, also through a `with` statement, since heki does not know which keys
+/// raise. One outside any `try`, or under a handler that leaves the loop, keeps it.
 const CACHE_RAISING: &str = r#"import functools
 
 import requests
@@ -673,9 +675,19 @@ def retried(lazy: Lazy, urls):
         except OSError:
             pass
         try:
-            checked("api").get(url)
+            checked(False)  # EFF102
         except OSError:
             pass
+        try:
+            with open(url):
+                checked("api")  # EFF102
+        except OSError:
+            continue
+        checked("api").get(url)
+        try:
+            checked("eu").get(url)
+        except OSError:
+            break
 "#;
 
 #[test]
@@ -1194,13 +1206,14 @@ fn keyed_lazy_initialization_runs_once_per_key() {
 /// A coroutine made and awaited later runs its body at the `await`, under the drops of the
 /// function there: a wrapper that unsets the attribute the body sets lazily makes the client
 /// again on every call, as it does around `await pool.session()`. One that drops nothing keeps
-/// it.
+/// it. A loop that unsets the attribute of an object `*args` collects makes it again too.
 const DEFERRED_LAZY: &str = r#"import requests
 
 
 class Pool:
     def __init__(self):
         self._session = None
+        self.client = None
 
     async def session(self):
         if self._session is None:
@@ -1224,6 +1237,24 @@ async def fresh_directly(pool: Pool):
 async def shared(pool: Pool):
     pending = pool.session()
     return await pending
+
+
+def client(*pools):
+    pool = pools[0]
+    if pool.client is None:
+        pool.client = requests.Session()
+    return pool.client
+
+
+def collected(pool: Pool, urls):
+    for url in urls:
+        pool.client = None
+        client(pool).get(url)  # EFF102
+
+
+def kept_collected(pool: Pool, urls):
+    for url in urls:
+        client(pool).get(url)
 
 
 async def renewed(pool: Pool, urls):
