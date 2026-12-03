@@ -15667,8 +15667,11 @@ fn lsp_diagnostics_equal_a_full_check_for_library_types_of_the_environment() {
     s.lsp.stop(true);
 }
 
-const ENV_PROC: &str = "import subprocess\n\ndef proc() -> subprocess.Popen[bytes]: ...\n";
+const ENV_PROC: &str = "import subprocess\n\ndef proc() -> subprocess.Popen[bytes]: ...\n\nchild: subprocess.Popen[bytes]\n";
 const MADE_BY_THE_ENVIRONMENT: &str = "import envlib\n\n\ndef make():\n    return envlib.proc()\n";
+/// `make` hands back a module variable of the package: what it returns names the variable and
+/// holds no instance, so only `make`'s summary says that it rests on the environment.
+const HELD_BY_THE_ENVIRONMENT: &str = "import envlib\n\n\ndef make():\n    return envlib.child\n";
 const MADE_BY_THE_STANDARD_LIBRARY: &str =
     "import subprocess\n\n\ndef make():\n    return subprocess.Popen([\"x\"])\n";
 const WAITS_ON_MADE: &str =
@@ -15676,7 +15679,9 @@ const WAITS_ON_MADE: &str =
 
 /// A type the Python environment declares, returned by a function of another file, makes the
 /// reports of the calls on it heuristic: the return facts of `pkg/made.py` differ only by where
-/// the type comes from, and Early Cutoff compares that too.
+/// the type comes from, and Early Cutoff compares that too. Where `make` returns a module
+/// variable of the package, only its summary's mark (`EffectSummary::environment_types`)
+/// differs.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_for_types_the_environment_gives_another_file() {
     let p = Project::new("lsp_oracle_environment_unlocked");
@@ -15713,6 +15718,18 @@ fn lsp_diagnostics_equal_a_full_check_for_types_the_environment_gives_another_fi
         )
         .present(heuristic)
         .absent(exact),
+        Step::new(
+            "the function returns a module variable of the environment's package",
+            vec![save("pkg/made.py", HELD_BY_THE_ENVIRONMENT)],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "the function makes the process with the standard library after the variable",
+            vec![save("pkg/made.py", MADE_BY_THE_STANDARD_LIBRARY)],
+        )
+        .present(exact)
+        .absent(heuristic),
     ];
     let mut failures = Vec::new();
     for step in &steps {

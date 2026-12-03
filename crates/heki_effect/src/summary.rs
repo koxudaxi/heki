@@ -225,9 +225,11 @@ fn extract_module(
     opt_in: OptInFacts,
     seeded: Option<&crate::resolver::SeededParams>,
 ) -> FileSummary {
+    let used_environment = std::cell::Cell::new(false);
     let mut cx = TypeCtx::new(input, decls, kb)
         .with_layer1(soundness)
-        .with_seeded(seeded);
+        .with_seeded(seeded)
+        .recording_environment(&used_environment);
     let mut file = FileSummary {
         path: input.path.clone(),
         module_name: input.module_name.clone(),
@@ -273,10 +275,14 @@ fn extract_module(
     let scope_marks = (contracts.map(|c| c.exempt_decorators()))
         .filter(|listed| !listed.is_empty())
         .map(|listed| crate::exempt_marks::ScopeMarks::new(input.ir, cx.module, listed));
+    // What the module's own lookups above rest on, every function's facts may rest on.
+    let module_used_environment = used_environment.get();
     for f in &input.ir.functions {
         if f.is_class_body || (is_overload(f) && implemented.contains(func_qualname(f))) {
             continue;
         }
+        cx.start_function();
+        used_environment.set(module_used_environment);
         let key = FuncKey {
             module: input.module_name.clone(),
             qualname: func_qualname(f).to_owned(),
@@ -438,6 +444,7 @@ fn extract_module(
             handoffs.sort_by_key(|h| h.span);
             handoffs.dedup();
         }
+        summary.environment_types = used_environment.get();
         if file.local_functions.contains_key(&key) {
             if let Some(tables) = &mut file.opt_in_tables {
                 tables.fresh_returns.join_definition(&key, fresh_return);
@@ -733,6 +740,7 @@ fn rebase_origin_nodes(summary: &mut EffectSummary, sites: &mut [CallSite], offs
 fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKey) {
     // A name defined twice is not followed by the registration contexts.
     into.dispatch = None;
+    into.environment_types |= other.environment_types;
     for p in (0..64u8).filter(|p| other.retains_params & (1u64 << p) != 0) {
         into.keep_params(1u64 << p, &other.retained_given(p));
     }

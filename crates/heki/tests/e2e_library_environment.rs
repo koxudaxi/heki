@@ -933,7 +933,12 @@ type Opened = (u64, String, Vec<(String, String)>);
 
 /// The [`Opened`] of each `EFF101` report of `heki dump-open-premises` in `p`.
 fn open_premises(p: &Project) -> Vec<Opened> {
-    let (code, out, err) = run_in(p, &["dump-open-premises", "--select", "EFF101", "."], &[]);
+    open_premises_of(p, "EFF101")
+}
+
+/// The [`Opened`] of each report of `rule` of `heki dump-open-premises` in `p`.
+fn open_premises_of(p: &Project, rule: &str) -> Vec<Opened> {
+    let (code, out, err) = run_in(p, &["dump-open-premises", "--select", rule, "."], &[]);
     assert_eq!(code, 0, "{out}{err}");
     let out: serde_json::Value = serde_json::from_str(&out).unwrap();
     let mut found: Vec<_> = (out["reports"].as_array().unwrap().iter())
@@ -1025,4 +1030,48 @@ fn a_join_with_a_type_the_environment_declares_stays_heuristic() {
     let mut expected = heuristic_by_the_environment(&[8, 13]);
     expected.extend(exact(&[18]));
     assert_eq!(open_premises(&p), expected);
+}
+
+/// [`PROCESSES`] with module variables: a process, and a path whose `open` touches the file
+/// system.
+const VARIABLES: &str =
+    "\nchild: subprocess.Popen[bytes]\n\nimport pathlib\n\npath: pathlib.Path\n";
+
+/// Calls whose receiver or callable carries no instance from the declaration to the call: a
+/// bound method held in a variable, a module variable the package declares (called on, held,
+/// or returned by a project function), a `functools.partial` of a method, a lambda, a module
+/// global, and a nested function's closure.
+const UNMARKED_VALUES: &str = "import functools\n\nimport envlib\n\n\nasync def held() -> None:\n    wait = envlib.proc().wait\n    wait()\n\n\nasync def variable() -> None:\n    envlib.child.wait()\n\n\nasync def held_variable() -> None:\n    wait = envlib.child.wait\n    wait()\n\n\ndef gives():\n    return envlib.child\n\n\nasync def returned_variable() -> None:\n    gives().wait()\n\n\nasync def partial() -> None:\n    functools.partial(envlib.proc().wait)()\n\n\nasync def lambda_call() -> None:\n    wait = lambda: envlib.child.wait()\n    wait()\n\n\nCHILD = envlib.child\n\n\nasync def global_variable() -> None:\n    CHILD.wait()\n\n\nasync def closure() -> None:\n    p = envlib.proc()\n\n    def inner() -> None:\n        p.wait()\n\n    inner()\n\n\nasync def opened() -> None:\n    envlib.path.open()\n";
+
+/// The lines of the `EFF101` reports of [`UNMARKED_VALUES`], and of its `EFF105` report.
+const UNMARKED_REPORTED: [u64; 8] = [8, 12, 17, 25, 29, 34, 41, 50];
+const OPENED_REPORTED: u64 = 54;
+
+/// Coroutines in the same module that use none of the environment's declarations.
+const KNOWN: &str = "\n\nimport subprocess\nimport time\n\n\nasync def known() -> None:\n    time.sleep(1)\n    subprocess.Popen([\"x\"]).wait()\n";
+
+#[test]
+fn every_value_the_environment_types_makes_its_reports_heuristic() {
+    let p = project("env_rows_unmarked_values", OPT_IN);
+    venv(&p, ".venv", "");
+    p.write(
+        &format!(".venv/{SITE}/envlib/__init__.pyi"),
+        &format!("{PROCESSES}{VARIABLES}"),
+    )
+    .write("app.py", UNMARKED_VALUES);
+    let expected = heuristic_by_the_environment(&UNMARKED_REPORTED);
+    assert_eq!(open_premises(&p), expected);
+    assert_eq!(
+        open_premises_of(&p, "EFF105"),
+        heuristic_by_the_environment(&[OPENED_REPORTED])
+    );
+    let (code, out, err) = run_in(&p, &["check", "--select", "EFF101,EFF105"], &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    // A coroutine beside them that uses no declaration of the environment keeps its exact
+    // reports.
+    p.write("app.py", &format!("{UNMARKED_VALUES}{KNOWN}"));
+    let mut expected = expected;
+    expected.extend(exact(&[62, 63]));
+    assert_eq!(open_premises(&p), expected);
+    assert_eq!(check_code(&p), 1);
 }

@@ -2563,6 +2563,9 @@ impl<'e, 'a> Engine<'e, 'a> {
     fn unlocked_from(&self, inst: &Inst, t: Option<Ty>) -> Option<Ty> {
         let from_unlocked = read_from(&inst.kind)
             .is_some_and(|v| self.need(v).ok().flatten().is_some_and(Ty::is_unlocked));
+        if from_unlocked {
+            self.cx.library.note_environment_use();
+        }
         match t {
             Some(t) if from_unlocked => Some(t.unlocked()),
             t => t,

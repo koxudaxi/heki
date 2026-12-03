@@ -104,8 +104,10 @@ an `EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `MUT11
 `MUT119` report whose rule page premises are not all established. A call heki resolved through a
 declaration of the project's Python environment
 ([Library types](configuration.md#library-types-toolhekilibrary-types)) does not establish its
-targets: nothing pins the declaration, so a report resting on the call is heuristic. Only exact
-reports are shown by default, and only those of the exact rules that are not opt-in.
+targets: nothing pins the declaration, so a report resting on the call is heuristic. The same
+holds for every call of a function whose analysis reads such a declaration, or that calls a
+project function that does. By default heki shows the exact reports of the exact rules that are
+not opt-in, and every violation of a declared contract, the heuristic ones included.
 
 - A heuristic rule runs when `select` or `extend-select` names its code or name. With
   `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by
