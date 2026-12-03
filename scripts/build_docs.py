@@ -497,9 +497,9 @@ def measurements_table(precision: dict, rules: list[dict]) -> str:
         r["code"]: r["certainty"] + (", experimental" if r["experimental"] else "") for r in rules
     }
     lines = [
-        "| Rule | Certainty | Measured | Sample | C / P / B / F | Right about the code "
+        "| Rule | Rule's tier | Measured | Sample | C / P / B / F | Right about the code "
         "| 95% interval | Real harm |",
-        "| ---- | --------- | -------- | -----: | ------------- | -------------------: "
+        "| ---- | ----------- | -------- | -----: | ------------- | -------------------: "
         "| ------------ | --------: |",
     ]
     for m in precision["measurements"]:
