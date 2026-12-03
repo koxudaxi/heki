@@ -1186,8 +1186,8 @@ fn annotated_kind(text: &str, resolve: &impl Fn(&str) -> Option<String>) -> Opti
 
 /// The one `functools` cache among the decorators of a function of `module`, when every other
 /// one keeps the cache's results ([`crate::decorators::Decorator::beside_cache`]) and the cache
-/// keeps results (no `maxsize` of the literal `0`).
-fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<Keeper> {
+/// keeps results (no `maxsize` of the literal `0`). `@lru_cache` and `@lru_cache()` keep 128.
+pub(crate) fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<Keeper> {
     let mut found = None;
     for d in decorators {
         let args = match d.split_once('(') {
@@ -1206,6 +1206,7 @@ fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<Keeper
             .into_iter()
             .flat_map(|a| a.split(','))
             .map(str::trim)
+            .filter(|part| !part.is_empty())
             .enumerate();
         let keeps = maxsize
             .filter_map(|(i, part)| {

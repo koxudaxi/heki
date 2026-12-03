@@ -114,9 +114,15 @@ class Formatter:
 
 def grow(xs):
     xs.append(1)
+
+
+@functools.lru_cache()
+def empty_parens(a) -> dict:
+    return {"a": a}
 "#;
 
 const USES: &str = r#"from producers import (
+    empty_parens,
     entry_points,
     env_for,
     grow,
@@ -156,6 +162,7 @@ def use(c, g):
     grow(entry_points(g))
     not_functools(g)["k"] = 1
     project_cached(g)["k"] = 1
+    empty_parens(g)["k"] = 1
 "#;
 
 const CACHING: &str = r#"def cache(f):
@@ -181,40 +188,42 @@ fn mut114_states_its_claim_only_where_every_premise_holds() {
         vec![
             // The exact claim: a dict built on every return, a return annotation, two calls of
             // the same cached function joined, and the value a loop passes around.
-            (18, true),
-            (20, true),
-            (22, true),
-            (25, true),
+            (19, true),
+            (21, true),
+            (23, true),
+            (26, true),
             // Cached: `maxsize=0` keeps nothing.
-            (27, false),
-            // Keyed: no parameter.
             (28, false),
-            // Container kind: `Optional[dict]`, and `None` on one return.
+            // Keyed: no parameter.
             (29, false),
+            // Container kind: `Optional[dict]`, and `None` on one return.
             (30, false),
+            (31, false),
             // Same object: another value on one path, a wrapper returning the cached value on
             // one path only, an object below the result.
-            (32, false),
-            (34, false),
+            (33, false),
             (35, false),
+            (36, false),
             // Changed in place: `append` is no method of a dict.
-            (37, false),
-            // Changed by a helper.
             (38, false),
+            // Changed by a helper.
+            (39, false),
             // Cached: a project decorator named `cache`, not `functools.cache`.
-            (40, false),
+            (41, false),
+            // `lru_cache()` keeps results as the bare decorator does.
+            (42, true),
         ],
         "{uses:#?}"
     );
-    // A decorator the module defines is no cache: nothing at line 39.
+    // A decorator the module defines is no cache: nothing at line 40.
     let at = |line: u64| uses.iter().find(|d| d["line"] == line).unwrap();
     assert_eq!(
-        at(18)["message"],
+        at(19)["message"],
         "`use` changes in place the dict that `entry_points` returned; `entry_points` is cached by `functools.lru_cache`"
     );
-    assert_eq!(at(18)["help"], "change a copy (`dict(...)`) instead");
+    assert_eq!(at(19)["help"], "change a copy (`dict(...)`) instead");
     assert_eq!(
-        at(34)["message"],
+        at(35)["message"],
         "`use` mutates the shared object returned by cached function `producers.entry_points` through `producers.wrapper`"
     );
     // A cached method called through a bound-method alias, whose targets are not established

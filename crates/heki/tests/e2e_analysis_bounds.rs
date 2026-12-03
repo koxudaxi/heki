@@ -2276,6 +2276,44 @@ fn lazy_initializations_past_their_budget_are_not_recognized() {
     assert_eq!(eff102(check_linear(600, shape)), 600);
 }
 
+/// A function of `loops` loops one after another, each making a session per item only where a
+/// module dict does not hold one for it yet.
+fn keyed_loops(loops: usize) -> String {
+    let mut lines = vec![
+        "import requests".to_owned(),
+        String::new(),
+        "_SESSIONS = {}".to_owned(),
+        String::new(),
+        String::new(),
+        "def scan(urls):".to_owned(),
+    ];
+    for _ in 0..loops {
+        lines.extend(
+            [
+                "    for u in urls:",
+                "        if u not in _SESSIONS:",
+                "            _SESSIONS[u] = requests.Session()",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The lazy initializations of items of containers take their cells from the same budget: past
+/// it none of them is recognized, so every loop's call is reported again.
+#[test]
+fn keyed_lazy_initializations_past_their_budget_are_not_recognized() {
+    let shape = |loops: usize| {
+        let p = Project::new(&format!("bounds_keyed_{loops}"));
+        p.write("m.py", &keyed_loops(loops));
+        p
+    };
+    let eff102 = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF102").count();
+    assert_eq!(eff102(check(&shape(4))), 0);
+    assert_eq!(eff102(check_linear(600, shape)), 600);
+}
+
 /// A coroutine waiting `waits` times on one future, then awaiting its completion as many times,
 /// then waiting once more.
 fn waits_then_awaits(waits: usize) -> String {

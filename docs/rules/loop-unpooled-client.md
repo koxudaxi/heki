@@ -73,6 +73,24 @@ a pool, or held by the receiver is not reported. The receiver of a bound method,
 `kombu.utils.cached_property`) runs once per instance in the same way, and a lazy
 initialization of a module global (`global _session`) once per process.
 
+A client a cache keeps is created once per key in the same way. A function decorated with
+`functools.cache`, or with `functools.lru_cache` that keeps results (bare, `lru_cache()`,
+`maxsize` `None` or a number above 0), runs once per distinct arguments. So does a client created only where a
+lookup of a key misses in a container held by an attribute or a module global (`key in
+self._sessions` false, `self._sessions.get(key)` `None`, the `except KeyError:` clause around
+`self._sessions[key]`, or after a `for` loop over the container whose body returns what it
+finds), when every way on stores into that container (under that key, or after such a loop by
+`append` / `add`). The call is not reported unless a data-sized loop around it constructs an
+argument or the object holding the container in each iteration (`session(Key(url))`), or
+drops what is kept: `session.cache_clear()` on the cached function, the container emptied,
+deleted from or rebound (`pool._sessions.clear()`, `del _SESSIONS[key]`, `pool._sessions = {}`),
+or a lazily set attribute or global set to `None` or deleted. The drop counts when heki cannot
+tell its container or object apart from the kept one (a copy of it, a container passed in), not
+when it empties another container (`engine.loaded.clear()`) or unsets another object's
+attribute.
+`self._sessions.setdefault(key, requests.Session())` creates the client before `setdefault`
+runs, on every call.
+
 A client created only while a local variable the loop carries is unset (`if conn is None: conn
 = connect()`, `conn = conn or connect()`), or only while a first-iteration flag holds (`if
 first: ...; first = False`), is created once per run of the loop, and so is one created where

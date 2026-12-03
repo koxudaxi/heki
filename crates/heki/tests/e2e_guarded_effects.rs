@@ -3,7 +3,9 @@
 //!
 //! - Lazy initialization (`EFF102` / `EFF103`): a client or query created only while an
 //!   attribute is unset, which the code then sets, runs once per object, not on every loop
-//!   iteration; so does a `functools.cached_property` getter. One only an unset local variable
+//!   iteration; so does a `functools.cached_property` getter. A client a `functools` cache or a
+//!   container keyed by the call's arguments keeps is made once per key, unless the loop clears
+//!   the cache, empties the container, or unsets the attribute. One only an unset local variable
 //!   or a first-iteration flag lets run runs once per run of the loop, and one behind a module
 //!   global once per process.
 //! - Calls every way on from which leaves the loop (`EFF102` / `EFF103`): `return`, `break`,
@@ -441,6 +443,417 @@ fn cached_properties_run_once_per_instance() {
         ],
         &[],
         &["EFF101", "EFF102", "EFF103"],
+    );
+}
+
+/// A function a `functools` cache keeps the results of runs once per distinct arguments, as a
+/// lazy initialization of its parameters: `functools.cache`, `functools.lru_cache` bare, with
+/// empty parentheses, or with `maxsize=None` or a number above 0, also imported by name, on a
+/// method (its `self` is part of the key), with a parameter left to its default, and with the
+/// arguments `*args` and `**kwargs` collect. A call in a loop with a constant, a value made
+/// before the loop, or each item the loop steps through makes one client per key, which the
+/// cache keeps. Reported: `maxsize=0`, which keeps nothing, a decorator beside the cache that
+/// may replace the function, a key the loop constructs in each iteration, and a cache the loop
+/// clears. Clearing another function's cache keeps it.
+const CACHE_DECORATED: &str = r#"import functools
+from functools import cache, lru_cache
+
+import requests
+
+
+class Key:
+    def __init__(self, name):
+        self.name = name
+
+
+def logged(func):
+    return func
+
+
+@functools.cache
+def session(key):
+    return requests.Session()
+
+
+@lru_cache
+def bare(key):
+    return requests.Session()
+
+
+@functools.lru_cache(maxsize=None)
+def unbounded(key):
+    return requests.Session()
+
+
+@functools.lru_cache()
+def empty_parens(key):
+    return requests.Session()
+
+
+@functools.lru_cache(maxsize=32)
+def bounded(key):
+    return requests.Session()
+
+
+@cache
+def by_name(key):
+    return requests.Session()
+
+
+@cache
+def defaulted(key="api"):
+    return requests.Session()
+
+
+@cache
+def collected(*args, **kwargs):
+    return requests.Session()
+
+
+@functools.lru_cache(maxsize=0)
+def keeps_nothing(key):
+    return requests.Session()
+
+
+@functools.cache
+@logged
+def wrapped(key):
+    return requests.Session()
+
+
+class Api:
+    @functools.lru_cache(maxsize=None)
+    def client(self, region):
+        return requests.Session()
+
+
+def kept(api: Api, urls, region):
+    shared = Key("shared")
+    for url in urls:
+        session("api").get(url)
+        bare("api").get(url)
+        unbounded("api").get(url)
+        bounded("api").get(url)
+        empty_parens("api").get(url)
+        by_name(region).get(url)
+        defaulted().get(url)
+        collected("api", retries=3).get(url)
+        collected().get(url)
+        session(shared).get(url)
+        session(url).get(url)
+        api.client("eu").get(url)
+
+
+def made_again(urls):
+    for url in urls:
+        keeps_nothing("api").get(url)  # EFF102
+        wrapped("api").get(url)  # EFF102
+        session(Key(url)).get(url)  # EFF102
+        collected(Key(url)).get(url)  # EFF102
+
+
+def cleared(urls):
+    for url in urls:
+        session("api").get(url)  # EFF102
+        session.cache_clear()
+    for url in urls:
+        session("api").get(url)
+        by_name.cache_clear()
+"#;
+
+#[test]
+fn cached_functions_run_once_per_key() {
+    check_marks(
+        "guards_cache_decorated",
+        &[("pkg/__init__.py", ""), ("pkg/cached.py", CACHE_DECORATED)],
+        &[],
+        &["EFF102"],
+    );
+}
+
+/// A client made only where a lookup of a key in a container that outlives the call misses,
+/// which every way on from there stores in it, is kept once per object holding the container
+/// and per key: after `key in c` or `key not in c`, a `None` test of `c.get(key)`, in the
+/// `except KeyError:` clause around `c[key]`, in a module global, and after a `for` loop over
+/// `c` whose body returns what it finds (an instance store of pairs, also keyed by `**kwargs`).
+/// Reported: `c.setdefault(key, Session())`, whose argument is made on every call, a memo that
+/// never stores, stores on some paths only or under another key, a scan left by `break` or
+/// whose body never returns, and a loop that empties, deletes from or rebinds the container or
+/// unsets a lazily set attribute, also through a copy of it, and a loop that empties a
+/// container heki cannot tell apart from the memo's (a parameter), also for a memo the function
+/// keeps itself in the loop, a pool a module global holds, and a cached method. A literal key
+/// is the same key on every call. A loop that empties another attribute's container or one it
+/// constructs, unsets an attribute of another parameter's object, or empties a container of
+/// the object a module global keeps does not drop the memo.
+const KEYED: &str = r#"import functools
+
+import requests
+
+_SESSIONS = {}
+_engine = None
+
+
+class Engine:
+    def __init__(self):
+        self.client = requests.Session()
+        self.loaded = {}
+
+
+def engine():
+    global _engine
+    if _engine is None:
+        _engine = Engine()
+    return _engine
+
+
+def indexed(name):
+    return name in engine().loaded
+
+
+def shared(host):
+    if host not in _SESSIONS:
+        _SESSIONS[host] = requests.Session()
+    return _SESSIONS[host]
+
+
+class Pool:
+    def __init__(self):
+        self._sessions = {}
+        self._instances = []
+        self._session = None
+
+    def by_in(self, key):
+        if key in self._sessions:
+            return self._sessions[key]
+        session = requests.Session()
+        self._sessions[key] = session
+        return session
+
+    def by_not_in(self, key):
+        if key not in self._sessions:
+            self._sessions[key] = requests.Session()
+        return self._sessions[key]
+
+    def by_get(self, key):
+        session = self._sessions.get(key)
+        if session is None:
+            session = requests.Session()
+            self._sessions[key] = session
+        return session
+
+    def by_key_error(self, key):
+        try:
+            return self._sessions[key]
+        except KeyError:
+            session = self._sessions[key] = requests.Session()
+            return session
+
+    def by_scan(self, **kwargs):
+        for key, instance in self._instances:
+            if key == kwargs:
+                return instance
+        instance = requests.Session()
+        self._instances.append((kwargs, instance))
+        return instance
+
+    def by_setdefault(self, key):
+        return self._sessions.setdefault(key, requests.Session())
+
+    def never_stores(self, key):
+        if key in self._sessions:
+            return self._sessions[key]
+        return requests.Session()
+
+    def stores_sometimes(self, key, keep):
+        if key in self._sessions:
+            return self._sessions[key]
+        session = requests.Session()
+        if keep:
+            self._sessions[key] = session
+        return session
+
+    def other_key(self, key):
+        if key in self._sessions:
+            return self._sessions[key]
+        session = requests.Session()
+        self._sessions["default"] = session
+        return session
+
+    def scan_break(self, key):
+        for k, instance in self._instances:
+            if k == key:
+                break
+        instance = requests.Session()
+        self._instances.append((key, instance))
+        return instance
+
+    def scan_no_return(self, key):
+        for k, instance in self._instances:
+            print(k, instance)
+        instance = requests.Session()
+        self._instances.append((key, instance))
+        return instance
+
+    def lazy(self):
+        if self._session is None:
+            self._session = requests.Session()
+        return self._session
+
+    def by_literal(self):
+        if "main" not in self._sessions:
+            self._sessions["main"] = requests.Session()
+        return self._sessions["main"]
+
+    def other_literal(self):
+        if "main" not in self._sessions:
+            self._sessions["backup"] = requests.Session()
+        return self._sessions["main"]
+
+    def both(self):
+        if self._session is None:
+            self._session = requests.Session()
+        if "main" not in self._sessions:
+            self._sessions["main"] = requests.Session()
+
+    @functools.cache
+    def cached(self, key):
+        return requests.Session()
+
+
+_POOL = Pool()
+
+
+class Seen(dict):
+    pass
+
+
+def pooled(key):
+    return _POOL.by_in(key)
+
+
+def global_lazy():
+    if _POOL._session is None:
+        _POOL._session = requests.Session()
+
+
+def caches():
+    return Pool.cached
+
+
+def kept(pool: Pool, pools: list[Pool], urls):
+    for url in urls:
+        shared("api").get(url)
+        pool.by_in("api").get(url)
+        pool.by_not_in("api").get(url)
+        pool.by_get("api").get(url)
+        pool.by_key_error("api").get(url)
+        pool.by_scan(region="eu").get(url)
+        pool.by_in(url).get(url)
+        pool.by_literal().get(url)
+        pool.both()
+        pooled("api").get(url)
+    for each in pools:
+        each.by_in("api").get("https://example.com/")
+
+
+def made_again(pool: Pool, urls):
+    for url in urls:
+        pool.by_setdefault("api").get(url)  # EFF102
+        pool.never_stores("api").get(url)  # EFF102
+        pool.stores_sometimes("api", True).get(url)  # EFF102
+        pool.other_key("api").get(url)  # EFF102
+        pool.other_literal().get(url)  # EFF102
+        pool.scan_break("api").get(url)  # EFF102
+        pool.scan_no_return("api").get(url)  # EFF102
+        Pool().by_in("api").get(url)  # EFF102
+
+
+def dropped(pool: Pool, urls):
+    for url in urls:
+        pool.by_in("api").get(url)  # EFF102
+        pool._sessions.clear()
+    for url in urls:
+        shared("api").get(url)  # EFF102
+        del _SESSIONS["api"]
+    for url in urls:
+        pool.lazy().get(url)  # EFF102
+        pool._session = None
+    sessions = pool._sessions
+    for url in urls:
+        pool.by_in("api").get(url)  # EFF102
+        sessions.pop("api", None)
+    for url in urls:
+        pool.by_in("api").get(url)  # EFF102
+        pool._sessions = {}
+    same = pool
+    for url in urls:
+        pool.lazy().get(url)  # EFF102
+        del same._session
+
+
+def dropped_unknown(pool: Pool, cache: dict, urls):
+    for url in urls:
+        pool.by_in("api").get(url)  # EFF102
+        cache.clear()
+
+
+def dropped_through_globals(pool: Pool, urls):
+    for url in urls:
+        for part in url:
+            pooled(part).get(url)  # EFF102
+            _POOL._sessions.clear()
+    for url in urls:
+        pool.cached("eu").get(url)  # EFF102
+        pool.cached.cache_clear()
+    for url in urls:
+        pool.cached("eu").get(url)  # EFF102
+        caches().cache_clear()
+
+
+def own_regions(pool: Pool, cache: dict, urls):
+    for url in urls:
+        if url not in _SESSIONS:
+            _SESSIONS[url] = requests.Session()  # EFF102
+        _SESSIONS.clear()
+    for url in urls:
+        if url not in _SESSIONS:
+            _SESSIONS[url] = requests.Session()  # EFF102
+        cache.clear()
+    for url in urls:
+        if pool._session is None:
+            pool._session = requests.Session()  # EFF102
+        del pool._session
+    for url in urls:
+        if url not in _SESSIONS:
+            _SESSIONS[url] = requests.Session()
+        pool._sessions.clear()
+
+
+def not_dropped(pool: Pool, other: Pool, names):
+    e = engine()
+    for name in names:
+        indexed(name)
+        e.loaded.clear()
+    for name in names:
+        pool.by_in("api").get(name)
+        shared("api").get(name)
+        pool._instances.clear()
+    seen = Seen()
+    for name in names:
+        pool.by_in("api").get(name)
+        seen.clear()
+    for name in names:
+        pool.lazy().get(name)
+        other._session = None
+"#;
+
+#[test]
+fn keyed_lazy_initialization_runs_once_per_key() {
+    check_marks(
+        "guards_keyed",
+        &[("pkg/__init__.py", ""), ("pkg/keyed.py", KEYED)],
+        &[],
+        &["EFF102"],
     );
 }
 

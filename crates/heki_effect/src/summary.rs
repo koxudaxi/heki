@@ -1585,6 +1585,8 @@ impl<'a> Extractor<'a> {
             is_async: matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator),
             is_generator: is_generator_function(f, cx.module),
             is_cached_property: decorated_as(cx.module, f, &["cached_property"]),
+            cached_per_arguments: readonly::cache_decorator(&f.decorators, cx.module)
+                .map(|_| (0..f.params.len().min(64)).fold(0, |m, i| m | 1u64 << i)),
             kept: opt_in
                 .kept_values
                 .then(|| {
@@ -4775,6 +4777,8 @@ impl<'a> Extractor<'a> {
             guards: Vec::new(),
             once_per: None,
             once_loops: 0,
+            kept: Vec::new(),
+            kept_drops: Vec::new(),
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
             worker_unstarted: false,
@@ -9006,6 +9010,8 @@ impl<'a> Extractor<'a> {
                         guards: Vec::new(),
                         once_per: None,
                         once_loops: 0,
+                        kept: Vec::new(),
+                        kept_drops: Vec::new(),
                         runner: Runner::Caller,
                         offloads_to: OffloadsTo::Thread,
                         worker_unstarted: false,
@@ -9198,14 +9204,44 @@ impl<'a> Extractor<'a> {
                             handed_args.push((pos, v));
                         }
                     }
+                    let around = loops.iter().fold(0, |m, lp| m | guards::loop_bit(lp));
                     for (pos, c) in passing.defaults(call, decl, offset) {
                         if params.len() <= pos {
                             params.resize(pos + 1, ArgOrigin::default());
                         }
+                        // A default is evaluated once, with the function: the same object at
+                        // every call.
                         params[pos].binding = Some(ArgBinding {
                             fact: Some(Box::new(c.clone())),
+                            stays_in_loops: around,
                             ..ArgBinding::default()
                         });
+                    }
+                    // Only the loops around the call read them (`ArgBinding::stays_in_loops`):
+                    // outside any, a new tuple or dict binds as no argument does.
+                    let collected = if loops.is_empty() {
+                        Vec::new()
+                    } else {
+                        passing.collected(decl)
+                    };
+                    for (pos, collected) in collected {
+                        let joined = collected.iter().fold(
+                            ArgBinding {
+                                derived_fresh: true,
+                                stays_in_loops: around,
+                                ..ArgBinding::default()
+                            },
+                            |mut b, v| {
+                                let one = self.binding(*v, loops);
+                                b.derived_params |= one.derived_params;
+                                b.stays_in_loops &= one.stays_in_loops;
+                                b
+                            },
+                        );
+                        if params.len() <= pos {
+                            params.resize(pos + 1, ArgOrigin::default());
+                        }
+                        params[pos].binding = Some(joined);
                     }
                     if let Some(items) = call.per_item {
                         items.bind(
@@ -10249,6 +10285,8 @@ impl<'a> Extractor<'a> {
             guards: self.guards.facts_at(&cx, bb),
             once_per: self.guards.once_per_at(&cx, bb),
             once_loops: self.guards.once_loops_at(&cx, bb, self.loops_around(bb)),
+            kept: self.guards.kept_at(&cx, bb),
+            kept_drops: self.guards.kept_drops(&cx, self.loops_around(bb)),
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
             worker_unstarted: false,
@@ -11948,6 +11986,30 @@ impl Bindings<'_> {
 
     /// The parameters of `decl` that take their literal defaults: no position or keyword binds
     /// them, and no unpacking may ([`Self::unpacks`]).
+    /// The arguments `*args` and `**kwargs` collect, by their parameter's position: a new tuple
+    /// or dict of them in each call, equal from one call to the next when they are. None when
+    /// the call unpacks, or a keyword it collects is a value a partial object holds.
+    fn collected(&self, decl: &FunctionDecl) -> Vec<(usize, Vec<VarId>)> {
+        if self.unpacks {
+            return Vec::new();
+        }
+        let positions = (self.slots.iter())
+            .filter(|(slot, _)| decl.positional_param(*slot).is_none())
+            .map(|(_, a)| *a)
+            .collect();
+        let keywords: Option<Vec<VarId>> = (self.keywords.iter())
+            .filter(|k| k.2.is_none())
+            .map(|k| match k.1 {
+                KwArg::Var(v) => Some(v),
+                KwArg::Held(_) => None,
+            })
+            .collect();
+        let kwargs = decl.has_kwargs.then(|| decl.param_names.len() - 1);
+        (decl.varargs_param().map(|p| (p, positions)).into_iter())
+            .chain(kwargs.zip(keywords))
+            .collect()
+    }
+
     fn defaults<'d>(
         &self,
         call: &Call<'_>,
@@ -12070,6 +12132,8 @@ fn role_site(
         guards: site.guards.clone(),
         once_per: site.once_per,
         once_loops: 0,
+        kept: Vec::new(),
+        kept_drops: Vec::new(),
         runner: site.runner,
         offloads_to: site.offloads_to,
         worker_unstarted: site.worker_unstarted,

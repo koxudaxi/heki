@@ -1598,6 +1598,11 @@ pub struct EffectSummary {
     /// generator; its body runs where the generator is iterated.
     pub is_generator: bool,
     pub is_cached_property: bool,
+    /// A `functools.cache` or a `functools.lru_cache` that keeps results runs the body at most
+    /// once per distinct arguments: every parameter, a method's receiver too, in this mask
+    /// (`readonly::cache_decorator`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_per_arguments: Option<u64>,
     /// What keeps the function's results for later calls with the same arguments: a
     /// `functools` cache by its decorator's name, or a memo the function fills itself (local).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1821,6 +1826,55 @@ pub struct EffectGuards {
     /// only when the queue is bounded: each call decides by what it binds there ([`capacity`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounded_queue: Option<u8>,
+    /// What the lazy initializations and caches behind `once_per` keep (sorted): a loop that
+    /// drops one of them runs the effect again in each iteration ([`KeptDrop`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<KeptSlot>,
+}
+
+/// What a lazy initialization or a cache keeps, so that an effect under it runs once.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptSlot {
+    /// Attribute `attr` of the object parameter `param` binds (`None`: an object the function
+    /// cannot name by a parameter, such as a module global's): set once, or a container whose
+    /// items are kept (`container`).
+    Attr {
+        param: Option<u8>,
+        attr: String,
+        container: bool,
+    },
+    /// A module global set once, or a container held there whose items are kept.
+    Global { name: String, container: bool },
+    /// The results a `functools` cache keeps for the function of this name.
+    Cache { function: String },
+}
+
+/// A drop of what a [`KeptSlot`] may hold, in the loops around a call.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KeptDrop {
+    /// The loops around the call whose body drops it (bit `d - 1`: the one at depth `d`).
+    pub loops: u64,
+    /// The attribute or the global is set to `None` or deleted, which also undoes a lazy
+    /// initialization. Otherwise it only drops the items of a container: emptied, an item
+    /// deleted, or the container rebound.
+    pub resets: bool,
+    pub slot: DroppedSlot,
+}
+
+/// What a [`KeptDrop`] drops.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DroppedSlot {
+    /// An attribute of an object. The call's arguments that may be that object have this
+    /// drop's bit in [`ArgBinding::holds_dropped`].
+    Attr(String),
+    /// A module global, or an attribute of an object a module global holds (it may be a module).
+    Global(String),
+    /// A container heki cannot tell apart from one whose items a memo keeps.
+    Container,
+    /// `f.cache_clear()`: the name `f` reads, `None` when heki cannot name it.
+    Cache(Option<String>),
 }
 
 /// The exact class of a value a function knows: a constant, a display or comprehension, or a
@@ -1948,6 +2002,10 @@ pub struct ArgBinding {
     /// The loops around the call (bit `d - 1`: the one at depth `d`) across whose iterations
     /// the argument stays one object: those that do not construct it.
     pub stays_in_loops: u64,
+    /// The drops of the call's `CallSite::kept_drops` (bit `i`: the one at `i`, the last bit for
+    /// every one past it) whose object the argument may be.
+    #[serde(default)]
+    pub holds_dropped: u64,
     /// The argument may be computed from the caller's parameters (`resolver::from_parameter`):
     /// a case of a catalog call its value selects is the caller's callers' to decide (R6).
     /// Computed while an enabled rule reads [`EffectSummary::must_exec`].
@@ -2873,6 +2931,13 @@ pub struct CallSite {
     /// initialization of the caller around it is tested in each iteration, on an object the loop
     /// does not construct, a module global, or a local variable the loop carries.
     pub once_loops: u64,
+    /// What the lazy initializations of the caller around the call keep (`once_per`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<KeptSlot>,
+    /// The drops in the loops around the call of what a cache or a lazy initialization may
+    /// keep: a call in such a loop does not run once across it by what the drop takes away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_drops: Vec<KeptDrop>,
     /// How the callees run when an API runs them for the caller (`Runner`).
     pub runner: Runner,
     /// For a callable an offloading API runs (`Runner::Worker`): where its worker runs it. In
