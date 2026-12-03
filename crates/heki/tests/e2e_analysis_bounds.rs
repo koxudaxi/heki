@@ -7988,6 +7988,46 @@ fn changes_look_up_only_the_stores_under_their_key_value() {
     assert_eq!(found, 2_000);
 }
 
+/// A copy given a new object, then 1,400 reads of it, an alias of each, a read of the item of
+/// each, and a write into that item on a branch of its own, before one more change: the objects
+/// read from the copy, at any depth, are walked once for the whole copy, and each block above a
+/// write is marked once.
+#[test]
+fn objects_read_from_a_new_object_are_walked_once_for_all_changes_below_it() {
+    // 1,400 reads, aliases and writes at the full size, the most a function of this shape keeps
+    // its IR for (`MAX_UNITS`).
+    let shape = |k: usize| {
+        let reads = 175 * k;
+        let mut lines = vec![
+            "def below(p: dict[str, dict[str, list[int]]], key, x):".to_owned(),
+            "    c = dict(p)".to_owned(),
+            "    c[key] = {\"rows\": []}".to_owned(),
+        ];
+        for i in 0..reads {
+            lines.push(format!("    r{i} = c[key]"));
+            lines.push(format!("    a{i} = r{i}"));
+            lines.push(format!("    d{i} = a{i}[\"rows\"]"));
+            lines.push(format!("    if x == {i}:"));
+            lines.push(format!("        d{i}.append({i})"));
+        }
+        lines.push("    c[key][\"rows\"].append(x)".to_owned());
+        let p = Project::new(&format!("bounds_below_kills_{k}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT115\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(SCALE, shape)
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT115")
+        .count();
+    // The first write is in the block of the store, with no write before it. Every other change
+    // has a write into an object read from the new object in a block the store dominates.
+    assert_eq!(found, 1_400);
+}
+
 /// A copied class with a chain of two thousand subclasses, copied and changed below the copy in
 /// a thousand functions: the classes a value of it may be are walked once per question, not
 /// once per subclass along each subclass's bases.

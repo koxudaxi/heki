@@ -890,7 +890,8 @@ fn mut115_does_not_report_the_copys_own_changes_deep_copies_or_iterated_copies()
 /// made before a loop storing it under each key, and one `update` names by a keyword or a
 /// constant key of a dict display, also a change below that object when every object it holds is
 /// new (a display of constants, a constructor called with no argument, a deep copy) and nothing
-/// wrote into it or into an object read from it since the store: no report.
+/// wrote into it or into an object read from it since the store (a test or a return of one
+/// after the change is no write): no report.
 const GIVEN_NEW_OBJECTS: &str = r#"import copy
 
 
@@ -975,6 +976,21 @@ def holds_a_deep_copy(plan, rows: list):
     for key in plan:
         selected[key] = {"rows": copy.deepcopy(rows)}
         selected[key]["rows"][0].append(1)
+
+
+def tested_after_the_change(plan, key):
+    selected = dict(plan)
+    selected[key] = {"rows": []}
+    selected[key]["rows"].append(1)
+    if selected[key]:
+        return None
+
+
+def returned_after_the_change(plan, key):
+    selected = dict(plan)
+    selected[key] = {"rows": []}
+    selected[key]["rows"].append(1)
+    return selected[key]
 "#;
 
 /// The same stores where a path reaches the change without the new object: the store on one
@@ -987,8 +1003,9 @@ def holds_a_deep_copy(plan, rows: list):
 /// change below a new display that holds or unpacks an object of the copied value, or below a
 /// new object after a method, an item store, or a helper wrote into it or into an object read
 /// from it at any depth (also through an alias, under another key value, or in an iteration of
-/// the copy's values), also by an earlier change that stores only a constant, and below a copy
-/// method's copy of an object of the copied value.
+/// the copy's values), also by an earlier change that stores only a constant, below an object
+/// read from the copy that a phi hands on, and below a copy method's copy of an object of the
+/// copied value.
 const GIVEN_SHARED_OBJECTS: &str = r#"def one_path(plan, flag):
     selected = dict(plan)
     for key in plan:
@@ -1221,12 +1238,21 @@ def copy_method(plan, key):
     selected[key]["rows"].append(1)
 
 
+# Known limitation shared with main, not a claim of sharing: a constant written into the new object.
 def changed_after_another_change(plan):
     selected = dict(plan)
     for key in plan:
         selected[key] = {"tags": [], "rows": []}
         selected[key]["tags"].append(1)
         selected[key]["rows"].append(1)
+
+
+def read_into_a_phi(plan, key, flag, other):
+    selected = dict(plan)
+    selected[key] = {"rows": []}
+    row = selected[key] if flag else other
+    selected[key]["rows"].append(1)
+    return row
 "#;
 
 #[test]
@@ -1239,7 +1265,7 @@ fn mut115_reads_a_level_given_a_new_object_on_every_path_as_no_shared_part() {
     assert_eq!(claims(&diags, "pkg/given.py"), vec![], "{diags:#?}");
     let heuristic = [
         6, 13, 20, 28, 35, 43, 51, 59, 66, 72, 79, 85, 94, 105, 113, 126, 134, 137, 144, 151, 158,
-        166, 173, 181, 189, 201, 209, 215, 216, 224, 230, 238,
+        166, 173, 181, 189, 201, 209, 215, 216, 224, 230, 239, 246,
     ]
     .map(|line| (line, false));
     assert_eq!(claims(&diags, "pkg/kept.py"), heuristic, "{diags:#?}");
