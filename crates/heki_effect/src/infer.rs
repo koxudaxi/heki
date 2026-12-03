@@ -3503,12 +3503,16 @@ impl<'e, 'a> Engine<'e, 'a> {
         let Some(default) = default else {
             return self.member(recv, name);
         };
-        let default = self.need(default)?;
+        let default = self.need(default);
         if (recv.members().iter()).all(|o| project.lacks_attribute(&o.class, name)) {
-            return Ok(default.cloned());
+            return default.map(Option::<&Ty>::cloned);
         }
         let attribute = self.member(recv, name)?;
-        Ok(attribute.zip(default).and_then(|(a, d)| a.join(d)))
+        match default {
+            // A default no value reaches (`None`) adds no type, as an unset operand of a phi.
+            Err(Pending) => Ok(attribute),
+            Ok(default) => Ok(attribute.zip(default).and_then(|(a, d)| a.join(d))),
+        }
     }
 
     /// The module the `index` of `sys.modules`, the value of `obj`, names when it is a

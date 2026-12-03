@@ -23,14 +23,15 @@
 //!
 //! Two writes meet only where two runs of their functions can overlap ([`Runs`]): on threads of
 //! two entries, on a thread and outside every thread, or on two threads of one entry unless it
-//! has at most one live thread for the state ([`GuardedView::single`]).
+//! has at most one live thread for the state ([`GuardedView::single`]), and only where one can
+//! lose the other's update ([`guarded::may_lose_update`]).
 
 use crate::{CheckContext, ModuleUnit, SitesBySpan, project};
 use heki_diagnostics::Diagnostic;
 use heki_effect::Runner;
 use heki_effect::guarded::{
     self, After, AfterStarts, FoundDead, LockKey, LockPoints, OneThread, StateKey, StateWrite,
-    WriteKind,
+    WriteKind, Written,
 };
 use heki_effect::{
     Asker, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, UnawaitedHandoff, anchors_call_site,
@@ -61,12 +62,13 @@ pub struct Guard {
     pub writer: FuncKey,
     pub lock: LockKey,
     pub kind: WriteKind,
+    pub written: Written,
     pub span: heki_ast::Span,
 }
 
 /// A guard without its place, with the threads that can run its writer
 /// ([`GuardedView::unplaced_guards`]).
-type UnplacedGuard<'v> = (&'v FuncKey, &'v LockKey, WriteKind, Runs);
+type UnplacedGuard<'v> = (&'v FuncKey, &'v LockKey, WriteKind, &'v Written, Runs);
 
 /// The thread entries whose threads can run a function ([`Runs::threads`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -343,6 +345,7 @@ impl GuardedView {
                         writer: key.clone(),
                         lock: w.lock.clone(),
                         kind: w.kind,
+                        written: w.written.clone(),
                         span: w.span,
                     });
                 }
@@ -497,7 +500,7 @@ impl GuardedView {
             .map(|(state, guards)| {
                 let writes = guards
                     .iter()
-                    .map(|g| (&g.writer, &g.lock, g.kind, self.runs(&g.writer)));
+                    .map(|g| (&g.writer, &g.lock, g.kind, &g.written, self.runs(&g.writer)));
                 (state, writes.collect())
             })
             .collect()
@@ -1103,7 +1106,8 @@ pub(super) fn run(
             guarded::state_writes(&tcx, &shape, &types, &live)
                 .into_iter()
                 .map(|w| {
-                    let guards = view.guards_of(cx.decls, &w.state);
+                    let mut guards = view.guards_of(cx.decls, &w.state);
+                    guards.retain(|(_, g)| guarded::may_lose_update(&w.written, &g.written));
                     (w, guards)
                 })
                 .filter(|(_, g)| !g.is_empty())
@@ -1221,8 +1225,8 @@ fn instructions_holding(
     holding
 }
 
-/// Whether `f` reads, stores, or deletes an attribute or a global under one of `names`: only
-/// then can it write a guarded state.
+/// Whether `f` reads, stores, or deletes an attribute or a global under one of `names`, or calls
+/// `getattr`, which can read one under a constant name: only then can it write a guarded state.
 fn names_any(tcx: &TypeCtx<'_>, f: &IrFunction, names: &FxHashSet<&str>) -> bool {
     // A global is read under the name it has in this module, which an import can rename.
     let global = |name: &str| {
@@ -1243,6 +1247,7 @@ fn names_any(tcx: &TypeCtx<'_>, f: &IrFunction, names: &FxHashSet<&str>) -> bool
             | InstKind::Delete {
                 name, global: true, ..
             } => global(name),
+            InstKind::Call { callee, .. } => callee == "getattr",
             _ => false,
         })
 }

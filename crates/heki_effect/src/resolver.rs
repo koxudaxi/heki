@@ -15706,16 +15706,27 @@ impl<'a> TypeCtx<'a> {
         var: VarId,
         types: &FxHashMap<VarId, Val>,
     ) -> Option<i64> {
+        match self.literal_in(shape, var, types)? {
+            LiteralValue::Int(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// The constant `var` holds in the function of `shape` (through copies): a literal, or a
+    /// module constant ([`Self::module_constant`]) bound once.
+    pub fn literal_in(
+        &self,
+        shape: &FnShape<'_>,
+        var: VarId,
+        types: &FxHashMap<VarId, Val>,
+    ) -> Option<LiteralValue> {
         let module_of = |v: VarId| match types.get(&v)? {
             Val::Ref(fqn) => Some(fqn.clone()),
             _ => None,
         };
         let globals = |inst: &Inst| self.module_constant(inst, &module_of);
         // The shape's table of copy roots, not a walk down the chain for each read.
-        match literal(|v| shape.inst(v), &globals, shape.copy_root(var))? {
-            LiteralValue::Int(n) => Some(n),
-            _ => None,
-        }
+        literal(|v| shape.inst(v), &globals, shape.copy_root(var))
     }
 
     /// The value the item `key` of the table `read` reads gives ([`ProjectDecls::table`]):

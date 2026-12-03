@@ -1262,10 +1262,10 @@ const LOCKED_LIST_RUN: &str =
 const LOCKED_LIST_BASE: &str = "import threading\n\n\nclass Worker(threading.Thread):\n    pass\n";
 const LOCKED_LIST_FEED: &str = "from pkg.locked_list import add\nfrom pkg.locked_list_base import Worker\n\n\nclass Feeder(Worker):\n    def run(self):\n        add(\"fed\")\n";
 // A base class's method writing a timer, a subclass in another module calling it holding its
-// lock and writing the timer holding it on a timer thread, and a sibling subclass in a third
-// module calling it without a lock.
+// lock and arming the timer again holding it on a timer thread, and a sibling subclass in a
+// third module calling it without a lock.
 const TIMER_BASE: &str = "class Base:\n    def __init__(self):\n        self._timer = None\n\n    def _clear(self):\n        self._timer = None\n";
-const TIMER_THREAD: &str = "import threading\n\nfrom pkg.timer_base import Base\n\n\nclass ThreadTimer(Base):\n    def __init__(self):\n        super().__init__()\n        self._lock = threading.Lock()\n\n    def update(self):\n        with self._lock:\n            self._clear()\n            self._timer = threading.Timer(1.0, self._fired)\n            self._timer.start()\n\n    def _fired(self):\n        with self._lock:\n            self._timer = None\n";
+const TIMER_THREAD: &str = "import threading\n\nfrom pkg.timer_base import Base\n\n\nclass ThreadTimer(Base):\n    def __init__(self):\n        super().__init__()\n        self._lock = threading.Lock()\n\n    def update(self):\n        with self._lock:\n            self._clear()\n            self._timer = threading.Timer(1.0, self._fired)\n            self._timer.start()\n\n    def _fired(self):\n        with self._lock:\n            self._timer = threading.Timer(1.0, self._fired)\n            self._timer.start()\n";
 const TIMER_LOOP: &str = "from pkg.timer_base import Base\n\n\nclass LoopTimer(Base):\n    async def update(self):\n        self._clear()\n";
 
 // A `finally` body awaiting a helper in another module that sleeps (`EFF118`), and a third module
@@ -8594,8 +8594,9 @@ fn steps_eff115() -> Vec<Step> {
 }
 
 /// `EFF117`: whether the subclass's write is reported comes from the base class's module, whose
-/// thread writes the state holding the lock, whose helper takes the lock, and which starts the
-/// thread; the locked write's line, which the report shows, moves there too. Whether a module
+/// thread writes the state holding the lock (and stores the constant the subclass stores, or
+/// not), whose helper takes the lock, and which starts the thread. The locked write's line, which
+/// the report shows, moves there too. Whether a module
 /// list cleared without the lock is reported comes from a third module, which starts or stops
 /// running the locked writer on a thread: neither the writer nor the guarded states change. It
 /// also comes from a thread class's subclass whose `run` calls the writer, and from the base
@@ -8612,6 +8613,10 @@ fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
         "        self.count += 1\n",
+    );
+    let storing_zero = LOCKED_BASE.replace(
+        "            self.count += 1\n",
+        "            self.count = 0\n",
     );
     let unstarted = LOCKED_BASE.replace(
         "        threading.Thread(target=self._tick).start()\n",
@@ -8672,6 +8677,16 @@ fn steps_eff117() -> Vec<Step> {
         .absent(&[("pkg/locked_use.py", "EFF117")]),
         Step::new(
             "it holds the lock again",
+            vec![save("pkg/locked_base.py", LOCKED_BASE)],
+        )
+        .present(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the thread's writer stores the constant the subclass stores",
+            vec![save("pkg/locked_base.py", &storing_zero)],
+        )
+        .absent(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "it increments the count again",
             vec![save("pkg/locked_base.py", LOCKED_BASE)],
         )
         .present(&[("pkg/locked_use.py", "EFF117")]),

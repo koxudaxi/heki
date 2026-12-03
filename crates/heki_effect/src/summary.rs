@@ -10868,6 +10868,7 @@ impl<'a> Extractor<'a> {
                         state: w.state,
                         lock,
                         kind: w.kind,
+                        written: w.written,
                         span: w.span,
                     })
                 })
