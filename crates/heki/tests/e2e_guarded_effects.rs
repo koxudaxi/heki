@@ -638,17 +638,20 @@ fn cached_functions_run_once_per_key() {
 /// per key: after `key in c` or `key not in c`, or a `None` test of `c.get(key)` that stores an
 /// instance, in a dict an attribute or a module global holds, also one the function sets lazily
 /// before the lookup, as `if c is None: c = {}` over a dict heki infers anyway, which drops
-/// nothing. Reported: a lookup heki cannot show to be a dict's (a list's `in` tests
+/// nothing. An attribute `__init__` sets to `None` and only the memo's method sets to `{}` is
+/// such a dict: every store that binds a value binds a dict, so the lookup reads the dict the
+/// first call stores. Reported: a lookup heki cannot show to be a dict's (a list's `in` tests
 /// its elements, `c[0] = v` sets an index), a falsy test of `c.get(key)`, the `except KeyError:`
 /// clause around `c[key]`, a scan of the elements, `c.setdefault(key, Session())`, whose
-/// argument is made on every call, a dict held where heki infers no dict (one set to `{}`
-/// lazily), a memo that never stores, stores on some paths only or under another key, one the
-/// function empties, rebinds, evicts from, or pops or deletes the item from before it returns,
-/// a wrapper that empties the memo before the call, and a loop that empties, deletes from,
-/// stores `None` in or rebinds the container or unsets a lazily set attribute, also through a
-/// copy of it or through another parameter that may be the same object, and a loop that empties
-/// a container heki cannot tell apart from the memo's (a parameter), also for a memo the
-/// function keeps itself in the loop, a pool a module global holds, and a cached method. A
+/// argument is made on every call, a dict held where heki infers no dict (a module global set
+/// to `{}` lazily from `None`), a memo that never stores, stores on some paths only or under
+/// another key, one the function empties, rebinds, evicts from, or pops or deletes the item
+/// from before it returns, a wrapper that empties the memo before the call, and a loop that
+/// empties, deletes from, stores `None` in or rebinds the container or unsets a lazily set
+/// attribute, also through a copy of it or through another parameter that may be the same
+/// object, and a loop that empties a container heki cannot tell apart from the memo's (a
+/// parameter), also for a memo the function keeps itself in the loop, a pool a module global
+/// holds, and a cached method. A
 /// literal key is the same key on every call, also where the miss imports what it makes the
 /// client with, a bytes literal is not known to be. A memo in a container of an object the
 /// function constructs keeps nothing past the call. A lazy attribute of an object a call
@@ -952,6 +955,7 @@ def kept(pool: Pool, pools: list[Pool], urls):
         shared("api").get(url)
         renewed_shared("api").get(url)
         pool.renewed("api").get(url)
+        pool.lazy_container("api").get(url)
         pool.by_in("api").get(url)
         pool.by_not_in("api").get(url)
         pool.by_get("api").get(url)
@@ -974,7 +978,6 @@ def made_again(pool: Pool, urls):
         reset_get(pool, "api").get(url)  # EFF102
         lazy_shared("api").get(url)  # EFF102
         pool.evicting("api").get(url)  # EFF102
-        pool.lazy_container("api").get(url)  # EFF102
         pool.warm("api")  # EFF102
         pool.by_scan(region="eu").get(url)  # EFF102
         pool.by_key_error("api").get(url)  # EFF102
