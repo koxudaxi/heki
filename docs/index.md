@@ -20,7 +20,7 @@ your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code.
 - [Fixes that keep behavior](fixes.md)
   - `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same.
 - [A single fast binary](installation.md)
-  - It has no Python dependencies and checks a 100,000-line project in a few seconds; a run over unchanged files prints its [cached result](configuration.md#the-cache).
+  - It has no Python dependencies and checks a 100,000-line project in a few seconds. A run over unchanged files prints its [cached result](configuration.md#the-cache).
 - [CI, editors, and coding agents](coding-agents.md)
   - It runs in CI, in editors through its LSP server, and for coding agents as JSON. In [our agent runs](coding-agents.md#what-agents-did-with-heki-measurements), it found an N+1 query that had passed the tests, Ruff, and strict mypy.
 - [Optional contracts](contracts/index.md)

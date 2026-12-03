@@ -24,7 +24,7 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
   opt-in: their rewrites are proven, but the loops they report were rarely large enough to matter
   ([Rule precision](precision.md#certifications)).
 - `--include-size-dependent` runs the size-dependent rules with a rewrite (`OPT110`, `OPT111`,
-  `OPT120`, `OPT121`, `OPT130`; not `OPT103`, which has no rewrite), as if `extend-select`
+  `OPT120`, `OPT121`, `OPT130`, but not `OPT103`, which has no rewrite), as if `extend-select`
   named them. The flag alone changes no file: with `--fix` it applies their proven
   rewrites in every function outside test code, which `relax-slowdown-in-tests = false` includes (with `--diff`, it shows them), also over a loop whose trip count
   the data does not decide. After the fixes, the run lists their reports it could not rewrite, each with the obligation that
@@ -93,12 +93,12 @@ A size-dependent rule reports nothing when the code fixes the size:
   a string stays fixed whatever other code does with it, unless other code rebinds its name
   (`cfg.STATEMENTS = tuple(rows)`). This holds also through local names,
   module constants, and other modules' module-level displays and class attributes, read in a
-  function or in a module body;
+  function or in a module body.
 - the loop runs a fixed number of times: over such a container, a `range` of constants with at
   most 16 steps, or an iterable a test on every path to the loop caps (`if not 1 <= len(cards)
   <= 6: raise ValueError(...)`, `assert len(xs) <= 3`, also after a loop that shrinks it, when
-  nothing on the way to the loop grows it or hands it to other code);
-- the list is rebuilt in every iteration;
+  nothing on the way to the loop grows it or hands it to other code).
+- the list is rebuilt in every iteration.
 - the loop's own test caps the accumulator: `while len(buf) < 10`.
 
 These facts decide profitability only, never safety. A size known only at run time does not
@@ -116,7 +116,7 @@ deliberately conservative:
 | Access is exclusive: no other variable, iterator, or view still refers to the old object after the statement | an in-place update would change what they see | `for v in x: x = x + [v]` ends, but `x.append(v)` would loop forever, so heki reports nothing |
 | Evaluation order and exceptions are kept | a rewrite must not call anything earlier or later | `{**d, f(): g()}` becomes `d.update({f(): g()})`, not `d[f()] = g()`, which would call `g` first |
 | Builtin names are the builtins | the module can rebind them | trusted only while nothing rebinds them: an assignment, a `global` store, `from m import *`, any call of `globals()`, or a module that patches `builtins` (a `.pyi` stub never runs, so its `import builtins` does not count) |
-| Locals change only through the code | `eval`, `exec`, `locals()`, `sys._getframe`, and frame attributes can change them behind any analysis | candidates in such functions are always blocked; `heki assumptions` lists these places in a project |
+| Locals change only through the code | `eval`, `exec`, `locals()`, `sys._getframe`, and frame attributes can change them behind any analysis | candidates in such functions are always blocked. `heki assumptions` lists these places in a project |
 
 The scope analysis is checked against CPython's `symtable`, and adversarial programs that break a
 naive rewrite are run on CPython: see [Development](development.md#checks-against-cpython).

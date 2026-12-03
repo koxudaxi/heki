@@ -56,7 +56,7 @@ repos:
 ```
 
 The hook shows the reports in and through the staged files, and every regression of the
-baseline; the CI step checks the whole project. Both fail on new exact errors.
+baseline. The CI step checks the whole project. Both fail on new exact errors.
 
 ### An async web or database service
 
@@ -82,7 +82,7 @@ extend-select = [
 | [`EFF107`](rules/unretained-async-task.md) | heuristic | starts background work with `asyncio.create_task` |
 | [`EFF110`](rules/exclusive-object-fanout.md) | heuristic, experimental | shares a connection, a stream, or a WebSocket between tasks started with `asyncio.gather` or a task group |
 | [`EFF115`](rules/async-def-as-sync-callback.md) | heuristic, experimental | hands `async def` functions to threads, executors, or signal handlers |
-| [`EFF117`](rules/unlocked-write-of-guarded-state.md) | heuristic | changes state its threads share without the lock its other writers hold; it is not opt-in and runs with `--heuristic` |
+| [`EFF117`](rules/unlocked-write-of-guarded-state.md) | heuristic | changes state its threads share without the lock its other writers hold. It is not opt-in and runs with `--heuristic` |
 
 Their reports can be wrong about the code: they are printed, and fail the run only with
 `fail-on = "warning"`. A [contract](contracts/index.md) can make its own reports fail it with
@@ -241,11 +241,11 @@ The recorded set can only shrink:
 | Situation | `heki check` | `heki check --update-baseline` |
 | --------- | ------------ | ------------------------------ |
 | No baseline file yet | an error (exit code 2) | records today's findings |
-| A finding was fixed | a note that the entry can shrink; with [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1); with [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
+| A finding was fixed | a note that the entry can shrink. With [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1). With [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an exact error, and for a warning or a heuristic report with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1) |
-| A recorded exact report is heuristic now | a note that the entry can shrink; an error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
+| A recorded exact report is heuristic now | a note that the entry can shrink. An error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
 | A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
-| A file cannot be read | reports the error and the other files' findings (exit code 2); a run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
+| A file cannot be read | reports the error and the other files' findings (exit code 2). A run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 To record new findings on purpose, delete the baseline and record it again.
 
@@ -390,7 +390,7 @@ error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 ->
   [`report-unused-suppressions`](configuration.md#unused-suppressions).
 - An entry is judged as an unused one is: when the run checked its files and its rule ran on
   each. An entry of a rule the run left off (not selected, a heuristic rule without
-  `--heuristic`, `per-file-ignores`) keeps its note; a run over part of the project judges the
+  `--heuristic`, `per-file-ignores`) keeps its note. A run over part of the project judges the
   entries of the files below its paths, and `--touched` the entries in view.
 - A heuristic report that the run withholds (an exact rule's report without `--heuristic`)
   counts for its entry, so an entry it fills is no error.
@@ -423,7 +423,7 @@ group = "legacy-sleeps"
   and of the [import cycle groups](#import-cycle-groups) an entry shrinks or splits to (when all
   the entries holding one name the same group). It never puts a new entry in a group, and drops
   a group left without entries. A version 4 file stays version 4 only while it has a group, and
-  becomes version 3 otherwise; a version 5, 6, or 7 file is written as version 7.
+  becomes version 3 otherwise. A version 5, 6, or 7 file is written as version 7.
 - With `baseline-reasons = "required"`, every entry in no group is an error (exit code 1):
 
   ```toml
@@ -447,7 +447,7 @@ group = "legacy-sleeps"
 Each entry counts violation sites, not reports (`sites` in JSON output):
 
 - a contract report at the caller of a private helper stands for every write, read, or call
-  inside the helper;
+  inside the helper.
 - an effect boundary report stands for every forbidden call or write its scope function reaches.
 
 So a second violation behind a recorded report is a regression too.
@@ -480,7 +480,7 @@ same contents as a version 4 file, written with one inline table per entry and g
 out a `count` of 1 and a `heuristic` of 0, so a change of one site is one line in a diff. A version 6 file
 is a version 5 file with `written-by = "MAJOR.MINOR.PATCH"`, the heki release that wrote it. A
 version 7 file is a version 6 file whose entries of contract rules name their `contracts`. A new
-baseline has version 7, and so has a version 5 or 6 file that `--update-baseline` rewrites;
+baseline has version 7, and so has a version 5 or 6 file that `--update-baseline` rewrites.
 `--update-baseline` keeps the layout of a file of version 3 or 4. heki 0.14.1 and earlier cannot
 read version 5, heki 0.14.2 and earlier cannot read version 6, and heki 0.15.0 and earlier cannot
 read version 7 (`the baseline has version 7; this heki reads versions 1 to 6`).
@@ -527,7 +527,7 @@ over part of the project keeps the entries of the other groups, and records ever
 reports. An entry is reported as unused only when the run checked every file of its group and
 `IMP101` runs on every one of them (`per-file-ignores` turning it off on one file leaves it
 unjudged). An entry written by heki 0.4.0 or earlier names the file and function of the import its
-group was reported at; heki reads it as the entry of its group, and `--update-baseline` rewrites
+group was reported at. heki reads it as the entry of its group, and `--update-baseline` rewrites
 it. heki 0.4.0 and earlier cannot read a group entry written without them, so every heki that reads
 the baseline must be newer than 0.4.0 before a rewritten baseline is committed.
 
@@ -639,7 +639,7 @@ that touch them only: a stale entry elsewhere is left to a run over the whole pr
 
     Only a platform without a wheel, or a development version of heki, needs this. Point `repo` at
     `https://github.com/koxudaxi/heki` with a release `rev`. pre-commit then installs the repository
-    as a Python package, which maturin compiles with cargo (Rust 1.99 or newer; when cargo is not on
+    as a Python package, which maturin compiles with cargo (Rust 1.99 or newer. When cargo is not on
     `PATH`, the build installs Rust into a cache directory first). That takes a few minutes, and
     pre-commit keeps the installed hook for later runs.
 
@@ -652,7 +652,7 @@ it, whatever their rule's severity: a contract report, heuristic today, is one o
 `fail = true` on a contract table makes the reports of that contract fail the run, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it. A
 code base with errors today records them in a [Ratchet baseline](#ratchet-baselines) first, so
-that the job fails only on new ones; [`heki recommend`](recommend.md) says how many reports fail
+that the job fails only on new ones. [`heki recommend`](recommend.md) says how many reports fail
 the run now.
 
 === "GitHub Actions annotations"
@@ -680,11 +680,11 @@ setting (`heki unmatched-contract-entries`), and a file heki could not read or p
 annotation titled `heki`.
 
 The level of an annotation says whether its report fails the run. A report that fails it keeps
-its severity, `error` or `warning`; one that does not is a `warning`, so an annotation reads as
+its severity, `error` or `warning`. One that does not is a `warning`, so an annotation reads as
 a failure only when the step fails on it. Warnings and heuristic reports do not fail the step:
 by default a heuristic report of an `error` rule is a `warning` annotation. `fail-on =
 "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes them fail it, as in pre-commit,
-and the heuristic `error` is then an `error` annotation; so are the reports of a contract with
+and the heuristic `error` is then an `error` annotation. So are the reports of a contract with
 [`fail = true`](contracts/index.md#failing-on-a-contract) and of a rule
 [`lint.fail`](configuration.md#rule-selection-toolhekilint) names. The JSON, SARIF, and text
 formats give each report its severity.
@@ -706,8 +706,8 @@ pre-commit hook does (the checkout needs `fetch-depth: 0` for the base branch):
     BASE: ${{ github.base_ref }}
 ```
 
-The ignore-file pathspecs take in an ignore file at any level; `'*.toml'` takes in every configuration file, also one listed in
-[`include`](contracts/governance.md#several-configuration-files) under another name; heki passes over a
+The ignore-file pathspecs take in an ignore file at any level. `'*.toml'` takes in every configuration file, also one listed in
+[`include`](contracts/governance.md#several-configuration-files) under another name. heki passes over a
 TOML file that is not part of its configuration. `--diff-filter=d` leaves out deleted files, and
 `xargs -r` skips the run when no Python, stub, or TOML file changed. A path that names no
 analyzed file (a typo, a file outside the analyzed directories, an excluded one) is named in a
@@ -737,20 +737,20 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 
 With SARIF:
 
-- findings become code-scanning alerts, warnings included; one that fails the run (exit code
-  `1`) fails the step, and the upload still runs;
-- a configuration or read error (exit code `2`) still fails the step; a file heki could not read
+- findings become code-scanning alerts, warnings included. One that fails the run (exit code
+  `1`) fails the step, and the upload still runs.
+- a configuration or read error (exit code `2`) still fails the step. A file heki could not read
   is an `error` notification of the run (`invocations[0].toolExecutionNotifications`, with
-  `executionSuccessful: false`), and the results of the other files are kept; a file that does
-  not parse or decode is a result of its own (`invalid-syntax`);
+  `executionSuccessful: false`), and the results of the other files are kept. A file that does
+  not parse or decode is a result of its own (`invalid-syntax`).
 - a configuration or baseline entry a setting judges (an unmatched contract entry under
   `unmatched-contract-entries`, an unused allowance, a baseline entry that matched no report) is a
   notification of the run at the entry (`invocations[0].toolConfigurationNotifications`, the
-  setting as `descriptor.id`); an `error` one fails the step (exit code `1`), and the run reads
-  `executionSuccessful: false`;
+  setting as `descriptor.id`). An `error` one fails the step (exit code `1`), and the run reads
+  `executionSuccessful: false`.
 - results carry the message, the location, the call chain (`relatedLocations`), and the help
-  (`properties.help`; SARIF's `rules[].help` is one text per rule, and a report's help can name
-  the object it is about).
+  (`properties.help`). SARIF's `rules[].help` is one text per rule, and a report's help can name
+  the object it is about.
 
 For custom tooling, `--output-format json` gives every field: see
 [Coding Agents](coding-agents.md#after-an-edit-heki-check).
@@ -826,7 +826,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
    the project, what heki could not see, and the contracts the code already keeps, with the keys
    to add. It writes no file.
 2. Start with the default rules and a baseline, or `--select` one family at a time. Only the
-   exact rules that are not opt-in run by default; add the heuristic ones with
+   exact rules that are not opt-in run by default. Add the heuristic ones with
    `lint.heuristic = true` (or `--heuristic`), or name the ones you want in `extend-select`.
    Their reports can be wrong about the code, and every output labels them `heuristic`
    ([Rule Precision](precision.md)).
@@ -843,7 +843,7 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
     | [`MUT103`](rules/summary-effect-regression.md) | heuristic | library APIs (with [effect snapshots](#effect-snapshots-mut103)) |
     | [`MUT106`](rules/iterator-double-consumption.md) | heuristic | code that passes iterators and generators around |
     | [`MUT108`](rules/readonly-type-mutation.md) | heuristic | code that relies on frozen dataclasses and `ReadOnly` fields |
-    | `OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` | exact | loops over large inputs; `--include-size-dependent` runs all of them except `OPT103` (which has no rewrite), and `--fix` then applies the rewrites |
+    | `OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` | exact | loops over large inputs. `--include-size-dependent` runs all of them except `OPT103` (which has no rewrite), and `--fix` then applies the rewrites |
 
 5. Use `per-file-ignores` rather than broad `ignore` lists, so new code stays covered.
 
@@ -870,7 +870,7 @@ or where the code is named. The old codes and names are not kept.
 - Write `EFF101` for `EFF111` (`async-possibly-blocking-call`) and `EFF103` for `EFF113`
   (`loop-possible-db-query`) in `select`, `extend-select`, `ignore`, `per-file-ignores`,
   `severity`, and suppression comments. In the configuration the old codes are unknown rules
-  (exit code 2); a comment naming one suppresses nothing.
+  (exit code 2). A comment naming one suppresses nothing.
 - A baseline entry with `rule_code = "EFF111"` or `"EFF113"` no longer matches: its reports count
   as regressions. Change the code to `"EFF101"` or `"EFF103"` (adding up the counts of two entries
   that then have the same file, function, and target), or record the baseline anew.
