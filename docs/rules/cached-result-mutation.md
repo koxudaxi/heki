@@ -166,9 +166,14 @@ def extended(name: str) -> list[str]:
   method is not followed.
 - A memo whose container is not named as a cache or memo (`self._results`, `_BY_KEY`) is not
   taken for one: heki cannot tell it from a registry by its code.
-- A memo kept in a class attribute (`cls._cache`, `Configs._cache`) or made lazily
-  (`self._cache = None`, then a dict) gives heuristic reports only: heki does not type the
-  container a builtin `dict` there.
+- A memo kept in a class attribute (`cls._cache`, `Configs._cache`) gives heuristic reports
+  only: heki does not type the container a builtin `dict` there.
+- A memo made lazily (`self._cache = None` in `__init__`, then a dict in the memo function) is
+  a builtin `dict`, for exact reports, only where every other store of the attribute in the
+  class and its subclasses binds a dict too and nothing but those stores can give the attribute
+  a value ([how a call is resolved](../scope.md#how-a-call-is-resolved)). A class-level value of
+  the name, a lookup hook, a base outside the project, or a store of another object (a shelf)
+  leaves its reports heuristic.
 - Only the memo function's own body is read for changes of its memo: a function it calls between
   the store and the return that clears the memo is not followed, nor is a key that only an
   exception handler shows missing (`try: del cache[key]`, `except KeyError: pass`, before every

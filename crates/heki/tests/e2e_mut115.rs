@@ -1629,3 +1629,80 @@ fn a_copy_read_from_a_function_scoped_fixture_value_is_no_copy_of_shared_state()
         "{reported:?} {diags:#?}"
     );
 }
+
+/// The issue's shape: a class with its own `copy` that a test class reaches through an attribute
+/// its `setup_method` stores, beside the same read through `__init__` and through an attribute
+/// that a store of another class or of an unknown value leaves without a class.
+const COPIES_THROUGH_STORED_ATTRIBUTES: &str = r#"from helpers import load
+
+
+class Table:
+    def __init__(self):
+        self.rows = {}
+
+    def __getitem__(self, key):
+        return self.rows[key]
+
+    def copy(self):
+        t = Table()
+        t.rows = {k: dict(v) for k, v in self.rows.items()}
+        return t
+
+
+class TestTable:
+    def setup_method(self):
+        self.t = Table()
+
+    def test_set(self):
+        t = self.t.copy()
+        t["a"]["x"] = 1
+
+
+class TestInit:
+    def __init__(self):
+        self.t = Table()
+
+    def test_set(self):
+        t = self.t.copy()
+        t["a"]["x"] = 1
+
+
+class TestUnknown:
+    def setup_method(self):
+        self.t = load()
+
+    def test_set(self):
+        t = self.t.copy()
+        t["a"]["x"] = 1
+
+
+class TestJoined:
+    def setup_method(self):
+        self.t = Table()
+
+    def reset(self):
+        self.t = {}
+
+    def test_set(self):
+        t = self.t.copy()
+        t["a"]["x"] = 1
+"#;
+
+#[test]
+fn mut115_reads_a_copy_method_of_a_class_through_an_attribute_other_methods_store() {
+    let p = Project::new("mut115_copy_through_stored_attribute");
+    p.write("helpers.py", "def load():\n    return {}\n")
+        .write("m.py", COPIES_THROUGH_STORED_ATTRIBUTES);
+    let diags = diagnostics(&p);
+    let lines: Vec<u64> = claims(&diags, "m.py").iter().map(|(l, _)| *l).collect();
+    let functions: Vec<&str> = diags
+        .iter()
+        .filter(|d| d["path"] == "m.py")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        functions,
+        ["TestUnknown.test_set", "TestJoined.test_set"],
+        "{lines:?} {diags:#?}"
+    );
+}

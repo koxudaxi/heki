@@ -1,8 +1,10 @@
 //! The types of module globals and instance attributes (Priority 3), from every store the
-//! project's code makes to each: a name the module body (a global) or `__init__` /
-//! `__post_init__` through `self` (an attribute) binds to a value of known type has the join of
-//! what every store of it binds ([`ModuleDecls::global_types`], [`ClassDecl::attr_stores`],
-//! [`ProjectDecls::member_type`]).
+//! project's code makes to each: a name the module body (a global) binds, or an attribute a
+//! method stores through `self`, to a value of known type has the join of what every store of
+//! it binds ([`ModuleDecls::global_types`], [`ClassDecl::attr_stores`],
+//! [`ProjectDecls::member_type`]). Where `__init__` or `__post_init__` stores an attribute,
+//! every instance holds it. An attribute only other methods store (`setUp`, `connect`) types a
+//! read only where the read finds nothing before them ([`ProjectDecls::found_before_stores`]).
 //!
 //! A module decides the types of its own globals and of its classes' attributes ([`record`]).
 //! What another module stores into them through a receiver whose type the inference knows is
@@ -1174,11 +1176,20 @@ fn decide(
         .filter(|(_, s)| !matches!(s, Stored::Nothing))
         .map(|(t, _)| t.clone())
         .collect();
+    let stored_later: FxHashSet<StoreTarget> = (round0.every.iter())
+        .filter(|(t, s)| {
+            matches!(t, StoreTarget::Attr(..))
+                && !matches!(s, Stored::Nothing)
+                && !establishable.contains(*t)
+        })
+        .map(|(t, _)| t.clone())
+        .collect();
     let deciding = Deciding {
         project,
         module: &input.module_name,
         decls,
         establishable,
+        stored_later,
         joins: RefCell::new(fixed),
         families: RefCell::default(),
         distinct_families: RefCell::default(),
@@ -1236,9 +1247,12 @@ fn decide(
     let unbound = {
         let joins = deciding.joins.borrow();
         let pending = deciding.pending.borrow();
-        pending
-            .iter()
-            .any(|t| matches!(joins.establishing.get(t), None | Some(Stored::Nothing)))
+        pending.iter().any(|t| {
+            matches!(
+                deciding.typing_stores(&joins, t),
+                None | Some(Stored::Nothing)
+            )
+        })
     };
     let slots = match solved {
         Answer::Known(slots) if !unbound => slots,
@@ -1358,6 +1372,10 @@ struct Deciding<'d> {
     decls: &'d ModuleDecls,
     /// The names whose establishing stores bind a value in the first round.
     establishable: FxHashSet<StoreTarget>,
+    /// The attributes whose stores bind a value in the first round while no establishing store
+    /// does: only methods other than `__init__` (`setUp`, `connect`) or other receivers store
+    /// them ([`ProjectDecls::member_type`]).
+    stored_later: FxHashSet<StoreTarget>,
     joins: RefCell<Joins>,
     /// The canonical classes of the family of a class ([`ProjectDecls::instance_family`]),
     /// `None` when a member is a class of another module.
@@ -1489,6 +1507,16 @@ impl StoreReads for Deciding<'_> {
 }
 
 impl Deciding<'_> {
+    /// The stores that type `target` in `joins`: every store of an attribute only methods other
+    /// than `__init__` store ([`Self::stored_later`]), the establishing ones of any other name.
+    fn typing_stores<'j>(&self, joins: &'j Joins, target: &StoreTarget) -> Option<&'j Stored> {
+        if self.stored_later.contains(target) {
+            joins.every.get(target)
+        } else {
+            joins.establishing.get(target)
+        }
+    }
+
     fn global_now(&self, name: &str) -> Option<Read> {
         let target = StoreTarget::Global(name.to_owned());
         if !self.establishable.contains(&target) {
@@ -1528,7 +1556,10 @@ impl Deciding<'_> {
             }
             let bare = declared.map(|t| Read::Of(t.clone()));
             let target = StoreTarget::Attr(qualname.to_owned(), attr.to_owned());
-            if !self.establishable.contains(&target) {
+            let typed_later = declared.is_none()
+                && self.stored_later.contains(&target)
+                && !project.found_before_stores(class, attr);
+            if !typed_later && !self.establishable.contains(&target) {
                 if bare.is_some() {
                     return bare;
                 }
@@ -1542,7 +1573,7 @@ impl Deciding<'_> {
                 return bare;
             };
             let joins = self.joins.borrow();
-            let read = match joins.establishing.get(&target) {
+            let read = match self.typing_stores(&joins, &target) {
                 None | Some(Stored::Nothing) => {
                     self.pending.borrow_mut().insert(target);
                     Some(Read::Pending)
@@ -4520,6 +4551,49 @@ impl ProjectDecls {
                 self.fallbacks_of(m)
                     .is_some_and(|(f, _)| f.any_attr.contains(qualname))
             })
+    }
+
+    /// Whether reading `attr` on an instance of the project class `class` may find a value
+    /// before any store of the instance binds it, over the classes of its family
+    /// ([`Self::instance_family`]):
+    /// - the name is a dunder one, which `object` and the class statement bind,
+    /// - a body binds the name or defines `__getattr__` or `__getattribute__`,
+    /// - a store may bind the name through a receiver that may be a class object
+    ///   (`cls.attr = v`, [`Self::bound_on_classes`]),
+    /// - code heki reads binds one of the hooks once the body has run
+    ///   (`Holder.__getattr__ = missing`, [`Self::bound_after_body`]),
+    /// - or a class has a base outside the project that gives names ([`NAMELESS_BASES`] give
+    ///   none) or a metaclass heki does not know (`ClassDecl::custom_metaclass`). heki does not
+    ///   list the names such a base or metaclass binds, nor whether it supplies a hook.
+    ///
+    /// Otherwise such a read raises, so whatever runs through it sees a value a store bound. The
+    /// answer is kept for the life of the indexes, as [`Self::stored_attr_type`]'s.
+    pub(crate) fn found_before_stores(&self, class: &str, attr: &str) -> bool {
+        let class = self.canonical(class);
+        let key = (class.clone(), attr.to_owned());
+        self.kept(&self.found_before_stores, key, || {
+            let hooks = ["__getattr__", "__getattribute__"];
+            let family = self.instance_family(&class);
+            let in_body = |decl: &ClassDecl, name: &str| {
+                decl.body_attrs
+                    .binary_search_by(|a| (**a).cmp(name))
+                    .is_ok()
+            };
+            let outside_code = |decl: &ClassDecl| {
+                decl.custom_metaclass
+                    || decl.bases.iter().any(|base| {
+                        let base = self.canonical(base);
+                        self.class(&base).is_none() && !NAMELESS_BASES.contains(&base.as_str())
+                    })
+            };
+            let binds = |decl: &ClassDecl| {
+                in_body(decl, attr) || hooks.iter().any(|h| in_body(decl, h)) || outside_code(decl)
+            };
+            is_special_name(attr)
+                || self.bound_on_classes(attr, Asker::Tests)
+                || (hooks.iter()).any(|h| self.bound_after_body(&family, h, Asker::Tests))
+                || (family.iter()).filter_map(|c| self.class(c)).any(binds)
+        })
     }
 
     /// The join of what the code of the project stores in `attr` of the instances of the
