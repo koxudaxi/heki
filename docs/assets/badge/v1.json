@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "label": "heki",
+  "message": "checked",
+  "labelColor": "#343448",
+  "color": "#6fe3cf",
+  "logoSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><path fill=\"#a9aad0\" d=\"M26 8a4 4 0 0 1 4-4h28a4 4 0 0 1 4 4v13H26zM26 26h36v13H26zM26 44h36v12a4 4 0 0 1-4 4H30a4 4 0 0 1-4-4z\"/><g fill=\"none\" stroke=\"#343448\" stroke-width=\"15\" stroke-linecap=\"round\"><path d=\"M27 15H14a8.5 8.5 0 0 0 0 17h12a8.5 8.5 0 0 1 0 17H8\"/></g><path fill=\"none\" stroke=\"#8eede1\" stroke-width=\"10\" stroke-linecap=\"round\" d=\"M27 15H14a8.5 8.5 0 0 0 0 17h12a8.5 8.5 0 0 1 0 17H8\"/><circle cx=\"27\" cy=\"15\" r=\"7.5\" fill=\"#8eede1\" stroke=\"#343448\" stroke-width=\"3\"/></svg>",
+  "logoWidth": 14
+}

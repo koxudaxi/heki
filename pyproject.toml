@@ -22,7 +22,25 @@ classifiers = [
     "Programming Language :: Rust",
     "Topic :: Software Development :: Quality Assurance",
 ]
-keywords = ["linter", "static-analysis", "effect-analysis", "alias-analysis", "python", "rust"]
+keywords = [
+    "linter",
+    "static-analysis",
+    "effect-analysis",
+    "alias-analysis",
+    "python",
+    "rust",
+    "async",
+    "asyncio",
+    "concurrency",
+    "lsp",
+    "language-server",
+    "contracts",
+    "side-effects",
+    "mutation",
+    "aliasing",
+    "n-plus-one",
+    "coding-agents",
+]
 
 [project.urls]
 Homepage = "https://github.com/koxudaxi/heki"

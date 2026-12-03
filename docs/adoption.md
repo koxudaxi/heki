@@ -818,6 +818,32 @@ The configuration, the baseline, and the CI files that decide this (`pyproject.t
 the audit file shows what suppressions hide, and a weakened configuration or baseline is the
 code owners' to review.
 
+## Badge
+
+A project that checks with heki can say so in its README. Shields.io draws the badge from
+[a JSON file in the heki repository](https://github.com/koxudaxi/heki/blob/main/docs/assets/badge/v1.json),
+and the badge links to the heki repository.
+
+=== "Markdown"
+
+    ```markdown
+    [![heki](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/koxudaxi/heki/main/docs/assets/badge/v1.json)](https://github.com/koxudaxi/heki)
+    ```
+
+=== "reStructuredText"
+
+    ```rst
+    .. image:: https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/koxudaxi/heki/main/docs/assets/badge/v1.json
+        :target: https://github.com/koxudaxi/heki
+        :alt: heki
+    ```
+
+=== "HTML"
+
+    ```html
+    <a href="https://github.com/koxudaxi/heki"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/koxudaxi/heki/main/docs/assets/badge/v1.json" alt="heki"></a>
+    ```
+
 ## Before 1.0
 
 heki is pre-1.0, and any release can change what it reports, its options, and its formats. The release notes list each change, and the changes that need an action from you under "Breaking changes", with the steps. After raising the pinned version, run `heki baseline upgrade` once ([After upgrading heki](adoption.md#after-upgrading-heki)).
