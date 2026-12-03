@@ -386,6 +386,8 @@ fn a_namespace_read_alone_resolves_the_standard_library_through_the_skeletons() 
         .write("stubs/six/six/broken.pyi", "def broken(:\n");
     let (code, out, err) = p.heki(&["dump-library-types", "stubs", "--skeletons"]);
     assert_eq!(code, 0, "{err}");
+    // The note names the file as the platform writes paths (`six\broken.pyi` on Windows).
+    let err = err.replace('\\', "/");
     assert!(
         err.contains("six/broken.pyi: syntax error") && err.contains("no rows for `six.broken`"),
         "{err}"
