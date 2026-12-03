@@ -1216,6 +1216,8 @@ struct Extractor<'a> {
     /// calls, has as its targets every implementation it can run, by position
     /// ([`Self::targets_complete_at`]).
     held_calls_complete: FxHashMap<Position, bool>,
+    /// [`GuardInputs::call_classes`], computed before the instructions are visited.
+    call_classes: FxHashMap<VarId, crate::ConstClass>,
     /// The calls of a value that is one of several callables (`step = keep if deep else
     /// obj.method`): each alternative's site is one the call may not run, so none is complete.
     alternative_calls: FxHashSet<Position>,
@@ -1580,6 +1582,55 @@ fn is_dotted_name(text: &str) -> bool {
     })
 }
 
+impl Extractor<'_> {
+    /// The class each call's result has exactly ([`GuardInputs::call_classes`]).
+    fn call_classes_of(&self) -> FxHashMap<VarId, crate::ConstClass> {
+        let insts = self.f.blocks.iter().flat_map(|b| &b.insts);
+        insts
+            .filter_map(|i| Some((i.kind.dst()?, self.call_result_class(&i.kind)?)))
+            .collect()
+    }
+
+    /// The class every project function the call may run returns ([`ReturnFact::class`]), when
+    /// they are every implementation the call can run and each is the function the call names:
+    /// a class's construction runs `__init__`, and an instance's call its `__call__`.
+    ///
+    /// [`ReturnFact::class`]: crate::resolver::ReturnFact::class
+    fn call_result_class(&self, kind: &InstKind) -> Option<crate::ConstClass> {
+        let (name, value, on_method) = match kind {
+            InstKind::MethodCall { recv, method, .. } => (method.as_str(), self.val(*recv), true),
+            InstKind::Call {
+                callee_var: Some(c),
+                ..
+            } => match self.val(*c) {
+                value @ Some(Val::Ref(fqn)) => (fqn.rsplit('.').next()?, value, false),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let callee = self.callee_of(kind);
+        let Callee::Project(keys, _) = &callee else {
+            return None;
+        };
+        let project = self.cx.project;
+        let mut classes = keys.iter().map(|k| {
+            let d = project.function_decl(k)?;
+            let named = k.qualname.rsplit('.').next() == Some(name) && !d.reads_as_property();
+            named.then(|| d.returns.as_deref()?.class).flatten()
+        });
+        let first = classes.next()??;
+        if !classes.all(|c| c == Some(first)) {
+            return None;
+        }
+        let complete = if on_method {
+            self.cx.method_targets_complete(value, name, &callee)
+        } else {
+            self.cx.call_targets_complete(value, &callee)
+        };
+        complete.then_some(first)
+    }
+}
+
 impl<'a> Extractor<'a> {
     /// The extractor, with the roles the function's exempting decorators give it
     /// ([`Contracts::decorated_roles`]) joined into its override roles before its writes are
@@ -1711,6 +1762,7 @@ impl<'a> Extractor<'a> {
             sites: Vec::new(),
             callees: FxHashMap::default(),
             held_calls_complete: FxHashMap::default(),
+            call_classes: FxHashMap::default(),
             alternative_calls: FxHashSet::default(),
             project_calls: Vec::new(),
             own_line: OnceCell::new(),
@@ -1855,6 +1907,7 @@ impl<'a> Extractor<'a> {
             phis: &self.phis,
             kb: self.cx.kb,
             project: self.cx.project,
+            call_classes: &self.call_classes,
         }
     }
 
@@ -3664,6 +3717,7 @@ impl<'a> Extractor<'a> {
 
     fn run(mut self) -> Extracted {
         let f = self.f;
+        self.call_classes = self.call_classes_of();
         if self.opt_in.site_paths() {
             self.path_facts();
         }

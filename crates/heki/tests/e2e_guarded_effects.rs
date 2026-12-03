@@ -1767,6 +1767,123 @@ fn buffer_arguments_switch_path_branches_off() {
     }
 }
 
+/// A call of project functions that each return a value of one class exactly (a constant or a
+/// display on every return) decides a callee's `isinstance` test as that value would; a return
+/// of another class on some path or in another definition of the name, an attribute however
+/// annotated, an override in a subclass, and an `async def` leave the test open.
+const RETURNED_DEPS: &str = r#"import os
+
+
+def listed():
+    return ["a"]
+
+
+def either(flag):
+    if flag:
+        return ("a", "b")
+    return "a"
+
+
+async def later():
+    return ("a", "b")
+
+
+if os.environ.get("PICK"):
+
+    def pick():
+        return ("a", "b")
+
+else:
+
+    def pick():
+        return "a"
+"#;
+
+const RETURNED_USES: &str = r#"import threading
+import urllib.request
+
+from pkg.deps import either, later, listed, pick
+
+
+class Pip:
+    def install(self, deps):
+        if isinstance(deps, (list, tuple)):
+            return list(deps)
+        return urllib.request.urlopen(deps.url)
+
+
+class Env:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self.pip = Pip()
+        self.deps = ("a",)
+
+    def requires(self):
+        return ("a", "b")
+
+    def held(self) -> tuple[str, ...]:
+        return self.deps
+
+    def _install(self, deps):
+        self.pip.install(deps)
+
+    def _setup(self):
+        self._install(self.requires())
+        self._install(listed())
+
+    def ensure(self):
+        with self._lock:
+            self._setup()
+
+    def ensure_either(self, flag):
+        with self._lock:
+            self._install(either(flag))  # EFF106
+
+    def ensure_held(self):
+        with self._lock:
+            self._install(self.held())  # EFF106
+
+    def ensure_later(self):
+        with self._lock:
+            self._install(later())  # EFF106
+
+    def ensure_pick(self):
+        with self._lock:
+            self._install(pick())  # EFF106
+
+
+class Base:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self.pip = Pip()
+
+    def requires(self):
+        return ("a", "b")
+
+    def ensure(self):
+        with self._lock:
+            self.pip.install(self.requires())  # EFF106
+
+
+class Sub(Base):
+    def requires(self):
+        return "a"
+"#;
+
+#[test]
+fn a_returned_class_decides_isinstance_tests() {
+    check_marks(
+        "guards_returned_class",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/deps.py", RETURNED_DEPS),
+            ("pkg/env.py", RETURNED_USES),
+        ],
+        &["--select", "EFF106"],
+        &["EFF106"],
+    );
+}
+
 /// The guards of a callee in another module reach its callers through the index.
 #[test]
 fn guards_cross_modules() {

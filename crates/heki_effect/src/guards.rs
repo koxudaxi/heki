@@ -1187,6 +1187,9 @@ pub(crate) struct GuardInputs<'f, 'a> {
     pub kb: &'a EffectiveEcosystemKb,
     /// The project the names those awaits call resolve in ([`ProjectDecls::catalog`]).
     pub project: &'a ProjectDecls,
+    /// The class each call's result has exactly, by the return facts of the project functions
+    /// the call runs ([`crate::resolver::ReturnFact::class`]).
+    pub call_classes: &'f FxHashMap<VarId, ConstClass>,
 }
 
 /// The guards of one function's own effect sites and call sites, computed on first use.
@@ -1933,16 +1936,48 @@ impl ClassState {
 /// known, none of a copy or phi.
 const CLASS_PASSES: usize = 8;
 
-/// The exact class of every value of the function that has one: the class every value it may be
-/// (through copies and phis) has, each a constant, a list, tuple, set, or dict display or
-/// comprehension, or a buffer the function constructs ([`ConstClass::of_buffer`]). A monotone
-/// fixpoint over copies and phis in reverse postorder: a value only goes from unset to a class
-/// to mixed.
+/// The exact class of every value of the function that has one ([`exact_classes`]): a
+/// constant, a list, tuple, set, or dict display or comprehension, a buffer the function
+/// constructs ([`ConstClass::of_buffer`]), or the result of a call of project functions that
+/// each return one class ([`GuardInputs::call_classes`]).
 fn known_classes(cx: &GuardInputs<'_, '_>) -> Classes {
-    let f = cx.f;
+    exact_classes(cx.shape, |v, kind| leaf_class(cx, v, kind))
+}
+
+/// The class every value of `values` has exactly, when they agree, by their constants and
+/// displays alone: what calling a function returning them gives
+/// ([`crate::resolver::ReturnFact::class`]), which the declarations see without types.
+pub(crate) fn agreed_class(shape: &FnShape<'_>, values: &[VarId]) -> Option<ConstClass> {
+    // Most functions return a value of neither kind: no fixpoint for them.
+    let may_agree = |v: &VarId| {
+        let root = shape.copy_root(*v);
+        matches!(shape.def(root), Def::Phi(..))
+            || shape
+                .inst(root)
+                .is_some_and(|i| value_class(&i.kind).is_some())
+    };
+    if !values.iter().all(may_agree) {
+        return None;
+    }
+    let classes = exact_classes(shape, |_, kind| value_class(kind));
+    let (first, rest) = values.split_first()?;
+    let class = *classes.get(first)?;
+    rest.iter()
+        .all(|v| classes.get(v) == Some(&class))
+        .then_some(class)
+}
+
+/// The class every value of the function that has one has exactly: the class every value it
+/// may be (through copies and phis) has, each by `leaf` of its definition. A monotone fixpoint
+/// over copies and phis in reverse postorder: a value only goes from unset to a class to mixed.
+fn exact_classes(
+    shape: &FnShape<'_>,
+    leaf: impl Fn(VarId, &InstKind) -> Option<ConstClass>,
+) -> Classes {
+    let f = shape.f;
     let mut state: FxHashMap<VarId, ClassState> = FxHashMap::default();
     let mut merges: Vec<(VarId, Vec<VarId>)> = Vec::new();
-    for b in cx.shape.rpo() {
+    for b in shape.rpo() {
         let block = f.block(*b);
         for phi in &block.phis {
             let inputs = phi.incoming.iter().map(|(_, w)| *w);
@@ -1953,7 +1988,7 @@ fn known_classes(cx: &GuardInputs<'_, '_>) -> Classes {
                 InstKind::Copy { dst, src } => merges.push((*dst, vec![*src])),
                 kind => {
                     if let Some(dst) = kind.dst() {
-                        let class = leaf_class(cx, dst, kind);
+                        let class = leaf(dst, kind);
                         state.insert(dst, class.map_or(ClassState::Mixed, ClassState::Exact));
                     }
                 }
@@ -2002,11 +2037,18 @@ fn known_classes(cx: &GuardInputs<'_, '_>) -> Classes {
 
 /// The class of the value `kind` defines (`v`), when it is exact.
 fn leaf_class(cx: &GuardInputs<'_, '_>, v: VarId, kind: &InstKind) -> Option<ConstClass> {
+    value_class(kind)
+        .or_else(|| constructed_class(cx, v, kind))
+        .or_else(|| cx.call_classes.get(&v).copied())
+}
+
+/// The class of the constant or display `kind` defines.
+fn value_class(kind: &InstKind) -> Option<ConstClass> {
     match kind {
         InstKind::Const { literal, .. } => Some(ConstArg::of_literal(literal)?.class),
         InstKind::AllocBuiltin { kind, .. } => ConstClass::of_builtin(*kind),
         InstKind::DictLiteral { .. } => Some(ConstClass::Dict),
-        kind => constructed_class(cx, v, kind),
+        _ => None,
     }
 }
 

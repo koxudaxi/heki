@@ -230,6 +230,10 @@ const BUF_READ_REBINDING: &str = "from io import BytesIO\nfrom urllib.request im
 const BUF_USE: &str = "from io import BytesIO\n\nfrom pkg.buf_read import read_any\n\n\nasync def load(data):\n    return read_any(BytesIO(data))\n";
 const BUF_DEFAULT_USE: &str =
     "from pkg.buf_read import read_any\n\n\nasync def load():\n    return read_any()\n";
+// A guard the class a function returns decides (`EFF101`): a function in another module returns
+// a string, then a tuple display, which decides the reader's `isinstance` test, then a string again.
+const RET_DEPS: &str = "def sources():\n    return \"https://example.com\"\n";
+const RET_USE: &str = "from urllib.request import urlopen\n\nfrom pkg.ret_deps import sources\n\n\ndef read_all(src):\n    if isinstance(src, (list, tuple)):\n        return list(src)\n    return urlopen(src).read()\n\n\nasync def load():\n    return read_all(sources())\n";
 
 // Contracts: private helpers writing / reading guarded attributes report themselves without
 // callers, nothing when only allowed functions call them, and at a non-allowed caller.
@@ -1337,6 +1341,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/buf_read.py", BUF_READ),
         ("pkg/buf_use.py", BUF_USE),
         ("pkg/buf_default_use.py", BUF_DEFAULT_USE),
+        ("pkg/ret_deps.py", RET_DEPS),
+        ("pkg/ret_use.py", RET_USE),
         ("pkg/guard_global.py", GUARD_GLOBAL),
         ("pkg/guard_global_use.py", GUARD_GLOBAL_USE),
         ("pkg/model.py", MODEL),
@@ -9096,6 +9102,7 @@ fn steps_initial_index() -> Vec<Step> {
         ("pkg/guard_conn_use.py", "EFF102"),
         ("pkg/buf_use.py", "EFF101"),
         ("pkg/buf_default_use.py", "EFF101"),
+        ("pkg/ret_use.py", "EFF101 [heuristic]"),
         ("pkg/guard_global_use.py", "EFF102"),
         ("pkg/fill.py", "MUT201"),
         ("pkg/fill_main.py", "MUT201"),
@@ -9593,6 +9600,19 @@ fn steps_guarded_effects() -> Vec<Step> {
             ("pkg/buf_use.py", "EFF101"),
             ("pkg/buf_default_use.py", "EFF101"),
         ]),
+        Step::new(
+            "a function in another file returns a tuple display, which decides the reader's `isinstance` test",
+            vec![save(
+                "pkg/ret_deps.py",
+                &RET_DEPS.replace("\"https://example.com\"", "(\"https://example.com\",)"),
+            )],
+        )
+        .absent(&[("pkg/ret_use.py", "EFF101 [heuristic]")]),
+        Step::new(
+            "the function returns a string again",
+            vec![save("pkg/ret_deps.py", RET_DEPS)],
+        )
+        .present(&[("pkg/ret_use.py", "EFF101 [heuristic]")]),
         Step::new(
             "a helper in another file keeps its connection in a module global",
             vec![save(
