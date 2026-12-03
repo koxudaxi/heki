@@ -135,7 +135,7 @@ mod tests {
             "C\tcfg.Store\tbuiltins.dict[builtins.str, builtins.int]\n",
             "F\tcfg.Store.flush\tm\tbuiltins.int\n",
             "F\tdateutil.parser.parse\tf\tbuiltins.str\n",
-            "F\tjson.loads\tf\tbuiltins.int\n",
+            "F\tjson.dumps\tf\tbuiltins.int\n",
         )));
         assert!(read.reads().is_empty());
         kb.environment = Some(std::sync::Arc::new(read));
@@ -148,7 +148,7 @@ mod tests {
         // Rows read for a bundled namespace answer for all of it.
         assert!(types.function("dateutil.parser.isoparse").is_none());
         // A standard-library name is never answered by an environment.
-        assert_eq!(types.layer("json.loads").1, TypeOrigin::Stdlib);
+        assert_eq!(types.layer("json.dumps").1, TypeOrigin::Stdlib);
         let script = LibraryTypes::of_module(&kb, "# /// script\n# ///\n");
         assert!(matches!(
             script.layer("dateutil.parser.isoparse").1,
@@ -160,7 +160,12 @@ mod tests {
         // Only a lookup the environment answers is recorded, whichever lookup makes it.
         let used = Cell::new(false);
         let recorded = module.recording(&used);
-        assert!(recorded.function("json.loads").is_some());
+        // The embedded standard library answers it (`builtins.str`), not the rows read.
+        assert!(
+            recorded
+                .function("json.dumps")
+                .is_some_and(|call| call.results().eq(["builtins.str"]))
+        );
         assert!(!used.get());
         assert!(recorded.declares("cfg.Store", "flush"));
         assert!(used.get());
