@@ -5635,13 +5635,13 @@ $ heki check --diff --include-size-dependent jobs.py
 @@ -1,13 +1,14 @@
  """Job queue."""
  
-+import collections
  import os
++from collections import deque as _deque
  
  
  def drain(count: int) -> int:
 -    queue: list[int] = []
-+    queue: collections.deque[int] = collections.deque([])
++    queue: _deque[int] = _deque([])
      for _ in range(count):
          queue.append(1)
      total = 0
@@ -5662,20 +5662,25 @@ Would fix 1 issue(s) in 1 file(s).
 - So does a variable the list reaches that is also bound to another object (`s = [...]` before
   `s = queue`, or a parameter `s`): a type checker gives the variable one type, which would
   not accept the deque.
-- `import collections` goes into the module's block of standard-library imports, in the order
-  that block follows: straight imports first, or sorted by module as with
+- `from collections import deque as _deque` goes into the module's block of standard-library
+  imports, in the order that block follows: straight imports first, or sorted by module as with
   `force-sort-within-sections`.
 - Without such a block, it starts one before the other imports. In a module without imports, it
   follows the docstring and `__future__` imports, with the blank lines isort expects.
 - It never goes above a shebang, an encoding declaration, or a `from __future__` import, and only
-  imports run before it, so the rewritten function cannot run before `collections` is bound.
+  imports run before it, so the rewritten function cannot run before `_deque` is bound.
+- The name starts with an underscore, so `from module import *` does not copy it into an
+  importer, and a module without `__all__` keeps the names its importers see. It is the first of
+  `_deque`, `_deque_1`, `_deque_2`, ... that no scope of the module uses, so the import never
+  replaces a name the module has. A function that declares the name itself (`_deque: object`)
+  keeps its report, which says to rewrite by hand.
 - A module whose body calls `dir()` without arguments (`__all__ = [n for n in dir() if ...]`)
-  gets no new import, since `collections` would be among the names it lists. The fix then needs
-  an import the module already has.
-- An existing `from collections import deque` or `import collections` is reused only when it runs
-  unconditionally (not under `if TYPE_CHECKING:`), nothing else binds or deletes the name (no
-  other store, no `del` in a function declaring it `global`, no star import that may rebind it),
-  and it names the standard library's module (not `from .collections import deque`).
+  gets no new import, since `_deque` would be among the names it lists. The fix then needs an
+  import the module already has.
+- An existing `from collections import deque` (under any name) or `import collections` is reused
+  only when it runs unconditionally (not under `if TYPE_CHECKING:`), nothing else binds or deletes
+  the name (no other store, no `del` in a function declaring it `global`, no star import that may
+  rebind it), and it names the standard library's module (not `from .collections import deque`).
 
 
 ---
