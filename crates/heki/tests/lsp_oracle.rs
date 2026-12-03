@@ -9363,10 +9363,12 @@ fn steps_guarded_effects() -> Vec<Step> {
             "the connection class keeps its connections in a dict by key",
             vec![save(
                 "pkg/guard_conn.py",
-                &GUARD_CONN.replace(
-                    "        self._sock = urlopen(\"https://example.com\")",
-                    "        if \"main\" not in self._socks:\n            self._socks[\"main\"] = urlopen(\"https://example.com\")",
-                ),
+                &GUARD_CONN
+                    .replace("        self._sock = None", "        self._socks = {}")
+                    .replace(
+                        "        self._sock = urlopen(\"https://example.com\")",
+                        "        if \"main\" not in self._socks:\n            self._socks[\"main\"] = urlopen(\"https://example.com\")",
+                    ),
             )],
         )
         .absent(&[("pkg/guard_conn_use.py", "EFF102")]),
