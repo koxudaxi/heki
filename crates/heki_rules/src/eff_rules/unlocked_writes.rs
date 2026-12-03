@@ -166,7 +166,38 @@ pub struct GuardedView {
     /// ([`Self::is_setup_only`]) and not kept, as most functions of a project with classes.
     setup_only: BTreeSet<FuncKey>,
     /// The guarded attributes of instances by name, each with the classes writing it.
-    by_attr: BTreeMap<String, Vec<String>>,
+    by_attr: BTreeMap<String, Lineage>,
+}
+
+/// The classes that hold something under one attribute name. Those related to another class
+/// (in its MRO, or holding it in theirs) are found from its MRO and an index of the MROs of the
+/// classes held, so an unrelated class is never read: an attribute name many unrelated classes
+/// share costs one MRO per class, not one per class and state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Lineage {
+    classes: BTreeSet<String>,
+    /// Each class in the MRO of one of `classes`, with those of `classes` whose MRO holds it.
+    below: BTreeMap<String, Vec<String>>,
+}
+
+impl Lineage {
+    fn new(decls: &ProjectDecls, classes: impl IntoIterator<Item = String>) -> Self {
+        let classes: BTreeSet<String> = classes.into_iter().collect();
+        let mut below: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for class in &classes {
+            for base in decls.mro_of(class) {
+                below.entry(base).or_default().push(class.clone());
+            }
+        }
+        Self { classes, below }
+    }
+
+    /// The classes of `self` in `mro`, the MRO of `class`, or holding `class` in theirs, sorted.
+    fn related(&self, class: &str, mro: &[String]) -> BTreeSet<&String> {
+        let bases = mro.iter().filter_map(|base| self.classes.get(base));
+        let subclasses = self.below.get(class).into_iter().flatten();
+        bases.chain(subclasses).collect()
+    }
 }
 
 /// Whether handing the function to a thread runs its body: a coroutine function or a generator
@@ -329,12 +360,15 @@ impl GuardedView {
             &entry_held,
             &steps,
         );
-        let mut by_attr: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut classes_of: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for state in guards.keys() {
             if let StateKey::Attr { class, attr } = state {
-                by_attr.entry(attr.clone()).or_default().push(class.clone());
+                classes_of.entry(attr).or_default().push(class.clone());
             }
         }
+        let by_attr: BTreeMap<String, Lineage> = (classes_of.into_iter())
+            .map(|(attr, classes)| (attr.to_owned(), Lineage::new(decls, classes)))
+            .collect();
         let holds = holds(index, decls, &by_attr, &guards);
         Self {
             guards,
@@ -504,10 +538,9 @@ impl GuardedView {
                 .flat_map(|(state, guards)| guards.iter().map(move |g| (state, g)))
                 .collect(),
             StateKey::Attr { class, attr } => {
-                let mro = decls.mro_of(class);
-                let related = |c: &String| mro.contains(c) || decls.mro_of(c).contains(class);
-                (self.by_attr.get(attr).into_iter().flatten())
-                    .filter(|c| related(c))
+                let related =
+                    (self.by_attr.get(attr)).map(|c| c.related(class, &decls.mro_of(class)));
+                (related.into_iter().flatten())
                     .flat_map(|c| {
                         let state = StateKey::Attr {
                             class: c.clone(),
@@ -522,18 +555,21 @@ impl GuardedView {
     }
 }
 
+/// The bindings of an attribute by the class of the method: whether it is a constructor, and
+/// whether every binding there is an object the method makes.
+type Bindings = BTreeMap<String, Vec<(bool, bool)>>;
+
 /// [`GuardedView::holds`]: for each guarded attribute of an instance, from the bindings the
 /// methods of its class, its bases, and its subclasses make through `self`
 /// ([`guarded::GuardFacts::self_stores`]), and the names the class bodies along its MRO bind.
 fn holds(
     index: &ProjectIndex,
     decls: &ProjectDecls,
-    by_attr: &BTreeMap<String, Vec<String>>,
+    by_attr: &BTreeMap<String, Lineage>,
     guards: &BTreeMap<StateKey, Vec<Guard>>,
 ) -> BTreeMap<StateKey, Holds> {
-    // Each guarded attribute's bindings: the class of the method, whether it is a constructor,
-    // and whether every binding there is an object the method makes.
-    let mut stores: FxHashMap<&str, Vec<(String, bool, bool)>> = FxHashMap::default();
+    // Each guarded attribute's bindings.
+    let mut stored: FxHashMap<&str, Bindings> = FxHashMap::default();
     for file in index.files.values() {
         for (key, s) in &file.functions {
             let Some(facts) = s.guarded.as_ref() else {
@@ -545,12 +581,16 @@ fn holds(
             for (attr, &made) in &facts.self_stores {
                 if let Some((attr, _)) = by_attr.get_key_value(attr) {
                     let class = format!("{}.{class}", key.module);
-                    (stores.entry(attr))
-                        .or_default()
-                        .push((class, is_constructor(key), made));
+                    (stored.entry(attr).or_default().entry(class).or_default())
+                        .push((is_constructor(key), made));
                 }
             }
         }
+    }
+    let mut stores = FxHashMap::default();
+    for (attr, by_class) in stored {
+        let lineage = Lineage::new(decls, by_class.keys().cloned());
+        stores.insert(attr, (by_class, lineage));
     }
     let mut out = BTreeMap::new();
     for state in guards.keys() {
@@ -558,9 +598,11 @@ fn holds(
             continue;
         };
         let mro = decls.mro_of(class);
-        let related = |c: &String| mro.contains(c) || decls.mro_of(c).contains(class);
-        let stores: Vec<_> = (stores.get(attr.as_str()).into_iter().flatten())
-            .filter(|(c, ..)| related(c))
+        let stores: Vec<(&String, bool, bool)> = (stores.get(attr.as_str()).into_iter())
+            .flat_map(|(by_class, lineage)| {
+                (lineage.related(class, &mro).into_iter())
+                    .flat_map(|c| by_class[c].iter().map(move |&(ctor, made)| (c, ctor, made)))
+            })
             .collect();
         let in_constructor =
             (stores.iter()).any(|(c, constructor, _)| *constructor && mro.contains(c));

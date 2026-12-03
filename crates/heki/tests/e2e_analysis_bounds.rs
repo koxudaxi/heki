@@ -6035,6 +6035,55 @@ fn guarded_writes_through_a_long_alias_chain_read_each_copy_root_once() {
     assert_eq!(reported, vec!["C.reset"; n]);
 }
 
+/// `n` classes with nothing in common, each building `self.items`, writing it on a thread holding
+/// its own lock, and writing it again with no lock.
+fn unrelated_classes_guarding_one_attribute(n: usize) -> Project {
+    let mut lines = vec!["import threading".to_owned()];
+    for i in 0..n {
+        lines.extend(
+            [
+                "",
+                "",
+                &format!("class C{i}:"),
+                "    def __init__(self):",
+                "        self._lock = threading.Lock()",
+                "        self.items = []",
+                "",
+                "    def start(self):",
+                "        threading.Thread(target=self._tick).start()",
+                "",
+                "    def _tick(self):",
+                "        with self._lock:",
+                "            self.items = self.items + [1]",
+                "",
+                "    def reset(self):",
+                "        self.items = []",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    let p = Project::new(&format!("bounds_unrelated_guarded_classes_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Thousands of classes guarding an attribute of the same name, none related to another: the
+/// classes a guarded state is related to are found from its MRO and from the classes holding it
+/// in theirs, never by reading the MRO of each class that guards the name. The walks count no
+/// steps for it, so the shape holds the reports and the walks around them.
+#[test]
+fn unrelated_classes_guarding_one_attribute_name_are_not_read_per_state() {
+    let n = 2_000;
+    let found = check_linear(n, unrelated_classes_guarding_one_attribute);
+    let reported: Vec<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF117")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    let expected: Vec<String> = (0..n).map(|i| format!("C{i}.reset")).collect();
+    assert_eq!(reported, expected);
+}
+
 /// A project selecting `EFF110` with the module `m` of `lines` after a coroutine `load` using a
 /// session one operation at a time.
 fn fanout_module(name: &str, lines: Vec<String>) -> Project {
