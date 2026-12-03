@@ -8,6 +8,168 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.16.0] - Unreleased
+
+### Breaking changes
+
+- Ratchet baselines have version 7: an entry of a contract rule names, in `contracts`, the contracts
+  its reports are of, each by its `name`, or by its position among the contracts of its kind when it
+  has none. `heki check --update-baseline` rewrites a version 5 or 6 file as version 7, and `heki
+  baseline upgrade` writes version 7. heki 0.15.0 and earlier cannot read version 7 and stop with
+  `the baseline has version 7; this heki reads versions 1 to 6`. The names are no part of an entry's
+  key: renaming or moving a contract makes no entry fail, and the next write names it again. An
+  `EFF201` target still starts with its effect boundary's name, so renaming an effect boundary
+  re-keys its `EFF201` entries, as before (#1182, #1009).
+- A file that does not parse or is not text in its encoding is a report of its own, `invalid-syntax`
+  (an exact error of no rule, the name Ruff and ty give a syntax error), in `heki check`, `heki
+  check --watch`, `--generate-prompt`, and the language server. The other files are checked as
+  before, and the run exits with 1 instead of 2. A Ratchet baseline records the report by its file,
+  so data kept broken on purpose passes after `heki init` or `--update-baseline`, and a module that
+  breaks later is a new report. `--update-baseline` keeps the other entries of such a file. Exit
+  code 2 stays for configuration, path, and read errors. The last line that counted these files and
+  named `heki init --exclude-unparseable` is gone: each report says how to exclude its file (#1197,
+  #1169).
+- `heki recommend`, `heki inspect`, and `heki dump-open-premises` name a file that does not parse or
+  decode by its `invalid-syntax` report on stderr, as `heki check` prints it, analyze the other
+  files, and exit as they do without that file (0 when nothing else fails), instead of exiting with
+  2. `heki inspect` on a function or module of such a file exits with 2 and says so (error kind
+  `invalid_syntax`) (#1207, #1191).
+- `heki init` no longer asks whether to run `heki recommend`: it adds the keys it proposes,
+  commented out, unless `--no-recommend` is given (#1197, #1175).
+- A test's store or patch now reaches every read of test code, not only calls through the name. That
+  covers a module or class body alias the test replaces, a `Final` constant it patches, a table it
+  changes in place (`api.HANDLERS["run"] = fake`), and what a method or a special method
+  (`__iter__`, `__getitem__`) replaced on its class gives. A test module without imports that
+  patches by a dotted name (`mocker.patch("pkg.api.run")`) counts too. A call in a test file through
+  such a read loses its exact report. Production code keeps its reports (#1190, #1013).
+- A call through a `Protocol` in production code no longer runs the classes of test modules that
+  implement it. A fake connection in the tests that calls `time.sleep` made `EFF101` report
+  production handlers that call through the protocol, with the test file as the cause. Production
+  code now sees only the implementations outside test modules, and a protocol only test classes
+  implement leaves the call unresolved, as it is without the tests. Test code still sees every
+  implementation. The value a protocol types in production code is no longer an instance of a test
+  class for the write and read contracts either (`MUT201`, `MUT203`). Reports that production code
+  owed to a test class go. A protocol that test classes had pushed past the limit of eight
+  implementers a call follows now follows its production implementers, so heuristic reports can
+  appear where the call was left unresolved (#1202, #1173).
+- A call or a property read through a base class in production code no longer runs the overrides of
+  subclasses that test modules define. A fake connection in the tests that derives from a production
+  class and calls `time.sleep` made `EFF101` report production handlers that call through the base,
+  with the test file as the cause. Production code now sees only the subclasses outside test
+  modules, and test code still sees every subclass. An exact report in production code is no longer
+  turned heuristic by a test subclass whose override does not wait (#1204, #1199).
+- A loop that goes round only after an `except` clause of its body took an exception, and whose
+  normal paths leave it (`return`, `break`), is a retry loop, as a loop paced by a sleep is:
+  `EFF102`, `EFF103`, `DATA101`, and the `OPT` rules that need a loop over data no longer report its
+  calls, also a query in its `while` test (`while conn.execute(...).fetchone() is not None: try: ...
+  except Conflict: continue` then `return`). A `while` loop, or a `for` loop whose body never reads
+  its target, counts. A `for` loop stepping through items, and a loop over data around the retry,
+  are still reported (#1194, #1174).
+- A rule named after the first word of a `# noqa:` list that is not a code or a rule name no longer
+  suppresses its reports: `# noqa: E501 see EFF101` leaves the `EFF101` report on the line, as Ruff
+  reads the comment. Before, every word after `noqa:` counted as a code (#1200, #1181).
+- The default `heki check --fix` applies fewer `OPT101` and `OPT102` rewrites. A list, dict, or set
+  that is the subject of a `match` class pattern (`case C():`) before the loop counts as handed to
+  other code, since the class's `__instancecheck__` receives it, and another name for the old object
+  that a `match` sequence pattern reads after the loop (`case []:`) counts as a use. The `OPT102`
+  set rewrite `s = s | t` to `s |= t` is left out when `s` is later compared with a set (`==`, `!=`)
+  or combined with one (`t | s`, `s & t`, `s - t`) whose elements are not all `int`, `str`, `bytes`,
+  `bool` or `float` values. These reports name the blocking obligation instead of offering a fix,
+  which makes them heuristic (shown with `--heuristic`). The alias case is not reported at all, as
+  the rewrite is disproved (#1188).
+- In a module that imports neither `deque` nor `collections` itself, the `OPT120` and `OPT121` fix
+  writes `_deque(...)` and `_deque[...]` after `from collections import deque as _deque`, where it
+  wrote `collections.deque(...)` after `import collections`. The alias is the first of `_deque`,
+  `_deque_1`, ... that the module does not use. A module that binds `collections` to something else
+  or twice, and a function with a parameter named `collections`, now get the fix, because the added
+  import does not use that name (#1209, #1180).
+- The language server checks every workspace folder as a project of its own, with the configuration
+  `heki check` finds when run in that folder, and follows folders the client adds or removes. The
+  warning that named the folders it did not check is gone, and `heki/stats` adds up the counters of
+  every folder (#1185, #1083).
+
+### Added
+
+- `heki baseline summary [BASELINE]` counts what a baseline allows per rule and per contract, exact
+  and heuristic sites apart, from the file alone. `--output-format json` writes one object (schema
+  `baseline-summary-1`) (#1182, #1009).
+- `heki rule --output-format json` gives each rule's `contract_kind`, the configuration table of the
+  contracts it reports for (`call-owners` for `MUT204`), and `null` for the other rules (#1182,
+  #1009).
+
+### Changed
+
+- A slow analysis of `heki check`, `heki snapshot`, `heki recommend`, and `heki init` shows a
+  spinner on stderr with what it does (`⠋ Analyzing 2,867 files`, `⠋ Searching contract
+  candidates`), once it has run for a second, when stderr is a terminal, `CI` is unset, and `TERM`
+  is not `dumb`. It is erased before anything else is printed, and never reaches stdout (#1197,
+  #1175).
+- `heki init` says where `target-version` comes from when `requires-python` allows an older Python
+  than heki supports (`# the oldest Python heki supports that requires-python allows (it starts at
+  3.10)`), or none it supports (#1197, #1170).
+- `heki recommend` and `heki init` say that naming a rule that runs already adds its heuristic
+  reports (`# adds the heuristic reports of EFF101 (on already)`), not the rule (#1197, #1171).
+- The count of heuristic reports not shown, in the note of `heki check`, `heki check --watch`,
+  `--generate-prompt`, and `heki recommend`, counts them as `--heuristic` prints them: the call
+  sites of one root cause folded into one report count once (#1197, #1172).
+- The text `heki init` writes speaks of contracts, not walls (#1197).
+- The language server and `heki check --watch` drop each file's parse as soon as its summary is made
+  while they load a workspace, so their peak memory is close to that of `heki check` (#1196, #1176).
+- The language server and `heki check --watch` no longer re-analyze a file whose text is the one its
+  facts already come from: a document opened after the load with its disk text, the save after the
+  debounced edit analyzed the same text, and a poll of a file rewritten unchanged only check the
+  file (#1184, #993).
+- `EFF117` takes "every call holds the lock" per class: a method of a base class that a subclass
+  always calls holding its lock is no longer reported against that subclass's locked writes because
+  a sibling subclass, which no class derives from together with it, calls the method without a lock.
+  A call on a receiver other than `self`, or one call on the subclass's instances without the lock,
+  still makes the write a report (#1195, #1177).
+- On the corpus of 378 projects, the default output of 0.16.0 holds 526 reports in 87 projects,
+  where 0.15.0 held 443 in 78. The 83 added reports are all `invalid-syntax` reports in 14 projects
+  that hold a file that does not parse or decode, which made 0.15.0 exit with code 2 (#1197). The
+  other 443 reports are the same in both versions. With every rule selected, the output holds 19,035
+  reports, 2,660 exact and 16,375 heuristic, where 0.15.0 held 18,919, 2,575 and 16,344. Apart from
+  the 83 `invalid-syntax` reports, 65 are added, 4 of them under another target than before, 32
+  removed, and 10 change their message or certainty. The 61 new detections are heuristic reports of
+  calls through a protocol or a base class that production code now follows, because the test
+  classes that had pushed it past the eight implementations a call follows no longer count (#1202,
+  #1204), 17 of them in one project. The 4 others are sites reported again under another target
+  (#1202, #1204), so `heki baseline upgrade` writes their baseline entries under the new key. The
+  removed reports are 12 in loops that only retry (#1194), 6 in test code (#1190), 2 of `EFF117`
+  (#1195), 7 of `EFF105` that a test class had caused (#1202), and 1 through a base class (#1204),
+  and the 4 sites reported again. Calls that were heuristic turn exact in 1 `EFF105` report (#1204).
+  The corpus has no contracts, so the contract changes above show only on projects that declare
+  them.
+
+### Fixed
+
+- Deleting the configuration file the language server loaded a workspace folder with now reloads
+  that folder with the configuration `heki check` finds there, for example a `pyproject.toml` above
+  it. Before, the server kept checking with the deleted file's settings (#1208, #1179).
+- The `OPT120` and `OPT121` fix (`--fix --include-size-dependent`) no longer adds a public
+  `collections` name to a module. In a module without `__all__`, `from module import *` bound that
+  `collections` in the importer and replaced the importer's own. The fix now adds `from collections
+  import deque as _deque` and writes `_deque(...)` and `_deque[...]`, and a star import skips a name
+  that starts with an underscore. An existing `from collections import deque` or `import
+  collections` is reused as before (#1209, #1180).
+- With `lint.report-unused-suppressions`, `heki check --fix` no longer turns a note after the codes
+  of a `# noqa:` comment into codes. `# noqa: F401, EFF101 kept for side effects` becomes `# noqa:
+  F401 kept for side effects`, not `# noqa: F401, kept, for, side, effects`. A `# noqa:` list ends
+  at the first word that is not a code, `*`, or a rule name, as in Ruff, and the note goes with the
+  comment when its last code is removed (#1200, #1181).
+- `heki check --fix` no longer changes what a program does in these cases, which an audit of every
+  rewrite reproduced on CPython 3.15: an alias read by `case []:` saw the list grow in place, a
+  metaclass `__instancecheck__` kept an object the fix then changed, `s == t` called the `__eq__` of
+  the elements of `t` in another order (and raised another exception first when one raised), `case
+  list():` failed to match a list the `OPT120` fix had made a `deque`, and `dir()` listed a name an
+  `OPT110`, `OPT111` or `OPT130` fix binds, or the `collections` import the `OPT120` / `OPT121` fix
+  adds to a module whose body calls `dir()`. The size-dependent fixes in those places keep their
+  report, which names `SideEffectFree(name)` or `DequeEquivalentOps`, or says to rewrite by hand
+  (#1188).
+- Closing a document while its last edit still waited for its analysis left the language server on
+  the text analyzed before. The file is now analyzed from the disk again, so its callers show what
+  `heki check` reports (#1184, #993).
+
 ## [0.15.0] - 2026-12-02
 
 ### Breaking changes
@@ -5101,6 +5263,7 @@ The first public preview.
 - Wheels for Linux (x86_64 and aarch64 with glibc, x86_64 with musl), macOS (arm64 and x86_64),
   and Windows (x86_64), and a source distribution.
 
+[0.16.0]: https://github.com/koxudaxi/heki/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/koxudaxi/heki/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/koxudaxi/heki/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/koxudaxi/heki/compare/v0.14.0...v0.14.1
