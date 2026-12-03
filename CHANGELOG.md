@@ -8,6 +8,115 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.18.0] - Unreleased
+
+### Breaking changes
+
+- A callee's test of a parameter's class (`isinstance`, `is None`) is now decided at a call whose
+  argument is what a project function returns, when every return of that function is a constant or
+  display of one class and no override in a subclass may run instead. Reports that only the other
+  branch reaches go away: `EFF106` no longer reports a lock held across I/O when the argument is
+  `self.requires()` returning a tuple, and the blocking-call and loop rules that read the same tests
+  follow the same branch (#1261, #1237).
+- `unlisted-attributes` never reports a class variable any more: a name the class body or the body
+  of a base annotates `ClassVar` (also through an alias of it, as `typing.ClassVar`, or bare), also
+  when a subclass binds the name again without the annotation. Its declaration in a `universe` class
+  or an inventoried class, a store of it (`Node.LIMIT = 4`), and a store of it on an object of
+  unknown class (`MUT205`) are no longer reported as an attribute no target names. A target that
+  names a class variable is judged as before (#1258, #1254).
+- With `universe`, a write of an attribute no target names on an object of a universe class (a
+  subclass included) is now reported whoever writes it. The contract's allowed writers, exempt
+  methods and decorators, allowed protocols, `own-receiver = "allow"` and `fresh-objects = "allow"`
+  allow writes of the targets only, so `self.added_later = 1` in an allowed writer is now a `MUT201`
+  report: `` `Node.store_op` writes `pkg.graph.Node.added_later` (by attribute), an attribute no
+  target names, of a class in the universe of `facts` ``. Such a report on a universe class now ends
+  "of a class in the universe of" the contract instead of "outside the write owners of" it, and with
+  `unlisted-attributes = "report"` a helper the class's initializer hands `self` to is judged as
+  with `"inventory"`. Writes on objects of unknown class (`MUT205`) are judged as before (#1258,
+  #1254).
+- The `self-type` key of `effect-boundaries` is removed. It was `lambda-parameters` with one entry:
+  write `self-type = "Parser"` as `lambda-parameters = ["Parser"]`. A configuration that still sets
+  `self-type`, in a contract table or in `[effect-boundaries-defaults]`, is a configuration error
+  whose help says so (#1264, #1010).
+- `EFF117` (heuristic) no longer pairs writes that cannot lose each other's update: items of a dict
+  under different constant keys (`self.stats["expired"] += 1` and `self.stats["leases"] += 1`), and
+  two stores of one constant in one place (`self._stopped = True` on both sides). A key heki cannot
+  tell, a method call such as `clear()`, a rebinding of the attribute, other constants, and a value
+  computed from the state stay reported (#1266, #1230, #1231).
+- `EFF117` (heuristic) sees a lock read with `getattr`, a constant name, and no default or a `None`
+  default as the lock the attribute holds (`lock = getattr(self, "_lock", None)`, then `with
+  lock:`), and a write holding it guards the state. `getattr(obj, "name", None)` now has the type of
+  the attribute where heki knows it, for every rule, so heuristic reports that rest on that type,
+  such as `EFF105`, can appear. An attribute heki cannot type gives what it gave before (#1266,
+  #1232).
+
+### Added
+
+- An effect-boundary `scopes` entry `MODULE:CALLABLE(PARAM)` names every function the calls of
+  `CALLABLE` in `MODULE` pass to its parameter `PARAM`, wherever the function is defined: a lambda,
+  a project function or method named directly, a bound method (every implementation it may run), a
+  `functools.partial` object of one, and the argument of a call of a function whose signature
+  returns its parameter's type with a type variable (`late(f)` with `def late(function: Callable[Q,
+  R]) -> Callable[Q, R]` selects `f`). Each selected function reports as a scope function in its own
+  file. `MODULE:CALLABLE(PARAM)<lambda>` keeps its meaning: the lambdas among them (#1262, #1010).
+- `unmatched-contract-entries` warns about such an entry when the module makes no such call, when no
+  call passes anything to the parameter, or when what the calls pass there is no function heki can
+  tie, which the warning counts (#1262, #1010).
+- A call-argument scope takes a row filter, `'MODULE:CALLABLE(PARAM, KEY="GLOB")'`: only the calls
+  whose argument for `KEY` (by keyword or at its position) is a string constant the glob matches, a
+  literal or a module-level name bound once to one, are kept, so each row of a table of calls can
+  have its own effect boundary. A call passing `KEY` any other value is not kept. `<lambda>` still
+  keeps the lambdas among the selected values (#1264, #1010).
+- `unmatched-contract-entries` warns about a filtered entry whose filter keeps no call, and judges
+  each alternative of a brace group by itself: `name="{a,missing}"` warns for `missing` (#1264,
+  #1010).
+- `inline-suppressions = "report"` in `[lint]` reports each comment that suppresses heki rules on
+  its line (`inline-suppression`, an error): every `# heki: ignore`, a bare `# noqa`, and a `#
+  noqa:` list that names a heki rule by its code or its name. `# noqa: E501` and other lists of
+  other tools' codes are not reported. The comment still suppresses what it names, and its help says
+  to move the exception to the baseline, which records these reports as it records other reports.
+  The default, `"allow"`, keeps today's behavior (#1260, #1255).
+- The language server does not offer the `# heki: ignore[CODE]` quick fix while
+  `inline-suppressions` is `"report"`, as the comment it writes would be a report (#1260, #1255).
+
+### Changed
+
+- `lambda-parameters` in `[effect-boundaries-defaults]` goes only to the boundaries whose `scopes`
+  hold a lambda or call-argument entry. It used to go to every boundary and made each one without
+  such a scope a configuration error. The key written in such a boundary itself stays an error
+  (#1264, #1010).
+- The Rule Precision page has round 5 of the measurement, on the build of 0.18.0 (main `0c1ec806`).
+  A round-4 sample whose report the new build no longer gives leaves the sample: 39 samples left, 35
+  of them false and 4 `EFF117` samples of class B, two writes of one constant, which the rule now
+  leaves alone by design. `EFF114`, `MUT112`, `EFF102`, `EFF117` and `MUT115` have smaller samples.
+  For `EFF101` and `EFF103`, whose new build adds 23% and 6% new reports, 10 added reports each were
+  judged too, and the share right, the real harm and the interval weigh the kept samples and the
+  added reports by their part of the reports. The 24 other rules keep their numbers. No rule crosses
+  the 10 % line of real harm that `heki recommend` and `heki init` use, so their proposals do not
+  change (#1275).
+- The Rule Precision page says that its measurements are of heuristic reports, and its table names
+  the column "Rule's tier" (#1270).
+- A heki badge for READMEs, and PyPI keywords people search for (#1273).
+- The docs site's home page has a title that names Python, and the site has `robots.txt` and
+  JSON-LD. A CI check of the site is fixed (#1274).
+- On the corpus of 378 projects, the default output of 0.18.0 holds 527 reports in 88 projects, the
+  same reports as 0.17.0. With every rule selected, the output holds 19,119 reports, 2,667 exact and
+  16,452 heuristic, where 0.17.0 held 19,120, 2,667 and 16,453. There are 19 added, 20 removed, and
+  7 that change their message or certainty, all heuristic. The added reports are 8 `EFF101`, 7
+  `EFF105` for a `getattr` read with a `None` default that now has the attribute's type (#1266), and
+  4 `EFF117` (#1266, two of them false, tracked in #1269). The removed reports are 14 of `EFF117`
+  (#1266), and 1 of `EFF101`, 2 of `EFF102` and 3 of `EFF103` that follow a decided `None` test
+  (#1261). The downstream project with contracts that each release is checked on gives the same
+  reports in both versions, so the contract changes above show only on projects that declare them.
+
+### Fixed
+
+- The footer of the text output no longer points a report of no rule to `heki rule`.
+  `unused-suppression`, `suppression-without-code`, `inline-suppression`, and
+  `exemption-without-reason` point to the section that lists their setting, which is also the
+  `helpUri` of their SARIF rule entry. Before, they printed `heki rule unused-suppression`, which is
+  not a rule, and the link of a rule page that does not exist (#1260, #1255).
+
 ## [0.17.0] - 2026-12-03
 
 ### Breaking changes
@@ -5405,6 +5514,7 @@ The first public preview.
 - Wheels for Linux (x86_64 and aarch64 with glibc, x86_64 with musl), macOS (arm64 and x86_64),
   and Windows (x86_64), and a source distribution.
 
+[0.18.0]: https://github.com/koxudaxi/heki/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/koxudaxi/heki/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/koxudaxi/heki/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/koxudaxi/heki/compare/v0.14.2...v0.15.0
