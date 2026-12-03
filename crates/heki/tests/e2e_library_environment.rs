@@ -774,3 +774,146 @@ fn show_names_the_declarations_that_are_stopped_or_replace_bundled_stubs() {
     );
     assert!(line("mylib").ends_with("mylib.pyi (module)"), "{out}");
 }
+
+/// A package of the environment declaring a function whose result is a blocking connection.
+const CONNECTS: &str = "import sqlite3\n\ndef connect() -> sqlite3.Connection: ...\n";
+
+/// A waiting call on the event loop, when `envlib.connect()` is typed: one `EFF101` report.
+const CALLS: &str =
+    "import envlib\n\n\nasync def rows() -> None:\n    envlib.connect().execute(\"select 1\")\n";
+
+/// The `(file, line)` of each `EFF101` report of `heki check` in `p`.
+fn blocking(p: &Project, extra: &[&str], vars: &[(&str, &Path)]) -> Vec<(String, u64)> {
+    let mut args = vec!["check", "--output-format", "json", "--select", "EFF101"];
+    args.extend_from_slice(extra);
+    let (code, out, err) = run_in(p, &args, vars);
+    assert!(code == 0 || code == 1, "{out}{err}");
+    let diags: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    let mut found: Vec<(String, u64)> = (diags.iter())
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            assert!(
+                message.contains("`sqlite3.Connection.execute`"),
+                "{message}"
+            );
+            let file = d["path"].as_str().unwrap().replace('\\', "/");
+            (file, d["line"].as_u64().unwrap())
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn at(file: &str, line: u64) -> (String, u64) {
+    (file.to_owned(), line)
+}
+
+#[test]
+fn calls_into_the_environment_are_typed_only_when_the_project_reads_it() {
+    let p = project("env_rows", OPT_IN);
+    venv(&p, ".venv", "");
+    // The package re-exports the function of its submodule.
+    p.write(
+        &format!(".venv/{SITE}/envlib/__init__.pyi"),
+        "from envlib.db import connect as connect\n",
+    )
+    .write(&format!(".venv/{SITE}/envlib/db.pyi"), CONNECTS)
+    .write("app.py", CALLS);
+    assert_eq!(blocking(&p, &[], &[]), vec![at("app.py", 5)]);
+    assert_eq!(blocking(&p, &["--no-discover-python"], &[]), vec![]);
+    let off = project("env_rows_off", "");
+    venv(&off, ".venv", "");
+    off.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), CONNECTS)
+        .write("app.py", CALLS);
+    assert_eq!(blocking(&off, &[], &[]), vec![]);
+    assert_eq!(
+        blocking(&off, &["--discover-python"], &[]),
+        vec![at("app.py", 5)]
+    );
+    // A stub package answers before the package, from any root.
+    p.write(
+        &format!(".venv/{SITE}/envlib-stubs/__init__.pyi"),
+        "def connect() -> int: ...\n",
+    );
+    assert_eq!(blocking(&p, &[], &[]), vec![]);
+    // A project module of the package's name is the module the import binds.
+    off.write("envlib/__init__.py", "def connect():\n    return 1\n");
+    assert_eq!(blocking(&off, &["--discover-python"], &[]), vec![]);
+}
+
+#[test]
+fn a_script_with_inline_metadata_is_typed_without_the_project_venv() {
+    let p = project("env_rows_script", OPT_IN);
+    let dot_venv = venv(&p, ".venv", "");
+    p.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), CONNECTS)
+        .write("app.py", CALLS)
+        .write(
+            "tool.py",
+            &format!("# /// script\n# dependencies = [\"envlib\"]\n# ///\n{CALLS}"),
+        );
+    assert_eq!(blocking(&p, &[], &[]), vec![at("app.py", 5)]);
+    // The environment the shell activated is the script's too, also when it is the `.venv`.
+    assert_eq!(
+        blocking(&p, &[], &[("VIRTUAL_ENV", &dot_venv)]),
+        vec![at("app.py", 5), at("tool.py", 8)]
+    );
+}
+
+#[test]
+fn standard_library_and_catalog_names_are_never_read_from_the_environment() {
+    let p = project("env_rows_stopped", OPT_IN);
+    venv(&p, ".venv", "");
+    let returns =
+        |name: &str| format!("import sqlite3\n\ndef {name}(x: str) -> sqlite3.Connection: ...\n");
+    p.write(&format!(".venv/{SITE}/json/__init__.pyi"), &returns("loads"))
+        .write(&format!(".venv/{SITE}/shlex-stubs/__init__.pyi"), &returns("quote"))
+        .write(&format!(".venv/{SITE}/pydantic/__init__.pyi"), &returns("connect"))
+        .write(&format!(".venv/{SITE}/envlib/__init__.pyi"), &returns("connect"))
+        .write(
+            "app.py",
+            "import json\nimport shlex\n\nimport envlib\nimport pydantic\n\n\nasync def rows() -> None:\n    json.loads(\"x\").execute(\"select 1\")\n    shlex.quote(\"x\").execute(\"select 1\")\n    pydantic.connect(\"x\").execute(\"select 1\")\n    envlib.connect(\"x\").execute(\"select 1\")\n",
+        );
+    assert_eq!(blocking(&p, &[], &[]), vec![at("app.py", 12)]);
+}
+
+/// A boundary that reports each call in `app` heki cannot resolve.
+const REPORTS_UNRESOLVED: &str = "[[tool.heki.effect-boundaries]]\nname = \"resolved\"\nscopes = [\"app.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Field.required\"]\nunresolved = \"report\"\n";
+
+/// The lines of `app.py` with a call the boundary reports heki cannot resolve.
+fn unresolved(p: &Project) -> Vec<u64> {
+    let (code, out, err) = run_in(p, &["check", "--output-format", "json"], &[]);
+    assert!(code == 0 || code == 1, "{out}{err}");
+    let diags: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    let mut lines: Vec<u64> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    lines.dedup();
+    lines
+}
+
+#[test]
+fn declarations_that_give_no_rows_still_replace_the_bundled_stubs() {
+    let p = project("env_rows_empty", &format!("{OPT_IN}\n{REPORTS_UNRESOLVED}"));
+    venv(&p, ".venv", "");
+    p.write(
+        "app.py",
+        "from dateutil import parser\n\n\ndef stamp(text: str) -> str:\n    return parser.isoparse(text).isoformat()\n",
+    );
+    assert_eq!(
+        unresolved(&p),
+        Vec::<u64>::new(),
+        "the bundled stubs answer"
+    );
+    p.write(&format!(".venv/{SITE}/dateutil-stubs/__init__.pyi"), "");
+    assert_eq!(unresolved(&p), vec![5], "an empty stub package");
+    p.write(
+        &format!(".venv/{SITE}/dateutil-stubs/__init__.pyi"),
+        "def isoparse(:\n",
+    );
+    assert_eq!(
+        unresolved(&p),
+        vec![5],
+        "a stub package that does not parse"
+    );
+}

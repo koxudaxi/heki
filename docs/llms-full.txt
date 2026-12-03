@@ -6576,8 +6576,9 @@ the installed release changed, and the changelog on GitHub lists every release.
 project root, or the folder `cache-dir`, `--cache-dir`, or `HEKI_CACHE_DIR` names (the command
 line first, then the environment variable, then the setting). A run whose files, configuration,
 rule selection, PATHS, working directory, Python environment of library types, and heki build are
-those of a stored result prints
-that result without analyzing the project again, byte for byte what the analysis prints. The
+those of a stored result, and whose environment still holds the declarations the stored result
+read (below), prints that result without analyzing the project again, byte for byte what the
+analysis prints. The
 baseline, `--touched`, `--fail-on`, `--output-format`, and `--color` act on the stored result, so
 they share it. A change to any analyzed file, the configuration, or heki analyzes the project
 again and replaces the result. A run reads the files and the configuration and looks the result
@@ -6754,9 +6755,10 @@ module-distributions = { cv2 = ["opencv-python-headless"], "google.cloud.storage
 ## Library types: `[tool.heki.library-types]`
 
 heki types the receivers of library calls from the declarations it ships: the standard library's
-and the bundled third-party stubs. This table connects the project's own Python environment.
-heki selects the environment and lists the `.pyi` declarations it holds
-(`heki library-types show`). The reports do not use them yet.
+and the bundled third-party stubs. This table connects the project's own Python environment: a
+call into one of its packages is typed from the `.pyi` declarations the package or its stub
+package holds, as a call into a bundled library is. `heki library-types show` lists the
+environment and those declarations.
 
 Without the table, heki reads no environment, whatever the shell has activated: `VIRTUAL_ENV` and
 a `.venv` directory change nothing.
@@ -6827,6 +6829,24 @@ is marked stopped: those are never read from an environment. A declaration of a 
 bundles stubs for (`dateutil`) is marked as replacing the bundled stubs. A file is read as heki
 reads every source, with the encoding its declaration names, and a file that cannot be read or
 decoded is an error (exit code 2).
+
+A package's declarations are read on the first lookup of a name under it, once per run: a
+package the project imports but never calls into is not read. The names they take from the
+standard library resolve through the standard library's declarations heki ships, and a name of
+another package of the environment is not followed. A module of the project with the package's
+name is what the import binds, and its own code answers. The declarations found for a name replace
+the bundled stubs of that name also when they give no rows: a `.pyi` file that is empty, does not
+parse or is not UTF-8 declares nothing for its module.
+
+The cache keeps, with a result, what the run read of the environment: for each name the run looked
+up, the `N-stubs`, `N` and `N.pyi` entries of each directory modules are found in, and for each
+package it read, the directories it listed and the bytes of each `.pyi` file it read. A change
+there analyzes the project again: a declaration file that changed, an entry added to or removed
+from a directory of a package read, or a stub package, package or `.pyi` module installed or
+removed under a name the run looked up. An install under a name the run never looked up does not,
+and neither does a module `N.py` alone, from which heki reads no declarations. A `.pth` file that
+adds a directory modules are found in changes the environment itself, and so the stored result
+taken ([The cache](https://heki.koxudaxi.dev/configuration/#the-cache)).
 
 ## Ecosystem knowledge: `[[tool.heki.ecosystem]]`
 

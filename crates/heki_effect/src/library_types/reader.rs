@@ -11,6 +11,7 @@ use heki_ast::raw_ast::{
     Expr, Number, Operator, ParameterWithDefault, Stmt, StmtClassDef, StmtFunctionDef,
 };
 use heki_ir::walk::{Answer, Budget, Visit, reach};
+use heki_kb::{EnvironmentReads, Seen};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -161,27 +162,83 @@ pub fn bundled_rows(stubs_dir: &Path, bundled: &[(&str, &str)]) -> Result<Read, 
 /// and from the other bundled namespaces resolve through the skeletons heki embeds
 /// (`kb/ecosystem/typeshed_skeletons.tsv`).
 pub fn bundled_rows_on_skeletons(stubs_dir: &Path, bundled: &[(&str, &str)]) -> Read {
-    let skeletons = read_skeletons(heki_kb::stubs::skeletons());
-    let modules: Vec<Module<'_>> = skeletons.iter().map(Skeleton::module).collect();
-    let bundled_key = |key: &str| {
-        bundled
-            .iter()
-            .any(|(namespace, _)| top_level(key) == *namespace)
-    };
-    let stdlib: Vec<&Module<'_>> = modules.iter().filter(|m| !bundled_key(&m.name)).collect();
-    let stdlib_names = canonical_names(&Stubs::new(stdlib));
+    let namespaces: Vec<&str> = bundled.iter().map(|(namespace, _)| *namespace).collect();
+    let background = Background::embedded(&namespaces);
     let mut read = Read::default();
     for &(namespace, distribution) in bundled {
-        let in_namespace = |key: &str| top_level(key) == namespace;
         let (parsed, found) =
             read_namespaces(stubs_dir, &[(namespace, distribution)], &mut read.notes);
-        let own = collect_all(&parsed);
-        let background: Vec<&Module<'_>> =
-            modules.iter().filter(|m| !in_namespace(&m.name)).collect();
-        let rows = rows_against(&background, &own, &found, &stdlib_names, in_namespace);
-        read.rows.extend(rows);
+        read.rows
+            .extend(background.rows_of(namespace, &parsed, &found));
     }
     read
+}
+
+/// The embedded skeletons (`kb/ecosystem/typeshed_skeletons.tsv`), decoded: what the names a
+/// library's stubs take from the standard library and from the bundled namespaces resolve
+/// through when the library is read at run time.
+#[derive(Debug)]
+pub struct Background {
+    skeletons: Vec<Skeleton>,
+    /// The spellings the standard library's rows use for its classes.
+    stdlib_names: HashMap<String, String>,
+}
+
+impl Background {
+    /// `bundled`: the namespaces of the bundled stubs, whose skeletons are no part of the
+    /// standard library.
+    pub fn embedded(bundled: &[&str]) -> Background {
+        let skeletons = read_skeletons(heki_kb::stubs::skeletons());
+        let stdlib: Vec<Module<'_>> = (skeletons.iter())
+            .filter(|s| !bundled.contains(&top_level(&s.name)))
+            .map(Skeleton::module)
+            .collect();
+        let stdlib_names = canonical_names(&Stubs::new(stdlib.iter().collect()));
+        Background {
+            skeletons,
+            stdlib_names,
+        }
+    }
+
+    /// The rows of `parsed`, the modules of `namespace` (`found` names every module found there,
+    /// also those that did not parse or read), against every other module of the background.
+    fn rows_of(&self, namespace: &str, parsed: &[Parsed], found: &HashSet<String>) -> Vec<String> {
+        let in_namespace = |key: &str| top_level(key) == namespace;
+        let others: Vec<Module<'_>> = (self.skeletons.iter())
+            .filter(|s| !in_namespace(&s.name))
+            .map(Skeleton::module)
+            .collect();
+        let others: Vec<&Module<'_>> = others.iter().collect();
+        let own = collect_all(parsed);
+        rows_against(&others, &own, found, &self.stdlib_names, in_namespace)
+    }
+}
+
+/// The rows of the top-level namespace `namespace` declared at `path` (a package directory, a
+/// stub package `N-stubs`, or a module `N.pyi`), read against `background`. `seen` gets each
+/// directory the reading listed and each file it read, as they were.
+pub fn namespace_rows(
+    background: &Background,
+    namespace: &str,
+    path: &Path,
+    seen: &mut EnvironmentReads,
+) -> Vec<String> {
+    let files = if path.is_dir() {
+        (module_files(path, Some(seen), |_| true).into_iter())
+            .map(|(name, file, is_package)| {
+                let name = match name.as_str() {
+                    "" => namespace.to_owned(),
+                    _ => format!("{namespace}.{name}"),
+                };
+                (name, file, is_package)
+            })
+            .collect()
+    } else {
+        vec![(namespace.to_owned(), path.to_path_buf(), false)]
+    };
+    let found = files.iter().map(|(name, ..)| name.clone()).collect();
+    let parsed = parse_all(files, &mut Vec::new(), Some(seen));
+    background.rows_of(namespace, &parsed, &found)
 }
 
 /// The modules of each `(namespace, distribution)` under `stubs/<distribution>/`, parsed, and
@@ -194,11 +251,11 @@ fn read_namespaces(
     let mut parsed = Vec::new();
     let mut found = HashSet::new();
     for (namespace, distribution) in bundled {
-        let files = module_files(&stubs_dir.join(distribution), |name| {
+        let files = module_files(&stubs_dir.join(distribution), None, |name| {
             top_level(name) == *namespace
         });
         found.extend(files.iter().map(|(name, ..)| name.clone()));
-        parsed.extend(parse_all(files, notes));
+        parsed.extend(parse_all(files, notes, None));
     }
     (parsed, found)
 }
@@ -258,8 +315,8 @@ fn read_stdlib(stdlib: &Path, notes: &mut Vec<String>) -> Result<Vec<Parsed>, St
     let text = std::fs::read_to_string(&versions_path)
         .map_err(|e| format!("{}: {e}", versions_path.display()))?;
     let versions = read_versions(&text);
-    let found = module_files(stdlib, |name| supported(&versions, name));
-    Ok(parse_all(found, notes))
+    let found = module_files(stdlib, None, |name| supported(&versions, name));
+    Ok(parse_all(found, notes, None))
 }
 
 fn read_versions(text: &str) -> HashMap<String, String> {
@@ -297,11 +354,17 @@ fn supported(versions: &HashMap<String, String>, name: &str) -> bool {
 }
 
 /// The stub modules under `root` (typeshed's `@tests` left out) whose names `keep` takes, in
-/// the order of their paths' components, one file per module.
-fn module_files(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<(String, PathBuf, bool)> {
+/// the order of their paths' components, one file per module. `listed`, when given, gets each
+/// directory as the listing the modules were found in saw it.
+fn module_files(
+    root: &Path,
+    mut listed: Option<&mut EnvironmentReads>,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<(String, PathBuf, bool)> {
     let mut paths = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
+        let mut names = Vec::new();
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -309,6 +372,10 @@ fn module_files(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<(String, PathBu
             } else if path.extension().is_some_and(|e| e == "pyi") && path.is_file() {
                 paths.push(path);
             }
+            names.push(entry.file_name());
+        }
+        if let Some(listed) = listed.as_deref_mut() {
+            listed.insert(dir, Seen::listing(names));
         }
     }
     let mut found: Vec<(Vec<String>, PathBuf)> = paths
@@ -347,10 +414,27 @@ fn module_files(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<(String, PathBu
         .collect()
 }
 
-fn parse_all(found: Vec<(String, PathBuf, bool)>, notes: &mut Vec<String>) -> Vec<Parsed> {
+/// The modules `found`, parsed. `seen`, when given, gets each file as the bytes parsed, also
+/// when they are not UTF-8.
+fn parse_all(
+    found: Vec<(String, PathBuf, bool)>,
+    notes: &mut Vec<String>,
+    mut seen: Option<&mut EnvironmentReads>,
+) -> Vec<Parsed> {
     let mut parsed = Vec::new();
     for (name, path, is_package) in found {
-        let text = match std::fs::read_to_string(&path) {
+        let read = std::fs::read(&path);
+        if let Some(seen) = seen.as_deref_mut() {
+            let now = read
+                .as_ref()
+                .map_or(Seen::Absent, |bytes| Seen::file(bytes));
+            seen.insert(path.clone(), now);
+        }
+        let decoded = read.and_then(|bytes| {
+            String::from_utf8(bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.utf8_error()))
+        });
+        let text = match decoded {
             Ok(text) => text,
             Err(e) => {
                 notes.push(format!("{}: {e}; no rows for `{name}`", path.display()));
@@ -377,7 +461,7 @@ fn parse_all(found: Vec<(String, PathBuf, bool)>, notes: &mut Vec<String>) -> Ve
 
 /// One module of the embedded skeletons (`scripts/build_typeshed_kb.py` gives the grammar), its
 /// expressions parsed.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Skeleton {
     name: String,
     bindings: HashMap<String, String>,

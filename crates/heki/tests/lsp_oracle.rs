@@ -15606,3 +15606,63 @@ fn each_workspace_folder_shows_what_heki_check_finds_there() {
     lsp.stop(true);
     assert!(out.is_empty(), "{}", out.join("\n"));
 }
+
+// ------------------------------------------------- library types of the Python environment
+
+// A call into a package of the project's Python environment is typed from its declarations, read
+// once per load: the server equals `heki check` as the calling module changes, and as a project
+// module of the package's name starts to answer for the import.
+const ENV_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n\n[tool.heki.library-types]\npython = \".venv\"\n";
+const ENV_CONNECTS: &str = "import sqlite3\n\ndef connect() -> sqlite3.Connection: ...\n";
+const ENV_CALLS: &str =
+    "import envlib\n\n\nasync def rows() -> None:\n    envlib.connect().execute(\"select 1\")\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_library_types_of_the_environment() {
+    let p = Project::new("lsp_oracle_environment");
+    p.write("pyproject.toml", ENV_CONFIG)
+        .write(
+            ".venv/pyvenv.cfg",
+            "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+        )
+        .write(
+            ".venv/lib/python3.12/site-packages/envlib/__init__.pyi",
+            ENV_CONNECTS,
+        );
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/app.py", ENV_CALLS.to_owned()),
+    ];
+    let mut s = Session::start_in(p, None, files, false, &[]);
+    let blocking: &[(&str, &str)] = &[("pkg/app.py", "EFF101 [heuristic]")];
+    let steps = [
+        Step::new("initial index", Vec::new()).present(blocking),
+        Step::new(
+            "the call goes to a name the package does not declare",
+            vec![save(
+                "pkg/app.py",
+                &ENV_CALLS.replace("connect()", "open_db()"),
+            )],
+        )
+        .absent(blocking),
+        Step::new(
+            "the declared call is back",
+            vec![save("pkg/app.py", ENV_CALLS)],
+        )
+        .present(blocking),
+        Step::new(
+            "a project module of the package's name answers for the import",
+            vec![Action::Write(
+                "envlib.py",
+                "def connect():\n    return 1\n".to_owned(),
+            )],
+        )
+        .absent(blocking),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
