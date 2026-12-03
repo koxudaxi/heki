@@ -851,6 +851,11 @@ struct DumpLibraryTypesArgs {
     /// Read `dir` as the standard library's stubs and print their rows.
     #[arg(long)]
     stdlib: bool,
+    /// Read each bundled namespace on its own, without typeshed's `stdlib/`, as heki reads a
+    /// library's stubs at run time: the names it takes from the standard library and from the
+    /// other bundled namespaces resolve through the skeletons heki embeds.
+    #[arg(long, conflicts_with = "stdlib")]
+    skeletons: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1072,7 +1077,11 @@ fn dump_library_types(args: &DumpLibraryTypesArgs) -> Result<ExitCode> {
         let bundled: Vec<(&str, &str)> = (kb.stubs().bundled().iter())
             .map(|s| (s.namespace, s.distribution))
             .collect();
-        reader::bundled_rows(&args.dir, &bundled)
+        if args.skeletons {
+            Ok(reader::bundled_rows_on_skeletons(&args.dir, &bundled))
+        } else {
+            reader::bundled_rows(&args.dir, &bundled)
+        }
     };
     let read = match read {
         Ok(read) => read,

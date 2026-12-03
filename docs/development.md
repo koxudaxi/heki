@@ -123,7 +123,8 @@ python3.15 tests/difftest/cached_result_counterexamples.py
 python3.15 tests/difftest/suppression_fix_counterexamples.py
 # Shapes the IR models (frames, bindings, paths); CPython 3.15 only (template strings, PEP 798)
 python3.15 tests/difftest/ir_counterexamples.py
-# The declaration reader against scripts/build_typeshed_kb.py on typeshed and the fixtures
+# The declaration reader against scripts/build_typeshed_kb.py on typeshed and the fixtures, and
+# each bundled namespace read alone against the embedded skeletons
 python3.15 tests/library_types/differential.py --heki target/debug/heki
 # The checked-in typeshed tables against the generator at its pinned typeshed revision
 python3.15 scripts/build_typeshed_kb.py --check
