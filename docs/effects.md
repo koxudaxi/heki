@@ -189,7 +189,7 @@ heki reports: `Registry.add` calls `app.m.Registry.size`, which takes `self._loc
 
 ### A write without the lock its other writes hold
 
-When one method changes a field holding a lock, every method that changes it needs the same lock. `EFF117` reports a write that holds none while another write of the same state holds a thread lock, and a thread heki resolves can run one of them. An update can be lost. Tier: heuristic, runs with `--heuristic` ([`EFF117`](rules/unlocked-write-of-guarded-state.md)).
+When one method changes a field holding a lock, every method that changes it needs the same lock. `EFF117` reports a write that holds none while another write of the same state holds a thread lock, and a thread heki resolves can run one of them while the other runs. Two writes that only the one thread of a start can run are not reported: a thread started once in a module body or a constructor, or one started after a test that the thread kept in an attribute is not alive (`if self._t is not None and self._t.is_alive(): return`). An update can be lost. Tier: heuristic, runs with `--heuristic` ([`EFF117`](rules/unlocked-write-of-guarded-state.md)).
 
 ```python
 import threading

@@ -1342,3 +1342,524 @@ fn a_write_before_the_start_in_a_method_defined_twice_stays_reported() {
         );
     }
 }
+
+/// Each class's thread entry `_work` writes `self.n` holding the lock and calls `_reset`, which
+/// writes it holding none: the two meet only when two threads of `_work` can run at once for
+/// one object, or `_reset` also runs on a main thread. Each row: the class, what its
+/// constructor adds, and its methods starting the thread.
+const ONE_THREAD: &[(&str, &str, &str)] = &[
+    (
+        "Alive",
+        "",
+        r#"    def start(self):
+        if self.is_running():
+            return
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+"#,
+    ),
+    (
+        "LocalTest",
+        "",
+        r#"    def start(self):
+        t = self._t
+        if t is None or not t.is_alive():
+            t = threading.Thread(target=self._work, daemon=True)
+            t.start()
+            self._t = t
+        return t
+"#,
+    ),
+    (
+        "Timer",
+        "",
+        r#"    def start(self):
+        if self._t and self._t.is_alive():
+            return
+        self._t = threading.Timer(1.0, self._work)
+        self._t.start()
+"#,
+    ),
+    (
+        "Built",
+        "        threading.Thread(target=self._work).start()\n",
+        "",
+    ),
+    (
+        "PerRequest",
+        "",
+        r#"    def handle(self, request):
+        threading.Thread(target=self._work).start()
+"#,
+    ),
+    (
+        "Below",
+        "",
+        r#"    def handle(self, request):
+        self._spawn()
+
+    def _spawn(self):
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+"#,
+    ),
+    (
+        "InLoop",
+        "",
+        r#"    def start(self):
+        if self.is_running():
+            return
+        for _ in range(4):
+            self._t = threading.Thread(target=self._work)
+            self._t.start()
+"#,
+    ),
+    (
+        "InComprehension",
+        "",
+        r#"    def start(self):
+        if self.is_running():
+            return
+        [threading.Thread(target=self._work).start() for _ in range(4)]
+"#,
+    ),
+    (
+        "StarterInLoop",
+        "",
+        r#"    def handle(self, requests):
+        for _ in requests:
+            self._spawn()
+
+    def _spawn(self):
+        threading.Thread(target=self._work).start()
+"#,
+    ),
+    (
+        "Submit",
+        "",
+        r#"    def start(self):
+        if self.is_running():
+            return
+        self._t = self._pool.submit(self._work)
+"#,
+    ),
+    (
+        "Map",
+        "",
+        r#"    def start(self):
+        list(self._pool.map(self._work_item, [1, 2]))
+
+    def _work_item(self, item):
+        self._work()
+"#,
+    ),
+    (
+        "ToThread",
+        "",
+        r#"    async def start(self):
+        await asyncio.to_thread(self._work)
+"#,
+    ),
+    (
+        "TwoEntries",
+        "",
+        r#"    def start(self):
+        if self.is_running():
+            return
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+        threading.Thread(target=self._other).start()
+
+    def _other(self):
+        self._reset()
+"#,
+    ),
+    (
+        "AfterStart",
+        "",
+        r#"    def start(self):
+        if self.is_running():
+            return
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+
+    def restart(self):
+        self.start()
+        self._reset()
+"#,
+    ),
+    (
+        "OtherAttr",
+        "        self._u = None\n",
+        r#"    def start(self):
+        if self._u is not None and self._u.is_alive():
+            return
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+"#,
+    ),
+    (
+        "NotTested",
+        "",
+        r#"    def start(self):
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+"#,
+    ),
+    (
+        "Overridden",
+        "",
+        r#"    def start(self):
+        if self.is_running():
+            return
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+"#,
+    ),
+    (
+        "Indirect",
+        "",
+        r#"    def start(self):
+        if self.running():
+            return
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+
+    def running(self):
+        return self.is_running()
+"#,
+    ),
+    (
+        "Unresolved",
+        "",
+        r#"    def start(self):
+        if self.ready():
+            return
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+"#,
+    ),
+    (
+        "BuiltAndTested",
+        "        threading.Thread(target=self._work).start()\n",
+        r#"    def start(self):
+        if self.is_running():
+            return
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+"#,
+    ),
+    (
+        "BothEdges",
+        "",
+        r#"    def start(self):
+        if self.is_running():
+            print("again")
+        self._t = threading.Thread(target=self._work)
+        self._t.start()
+"#,
+    ),
+];
+
+/// The module-level shapes: a thread started once in the module body and one a function
+/// starts after finding the thread a global holds not alive, each writing a global; a thread
+/// started from a method writing a global; `threading.Thread` subclasses whose `run` writes an
+/// attribute of the thread object, also runs when called by hand, or writes a global.
+const ONE_THREAD_MODULE: &str = r#"
+
+_mlock = threading.Lock()
+_ticks = 0
+
+
+def _tick():
+    global _ticks
+    with _mlock:
+        _ticks += 1
+    _clear_ticks()
+
+
+def _clear_ticks():
+    global _ticks
+    _ticks = 0
+
+
+threading.Thread(target=_tick).start()
+
+
+def _ping(n):
+    global _ticks
+    _ticks = 0
+    if n:
+        _pong(n - 1)
+
+
+def _pong(n):
+    _ping(n)
+
+_poll_thread = None
+_polls = 0
+
+
+def ensure_polling():
+    global _poll_thread
+    if _poll_thread is not None and _poll_thread.is_alive():
+        return
+    _poll_thread = threading.Thread(target=_poll)
+    _poll_thread.start()
+
+
+def _poll():
+    global _polls
+    with _mlock:
+        _polls += 1
+    _reset_polls()
+
+
+def _reset_polls():
+    global _polls
+    _polls = 0
+
+
+_total = 0
+
+
+class GlobalFromMethod:
+    def __init__(self):
+        self._t = None
+
+    def start(self):
+        if self._t is not None and self._t.is_alive():
+            return
+        self._t = threading.Thread(target=self._count)
+        self._t.start()
+
+    def _count(self):
+        global _total
+        with _mlock:
+            _total += 1
+        _clear_total()
+
+
+def _clear_total():
+    global _total
+    _total = 0
+
+
+class AlwaysStarts(Overridden):
+    def is_running(self):
+        return False
+
+
+class Worker(threading.Thread):
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self.n = 0
+
+    def run(self):
+        with self._lock:
+            self.n += 1
+        self._reset()
+
+    def _reset(self):
+        self.n = 0
+
+
+class DirectRun(threading.Thread):
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self.n = 0
+
+    def run(self):
+        with self._lock:
+            self.n += 1
+        self._reset()
+
+    def _reset(self):
+        self.n = 0
+
+    def again(self):
+        self.run()
+
+
+_runs = 0
+
+
+class GlobalRun(threading.Thread):
+    def run(self):
+        global _runs
+        with _mlock:
+            _runs += 1
+        self._clear()
+
+    def _clear(self):
+        global _runs
+        _runs = 0
+"#;
+
+fn one_thread_module() -> String {
+    let mut out = String::from(
+        "import asyncio\nimport threading\nfrom concurrent.futures import ThreadPoolExecutor\n",
+    );
+    for (class, init, methods) in ONE_THREAD {
+        out.push_str(&format!(
+            "\n\nclass {class}:\n    def __init__(self):\n        self._lock = threading.Lock()\n        \
+             self.n = 0\n        self._t = None\n        self._pool = ThreadPoolExecutor()\n{init}\n    \
+             def is_running(self):\n        return self._t is not None and self._t.is_alive()\n\n    \
+             def _work(self):\n        with self._lock:\n            self.n += 1\n        \
+             self._reset()\n\n    def _reset(self):\n        self.n = 0\n\n{methods}"
+        ));
+    }
+    out + ONE_THREAD_MODULE
+}
+
+/// An entry with at most one live thread for the state: a start that finds the thread it keeps
+/// not alive (by a test of its own or a method on `self` returning one), a start in a
+/// constructor or in a module body, and the `run` of a `threading.Thread` subclass for its own
+/// attribute. Two writes on that one thread never meet. A thread per call, a start one call
+/// below, in a loop or a comprehension, a starter called in a loop, pool and `to_thread`
+/// handoffs, two entries reaching the writer, a global written from threads started per
+/// object, a write after the start on the caller's thread, a test of another attribute, a test
+/// a subclass overrides to return false, a test through two calls or through a method heki
+/// does not resolve, a constructor start beside a tested one, no test, a start on both edges of
+/// the test, a `run` also called by hand, a `run` writing a global, and a write in a cycle no
+/// project code enters stay reported.
+#[test]
+fn an_entry_with_at_most_one_live_thread_is_not_reported_against_itself() {
+    let p = Project::new("eff117_one_thread");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/one.py", &one_thread_module());
+    // Python 3.11 makes a comprehension its own scope: the threads start inside it.
+    for version in ["py311", "py315"] {
+        let diags = diagnostics(&p, &["--select", "EFF117", "--target-version", version]);
+        let mut reported: Vec<_> = found(&diags).into_iter().map(|f| f.2).collect();
+        reported.sort();
+        assert_eq!(
+            reported,
+            [
+                "AfterStart._reset",
+                "Below._reset",
+                "BothEdges._reset",
+                "BuiltAndTested._reset",
+                "DirectRun._reset",
+                "GlobalRun._clear",
+                "InComprehension._reset",
+                "InLoop._reset",
+                "Indirect._reset",
+                "Map._reset",
+                "NotTested._reset",
+                "OtherAttr._reset",
+                "Overridden._reset",
+                "PerRequest._reset",
+                "StarterInLoop._reset",
+                "Submit._reset",
+                "ToThread._reset",
+                "TwoEntries._reset",
+                "Unresolved._reset",
+                "_clear_total",
+                "_ping",
+            ],
+            "{version}: {diags:#?}"
+        );
+    }
+}
+
+/// A scheduler that only the generation thread of its manager calls, both its unlocked writer
+/// and its locked one (directly, and through a helper), where the manager starts that thread
+/// only after a method of its own found the thread it keeps not alive. A start per request
+/// reaches that method, so the start is made many times, but never while the thread runs.
+const SCHEDULER: &str = r#"import threading
+
+
+class Scheduler:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.waiting = {}
+        self.tokens = 0
+
+    def add_waiting_request(self, rid, request):
+        self.waiting[rid] = request
+
+    def schedule_batch(self):
+        return self._infer_request_tokens()
+
+    def _infer_request_tokens(self):
+        self.tokens = len(self.waiting)
+        return self.tokens
+
+    def clear_cancelled_requests(self):
+        with self._lock:
+            self.waiting.clear()
+            self.tokens = 0
+
+
+class Manager:
+    def __init__(self):
+        self.scheduler = Scheduler()
+        self._generation_thread = None
+
+    def is_running(self):
+        return self._generation_thread is not None and self._generation_thread.is_alive()
+
+    def start(self):
+        if self.is_running():
+            return
+        self._generation_thread = threading.Thread(target=self._run_generation_loop)
+        self._generation_thread.start()
+
+    def _run_generation_loop(self):
+        while True:
+            self.scheduler.add_waiting_request(1, None)
+            self.scheduler.schedule_batch()
+            self.scheduler.clear_cancelled_requests()
+"#;
+
+const SERVING: &str = r#"from pkg.manager import Manager
+
+
+def init_cb(manager: Manager) -> None:
+    manager.start()
+
+
+def completion(manager: Manager) -> None:
+    init_cb(manager)
+
+
+def chat_completion(manager: Manager) -> None:
+    init_cb(manager)
+"#;
+
+/// The scheduler's writers run only on the manager's generation thread, which the manager
+/// starts only when the thread it keeps is not alive: not reported. Without that test, a
+/// request starts a second generation thread, and both writes are reported.
+#[test]
+fn writers_that_only_the_one_generation_thread_runs_are_not_reported() {
+    let p = Project::new("eff117_generation_thread");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/manager.py", SCHEDULER)
+        .write("pkg/serving.py", SERVING);
+    assert_eq!(found(&diagnostics(&p, SELECT)), vec![]);
+    p.write(
+        "pkg/manager.py",
+        &SCHEDULER.replace("        if self.is_running():\n            return\n", ""),
+    );
+    let target = |state: &str| format!("{state}->self._lock");
+    assert_eq!(
+        found(&diagnostics(&p, SELECT)),
+        vec![
+            d(
+                "pkg/manager.py",
+                line_of(SCHEDULER, "self.waiting[rid] = request"),
+                "Scheduler.add_waiting_request",
+                &target("self.waiting")
+            ),
+            d(
+                "pkg/manager.py",
+                line_of(SCHEDULER, "self.tokens = len(self.waiting)"),
+                "Scheduler._infer_request_tokens",
+                &target("self.tokens")
+            ),
+        ]
+    );
+}

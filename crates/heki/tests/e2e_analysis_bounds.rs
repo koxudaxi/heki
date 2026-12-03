@@ -12668,6 +12668,123 @@ fn threads_started_in_many_nested_scopes_walk_their_callees_once_per_scope() {
     assert!(reported.is_empty(), "{reported:#?}");
 }
 
+/// `n` thread entries, each started after a test that the thread a global holds is not alive,
+/// all reaching one chain of `n` helpers, the last writing a list holding a lock, which a root
+/// clears holding none.
+fn tested_starts_reaching_a_chain(n: usize) -> Project {
+    let mut lines: Vec<String> = [
+        "import threading",
+        "",
+        "_lock = threading.Lock()",
+        "_t = None",
+        "seen: list[int] = []",
+        "",
+        "",
+        "def running():",
+        "    return _t is not None and _t.is_alive()",
+        "",
+        "",
+        "def clear():",
+        "    seen.clear()",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def start_{i}():"),
+            "    global _t".to_owned(),
+            "    if running():".to_owned(),
+            "        return".to_owned(),
+            format!("    _t = threading.Thread(target=_entry_{i})"),
+            "    _t.start()".to_owned(),
+            String::new(),
+            String::new(),
+            format!("def _entry_{i}():"),
+            "    _step_0()".to_owned(),
+            String::new(),
+            String::new(),
+            format!("def _step_{i}():"),
+            format!("    _step_{}()", i + 1),
+        ]);
+    }
+    lines.extend(
+        [
+            "",
+            "",
+            &format!("def _step_{n}():"),
+            "    with _lock:",
+            "        seen.append(1)",
+        ]
+        .map(str::to_owned),
+    );
+    let p = Project::new(&format!("bounds_tested_starts_reaching_a_chain_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The threads that run each function only grow from no entry to one to many, so each helper
+/// of the chain is walked a bounded number of times however many entries reach it; each start
+/// reads its test once. The clear on the main thread meets the writer on the threads.
+#[test]
+fn tested_starts_reaching_a_chain_walk_each_helper_a_bounded_number_of_times() {
+    let found = check_linear(2_000, tested_starts_reaching_a_chain);
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF117")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["clear"]);
+}
+
+/// One function making `n` threads each in a branch nested in the previous one, each stored in
+/// a global after a test that the thread there is not alive.
+fn tested_starts_in_nested_branches(n: usize) -> Project {
+    let mut lines: Vec<String> = [
+        "import threading",
+        "",
+        "_lock = threading.Lock()",
+        "_t = None",
+        "seen: list[int] = []",
+        "",
+        "",
+        "def _work():",
+        "    with _lock:",
+        "        seen.append(1)",
+        "",
+        "",
+        "def start(flags):",
+        "    global _t",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 0..n {
+        let indent = "    ".repeat(i + 1);
+        lines.extend([
+            format!("{indent}if _t is None or not _t.is_alive():"),
+            format!("{indent}    _t = threading.Thread(target=_work)"),
+            format!("{indent}    _t.start()"),
+            format!("{indent}if flags[{i}]:"),
+        ]);
+    }
+    lines.push(format!("{}seen.clear()", "    ".repeat(n + 1)));
+    let p = Project::new(&format!("bounds_tested_starts_in_nested_branches_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Each start reads the branches above it for its test, within one budget for the function,
+/// so the reads stay proportional to the function however deep the branches nest.
+#[test]
+fn tested_starts_in_nested_branches_read_their_tests_within_the_function_budget() {
+    let found = check_linear(200, tested_starts_in_nested_branches);
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF117")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["start"]);
+}
+
 /// A project whose Python environment holds `n` packages, each declaring a function whose result
 /// is a blocking connection: the project imports all of them and calls into the first ten.
 fn environment_packages(p: &Project, n: usize) {

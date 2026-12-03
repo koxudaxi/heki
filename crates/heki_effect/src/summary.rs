@@ -1191,6 +1191,9 @@ struct Extractor<'a> {
     lock_held: OnceCell<FxHashSet<Position>>,
     /// Where the function certainly holds thread locks (`EFF117`, [`Self::thread_lock_points`]).
     thread_locks: OnceCell<guarded::LockPoints>,
+    /// The steps of the reads of the threads the function makes ([`guarded::one_thread`]),
+    /// shared by all of them.
+    one_thread_steps: OnceCell<Budget>,
     /// Where the function runs shielded from cancellation (`EFF118`, [`Self::shield_here`]).
     shields: OnceCell<cancellation::ShieldPoints>,
     /// The budget of the walks after the function's re-delivery checkpoints (`EFF118`, its own:
@@ -1699,6 +1702,7 @@ impl<'a> Extractor<'a> {
             takes_on_every_return: FxHashSet::default(),
             lock_held: OnceCell::new(),
             thread_locks: OnceCell::new(),
+            one_thread_steps: OnceCell::new(),
             shields: OnceCell::new(),
             redelivery_budget: OnceCell::new(),
             state_tests: OnceCell::new(),
@@ -9150,7 +9154,7 @@ impl<'a> Extractor<'a> {
                     });
                 }
                 if self.opt_in.unawaited_handoffs {
-                    self.unawaited_handoff(symbol, call);
+                    self.unawaited_handoff(bb, symbol, call);
                 }
                 self.handed_callable(bb, Handing::Api(symbol), call);
                 None
@@ -10084,7 +10088,7 @@ impl<'a> Extractor<'a> {
     /// awaiting what it returns (`OptInTables::unawaited_handoffs`): the callable the catalog
     /// names (`heki_kb::EffectiveEcosystemKb::unawaited_callable`), through a
     /// `functools.partial` object and a bound method. A class constructs an object instead.
-    fn unawaited_handoff(&mut self, symbol: &str, call: &Call<'_>) {
+    fn unawaited_handoff(&mut self, bb: BlockId, symbol: &str, call: &Call<'_>) {
         let catalog = self.cx.catalog(symbol);
         let Some(slot) = catalog.and_then(|entry| self.cx.kb.unawaited_callable(entry)) else {
             return;
@@ -10096,11 +10100,29 @@ impl<'a> Extractor<'a> {
         if self.class_called(target).is_some() {
             return;
         }
-        let (callee, _) = self.callable_callee(target);
+        let (callee, bound) = self.callable_callee(target);
         let complete = self.callable_targets_complete(target, &callee);
         let Callee::Project(callees, _) = callee else {
             return;
         };
+        let one_thread = (slot.one_thread && self.opt_in.guarded).then(|| {
+            let steps = (self.one_thread_steps)
+                .get_or_init(|| Budget::of_function("heki_effect::summary::one_thread", self.f));
+            let self_calls = |recv: VarId, method: &str| match self.method_callee(recv, method) {
+                Callee::Project(keys, _) => Some(keys).filter(|keys| !keys.is_empty()),
+                _ => None,
+            };
+            Box::new(guarded::one_thread(
+                self.cx,
+                self.shape,
+                &self.types,
+                bb,
+                call.dst,
+                bound,
+                &self_calls,
+                steps,
+            ))
+        });
         self.unawaited.push(UnawaitedHandoff {
             span: call.span,
             api: symbol.to_owned(),
@@ -10111,6 +10133,7 @@ impl<'a> Extractor<'a> {
                 catalog.is_none_or(|entry| self.offload_target(entry, call) != OffloadsTo::Process)
             }),
             complete,
+            one_thread,
         });
     }
 
@@ -10744,11 +10767,14 @@ impl<'a> Extractor<'a> {
     /// `EFF117`: the thread locks the function returns holding, and its writes of shared state
     /// made holding a named one.
     fn guarded_facts(&mut self) {
+        let returns_alive = guarded::returns_alive(self.cx, self.shape, &self.types, &self.live);
         let points = self.thread_lock_points();
-        if points.is_empty() {
+        if points.is_empty() && returns_alive.is_none() {
             return;
         }
-        let locked_writes: Vec<guarded::LockedWrite> =
+        let locked_writes: Vec<guarded::LockedWrite> = if points.is_empty() {
+            Vec::new()
+        } else {
             guarded::state_writes(self.cx, self.shape, &self.types, &self.live)
                 .into_iter()
                 .filter_map(|w| {
@@ -10762,10 +10788,12 @@ impl<'a> Extractor<'a> {
                         span: w.span,
                     })
                 })
-                .collect();
+                .collect()
+        };
         let facts = guarded::GuardFacts {
             returns_holding: points.returns_holding().clone(),
             locked_writes,
+            returns_alive,
         };
         if !facts.is_empty() {
             self.summary.guarded = Some(Box::new(facts));
