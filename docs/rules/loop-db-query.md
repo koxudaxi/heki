@@ -20,7 +20,7 @@ asyncio.to_thread(load, i)`, a function decorated with `@sync_to_async`, a `conc
 pool's `executor.submit(load, i)` in a loop and `executor.map(load, ids)`), including the getter of a property read in the loop and a generator iterated in
 the loop (its body runs where it is iterated, as for `EFF101`). A function a builtin calls once
 per item runs in a loop as long as the items (`sorted(users, key=lambda u: score(conn, u))`,
-`list(map(load, ids))`; see `EFF102` for the builtins and the items whose number the code fixes).
+`list(map(load, ids))`. See `EFF102` for the builtins and the items whose number the code fixes).
 
 It does not report reading the rows of a statement already executed (`cursor.fetchone()`),
 calls that only build a query (`session.query(User).filter(...)`, `QuerySet.filter(...)`,
@@ -34,11 +34,11 @@ tuple, the pieces `.split(";")` / `.splitlines()` cut a schema into), migration 
 (`upgrade` / `downgrade` functions, files under `migrations/` or `alembic/`), the ORM packages'
 own implementation, or loops whose size the code fixes when no data-sized loop is around them
 (`for ident in enumerate((1, 2), 1)`, `zip(order, ["m1", "m2"])`, a name bound to a small
-display; see `EFF102`).
+display. See `EFF102`).
 
 As for `EFF102`, a query that only runs while an attribute is unset, which the code then sets
 (`if self._columns is None: self._columns = cursor.execute(...)`), runs once per object and is
-not reported when the loop does not construct the object; so does one in a
+not reported when the loop does not construct the object. So does one in a
 `functools.cached_property` getter, and one behind a module global runs once per process. A
 query that only runs while a local variable the loop carries is unset or a first-iteration flag
 holds (`if first: cursor.execute(...); first = False`), or that every way on from leaves the
@@ -55,7 +55,7 @@ on every path on which it returns.
 Each step is established, not assumed:
 
 - the loop steps through items of such an origin, through wrappers that keep them (`sorted`,
-  `list`, `filter`, slices, dict views, the components of `enumerate` and `zip`); through `map`
+  `list`, `filter`, slices, dict views, the components of `enumerate` and `zip`). Through `map`
   or a comprehension's element only their number carries. The items a project function returns
   are those every `return` of it gives, read from its module's own code: the rows of a query it
   runs (also on a parameter annotated with the connection's class) or of another function of
@@ -67,14 +67,14 @@ Each step is established, not assumed:
   exact report, whatever the number: a constant range, a display, or rows whose number the query
   fixes (a `LIMIT` with a literal count at the end of its text, `fetchmany` of a constant, a
   `SELECT` of aggregates only without `GROUP BY`), in the loop or in the function returning
-  them;
+  them.
 - the call runs on every iteration that completes, exception edges included: an `except`
-  handler that `continue`s before it is an iteration without it;
+  handler that `continue`s before it is an iteration without it.
 - every implementation each call on the chain can run is followed and makes the next call on
-  every path on which it returns, as for `EFF101`;
+  every path on which it returns, as for `EFF101`.
 - the last call sends a statement on every call, as the ecosystem catalog describes it: not a
   `Session.get` the identity map may answer, a `flush()` / `commit()` that sends only pending
-  changes, or a Django query set's `count()` that may read its cache; DDL, bulk APIs, and calls
+  changes, or a Django query set's `count()` that may read its cache. DDL, bulk APIs, and calls
   that only build a query are left out.
 
 Every other report the rule finds is heuristic: items whose origin heki does not establish, a
@@ -106,7 +106,7 @@ Its premises:
   above).
 - **Every return**: each function on the chain has made the next call on every path on which it
   returns normally. Open in a heuristic report: one path that reaches the next call is enough,
-  and a branch heki cannot decide counts as taken; only the branches the caller's arguments
+  and a branch heki cannot decide counts as taken. Only the branches the caller's arguments
   switch off, and the cases listed above, are left out.
 - **Every implementation**: each call on the chain has as its targets every implementation it
   can run (assumptions R1, R2, and R5), each with the fact. Open in a heuristic report: through a

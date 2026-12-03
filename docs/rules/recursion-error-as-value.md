@@ -43,19 +43,19 @@ It does not report:
 - a clause after one that takes `RecursionError` first (`except RecursionError: raise`), or after
   one whose classes heki cannot tell: a name bound to a tuple of classes, or a class that is
   neither a builtin nor a class statement of the project (one of a dependency or of the standard
-  library may be `RuntimeError` itself, as `threading.ThreadError` is);
+  library may be `RuntimeError` itself, as `threading.ThreadError` is).
 - a clause that raises on some path (`if isinstance(error, RecursionError): raise`), or calls
   `sys.exit`, `os._exit`, `os.abort`, `exit`, `quit`, or a project function that returns on no
-  path (it raises on every path);
+  path (it raises on every path).
 - a CLI boundary: a clause that reports the error (`print(..., file=sys.stderr)`,
   `sys.stderr.write`, `traceback.print_exc()`, or a `logging` call with the exception:
   `logger.exception(...)`, `exc_info=...`, or the exception as an argument) and returns an
   integer constant, an exit status, on every `return` (a literal, or a module-level name bound
-  once to an integer);
+  once to an integer).
 - a `try` body whose calls reach no call cycle, or reach one only through a call heki cannot
   resolve, a coroutine only created, or a function run on another thread
   (`asyncio.to_thread`, `loop.run_in_executor`), and a cycle closed only through a method found
-  by its name;
+  by its name.
 - `except*` clauses, and a `RecursionError` that reaches the clause only through a `finally`
   body.
 

@@ -29,10 +29,10 @@ the caller binds to it: the caller's call is the write, once for each class the 
 (a protocol-typed one is the protocol and each implementation), against that class's targets.
 An invalidator counts when it is called directly, in each branch, or through
 calls (a helper that calls an invalidator on every path to its own return), also behind a
-boolean flag set after the write (`changed = True ... if changed: notify()`); one called before
+boolean flag set after the write (`changed = True ... if changed: notify()`). One called before
 the write does not count, nor an `async` invalidator that is not awaited. A call of a method
 announces the change when every implementation it may run does (the definition the receiver's
-class finds and the overrides of its subclasses; an `@abstractmethod` never runs): calling
+class finds and the overrides of its subclasses. An `@abstractmethod` never runs): calling
 `hook.done()` on a `Hook` whose own `done` does nothing announces nothing, whatever a subclass
 does.
 
@@ -40,15 +40,15 @@ It does not report:
 
 - a function named in `exempt-writers` (the owner's operations announce or batch the change
   themselves), or carrying a decorator `exempt-decorators` lists with a reason, nor calls from
-  one;
+  one.
 - writes to objects that did not exist before the call: the class's own initialization (an
-  initializer writing its own `self`, directly or through a helper it hands `self` to; an
+  initializer writing its own `self`, directly or through a helper it hands `self` to. An
   object reached through `self`'s attributes, such as a model it was given, existed before)
   and objects the function constructs or copies, which
-  nothing has derived facts from yet; objects it gets from a call are left alone too, since
-  heki cannot tell whether they are new;
+  nothing has derived facts from yet. Objects it gets from a call are left alone too, since
+  heki cannot tell whether they are new.
 - a function whose every caller announces the change after calling it (invalidation in bulk by
-  a caller, at any distance);
+  a caller, at any distance).
 - paths that leave the function by raising: exception edges are not followed and only normal
   returns count.
 
@@ -109,17 +109,17 @@ def narrow(store: GenerationStore, owner: DataModel, node: DataType, item: DataT
   (`with store.defer_refresh(): ...`) is not followed. List such deferred writers in
   `exempt-writers`, or call the invalidator.
 - A generator a function returns is iterated by its callers: its writes are not followed there.
-  A helper that announces the change counts when its body runs at its call; a generator may be
+  A helper that announces the change counts when its body runs at its call. A generator may be
   iterated only in part, so an invalidator inside one does not count.
 - Two different helpers that each announce the change on one branch are not combined (two
-  direct invalidator calls are); a helper counts when it announces the change on all of its own
+  direct invalidator calls are). A helper counts when it announces the change on all of its own
   paths.
 - A branch is read as two feasible paths unless its condition is a constant or a boolean flag
   the path sets (`changed = True` after the write, then `if changed: notify()`): a helper whose
   result says whether it wrote (`if model.unbind(names): notify()`) is not followed.
 - Callers heki cannot resolve (a function passed as a callable, a method of a class held in a
   variable) are not seen: a public function without visible callers announces its own changes
-  or is listed in `exempt-writers`, like a construction method; a private helper without
+  or is listed in `exempt-writers`, like a construction method. A private helper without
   visible callers is not checked.
 
 ## Fix safety
