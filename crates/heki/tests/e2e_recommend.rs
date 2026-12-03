@@ -680,8 +680,8 @@ fn the_count_of_files_left_out_stops_at_its_caps() {
     );
 }
 
-/// Reports of opt-in rules: `MUT106` and `EFF107` (bugs, not measured), `MUT107` (a bug whose
-/// measurement shows real harm below 10%), and the experimental `EFF110`.
+/// Reports of opt-in rules: `MUT106`, `EFF107`, and `MUT107` (bugs, measured with real harm above
+/// 10%), and the experimental `EFF110` (not measured).
 const OPT_IN: &str = "\
 import asyncio
 import threading
@@ -891,6 +891,56 @@ fn rules_worth_enabling_follow_the_policy() {
             .iter()
             .all(|r| r["code"] != "MUT103")
     );
+}
+
+/// `MUT118`'s reference report, a bug no measurement covers: the block enables it and says so.
+/// `MUT108` is measured with real harm below 10%: the block lists it and does not enable it.
+#[test]
+fn a_bug_not_measured_enters_the_block_and_a_harmless_one_does_not() {
+    let p = shop("recommend_measurement_policy");
+    p.write(
+        "app/sentinel.py",
+        "import copy\nfrom dataclasses import dataclass\n\nMISSING = object()\n\n\n\
+         @dataclass\nclass Field:\n    name: str\n    default: object = MISSING\n\n\n\
+         class Holder:\n    def __init__(self, field: Field) -> None:\n        self.field = field\n\n\n\
+         def has_default(item: Field) -> bool:\n    return item.default is not MISSING\n\n\n\
+         def isolated(holder: Holder) -> Holder:\n    return copy.deepcopy(holder)\n",
+    )
+    .write(
+        "app/frozen.py",
+        "from dataclasses import dataclass, field\n\n\n@dataclass(frozen=True)\nclass Config:\n    \
+         tags: list[str] = field(default_factory=list)\n\n\ndef build(config: Config) -> None:\n    \
+         config.tags.append(\"x\")\n",
+    );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let unmeasured = rule(&report, "MUT118");
+    assert_eq!(
+        (
+            &unmeasured["measurement"],
+            &unmeasured["in_block"],
+            &unmeasured["reason"],
+            &unmeasured["caveats"]
+        ),
+        (
+            &Value::Null,
+            &json!(true),
+            &json!("a bug, reported here"),
+            &json!(["not measured"])
+        )
+    );
+    let harmless = rule(&report, "MUT108");
+    assert_eq!(
+        (
+            &harmless["measurement"]["real_harm_percent"],
+            &harmless["in_block"],
+            &harmless["reason"]
+        ),
+        (&json!(2), &json!(false), &json!("real harm below 10%"))
+    );
+    let selected = report["config"]["lint"]["extend-select"]
+        .as_array()
+        .unwrap();
+    assert!(selected.contains(&json!("MUT118")) && !selected.contains(&json!("MUT108")));
 }
 
 #[test]

@@ -85,9 +85,15 @@ def test_the_tables_are_written_from_the_data() -> None:
     classed["holdout"]["harm"] = {"confirmed": 1, "plausible": 0, "benign": 30, "unclassified": 0}
     harm = build_docs.harm_table({"certifications": [certification(0, 0), classed]})
     assert harm.splitlines()[2:] == ["| `OPT110` | 0 / 2 / 230 / 8 | 1 / 0 / 30 / 0 |"]
-    rules = [{"code": "EFF102", "certainty": "heuristic"}]
+    rules = [{"code": "EFF102", "certainty": "heuristic", "experimental": None}]
     assert build_docs.measurements_table(precision, rules).splitlines()[2] == (
         "| `EFF102` | heuristic | round 3, 2026-11-21 | 50 | 0 / 2 / 25 / 23 | 54% | 40-67% | 4% |"
+    )
+    # A measured rule that is still experimental says so in its certainty cell.
+    rules = [{"code": "EFF102", "certainty": "heuristic", "experimental": {"reason": "Opt-in."}}]
+    assert build_docs.measurements_table(precision, rules).splitlines()[2] == (
+        "| `EFF102` | heuristic, experimental | round 3, 2026-11-21 | 50 | 0 / 2 / 25 / 23 "
+        "| 54% | 40-67% | 4% |"
     )
     assert build_docs.measured(MEASUREMENT) == (
         "Of 50 sampled reports (round 3, 2026-11-21), 54% were right about the code."
