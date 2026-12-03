@@ -16,7 +16,7 @@ use super::{
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
 use crate::types::{Args, Elem};
-use crate::{FuncKey, ModuleInput};
+use crate::{ConstClass, FuncKey, ModuleInput};
 use heki_ir::walk::{Answer, Budget, FnShape};
 use heki_ir::{
     BuiltinKind, FunctionKind, Inst, InstKind, IrFunction, ItemOrigins, ItemSource, Terminator,
@@ -57,6 +57,11 @@ pub struct ReturnFact {
     /// returns of them are those of the argument it binds to that parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passed: Option<PassedItems>,
+    /// The class of the value every return gives exactly, by its constants and displays
+    /// ([`crate::guards::agreed_class`]): a call gives an instance of that class and of no
+    /// subclass, which decides the callee's tests of the class of such an argument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<ConstClass>,
 }
 
 /// Items of a positional parameter that a function returns ([`ReturnFact::passed`]): `return
@@ -573,6 +578,7 @@ pub(super) fn record_return_facts(
     let mut candidates: FxHashMap<&str, Vec<Returns>> = FxHashMap::default();
     let mut ruled_out: Vec<&str> = Vec::new();
     let mut passed: FxHashMap<&str, Option<PassedItems>> = FxHashMap::default();
+    let mut classes: FxHashMap<&str, Option<ConstClass>> = FxHashMap::default();
     for f in input
         .ir
         .functions
@@ -592,6 +598,15 @@ pub(super) fn record_return_facts(
                 }
             })
             .or_insert(this);
+        let class = definition_class(decls, f);
+        classes
+            .entry(&f.qualname)
+            .and_modify(|agreed| {
+                if *agreed != class {
+                    *agreed = None;
+                }
+            })
+            .or_insert(class);
     }
     for q in ruled_out {
         candidates.remove(q);
@@ -600,6 +615,11 @@ pub(super) fn record_return_facts(
     for (qualname, items) in passed {
         if let Some(items) = items {
             decided.entry(qualname).or_default().passed = Some(items);
+        }
+    }
+    for (qualname, class) in classes {
+        if let Some(class) = class {
+            decided.entry(qualname).or_default().class = Some(class);
         }
     }
     // Written with the other facts once they are decided: what a call of a method gives depends
@@ -855,6 +875,15 @@ fn may_be_named(decls: &ModuleDecls, shape: &FnShape<'_>, v: VarId) -> bool {
         ) => true,
         _ => false,
     }
+}
+
+/// [`ReturnFact::class`] of one definition: calling a plain function gives what it returns (an
+/// `async def` gives a coroutine).
+fn definition_class(decls: &ModuleDecls, f: &IrFunction) -> Option<ConstClass> {
+    if f.kind != FunctionKind::Sync {
+        return None;
+    }
+    crate::guards::agreed_class(&FnShape::new(f), &returned_values(decls, f)?)
 }
 
 /// The value of every `return` of `f`, when calling it runs its body and gives what it returns
