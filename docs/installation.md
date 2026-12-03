@@ -52,7 +52,7 @@ $ heki rule --all
 - heki analyzes code written for Python 3.11 to 3.15.
 - It does not need a Python interpreter to run.
 - The version of the checked code comes from
-  [`target-version`](configuration.md#top-level-settings), or from `requires-python`; see
+  [`target-version`](configuration.md#top-level-settings), or from `requires-python`. See
   [Scope](scope.md#the-target-python-version) for what it changes.
 
 ## From source

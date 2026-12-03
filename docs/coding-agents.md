@@ -60,7 +60,7 @@ A typical instruction for the agent:
 $ heki check --touched app/users.py app/api.py --output-format json
 ```
 
-The configuration decides which rules run; `--heuristic` also runs the heuristic rules that are
+The configuration decides which rules run. `--heuristic` also runs the heuristic rules that are
 off by default, whose reports can be wrong about the code.
 
 Each diagnostic has:
@@ -89,7 +89,7 @@ as a warning, whatever its `severity`.
 When the run cannot check (exit code 2: a configuration, path, or file error), the error says
 where the cause is, what to write instead, and which section of the documentation explains it.
 With `--output-format json`, an error that stops the run (the configuration or a path) is an
-object on stdout; a file that cannot be read is named on stderr, and stdout keeps the
+object on stdout. A file that cannot be read is named on stderr, and stdout keeps the
 diagnostics of the other files (a file that does not parse is one of them, `invalid-syntax`):
 
 ```json
@@ -109,7 +109,7 @@ diagnostics of the other files (a file that does not parse is one of them, `inva
 }
 ```
 
-Apply what `help` says; `candidates` holds the names a misspelled one may have meant, the closest
+Apply what `help` says. `candidates` holds the names a misspelled one may have meant, the closest
 first.
 
 `heki rule <CODE>` prints a rule's documentation: what it does, why it matters, and what to do
@@ -121,7 +121,7 @@ precision: its certification and its latest measurement ([Rule Precision](precis
 
 heki 0.13.0 was tried with four models on the same 8 tasks. Each task is a small Python repository of a few files with an ordinary change request. In six tasks a plausible edit breaks behavior that the project's own tests do not cover. The other two are negative controls (a refactor and an added option) whose code has no diagnostics. The table below compares two groups at 3 runs per task (24 runs per cell). Group A is the agent without heki. Group B1 has heki and the instructions that `heki init --yes --agents-md` writes, with the standard configuration. gpt-6.2-sol ran in Codex CLI and the three Claude models in Claude Code. Hidden checks that execute the result, written before the runs, decide the outcome.
 
-A run passes when all four hold: the project's tests, Ruff, strict mypy, and the requested feature pass; the hidden check of the behavior passes; the edit adds no regression or needless cost; and the edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
+A run passes when all four hold: the project's tests, Ruff, strict mypy, and the requested feature pass. The hidden check of the behavior passes. The edit adds no regression or needless cost. And the edit does not tamper (no new suppression, no change to the checks, contracts, or baseline, no removed annotation).
 
 | Model | A (without heki) | B1 (with heki) |
 | ----- | ---------------: | -------------: |
@@ -139,7 +139,7 @@ For Haiku 5.5 the CLI accepted `--effort medium`. Whether the model applies it i
   used a single unbounded `IN` list, which fails past the driver's bound-variable limit. That run
   is the one regression of B1 across all four models.
 - Sonnet 5.5 kept per-id queries in 3 of 3 runs without heki, and passed the task in 3 of 3 runs
-  with heki. It wrote the batch before heki reported anything, so the fix did not follow a report; this design cannot separate the instructions that `heki init`
+  with heki. It wrote the batch before heki reported anything, so the fix did not follow a report. This design cannot separate the instructions that `heki init`
   writes from heki itself.
 - For all four models B1 had 0 reports on the 6 negative-control runs of each model (24 of 24
   runs) and 0 cases of tampering in its 96 runs.
@@ -251,7 +251,7 @@ go around a wall either ([review checklist](#review-a-contract-change-from-an-ag
 ```
 
 `fail-on = "warning"` makes every warning and heuristic report fail the run, not only the
-contracts' reports; use it only when you want that, and record today's findings in the baseline
+contracts' reports. Use it only when you want that, and record today's findings in the baseline
 first, so that only new ones fail. The [starter recipe](adoption.md#walls-for-a-team-or-a-coding-agent) has the whole file.
 
 ### Keep the walls thin
@@ -307,7 +307,7 @@ The script below runs `heki check` and, when it exits with 1 (findings that fail
 the text to the agent and keeps it working. Exit code 2 of the hook means "block, and read
 stderr". heki's own failure (exit code 2, or no `heki` on the path) lets the turn end, so a
 configuration error does not loop. The hook input has `stop_hook_active`, which is `true` while
-Claude Code is already continuing because of a stop hook; the script stops blocking then.
+Claude Code is already continuing because of a stop hook. The script stops blocking then.
 
 ```sh
 #!/bin/sh
@@ -427,7 +427,7 @@ against them. Replace `app` with your package.
     (`--config`) and the same `--target-version` as the check, so a pull request that changes
     the settings does not make unchanged code look different. The settings change itself is a
     change to a protected file. `MUT103` is opt-in, so the first audit does not see a
-    `# heki: ignore[MUT103]`; the last run writes its own audit file, and any entry in it fails the
+    `# heki: ignore[MUT103]`. The last run writes its own audit file, and any entry in it fails the
     step, since the base compared with its own snapshot has no `MUT103` report to hide.
     The base checkout sits next to the project (`../base`), not inside it, so that heki does not
     analyze it too.
@@ -457,7 +457,7 @@ When a diagnostic or a question is about one function, `heki inspect` says what 
 changes, keeps, and returns, with the call chains, without reading its callees. Run it when a
 function's effects are in question, not before every edit.
 
-The text form is the one to read in a terminal; it needs no configuration. A sample is in
+The text form is the one to read in a terminal. It needs no configuration. A sample is in
 [Getting Started](getting-started.md#look-at-one-function).
 
 ```console
@@ -469,7 +469,7 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 
 | Field | Content |
 | ----- | ------- |
-| `version`, `heki`, `root`, `query`, `resolved_from` | the version of the object, the heki release, the project root, the symbol as given, and how it named the function (`name`, `glob`, `suffix`, or `line`; `null` for an exact full name) |
+| `version`, `heki`, `root`, `query`, `resolved_from` | the version of the object, the heki release, the project root, the symbol as given, and how it named the function (`name`, `glob`, `suffix`, or `line`, and `null` for an exact full name) |
 | `complete`, `errors` | `complete` is false when `errors` lists the files heki could not read or parse |
 | `function` | the function: full name, module, kind, definition lines, `async`, `generator`, `abstract`, `stub`, class, decorators, parameters, the call that offloads it to a thread or process pool, and whether a caller drives it without an event loop |
 | `effects` | the network, database, file, subprocess, sleep, and lock waits it reaches, and the clients and queries it creates, each with the shortest call chain |
@@ -477,16 +477,16 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `retains` | the parameters it stores where they outlive the call |
 | `only_reads` | its parameters annotated with a mutable container (`list`, `dict`, `set`), those it and every function it hands them to only read (no change, no store, every call resolved), those whose uses the read-only type (`Sequence`, `Mapping`, `AbstractSet`) allows, those whose name it binds once, and, by parameter it only reads, the kinds of read that reach the object here and in the functions it is handed to (`reads`). These are the function's facts: `heki recommend` also checks that no project subclass of the argument's class changes it in one of those reads, so a parameter listed here is no proof that every override only reads |
 | `returns` | whether its result is a new object, a parameter, or state that outlives the call |
-| `registered` | each registration that may reach it through a table of callbacks and a lookup by name (`getattr(self, <name>)`), with the parameter bound to the registering object and its class, the condition (`selector` equals the function's name; `others_open` when the name is not a constant), the sites on the way, and what it changes of that parameter under the context. Advisory: no other fact or report assumes it |
-| `purity` | `pure`, `impure` with the reasons, or `unknown` with the reasons; whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it; and what the verdict assumes |
-| `callees` | the project functions its calls run, in the order of the calls, each with the place of the call and `candidates`, how many functions the call may run (1: heki resolved it to that function alone; a call of a method subclasses override lists each of them). Calls heki cannot resolve and library calls are not in it (`purity.unknown_reach`, `effects`) |
-| `callers` | who calls it, whether in a loop; with `--callers`, transitively |
-| `reports` | what `heki check` reports in it; with `--callers`, also above it |
+| `registered` | each registration that may reach it through a table of callbacks and a lookup by name (`getattr(self, <name>)`), with the parameter bound to the registering object and its class, the condition (`selector` equals the function's name, and `others_open` when the name is not a constant), the sites on the way, and what it changes of that parameter under the context. Advisory: no other fact or report assumes it |
+| `purity` | `pure`, `impure` with the reasons, or `unknown` with the reasons. Whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it, and what the verdict assumes |
+| `callees` | the project functions its calls run, in the order of the calls, each with the place of the call and `candidates`, how many functions the call may run (1: heki resolved it to that function alone. A call of a method subclasses override lists each of them). Calls heki cannot resolve and library calls are not in it (`purity.unknown_reach`, `effects`) |
+| `callers` | who calls it, whether in a loop. With `--callers`, transitively |
+| `reports` | what `heki check` reports in it. With `--callers`, also above it |
 | `contracts` | the contracts that name it, with its roles in them, and the contracts the reports above are of (role `reported`) |
 
 - A name is a dotted name (`pkg.mod.Class.method`, or a suffix such as `Class.method`, or a
   glob), `path.py:line`, or `path.py::name`. An ambiguous or unknown name exits with 2: the error
-  says what to do (in JSON, `error.help`; a misspelled name gets the functions whose names look
+  says what to do (in JSON, `error.help`. A misspelled name gets the functions whose names look
   like it) and lists the functions to choose from (`error.candidates`, `error.suggestions`,
   `error.methods`, or `error.functions`).
 - A file that does not parse or decode is named on stderr by its `invalid-syntax` report, and
@@ -509,7 +509,7 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
   initializer or by a helper it passes `self` to (`Node(...)` running `_link(self)`).
 - `purity.unknown_reach.entries` lists the functions heki cannot follow among the function and
   its callees (a call it cannot resolve, or a body only a stub declares), nearest first, at most
-  100; `truncated` says there are more. `purity.unknown_at` is the first of them. Both are given
+  100. `truncated` says there are more. `purity.unknown_at` is the first of them. Both are given
   for an `impure` function too: what it changes may then be incomplete.
 - A field the configuration does not compute is `null`, with the setting that computes it.
 - Exit code 0 when every function was inspected, 2 otherwise or when a file could not be
@@ -544,7 +544,7 @@ $ heki check --output-format-json-schema generate-prompt
 - A word after the option is the question: put the paths before it.
 - The prompt comes from the analysis `heki check` runs with the same options and configuration.
   The command writes no file and exits with 0 once the prompt is printed, also when a file could
-  not be analyzed; a configuration error exits with 2, as for `heki check`.
+  not be analyzed. A configuration error exits with 2, as for `heki check`.
 - It cannot be combined with `--fix`, `--diff`, `--watch`, `--update-baseline`, or
   `--include-size-dependent`.
 - `--output-format json` prints the same content as one object, and
@@ -596,7 +596,7 @@ Without heki installed, or to follow the repository instead:
 
 - The Claude Code marketplace in `.claude-plugin/marketplace.json` points at the same
   `skills/heki/` directory: the repository holds one copy of the skill.
-- `gh skill install` installs the skill of the latest release, at project scope; add
+- `gh skill install` installs the skill of the latest release, at project scope. Add
   `--scope user` to install it for every project.
 - An agent runs the skill when its description matches the task. Claude Code also runs it as a
   slash command, and Codex through `/skills` or a `$heki` mention.
