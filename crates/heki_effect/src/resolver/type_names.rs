@@ -9,7 +9,7 @@ use crate::ModuleInput;
 use crate::types::Ty;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BinOpKind, BuiltinKind, ConstLiteral, GlobalStores, InstKind, VarId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The most parts (names, attributes, subscripts, operands, constants) of a type expression
 /// [`type_expression_text`] spells: more than any type heki keeps has, a union of at most three
@@ -116,6 +116,36 @@ fn alias_value(
 /// `bound=views.ContextView`); anything else leaves the variable unbounded.
 fn type_var_type(shape: &FnShape<'_>, decls: &ModuleDecls, value: VarId) -> Option<(Ty, bool)> {
     let text = |var: VarId| type_expression_text(shape, var);
+    let (callee, args, kwargs) = typing_call(shape, decls, value)?;
+    if callee != "TypeVar" {
+        return None;
+    }
+    let bound = kwargs
+        .iter()
+        .find(|(k, _)| k.as_deref() == Some("bound"))
+        .map(|(_, v)| *v);
+    let texts: Vec<String> = match (bound, args.get(1..).unwrap_or_default()) {
+        (Some(bound), []) => vec![text(bound)?],
+        (None, constraints) if !constraints.is_empty() => constraints
+            .iter()
+            .map(|c| text(*c))
+            .collect::<Option<_>>()?,
+        _ => return None,
+    };
+    let parts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let ty = decls.union_annotation(&parts, &LocalNames::default())?;
+    Some((ty, parts.iter().any(|p| decls.admits_none(p))))
+}
+
+/// The name in `typing` or `typing_extensions` of the callable whose call makes `value`
+/// (`TypeVar` of `TypeVar("T")`), with the call's arguments.
+#[allow(clippy::type_complexity)]
+fn typing_call<'f>(
+    shape: &FnShape<'f>,
+    decls: &ModuleDecls,
+    value: VarId,
+) -> Option<(String, &'f [VarId], &'f [(Option<String>, VarId)])> {
+    let text = |var: VarId| type_expression_text(shape, var);
     let (callee, args, kwargs) = match &shape.inst(shape.copy_root(value))?.kind {
         InstKind::Call {
             callee_var: Some(c),
@@ -134,27 +164,33 @@ fn type_var_type(shape: &FnShape<'_>, decls: &ModuleDecls, value: VarId) -> Opti
         } => (format!("{}.{method}", text(*recv)?), args, kwargs),
         _ => return None,
     };
-    let is_type_var = decls
-        .resolve_dotted(&callee, false)
-        .is_some_and(|c| matches!(c.as_str(), "typing.TypeVar" | "typing_extensions.TypeVar"));
-    if !is_type_var {
-        return None;
+    let callee = decls.resolve_dotted(&callee, false)?;
+    let name =
+        (callee.strip_prefix("typing.")).or_else(|| callee.strip_prefix("typing_extensions."))?;
+    Some((name.to_owned(), args, kwargs))
+}
+
+/// The type variables of the module: the names its body binds once to a `TypeVar`, `ParamSpec`,
+/// or `TypeVarTuple` call, and the type parameters its definitions declare (`def f[T](...)`).
+pub(super) fn type_variables(input: &ModuleInput<'_>, decls: &ModuleDecls) -> FxHashSet<String> {
+    let mut out: FxHashSet<String> = input.ir.type_param_names.iter().cloned().collect();
+    // A star import, `exec`, or `globals()` may bind the names again.
+    let rebound = input.ir.constants.dynamic || input.ir.has_star_import;
+    let body = input.ir.function(input.ir.module_fn);
+    let stores = GlobalStores::of(&input.ir.functions);
+    let shape = FnShape::new(body);
+    for inst in body.blocks.iter().flat_map(|b| &b.insts) {
+        if let InstKind::StoreGlobal { name, value } = &inst.kind
+            && !rebound
+            && stores.once(name)
+            && typing_call(&shape, decls, *value).is_some_and(|(callee, _, _)| {
+                matches!(callee.as_str(), "TypeVar" | "ParamSpec" | "TypeVarTuple")
+            })
+        {
+            out.insert(name.clone());
+        }
     }
-    let bound = kwargs
-        .iter()
-        .find(|(k, _)| k.as_deref() == Some("bound"))
-        .map(|(_, v)| *v);
-    let texts: Vec<String> = match (bound, args.get(1..).unwrap_or_default()) {
-        (Some(bound), []) => vec![text(bound)?],
-        (None, constraints) if !constraints.is_empty() => constraints
-            .iter()
-            .map(|c| text(*c))
-            .collect::<Option<_>>()?,
-        _ => return None,
-    };
-    let parts: Vec<&str> = texts.iter().map(String::as_str).collect();
-    let ty = decls.union_annotation(&parts, &LocalNames::default())?;
-    Some((ty, parts.iter().any(|p| decls.admits_none(p))))
+    out
 }
 
 /// The text of the type expression `var` spells, as an annotation writes it: the text of a

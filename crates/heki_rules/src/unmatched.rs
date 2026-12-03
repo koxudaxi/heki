@@ -1202,8 +1202,7 @@ fn judge<'a>(
         && let Some(scope) = LambdaScope::parse(entry)
     {
         // A lambda scope naming no module is a configuration error of `EFF201`.
-        let selects = scope.is_none_or(|scope| selects_lambdas(cx, names, &scope));
-        return Ok((!selects).then(|| Missing::new("lambda".to_owned(), Vec::new())));
+        return Ok(scope.and_then(|scope| selects_nothing(cx, names, &scope)));
     }
     // A call target naming an attribute on any receiver names calls heki may bind to nothing;
     // a malformed one is a configuration error of the rule of its contract.
@@ -1284,6 +1283,32 @@ fn judge<'a>(
         _ => definition.names_no(),
     };
     Ok(Some(Missing::new(names_no.to_owned(), nearest)))
+}
+
+/// What the scope selects none of, when it selects nothing: a lambda for an entry ending in
+/// `<lambda>`, else a function or a lambda the calls of its module pass, saying how many values
+/// passed there heki cannot tie to a function
+/// ([`crate::eff_rules::passed_functions`]).
+fn selects_nothing(
+    cx: &CheckContext<'_>,
+    names: &ProjectNames<'_>,
+    scope: &LambdaScope,
+) -> Option<Missing> {
+    if selects_lambdas(cx, names, scope) {
+        return None;
+    }
+    if scope.passed_to.as_ref().is_none_or(|to| to.lambdas_only) {
+        return Some(Missing::new("lambda".to_owned(), Vec::new()));
+    }
+    let passed = crate::eff_rules::passed_functions(cx, scope);
+    if passed.iter().any(|p| !p.functions.is_empty()) {
+        return None;
+    }
+    let names_no = match passed.iter().map(|p| p.untied).sum::<u32>() {
+        0 => "function or lambda passed there".to_owned(),
+        untied => format!("function heki can tie to the values passed there ({untied} untied)"),
+    };
+    Some(Missing::new(names_no, Vec::new()))
 }
 
 /// Whether the lambda scope selects a lambda: one of its module, or one that the displays of the

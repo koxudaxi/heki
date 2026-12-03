@@ -38,7 +38,7 @@ import-probes = "report"
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)), and the functions the calls of a module pass to a parameter with `MODULE:CALLABLE(PARAM)` ([Scopes a call passes](#scopes-a-call-passes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `self-type` | none | The class of the first parameter of the lambdas the lambda scopes select, as their module names it (`Parser`) or by its full dotted name ([Lambda scopes](#lambda-scopes)). |
 | `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is ([Lambda scopes](#lambda-scopes)). |
@@ -257,7 +257,9 @@ defined in another module.
 `PassSpec` is named as the module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted
 name, and the call names it directly. A lambda bound to a local first counts when the call passes
 that local. The parentheses tell this form from `MODULE:VALUE:<lambda>`, so no entry of that
-form changes meaning. Other lambdas of the call (`run` below) are not in the scope:
+form changes meaning. `<lambda>` keeps the lambdas among the functions the calls pass there
+([Scopes a call passes](#scopes-a-call-passes)). Other lambdas of the call (`run` below) are not
+in the scope:
 
 ```toml
 [[tool.heki.effect-boundaries]]
@@ -323,6 +325,50 @@ A call through a subscripted project class (`PassSpec[Parser, State](...)`) pass
 the class as `PassSpec(...)` does, unless the project defines the subscript (a `__class_getitem__`
 of the class, or a metaclass), which may return another class. A subscript of anything else
 (`HANDLERS[kind](...)`) calls an item, which names no callable.
+
+### Scopes a call passes
+
+Without `<lambda>`, `pkg.passes:PassSpec(run)` names every function the calls of `PassSpec` in
+the module `pkg.passes` pass to its parameter `run`, found as for the lambda form (by keyword or
+by position, in a display, through `PassSpec[...]`):
+
+- a lambda, as `PassSpec(run)<lambda>` selects it;
+- a project function or method named directly (`run_pass`, `steps.run_pass`, `Steps.build`);
+- a bound method (`steps.build`): every implementation the class heki gives the receiver may run;
+- a `functools.partial` object of one of these;
+- the argument of a call of a project function whose signature returns its parameter's type,
+  written with a type variable of its module (`def late(function: Callable[Q, R]) ->
+  Callable[Q, R]`, `def keep(value: T) -> T`): `late(run_pass)` and, called through its module,
+  `model.late(run_pass)` select `run_pass`. heki reads the signature, not the wrapper's body, so
+  a wrapper typed this way that runs other code is read as passing its argument on, and the
+  effects of its own code stay outside the scope.
+
+A selected function is a scope function as an entry naming it would make it: its reports carry
+its own file and qualified name, wherever it is defined, and a class passed there (which the call
+constructs) is not selected. The functions and lambdas defined in it belong to its scope, as for
+a named scope, so a passed factory covers the callback it returns. `lambda-parameters` types the
+lambdas among them:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "run"
+scopes = ["pkg.passes:PassSpec(run)"]
+read-universe = ["Parser.*"]
+allow-reads = ["Parser.config"]
+```
+
+```python
+# pkg/passes.py
+PASSES = (
+    PassSpec("fact", run=steps.collect),  # EFF201 in pkg/steps.py, where `collect` reads `Parser.results`
+    PassSpec("late", late(steps.collect)),  # the same function, through an identity-typed wrapper
+)
+```
+
+An entry that selects no function matches nothing ([Entries that match
+nothing](governance.md#entries-that-match-nothing)): the module makes no such call, no call passes
+anything to the parameter, or what the calls pass there is no function heki can tie (an item of a
+table, a call's result), which the warning counts.
 
 ## `path-boundaries`
 

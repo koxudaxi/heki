@@ -95,6 +95,10 @@ type OriginRoots = Vec<(VarId, ownership::Part)>;
 /// returned that a function keeps ([`ReturnOrigins::ways`]).
 const MAX_RETURN_WAYS: usize = 8;
 
+/// The most calls of identity-typed functions around one passed function heki reads through
+/// (`late(late(f))`), the value itself included ([`Extractor::passed_function`]).
+const MAX_IDENTITY_WRAPPERS: usize = 8;
+
 /// Execution effects `EFF101` treats as blocking the event loop.
 pub const BLOCKING_EFFECTS: &[ExecEffectKind] = ExecEffectKind::BLOCKING;
 
@@ -222,6 +226,27 @@ pub(crate) fn summarize_module_seeded(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The arguments of the module's calls other than lambdas when a scope of an effect boundary
+/// selects the functions calls of the module pass ([`heki_env::PassedTo`] without
+/// `lambdas_only`): what each holds is resolved where the function making the call is
+/// summarized ([`Extractor::passed_function`]).
+fn passed_function_arguments(
+    input: &ModuleInput<'_>,
+    cx: &TypeCtx<'_>,
+    scopes: &[(heki_env::LambdaScope, Vec<String>)],
+) -> Vec<crate::lambdas::PassedArgument> {
+    let selects = scopes.iter().any(|(scope, _)| {
+        scope.module == input.module_name
+            && (scope.passed_to.as_ref()).is_some_and(|to| !to.lambdas_only)
+    });
+    if !selects {
+        return Vec::new();
+    }
+    let mut arguments = crate::lambdas::passed_arguments(input.ir, cx.project, cx.module, true);
+    arguments.retain(|a| a.lambda.is_none());
+    arguments
+}
+
 fn extract_module(
     input: &ModuleInput<'_>,
     decls: &ProjectDecls,
@@ -260,6 +285,28 @@ fn extract_module(
             file.opt_in_tables_mut().lambda_parameters = parameters;
         }
     }
+    let mut arguments: FxHashMap<FunctionId, Vec<crate::lambdas::PassedArgument>> =
+        FxHashMap::default();
+    for argument in passed_function_arguments(input, &cx, lambda_scopes) {
+        arguments.entry(argument.caller).or_default().push(argument);
+    }
+    let passed_values = |id: FunctionId| -> Vec<VarId> {
+        (arguments.get(&id).into_iter().flatten())
+            .map(|a| a.value)
+            .collect()
+    };
+    let record_passed = |file: &mut FileSummary, id: FunctionId, found: Vec<_>| {
+        for (argument, functions) in arguments.get(&id).into_iter().flatten().zip(found) {
+            let entry = crate::lambdas::passed_entry(&argument.callee, &argument.param);
+            let passed = (file.opt_in_tables_mut().passed_functions)
+                .entry(entry)
+                .or_default();
+            match functions {
+                Some(functions) => passed.functions.extend(functions),
+                None => passed.untied = passed.untied.saturating_add(1),
+            }
+        }
+    };
     // `typing.overload` signatures are replaced by the implementation when it is defined: only
     // the implementation runs.
     let implemented: FxHashSet<&str> = input
@@ -314,6 +361,7 @@ fn extract_module(
             imports: by_name,
             loads_dynamically: function_loads_dynamically,
             mut unawaited,
+            passed_functions,
             fresh_return,
             mut class_runs,
         } = Extractor::new(
@@ -326,7 +374,9 @@ fn extract_module(
             &cell_aliases,
         )
         .with_decorated_roles(decorated)
+        .with_passed_values(passed_values(f.id))
         .run();
+        record_passed(&mut file, f.id, passed_functions);
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
         loads_dynamically |= function_loads_dynamically;
@@ -351,6 +401,7 @@ fn extract_module(
                 });
             }
             let ran = class_runs.get(&body.id).copied().unwrap_or_default();
+            let body_id = body.id;
             let body = FnShape::new(body);
             let facts = Extractor::new(
                 &body,
@@ -361,7 +412,9 @@ fn extract_module(
                 opt_in,
                 &cell_aliases,
             )
+            .with_passed_values(passed_values(body_id))
             .run();
+            record_passed(&mut file, body_id, facts.passed_functions);
             absorb_class_body(&mut summary, facts.summary, &key, ran);
             external.extend(facts.external);
             blind.extend(facts.blind);
@@ -1103,6 +1156,8 @@ struct Extracted {
     loads_dynamically: bool,
     /// [`FileSummary::unawaited_handoffs`].
     unawaited: Vec<UnawaitedHandoff>,
+    /// What calling each of [`Extractor::passed_values`] runs ([`Extractor::passed_function`]).
+    passed_functions: Vec<Option<Vec<FuncKey>>>,
     /// The local fact of [`crate::OptInTables::fresh_returns`].
     fresh_return: Option<fresh::FreshReturn>,
     /// [`Extractor::class_runs`].
@@ -1384,6 +1439,9 @@ struct Extractor<'a> {
     /// they return (`OptInTables::unawaited_handoffs`), with
     /// [`OptInFacts::unawaited_handoffs`].
     unawaited: Vec<UnawaitedHandoff>,
+    /// The arguments of the function's calls whose functions a scope of an effect boundary
+    /// selects ([`Extracted::passed_functions`]).
+    passed_values: Vec<VarId>,
 }
 
 /// A key of a container as [`Extractor::key_present`] compares keys: the same variable through
@@ -1612,6 +1670,13 @@ impl<'a> Extractor<'a> {
         self
     }
 
+    /// The extractor, resolving the functions the arguments `values` of the function's calls
+    /// hold ([`Extracted::passed_functions`]).
+    fn with_passed_values(mut self, values: Vec<VarId>) -> Self {
+        self.passed_values = values;
+        self
+    }
+
     fn new(
         shape: &'a FnShape<'a>,
         key: &'a FuncKey,
@@ -1789,6 +1854,7 @@ impl<'a> Extractor<'a> {
             loads_dynamically: false,
             import_handlers: OnceCell::new(),
             unawaited: Vec::new(),
+            passed_values: Vec::new(),
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects()) && !f.params.is_empty();
@@ -3840,6 +3906,9 @@ impl<'a> Extractor<'a> {
             }
         });
         let cells = self.own_cell_aliases();
+        let passed_functions = (self.passed_values.iter())
+            .map(|v| self.passed_function(*v))
+            .collect();
         Extracted {
             summary: self.summary,
             sites: self.sites,
@@ -3854,9 +3923,57 @@ impl<'a> Extractor<'a> {
             imports: self.imports,
             loads_dynamically: self.loads_dynamically,
             unawaited: self.unawaited,
+            passed_functions,
             fresh_return,
             class_runs: self.class_runs,
         }
+    }
+
+    /// The functions calling the value `v` runs, when heki can tie it to functions: a project
+    /// function or method named directly, a bound method (every implementation it may run), a
+    /// `functools.partial` object of one, or the argument a call of an identity-typed function
+    /// passes on (`late(f)`: [`crate::resolver::ProjectDecls::identity_typed`]). None for a class,
+    /// whose call constructs an object, and for any other value.
+    fn passed_function(&self, v: VarId) -> Option<Vec<FuncKey>> {
+        let wrapped = std::iter::successors(Some(v), |&v| self.identity_wrapped(v));
+        let v = wrapped.take(MAX_IDENTITY_WRAPPERS).last()?;
+        let target = self.partial(v).map_or(v, |p| p.callable);
+        if self.class_called(target).is_some() {
+            return None;
+        }
+        match self.callable_callee(target).0 {
+            Callee::Project(keys, _) if !keys.is_empty() => Some(keys),
+            _ => None,
+        }
+    }
+
+    /// The argument of the call making `v` when its callee is one identity-typed project function
+    /// and the call passes it one argument: a function called by name (`late(f)`) or through its
+    /// module (`model.late(f)`, [`Self::callee_of`]).
+    fn identity_wrapped(&self, v: VarId) -> Option<VarId> {
+        let kind = &self.defs.get(&self.shape.copy_root(v))?.kind;
+        let (InstKind::Call {
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        }
+        | InstKind::MethodCall {
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        }) = kind
+        else {
+            return None;
+        };
+        let argument = match (args.as_slice(), kwargs.as_slice()) {
+            ([argument], []) | ([], [(Some(_), argument)]) => *argument,
+            _ => return None,
+        };
+        let identity = matches!(self.callee_of(kind), Callee::Project(keys, _)
+            if keys.len() == 1 && self.cx.project.identity_typed(&keys[0]));
+        identity.then_some(argument)
     }
 
     /// The instructions that may remove or replace a value kept in some object's `__dict__`

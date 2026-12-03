@@ -2016,6 +2016,10 @@ pub struct SparseDecls {
     /// methods with a candidate's).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub method_signature_classes: Box<[SignatureClasses]>,
+    /// The module functions whose signature returns the type of their one parameter
+    /// ([`identity_annotation`]), sorted by qualname ([`ProjectDecls::identity_typed`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub identity_typed: Box<[Box<str>]>,
 }
 
 /// The classes the annotations of one method name ([`SparseDecls::method_signature_classes`]):
@@ -7962,6 +7966,18 @@ impl ProjectDecls {
             .map(Box::as_ref)
     }
 
+    /// Whether the signature of the function `key` returns the type of its one parameter
+    /// ([`SparseDecls::identity_typed`]): heki reads a call of it as passing on its argument.
+    pub fn identity_typed(&self, key: &FuncKey) -> bool {
+        (self.module(&key.module))
+            .and_then(|m| m.sparse.as_deref())
+            .is_some_and(|s| {
+                (s.identity_typed
+                    .binary_search(&key.qualname.as_str().into()))
+                .is_ok()
+            })
+    }
+
     /// What the attribute `attr` of the instance `obj` holds when the class annotates it with a
     /// type parameter (`obj: T` in `class Site(Generic[T])`) and the instance's annotation gives
     /// the argument at its position (`Site[Schema]`, [`Args::TypeArgs`]).
@@ -10373,6 +10389,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         .collect();
     // The `Callable[[A, B], R]` parameters of the last definition of each name, as its decl.
     let mut callable_params: BTreeMap<&str, Vec<CallableAnnotation>> = BTreeMap::new();
+    let type_variables = std::cell::OnceCell::new();
+    // Whether the last definition of each name is identity-typed, as its decl.
+    let mut identity: BTreeMap<&str, bool> = BTreeMap::new();
     // The classes the annotations of each method name, `None` once two definitions differ.
     let mut signature_classes: BTreeMap<&str, Option<SignatureClasses>> = BTreeMap::new();
     for f in &input.ir.functions {
@@ -10458,6 +10477,13 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
         callable_params.insert(&f.qualname, callable_params_of(f, &decls));
+        let typed = identity_annotation(f).is_some_and(|annotation| {
+            let variables =
+                type_variables.get_or_init(|| type_names::type_variables(input, &decls));
+            (annotation.split(|c: char| !(c.is_alphanumeric() || c == '_')))
+                .any(|name| variables.contains(name))
+        });
+        identity.insert(&f.qualname, typed);
         if f.owner_class_qualname.is_some() {
             let found = signature_classes_of(f, &decls);
             (signature_classes.entry(&f.qualname))
@@ -10470,6 +10496,13 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         }
     }
     decls.add_callable_annotations(callable_params.into_values().flatten());
+    let identity: Box<[Box<str>]> = (identity.into_iter())
+        .filter(|(_, typed)| *typed)
+        .map(|(qualname, _)| qualname.into())
+        .collect();
+    if !identity.is_empty() {
+        decls.sparse.get_or_insert_with(Box::default).identity_typed = identity;
+    }
     let signature_classes: Box<[SignatureClasses]> =
         signature_classes.into_values().flatten().collect();
     if !signature_classes.is_empty() {
@@ -12586,6 +12619,22 @@ fn tuple_source(
         Err(fqn) => StrValue::Alias(fqn),
     };
     fixed_import.then(|| sources.into_iter().map(item).collect())
+}
+
+/// The annotation of the one parameter of the module function `f` when it is also its return
+/// annotation (`def late(f: Callable[Q, R]) -> Callable[Q, R]`): `f` is identity-typed
+/// ([`SparseDecls::identity_typed`]) when it names a type variable of its module, so the signature
+/// says a call returns a value of its argument's type. A decorator replacing `f`, or a body
+/// returning another value of that type, is not read.
+fn identity_annotation(f: &IrFunction) -> Option<&str> {
+    let [param] = f.params.as_slice() else {
+        return None;
+    };
+    let words = |text: &str| -> String { text.split_whitespace().collect() };
+    let annotation = param.annotation.as_deref()?;
+    let same = (f.return_annotation.as_deref()).is_some_and(|r| words(r) == words(annotation));
+    (same && f.owner_class_qualname.is_none() && !param.is_vararg && !param.is_kwarg)
+        .then_some(annotation)
 }
 
 /// The parameters of `f` annotated `Callable[[A, B], R]`

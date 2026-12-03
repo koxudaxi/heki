@@ -1235,6 +1235,9 @@ pub(crate) struct BoundaryContract {
     scopes: Vec<FunctionMatcher>,
     /// The lambdas of the scopes ([`LambdaScope`]).
     lambda_scopes: Vec<LambdaScope>,
+    /// The functions other than lambdas the scopes select: what the calls of a module pass to
+    /// a parameter ([`passed_functions`]).
+    passed_functions: PassedScopes,
     /// The classes of the parameters of the lambdas of the scopes, by position, and the key
     /// giving them ([`heki_env::EffectBoundaryRule::lambda_parameter_entries`]).
     lambda_parameters: (Vec<String>, &'static str),
@@ -1358,6 +1361,32 @@ pub(crate) fn names_function(entries: &[FunctionMatcher], key: &FuncKey) -> bool
     entries.iter().any(|p| p.encloses(key))
 }
 
+/// The functions a call passes that a contract's scopes select, by module and qualname.
+#[derive(Default, PartialEq)]
+struct PassedScopes(BTreeMap<String, BTreeSet<String>>);
+
+impl<'k> FromIterator<&'k FuncKey> for PassedScopes {
+    fn from_iter<I: IntoIterator<Item = &'k FuncKey>>(keys: I) -> Self {
+        let mut by_module = BTreeMap::<String, BTreeSet<String>>::new();
+        for key in keys {
+            by_module
+                .entry(key.module.clone())
+                .or_default()
+                .insert(key.qualname.clone());
+        }
+        Self(by_module)
+    }
+}
+
+impl PassedScopes {
+    /// Whether `key` is a selected function or a function or lambda nested in one, as for a scope
+    /// entry naming the function ([`FunctionMatcher::encloses`]).
+    fn encloses(&self, key: &FuncKey) -> bool {
+        (self.0.get(key.module.as_str()))
+            .is_some_and(|names| crate::with_prefixes(&key.qualname).any(|q| names.contains(q)))
+    }
+}
+
 /// The matchers of the entries `texts` of a key covering the scopes nested in what it names
 /// (`scopes`, `allowed-callees`; [`FunctionMatcher::place`]).
 pub(crate) fn scope_entries(
@@ -1375,7 +1404,7 @@ impl<'r> Boundary<'r> {
     /// (`pkg.gen:<module>`): a scope naming its module (`pkg.*`, `pkg.gen:*`) does not cover it.
     fn in_scope(&self, key: &FuncKey) -> bool {
         if key.qualname != "<module>" {
-            return names_function(&self.scopes, key);
+            return names_function(&self.scopes, key) || self.passed_functions.encloses(key);
         }
         let fqn = key.fqn();
         self.scopes
@@ -1821,6 +1850,25 @@ fn project_call_edges(cx: &CheckContext<'_>) -> usize {
     sites.map(|site| site.project_callees().len()).sum()
 }
 
+/// What the calls of the module of `scope` pass to its parameter besides lambdas, from each file
+/// of the module ([`heki_effect::FileSummary::passed_functions`]); nothing for a scope taking
+/// lambdas only.
+pub(crate) fn passed_functions<'i>(
+    cx: &CheckContext<'i>,
+    scope: &LambdaScope,
+) -> Vec<&'i heki_effect::PassedFunctions> {
+    let Some(to) = (scope.passed_to.as_ref()).filter(|to| !to.lambdas_only) else {
+        return Vec::new();
+    };
+    let decls = cx.index.module_decls(&scope.module);
+    let callee = heki_effect::lambdas::scope_callable(cx.decls, decls.as_deref(), to);
+    let entry = heki_effect::lambdas::passed_entry(&callee, &to.param);
+    (cx.index.files.values())
+        .filter(|f| f.module_name == scope.module)
+        .filter_map(|f| f.passed_functions(&entry))
+        .collect()
+}
+
 fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleConfigError> {
     let all_classes = project_classes(cx);
     let decorated = std::cell::OnceCell::new();
@@ -1878,6 +1926,10 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let passed_functions = (lambda_scopes.iter())
+            .flat_map(|scope| passed_functions(cx, scope))
+            .flat_map(|passed| passed.functions.iter())
+            .collect();
         if b.self_type.is_some() && !b.lambda_parameters.is_empty() {
             return Err(RuleConfigError::SelfTypeAndLambdaParameters(b.name.clone()));
         }
@@ -1932,6 +1984,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             label: boundary_label(index, &b.name),
             scopes,
             lambda_scopes,
+            passed_functions,
             lambda_parameters: (lambda_parameters, types_key),
             effects,
             mutates_params: position("mutates-params"),
