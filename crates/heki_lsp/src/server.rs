@@ -1422,32 +1422,6 @@ pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
     Ok(shut_down)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::literal_glob_for;
-
-    #[test]
-    fn literal_glob_keeps_a_backslash_where_it_is_a_name_character() {
-        for (path, want) in [
-            ("/p/a.toml", "/p/a.toml"),
-            ("/p/we\\ird.toml", "/p/we[\\]ird.toml"),
-            ("/p/a*b?[c]{d}", "/p/a[*]b[?][[]c][{]d[}]"),
-        ] {
-            assert_eq!(literal_glob_for(path, false), want);
-        }
-    }
-
-    #[test]
-    fn literal_glob_turns_a_backslash_into_a_separator_where_it_separates() {
-        for (path, want) in [
-            ("C:\\p\\a.toml", "C:/p/a.toml"),
-            ("C:\\p\\a*b.toml", "C:/p/a[*]b.toml"),
-        ] {
-            assert_eq!(literal_glob_for(path, true), want);
-        }
-    }
-}
-
 /// The warnings of the Python environment the project `env` takes with the editor's `python`
 /// option. The editor sends its interpreter to every project, so a project that reads no
 /// library types gets no warning about it.
@@ -1471,5 +1445,31 @@ fn environment_warnings(
         Err(e) => vec![format!(
             "the Python environment of `[tool.heki.library-types]`: {e}"
         )],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::literal_glob_for;
+
+    #[test]
+    fn literal_glob_keeps_a_backslash_where_it_is_a_name_character() {
+        for (path, want) in [
+            ("/p/a.toml", "/p/a.toml"),
+            ("/p/we\\ird.toml", "/p/we[\\]ird.toml"),
+            ("/p/a*b?[c]{d}", "/p/a[*]b[?][[]c][{]d[}]"),
+        ] {
+            assert_eq!(literal_glob_for(path, false), want);
+        }
+    }
+
+    #[test]
+    fn literal_glob_turns_a_backslash_into_a_separator_where_it_separates() {
+        for (path, want) in [
+            ("C:\\p\\a.toml", "C:/p/a.toml"),
+            ("C:\\p\\a*b.toml", "C:/p/a[*]b.toml"),
+        ] {
+            assert_eq!(literal_glob_for(path, true), want);
+        }
     }
 }

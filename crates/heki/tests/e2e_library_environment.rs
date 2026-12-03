@@ -201,7 +201,7 @@ fn discovery_takes_the_steps_in_order() {
     // `python` before discovery, `--python` before `python`.
     p.write(
         "pyproject.toml",
-        &format!("[tool.heki.library-types]\npython = \"tyenv\"\ndiscover-python = true\n"),
+        "[tool.heki.library-types]\npython = \"tyenv\"\ndiscover-python = true\n",
     );
     assert_eq!(
         chosen_by(&run_vars(venv_var.clone())),
@@ -388,6 +388,19 @@ fn layouts_are_read_from_files() {
         .write("win/pyvenv.cfg", "home = C:\\Python312\nversion = 3.12.1\n");
     let out = show(&p, &["--python", "win/Scripts/python.exe"], &[]);
     assert!(out.contains("win/Lib/site-packages"), "{out}");
+    // A Windows base interpreter keeps `python.exe` in its prefix, so `home` is the prefix.
+    outside.write("Python312/Lib/site-packages/.keep", "");
+    p.write(
+        "win/pyvenv.cfg",
+        &format!(
+            "home = {}\nversion = 3.12.1\ninclude-system-site-packages = true\n",
+            outside.dir.join("Python312").display()
+        ),
+    );
+    let out = show(&p, &["--python", "win/Scripts/python.exe"], &[]);
+    let own = out.find("win/Lib/site-packages").expect(&out);
+    let base = out.find("Python312/Lib/site-packages").expect(&out);
+    assert!(own < base, "{out}");
     // A free-threaded build, and a prefix that is no virtual environment.
     p.write("ft/bin/python3", "")
         .write("ft/lib/python3.14t/site-packages/.keep", "");
@@ -434,7 +447,7 @@ fn pth_files_add_roots_as_site_reads_them() {
     );
     let rel = pathdiff(&outside.dir.join("rel"), &site);
     p.write(&format!(".venv/{SITE}/c.pth"), &format!("{rel}\n"));
-    std::fs::write(site.join("d.pth"), [b'\xff', b'\n']).unwrap();
+    std::fs::write(site.join("d.pth"), b"\xff\n").unwrap();
     let out = show(&p, &[], &[]);
     let roots: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("Module roots"))
