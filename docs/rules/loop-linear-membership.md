@@ -16,7 +16,7 @@ or with `heki check --include-size-dependent`, which also applies its proven rew
 
 - small containers: at most 16 items that nothing grows, whatever the items are
   (`x in ("a", "b")`, `x in [b"1", b"2"]`, also through a name bound to one, a comprehension
-  over one, or `list(range(5))`);
+  over one, or `list(range(5))`).
 - lists whose elements are dicts, lists, or sets: no `set` can hold them.
 
 ## What a report states
@@ -32,7 +32,7 @@ Its premises:
 - **In a loop**: the statement is in the body of a loop. Established by the IR.
 - **Rewrite proven safe**: the help says `[safe fix: ...]`, `[proven-safe suggestion: ...]`, or
   `[proven safe; ...]`. A report whose help names a blocking obligation instead (`[not auto-fixable:
-  ...]`) lacks this premise and is heuristic whatever the rule's certainty; the proven reports are
+  ...]`) lacks this premise and is heuristic whatever the rule's certainty. The proven reports are
   the rule's exact tier.
 
 Not part of the claim: how many times the statement runs (one under a branch inside the loop
@@ -47,7 +47,7 @@ over the program's structure (an attribute of `self`, a project function's resul
 configured number, a class's MRO, a module-level list), or in a `while` loop. Such a report is true,
 but its loop usually runs a few times, however large the input. Whether a `set` can replace the list
 is not part of the claim either: elements that cannot be hashed, or a list that changes during the
-loop, block the rewrite (the help names the obligation); the scan happens either way.
+loop, block the rewrite (the help names the obligation). The scan happens either way.
 
 ## Why is this bad?
 `e in lst` scans the list, so the loop costs the product of both sizes. A set lookup is
@@ -71,9 +71,9 @@ def allowed(items: list[int]) -> list[int]:
 Proven safe only when:
 
 - the container is an exact `list` / `tuple` bound outside the loop and not changed inside it
-  (a list mutated in the loop would make the hoisted set stale);
+  (a list mutated in the loop would make the hoisted set stale).
 - every element is an `int`, `str`, `bytes`, `bool`, or `float`: building the set cannot raise
-  even when the loop runs zero times, and hashing agrees with `==`;
+  even when the loop runs zero times, and hashing agrees with `==`.
 - the probe value is of those types too (an object with a custom `__eq__` could match list
   elements a set lookup never compares with).
 

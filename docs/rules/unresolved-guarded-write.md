@@ -25,7 +25,7 @@ write:
   variable of an enclosing function that a nested scope rebinds (`nonlocal`). Rebinding
   (`obj.fields = []`), deleting, `setattr` with a constant name, and changing the container the
   attribute holds (`obj.fields.append(x)`, `obj.meta["k"][name] = v`, also through an alias, in
-  the function or in a scope nested in it) count;
+  the function or in a scope nested in it) count.
 - an attribute name computed at run time written on an instance of a target class:
   `setattr(model, name, v)`, `model.__dict__[name] = v`, `model.__dict__.update(...)`,
   `model.__dict__ |= other` (also through `vars(model)` or a local alias of the namespace), and a
@@ -36,21 +36,21 @@ write:
   `Final` (an instance may hold its own), one a subclass defines again or inherits first from
   another base, a `Final` field of a dataclass read on an instance (or on a class object with
   `slots=True` along the way), and one stored on its class, a subclass, or an instance outside
-  the class body (`Model.KEY = "x"`);
+  the class body (`Model.KEY = "x"`).
 - an attribute name computed at run time written on an object of unknown class (an unannotated
   `target` in `setattr(target, name, v)` or `target.__dict__[key] = v`), which may be any target
   naming an attribute. Writing an attribute stores no item, so neither computed name is a write
-  of the items of a class (`Class[*]`);
+  of the items of a class (`Class[*]`).
 - an item stored or deleted with the subscript syntax on an object of unknown class (`box["k"] =
   v`, `del box["k"]`, `box["k"] += v`, `holder.imports["k"] = v`), which may be an item of a
   target naming the items of a class (`Class[*]`, `Class["key"]`). A method named like a
   container's (`box.update(x)`, `box["k"].add(v)`) is none: it would match `session.add(obj)` as
-  well;
+  well.
 - with `unlisted-dict-keys = "report"`, a constant `__dict__` key written on an object of unknown
   class (`field.__dict__["_name_cache"] = v`, `field.__dict__.setdefault(KEY, v)`, `del
   vars(field)["k"]`) that no target of any `write-owners` contract names for some class this
   contract's targets cover: it may be a new key of that class, which `MUT201` reports on a typed
-  object;
+  object.
 - with `unlisted-attributes = "report"`, likewise an attribute written on an object of unknown
   class (`obj.alias = v`) that no target names for some class this contract's targets cover.
 
@@ -99,7 +99,7 @@ Its premises:
 ## Why is this bad?
 `MUT201` reports what it can back with a class: a write through an object it cannot type is not
 followed, so a contract that passes says nothing about those writes. Name-based checkers report
-them all; heki reports them separately, under their own code, so they can be counted, ratcheted
+them all. Heki reports them separately, under their own code, so they can be counted, ratcheted
 with a baseline, and reduced by annotating the objects or naming the attributes with constants,
 without mixing them with the violations `MUT201` proves.
 

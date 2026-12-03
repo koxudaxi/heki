@@ -8,7 +8,7 @@ Opt-in: an `asyncio.create_task` result bound to a local variable but never awai
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 13 sampled reports (round 4, 2026-12-03), 77% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks for the result of `asyncio.create_task(...)`, `asyncio.ensure_future(...)`, or
@@ -25,9 +25,9 @@ not. `loop.create_task` needs a receiver known to be an event loop (`asyncio.get
 It does not report:
 
 - a call whose result is discarded (`asyncio.create_task(work())` as a statement): that is
-  Ruff's `RUF006`;
-- `asyncio.TaskGroup.create_task`, which keeps its tasks;
-- receivers of unknown type;
+  Ruff's `RUF006`.
+- `asyncio.TaskGroup.create_task`, which keeps its tasks.
+- receivers of unknown type.
 - an argument known not to be a coroutine, from which no new task is made: the result of a
   project function that is a plain `def` or a generator function without decorators other than
   `staticmethod`, `classmethod`, `abstractmethod`, `override`, or `final` (`create_task` raises

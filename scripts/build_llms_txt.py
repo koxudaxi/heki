@@ -20,11 +20,13 @@ import re
 import tomllib
 from pathlib import Path
 
+import generated_files
+
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
-LLMS = DOCS / "llms.txt"
-LLMS_FULL = DOCS / "llms-full.txt"
-CLI_REFERENCE = DOCS / "cli-reference.md"
+LLMS = ROOT / generated_files.LLMS
+LLMS_FULL = ROOT / generated_files.LLMS_FULL
+CLI_REFERENCE = ROOT / generated_files.CLI_REFERENCE
 CONTRACTS = DOCS / "contracts" / "index.md"
 # Pages `llms.txt` lists but `llms-full.txt` leaves out: how to build and change heki itself.
 NOT_IN_FULL = frozenset({"development.md"})
@@ -295,6 +297,7 @@ def main() -> int:
     args = parser.parse_args()
     llms, full = build()
     files = {LLMS: llms, LLMS_FULL: full}
+    generated_files.require_listed(ROOT, files)
     stale = [p for p, t in files.items() if not p.exists() or p.read_text(encoding="utf-8") != t]
     if args.check:
         if stale:

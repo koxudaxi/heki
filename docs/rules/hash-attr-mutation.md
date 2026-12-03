@@ -8,7 +8,7 @@ Opt-in: a method other than the initializers rebinds or changes in place an attr
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 3, 2026-11-21), 78% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 4, 2026-12-03), 98% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks methods that rebind or mutate an attribute that the `__hash__` of their instances reads
@@ -25,34 +25,34 @@ The rule reports the write itself, once per method and attribute. It does not re
   `__enter__`, `setup`, `setup_*` / `_setup_*` / `_init_*` / `_configure_*` methods, and the private helpers they call
   (`self.__setstate(state)` on the instance `__new__` allocates included), and the private
   helpers that only `__init__` and such helpers call on `self` (`__init__` -> `self._load()`
-  -> `self._decode()`); class attributes that `__init_subclass__` sets;
+  -> `self._decode()`). Class attributes that `__init_subclass__` sets.
 - writers whose instances use another hash: a class between the writer's class and the hash's
   defines its own `__hash__`, or `__eq__` without `__hash__` (Python then makes its instances
-  unhashable);
+  unhashable).
 - in-place changes (an item store, a mutator method such as `append`) of an attribute
   `__hash__` hands whole to `hash()` (`hash(self.items)`, `hash((self.kind, self.items))`) and
   reads for nothing else: the hash is the value's own, so a list, dict, set, or `bytearray`
   there cannot be hashed at all, and a value of a project class answers for its own hash
-  (`MUT107` checks its class). Rebinding the attribute is reported;
+  (`MUT107` checks its class). Rebinding the attribute is reported.
 - classes with a metaclass other than `type` / `abc.ABCMeta` along their MRO (also one heki
   cannot resolve), and classes with a base heki names no class for (`with_metaclass(Meta)`, a
   module variable such as `Base = declarative_base()`), whose metaclass is unknown: the
   metaclass may turn attribute writes into descriptor calls (a generated property whose setter
-  invalidates the cached value), which heki does not see;
+  invalidates the cached value), which heki does not see.
 - writes that are no plain store: an attribute that a class along the MRO binds to a property
   (`@property`, `@x.setter`, `@x.deleter`, `x = property(...)`), whose setter or deleter runs
   instead, or which raises without one, and any write on a class whose MRO defines
-  `__setattr__` or `__delattr__`;
+  `__setattr__` or `__delattr__`.
 - lazy initialization: a write under a `None` / falsy check of the same attribute
   (`if self._key is None: self._key = ...`, `if not self._parts: ...`, also of
   `getattr(self, "_key", None)` and `hasattr(self, "_key")`), or in the `except
-  AttributeError:` clause of a `try` that reads it;
+  AttributeError:` clause of a `try` that reads it.
 - memo / cache dictionaries (`self._cache[key] = value`, `setdefault`, the
   `if key not in self._memo:` pattern): in-place changes of an attribute with a `cache` or
-  `memo` word in its name; rebinding it (`self.cache_size = n`) and names such as
-  `memory_limit` are no memo operation;
+  `memo` word in its name. Rebinding it (`self.cache_size = n`) and names such as
+  `memory_limit` are no memo operation.
 - constant dictionary keys `__hash__` never reads (`self.meta["note"]` while `__hash__` reads
-  `self.meta["id"]`);
+  `self.meta["id"]`).
 - the hash's own cache: an attribute the hash computation writes itself (`self._hash = ...`
   in `__hash__` or a `self.helper()` it calls), which other methods reset, and a stored hash
   value (`self._hash`, `self._hashcode`) that a deserialization hook recomputes.

@@ -1062,3 +1062,108 @@ fn the_python_environment_of_library_types_is_part_of_the_key() {
         "without library types the environment is no input"
     );
 }
+
+const ENV_SITE: &str = ".venv/lib/python3.12/site-packages";
+const CONNECTS: &str = "import sqlite3\n\ndef connect() -> sqlite3.Connection: ...\n";
+
+/// A project that discovers its `.venv`, whose package `envlib` declares `CONNECTS`, with `app`.
+fn environment_project(name: &str, app: &str) -> Project {
+    let p = Project::new(name);
+    p.write("heki.toml", "[library-types]\ndiscover-python = true\n")
+        .write(
+            ".venv/pyvenv.cfg",
+            "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+        )
+        .write(&format!("{ENV_SITE}/envlib/__init__.pyi"), CONNECTS)
+        .write("app.py", app);
+    p
+}
+
+/// The `file:line` of each `EFF101` report of `heki check` in `p`, with the cache on.
+fn blocking_with_environment(p: &Project) -> Vec<String> {
+    let mut command = heki_command();
+    for var in [
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "CONDA_DEFAULT_ENV",
+        "_CONDA_ROOT",
+    ] {
+        command.env_remove(var);
+    }
+    command
+        .args(["check", "--select", "EFF101", "--output-format", "concise"])
+        .current_dir(&p.dir)
+        .env_remove("HEKI_NO_CACHE");
+    let (_, out, err) = output(&mut command);
+    assert!(err.is_empty() || !err.contains("error"), "{err}");
+    (out.lines())
+        .filter(|line| line.contains("EFF101"))
+        .map(|line| line.split(':').take(2).collect::<Vec<_>>().join(":"))
+        .collect()
+}
+
+/// What library types read of the Python environment is stored with the result and checked on a
+/// hit: a file read that changed, a package installed under a name a lookup found nothing for,
+/// and a stub package that now shadows a package miss; a file written again unchanged and an
+/// install of a package no lookup asked for take the stored result.
+#[test]
+fn the_environment_files_library_types_read_are_checked_on_a_hit() {
+    let p = environment_project(
+        "cache_env_reads",
+        "import envlib\nimport later\n\n\nasync def rows() -> None:\n    envlib.connect().execute(\"select 1\")\n    later.connect().execute(\"select 1\")\n",
+    );
+    let run = || (blocking_with_environment(&p), stored(&p.dir));
+    let (first, packs) = run();
+    assert_eq!(first, ["app.py:6"]);
+    p.write(&format!("{ENV_SITE}/envlib/__init__.pyi"), CONNECTS)
+        .write(
+            &format!("{ENV_SITE}/other/__init__.pyi"),
+            "def connect() -> int: ...\n",
+        );
+    assert_eq!(
+        run(),
+        (first, packs),
+        "unchanged reads take the stored result"
+    );
+    p.write(
+        &format!("{ENV_SITE}/envlib/__init__.pyi"),
+        "def connect() -> int: ...\n",
+    );
+    assert_eq!(run().0, Vec::<String>::new(), "a changed file misses");
+    p.write(&format!("{ENV_SITE}/later.pyi"), CONNECTS);
+    assert_eq!(
+        run().0,
+        ["app.py:7"],
+        "a new package of a name looked up misses"
+    );
+    p.write(&format!("{ENV_SITE}/envlib-stubs/__init__.pyi"), CONNECTS);
+    assert_eq!(
+        run().0,
+        ["app.py:6", "app.py:7"],
+        "a stub package that shadows the package misses"
+    );
+}
+
+/// A declaration file of the environment that is not UTF-8 gives no rows, and the bytes read are
+/// what a hit checks: the next run takes the stored result, and a change of the file misses.
+#[test]
+fn an_environment_file_that_is_not_utf8_is_checked_by_its_bytes() {
+    let p = environment_project(
+        "cache_env_not_utf8",
+        "import envlib\n\n\nasync def rows() -> None:\n    envlib.connect().execute(\"select 1\")\n",
+    );
+    let legacy = p.dir.join(ENV_SITE).join("envlib/legacy.pyi");
+    std::fs::write(&legacy, b"x: int  # \xff\n").unwrap();
+    assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
+    let pack = packs(&p.dir.join(".heki_cache")).remove(0);
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let written = || std::fs::metadata(&pack).unwrap().modified().unwrap();
+    let file = std::fs::File::options().write(true).open(&pack).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
+    assert_eq!(written(), old, "the stored result is taken");
+    std::fs::write(&legacy, b"x: str  # \xff\n").unwrap();
+    assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
+    assert_ne!(written(), old, "a changed file misses");
+}

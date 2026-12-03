@@ -7,6 +7,7 @@ use crate::{CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
 use heki_env::HekiConfig;
+use heki_kb::{EnvironmentReads, EnvironmentRows};
 use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
 use heki_rules::exempted::DecoratorAt;
@@ -70,13 +71,15 @@ pub(crate) struct Findings {
     pub unmatched_entries: Option<Vec<UnmatchedEntry>>,
 }
 
-/// What a pack holds: the result of a command, and the syntax errors of the files the key hashed.
-/// A hit parses no file, so the errors come back from the pack.
+/// What a pack holds: the result of a command, the syntax errors of the files the key hashed,
+/// and what the library types read of the Python environment depended on. A hit parses no
+/// file, so the errors come back from the pack.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Pack<T> {
     #[serde(with = "stored_syntax_errors")]
     syntax_errors: Vec<FileError>,
     result: T,
+    library: EnvironmentReads,
 }
 
 impl<T> Pack<T> {
@@ -279,23 +282,28 @@ impl Cache {
         self.folder().join(format!("{}.pack", key.run.to_hex()))
     }
 
-    /// The pack of `key`; none when there is none, or when it is truncated, changed, or of
-    /// another key or format.
+    /// The pack of `key`; none when there is none, when it is truncated, changed, or of
+    /// another key or format, or when a path of the Python environment its result read no
+    /// longer holds what it held.
     pub(crate) fn read<T: DeserializeOwned>(&self, key: &Key) -> Option<Pack<T>> {
         let bytes = std::fs::read(self.pack(key)).ok()?;
         let rest = bytes.strip_prefix(key.header().as_slice())?;
         let (sum, body) = rest.split_first_chunk::<32>()?;
         let intact = blake3::hash(body).as_bytes() == sum;
-        intact.then(|| serde_json::from_slice(body).ok()).flatten()
+        let pack: Pack<T> = intact
+            .then(|| serde_json::from_slice(body).ok())
+            .flatten()?;
+        pack.library.hold().then_some(pack)
     }
 
-    /// Write `result`, what the run made of the analysis of a project with the file `errors`, as
-    /// the pack of `key`, with one warning when it cannot be written: the run's output and exit
-    /// code stay as they are.
+    /// Write `result`, what the run made of the analysis of a project with the file `errors` and
+    /// the rows of the Python `environment` its library types read, as the pack of `key`, with
+    /// one warning when it cannot be written: the run's output and exit code stay as they are.
     pub(crate) fn write<T: Serialize>(
         &self,
         key: &Key,
         errors: &[FileError],
+        environment: Option<&dyn EnvironmentRows>,
         result: T,
         format: OutputFormat,
     ) {
@@ -306,6 +314,7 @@ impl Cache {
         let pack = Pack {
             syntax_errors,
             result,
+            library: environment.map(EnvironmentRows::reads).unwrap_or_default(),
         };
         if let Err(e) = self.try_write(key, &pack) {
             log!(

@@ -275,7 +275,13 @@ fn analyze(
     if let Some((cache, key)) = &cache
         && !args.diff
     {
-        cache.write(key, &indexed.project.errors, &found, args.output_format);
+        cache.write(
+            key,
+            &indexed.project.errors,
+            indexed.project.env.kb.environment.as_deref(),
+            &found,
+            args.output_format,
+        );
     }
     let Indexed {
         project,

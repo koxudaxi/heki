@@ -1212,3 +1212,141 @@ fn comprehension_frames_and_saved_coroutines_close_cycles_on_every_target_versio
         );
     }
 }
+
+/// A base method is summarized once for every receiver, so a call on `self` there reaches each
+/// subclass's override. A call cycle that only one subclass's override closes does not reach a
+/// call whose receiver cannot be that subclass: through `self`, `super()`, a subscript, a helper
+/// of the class, or a parameter annotated with a sibling class. The receiver's own recursive
+/// override, the base method itself, and a receiver of the base class still reach it.
+const OVERRIDES: &str = r#"class Base:
+    def run(self, key):
+        return self._load(key)
+
+    def _load(self, key):
+        return key
+
+    def guarded(self, key):
+        try:
+            return self._load(key)
+        except RecursionError:
+            return None
+
+
+class Deep(Base):
+    def _load(self, key):
+        return self._load(key[1:]) if key else key
+
+
+class Plain(Base):
+    def go(self, key):
+        try:
+            return self.run(key)
+        except RecursionError:
+            return None
+
+    def through_super(self, key):
+        try:
+            return super().run(key)
+        except RecursionError:
+            return None
+
+    def helper(self, key):
+        return self.run(key)
+
+    def through_helper(self, key):
+        try:
+            return self.helper(key)
+        except RecursionError:
+            return None
+
+
+class Recursing(Base):
+    def _load(self, key):
+        return self._load(key[1:]) if key else key
+
+    def go(self, key):
+        try:
+            return self.run(key)
+        except RecursionError:
+            return None
+
+    def through_super(self, key):
+        try:
+            return super().run(key)
+        except RecursionError:
+            return None
+
+
+class LazyDict:
+    def __getitem__(self, key):
+        return self._load(key)
+
+    def _load(self, key):
+        return key
+
+
+class LazyLoader(LazyDict):
+    def _load(self, key):
+        return key
+
+    def __getitem__(self, key):
+        try:
+            return super().__getitem__(key)
+        except RecursionError:
+            return None
+
+    def lookup(self, key):
+        try:
+            return self[key]
+        except RecursionError:
+            return None
+
+
+class AvailablePackages(LazyDict):
+    def _load(self, key):
+        return self._load(key[1:]) if key else key
+
+
+class Unrolled(LazyDict):
+    def _load(self, key):
+        return self._load(key[1:]) if key else key
+
+    def __getitem__(self, key):
+        try:
+            return super().__getitem__(key)
+        except RecursionError:
+            return None
+
+
+def plain_caller(loader: Plain, key):
+    try:
+        return loader.helper(key)
+    except RecursionError:
+        return None
+
+
+def base_caller(loader: Base, key):
+    try:
+        return loader.run(key)
+    except RecursionError:
+        return None
+"#;
+
+#[test]
+fn a_cycle_only_another_subclass_closes_is_not_reached_through_a_receiver_unrelated_to_it() {
+    let p = Project::new("eff114_subclass_overrides");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/loaders.py", OVERRIDES);
+    let diags = diagnostics(&p, SELECT);
+    let path = "pkg/loaders.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(path, 11, "Base.guarded"),
+            d(path, 50, "Recursing.go"),
+            d(path, 56, "Recursing.through_super"),
+            d(path, 97, "Unrolled.__getitem__"),
+            d(path, 111, "base_caller"),
+        ]
+    );
+}

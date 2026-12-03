@@ -35,7 +35,7 @@ not seen: with `name` of unknown class, `EXPECTED / name` is not known to be a p
 may define `__rtruediv__`.
 
 The result of a function `sanitizers` names may be read or copied, though it names a file below a
-root; listing it is still reported. With `unresolved = "report"`, a call on a path heki cannot
+root. Listing it is still reported. With `unresolved = "report"`, a call on a path heki cannot
 place (a parameter, the result of another call, a path relative to the working directory, a mode
 of `open` it cannot read) is reported too.
 

@@ -15,10 +15,10 @@ Compares the interprocedural side effects of every public function with the summ
 saved by `heki snapshot --write` (`.heki-summary-snapshot.json` at the project root), and reports
 functions that gained one of:
 
-- a mutated parameter (the function now changes an argument it receives);
+- a mutated parameter (the function now changes an argument it receives).
 - an escaping parameter (an argument is now stored in an attribute, a container, a global, or a
-  variable of an enclosing function);
-- a mutated `self` attribute;
+  variable of an enclosing function).
+- a mutated `self` attribute.
 - an execution effect (blocking network / database / subprocess / filesystem I/O, sleeping,
   client allocation, database queries), including effects reached through callees.
 
@@ -68,7 +68,7 @@ No automatic fix.
 
 ## Options
 - `lint.extend-select = ["MUT103"]` enables the rule.
-- The snapshot lives at `.heki-summary-snapshot.json`; `heki snapshot` prints it without writing.
+- The snapshot lives at `.heki-summary-snapshot.json`. `heki snapshot` prints it without writing.
 - `heki check --snapshot PATH` compares with the snapshot at `PATH` instead, for example one
   generated on the protected base branch. The file must exist and be a snapshot of the supported
   version, and the rule must be enabled, or the run exits with 2.

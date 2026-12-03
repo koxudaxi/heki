@@ -42,10 +42,10 @@ allowed-callers = ["@parser", "tests.*"]
 - A group that no contract uses is reported as an
   [entry that matches nothing](#entries-that-match-nothing) is.
 - Errors (exit code 2), each at its file and line: an `@name` that names no group, with the
-  chain of groups that leads to it (`@a` -> `@b` -> `@missing`); a cycle between groups (`@a` in
-  `b` and `@b` in `a`, or a group that names itself), with the chain of names; an empty group,
+  chain of groups that leads to it (`@a` -> `@b` -> `@missing`). A cycle between groups (`@a` in
+  `b` and `@b` in `a`, or a group that names itself), with the chain of names. An empty group,
   which would empty every key that uses it (and an empty `forbidden-*` key means every
-  function); groups that write more than 10,000 entries into one list; and a group name defined
+  function). Groups that write more than 10,000 entries into one list. A group name defined
   twice.
 
 ## Reasons for allowances
@@ -94,7 +94,7 @@ allowed-writers = ["@legacy-writers", "pkg.store.*"]   # an error: `pkg.store.*`
 - A reason is metadata: it changes no match, no report, and no baseline key.
 - Errors (exit code 2), each at its file and line: an entry of an allowing key that comes from
   no group with a reason, under `"required"`, at the table, defaults table, or group that
-  writes it; a reason that is empty or only blanks; a group table with a key other than
+  writes it. A reason that is empty or only blanks. A group table with a key other than
   `reason` and `entries`. A group table without `entries` is an empty group.
 
 ## Unused allowances
@@ -125,15 +125,15 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   `"ignore"`, the default, reports nothing.
 - An entry allowed an access when the contract stopped at it for an access of a target: the
   entry names the function the access is judged in, a helper the access is handed through,
-  or an allowed caller of a function that only runs inside allowed functions; an
-  `exempt-methods` entry, the method; an `allowed-protocols` entry, the protocol the access
-  goes through; an `exempt-decorators` entry, a function it exempts, as an `allowed-*` entry
+  or an allowed caller of a function that only runs inside allowed functions. An
+  `exempt-methods` entry, the method. An `allowed-protocols` entry, the protocol the access
+  goes through. An `exempt-decorators` entry, a function it exempts, as an `allowed-*` entry
   would. A caller of a function that is reported anyway allowed nothing.
 - An `import-boundaries` entry allowed an import the contract would report with its allowing
   keys empty: an `allowed-imports` entry, a module it allows that `forbidden-imports` names or
   that the contract would not allow otherwise (an open import only with
-  `unresolved = "report"`); an `ignored-imports` pair, an import it accepts, or a step of a
-  walk it stops (`reach`), whatever lies past it; an `exempt-importers` entry, a module the
+  `unresolved = "report"`). An `ignored-imports` pair, an import it accepts, or a step of a
+  walk it stops (`reach`), whatever lies past it. An `exempt-importers` entry, a module the
   contract would report an import of, with its allowing keys empty, if the module were not
   exempt. A walk that runs out of its budget counts every `allowed-imports` and
   `ignored-imports` entry of its contract as used. The `exempt-importers` entries are judged by
@@ -145,10 +145,10 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   private helper counts whether or not its callers announce the change.
 - An `effect-boundaries` entry allowed an effect the boundary would report with its allowing
   keys empty: an `allow-writes` or `allow-reads` entry, a reached write or read of the universe
-  or the targets it names (also on an object of unknown class, with `unresolved = "report"`);
-  an `allowed-callees` entry, a call of the call targets, an ecosystem symbol with a forbidden
+  or the targets it names (also on an object of unknown class, with `unresolved = "report"`).
+  An `allowed-callees` entry, a call of the call targets, an ecosystem symbol with a forbidden
   effect, or a project function the search stops at that reaches anything the boundary forbids
-  when searched with its allowing keys empty; an `exempt-decorators` entry, the same for the
+  when searched with its allowing keys empty. An `exempt-decorators` entry, the same for the
   functions it exempts, also a scope function it exempts. A function searched that way is
   judged without the arguments the scope passes it, so an entry can count as used for an
   effect the scope's own calls never cause.
@@ -328,8 +328,8 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 
 - Judged, in the contracts whose rules run: the targets, `allowed-*`, `forbidden-*`,
   `exempt-methods`, `allowed-protocols`, and `forbid-cached-property-on` of `write-owners`,
-  `read-owners`, and `call-owners`; the `scopes`, `write-targets`, `write-universe`, and
-  `allow-writes` of `effect-boundaries`; and the `targets`, `invalidators`, and
+  `read-owners`, and `call-owners`. The `scopes`, `write-targets`, `write-universe`, and
+  `allow-writes` of `effect-boundaries`. The `targets`, `invalidators`, and
   `exempt-writers` of `invalidation`.
 - The `read-targets`, `call-targets`, and `allowed-callees` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
@@ -340,7 +340,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   otherwise (`sys.platform`, `Store.save`, `<stdlib>`, `tests.*` where `tests` is not
   analyzed). A producer names a function, a method, or an attribute of a class. A module
   pattern names a module of the analyzed files or a package holding one, a namespace package
-  without `__init__.py` included; with a name (`pkg.db:Session`) it needs the module.
+  without `__init__.py` included. With a name (`pkg.db:Session`) it needs the module.
 - A `call-owners` or `read-owners` target whose first name is no module of the project may name
   code outside it. It is matched when the analyzed files call or read a symbol outside the
   project it names, and it is not judged when it is an `<external>` entry or its first name is a
@@ -362,10 +362,10 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `pkg.zz{,.*}:*` when `pkg.zz` or a module below it does, so a namespace package without
   `__init__.py` is not reported.
 - Each entry is matched as its rule matches it, against the definitions of the analyzed files:
-  a function pattern names a function, method, class, or module body; a call target a function,
+  a function pattern names a function, method, class, or module body. A call target names a function,
   method, or class (or, with a module part, a name the module imports), and one with an
-  argument list one that takes each parameter the list names; an exempt method a method's
-  name; a scope a module, class, or function; a class pattern a class.
+  argument list one that takes each parameter the list names. An exempt method is a method's
+  name. A scope is a module, class, or function. A class pattern is a class.
 - A `Class.attr` entry needs a project class, and an attribute the class family has: a name its
   class body binds (a method, an annotation, an assignment), one its methods or its module set
   on its instances, one of a project base, an attribute or a constant `__dict__` key the code
@@ -389,8 +389,8 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   does a key taken from the fields the class or a subclass declares, where a library keeps them
   (heki's catalog): a pydantic model's `model_fields`, `__pydantic_fields__`, or `__fields__`
   read on the class (`type(obj)`, `obj.__class__`, `cls`) or an instance, with their keys and
-  pairs as for a namespace; a dataclass's `__dataclass_fields__` and the `name` of each of
-  `dataclasses.fields(obj)`; an attrs class's `__attrs_attrs__`, `attrs.fields(cls)`, and
+  pairs as for a namespace. A dataclass's `__dataclass_fields__` and the `name` of each of
+  `dataclasses.fields(obj)`. An attrs class's `__attrs_attrs__`, `attrs.fields(cls)`, and
   `attrs.fields_dict(cls)`.
   An attribute that only a base outside the project defines matches when the code
   uses it on the class. An entry target (`Class.attr["key"]`) is judged by its attribute, and an
@@ -414,7 +414,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   and a class that gets attributes named at run time are not reported.
 - A target naming a module of a namespace package (`pkg:api`, with no `pkg/__init__.py`)
   names it: the package's modules are the names it holds.
-- The warnings do not fail the run; with `unmatched-contract-entries = "error"` they are errors,
+- The warnings do not fail the run. With `unmatched-contract-entries = "error"` they are errors,
   which fail it, and `"ignore"` turns them off. A suppression comment or a baseline does not
   hide them.
 - Without the key, only a run over the whole project judges: one whose paths leave out Python

@@ -2231,3 +2231,141 @@ fn mut112_keeps_a_stored_phi_whole_under_the_arguments() {
         "{diags:#?}"
     );
 }
+
+/// A base method is summarized once for every receiver, so `self.async_create_flow(data=data)`
+/// there reaches each subclass's override. A change of `data` that only another subclass's
+/// override makes does not reach a call through `super()` whose receiver cannot be that
+/// subclass, at the call or through a helper of the class. The receiver's own override, and a
+/// receiver of the base class, still change it.
+const FLOWS: &str = r#"class FlowManager:
+    async def async_init(self, handler, *, data=None):
+        return await self.async_create_flow(handler, data=data)
+
+    async def async_create_flow(self, handler, *, data=None):
+        return handler
+
+
+class MfaFlowManager(FlowManager):
+    async def async_create_flow(self, handler, *, data=None):
+        data.pop("code", None)
+        return handler
+
+
+class RepairsFlowManager(FlowManager):
+    async def async_init(self, handler, *, data=None):
+        data = data or {}
+        return await super().async_init(handler, data=data)
+
+    async def submit(self, handler, data=None):
+        data = data or {}
+        return await self.relay(handler, data)
+
+    async def relay(self, handler, data):
+        return await super().async_init(handler, data=data)
+
+
+class ChangingFlowManager(FlowManager):
+    async def async_create_flow(self, handler, *, data=None):
+        data["seen"] = True
+        return handler
+
+    async def async_init(self, handler, *, data=None):
+        data = data or {}
+        return await super().async_init(handler, data=data)
+
+    async def submit(self, handler, data=None):
+        data = data or {}
+        return await self.relay(handler, data)
+
+    async def relay(self, handler, data):
+        return await super().async_init(handler, data=data)
+
+
+async def any_manager(manager: FlowManager, data=None):
+    data = data or {}
+    return await manager.async_init(None, data=data)
+
+"#;
+
+#[test]
+fn mut112_a_change_only_another_subclass_makes_is_not_made_through_an_unrelated_receiver() {
+    let p = Project::new("mut112_subclass_overrides");
+    p.write("pkg/__init__.py", "").write("pkg/flows.py", FLOWS);
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    let path = "pkg/flows.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(path, 35, "ChangingFlowManager.async_init", "data"),
+            d(path, 39, "ChangingFlowManager.submit", "data"),
+            d(path, 47, "any_manager", "data"),
+        ]
+    );
+}
+
+/// A base method that hands two parameters to calls on `self` is summarized once for every
+/// receiver. `First` changes only the first parameter, `Second` only the second, and the base
+/// method changes the first one itself through a plain helper, so the first parameter is changed
+/// whatever the receiver is and the second only by a `Second`.
+const RUNNERS: &str = r#"class Runner:
+    def run(self, a, b):
+        self.hook_a(a)
+        self.hook_b(b)
+        self.touch(a)
+
+    def hook_a(self, a):
+        pass
+
+    def hook_b(self, b):
+        pass
+
+    def touch(self, a):
+        a.append(1)
+
+
+class First(Runner):
+    def hook_a(self, a):
+        a.append(2)
+
+
+class Second(Runner):
+    def hook_b(self, b):
+        b["seen"] = True
+
+
+def with_base(runner: Runner, a=None, b=None):
+    a = a or []
+    b = b or {}
+    return runner.run(a, b)
+
+
+def with_first(runner: First, a=None, b=None):
+    a = a or []
+    b = b or {}
+    return runner.run(a, b)
+
+
+def with_second(runner: Second, a=None, b=None):
+    a = a or []
+    b = b or {}
+    return runner.run(a, b)
+"#;
+
+#[test]
+fn mut112_a_change_made_whatever_the_receiver_is_leaves_the_other_changes_conditional() {
+    let p = Project::new("mut112_two_parameter_overrides");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/runners.py", RUNNERS);
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    let path = "pkg/runners.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(path, 30, "with_base", "a"),
+            d(path, 30, "with_base", "b"),
+            d(path, 36, "with_first", "a"),
+            d(path, 42, "with_second", "a"),
+            d(path, 42, "with_second", "b"),
+        ]
+    );
+}

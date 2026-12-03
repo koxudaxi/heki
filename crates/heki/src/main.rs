@@ -1031,6 +1031,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     .map_or_else(|| "m".to_owned(), |s| s.to_string_lossy().into_owned()),
                 path: args.file.clone(),
                 rel_path: args.file.to_string_lossy().replace('\\', "/"),
+                source: &src,
                 is_package: false,
                 root_is_package: false,
                 test_module: false,

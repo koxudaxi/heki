@@ -1921,7 +1921,7 @@ impl<'a> Extractor<'a> {
             name_of,
             &|fqn| {
                 (self.cx.project)
-                    .followed_module_variable(fqn, None, self.cx.kb)
+                    .followed_module_variable(fqn, None, &self.cx.library)
                     .map(|o| o.class)
             },
             &|inst| self.cx.module_constant(inst, &name_of),

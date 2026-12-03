@@ -22,7 +22,7 @@ pub use blind_spots::{Blind, BlindCall, BlindSpotReach, UnresolvedReason};
 pub mod cache_flow;
 mod callgraph;
 pub mod cancellation;
-pub use callgraph::{HopGap, MustExplainer, MustGap, SiteMust};
+pub use callgraph::{HopGap, MustExplainer, MustGap, SiteMust, call_cycle_at, param_change_at};
 pub mod capacity;
 pub mod code_kind;
 mod paths;
@@ -234,7 +234,7 @@ impl ClassLine {
 pub type SharedLine = Arc<ClassLine>;
 
 /// A parameter being an instance of `provider`, a subclass of its class that gives a call on it
-/// the implementation a way of [`EffectSummary::provided_effects`] runs.
+/// the implementation a way of [`EffectSummary::provided`] runs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Need {
     /// The parameter (a method's `self` is 0).
@@ -257,21 +257,73 @@ pub struct HeldClasses {
     pub classes: Vec<SharedLine>,
 }
 
-/// One way a function reaches an execution effect only through implementations that subclasses
-/// of parameters' classes give calls on those parameters ([`EffectSummary::provided_effects`]):
-/// it runs only when every parameter of `needs` is an instance of its provider. A subclass's
+/// One way a function reaches facts only through implementations that subclasses of
+/// parameters' classes give calls on those parameters ([`EffectSummary::provided`]): the facts
+/// arrive only when every parameter of `needs` is an instance of its provider. A subclass's
 /// override of a call on one parameter that reaches the override another subclass gives a call
-/// on a second parameter needs both.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Provided {
+/// on a second parameter needs both. A fact a way holds is in the function's merged facts only
+/// through its ways: one the function has whatever its parameters are is held by no way.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProvidedWay {
     /// Sorted, without repeats, never empty.
     pub needs: Vec<Need>,
-    /// The shortest chain through the providers' implementations.
-    pub chain: SharedChain,
+    /// The execution effects of the way, each with the shortest chain through the providers'
+    /// implementations.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exec_effects: BTreeMap<ExecEffectKind, SharedChain>,
+    /// The way runs a function on a call cycle ([`EffectSummary::call_cycle`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub call_cycle: bool,
+    /// The paths of parameters the way changes ([`EffectSummary::mutated_param_paths`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mutated_param_paths: BTreeMap<u8, BTreeSet<String>>,
 }
 
-/// [`EffectSummary::provided_effects`].
-pub type ProvidedEffects = BTreeMap<ExecEffectKind, Vec<Provided>>;
+impl ProvidedWay {
+    fn holds(&self, fact: WayFact<'_>) -> bool {
+        match fact {
+            WayFact::Exec(e) => self.exec_effects.contains_key(&e),
+            WayFact::CallCycle => self.call_cycle,
+            WayFact::ParamPath(p, path) => self
+                .mutated_param_paths
+                .get(&p)
+                .is_some_and(|paths| paths.contains(path)),
+        }
+    }
+
+    fn remove(&mut self, fact: WayFact<'_>) {
+        match fact {
+            WayFact::Exec(e) => {
+                self.exec_effects.remove(&e);
+            }
+            WayFact::CallCycle => self.call_cycle = false,
+            WayFact::ParamPath(p, path) => {
+                if let Some(paths) = self.mutated_param_paths.get_mut(&p) {
+                    paths.remove(path);
+                    if paths.is_empty() {
+                        self.mutated_param_paths.remove(&p);
+                    }
+                }
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.exec_effects.is_empty() && !self.call_cycle && self.mutated_param_paths.is_empty()
+    }
+}
+
+/// One fact a way of [`EffectSummary::provided`] may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WayFact<'a> {
+    Exec(ExecEffectKind),
+    CallCycle,
+    /// A parameter and a path of [`EffectSummary::mutated_param_paths`].
+    ParamPath(u8, &'a str),
+}
+
+/// [`EffectSummary::provided`]: sorted by [`ProvidedWay::needs`], one way per set of needs.
+pub type ProvidedWays = Vec<ProvidedWay>;
 
 /// One way a function reaches an execution effect, kept for the chain a report shows
 /// ([`EffectSummary::witness_ways`]).
@@ -292,11 +344,11 @@ pub type WitnessWays = BTreeMap<ExecEffectKind, Vec<WitnessWay>>;
 /// Most ways one execution effect keeps for its witness ([`EffectSummary::witness_ways`]).
 pub const WITNESS_LIMIT: usize = 8;
 
-/// Most ways one execution effect is kept as reached only through subclasses' implementations
-/// ([`EffectSummary::provided_effects`]), and most calls on the chain of one way: past either,
-/// the effect is taken to run whatever the parameters are. Each way keeps a chain of its own, so
-/// the two bound what a function keeps of them, also down a long chain of helpers handing a
-/// parameter on.
+/// Most ways one fact is kept as reached only through subclasses' implementations
+/// ([`EffectSummary::provided`]), and most calls on the chain of one way to an execution effect
+/// or most needs of one way to another fact: past either, the fact is taken to arrive whatever
+/// the parameters are. Each way keeps a chain or needs of its own, so the two bound what a
+/// function keeps of them, also down a long chain of helpers handing a parameter on.
 pub const PROVIDED_LIMIT: usize = 16;
 pub const PROVIDED_CHAIN_LIMIT: usize = 32;
 
@@ -560,7 +612,7 @@ pub const fn effect_bit(e: ExecEffectKind) -> u16 {
 }
 
 /// What a method call's receiver tells about the implementations its callees run
-/// ([`EffectSummary::provided_effects`]).
+/// ([`EffectSummary::provided`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dispatch {
     /// The receiver's class (a receiver of one project class, the class a constructor makes,
@@ -1307,14 +1359,15 @@ pub struct EffectSummary {
     /// arguments decide a test against a way takes another one (`witness::ways_at_call`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub witness_ways: Option<Box<WitnessWays>>,
-    /// The execution effects reached only through implementations that subclasses of a
-    /// parameter's class give a call on the parameter (a mixin method's
-    /// `self.execute_command()`, `helper(notes: Notes)` calling `notes.preview()`): per effect,
-    /// each way's parameters and the classes providing the implementations it runs, with the
-    /// shortest chain through them ([`Provided`]). A call passing an instance of exactly a class
-    /// runs only the ways of the classes on its MRO, a call on a receiver of known class only
-    /// those of the classes related to it ([`callgraph::arrival`]).
-    pub provided_effects: Option<Box<ProvidedEffects>>,
+    /// The facts reached only through implementations that subclasses of a parameter's class
+    /// give a call on the parameter (a mixin method's `self.execute_command()`,
+    /// `helper(notes: Notes)` calling `notes.preview()`): per set of parameters and the classes
+    /// providing the implementations, the facts of that way ([`ProvidedWay`]). A call passing an
+    /// instance of exactly a class takes only the ways of the classes on its MRO, a call on a
+    /// receiver of known class only those of the classes related to it
+    /// ([`callgraph::needs_at_call`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provided: Option<Box<ProvidedWays>>,
     /// What the function has run whenever it returns normally ([`MustExec`]); `None` when it
     /// established nothing, or when no enabled rule reads it ([`OptInFacts::must_effects`]).
     pub must_exec: Option<Box<MustExec>>,
@@ -2134,11 +2187,8 @@ impl EffectSummary {
                 self.witness_ways = None;
             }
         }
-        if let Some(r) = &mut self.provided_effects {
-            r.retain(|e, _| !hidden.contains(e));
-            if r.is_empty() {
-                self.provided_effects = None;
-            }
+        for e in hidden {
+            self.clear_provided(WayFact::Exec(*e));
         }
         self.exec_guards.retain(|e, _| !hidden.contains(e));
         if let Some(must) = &mut self.must_exec {
@@ -2169,13 +2219,13 @@ impl EffectSummary {
         }) {
             zero_hop_spans(chain);
         }
-        for provided in out
-            .provided_effects
+        for chain in out
+            .provided
             .iter_mut()
-            .flat_map(|r| r.values_mut())
-            .flatten()
+            .flat_map(|ways| ways.iter_mut())
+            .flat_map(|w| w.exec_effects.values_mut())
         {
-            zero_hop_spans(&mut provided.chain);
+            zero_hop_spans(chain);
         }
         for way in out
             .witness_ways
@@ -2429,6 +2479,85 @@ impl EffectSummary {
         join_written_objects(&mut self.typed_field_writes);
     }
 
+    /// The ways of [`Self::provided`].
+    pub fn provided_ways(&self) -> &[ProvidedWay] {
+        self.provided.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// The ways that bring the execution effect `e` only through subclasses' implementations,
+    /// each with its chain.
+    pub fn provided_effect(
+        &self,
+        e: ExecEffectKind,
+    ) -> impl Iterator<Item = (&[Need], &SharedChain)> {
+        (self.provided_ways().iter())
+            .filter_map(move |w| Some((w.needs.as_slice(), w.exec_effects.get(&e)?)))
+    }
+
+    /// Whether the function has `fact` only through subclasses' implementations: some way holds
+    /// it.
+    pub fn only_provided(&self, fact: WayFact<'_>) -> bool {
+        self.provided_ways().iter().any(|w| w.holds(fact))
+    }
+
+    /// The way of `needs` (sorted, without repeats), added when there is none.
+    pub(crate) fn provided_way_mut(&mut self, needs: &[Need]) -> &mut ProvidedWay {
+        let ways = self.provided.get_or_insert_with(Box::default);
+        let i = ways
+            .binary_search_by(|w| w.needs.as_slice().cmp(needs))
+            .unwrap_or_else(|i| {
+                let needs = needs.to_vec();
+                ways.insert(
+                    i,
+                    ProvidedWay {
+                        needs,
+                        ..ProvidedWay::default()
+                    },
+                );
+                i
+            });
+        &mut ways[i]
+    }
+
+    /// Record that `fact`, which the merged facts hold, arrives under each set of `needs`
+    /// (non-empty, in the function's terms; `add` puts it in a way), unless the function has it
+    /// whatever its parameters are (`had` it, held by no way). Past [`PROVIDED_LIMIT`] ways, or
+    /// a way past [`PROVIDED_CHAIN_LIMIT`] needs (at most one more at each call), it is taken to
+    /// arrive whatever they are.
+    pub(crate) fn add_provided_fact(
+        &mut self,
+        fact: WayFact<'_>,
+        had: bool,
+        needs: &[Vec<Need>],
+        add: impl Fn(&mut ProvidedWay),
+    ) {
+        if had && !self.only_provided(fact) {
+            return;
+        }
+        for needs in needs {
+            add(self.provided_way_mut(needs));
+        }
+        let (count, most) = (self.provided_ways().iter())
+            .filter(|w| w.holds(fact))
+            .fold((0, 0), |(n, most), w| (n + 1, most.max(w.needs.len())));
+        if count > PROVIDED_LIMIT || most > PROVIDED_CHAIN_LIMIT {
+            self.clear_provided(fact);
+        }
+    }
+
+    /// `fact` arrives whatever the parameters are: no way holds it.
+    pub(crate) fn clear_provided(&mut self, fact: WayFact<'_>) {
+        if let Some(ways) = &mut self.provided {
+            for way in ways.iter_mut() {
+                way.remove(fact);
+            }
+            ways.retain(|w| !w.is_empty());
+            if ways.is_empty() {
+                self.provided = None;
+            }
+        }
+    }
+
     /// Record that the function changes parameter `p` at `path` (`mutated_param_paths`);
     /// `memo`: this change only fills a memo or initializes lazily. A path stays in
     /// `memo_param_paths` only while every change of it does.
@@ -2445,6 +2574,8 @@ impl EffectSummary {
         memo: bool,
         keys: Option<&BTreeSet<Option<String>>>,
     ) {
+        // A change that arrives whatever the parameters are needs no subclass's implementation.
+        self.clear_provided(WayFact::ParamPath(p, &path));
         // Every change of the argument itself carries its keys exactly when the run has an
         // ownership contract.
         if path.is_empty()
@@ -3585,6 +3716,8 @@ pub struct ModuleInput<'a> {
     /// `conftest.py` covers).
     pub rel_path: String,
     pub module_name: String,
+    /// The module's text.
+    pub source: &'a str,
     pub is_package: bool,
     /// [`ModuleLayout::root_is_package`] of the project.
     pub root_is_package: bool,
