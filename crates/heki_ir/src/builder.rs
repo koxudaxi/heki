@@ -94,6 +94,7 @@ pub fn build_module_ir(
         statement_uses: Vec::new(),
         annotations: Vec::new(),
         type_values: Vec::new(),
+        type_param_names: Vec::new(),
         free_names: Vec::new(),
         lowered_at: FxHashMap::default(),
         loop_hints: Vec::new(),
@@ -156,6 +157,9 @@ pub fn build_module_ir(
     let mut type_values = ctx.type_values;
     type_values.sort_by_key(|&(function, _, _)| function);
     type_values.shrink_to_fit();
+    let mut type_param_names = ctx.type_param_names;
+    type_param_names.sort_unstable();
+    type_param_names.dedup();
     ModuleIr {
         functions,
         module_fn,
@@ -167,6 +171,7 @@ pub fn build_module_ir(
         statement_uses,
         annotations,
         type_values,
+        type_param_names,
     }
 }
 
@@ -361,6 +366,8 @@ struct ModuleLowerer<'a> {
     annotations: Vec<(FunctionId, Span)>,
     /// The `type` statement values of every lowered function (`ModuleIr::type_values`).
     type_values: Vec<(FunctionId, VarId, String)>,
+    /// The PEP 695 type parameters of the module's definitions (`ModuleIr::type_param_names`).
+    type_param_names: Vec<String>,
     /// The free variables of every lowered function, by `FunctionId` (sorted).
     free_names: Vec<Vec<String>>,
     /// The function lowered from each definition, by its span.
@@ -1872,6 +1879,15 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     /// The names the lazily evaluated scopes of PEP 695 type parameters read (bounds,
     /// constraints, defaults), captured like a nested function's free names.
     fn capture_type_param_reads(&mut self, params: Option<&'a ast::TypeParams>) -> Vec<String> {
+        let declared = params
+            .into_iter()
+            .flat_map(|tp| &tp.type_params)
+            .map(|p| match p {
+                ast::TypeParam::TypeVar(tv) => tv.name.to_string(),
+                ast::TypeParam::ParamSpec(ps) => ps.name.to_string(),
+                ast::TypeParam::TypeVarTuple(tvt) => tvt.name.to_string(),
+            });
+        self.module.type_param_names.extend(declared);
         let exprs: Vec<&Expr> = params
             .into_iter()
             .flat_map(|tp| &tp.type_params)

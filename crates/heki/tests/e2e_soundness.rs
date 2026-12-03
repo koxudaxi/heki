@@ -2068,7 +2068,7 @@ fn the_deque_import_a_fix_adds_is_skipped_by_a_star_import() {
         "main.py",
         "collections = \"mine\"\nfrom lib import *\nprint(collections, drain(3))\n",
     );
-    let before = run_python(&p.dir, "main.py");
+    let before = run_python(&p.dir, "main.py").replace("\r\n", "\n");
     assert_eq!(before, "mine [0, 1, 2]\n");
     let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
     assert!(
@@ -2081,7 +2081,40 @@ fn the_deque_import_a_fix_adds_is_skipped_by_a_star_import() {
             && !fixed.contains("import collections"),
         "{fixed}"
     );
-    assert_eq!(before, run_python(&p.dir, "main.py"), "{fixed}");
+    assert_eq!(
+        before,
+        run_python(&p.dir, "main.py").replace("\r\n", "\n"),
+        "{fixed}"
+    );
+}
+
+/// A PEP 695 type parameter binds a name the IR does not list among the function's bindings:
+/// the added import takes another name, or `_deque([])` in the function would call the
+/// `TypeVar`.
+#[test]
+fn the_deque_import_skips_a_type_parameter_of_the_same_name() {
+    let p = Project::new("sound_deque_type_param");
+    p.write(
+        "lib.py",
+        "def drain[_deque](n):\n    q = []\n    for i in range(n):\n        q.append(i)\n    out = []\n    while q:\n        out.append(q.pop(0))\n    return out\n\n\nprint(drain(3))\n",
+    );
+    let before = run_python(&p.dir, "lib.py").replace("\r\n", "\n");
+    assert_eq!(before, "[0, 1, 2]\n");
+    let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+    assert!(
+        stderr.contains("Fixed 1 issue(s) in 1 file(s)."),
+        "{stderr}"
+    );
+    let fixed = p.read("lib.py");
+    assert!(
+        fixed.starts_with("from collections import deque as _deque_1\n"),
+        "{fixed}"
+    );
+    assert_eq!(
+        before,
+        run_python(&p.dir, "lib.py").replace("\r\n", "\n"),
+        "{fixed}"
+    );
 }
 
 /// The added name is one no scope of the module uses or binds, and a module that uses

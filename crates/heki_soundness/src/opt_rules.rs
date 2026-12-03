@@ -211,6 +211,9 @@ impl<'a> ModuleCtx<'a> {
                 }
             }
         }
+        // A PEP 695 type parameter binds its name in the scope of what it parameterizes, which no
+        // instruction stores (`def drain[_deque](n)`): a new name must not take it.
+        used_names.extend(ir.type_param_names.iter().cloned());
         let module_fn = ir.function(ir.module_fn);
         let mut deque = None;
         // An import the rewrite reuses is one the module binds once, on every path through its
