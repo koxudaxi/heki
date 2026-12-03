@@ -477,6 +477,49 @@ fn store_types_take_steps_linear_in_the_storing_functions() {
     assert!(message.contains("(+399 more async call sites"), "{message}");
 }
 
+/// One class whose `methods` methods each store a client in an attribute of their own, and as
+/// many `async def`s each calling the client's blocking method through one of them. No
+/// `__init__` binds an attribute, so only the methods' stores give the class of the receiver.
+fn attributes_stored_by_methods(methods: usize) -> String {
+    let mut out = vec![
+        "import httpx".to_owned(),
+        String::new(),
+        String::new(),
+        "class Holder:".to_owned(),
+    ];
+    for k in 0..methods {
+        out.extend([
+            format!("    def connect{k}(self):"),
+            format!("        self.a{k} = httpx.Client()"),
+            String::new(),
+            format!("    async def handle{k}(self):"),
+            format!("        self.a{k}.get(\"https://example.com\")"),
+            String::new(),
+        ]);
+    }
+    out.join("\n") + "\n"
+}
+
+/// The attributes only other methods than `__init__` store are decided in the module's store
+/// fixpoint, from every store of each: a class with many such methods takes steps in proportion
+/// to them, and each read of an attribute finds the class its stores give.
+#[test]
+fn attributes_stored_by_many_methods_take_steps_linear_in_the_methods() {
+    let shape = |methods: usize| {
+        let p = Project::new(&format!("bounds_method_stores_{methods}"));
+        p.write("m.py", &attributes_stored_by_methods(methods));
+        p
+    };
+    let found = check_linear(400, shape);
+    let blocking: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .collect();
+    assert_eq!(blocking.len(), 1, "{found:#?}");
+    let message = blocking[0]["message"].as_str().unwrap();
+    assert!(message.contains("(+399 more async call sites"), "{message}");
+}
+
 /// A class whose `__init__` binds an attribute to a client and makes `stores` stores of other
 /// attributes, each one `store(k)` writes, and an `async def` calling the client's blocking
 /// method.

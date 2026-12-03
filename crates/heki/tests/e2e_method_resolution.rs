@@ -3882,6 +3882,186 @@ fn an_attribute_has_the_type_every_store_into_an_instance_binds() {
     );
 }
 
+/// Attributes only methods other than `__init__` store (`setup_method`, `setUp`, `connect`), or
+/// only other receivers of the class: the join of every store types them where a read before
+/// the stores run finds nothing, also a store that reads the attribute another store of the
+/// same method binds (`self.active = self.session`). A class-level binding of the name (in a
+/// body of the family, on the class object), `__getattr__`, another class stored by another
+/// method, a subclass or another module, and a value of unknown type leave them untyped.
+const LATER_ATTRS: &str = r#"import unittest
+
+import httpx
+
+
+class TestPlain:
+    def setup_method(self) -> None:
+        self.client = httpx.Client()
+
+    async def test_get(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class TestUnit(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = httpx.Client()
+
+    async def fetch(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class Conn:
+    def __init__(self) -> None:
+        self.client = None
+
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class Chained:
+    def connect(self) -> None:
+        self.session = httpx.Client()
+        self.active = self.session
+
+    async def handle(self) -> None:
+        self.active.get("https://example.com")  # EFF101
+
+
+class Lazy:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+
+class Built:
+    pass
+
+
+def build() -> Built:
+    built = Built()
+    built.client = httpx.Client()
+    return built
+
+
+async def through_built(built: Built) -> None:
+    built.client.get("https://example.com")  # EFF101
+
+
+class Swapping:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    def reconnect(self) -> None:
+        self.client = httpx.AsyncClient()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Handed:
+    def connect(self, make) -> None:
+        self.client = make()
+
+    def reset(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Defaulted:
+    client = None
+
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Forwarding:
+    def __getattr__(self, name):
+        return getattr(httpx.AsyncClient(), name)
+
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Shared:
+    @classmethod
+    def setup_class(cls) -> None:
+        cls.pool = httpx.AsyncClient()
+
+    def setup_method(self) -> None:
+        self.pool = httpx.Client()
+
+    async def handle(self) -> None:
+        self.pool.get("https://example.com")
+
+
+class Base:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class AsyncChild(Base):
+    def connect(self) -> None:
+        self.client = httpx.AsyncClient()
+
+
+class Shadowed:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class ShadowingChild(Shadowed):
+    client = httpx.AsyncClient
+
+
+class Patched:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+"#;
+
+/// Another module reads an attribute `connect` stores, and stores another class into one.
+const LATER_USERS: &str = r#"import httpx
+
+from pkg.later_attrs import Lazy, Patched
+
+
+async def through_lazy(lazy: Lazy) -> None:
+    lazy.client.get("https://example.com")  # EFF101
+
+
+def patch(patched: Patched) -> None:
+    patched.client = httpx.AsyncClient()
+"#;
+
+#[test]
+fn an_attribute_only_later_methods_store_has_the_type_of_every_store() {
+    check_marks(
+        "later_attrs",
+        &[
+            ("pkg/later_attrs.py", LATER_ATTRS),
+            ("pkg/later_users.py", LATER_USERS),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// `setattr` and `vars` called on their module (`builtins.setattr(self, name, v)`) are the
 /// builtins, and `__setattr__` called on a project class stores as `object.__setattr__` does; a
 /// function of a project module that is also named `setattr` stores nothing.

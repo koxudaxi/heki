@@ -1084,6 +1084,13 @@ const ST_LITE_IN_MEMORY: &str =
     "import sqlite3\n\nconn: sqlite3.Connection = sqlite3.connect(\":memory:\")\n";
 const ST_LITE_USE: &str =
     "from pkg.st_lite import conn\n\n\nasync def serve():\n    conn.execute(\"SELECT 1\")\n";
+// An attribute only a method other than `__init__` stores (`connect`) has the class of what it
+// stores: a caller in another module waits on the client while `connect` stores a blocking one.
+const ST_CONN: &str =
+    "import httpx\n\n\nclass Conn:\n    def connect(self):\n        self.client = httpx.Client()\n";
+const ST_CONN_ASYNC: &str = "import httpx\n\n\nclass Conn:\n    def connect(self):\n        self.client = httpx.AsyncClient()\n";
+const ST_CONN_USE: &str =
+    "from pkg.st_conn import Conn\n\n\nasync def serve(c: Conn):\n    c.client.get(\"u\")\n";
 
 // Method lookups (`ProjectDecls::method_read_runs_no_code`): a helper looks up a method before it
 // sleeps, inside a `try` whose handler goes on; a subclass in another module comes and goes.
@@ -1633,6 +1640,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/st_exporting.py", ST_EXPORTING),
         ("pkg/st_lite.py", ST_LITE),
         ("pkg/st_lite_use.py", ST_LITE_USE),
+        ("pkg/st_conn.py", ST_CONN),
+        ("pkg/st_conn_use.py", ST_CONN_USE),
         ("pkg/lc_settings.py", LC_SETTINGS),
         ("pkg/pb_paths.py", PB_PATHS),
         ("pkg/pb_use.py", PB_USE),
@@ -3285,6 +3294,7 @@ fn steps_store_types() -> Vec<Step> {
     const ATTR_ACTIVE: &[(&str, &str)] = &[("pkg/st_attr_active.py", "EFF101")];
     const STAR: &[(&str, &str)] = &[("pkg/st_star.py", "EFF101")];
     const LITE: &[(&str, &str)] = &[("pkg/st_lite_use.py", "EFF101")];
+    const CONN: &[(&str, &str)] = &[("pkg/st_conn_use.py", "EFF101")];
     vec![
         Step::new(
             "another function rebinds the global to an async client",
@@ -3447,6 +3457,16 @@ fn steps_store_types() -> Vec<Step> {
             vec![save("pkg/st_lite.py", ST_LITE)],
         )
         .present(LITE),
+        Step::new(
+            "the method storing the attribute stores an async client",
+            vec![save("pkg/st_conn.py", ST_CONN_ASYNC)],
+        )
+        .absent(CONN),
+        Step::new(
+            "it stores a blocking client again",
+            vec![save("pkg/st_conn.py", ST_CONN)],
+        )
+        .present(CONN),
     ]
 }
 

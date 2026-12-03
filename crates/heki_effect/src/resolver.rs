@@ -681,7 +681,9 @@ pub enum AttrStore {
     /// `__init__` or `__post_init__` binds it through `self` to a value of known type, and
     /// every store binds a value of this type (Priority 3).
     Established(Ty),
-    /// Every store binds a value of this type, and none of `__init__`'s does.
+    /// Every store binds a value of this type, and none of `__init__`'s does (`setUp`,
+    /// `connect`). A read has this type only where it finds nothing before those methods run
+    /// ([`ProjectDecls::found_before_stores`]), so it is no fact about every instance.
     Of(Ty),
     /// A store binds a value of unknown type, or values no tracked type covers.
     Open,
@@ -904,8 +906,10 @@ pub struct ClassDecl {
     /// What the module's code stores in the attributes of the class's instances it does not
     /// annotate or annotates with a bare container class (`list`), through `self` or another
     /// receiver of the class, sorted by attribute
-    /// (`stores::record`). A slice rather than a map: most classes store a few, and a map's
-    /// first node would hold room for eleven.
+    /// (`stores::record`). [`ProjectDecls::member_type`] reads a store of `__init__` or
+    /// `__post_init__` ([`AttrStore::Established`]) and one of any other method
+    /// ([`AttrStore::Of`]) to resolve a call through the attribute. A slice rather than a map:
+    /// most classes store a few, and a map's first node would hold room for eleven.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub attr_stores: Box<[(Box<str>, AttrStore)]>,
     /// The module's code stores or deletes an attribute of an instance heki cannot name
@@ -3836,6 +3840,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::may_have_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     attr_candidates: KeptAnswers<(String, String), bool>,
+    /// The answers of [`Self::found_before_stores`] so far, by class and attribute; cleared
+    /// with the indexes.
+    found_before_stores: KeptAnswers<(String, String), bool>,
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
@@ -4351,6 +4358,7 @@ impl ProjectDecls {
         self.class_constants.clear();
         self.attr_joins.clear();
         self.attr_candidates.clear();
+        self.found_before_stores.clear();
         self.held_attrs.clear();
         self.constructed_values.clear();
         self.overriding.clear();
@@ -7956,8 +7964,10 @@ impl ProjectDecls {
     /// what the project's code stores into the instances of every class whose code may store
     /// into the instance ([`Self::stored_attr_type`]). A bare container annotation (`list`)
     /// gives its class only: with the items of that join where `__init__` or `__post_init__`
-    /// establishes the attribute and the join is an instance of the class. The getter's module
-    /// is a declaration read like any other (`DeclKeys::modules`).
+    /// establishes the attribute and the join is an instance of the class. An attribute only
+    /// other methods store (`setUp`, `connect`) has the same join where a read before they run
+    /// finds nothing ([`Self::found_before_stores`]). The getter's module is a declaration read
+    /// like any other (`DeclKeys::modules`).
     pub(crate) fn member_type(&self, class: &str, attr: &str, skip_self: bool) -> Option<Ty> {
         self.read(|k| note(&mut k.property_names, attr));
         let property = self.property_names.contains(attr);
@@ -7968,12 +7978,8 @@ impl ProjectDecls {
             let Some(decl) = self.class(c) else {
                 continue;
             };
-            let established = || {
-                matches!(
-                    self.attr_store(c, decl, attr),
-                    Some(AttrStore::Established(_))
-                )
-            };
+            let store = || self.attr_store(c, decl, attr);
+            let established = || matches!(store(), Some(AttrStore::Established(_)));
             if let Some(t) = decl.attr_types.get(attr) {
                 if !t.is_bare_container() {
                     return Some(t.clone());
@@ -7981,7 +7987,12 @@ impl ProjectDecls {
                 let stored = established().then(|| self.stored_attr_type(class, attr));
                 return Some(t.holding_stored(stored.flatten()));
             }
-            if established() {
+            let typed = match store() {
+                Some(AttrStore::Established(_)) => true,
+                Some(AttrStore::Of(_)) => !self.found_before_stores(class, attr),
+                Some(AttrStore::Open) | None => false,
+            };
+            if typed {
                 return self.stored_attr_type(class, attr);
             }
         }
