@@ -588,25 +588,25 @@ fn cached_functions_run_once_per_key() {
 /// which every way on from there stores in it, is kept once per object holding the container
 /// and per key: after `key in c` or `key not in c`, a `None` test of `c.get(key)`, in the
 /// `except KeyError:` clause around `c[key]`, in a module global, also one the function sets
-/// lazily before the lookup or evicts from after it, and after a `for` loop over `c` that compares each element or an
-/// item of it with the key and returns it where they are equal (an instance store of pairs,
-/// also keyed by `**kwargs` or tested with `!=`, and a list of keys), when the function adds an
-/// element that comparison finds. Reported: `c.setdefault(key, Session())`, whose argument is
-/// made on every call, a memo that never stores, stores on some paths only or under another
-/// key, one the function empties or rebinds before the lookup, a scan left by `break`, whose
-/// body never returns, returns without comparing the key, skips the comparison, compares an
-/// item heki cannot tell the added element has (a dict, or a tuple whose starred item shifts the
-/// indexes), or adds an element under another key, and a
-/// loop that empties, deletes from or rebinds the container or
-/// unsets a lazily set attribute, also through a copy of it, and a loop that empties a
-/// container heki cannot tell apart from the memo's (a parameter), also for a memo the function
-/// keeps itself in the loop, a pool a module global holds, and a cached method. A literal key
-/// is the same key on every call, also where the miss imports what it makes the client with, a
-/// bytes literal is not known to be. A memo in a container of an
-/// object the function constructs keeps nothing past the call. A lazy attribute of an object a
-/// call returns, set from another call, is kept until a loop unsets it. A loop that empties another
-/// attribute's container or one it constructs, unsets an attribute of another parameter's
-/// object, or empties a container of the object a module global keeps does not drop the memo.
+/// lazily before the lookup or evicts from after it, and after a `for` loop over `c` that
+/// compares each element or an item of it with the key and returns it where they are equal (an
+/// instance store of pairs, also keyed by `**kwargs` or tested with `!=`, a list of keys, and
+/// pairs held in lists), when the function adds an element that comparison finds. Reported:
+/// `c.setdefault(key, Session())`, whose argument is made on every call, a memo that never
+/// stores, stores on some paths only or under another key, one the function empties or rebinds
+/// before the lookup, a scan left by `break`, whose body never returns, returns without
+/// comparing the key, skips the comparison, compares an item heki cannot tell the added element
+/// has (a dict, or a tuple or list whose starred item shifts the indexes), or adds an element
+/// under another key, and a loop that empties, deletes from or rebinds the container or unsets a
+/// lazily set attribute, also through a copy of it, and a loop that empties a container heki
+/// cannot tell apart from the memo's (a parameter), also for a memo the function keeps itself in
+/// the loop, a pool a module global holds, and a cached method. A literal key is the same key on
+/// every call, also where the miss imports what it makes the client with, a bytes literal is not
+/// known to be. A memo in a container of an object the function constructs keeps nothing past
+/// the call. A lazy attribute of an object a call returns, set from another call, is kept until
+/// a loop unsets it. A loop that empties another attribute's container or one it constructs,
+/// unsets an attribute of another parameter's object, or empties a container of the object a
+/// module global keeps does not drop the memo.
 const KEYED: &str = r#"import functools
 
 import requests
@@ -665,6 +665,8 @@ class Pool:
         self._clients = []
         self._rows = []
         self._tagged = []
+        self._listed = []
+        self._tagged_lists = []
 
     def by_in(self, key):
         if key in self._sessions:
@@ -699,6 +701,14 @@ class Pool:
         instance = requests.Session()
         self._instances.append((kwargs, instance))
         return instance
+
+    def by_scan_list(self, key):
+        for entry in self._listed:
+            if entry[0] == key:
+                return entry[1]
+        session = requests.Session()
+        self._listed.append([key, session])
+        return session
 
     def by_scan_ne(self, key):
         for k, instance in self._instances:
@@ -787,6 +797,14 @@ class Pool:
                 return entry[2]
         session = requests.Session()
         self._tagged.append((*tags, key, session))
+        return session
+
+    def scan_spread_list(self, key, *tags):
+        for entry in self._tagged_lists:
+            if entry[1] == key:
+                return entry[2]
+        session = requests.Session()
+        self._tagged_lists.append([*tags, key, session])
         return session
 
     def by_setdefault(self, key):
@@ -923,6 +941,7 @@ def kept(pool: Pool, pools: list[Pool], urls):
         pool.by_get("api").get(url)
         pool.by_key_error("api").get(url)
         pool.by_scan(region="eu").get(url)
+        pool.by_scan_list("api").get(url)
         pool.by_scan_ne("api").get(url)
         pool.warm("api")
         pool.lazy_container("api").get(url)
@@ -956,6 +975,7 @@ def made_again(pool: Pool, urls):
         pool.scan_skips("api").get(url)  # EFF102
         pool.scan_rows("api")  # EFF102
         pool.scan_spread("api").get(url)  # EFF102
+        pool.scan_spread_list("api").get(url)  # EFF102
         Pool().by_in("api").get(url)  # EFF102
 
 
