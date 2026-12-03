@@ -300,8 +300,8 @@ struct Files<'p> {
     files: &'p [ParsedFile],
     by_path: FxHashMap<&'p Path, &'p ParsedFile>,
     by_canonical: OnceCell<FxHashMap<PathBuf, &'p ParsedFile>>,
-    /// The files that do not parse or decode, each with the module it would define.
-    unparsed: Vec<(&'p FileError, String)>,
+    /// The files that do not parse, decode or read, each with the module it would define.
+    failed: Vec<(&'p FileError, String)>,
 }
 
 impl<'p> Files<'p> {
@@ -309,8 +309,7 @@ impl<'p> Files<'p> {
         let project = &indexed.project;
         let files = &project.files;
         let (root, layout) = (&project.env.root, &project.env.layout);
-        let unparsed = (project.errors.iter())
-            .filter(|e| e.kind.is_report())
+        let failed = (project.errors.iter())
             .map(|e| (e, unread_module(&e.path, root, layout).module_name))
             .collect();
         Self {
@@ -318,7 +317,7 @@ impl<'p> Files<'p> {
             files,
             by_path: files.iter().map(|f| (f.path.as_path(), f)).collect(),
             by_canonical: OnceCell::new(),
-            unparsed,
+            failed,
         }
     }
 
@@ -327,13 +326,15 @@ impl<'p> Files<'p> {
     fn not_named(&self, path: &Path) -> Failure {
         let wanted = canonical(path).ok();
         let is_wanted = |e: &FileError| canonical(&e.path).ok().is_some_and(|p| Some(p) == wanted);
-        (self.unparsed.iter())
-            .find(|(e, _)| is_wanted(e))
+        (self.failed.iter())
+            .find(|(e, _)| e.kind.is_report() && is_wanted(e))
             .map_or_else(|| outside(path), |(e, _)| in_unparsed(e))
     }
 
     /// The file that does not parse or decode that `name`, a dotted name of no function of the
-    /// project, is in: the module of that file is the longest module the name starts with.
+    /// project, is in: the module of that file is the longest module the name starts with. A
+    /// module that cannot be read owns its names too, so none of them is a name of the package
+    /// above it: `None`, and the read error fails the run.
     fn unparsed_of(&self, name: &str) -> Option<&'p FileError> {
         let length = |module: &str| {
             let rest = name.strip_prefix(module)?;
@@ -344,11 +345,11 @@ impl<'p> Files<'p> {
             .iter()
             .filter_map(|f| length(&f.module_name))
             .max();
-        (self.unparsed.iter())
+        let (_, owner) = (self.failed.iter())
             .filter_map(|(e, module)| Some((length(module)?, *e)))
             .filter(|(len, _)| parsed.is_none_or(|p| *len > p))
-            .max_by_key(|(len, _)| *len)
-            .map(|(_, e)| e)
+            .max_by_key(|(len, _)| *len)?;
+        owner.kind.is_report().then_some(owner)
     }
 
     /// The file of the project `path` names (as given, relative to the working directory).
@@ -406,13 +407,15 @@ fn resolve(
     globs: GlobMatches,
 ) -> std::result::Result<Resolution, Failure> {
     Ok(match symbol {
-        // The module of a file that does not parse is known by its name alone.
-        Symbol::Name(text) => match functions.resolve_name(text, None, globs) {
-            found @ (Resolution::Unknown(_) | Resolution::Module(..)) => {
-                (files.unparsed_of(text)).map_or(Ok(found), |e| Err(in_unparsed(e)))?
-            }
-            found => found,
-        },
+        // The module of a file that does not parse is known by its name alone: it owns the names
+        // under it, so a name that matches no function, or only the end of other names, is its.
+        Symbol::Name(text) => {
+            let found = functions.resolve_name(text, None, globs);
+            let owned = matches!(found, Resolution::Unknown(_) | Resolution::Module(..))
+                || found.is_suffix_match();
+            let owner = owned.then(|| files.unparsed_of(text)).flatten();
+            owner.map_or(Ok(found), |e| Err(in_unparsed(e)))?
+        }
         Symbol::InFile { path, name } => {
             let file = files.named(path).ok_or_else(|| files.not_named(path))?;
             functions.resolve_name(name, Some(&file.module_name), globs)
@@ -434,10 +437,10 @@ fn named(query: &str, resolution: Resolution) -> Outcome {
         Resolution::Functions { keys, from } => {
             return Ok(keys.into_iter().map(|k| (k, Some(from))).collect());
         }
-        Resolution::Ambiguous(c) => Failure {
+        Resolution::Ambiguous { keys, .. } => Failure {
             kind: "ambiguous",
-            message: format!("ambiguous symbol `{query}`: {} functions match", c.len()),
-            listed: Some(("candidates", c)),
+            message: format!("ambiguous symbol `{query}`: {} functions match", keys.len()),
+            listed: Some(("candidates", keys)),
         },
         Resolution::Class(class, methods) => Failure {
             kind: "class",

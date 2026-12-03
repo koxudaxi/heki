@@ -121,12 +121,32 @@ pub enum Resolution {
         keys: Vec<FuncKey>,
         from: &'static str,
     },
-    Ambiguous(Vec<FuncKey>),
+    Ambiguous {
+        keys: Vec<FuncKey>,
+        from: &'static str,
+    },
     Unknown(Vec<FuncKey>),
     /// A class: its methods.
     Class(String, Vec<FuncKey>),
     /// A module: its top-level functions.
     Module(String, Vec<FuncKey>),
+}
+
+/// How a dotted name that is no function's full name matched: as the end of full names.
+const SUFFIX: &str = "suffix";
+
+impl Resolution {
+    /// Whether the text matched only as the end of full names ([`SUFFIX`]): a module whose full
+    /// name starts the text owns it instead.
+    pub fn is_suffix_match(&self) -> bool {
+        matches!(
+            self,
+            Self::Function {
+                from: Some(SUFFIX),
+                ..
+            } | Self::Ambiguous { from: SUFFIX, .. }
+        )
+    }
 }
 
 /// What a glob that matches several functions names.
@@ -219,7 +239,7 @@ impl<'i> Functions<'i> {
         } else if has_glob_syntax(text) {
             "glob"
         } else {
-            "suffix"
+            SUFFIX
         };
         match found.len() {
             1 => {
@@ -231,7 +251,7 @@ impl<'i> Functions<'i> {
             n if n > 1 && globs == GlobMatches::Each && has_glob_syntax(text) => {
                 return Resolution::Functions { keys: found, from };
             }
-            n if n > 1 => return Resolution::Ambiguous(found),
+            n if n > 1 => return Resolution::Ambiguous { keys: found, from },
             _ => {}
         }
         if let Some(class) = named_class(self.decls, text, within) {

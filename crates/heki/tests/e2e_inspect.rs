@@ -330,6 +330,67 @@ fn a_function_in_a_file_that_does_not_parse_is_an_error_that_says_so() {
     );
 }
 
+/// A module that cannot be read owns the names under it too: a name in it is not a name of the
+/// package above it that does not parse. The read error still fails the run.
+// Unix only: the file is made unreadable with permission bits; on Windows that takes an access
+// control list, which std cannot set.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_module_below_a_package_that_does_not_parse_is_not_the_packages() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = users_project("inspect_unreadable_below_unparsed");
+    p.write("pkg/__init__.py", "def g(:\n");
+    let locked = p.dir.join("pkg/users.py");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A process that reads every file anyway (root) cannot see the failure.
+    if std::fs::read(&locked).is_err() {
+        let (code, v, err) = inspect(&p, &["pkg.users.fetch"]);
+        assert_eq!(code, 2, "{err}");
+        assert_eq!(v["error"]["kind"], "unknown", "{v:#}");
+        assert!(
+            err.contains("error: pkg/users.py: cannot read the file: "),
+            "{err}"
+        );
+        // The other names of the package are still the broken package's.
+        let (code, v, _) = inspect(&p, &["pkg.nothing"]);
+        assert_eq!(code, 2);
+        assert_eq!(v["error"]["kind"], "invalid_syntax");
+        assert_eq!(
+            v["error"]["message"],
+            "`pkg/__init__.py` does not parse: heki sees none of its functions"
+        );
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// A module that does not parse owns the names that start with its name: a function of another
+/// module whose name only ends with the name is not the answer.
+#[test]
+fn a_module_that_does_not_parse_owns_its_name_over_a_suffix_match() {
+    let p = users_project("inspect_unparsed_over_suffix");
+    p.write("pkg/broken.py", "def f(:\n")
+        .write("extra/pkg/broken.py", "def f():\n    return 1\n");
+    let message = "`pkg/broken.py` does not parse: heki sees none of its functions";
+    let (code, v, err) = inspect(&p, &["pkg.broken.f"]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(v["error"]["kind"], "invalid_syntax");
+    assert_eq!(v["error"]["message"], message);
+    // The exact name of the other function, and the end of its name, are still answers.
+    let r = report(&p, "extra.pkg.broken.f");
+    assert_eq!(r["resolved_from"], Value::Null);
+    let r = report(&p, "broken.f");
+    assert_eq!(r["resolved_from"], "suffix");
+    assert_eq!(r["function"]["fqn"], "extra.pkg.broken.f");
+    // Two functions the name ends are no answer either: the file that does not parse is.
+    p.write("other/pkg/broken.py", "def f():\n    return 2\n");
+    let (code, v, err) = inspect(&p, &["pkg.broken.f"]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(v["error"]["kind"], "invalid_syntax");
+    assert_eq!(v["error"]["message"], message);
+    let (code, v, _) = inspect(&p, &["broken.f"]);
+    assert_eq!((code, &v["error"]["kind"]), (2, &json!("ambiguous")));
+}
+
 #[test]
 fn a_configuration_error_is_an_error_of_the_command() {
     let p = users_project("inspect_configuration_error");
