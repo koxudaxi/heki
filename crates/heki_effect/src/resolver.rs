@@ -7850,6 +7850,7 @@ impl ProjectDecls {
         let instance = |k: &BuiltinKind| crate::types::Obj {
             class: format!("builtins.{}", k.name()),
             args: Args::None,
+            unlocked: false,
         };
         keeps_bound_values
             .then(|| Ty::of_members(kinds.iter().map(instance)))
@@ -8160,7 +8161,11 @@ impl ProjectDecls {
                 }
                 args => args.map_elems(|t| self.declared_ty_with(t, names)),
             };
-            Some(crate::types::Obj { class, args })
+            Some(crate::types::Obj {
+                class,
+                args,
+                unlocked: o.unlocked,
+            })
         };
         let members = ty.members();
         if let [o] = members

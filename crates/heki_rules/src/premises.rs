@@ -166,6 +166,13 @@ pub const INCOMPLETE_TARGETS: OpenCause = OpenCause {
     closer: Closer::None,
 };
 
+pub const UNLOCKED_LIBRARY_TYPE: OpenCause = OpenCause {
+    id: "unlocked-library-type",
+    premise: &EVERY_IMPLEMENTATION,
+    states: "the call was resolved through a type the Python environment declares (`[tool.heki.library-types]`), which no lock pins yet: where the environment holds another version of the package, the call may run other code",
+    closer: Closer::None,
+};
+
 pub const IMPLEMENTATION_WITHOUT_THE_FACT: OpenCause = OpenCause {
     id: "implementation-without-the-fact",
     premise: &EVERY_IMPLEMENTATION,
@@ -1185,6 +1192,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &NOT_MADE_ON_EVERY_RETURN,
     &NEVER_RETURNS,
     &INCOMPLETE_TARGETS,
+    &UNLOCKED_LIBRARY_TYPE,
     &IMPLEMENTATION_WITHOUT_THE_FACT,
     &NOT_RUN_AT_THE_CALL,
     &DECORATED,

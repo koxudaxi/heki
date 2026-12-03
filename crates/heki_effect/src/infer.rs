@@ -1377,6 +1377,22 @@ struct Pending;
 
 type Step = Result<Option<Ty>, Pending>;
 
+/// The value whose type decides what `kind` gives by what that type declares: the object read,
+/// the receiver or callable called, the value iterated, entered, or awaited, the left operand.
+fn read_from(kind: &InstKind) -> Option<VarId> {
+    match kind {
+        InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } => Some(*obj),
+        InstKind::MethodCall { recv, .. } => Some(*recv),
+        InstKind::Call { callee_var, .. } => *callee_var,
+        InstKind::MakeIter { iterable, .. } => Some(*iterable),
+        InstKind::IterNext { iter, .. } => Some(*iter),
+        InstKind::EnterWith { mgr, .. } => Some(*mgr),
+        InstKind::Await { value, .. } => Some(*value),
+        InstKind::BinOp { lhs, .. } => Some(*lhs),
+        _ => None,
+    }
+}
+
 /// The fact a transfer's operand has.
 fn to_fact(operand: Result<Option<&Ty>, Pending>) -> Fact {
     match operand {
@@ -2028,7 +2044,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 for inst in &block.insts {
                     self.add_contents(inst);
                     if let Some(dst) = inst.kind.dst() {
-                        let fact = match self.step(inst) {
+                        let fact = match self.step(inst).map(|t| self.unlocked_from(inst, t)) {
                             Ok(Some(t)) => Fact::Known(t),
                             Ok(None) => Fact::Unknown,
                             Err(Pending) => Fact::Unset,
@@ -2413,6 +2429,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 Ty::of_members(classes.iter().map(|c| Obj {
                     class: c.clone(),
                     args: Args::None,
+                    unlocked: false,
                 }))
             } else {
                 Ty::of_part(kept, members)
@@ -2538,6 +2555,18 @@ impl<'e, 'a> Engine<'e, 'a> {
             &|inst| self.cx.module_constant(inst, &name_of),
             var,
         )
+    }
+
+    /// `t`, the type [`Self::step`] gives `inst`, marked [`Obj::unlocked`] when `inst` reads,
+    /// calls, iterates, or awaits a value of an unlocked type: the result rests on the
+    /// declaration that typed the value.
+    fn unlocked_from(&self, inst: &Inst, t: Option<Ty>) -> Option<Ty> {
+        let from_unlocked = read_from(&inst.kind)
+            .is_some_and(|v| self.need(v).ok().flatten().is_some_and(Ty::is_unlocked));
+        match t {
+            Some(t) if from_unlocked => Some(t.unlocked()),
+            t => t,
+        }
     }
 
     fn step(&self, inst: &Inst) -> Step {
@@ -3140,6 +3169,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     Some(Obj {
                         class: o.class.clone(),
                         args: Args::None,
+                        unlocked: o.unlocked,
                     })
                 });
                 Some(Elem::Of(classes?))

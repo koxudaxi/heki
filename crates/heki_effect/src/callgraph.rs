@@ -805,6 +805,9 @@ pub enum MustGap {
     NotOnEveryReturn,
     /// The targets may not be every implementation the call can run ([`CallSite::complete`]).
     IncompleteTargets,
+    /// The targets are every implementation the call can run as declarations of the Python
+    /// environment say, which nothing pins ([`CallSite::unlocked`]).
+    UnlockedLibraryType,
     /// The call does not run a body there and then: it iterates or hands on what a call
     /// returns, an API runs the callable, or the target (`Some`) is a generator or an
     /// `async def`.
@@ -871,8 +874,15 @@ fn site_steps(
         steps.stops_at(MustGap::NotRunAtCall(None));
         return None;
     }
-    if !site.complete && steps.stops_at(MustGap::IncompleteTargets) {
-        return None;
+    if !site.complete {
+        let gap = if site.unlocked {
+            MustGap::UnlockedLibraryType
+        } else {
+            MustGap::IncompleteTargets
+        };
+        if steps.stops_at(gap) {
+            return None;
+        }
     }
     match &site.target {
         CallTarget::Layer2 {

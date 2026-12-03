@@ -521,6 +521,16 @@ and neither does a module `N.py` alone, from which heki reads no declarations. A
 adds a directory modules are found in changes the environment itself, and so the stored result
 taken ([The cache](#the-cache)).
 
+A report that rests on what the environment declares is heuristic: nothing pins those
+declarations, and where the environment holds another release of the package, the call may run
+other code. This holds for a call on a value a declaration of the environment typed, and on what is
+read, called, iterated, or awaited from such a value, also through a function that returns it
+or an attribute or module variable that holds it, in any file. An `EFF101`, `EFF102`, `EFF103` or `EFF105` report records the premise
+"Every implementation" as open there with the cause `unlocked-library-type`
+(`heki dump-open-premises`). Such a report does not fail a default `heki check`. A lock that pins
+the environment's declarations is planned. The standard library's declarations and the bundled
+stubs keep their reports exact.
+
 ## Ecosystem knowledge: `[[tool.heki.ecosystem]]`
 
 heki ships a catalog of blocking, async-safe, and offloading APIs of the standard library and

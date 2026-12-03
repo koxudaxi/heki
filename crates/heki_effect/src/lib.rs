@@ -2954,6 +2954,11 @@ pub struct CallSite {
     /// the call's: the bodies it runs there are its targets'. A comprehension in a frame of its
     /// own (`__comp_<id>`) and a generator expression run the code written there.
     pub complete: bool,
+    /// The targets would be every implementation the call can run, but the call was resolved
+    /// through a declaration of the Python environment (`heki_kb::TypeOrigin::Configured`),
+    /// which nothing pins: [`Self::complete`] is false for that alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlocked: bool,
     /// Whether the caller has made the call whenever it returns normally (computed when an
     /// enabled rule reads [`EffectSummary::must_exec`]).
     pub on_every_return: OnEveryReturn,

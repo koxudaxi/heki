@@ -15666,3 +15666,58 @@ fn lsp_diagnostics_equal_a_full_check_for_library_types_of_the_environment() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
 }
+
+const ENV_PROC: &str = "import subprocess\n\ndef proc() -> subprocess.Popen[bytes]: ...\n";
+const MADE_BY_THE_ENVIRONMENT: &str = "import envlib\n\n\ndef make():\n    return envlib.proc()\n";
+const MADE_BY_THE_STANDARD_LIBRARY: &str =
+    "import subprocess\n\n\ndef make():\n    return subprocess.Popen([\"x\"])\n";
+const WAITS_ON_MADE: &str =
+    "from pkg.made import make\n\n\nasync def run() -> None:\n    make().wait()\n";
+
+/// A type the Python environment declares, returned by a function of another file, makes the
+/// reports of the calls on it heuristic: the return facts of `pkg/made.py` differ only by where
+/// the type comes from, and Early Cutoff compares that too.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_types_the_environment_gives_another_file() {
+    let p = Project::new("lsp_oracle_environment_unlocked");
+    p.write("pyproject.toml", ENV_CONFIG)
+        .write(
+            ".venv/pyvenv.cfg",
+            "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+        )
+        .write(
+            ".venv/lib/python3.12/site-packages/envlib/__init__.pyi",
+            ENV_PROC,
+        );
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/made.py", MADE_BY_THE_ENVIRONMENT.to_owned()),
+        ("pkg/waits.py", WAITS_ON_MADE.to_owned()),
+    ];
+    let mut s = Session::start_in(p, None, files, false, &[]);
+    let heuristic: &[(&str, &str)] = &[("pkg/waits.py", "EFF101 [heuristic]")];
+    let exact: &[(&str, &str)] = &[("pkg/waits.py", "EFF101")];
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(heuristic)
+            .absent(exact),
+        Step::new(
+            "the function makes the process with the standard library",
+            vec![save("pkg/made.py", MADE_BY_THE_STANDARD_LIBRARY)],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "the function makes it with the environment's package again",
+            vec![save("pkg/made.py", MADE_BY_THE_ENVIRONMENT)],
+        )
+        .present(heuristic)
+        .absent(exact),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}

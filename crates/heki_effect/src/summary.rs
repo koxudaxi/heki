@@ -92,6 +92,28 @@ const MIN_ORIGIN_STEPS: usize = 4096;
 /// Execution effects `EFF101` treats as blocking the event loop.
 pub const BLOCKING_EFFECTS: &[ExecEffectKind] = ExecEffectKind::BLOCKING;
 
+/// What a call's targets are ([`Extractor::targets_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Targets {
+    /// Every implementation the call can run ([`CallSite::complete`]).
+    Complete,
+    /// Every implementation the call can run as declarations of the Python environment say,
+    /// which nothing pins ([`CallSite::unlocked`]).
+    Unlocked,
+    /// Maybe not every implementation.
+    Incomplete,
+}
+
+impl Targets {
+    fn of(complete: bool, unlocked: bool) -> Self {
+        match (complete, unlocked) {
+            (true, false) => Targets::Complete,
+            (true, true) => Targets::Unlocked,
+            (false, _) => Targets::Incomplete,
+        }
+    }
+}
+
 /// What an offloading API runs on a worker ([`offloaded_callable`]).
 enum Offloaded {
     /// The callable, with the positional arguments from this index on: `asyncio.to_thread(f, a,
@@ -4794,6 +4816,7 @@ impl<'a> Extractor<'a> {
             shield: crate::ShieldAt::Unshielded,
             // Handing a function on does not run it: no must-fact goes through the reference.
             complete: false,
+            unlocked: false,
             on_every_return: OnEveryReturn::default(),
             made_by: None,
             module_member: None,
@@ -9024,6 +9047,7 @@ impl<'a> Extractor<'a> {
                         locks: crate::LockHeld::None,
                         shield: crate::ShieldAt::Unshielded,
                         complete: false,
+                        unlocked: false,
                         on_every_return: crate::OnEveryReturn::default(),
                         made_by: None,
                         module_member: None,
@@ -9383,6 +9407,7 @@ impl<'a> Extractor<'a> {
                     // the getters a call of a property's value runs, as a read of the property,
                     // never are complete.
                     complete: site.complete && call.dst.is_some(),
+                    unlocked: site.unlocked && call.dst.is_some(),
                     ..site
                 });
                 let at = self.sites.len() - 1;
@@ -10219,19 +10244,21 @@ impl<'a> Extractor<'a> {
 
     fn site(&self, bb: BlockId, target: CallTarget, is_awaited: bool, span: Span) -> CallSite {
         let cx = self.guard_inputs();
-        let (complete, on_every_return) = if self.opt_in.site_paths() {
+        let (complete, unlocked, on_every_return) = if self.opt_in.site_paths() {
             // A site made at an instruction that is no call (a `with` entering a catalogued
             // manager, the creation of a generator expression) has only its reachability.
             let placed = OnEveryReturn {
                 unreached: self.dead_blocks.contains(&self.pos.0),
                 ..OnEveryReturn::default()
             };
+            let targets = self.targets_at(self.pos);
             (
-                self.targets_complete(),
+                targets == Targets::Complete,
+                targets == Targets::Unlocked,
                 self.must_run.get(&self.pos).copied().unwrap_or(placed),
             )
         } else {
-            (false, OnEveryReturn::default())
+            (false, false, OnEveryReturn::default())
         };
         CallSite {
             caller: self.key.clone(),
@@ -10278,6 +10305,7 @@ impl<'a> Extractor<'a> {
             ),
             shield: self.shield_here(),
             complete,
+            unlocked,
             on_every_return,
             made_by: None,
             module_member: None,
@@ -10321,22 +10349,51 @@ impl<'a> Extractor<'a> {
         self.targets_complete_at(self.pos)
     }
 
-    /// [`Self::targets_complete`] of the call at `(bb, index)`, with the types its block narrows
-    /// (those its callee was resolved with); for a call of a held callable, those of the call
-    /// it was resolved to ([`Self::held_calls_complete`]).
-    fn targets_complete_at(&self, (bb, index): Position) -> bool {
+    /// [`Self::targets_complete`] of the call at `(bb, index)`.
+    fn targets_complete_at(&self, at: Position) -> bool {
+        self.targets_at(at) == Targets::Complete
+    }
+
+    /// The targets of the call at `(bb, index)`, with the types its block narrows (those its
+    /// callee was resolved with); for a call of a held callable, those of the call it was
+    /// resolved to ([`Self::held_calls_complete`]).
+    fn targets_at(&self, (bb, index): Position) -> Targets {
         if self.alternative_calls.contains(&(bb, index)) {
-            return false;
+            return Targets::Incomplete;
         }
         if let Some(&complete) = self.held_calls_complete.get(&(bb, index)) {
-            return complete;
+            return Targets::of(complete, false);
         }
         // A read that runs property getters ([`Self::property_read`]) runs the getter each class
         // the object may be finds for the name (more than CHA follows are none).
-        self.f.block(bb).insts.get(index).is_some_and(|i| {
+        let inst = self.f.block(bb).insts.get(index);
+        let complete = inst.is_some_and(|i| {
             self.cx
                 .inst_targets_complete(&i.kind, |v| self.val_in(bb, v))
-        })
+        });
+        Targets::of(
+            complete,
+            complete && inst.is_some_and(|i| self.resolved_unpinned(&i.kind)),
+        )
+    }
+
+    /// Whether the call `kind` was resolved through a declaration the Python environment holds:
+    /// its receiver or callable has an [`Obj::unlocked`] type.
+    ///
+    /// [`Obj::unlocked`]: crate::types::Obj::unlocked
+    fn resolved_unpinned(&self, kind: &InstKind) -> bool {
+        let resolved_through = match kind {
+            InstKind::MethodCall { recv, .. } => *recv,
+            InstKind::Call {
+                callee_var: Some(callee),
+                ..
+            } => *callee,
+            InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } => *obj,
+            _ => return false,
+        };
+        self.inferred
+            .ty(resolved_through)
+            .is_some_and(Ty::is_unlocked)
     }
 
     /// Whether `v` is a phi, with its inputs pushed on `next`.
@@ -12090,6 +12147,7 @@ fn role_site(
         // An iterated generator or an awaited coroutine runs, there, the bodies of the call's
         // targets: the call's targets are theirs.
         complete: runs_bodies_here && site.complete,
+        unlocked: runs_bodies_here && site.unlocked,
         on_every_return: crate::OnEveryReturn {
             unreached: site.on_every_return.unreached,
             ..crate::OnEveryReturn::default()

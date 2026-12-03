@@ -383,6 +383,12 @@ pub trait StubLayers {
         })
     }
 
+    /// Where the rows of the module function or variable `fqn` come from, under any spelling
+    /// that re-exports it.
+    fn origin_of(&self, fqn: &str) -> TypeOrigin<'_> {
+        self.layer(self.canonical(fqn)).1
+    }
+
     /// The type the module variable `fqn` (`sys.stdout`) is annotated with, under any spelling
     /// that re-exports it.
     fn variable(&self, fqn: &str) -> Option<&str> {

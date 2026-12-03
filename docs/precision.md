@@ -101,8 +101,11 @@ trip count the data does not decide (the code fixes or caps it, or the loop's it
 parameter, the rows of a query, the lines of a file, or the entries of a directory), an `OPT113`
 join whose rule page premises do not all hold, or
 an `EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `MUT110`, `MUT114`, or
-`MUT119` report whose rule page premises are not all established. Only exact reports are shown by
-default, and only those of the exact rules that are not opt-in.
+`MUT119` report whose rule page premises are not all established. A call heki resolved through a
+declaration of the project's Python environment
+([Library types](configuration.md#library-types-toolhekilibrary-types)) does not establish its
+targets: nothing pins the declaration, so a report resting on the call is heuristic. Only exact
+reports are shown by default, and only those of the exact rules that are not opt-in.
 
 - A heuristic rule runs when `select` or `extend-select` names its code or name. With
   `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by
@@ -273,6 +276,8 @@ Exact claims hold in every run consistent with eight assumptions:
   calls into the library and the reads of its attributes, as the standard library's stubs do;
   they give no effect, a catalog row answers before them, and a project module of the same name
   is the project's.
+  The declarations of the project's Python environment (`[tool.heki.library-types]`) are no
+  assumption: nothing pins them, so a report that rests on one is heuristic.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an

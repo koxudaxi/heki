@@ -917,3 +917,112 @@ fn declarations_that_give_no_rows_still_replace_the_bundled_stubs() {
         "a stub package that does not parse"
     );
 }
+
+/// A package of the environment whose functions, methods, attributes, and properties give a
+/// `subprocess.Popen`, whose `wait` the catalog says blocks.
+const PROCESSES: &str = "import subprocess\n\ndef proc() -> subprocess.Popen[bytes]: ...\n\nasync def started() -> subprocess.Popen[bytes]: ...\n\nclass Pool:\n    def acquire(self) -> subprocess.Popen[bytes]: ...\n    child: subprocess.Popen[bytes]\n    @property\n    def current(self) -> subprocess.Popen[bytes]: ...\n\ndef pool() -> Pool: ...\n";
+
+/// Each way a type reaches a call: directly, returned by a project function, held by an
+/// attribute set in `__init__`, given by a method, an attribute, or a property of a class the
+/// package declares, and through a helper the coroutine calls. `NAME` is the call giving the
+/// process.
+const WAITS: &str = "import envlib\n\n\nasync def direct() -> None:\n    NAME.wait()\n\n\ndef helper():\n    return NAME\n\n\nasync def returned() -> None:\n    helper().wait()\n\n\nclass Holder:\n    def __init__(self) -> None:\n        self.child = NAME\n\n    async def attribute(self) -> None:\n        self.child.wait()\n\n\ndef waits() -> None:\n    NAME.wait()\n\n\nasync def chain() -> None:\n    waits()\n";
+
+/// A report's line, certainty, and `(premise, cause)` of each open premise.
+type Opened = (u64, String, Vec<(String, String)>);
+
+/// The [`Opened`] of each `EFF101` report of `heki dump-open-premises` in `p`.
+fn open_premises(p: &Project) -> Vec<Opened> {
+    let (code, out, err) = run_in(p, &["dump-open-premises", "--select", "EFF101", "."], &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let mut found: Vec<_> = (out["reports"].as_array().unwrap().iter())
+        .map(|r| {
+            let open = (r["open_premises"].as_array().unwrap().iter())
+                .map(|o| {
+                    let text = |key: &str| o[key].as_str().unwrap().to_owned();
+                    (text("premise"), text("cause"))
+                })
+                .collect();
+            let certainty = r["certainty"].as_str().unwrap().to_owned();
+            (r["line"].as_u64().unwrap(), certainty, open)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn heuristic_by_the_environment(lines: &[u64]) -> Vec<Opened> {
+    let unlocked = vec![(
+        "Every implementation".to_owned(),
+        "unlocked-library-type".to_owned(),
+    )];
+    (lines.iter())
+        .map(|line| (*line, "heuristic".to_owned(), unlocked.clone()))
+        .collect()
+}
+
+fn exact(lines: &[u64]) -> Vec<Opened> {
+    (lines.iter())
+        .map(|line| (*line, "exact".to_owned(), Vec::new()))
+        .collect()
+}
+
+/// The exit code of `heki check --select EFF101` in `p`.
+fn check_code(p: &Project) -> i32 {
+    let (code, out, err) = run_in(p, &["check", "--select", "EFF101"], &[]);
+    assert!(code == 0 || code == 1, "{out}{err}");
+    code
+}
+
+/// Calls on what a class of the package gives (a method's result, an attribute, a property)
+/// and on what awaiting a coroutine function of the package gives.
+const POOLED: &str = "\n\nasync def method() -> None:\n    envlib.pool().acquire().wait()\n\n\nasync def read() -> None:\n    envlib.pool().child.wait()\n\n\nasync def property() -> None:\n    envlib.pool().current.wait()\n\n\nasync def awaited() -> None:\n    (await envlib.started()).wait()\n";
+
+/// The lines of the reported calls of [`WAITS`], then of [`POOLED`] after it.
+const WAITS_REPORTED: [u64; 4] = [5, 13, 21, 29];
+const POOLED_REPORTED: [u64; 4] = [33, 37, 41, 45];
+
+#[test]
+fn reports_through_types_the_environment_declares_are_heuristic() {
+    let p = project("env_rows_unlocked", OPT_IN);
+    venv(&p, ".venv", "");
+    let waits = WAITS.replace("NAME", "envlib.proc()");
+    p.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), PROCESSES)
+        .write("app.py", &format!("{waits}{POOLED}"));
+    let mut lines = WAITS_REPORTED.to_vec();
+    lines.extend(POOLED_REPORTED);
+    assert_eq!(open_premises(&p), heuristic_by_the_environment(&lines));
+    assert_eq!(check_code(&p), 0);
+}
+
+#[test]
+fn the_same_calls_through_bundled_stubs_stay_exact() {
+    let p = project("env_rows_bundled_exact", OPT_IN);
+    venv(&p, ".venv", "");
+    // The bundled `pexpect` stubs type `PopenSpawn.proc` as a `subprocess.Popen`. The calls on
+    // what the environment's package gives stay heuristic beside them.
+    let waits = (WAITS.replace("import envlib", "import envlib, pexpect.popen_spawn"))
+        .replace("NAME", "pexpect.popen_spawn.PopenSpawn(\"x\").proc");
+    p.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), PROCESSES)
+        .write("app.py", &format!("{waits}{POOLED}"));
+    // `helper()` returning the bundled attribute is not typed, so line 13 has no report.
+    let mut expected = exact(&[5, 21, 29]);
+    expected.extend(heuristic_by_the_environment(&POOLED_REPORTED));
+    assert_eq!(open_premises(&p), expected);
+    assert_eq!(check_code(&p), 1);
+}
+
+#[test]
+fn a_join_with_a_type_the_environment_declares_stays_heuristic() {
+    let p = project("env_rows_joined", OPT_IN);
+    venv(&p, ".venv", "");
+    p.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), PROCESSES)
+        .write(
+            "app.py",
+            "import subprocess\n\nimport envlib\n\n\nasync def environment_first(flag: bool) -> None:\n    p = envlib.proc() if flag else subprocess.Popen([\"x\"])\n    p.wait()\n\n\nasync def environment_last(flag: bool) -> None:\n    p = subprocess.Popen([\"x\"]) if flag else envlib.proc()\n    p.wait()\n\n\nasync def known(flag: bool) -> None:\n    p = subprocess.Popen([\"a\"]) if flag else subprocess.Popen([\"x\"])\n    p.wait()\n",
+        );
+    let mut expected = heuristic_by_the_environment(&[8, 13]);
+    expected.extend(exact(&[18]));
+    assert_eq!(open_premises(&p), expected);
+}
