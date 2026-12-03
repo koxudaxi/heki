@@ -12785,6 +12785,72 @@ fn tested_starts_in_nested_branches_read_their_tests_within_the_function_budget(
     assert_eq!(reported, ["start"]);
 }
 
+/// A constructor making `n` branches between a call on `self` that starts a thread through a
+/// chain of `n` helpers and a call of a helper writing a dict holding no lock, which the
+/// thread clears holding one, and a method calling that helper `n` times.
+fn constructor_starts_through_a_chain(n: usize) -> Project {
+    let mut lines: Vec<String> = [
+        "import threading",
+        "",
+        "",
+        "class Cache:",
+        "    def __init__(self, flags):",
+        "        self.lock = threading.Lock()",
+        "        self.items = {}",
+        "        self._start_0()",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 0..n {
+        lines.extend([
+            format!("        if flags[{i}]:"),
+            format!("            self.items[{i}] = {i}"),
+        ]);
+    }
+    lines.extend(
+        [
+            "        self._fill()",
+            "",
+            "    def _loop(self):",
+            "        with self.lock:",
+            "            self.items.clear()",
+            "",
+            "    def _fill(self):",
+            "        self.items[\"x\"] = 1",
+            "",
+            "    def rebuild(self):",
+        ]
+        .map(str::to_owned),
+    );
+    lines.extend((0..n).map(|_| "        self._fill()".to_owned()));
+    for i in 0..n {
+        lines.push(String::new());
+        lines.push(format!("    def _start_{i}(self):"));
+        lines.push(if i + 1 == n {
+            "        threading.Thread(target=self._loop).start()".to_owned()
+        } else {
+            format!("        self._start_{}()", i + 1)
+        });
+    }
+    let p = Project::new(&format!("bounds_constructor_starts_through_a_chain_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Whether a thread start can run before a call walks the blocks once from each call and
+/// start of the constructor, and none from a function with more calls than it orders; whether
+/// a helper starts a thread walks each helper of the chain once. The write after the start runs
+/// on the constructing thread beside the thread.
+#[test]
+fn constructor_starts_through_a_chain_order_its_calls_in_linear_steps() {
+    let found = check_linear(2_000, constructor_starts_through_a_chain);
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF117")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["Cache._fill"]);
+}
+
 /// A project whose Python environment holds `n` packages, each declaring a function whose result
 /// is a blocking connection: the project imports all of them and calls into the first ten.
 fn environment_packages(p: &Project, n: usize) {

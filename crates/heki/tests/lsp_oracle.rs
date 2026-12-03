@@ -8584,7 +8584,9 @@ fn steps_eff115() -> Vec<Step> {
 /// reset made before the subclass starts the thread is reported once the base class's module
 /// starts it too. A scheduler's writes on the one generation thread of its manager are reported
 /// once the base class's module stops testing the thread, the manager's module starts it
-/// without the test, or another module starts a second thread running the unlocked writer.
+/// without the test, another module starts a second thread running the unlocked writer, the
+/// manager's constructor runs the unlocked writer after it starts the thread, or the scheduler's
+/// class body binds the container its constructor no longer binds.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -8609,6 +8611,22 @@ fn steps_eff117() -> Vec<Step> {
     let second_thread = format!(
         "import threading\n\n{ONE_SERVE}    threading.Thread(target=manager.scheduler.add, args=(2,)).start()\n"
     );
+    let prime = |calls: &str| {
+        ONE_MANAGER.replace(
+            "        self._thread = None\n",
+            &format!(
+                "        self._thread = None\n{calls}\n    def _prime(self):\n        self.scheduler.add(0)\n"
+            ),
+        )
+    };
+    let primed_then_started = prime("        self._prime()\n        self.start()\n");
+    let started_then_primed = prime("        self.start()\n        self._prime()\n");
+    let class_waiting = ONE_SCHEDULER
+        .replace("        self.waiting = {}\n", "")
+        .replace(
+            "class Scheduler:\n",
+            "class Scheduler:\n    waiting: dict = {}\n\n",
+        );
     let unfed = LOCKED_LIST_FEED.replace("        add(\"fed\")\n", "        print(\"fed\")\n");
     let on_thread = format!(
         "import threading\n\n{}",
@@ -8798,6 +8816,31 @@ fn steps_eff117() -> Vec<Step> {
         Step::new(
             "the second thread is gone",
             vec![save("pkg/one_serve.py", ONE_SERVE)],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the manager's constructor runs the unlocked writer before it starts the thread",
+            vec![save("pkg/one_manager.py", &primed_then_started)],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "it runs the unlocked writer after the start",
+            vec![save("pkg/one_manager.py", &started_then_primed)],
+        )
+        .present(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the constructor no longer calls it",
+            vec![save("pkg/one_manager.py", ONE_MANAGER)],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the scheduler's class body binds the container its constructor no longer binds",
+            vec![save("pkg/one_scheduler.py", &class_waiting)],
+        )
+        .present(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the constructor binds it again",
+            vec![save("pkg/one_scheduler.py", ONE_SCHEDULER)],
         )
         .absent(&[("pkg/one_scheduler.py", "EFF117")]),
     ]
