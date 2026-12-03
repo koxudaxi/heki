@@ -46,10 +46,11 @@ $ CARGO_INCREMENTAL=1 cargo llvm-cov --workspace --profile ci-coverage --show-mi
 $ cargo nextest run --workspace --cargo-profile ci
 ```
 
-- CI builds the tests once per platform in the `ci` profile of `Cargo.toml` (the workspace
-  crates at `opt-level = 1`, the dependencies at 3: the real binary the tests spawn runs 3.7 times
-  as fast as in `dev`) and runs them in parallel shards with
-  [cargo-nextest](https://nexte.st), each test in a process of its own. A test that holds a long
+- CI builds the tests once per platform and runs them in parallel shards with
+  [cargo-nextest](https://nexte.st), each test in a process of its own. macOS and Windows build
+  them in the `ci` profile of `Cargo.toml` (the workspace crates at `opt-level = 1`, the
+  dependencies at 3: the real binary the tests spawn runs 3.7 times as fast as in `dev`). Linux
+  runs them once, in the coverage jobs. A test that holds a long
   sequence of steps, such as the language server's editing sessions, is split into independent
   tests, so the shards stay short.
 - `scripts/ci_test_shards.py` splits the tests over the shards by their measured time, from
@@ -63,13 +64,14 @@ $ cargo nextest run --workspace --cargo-profile ci
   dependencies stay optimized and cached) and leaves `lsp_oracle` out of the Windows and macOS
   shards: it compares the language server with `heki check` on one machine, does not depend on the
   platform, and would take several times as long at that level. Without it, macOS runs in 2 shards
-  instead of 4. Linux and the coverage shards run it on pull requests. Pushes to main, releases,
-  and manual runs build the optimized tests and run everything on every platform.
+  instead of 4. The coverage shards run it on pull requests. Pushes to main, releases, and manual
+  runs build the optimized tests and run everything on every platform.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
-- Coverage runs the same way, in the `ci-coverage` profile (the workspace crates at `opt-level = 1`:
-  optimizing can only remove counters, so a line can show as uncovered but none is hidden, and the
-  suite runs about 3 times faster than at `opt-level = 0`), in 10 shards. The processes of a test
+- Linux runs the tests instrumented for coverage, in the `ci-coverage` profile (the workspace
+  crates at `opt-level = 1`: optimizing can only remove counters, so a line can show as uncovered
+  but none is hidden, and the suite runs about 3 times faster than at `opt-level = 0`), in 10
+  shards. A failing test fails its shard, as on the other platforms. The processes of a test
   binary share a pool of raw profiles instead of writing one file each; each shard merges its
   profiles, and one job reports and enforces the limit. A process writes its counters when it
   exits, so the tests' `Lsp::stop` ends a language server only once it is idle: an analysis still
@@ -78,6 +80,11 @@ $ cargo nextest run --workspace --cargo-profile ci
   it. The build job sets `CARGO_INCREMENTAL=1`: a
   non-incremental build at `opt-level = 1` inlines small functions across crates, and the report
   shows them as uncovered. The local coverage commands set `CARGO_INCREMENTAL=1` explicitly, so a cargo configuration with `build.incremental = false` does not change the report.
+- The Linux jobs that build `heki` (the CPython checks and the memory gate) compile the library
+  crates of the workspace through [sccache](https://github.com/mozilla/sccache) on the GitHub
+  Actions cache: a push to main writes, a pull request reads, and so compiles only the crates it
+  changes, those that depend on them, and the binary. rust-cache keeps the dependencies. sccache
+  refuses incremental builds, so the coverage build compiles the workspace crates itself.
 
 ## Every check
 
