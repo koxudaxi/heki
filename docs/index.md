@@ -34,7 +34,7 @@ $ uvx heki init      # write heki.toml and a Ratchet baseline, and set up coding
 ```
 
 The baseline holds today's reports, so only new ones fail. heki is pre-release, so pin the version
-in CI with `uvx heki==0.17.0 check`. The release notes list every change, and
+in CI with `uvx heki==0.18.0 check`. The release notes list every change, and
 [Adopting heki](adoption.md#before-10) says what to do before 1.0.
 [Getting started](getting-started.md) reads a diagnostic and applies a fix, and
 [Installation](installation.md) lists the other ways to install heki.

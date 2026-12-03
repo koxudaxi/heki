@@ -8,7 +8,7 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
-## [0.18.0] - Unreleased
+## [0.18.0] - 2026-12-03
 
 ### Breaking changes
 
