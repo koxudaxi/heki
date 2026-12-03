@@ -10976,6 +10976,90 @@ fn subclass_needs_on_two_parameters_stay_bounded_down_a_long_chain() {
     );
 }
 
+/// The overrides of the shape above, each closing a call cycle and changing its argument in
+/// place instead of blocking: a way to the cycle or the change keeps no chain, and needs one more
+/// parameter and subclass at each call, until past `PROVIDED_CHAIN_LIMIT` needs the fact is taken
+/// to arrive whatever the arguments are, so what each override keeps stays bounded and the
+/// propagation linear in the chain. A caller passing its parameters may reach the cycle and the
+/// change; one calling an exact instance with an argument no needed subclass can be reaches
+/// neither, unless the override it runs is past the limit.
+#[test]
+fn subclass_cycles_and_changes_on_two_parameters_stay_bounded_down_a_long_chain() {
+    let class = |lines: &mut Vec<String>, head: String, param: String, body: &[&str]| {
+        lines.extend([
+            String::new(),
+            String::new(),
+            head,
+            format!("    def go(self, {param}):"),
+        ]);
+        lines.extend(body.iter().map(|line| format!("        {line}")));
+    };
+    let shape = |n: usize| {
+        let mut lines = Vec::new();
+        class(&mut lines, "class C0:".into(), "x".into(), &["return 1"]);
+        class(
+            &mut lines,
+            "class D0(C0):".into(),
+            "x".into(),
+            &["x.append(1)", "return self.go(x)"],
+        );
+        for k in 1..n {
+            class(
+                &mut lines,
+                format!("class C{k}:"),
+                "x".into(),
+                &["return 1"],
+            );
+            let typed = format!("x: C{}", k - 1);
+            class(
+                &mut lines,
+                format!("class D{k}(C{k}):"),
+                typed,
+                &["return x.go(self)"],
+            );
+        }
+        let (top, below) = (n - 1, n - 2);
+        for (name, params, call) in [
+            (
+                "open_top",
+                format!("a: C{top}, b: C{below}"),
+                "a.go(b)".to_owned(),
+            ),
+            (
+                "exact_top",
+                String::new(),
+                format!("C{top}().go(C{below}())"),
+            ),
+            // `D{k}.go` needs `k` subclasses: within the limit at 32, past it at 33.
+            ("exact_within", String::new(), "D32().go(C31())".to_owned()),
+            ("exact_past", String::new(), "D33().go(C32())".to_owned()),
+        ] {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def {name}({params}):"),
+                "    try:".to_owned(),
+                format!("        {call}"),
+                "    except RecursionError:".to_owned(),
+                "        return None".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_provided_plain_needs_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF114\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(2000, shape);
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF114")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["open_top", "exact_past"]);
+}
+
 /// A receiver a constructor injects (`self.client = client`), called through a long chain of
 /// helpers each handing the holder on (`h{k}(holder)` calling `h{k-1}(holder)`): each helper keeps
 /// the ways the client's subclasses provide as needs on its parameter's attribute, until past
