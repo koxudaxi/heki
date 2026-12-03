@@ -384,11 +384,12 @@ fn on_call_cycles(
             "call_cycle_members",
             member_calls.iter().map(Vec::len).sum::<usize>(),
         );
+        let most_calls = member_calls.iter().map(Vec::len).max().unwrap_or(0);
         for (m, &f) in component.iter().enumerate() {
             membership[f] = if unconditional[f] {
                 Membership::On
             } else {
-                returns_to(&member_calls, &callers, m, &budget)
+                returns_to(&member_calls, &callers, most_calls, m, &budget)
             };
         }
     }
@@ -397,18 +398,18 @@ fn on_call_cycles(
 
 /// Under which needs the member `f` of a component of call cycles is on a cycle: the ways its
 /// calls come back to it, each as its caller takes the callee's facts ([`arrival_of`]). `calls`
-/// and `callers` list the calls between the members, numbered in the component's order. The
-/// facts are those of a [`fixpoint`] over the members, taking steps from `budget`, the
+/// and `callers` list the calls between the members, numbered in the component's order, and
+/// `most_calls` is the most any one of them makes (found once per component). The facts are those of a [`fixpoint`] over the members, taking steps from `budget`, the
 /// component's: past it the member is on a cycle whatever its parameters are.
 fn returns_to(
     calls: &CycleCalls<'_>,
     callers: &[Vec<usize>],
+    most_calls: usize,
     f: usize,
     budget: &Budget,
 ) -> Membership {
     // A member is visited again only when the ways back of a member it calls grow, at most
     // PROVIDED_LIMIT + 1 times each before they are taken whatever the parameters are.
-    let most_calls = calls.iter().map(Vec::len).max().unwrap_or(0);
     let spec = Sparse {
         nodes: calls.len(),
         // `f` reads no ways back of its own: a call of `f` has come back.
