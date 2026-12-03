@@ -1004,8 +1004,9 @@ def returned_after_the_change(plan, key):
 /// new object after a method, an item store, or a helper wrote into it or into an object read
 /// from it at any depth (also through an alias, under another key value, or in an iteration of
 /// the copy's values), also by an earlier change that stores only a constant, below an object
-/// read from the copy that a phi hands on, and below a copy method's copy of an object of the
-/// copied value.
+/// read from the copy that a phi hands on, below a copy method's copy of an object of the
+/// copied value, below what a project call returns, and below a new object after a delete on an
+/// object read from the copy, and below an item read under the key of an iteration of the copy.
 const GIVEN_SHARED_OBJECTS: &str = r#"def one_path(plan, flag):
     selected = dict(plan)
     for key in plan:
@@ -1253,6 +1254,37 @@ def read_into_a_phi(plan, key, flag, other):
     row = selected[key] if flag else other
     selected[key]["rows"].append(1)
     return row
+
+
+def item_of(plan, key):
+    return plan[key]
+
+
+def stored_from_a_project_call(plan, key):
+    selected = dict(plan)
+    selected[key] = item_of(plan, key)
+    selected[key]["rows"].append(1)
+
+
+def stored_a_typed_copy(plan: dict[str, dict[str, list[int]]], key: str):
+    selected = dict(plan)
+    selected[key] = plan[key].copy()
+    selected[key]["rows"].append(1)
+
+
+def deleted_below_a_new_object(plan, key):
+    selected = dict(plan)
+    selected[key] = {"rows": []}
+    row = selected[key]
+    del row.tags
+    selected[key]["rows"].append(1)
+
+
+def iterated_below_a_new_object(plan, key):
+    selected = dict(plan)
+    selected[key] = {"rows": []}
+    for other in selected:
+        selected[other]["rows"].append(1)
 "#;
 
 #[test]
@@ -1265,7 +1297,7 @@ fn mut115_reads_a_level_given_a_new_object_on_every_path_as_no_shared_part() {
     assert_eq!(claims(&diags, "pkg/given.py"), vec![], "{diags:#?}");
     let heuristic = [
         6, 13, 20, 28, 35, 43, 51, 59, 66, 72, 79, 85, 94, 105, 113, 126, 134, 137, 144, 151, 158,
-        166, 173, 181, 189, 201, 209, 215, 216, 224, 230, 239, 246,
+        166, 173, 181, 189, 201, 209, 215, 216, 224, 230, 239, 246, 257, 263, 271, 278,
     ]
     .map(|line| (line, false));
     assert_eq!(claims(&diags, "pkg/kept.py"), heuristic, "{diags:#?}");
