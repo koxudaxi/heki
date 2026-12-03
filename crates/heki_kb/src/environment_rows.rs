@@ -5,12 +5,14 @@
 use crate::OwnedStubTable;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The rows of the namespaces an environment declares, each read on its first lookup.
 pub trait EnvironmentRows: Send + Sync + std::fmt::Debug {
     /// The rows answering for the top-level namespace `top`, `None` when the environment
-    /// declares none for it.
+    /// declares nothing for it. Declarations that give no rows (an empty file, one that does not
+    /// parse) still answer, with no rows.
     fn rows(&self, top: &str) -> Option<&OwnedStubTable>;
 
     /// Whether the module with `source` takes these rows (a script with inline metadata does
@@ -68,10 +70,9 @@ impl Seen {
         Seen::File(blake3::hash(bytes).to_hex().to_string())
     }
 
-    fn directory(path: &Path) -> Seen {
-        // A directory that cannot be listed counts as an empty one.
-        let entries = std::fs::read_dir(path).into_iter().flatten();
-        let mut names: Vec<_> = (entries.flatten()).map(|entry| entry.file_name()).collect();
+    /// A directory whose entries have `names`, as one listing gave them: what is read from the
+    /// directory is recorded from the same listing, so that an entry added after it is a change.
+    pub fn listing(mut names: Vec<OsString>) -> Seen {
         names.sort();
         let mut hasher = blake3::Hasher::new();
         for name in &names {
@@ -81,6 +82,12 @@ impl Seen {
                 .update(bytes);
         }
         Seen::Directory(hasher.finalize().to_hex().to_string())
+    }
+
+    fn directory(path: &Path) -> Seen {
+        // A directory that cannot be listed counts as an empty one.
+        let entries = std::fs::read_dir(path).into_iter().flatten();
+        Seen::listing((entries.flatten()).map(|entry| entry.file_name()).collect())
     }
 }
 
@@ -100,6 +107,7 @@ mod tests {
         assert!(!reads.hold());
         reads.insert(file.clone(), Seen::file(b"x: int\n"));
         reads.insert(dir.clone(), Seen::at(&dir));
+        assert_eq!(Seen::at(&dir), Seen::listing(vec!["a.pyi".into()]));
         assert!(reads.hold());
         std::fs::write(&file, "x: str\n").unwrap();
         assert!(!reads.hold());

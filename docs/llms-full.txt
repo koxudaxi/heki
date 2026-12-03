@@ -6834,10 +6834,19 @@ A package's declarations are read on the first lookup of a name under it, once p
 package the project imports but never calls into is not read. The names they take from the
 standard library resolve through the standard library's declarations heki ships, and a name of
 another package of the environment is not followed. A module of the project with the package's
-name is what the import binds, and its own code answers. The cache keeps, with a result, what the
-run read of the environment: a declaration file that changed, a new stub package, or a package
-installed under a name the run looked up analyzes the project again, while an install of a
-package the run never looked up does not.
+name is what the import binds, and its own code answers. The declarations found for a name replace
+the bundled stubs of that name also when they give no rows: a `.pyi` file that is empty, does not
+parse or is not UTF-8 declares nothing for its module.
+
+The cache keeps, with a result, what the run read of the environment: for each name the run looked
+up, the `N-stubs`, `N` and `N.pyi` entries of each directory modules are found in, and for each
+package it read, the directories it listed and the bytes of each `.pyi` file it read. A change
+there analyzes the project again: a declaration file that changed, an entry added to or removed
+from a directory of a package read, or a stub package, package or `.pyi` module installed or
+removed under a name the run looked up. An install under a name the run never looked up does not,
+and neither does a module `N.py` alone, from which heki reads no declarations. A `.pth` file that
+adds a directory modules are found in changes the environment itself, and so the stored result
+taken ([The cache](https://heki.koxudaxi.dev/configuration/#the-cache)).
 
 ## Ecosystem knowledge: `[[tool.heki.ecosystem]]`
 

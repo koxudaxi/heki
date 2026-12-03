@@ -223,9 +223,8 @@ pub fn namespace_rows(
     path: &Path,
     seen: &mut EnvironmentReads,
 ) -> Vec<String> {
-    let mut listed = Vec::new();
     let files = if path.is_dir() {
-        (module_files(path, &mut listed, |_| true).into_iter())
+        (module_files(path, Some(seen), |_| true).into_iter())
             .map(|(name, file, is_package)| {
                 let name = match name.as_str() {
                     "" => namespace.to_owned(),
@@ -237,10 +236,6 @@ pub fn namespace_rows(
     } else {
         vec![(namespace.to_owned(), path.to_path_buf(), false)]
     };
-    for dir in listed {
-        let now = Seen::at(&dir);
-        seen.insert(dir, now);
-    }
     let found = files.iter().map(|(name, ..)| name.clone()).collect();
     let parsed = parse_all(files, &mut Vec::new(), Some(seen));
     background.rows_of(namespace, &parsed, &found)
@@ -256,7 +251,7 @@ fn read_namespaces(
     let mut parsed = Vec::new();
     let mut found = HashSet::new();
     for (namespace, distribution) in bundled {
-        let files = module_files(&stubs_dir.join(distribution), &mut Vec::new(), |name| {
+        let files = module_files(&stubs_dir.join(distribution), None, |name| {
             top_level(name) == *namespace
         });
         found.extend(files.iter().map(|(name, ..)| name.clone()));
@@ -320,7 +315,7 @@ fn read_stdlib(stdlib: &Path, notes: &mut Vec<String>) -> Result<Vec<Parsed>, St
     let text = std::fs::read_to_string(&versions_path)
         .map_err(|e| format!("{}: {e}", versions_path.display()))?;
     let versions = read_versions(&text);
-    let found = module_files(stdlib, &mut Vec::new(), |name| supported(&versions, name));
+    let found = module_files(stdlib, None, |name| supported(&versions, name));
     Ok(parse_all(found, notes, None))
 }
 
@@ -359,16 +354,17 @@ fn supported(versions: &HashMap<String, String>, name: &str) -> bool {
 }
 
 /// The stub modules under `root` (typeshed's `@tests` left out) whose names `keep` takes, in
-/// the order of their paths' components, one file per module. `listed` gets each directory
-/// listed.
+/// the order of their paths' components, one file per module. `listed`, when given, gets each
+/// directory as the listing the modules were found in saw it.
 fn module_files(
     root: &Path,
-    listed: &mut Vec<PathBuf>,
+    mut listed: Option<&mut EnvironmentReads>,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<(String, PathBuf, bool)> {
     let mut paths = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
+        let mut names = Vec::new();
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -376,8 +372,11 @@ fn module_files(
             } else if path.extension().is_some_and(|e| e == "pyi") && path.is_file() {
                 paths.push(path);
             }
+            names.push(entry.file_name());
         }
-        listed.push(dir);
+        if let Some(listed) = listed.as_deref_mut() {
+            listed.insert(dir, Seen::listing(names));
+        }
     }
     let mut found: Vec<(Vec<String>, PathBuf)> = paths
         .into_iter()
@@ -415,7 +414,8 @@ fn module_files(
         .collect()
 }
 
-/// The modules `found`, parsed. `seen`, when given, gets each file as it was read.
+/// The modules `found`, parsed. `seen`, when given, gets each file as the bytes parsed, also
+/// when they are not UTF-8.
 fn parse_all(
     found: Vec<(String, PathBuf, bool)>,
     notes: &mut Vec<String>,
@@ -423,14 +423,18 @@ fn parse_all(
 ) -> Vec<Parsed> {
     let mut parsed = Vec::new();
     for (name, path, is_package) in found {
-        let read = std::fs::read_to_string(&path);
+        let read = std::fs::read(&path);
         if let Some(seen) = seen.as_deref_mut() {
             let now = read
                 .as_ref()
-                .map_or(Seen::Absent, |text| Seen::file(text.as_bytes()));
+                .map_or(Seen::Absent, |bytes| Seen::file(bytes));
             seen.insert(path.clone(), now);
         }
-        let text = match read {
+        let decoded = read.and_then(|bytes| {
+            String::from_utf8(bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.utf8_error()))
+        });
+        let text = match decoded {
             Ok(text) => text,
             Err(e) => {
                 notes.push(format!("{}: {e}; no rows for `{name}`", path.display()));

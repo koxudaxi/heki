@@ -2,7 +2,9 @@
 //! environment declares is read on its first lookup, once per run, against the embedded
 //! background ([`Background`]). A namespace nobody looks up is never read, and the rows of one
 //! are a function of its files alone, so the order in which threads look names up changes no
-//! row.
+//! row. The declarations of a namespace replace the bundled stubs of its name, also when they
+//! give no rows: in PEP 561's search order the first declarations found for a name are the
+//! ones a type checker reads.
 
 use super::reader::{Background, namespace_rows};
 use heki_env::environment::{Environment, declarations};
@@ -27,7 +29,7 @@ pub struct EnvironmentStore {
 #[derive(Debug)]
 struct Namespace {
     path: PathBuf,
-    read: OnceLock<(Option<OwnedStubTable>, EnvironmentReads)>,
+    read: OnceLock<(OwnedStubTable, EnvironmentReads)>,
 }
 
 impl EnvironmentStore {
@@ -71,12 +73,11 @@ impl EnvironmentStore {
         seen
     }
 
-    fn read(&self, top: &str, namespace: &Namespace) -> (Option<OwnedStubTable>, EnvironmentReads) {
+    fn read(&self, top: &str, namespace: &Namespace) -> (OwnedStubTable, EnvironmentReads) {
         let mut seen = self.probes(top);
         let background = (self.background).get_or_init(|| Background::embedded(&self.bundled));
         let rows = namespace_rows(background, top, &namespace.path, &mut seen);
-        let table = (!rows.is_empty()).then(|| OwnedStubTable::parse(&rows.join("\n")));
-        (table, seen)
+        (OwnedStubTable::parse(&rows.join("\n")), seen)
     }
 }
 
@@ -84,7 +85,7 @@ impl EnvironmentRows for EnvironmentStore {
     fn rows(&self, top: &str) -> Option<&OwnedStubTable> {
         if let Some(namespace) = self.namespaces().get(top) {
             let (rows, _) = (namespace.read).get_or_init(|| self.read(top, namespace));
-            return rows.as_ref();
+            return Some(rows);
         }
         let known = (self.absent.read()).is_ok_and(|absent| absent.contains_key(top));
         if !known {

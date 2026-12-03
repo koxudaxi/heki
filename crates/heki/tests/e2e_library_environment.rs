@@ -875,3 +875,45 @@ fn standard_library_and_catalog_names_are_never_read_from_the_environment() {
         );
     assert_eq!(blocking(&p, &[], &[]), vec![at("app.py", 12)]);
 }
+
+/// A boundary that reports each call in `app` heki cannot resolve.
+const REPORTS_UNRESOLVED: &str = "[[tool.heki.effect-boundaries]]\nname = \"resolved\"\nscopes = [\"app.*\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Field.required\"]\nunresolved = \"report\"\n";
+
+/// The lines of `app.py` with a call the boundary reports heki cannot resolve.
+fn unresolved(p: &Project) -> Vec<u64> {
+    let (code, out, err) = run_in(p, &["check", "--output-format", "json"], &[]);
+    assert!(code == 0 || code == 1, "{out}{err}");
+    let diags: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    let mut lines: Vec<u64> = (diags.iter())
+        .filter(|d| d["rule_code"] == "EFF201")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    lines.dedup();
+    lines
+}
+
+#[test]
+fn declarations_that_give_no_rows_still_replace_the_bundled_stubs() {
+    let p = project("env_rows_empty", &format!("{OPT_IN}\n{REPORTS_UNRESOLVED}"));
+    venv(&p, ".venv", "");
+    p.write(
+        "app.py",
+        "from dateutil import parser\n\n\ndef stamp(text: str) -> str:\n    return parser.isoparse(text).isoformat()\n",
+    );
+    assert_eq!(
+        unresolved(&p),
+        Vec::<u64>::new(),
+        "the bundled stubs answer"
+    );
+    p.write(&format!(".venv/{SITE}/dateutil-stubs/__init__.pyi"), "");
+    assert_eq!(unresolved(&p), vec![5], "an empty stub package");
+    p.write(
+        &format!(".venv/{SITE}/dateutil-stubs/__init__.pyi"),
+        "def isoparse(:\n",
+    );
+    assert_eq!(
+        unresolved(&p),
+        vec![5],
+        "a stub package that does not parse"
+    );
+}
