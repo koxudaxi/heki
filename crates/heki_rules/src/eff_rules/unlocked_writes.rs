@@ -1225,29 +1225,32 @@ fn instructions_holding(
     holding
 }
 
-/// Whether `f` reads, stores, or deletes an attribute or a global under one of `names`, or calls
-/// `getattr`, which can read one under a constant name: only then can it write a guarded state.
+/// Whether `f` reads, stores, or deletes an attribute or a global under one of `names`, or names
+/// the builtin `getattr`, which can read one under a constant name: only then can it write a
+/// guarded state.
 fn names_any(tcx: &TypeCtx<'_>, f: &IrFunction, names: &FxHashSet<&str>) -> bool {
     // A global is read under the name it has in this module, which an import can rename.
-    let global = |name: &str| {
-        names.contains(name) || {
-            let fqn = tcx.global_fqn(name);
-            names.contains(fqn.rsplit('.').next().unwrap_or(&fqn))
-        }
+    let state_global = |name: &str, fqn: &str| {
+        names.contains(name) || names.contains(fqn.rsplit('.').next().unwrap_or(fqn))
     };
     f.blocks
         .iter()
         .flat_map(|b| &b.insts)
         .any(|i| match &i.kind {
-            InstKind::AttrStore { attr, .. }
-            | InstKind::AttrDelete { attr, .. }
-            | InstKind::AttrLoad { attr, .. } => names.contains(attr.as_str()),
+            InstKind::AttrStore { attr, .. } | InstKind::AttrDelete { attr, .. } => {
+                names.contains(attr.as_str())
+            }
+            InstKind::AttrLoad { attr, .. } => names.contains(attr.as_str()) || attr == "getattr",
             InstKind::StoreGlobal { name, .. }
-            | InstKind::LoadGlobal { name, .. }
             | InstKind::Delete {
                 name, global: true, ..
-            } => global(name),
-            InstKind::Call { callee, .. } => callee == "getattr",
+            } => state_global(name, &tcx.global_fqn(name)),
+            InstKind::LoadGlobal { name, .. } => {
+                let fqn = tcx.global_fqn(name);
+                state_global(name, &fqn) || name == "getattr" || fqn == "builtins.getattr"
+            }
+            // `builtins.getattr(obj, NAME)`: the receiver is typed only by the inference.
+            InstKind::MethodCall { method, .. } => method == "getattr",
             _ => false,
         })
 }

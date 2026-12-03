@@ -858,6 +858,77 @@ fn a_lock_read_with_getattr_and_a_constant_name_is_held() {
     );
 }
 
+/// The builtin `getattr` reads the state the same way when the module `builtins` qualifies it
+/// (under its own name or an `import ... as` name), an import renames it, or a name holds it.
+const GETATTR_SPELLINGS: &str = r#"import builtins
+import builtins as b
+import threading
+from builtins import getattr as get
+
+
+class Spelled:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.items = []
+        threading.Thread(target=self._fill).start()
+
+    def _fill(self):
+        with self._lock:
+            self.items.append(1)
+
+    def qualified(self):
+        builtins.getattr(self, "items").clear()
+
+    def qualified_as(self):
+        b.getattr(self, "items", None).pop()
+
+    def renamed(self):
+        get(self, "items").clear()
+
+    def held(self):
+        read = getattr
+        read(self, "items").clear()
+"#;
+
+#[test]
+fn a_getattr_qualified_renamed_or_held_in_a_name_reads_the_state() {
+    let p = Project::new("eff117_getattr_spellings");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/spelled.py", GETATTR_SPELLINGS);
+    let at = |needle: &str| line_of(GETATTR_SPELLINGS, needle);
+    let diags = diagnostics(&p, SELECT);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/spelled.py",
+                at("builtins.getattr(self, \"items\").clear()"),
+                "Spelled.qualified",
+                "self.items->self._lock"
+            ),
+            d(
+                "pkg/spelled.py",
+                at("b.getattr(self, \"items\", None).pop()"),
+                "Spelled.qualified_as",
+                "self.items->self._lock"
+            ),
+            d(
+                "pkg/spelled.py",
+                at("get(self, \"items\").clear()"),
+                "Spelled.renamed",
+                "self.items->self._lock"
+            ),
+            d(
+                "pkg/spelled.py",
+                at("read(self, \"items\").clear()"),
+                "Spelled.held",
+                "self.items->self._lock"
+            ),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// The classes of one module: a guarding writer in a coroutine function a thread only creates, a
 /// target a constructor also calls, a lock written in two branches of one function.
 const THREAD_ENTRIES: &str = r#"import threading
