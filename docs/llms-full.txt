@@ -1250,7 +1250,9 @@ For custom tooling, `--output-format json` gives every field: see
 
 A baseline, `report-unused-suppressions`, and `require-suppression-codes` do not stop a new
 `# heki: ignore[EFF101]`, `# noqa: EFF101`, or bare `# noqa` from hiding a report, and the run
-still exits 0. `--report-suppressed <PATH>` writes the reports that inline suppressions hid to a
+still exits 0. [`inline-suppressions = "report"`](https://heki.koxudaxi.dev/configuration/#reporting-every-inline-suppression)
+makes each such comment a report of its own, for a project that keeps every exception in the
+baseline. `--report-suppressed <PATH>` writes the reports that inline suppressions hid to a
 JSON file, next to any `--output-format`:
 
 ```json
@@ -6631,6 +6633,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
+| `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. See [Reporting every inline suppression](https://heki.koxudaxi.dev/configuration/#reporting-every-inline-suppression). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | a warning, in a run over the whole project | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
 | `inherited-contract-entries` | `false` | `true`: `heki check` also reports a `Class.attr` entry whose class declares nothing named `attr` itself while a project base class does, naming the base (`declared on Base`), with the entries that match nothing and at their severity. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
@@ -6994,6 +6997,44 @@ With `require-suppression-codes = true`, a `# heki: ignore` without codes is rep
 Its help names the rules it suppressed in the run (`# heki: ignore[EFF101]`). It still suppresses
 every rule on its line: the setting reports the comment and changes nothing else. A bare `# noqa`
 is not reported, since Ruff reads it too (its `PGH004` reports it).
+
+### Reporting every inline suppression
+
+```toml
+[tool.heki.lint]
+inline-suppressions = "report"
+```
+
+With `inline-suppressions = "report"`, `heki check`, `--watch`, and the language server report each
+comment that suppresses heki rules on its line (`inline-suppression`, an error), whatever it hides,
+for a project that keeps its exceptions in a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines):
+
+```python
+def fill(items: list[int]) -> None:
+    for i in range(3):
+        items.insert(0, i)  # heki: ignore[OPT121]
+        items.insert(0, -i)  # noqa
+        items.append(i)  # noqa: E501
+```
+
+```console
+$ heki check --output-format concise
+a.py:3:29: inline-suppression `# heki: ignore[OPT121]` suppresses heki rules inline
+a.py:4:30: inline-suppression `# noqa` suppresses heki rules inline
+```
+
+- A `# heki: ignore`, with or without codes, a bare `# noqa`, and a `# noqa:` list that names a
+  heki rule by its code or its name are reported. A list that names only other tools' codes
+  (`# noqa: E501`) is not, and the comment is read as the suppressions read it: a rule named in
+  the note after the codes (`# noqa: E501 see OPT121`) suppresses nothing and is not reported.
+- A comment is one report, whatever rules it names and however many directives it holds.
+- The comment still suppresses the reports it names: the setting reports the comment and changes
+  nothing else. Its help says to move the exception to the baseline: remove the comment and run
+  `heki check --update-baseline`.
+- A baseline records these reports as it records other reports, so a project that adopts the
+  setting can record its comments and fail only on new ones. With
+  [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry of a comment that is gone is an
+  error, as other entries that match nothing are.
 
 
 ---

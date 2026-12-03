@@ -161,6 +161,9 @@ pub struct LintConfig {
     pub report_unused_suppressions: Option<bool>,
     /// Report `# heki: ignore` comments that name no rule. Defaults to `false`.
     pub require_suppression_codes: Option<bool>,
+    /// `"report"`: every inline comment that suppresses heki rules is reported. Defaults to
+    /// `"allow"`.
+    pub inline_suppressions: Option<InlineSuppressions>,
     /// What `heki check` does with a path it is given to report on (`--touched`, a file among
     /// PATHS) that names no analyzed file, or a directory among PATHS with no analyzed file below
     /// it: `warning` (the default) names it and goes on, `error` stops the run with exit code 2
@@ -207,6 +210,18 @@ pub enum UnmatchedEntries {
     Error,
     /// Not reported.
     Ignore,
+}
+
+/// `lint.inline-suppressions`: whether a comment may suppress heki rules on its line
+/// (`# heki: ignore[...]`, `# noqa`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InlineSuppressions {
+    #[default]
+    Allow,
+    /// The comment still suppresses, and is a report of its own: the exceptions belong in the
+    /// baseline.
+    Report,
 }
 
 /// Whether a contract's allowances must state a reason (`allowance-reasons`).

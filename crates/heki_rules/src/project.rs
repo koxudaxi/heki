@@ -2077,6 +2077,9 @@ pub const UNUSED_SUPPRESSION: &str = "unused-suppression";
 /// The code of a report that a `# heki: ignore` comment names no rule
 /// (`lint.require-suppression-codes`).
 pub const SUPPRESSION_WITHOUT_CODE: &str = "suppression-without-code";
+/// The code of a report that a comment suppresses heki rules on its line
+/// (`lint.inline-suppressions = "report"`).
+pub const INLINE_SUPPRESSION: &str = "inline-suppression";
 
 /// The code of a report that a decorator an `exempt-decorators` entry lists states no reason
 /// where the entry asks for one.
@@ -2091,7 +2094,7 @@ pub fn is_suppression_report(code: &str) -> bool {
 /// Whether `code` is the code of a report on a suppression comment, which the suppressions add
 /// after the rules ran ([`retain_unsuppressed`]).
 fn on_suppression_comment(code: &str) -> bool {
-    code == UNUSED_SUPPRESSION || code == SUPPRESSION_WITHOUT_CODE
+    code == UNUSED_SUPPRESSION || code == SUPPRESSION_WITHOUT_CODE || code == INLINE_SUPPRESSION
 }
 
 /// What a check ran: what suppressions and baseline entries are judged by.
@@ -2113,6 +2116,10 @@ impl RulesRun<'_> {
         self.lint.require_suppression_codes.unwrap_or(false)
     }
 
+    fn inline_reported(&self) -> bool {
+        self.lint.inline_suppressions == Some(heki_env::InlineSuppressions::Report)
+    }
+
     fn baseline_exact(&self) -> bool {
         self.lint.baseline_exact.unwrap_or(false)
     }
@@ -2125,6 +2132,7 @@ impl RulesRun<'_> {
         match code {
             UNUSED_SUPPRESSION => self.unused_reported(),
             SUPPRESSION_WITHOUT_CODE => self.codes_required(),
+            INLINE_SUPPRESSION => self.inline_reported(),
             // Reported wherever a contract lists the decorator, whatever the rules that run.
             EXEMPTION_WITHOUT_REASON => true,
             // Reported for every file the run reads, whatever the rules that run.
@@ -2233,7 +2241,7 @@ fn retain_unsuppressed_recording<'f>(
             (p.path.as_path(), (p, ignores, suppressed))
         })
         .collect();
-    let judged = run.unused_reported() || run.codes_required();
+    let judged = run.unused_reported() || run.codes_required() || run.inline_reported();
     diags.retain(|d| {
         let mut kept = true;
         // A diagnostic on a path without a checked source has no suppressions: no iteration.
@@ -2262,9 +2270,19 @@ fn retain_unsuppressed_recording<'f>(
     for (file, ign, suppressed) in ignores.values() {
         let lines = LineIndex::from_source(&file.source);
         let functions = std::cell::LazyCell::new(|| FunctionLines::of(&file.ir, &lines));
+        let at = |report: SuppressionReport, s: &Suppression| {
+            let qualname = functions.innermost(lines.line_col(s.span.start).0);
+            report.at(&file.path, &lines, s.span, qualname)
+        };
+        // A line holds one comment, which gets one report whatever its directives name.
+        let mut inline_reported_on = None;
         for (s, suppressed) in ign.suppressions().iter().zip(suppressed) {
-            if let Some(d) = suppression_report(file, &lines, &functions, s, suppressed, run) {
-                diags.push(d);
+            if run.inline_reported() && inline_reported_on != Some(s.line) && suppresses_heki(s) {
+                inline_reported_on = Some(s.line);
+                diags.push(at(inline_suppression_report(s), s));
+            }
+            if let Some(report) = suppression_report(file, s, suppressed, run) {
+                diags.push(at(report, s));
             }
         }
     }
@@ -2276,14 +2294,12 @@ fn retain_unsuppressed_recording<'f>(
 /// reports, or a `# heki: ignore` naming no rule. A bare `# noqa` belongs to Ruff as much as to
 /// heki, and a code that names no heki rule (`F401` in `# noqa: F401, EFF101`) is another
 /// tool's; neither is reported.
-fn suppression_report<'f>(
-    file: &'f ParsedFile,
-    lines: &LineIndex,
-    functions: &std::cell::LazyCell<FunctionLines<'f>, impl FnOnce() -> FunctionLines<'f>>,
+fn suppression_report(
+    file: &ParsedFile,
     s: &Suppression,
     suppressed: &FxHashSet<String>,
     run: &RulesRun<'_>,
-) -> Option<Diagnostic> {
+) -> Option<SuppressionReport> {
     let (code, setting, target, message, help, fix) = if s.codes.is_empty() {
         if s.form != SuppressionForm::Heki || !run.codes_required() {
             return None;
@@ -2338,17 +2354,40 @@ fn suppression_report<'f>(
             Some(vec![s.without(&file.source, &unused)]),
         )
     };
-    let line = lines.line_col(s.span.start).0;
-    let qualname = functions.innermost(line);
-    let report = SuppressionReport {
+    Some(SuppressionReport {
         code,
         setting,
         target,
         message,
         help,
         fix,
-    };
-    Some(report.at(&file.path, lines, s.span, qualname))
+    })
+}
+
+/// Whether suppression `s` is one `lint.inline-suppressions = "report"` reports: every
+/// `# heki: ignore`, and a `# noqa` that suppresses some heki rule (a bare one, or a list that
+/// names a rule or `*`). `# noqa: E501` names another tool's rules only.
+fn suppresses_heki(s: &Suppression) -> bool {
+    s.form == SuppressionForm::Heki
+        || crate::CORE_RULES
+            .iter()
+            .any(|r| s.suppresses(r.code, r.slug))
+}
+
+/// The report on `s`, a comment that suppresses heki rules, with `lint.inline-suppressions =
+/// "report"`.
+fn inline_suppression_report(s: &Suppression) -> SuppressionReport {
+    let directive = s.directive();
+    SuppressionReport {
+        code: INLINE_SUPPRESSION,
+        setting: "inline-suppressions",
+        message: format!("`{directive}` suppresses heki rules inline"),
+        target: directive,
+        help: "move the exception to the baseline: remove the comment and run \
+               `heki check --update-baseline`"
+            .to_owned(),
+        fix: None,
+    }
 }
 
 /// A report on a suppression comment or an exempting decorator, which no rule makes.
