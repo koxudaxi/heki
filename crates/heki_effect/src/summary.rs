@@ -5517,6 +5517,8 @@ impl<'a> Extractor<'a> {
     /// parameters themselves that hold where each is returned ([`ReturnOrigins::ways`]): a
     /// returned phi (through copies) is each value its live edges bring, under the tests holding
     /// in the edge's source block, through any number of phis, each value from each block once.
+    /// A phi the function stores somewhere (`kept`) is one value, as the origin walk takes it:
+    /// held state whichever value it is, which a way from an incoming parameter would not say.
     /// Empty unless the values fall into more than one group and one group has a test; a group
     /// past [`crate::MAX_GIVEN_TESTS`] tests has none, and past [`MAX_RETURN_WAYS`] groups, or
     /// past the walk's budget, there are no ways.
@@ -5524,22 +5526,28 @@ impl<'a> Extractor<'a> {
         &self,
         returned: &[(VarId, BlockId)],
         phis: &FxHashMap<VarId, (BlockId, &PhiNode)>,
+        kept: &FxHashMap<VarId, Vec<ownership::Place<'_>>>,
     ) -> Vec<(Vec<InputGuard>, OriginRoots)> {
         let live = &self.live;
-        let phi_of = |v: VarId| phis.get(&self.shape.copy_root(v));
+        // A store keeps the values a stored copy or phi copies too (`kept`), so the end of a
+        // copy chain is kept whenever a value on it is.
+        let split_phi = |v: VarId| {
+            let root = self.shape.copy_root(v);
+            phis.get(&root).filter(|_| !kept.contains_key(&root))
+        };
         let mut values: Vec<(VarId, BlockId)> = Vec::new();
         let walked = heki_ir::walk::reach(
             &Budget::of_function("summary::returned_by_tests", self.f),
             returned.iter().copied(),
             |(v, _), next| {
-                next.extend(phi_of(v).into_iter().flat_map(|(block, phi)| {
+                next.extend(split_phi(v).into_iter().flat_map(|(block, phi)| {
                     (phi.incoming.iter())
                         .filter(|(from, _)| live.edge(*from, *block))
                         .map(|(from, w)| (*w, *from))
                 }));
             },
             |(v, at)| {
-                if phi_of(v).is_none() {
+                if split_phi(v).is_none() {
                     values.push((v, at));
                 }
                 heki_ir::walk::Visit::<()>::Expand
@@ -5728,7 +5736,7 @@ impl<'a> Extractor<'a> {
         // Each way walks values the walks above took, and meets the phis and calls they met: at
         // most `MAX_RETURN_WAYS` times their steps, within their budget.
         let ways: Vec<ownership::ReturnWay> = self
-            .returned_by_tests(&returned, &phis)
+            .returned_by_tests(&returned, &phis, &kept)
             .into_iter()
             .map(|(needs, roots)| ownership::ReturnWay {
                 needs,

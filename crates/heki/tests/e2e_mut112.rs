@@ -2149,3 +2149,85 @@ fn mut112_drops_a_callee_return_that_the_arguments_rule_out() {
         "{diags:#?}"
     );
 }
+
+/// Callees whose returned phi, or a phi it may be, is stored in a global, and one that stores
+/// nothing.
+const STORED_CALLEES: &str = r#"LAST = None
+
+
+def register(items, fresh):
+    global LAST
+    out = [] if fresh else items
+    LAST = out
+    return out
+
+
+def kept_inside(items, fresh, other):
+    global LAST
+    x = [] if fresh else items
+    LAST = x
+    return x if other else []
+
+
+def pick(items, fresh):
+    return [] if fresh else items
+"#;
+
+/// Calls of [`STORED_CALLEES`] whose arguments decide the callees' tests.
+const STORED_CALLERS: &str = r#"from pkg.callees import kept_inside, pick, register
+
+shared = []
+
+
+def stored(flag):
+    out = register([], False) if flag else shared
+    out.append(1)
+    return out
+
+
+def stored_inside(flag):
+    out = kept_inside([], False, True) if flag else shared
+    out.append(1)
+    return out
+
+
+def unstored_way(flag):
+    out = kept_inside([], False, False) if flag else shared
+    out.append(1)
+    return out
+
+
+def not_stored(flag):
+    out = pick([], False) if flag else shared
+    out.append(1)
+    return out
+
+
+def stored_beside_new(flag):
+    out = register([], False) if flag else []
+    out.append(1)
+    return out
+"#;
+
+/// A phi the callee stores in a global is held state whichever value it is: the arguments that
+/// decide the callee's tests do not make it the argument they pass, so a call returning it is
+/// borrowed beside other borrowed state, and borrowed beside a new object. A way the store does
+/// not reach, and a callee that stores nothing, still return what the arguments decide.
+#[test]
+fn mut112_keeps_a_stored_phi_whole_under_the_arguments() {
+    let p = Project::new("mut112_stored_phi");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/callees.py", STORED_CALLEES)
+        .write("pkg/callers.py", STORED_CALLERS);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let f = "pkg/callers.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(f, 20, "unstored_way", "out"),
+            d(f, 26, "not_stored", "out"),
+            d(f, 32, "stored_beside_new", "out"),
+        ],
+        "{diags:#?}"
+    );
+}
