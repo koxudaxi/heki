@@ -171,11 +171,11 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          Rules worth enabling here\n\
          \x20 rule    reports  exact  consequence  right about the code (published)  real harm  \
          block\n\
-         \x20 EFF101        1      0  bug          82% (69-90%), n=50, 2026-11-21    32%        \
+         \x20 EFF101        1      0  bug          84% (71-92%), n=50, 2026-12-03    40%        \
          yes (on now: naming it adds its heuristic reports)\n\
-         \x20 OPT101        1      0  slowdown     78% (45-94%), n=9, 2026-11-21     0%         \
+         \x20 OPT101        1      0  slowdown     100% (21-100%), n=1, 2026-12-03   0%         \
          no: slower code, not a bug (on now: naming it adds its heuristic reports)\n\
-         \x20 OPT110        1      0  slowdown     78% (65-87%), n=50, 2026-11-21    6%         \
+         \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-03  32%        \
          no: slower code, not a bug\n\
          \x20 see the 3 report(s): heki check --extend-select EFF101,OPT101,OPT110\n\
          \x20 No reports here: 30 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
@@ -680,8 +680,8 @@ fn the_count_of_files_left_out_stops_at_its_caps() {
     );
 }
 
-/// Reports of opt-in rules: `MUT106` and `EFF107` (bugs, not measured), `MUT107` (a bug whose
-/// measurement shows real harm below 10%), and the experimental `EFF110`.
+/// Reports of opt-in rules: `MUT106`, `EFF107`, and `MUT107` (bugs, measured with real harm above
+/// 10%), and the experimental `EFF110` (not measured).
 const OPT_IN: &str = "\
 import asyncio
 import threading
@@ -760,12 +760,12 @@ fn rules_worth_enabling_follow_the_policy() {
     assert_eq!(
         section,
         "  rule    reports  exact  consequence  right about the code (published)  real harm  block\n\
-        \x20 EFF101        1      0  bug          82% (69-90%), n=50, 2026-11-21    32%        yes (on now: naming it adds its heuristic reports)\n\
-        \x20 EFF107        1      -  bug          not measured                      -          yes\n\
-        \x20 MUT106        1      -  bug          not measured                      -          yes\n\
-        \x20 MUT107        1      -  bug          78% (65-87%), n=50, 2026-11-21    4%         no: real harm below 10%\n\
-        \x20 OPT101        1      0  slowdown     78% (45-94%), n=9, 2026-11-21     0%         no: slower code, not a bug (on now: naming it adds its heuristic reports)\n\
-        \x20 OPT110        1      0  slowdown     78% (65-87%), n=50, 2026-11-21    6%         no: slower code, not a bug\n\
+        \x20 EFF101        1      0  bug          84% (71-92%), n=50, 2026-12-03    40%        yes (on now: naming it adds its heuristic reports)\n\
+        \x20 EFF107        1      -  bug          77% (50-92%), n=13, 2026-12-03    46%        yes\n\
+        \x20 MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-03    27%        yes\n\
+        \x20 MUT107        1      -  bug          98% (90-100%), n=50, 2026-12-03   36%        yes\n\
+        \x20 OPT101        1      0  slowdown     100% (21-100%), n=1, 2026-12-03   0%         no: slower code, not a bug (on now: naming it adds its heuristic reports)\n\
+        \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-03  32%        no: slower code, not a bug\n\
         \x20 Optional (experimental, never in the block)\n\
         \x20 EFF110        1      -  bug          not measured                      -          no: experimental\n\
         \x20 see the 7 report(s): heki check --extend-select EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110\n\
@@ -775,7 +775,7 @@ fn rules_worth_enabling_follow_the_policy() {
     assert!(
         out.contains(
             "\npyproject.toml: keys to add or change\n  [tool.heki.lint]\n  extend-select = \
-             [\"EFF101\", \"EFF107\", \"MUT106\"]  # adds EFF107, MUT106, and the heuristic reports of EFF101 (on already)\n"
+             [\"EFF101\", \"EFF107\", \"MUT106\", \"MUT107\"]  # adds EFF107, MUT106, MUT107, and the heuristic reports of EFF101 (on already)\n"
         ),
         "{out}"
     );
@@ -812,8 +812,11 @@ fn rules_worth_enabling_follow_the_policy() {
         &json!({"code": "EFF107", "slug": "unretained-async-task", "certainty": "heuristic",
                 "activation": "opt-in", "experimental": false, "consequence": "bug",
                 "enabled_now": false, "reports": 1, "exact": 0, "heuristic": 1, "baseline": null,
-                "measurement": null, "in_block": true, "reason": "a bug, reported here",
-                "caveats": ["not measured"]})
+                "measurement": {"rule": "EFF107", "round": 4, "date": "2026-12-03", "sample": 13,
+                                "confirmed": 5, "plausible": 1, "benign": 4, "false_claims": 3,
+                                "right_percent": 77, "interval_percent": [50, 92],
+                                "real_harm_percent": 46},
+                "in_block": true, "reason": "a bug, reported here", "caveats": []})
     );
     // The heuristic reports an exact rule withholds, with its measurement quoted.
     let opt101 = rule(&report, "OPT101");
@@ -827,9 +830,9 @@ fn rules_worth_enabling_follow_the_policy() {
     );
     assert_eq!(
         opt101["measurement"],
-        json!({"rule": "OPT101", "round": 3, "date": "2026-11-21", "sample": 9, "confirmed": 0,
-               "plausible": 0, "benign": 7, "false_claims": 2, "right_percent": 78,
-               "interval_percent": [45, 94], "real_harm_percent": 0})
+        json!({"rule": "OPT101", "round": 4, "date": "2026-12-03", "sample": 1, "confirmed": 0,
+               "plausible": 0, "benign": 1, "false_claims": 0, "right_percent": 100,
+               "interval_percent": [21, 100], "real_harm_percent": 0})
     );
     // An opt-in exact rule: every report naming it would add.
     let opt110 = rule(&report, "OPT110");
@@ -854,7 +857,7 @@ fn rules_worth_enabling_follow_the_policy() {
     assert_eq!(rule(&report, "MUT103")["reports"], Value::Null);
     assert_eq!(
         report["config"]["lint"],
-        json!({"extend-select": ["EFF101", "EFF107", "MUT106"]})
+        json!({"extend-select": ["EFF101", "EFF107", "MUT106", "MUT107"]})
     );
     // Rules the current selection runs in full, and contract rules, are not listed.
     for code in ["EFF103", "OPT102", "MUT201", "EFF201"] {
@@ -877,7 +880,7 @@ fn rules_worth_enabling_follow_the_policy() {
     );
     assert_eq!(
         ignoring["config"]["lint"],
-        json!({"extend-select": ["EFF101", "EFF107"]})
+        json!({"extend-select": ["EFF101", "EFF107", "MUT107"]})
     );
     // A selected `MUT103` is not advice.
     let (_, selected, _) = recommend_json(&p, &["--extend-select", "MUT103"]);
@@ -888,6 +891,56 @@ fn rules_worth_enabling_follow_the_policy() {
             .iter()
             .all(|r| r["code"] != "MUT103")
     );
+}
+
+/// `MUT118`'s reference report, a bug no measurement covers: the block enables it and says so.
+/// `MUT108` is measured with real harm below 10%: the block lists it and does not enable it.
+#[test]
+fn a_bug_not_measured_enters_the_block_and_a_harmless_one_does_not() {
+    let p = shop("recommend_measurement_policy");
+    p.write(
+        "app/sentinel.py",
+        "import copy\nfrom dataclasses import dataclass\n\nMISSING = object()\n\n\n\
+         @dataclass\nclass Field:\n    name: str\n    default: object = MISSING\n\n\n\
+         class Holder:\n    def __init__(self, field: Field) -> None:\n        self.field = field\n\n\n\
+         def has_default(item: Field) -> bool:\n    return item.default is not MISSING\n\n\n\
+         def isolated(holder: Holder) -> Holder:\n    return copy.deepcopy(holder)\n",
+    )
+    .write(
+        "app/frozen.py",
+        "from dataclasses import dataclass, field\n\n\n@dataclass(frozen=True)\nclass Config:\n    \
+         tags: list[str] = field(default_factory=list)\n\n\ndef build(config: Config) -> None:\n    \
+         config.tags.append(\"x\")\n",
+    );
+    let (_, report, _) = recommend_json(&p, &[]);
+    let unmeasured = rule(&report, "MUT118");
+    assert_eq!(
+        (
+            &unmeasured["measurement"],
+            &unmeasured["in_block"],
+            &unmeasured["reason"],
+            &unmeasured["caveats"]
+        ),
+        (
+            &Value::Null,
+            &json!(true),
+            &json!("a bug, reported here"),
+            &json!(["not measured"])
+        )
+    );
+    let harmless = rule(&report, "MUT108");
+    assert_eq!(
+        (
+            &harmless["measurement"]["real_harm_percent"],
+            &harmless["in_block"],
+            &harmless["reason"]
+        ),
+        (&json!(2), &json!(false), &json!("real harm below 10%"))
+    );
+    let selected = report["config"]["lint"]["extend-select"]
+        .as_array()
+        .unwrap();
+    assert!(selected.contains(&json!("MUT118")) && !selected.contains(&json!("MUT108")));
 }
 
 #[test]
@@ -1347,7 +1400,7 @@ fn a_rarely_harmful_bug_is_listed_without_entering_the_block() {
     let (_, out, _) = p.heki(&["recommend", "--select", "EFF101"]);
     assert!(
         out.contains(
-            "\n  MUT110        1      0  minor bug    100% (51-100%), n=4, 2026-11-21   0%         \
+            "\n  MUT110        1      0  minor bug    100% (57-100%), n=5, 2026-12-03   0%         \
              no: a bug that is rarely harmful\n"
         ),
         "{out}"

@@ -273,7 +273,7 @@ fn docs_check_fails_where_a_page_marks_a_rule_heuristic_differently_from_the_rul
     assert!(
         page.contains("· Heuristic · Off by default · ")
             && page.contains("!!! note \"Heuristic\"\n\n    This rule is heuristic: ")
-            && page.contains("Of 50 sampled reports (round 3, 2026-11-21), 90% were right"),
+            && page.contains("Of 50 sampled reports (round 4, 2026-12-03), 84% were right"),
         "{page}"
     );
     let contract = docs.0.read("docs/rules/write-owner-violation.md");
@@ -294,8 +294,8 @@ fn docs_check_fails_where_a_page_marks_a_rule_heuristic_differently_from_the_rul
         ),
         (
             "docs/precision.md",
-            "| `OPT112` | heuristic | round 3",
-            "| `OPT112` | exact | round 3",
+            "| `OPT112` | heuristic | round 4",
+            "| `OPT112` | exact | round 4",
             "OPT112",
         ),
     ] {
@@ -325,8 +325,8 @@ fn docs_check_fails_where_a_page_marks_a_rule_heuristic_differently_from_the_rul
     // The measurements table is written from the data: a row edited by hand is stale.
     let (code, out) = docs.check_with(
         "docs/precision.md",
-        "| 50 | 0 / 2 / 25 / 23 | 54% |",
-        "| 50 | 0 / 2 / 26 / 22 | 56% |",
+        "| 50 | 8 / 11 / 17 / 14 | 72% |",
+        "| 50 | 8 / 11 / 18 / 13 | 74% |",
     );
     assert_eq!(code, 1);
     assert!(
@@ -361,9 +361,9 @@ fn the_precision_tables_and_rule_measurements_come_from_the_data() {
     assert_eq!(
         rule["measurement"],
         json!({
-            "rule": "OPT112", "round": 3, "date": "2026-11-21", "sample": 50, "confirmed": 0,
-            "plausible": 2, "benign": 43, "false_claims": 5, "right_percent": 90,
-            "interval_percent": [79, 96], "real_harm_percent": 4
+            "rule": "OPT112", "round": 4, "date": "2026-12-03", "sample": 50, "confirmed": 9,
+            "plausible": 13, "benign": 20, "false_claims": 8, "right_percent": 84,
+            "interval_percent": [71, 92], "real_harm_percent": 44
         })
     );
     assert_eq!(rule["certification"], Value::Null);
@@ -380,8 +380,8 @@ fn the_precision_tables_and_rule_measurements_come_from_the_data() {
     assert!(
         page.contains("| `EFF101` | 0.2.0 | 287 / 0 | 152 / 0 | - |\n")
             && page.contains(
-                "| `OPT112` | heuristic | round 3, 2026-11-21 | 50 | 0 / 2 / 43 / 5 | 90% | \
-                 79-96% | 4% |\n"
+                "| `OPT112` | heuristic | round 4, 2026-12-03 | 50 | 9 / 13 / 20 / 8 | 84% | \
+                 71-92% | 44% |\n"
             ),
         "{page}"
     );

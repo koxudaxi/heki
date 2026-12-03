@@ -493,7 +493,9 @@ def harm_table(precision: dict) -> str:
 
 def measurements_table(precision: dict, rules: list[dict]) -> str:
     """The measurements, each with the rule's certainty now."""
-    certainty = {r["code"]: r["certainty"] for r in rules}
+    certainty = {
+        r["code"]: r["certainty"] + (", experimental" if r["experimental"] else "") for r in rules
+    }
     lines = [
         "| Rule | Certainty | Measured | Sample | C / P / B / F | Right about the code "
         "| 95% interval | Real harm |",

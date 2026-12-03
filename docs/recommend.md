@@ -442,8 +442,8 @@ Types the code already keeps
 
 Rules worth enabling here
   rule    reports  exact  consequence  right about the code (published)  real harm  block
-  MUT106        1      -  bug          not measured                      -          yes
-  OPT110        1      0  slowdown     78% (65-87%), n=50, 2026-11-21    6%         no: slower code, not a bug
+  MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-03    27%        yes
+  OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-03  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
   No reports here: 29 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 21 heuristic one(s)
 
