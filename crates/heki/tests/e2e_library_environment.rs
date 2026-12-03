@@ -1075,3 +1075,100 @@ fn every_value_the_environment_types_makes_its_reports_heuristic() {
     assert_eq!(open_premises(&p), expected);
     assert_eq!(check_code(&p), 1);
 }
+
+/// A package of the environment giving a list, and a `sqlite3.Cursor`, whose rows are a query's.
+const CONTAINERS: &str =
+    "import sqlite3\n\ndef make() -> list[int]: ...\n\ndef cursor() -> sqlite3.Cursor: ...\n";
+
+const SHAPES_HEADER: &str = "import sqlite3\n\nimport numpy as np\n\nimport envlib\n";
+
+/// A sorted copy nothing holds (`MUT119`), an array grown in a loop over the rows of a query
+/// (`DATA101`), and a list rebuilt in that loop (`OPT101`): `LIST` is the list copied, `ROWS`
+/// the rows. Each shape is reported exact when the standard library gives both.
+const SHAPES: &str = "\n\ndef copied() -> None:\n    LIST.copy().sort()\n\n\ndef grown():\n    arr = np.array([])\n    for _row in ROWS:\n        arr = np.append(arr, 1)\n    return arr\n\n\ndef rebuilt():\n    acc = []\n    for row in ROWS:\n        acc = acc + [row]\n    return acc\n";
+
+/// [`SHAPES`] over what the environment's package gives, then over the standard library under
+/// other names.
+fn shapes_through(environment: bool) -> String {
+    let (list, rows) = if environment {
+        ("envlib.make()", "envlib.cursor().fetchall()")
+    } else {
+        (
+            "sqlite3.connect(\"x\").cursor().fetchall()",
+            "sqlite3.connect(\"x\").cursor().fetchall()",
+        )
+    };
+    let shapes = SHAPES.replace("LIST", list).replace("ROWS", rows);
+    if environment {
+        shapes
+    } else {
+        shapes.replace("def ", "def known_")
+    }
+}
+
+/// The lines of the reports of [`SHAPES`] over the environment (`MUT119`, `DATA101`, `OPT101`),
+/// and of the copy over the standard library after it.
+const SHAPES_REPORTED: [u64; 3] = [9, 15, 22];
+const KNOWN_REPORTED: [u64; 3] = [27, 33, 40];
+
+fn shapes_project(name: &str) -> Project {
+    let p = project(name, OPT_IN);
+    venv(&p, ".venv", "");
+    p.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), CONTAINERS);
+    p
+}
+
+#[test]
+fn reports_of_every_rule_resting_on_the_environment_are_heuristic() {
+    let p = shapes_project("env_rows_every_rule");
+    let known = shapes_through(false);
+    p.write(
+        "app.py",
+        &format!("{SHAPES_HEADER}{}{known}", shapes_through(true)),
+    );
+    let [copied, grown, rebuilt] = SHAPES_REPORTED;
+    let [known_copied, known_grown, known_rebuilt] = KNOWN_REPORTED;
+    let mut expected = heuristic_by_the_environment(&[copied]);
+    expected.extend(exact(&[known_copied]));
+    assert_eq!(open_premises_of(&p, "MUT119"), expected);
+    // The update's catalog call is not established in a function resting on the environment.
+    let catalog_call = ("Reallocates".to_owned(), "not-the-catalog-call".to_owned());
+    let mut expected = heuristic_by_the_environment(&[grown]);
+    expected[0].2.insert(0, catalog_call);
+    expected.extend(exact(&[known_grown]));
+    assert_eq!(open_premises_of(&p, "DATA101"), expected);
+    let mut expected = heuristic_by_the_environment(&[rebuilt]);
+    expected.extend(exact(&[known_rebuilt]));
+    assert_eq!(open_premises_of(&p, "OPT101"), expected);
+    let (code, out, err) = run_in(&p, &["check", "--select", "MUT119,DATA101,OPT101"], &[]);
+    assert_eq!(
+        code, 1,
+        "the standard library's reports fail the run\n{out}{err}"
+    );
+    p.write(
+        "app.py",
+        &format!("{SHAPES_HEADER}{}", shapes_through(true)),
+    );
+    let (code, out, err) = run_in(&p, &["check", "--select", "MUT119,DATA101,OPT101"], &[]);
+    assert_eq!(code, 0, "{out}{err}");
+}
+
+#[test]
+fn a_rewrite_in_a_function_resting_on_the_environment_is_not_applied_by_default() {
+    let p = shapes_project("env_rows_no_default_fix");
+    let source = format!("{SHAPES_HEADER}{}", shapes_through(true));
+    p.write("app.py", &source);
+    let fix = ["check", "--select", "OPT101", "--fix"];
+    let (code, out, err) = run_in(&p, &fix, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(p.read("app.py"), source);
+    let (_, out, _) = run_in(&p, &["check", "--select", "OPT101"], &[]);
+    assert!(out.contains("[proven safe; rewrite it by hand]"), "{out}");
+    // The same rewrite over the standard library is applied.
+    let known = shapes_through(false);
+    p.write("app.py", &format!("{source}{known}"));
+    let (code, out, err) = run_in(&p, &fix, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let fixed = known.replace("acc = acc + [row]", "acc.append(row)");
+    assert_eq!(p.read("app.py"), format!("{source}{fixed}"));
+}

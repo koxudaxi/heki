@@ -34,22 +34,37 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
+/// The [`fix_note`] of a rewrite `heki check --fix` applies without options.
+const DEFAULT_FIX_NOTE: &str = " [safe fix: `heki check --fix`]";
+/// The [`fix_note`] of a proven-safe rewrite heki applies under no option.
+const BY_HAND_NOTE: &str = " [proven safe; rewrite it by hand]";
+
 /// Suffix of the help saying what `--fix` does with one candidate.
 fn fix_note(c: &OptCandidate) -> String {
     match (c.verdict.tier, c.fix().is_some(), c.profitability) {
-        (SafetyTier::Safe, true, ProfitabilityTier::Unconditional) => {
-            " [safe fix: `heki check --fix`]".into()
-        }
+        (SafetyTier::Safe, true, ProfitabilityTier::Unconditional) => DEFAULT_FIX_NOTE.into(),
         (SafetyTier::Safe, true, ProfitabilityTier::SizeDependent) => {
             " [proven-safe suggestion: `heki check --fix --include-size-dependent`]".into()
         }
-        (SafetyTier::Safe, false, _) => " [proven safe; rewrite it by hand]".into(),
+        (SafetyTier::Safe, false, _) => BY_HAND_NOTE.into(),
         // Reported candidates that are not safe are `Blocked`, which names its obligation.
         _ => c
             .verdict
             .blocker()
             .map(|b| format!(" [not auto-fixable: {}]", b.describe()))
             .unwrap_or_default(),
+    }
+}
+
+/// Takes the default fix off a report that became heuristic after its rule decided it
+/// (`crate::cap_environment_reports`): the rewrite is still proven safe, and is left to the author.
+pub(crate) fn withdraw_default_fix(d: &mut Diagnostic) {
+    d.fix = None;
+    if let Some(help) = &mut d.help
+        && help.ends_with(DEFAULT_FIX_NOTE)
+    {
+        help.truncate(help.len() - DEFAULT_FIX_NOTE.len());
+        help.push_str(BY_HAND_NOTE);
     }
 }
 

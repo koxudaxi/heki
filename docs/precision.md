@@ -105,8 +105,9 @@ an `EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `MUT11
 declaration of the project's Python environment
 ([Library types](configuration.md#library-types-toolhekilibrary-types)) does not establish its
 targets: nothing pins the declaration, so a report resting on the call is heuristic. The same
-holds for every call of a function whose analysis reads such a declaration, or that calls a
-project function that does. By default heki shows the exact reports of the exact rules that are
+holds for every report, of any rule, made in a function whose analysis reads such a declaration,
+or that calls a project function that does: `heki check --fix` applies no `OPT` rewrite there by
+default. By default heki shows the exact reports of the exact rules that are
 not opt-in, and every violation of a declared contract, the heuristic ones included.
 
 - A heuristic rule runs when `select` or `extend-select` names its code or name. With

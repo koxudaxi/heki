@@ -15612,7 +15612,7 @@ fn each_workspace_folder_shows_what_heki_check_finds_there() {
 // A call into a package of the project's Python environment is typed from its declarations, read
 // once per load: the server equals `heki check` as the calling module changes, and as a project
 // module of the package's name starts to answer for the import.
-const ENV_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n\n[tool.heki.library-types]\npython = \".venv\"\n";
+const ENV_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\", \"OPT101\"]\n\n[tool.heki.library-types]\npython = \".venv\"\n";
 const ENV_CONNECTS: &str = "import sqlite3\n\ndef connect() -> sqlite3.Connection: ...\n";
 const ENV_CALLS: &str =
     "import envlib\n\n\nasync def rows() -> None:\n    envlib.connect().execute(\"select 1\")\n";
@@ -15674,14 +15674,16 @@ const MADE_BY_THE_ENVIRONMENT: &str = "import envlib\n\n\ndef make():\n    retur
 const HELD_BY_THE_ENVIRONMENT: &str = "import envlib\n\n\ndef make():\n    return envlib.child\n";
 const MADE_BY_THE_STANDARD_LIBRARY: &str =
     "import subprocess\n\n\ndef make():\n    return subprocess.Popen([\"x\"])\n";
-const WAITS_ON_MADE: &str =
-    "from pkg.made import make\n\n\nasync def run() -> None:\n    make().wait()\n";
+/// `run` waits on what `make` returns, and `rebuilt`, which calls `make`, rebuilds a list in a
+/// loop (`OPT101`): both rest on the environment when `make` does.
+const WAITS_ON_MADE: &str = "from pkg.made import make\n\n\nasync def run() -> None:\n    make().wait()\n\n\ndef rebuilt(xs):\n    make()\n    acc = []\n    for x in xs:\n        acc = acc + [x]\n    return acc\n";
 
 /// A type the Python environment declares, returned by a function of another file, makes the
 /// reports of the calls on it heuristic: the return facts of `pkg/made.py` differ only by where
 /// the type comes from, and Early Cutoff compares that too. Where `make` returns a module
 /// variable of the package, only its summary's mark (`EffectSummary::environment_types`)
-/// differs.
+/// differs. The `OPT101` report of `rebuilt` takes the tier of `make`'s mark too: the labels
+/// name no tier of `OPT101`, so the comparison of each step checks it.
 #[test]
 fn lsp_diagnostics_equal_a_full_check_for_types_the_environment_gives_another_file() {
     let p = Project::new("lsp_oracle_environment_unlocked");
