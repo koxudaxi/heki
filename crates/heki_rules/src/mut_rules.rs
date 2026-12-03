@@ -171,7 +171,7 @@ impl<'a> ClassMethods<'a> {
     fn family(&self, decls: &ProjectDecls, class: &str) -> Vec<&Method<'a>> {
         let methods = self.by_class.get(class).into_iter().flatten();
         let mut family: Vec<&Method<'a>> = methods.clone().collect();
-        for sub in decls.subclasses_of(class) {
+        for sub in decls.subclasses_of(class, Asker::Tests) {
             family.extend(self.by_class.get(&sub).into_iter().flatten());
         }
         let mut defined: FxHashSet<&str> = methods.map(Method::name).collect();
@@ -797,7 +797,7 @@ pub fn family_readers(
                     .collect();
                 let family: Vec<String> = ancestors
                     .into_iter()
-                    .chain(decls.subclasses_of(&class))
+                    .chain(decls.subclasses_of(&class, Asker::Tests))
                     .chain([class.clone()])
                     .collect();
                 let suspending = family.iter().any(&mut has_suspending_generator);
@@ -815,9 +815,9 @@ pub fn family_readers(
     }
     let mut out = BTreeSet::new();
     for root in roots {
-        out.extend(decls.subclasses_of(&root));
+        out.extend(decls.subclasses_of(&root, Asker::Tests));
         // The methods a family inherits are reported in their ancestors' files.
-        for class in std::iter::once(root.clone()).chain(decls.subclasses_of(&root)) {
+        for class in std::iter::once(root.clone()).chain(decls.subclasses_of(&root, Asker::Tests)) {
             out.extend(decls.ancestors_of(&class));
         }
         out.insert(root);
@@ -1431,7 +1431,7 @@ pub(crate) fn class_set(
     for c in all.iter().filter(|c| pattern.matches_class(c)) {
         out.insert(c.fqn.clone());
         if subclasses == Subclasses::Covered {
-            out.extend(cx.decls.subclasses_of(&c.fqn));
+            out.extend(cx.decls.subclasses_of(&c.fqn, Asker::Tests));
         }
     }
     out

@@ -146,7 +146,7 @@ impl<'c, 't> Facts<'c, 't> {
         let decls = self.cx.decls;
         self.subclasses
             .entry(class.to_owned())
-            .or_insert_with(|| decls.subclasses_of(class))
+            .or_insert_with(|| decls.subclasses_of(class, Asker::Tests))
             .clone()
     }
 

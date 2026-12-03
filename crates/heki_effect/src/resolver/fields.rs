@@ -11,9 +11,9 @@ use super::binding::{self, Arguments, Bound};
 use super::sentinels::{init_left_on, module_read, named_value};
 use super::stores::{AttrName, AttrOp, attr_op};
 use super::{
-    CHA_CANDIDATE_LIMIT, CallableAnnotation, CallableSite, ClassBinding, FunctionDecl, ModuleDecls,
-    NAMED_TUPLE_BASES, PLAIN_BASES, PassedFlag, ProjectDecls, ReadOnlyKind, Symbol, TypeCtx,
-    dataclass_decorator, decorator_parts, note, qualifiers, unquote,
+    Asker, CHA_CANDIDATE_LIMIT, CallableAnnotation, CallableSite, ClassBinding, FunctionDecl,
+    ModuleDecls, NAMED_TUPLE_BASES, PLAIN_BASES, PassedFlag, ProjectDecls, ReadOnlyKind, Symbol,
+    TypeCtx, dataclass_decorator, decorator_parts, note, qualifiers, unquote,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -1474,7 +1474,7 @@ fn held_instance_classes(
     {
         return kept;
     }
-    let mut classes = project.subclasses_of(class);
+    let mut classes = project.subclasses_of(class, Asker::Tests);
     classes.push(project.canonical(class));
     classes.retain(|c| !tracked_fields(project, c, tracked).held.is_empty());
     let classes: Box<[String]> = classes.into();
@@ -2068,7 +2068,7 @@ impl Values<'_, '_> {
     fn handed_on_classes(&self, out: &mut FieldValues) {
         let project = self.cx.project;
         let family = |class: &str| {
-            let mut classes = project.subclasses_of(class);
+            let mut classes = project.subclasses_of(class, Asker::Tests);
             classes.push(project.canonical(class));
             classes
         };
@@ -2085,7 +2085,7 @@ impl Values<'_, '_> {
         for (i, p) in self.f.params.iter().enumerate() {
             let classes = match (self.types.ty(p.var), &subclassed) {
                 (Some(Ty::Class(class)), _) => family(class),
-                (_, Some(class)) if i == 0 => project.subclasses_of(class),
+                (_, Some(class)) if i == 0 => project.subclasses_of(class, Asker::Tests),
                 _ => continue,
             };
             hand_on(classes, p.var);
@@ -2204,6 +2204,7 @@ impl Values<'_, '_> {
         };
         let along = |class: &str, overrides: bool| -> Vec<String> {
             let class = project.canonical(class);
+            let overrides = overrides.then_some(Asker::Tests);
             fqns(project.definitions(&class, method, false, overrides, |_| true))
         };
         match self.types.ty(recv)? {
@@ -2212,7 +2213,10 @@ impl Values<'_, '_> {
             }
             Ty::Ref(c) if project.is_project_class(c) => Some((along(c, false), false)),
             Ty::Class(c) if project.is_project_class(c) => Some((along(c, true), false)),
-            Ty::Super(c) => Some((fqns(project.super_definitions(c, method)?), true)),
+            Ty::Super(c) => Some((
+                fqns(project.super_definitions(c, method, Asker::Tests)?),
+                true,
+            )),
             t @ (Ty::Inst(_) | Ty::Union(_)) => {
                 let mut found = Vec::new();
                 for o in t.members() {
@@ -2543,7 +2547,7 @@ impl ProjectDecls {
     /// rejects the changes ([`Changeable::No`]).
     pub fn field_rejects_changes(&self, class: &str, attr: &str) -> bool {
         let class = self.canonical(class);
-        let mut family = self.subclasses_of(&class);
+        let mut family = self.subclasses_of(&class, Asker::Tests);
         family.push(class.clone());
         if !family.iter().all(|c| self.field_holds_given(c, attr)) {
             return false;
@@ -2742,7 +2746,7 @@ impl ProjectDecls {
             return false;
         }
         self.kept(&self.private_families, class.clone(), || {
-            self.subclasses_of(&class)
+            self.subclasses_of(&class, Asker::Tests)
                 .iter()
                 .all(|c| is_private_class(c))
         })
@@ -2766,7 +2770,7 @@ impl ProjectDecls {
         }
         let key = (class.clone(), attr.to_owned());
         self.kept(&self.constructed_values, key, || {
-            let mut family = self.subclasses_of(&class);
+            let mut family = self.subclasses_of(&class, Asker::Tests);
             family.push(class.clone());
             // A public subclass may be constructed by code heki does not check.
             let closed = self.family_private(&class)

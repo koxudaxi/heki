@@ -417,7 +417,7 @@ impl TypeCtx<'_> {
             return None;
         }
         let project = self.project;
-        let callee = project.method_targets(class, method, false, self.kb);
+        let callee = project.method_targets(class, method, false, self.kb, self.asker());
         let Callee::Project(keys, _) = &callee else {
             return None;
         };

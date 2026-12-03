@@ -18,6 +18,7 @@ use crate::premises;
 use crate::{CheckContext, ModuleUnit, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::{Diagnostic, OpenPremise, OpenRecord, RelatedLocation};
+use heki_effect::Asker;
 use heki_effect::{
     BoundCallee, CallHop, CallSite, CallsByCaller, EffectSummary, FileSummary, FuncKey,
     FunctionDecl, ParamChange, ProjectIndex, ReadOnlyAttr, ReadOnlyKind, SiteRole, Slot, WriteKind,
@@ -221,8 +222,12 @@ impl Rule<'_, '_> {
     /// The class family's own initialization of `self` (`__init__`, `__post_init__`, ...),
     /// directly or through helpers that only run inside it.
     fn initializes(&mut self, key: &FuncKey, class: &str, obj: u64) -> bool {
-        let mut family: FxHashSet<String> =
-            self.cx.decls.subclasses_of(class).into_iter().collect();
+        let mut family: FxHashSet<String> = self
+            .cx
+            .decls
+            .subclasses_of(class, Asker::Tests)
+            .into_iter()
+            .collect();
         family.insert(class.to_owned());
         if initializes_itself(self.cx, key, &family, obj) {
             return true;

@@ -21,6 +21,7 @@ use crate::recommend::{MAX_LISTED, RecommendError};
 use crate::selection::RuleSelection;
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::Diagnostic;
+use heki_effect::Asker;
 use heki_effect::readonly::ContainerKind;
 use heki_effect::{
     AnnotationFacts, AnnotationReads, CallSite, DeclPasses, EffectSummary, FactChange, FuncKey,
@@ -1258,7 +1259,7 @@ fn family(cx: &Cx<'_>, class: &str, method: &str) -> (Vec<(String, FuncKey)>, bo
     }
     let definers: Vec<String> = seen.keys().cloned().collect();
     for c in definers.iter().chain(std::iter::once(&class.to_owned())) {
-        for below in cx.decls.subclasses_of(c) {
+        for below in cx.decls.subclasses_of(c, Asker::Tests) {
             if let Some(k) = defines(&below) {
                 seen.insert(below, k);
             }

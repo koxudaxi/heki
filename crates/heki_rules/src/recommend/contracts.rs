@@ -27,6 +27,7 @@ use crate::mut_rules::{FunctionMatcher, Overrides};
 use crate::names_module_literally;
 use crate::selection::RuleSelection;
 use heki_diagnostics::Diagnostic;
+use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{EffectBoundaryRule, HekiConfig, ReadOwnerRule, WriteOwnerRule, with_defaults};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -766,7 +767,7 @@ pub(super) fn generate(
             if let Some((class, attr, ancestors)) = &mut candidate.attribute {
                 *ancestors = decls.ancestors_of(class);
                 candidate.members = std::iter::once(class.clone())
-                    .chain(decls.subclasses_of(class))
+                    .chain(decls.subclasses_of(class, Asker::Tests))
                     .filter_map(|c| Some(format!("{}.{attr}", decls.class_qualname(&c)?)))
                     .collect();
                 if !out.classes.contains_key(class.as_str()) {
@@ -784,7 +785,7 @@ pub(super) fn generate(
 /// The project class `class` and its project subclasses, by their fully qualified names.
 fn family_of(decls: &ProjectDecls, class: &str) -> Vec<String> {
     std::iter::once(class.to_owned())
-        .chain(decls.subclasses_of(class))
+        .chain(decls.subclasses_of(class, Asker::Tests))
         .collect()
 }
 

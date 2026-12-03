@@ -9,9 +9,9 @@
 //! function, or to a module defining the member, runs that function there (the summaries' sites
 //! of handed callables).
 
-use super::Callee;
 use super::binding;
 use super::forwarded::{self, ForwardingCall};
+use super::{Asker, Callee};
 use super::{CapturedParams, FunctionDecl, FunctionItems, ModuleDecls, ProjectDecls};
 use super::{func_qualname, is_any_module, is_summarized_function};
 use crate::{FuncKey, ModuleInput};
@@ -700,7 +700,7 @@ fn run_callees<'d>(
         decl.map(|decl| (key, decl)).into_iter().collect()
     } else if h.on_receiver {
         let (class, method) = h.call.callee.rsplit_once('.').unwrap_or_default();
-        let keys = match project.method_targets(class, method, false, kb) {
+        let keys = match project.method_targets(class, method, false, kb, Asker::Tests) {
             Callee::Project(keys, _) => keys,
             // A method of a library base, or past the candidate limit: no project body runs.
             _ => Vec::new(),

@@ -10021,6 +10021,147 @@ fn steps_protocol_implementers() -> Vec<Step> {
     ]
 }
 
+// A project class with its callers (a production module calls its method directly and through a
+// helper, a test module calls it directly), and a subclass that overrides the method by blocking
+// or by doing nothing.
+const OVER_BASE: &str = "class Connection:\n    def execute(self, sql: str) -> None:\n        pass\n\n\nclass Store:\n    def __init__(self, conn: Connection) -> None:\n        self.conn = conn\n\n    def save_all(self, rows: list[str]) -> None:\n        for row in rows:\n            self.conn.execute(row)\n";
+const OVER_CALLS: &str = "from pkg.over_base import Connection, Store\n\n\nasync def handler(conn: Connection, rows: list[str]) -> None:\n    Store(conn).save_all(rows)\n\n\nasync def direct(conn: Connection) -> None:\n    conn.execute(\"select 1\")\n";
+const OVER_TEST_CALLS: &str = "from pkg.over_base import Connection\n\n\nasync def test_direct(conn: Connection) -> None:\n    conn.execute(\"select 1\")\n";
+const OVER_BLOCKING: &str = "import time\n\nfrom pkg.over_base import Connection\n\n\nclass SlowConnection(Connection):\n    def execute(self, sql: str) -> None:\n        time.sleep(0.01)\n";
+const OVER_QUIET: &str = "from pkg.over_base import Connection\n\n\nclass QuietConnection(Connection):\n    def execute(self, sql: str) -> None:\n        pass\n";
+
+/// The subclasses a call through a project class may run follow the module of the call
+/// (`ProjectDecls::direct_subclasses`, with `production_subclasses` beside the full index): code
+/// outside test modules sees the subclasses of production modules, test code sees every
+/// subclass. A subclass added to or removed from a test module, or a production module, changes
+/// the reports of the callers in the files that did not change, in the right kind of module
+/// only. A test module's subclasses past the eight overrides a call follows leave test code's call
+/// unresolved while the production calls keep their reports, and the claim of an exact report,
+/// that every implementation waits, is judged over the subclasses the code sees: a test subclass
+/// that overrides the method without waiting turns the report in test code heuristic and leaves
+/// the one in production code exact.
+fn steps_subclass_overrides() -> Vec<Step> {
+    const PRODUCTION_CALLS: Reported = &[(5, "EFF101 [heuristic]"), (9, "EFF101 [heuristic]")];
+    const DIRECT_EXACT: Reported = &[(5, "EFF101 [heuristic]"), (9, "EFF101")];
+    const TEST_HEURISTIC: &[(&str, &str)] = &[("tests/test_over_calls.py", "EFF101 [heuristic]")];
+    const TEST_EXACT: &[(&str, &str)] = &[("tests/test_over_calls.py", "EFF101")];
+    const CALLS: &str = "pkg/over_calls.py";
+    let config = CONFIG.replacen(
+        "[tool.heki.lint]\n",
+        "[tool.heki.lint]\nrelax-async-in-tests = false\n",
+        1,
+    );
+    let blocking_base = format!(
+        "import time\n\n\n{}",
+        OVER_BASE.replacen("        pass\n", "        time.sleep(0.01)\n", 1)
+    );
+    let subclasses_past_the_limit: String = (0..9).fold(OVER_BLOCKING.to_owned(), |text, n| {
+        format!(
+            "{text}\n\nclass Fake{n}(Connection):\n    def execute(self, sql: str) -> None:\n        pass\n"
+        )
+    });
+    vec![
+        Step::new(
+            "a class no subclass overrides: its method waits for nothing",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/over_base.py", OVER_BASE.to_owned()),
+                Action::Create(CALLS, OVER_CALLS.to_owned()),
+                Action::Create("tests/test_over_calls.py", OVER_TEST_CALLS.to_owned()),
+            ],
+        )
+        .reported(CALLS, &[])
+        .absent(TEST_HEURISTIC),
+        Step::new(
+            "a test module adds a subclass whose override blocks: only the test call runs it",
+            vec![Action::Create(
+                "tests/over_fakes.py",
+                OVER_BLOCKING.to_owned(),
+            )],
+        )
+        .reported(CALLS, &[])
+        .present(TEST_HEURISTIC),
+        Step::new(
+            "a production module adds one too: both kinds of call run it",
+            vec![Action::Create("pkg/over_disk.py", OVER_BLOCKING.to_owned())],
+        )
+        .reported(CALLS, PRODUCTION_CALLS)
+        .present(TEST_HEURISTIC),
+        Step::new(
+            "the production module's subclass goes: the production calls run nothing again",
+            vec![Action::Delete("pkg/over_disk.py")],
+        )
+        .reported(CALLS, &[])
+        .present(TEST_HEURISTIC),
+        Step::new(
+            "the test module's subclass goes",
+            vec![Action::Delete("tests/over_fakes.py")],
+        )
+        .reported(CALLS, &[])
+        .absent(TEST_HEURISTIC),
+        Step::new(
+            "a production subclass and nine more in a test module: test code's call is past the \
+             limit, the production calls follow their one",
+            vec![
+                Action::Create("pkg/over_disk.py", OVER_BLOCKING.to_owned()),
+                Action::Create("tests/over_fakes.py", subclasses_past_the_limit),
+            ],
+        )
+        .reported(CALLS, PRODUCTION_CALLS)
+        .absent(TEST_HEURISTIC),
+        Step::new(
+            "the test module keeps one subclass: test code's call follows both again",
+            vec![save("tests/over_fakes.py", OVER_BLOCKING)],
+        )
+        .reported(CALLS, PRODUCTION_CALLS)
+        .present(TEST_HEURISTIC),
+        Step::new(
+            "the subclasses go and the base class blocks: the direct call is exact",
+            vec![
+                Action::Delete("tests/over_fakes.py"),
+                Action::Delete("pkg/over_disk.py"),
+                save("pkg/over_base.py", &blocking_base),
+            ],
+        )
+        .reported(CALLS, DIRECT_EXACT)
+        .present(TEST_EXACT),
+        Step::new(
+            "a test module overrides the method without waiting: only the test call turns heuristic",
+            vec![Action::Create("tests/over_fakes.py", OVER_QUIET.to_owned())],
+        )
+        .reported(CALLS, DIRECT_EXACT)
+        .present(TEST_HEURISTIC)
+        .absent(TEST_EXACT),
+        Step::new(
+            "a production module does too: the direct call turns heuristic",
+            vec![Action::Create("pkg/over_disk.py", OVER_QUIET.to_owned())],
+        )
+        .reported(CALLS, PRODUCTION_CALLS)
+        .present(TEST_HEURISTIC),
+        Step::new(
+            "the production module's override goes: the direct call is exact again",
+            vec![Action::Delete("pkg/over_disk.py")],
+        )
+        .reported(CALLS, DIRECT_EXACT)
+        .present(TEST_HEURISTIC),
+        Step::new(
+            "the test module's override goes",
+            vec![Action::Delete("tests/over_fakes.py")],
+        )
+        .reported(CALLS, DIRECT_EXACT)
+        .present(TEST_EXACT),
+        Step::new(
+            "the files and the configuration are restored",
+            vec![
+                Action::Delete("tests/test_over_calls.py"),
+                Action::Delete(CALLS),
+                Action::Delete("pkg/over_base.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// The members of a workspace are source roots: the workspace tables, a member's
 /// `pyproject.toml`, and a `hatch.toml` change while the server runs.
 fn steps_workspace_members() -> Vec<Step> {
@@ -11277,6 +11418,7 @@ sessions!(editing, Session::start, {
     workspace_members: steps_workspace_members,
     test_files: steps_test_files,
     protocol_implementers: steps_protocol_implementers,
+    subclass_overrides: steps_subclass_overrides,
     project_assumptions: steps_project_assumptions,
     declarations: steps_declarations,
     re_exports: steps_re_exports,

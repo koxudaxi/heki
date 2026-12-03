@@ -23,7 +23,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::Runner;
 use heki_effect::guarded::{self, LockKey, LockPoints, StateKey, StateWrite, WriteKind};
 use heki_effect::{
-    FuncKey, ProjectDecls, ProjectIndex, TypeCtx, anchors_call_site, code_kind, ownership,
+    Asker, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, anchors_call_site, code_kind, ownership,
 };
 use heki_env::TestFiles;
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
@@ -475,8 +475,8 @@ fn held_on<'k>(
     for (f, calls) in calls_of.iter().filter(|(_, calls)| !calls.open) {
         for (caller_class, unheld) in &calls.on_self {
             let met = meets.entry(caller_class.as_str()).or_insert_with(|| {
-                let family =
-                    std::iter::once(caller_class.clone()).chain(decls.subclasses_of(caller_class));
+                let family = std::iter::once(caller_class.clone())
+                    .chain(decls.subclasses_of(caller_class, Asker::Tests));
                 let mut met = FxHashSet::default();
                 for c in family {
                     for m in decls.mro_of(&c) {

@@ -2218,7 +2218,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             let Some(Ty::Class(class)) = project.class_object(class) else {
                 return None;
             };
-            named.extend(project.subclasses_of(&class));
+            named.extend(project.subclasses_of(&class, self.cx.asker()));
             named.push(class);
         }
         Ty::one_of(named)
@@ -2469,7 +2469,9 @@ impl<'e, 'a> Engine<'e, 'a> {
         if cx.project.member_rebound(&o.class, name, false, cx.asker()) {
             return None;
         }
-        let targets = cx.project.method_targets(&o.class, name, false, cx.kb);
+        let targets = cx
+            .project
+            .method_targets(&o.class, name, false, cx.kb, cx.asker());
         cx.callee_result(&targets, |_, _| None).or_else(|| {
             let Callee::External(symbol) = &targets else {
                 return None;
@@ -3695,9 +3697,9 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `o`'s class.
     fn defines_in_place(&self, o: &Obj, op: BinOpKind) -> bool {
         let cx = self.cx;
-        let targets = cx
-            .project
-            .method_targets(&o.class, op.in_place_method(), false, cx.kb);
+        let targets =
+            cx.project
+                .method_targets(&o.class, op.in_place_method(), false, cx.kb, cx.asker());
         matches!(targets, Callee::Project(..) | Callee::TooMany(_))
     }
 
@@ -3716,12 +3718,16 @@ impl<'e, 'a> Engine<'e, 'a> {
             return Ok(None);
         };
         let cx = self.cx;
-        let library =
-            |o: &Obj, method: &str| match cx.project.method_targets(&o.class, method, false, cx.kb)
-            {
-                Callee::External(symbol) => Some(symbol),
-                _ => None,
-            };
+        let library = |o: &Obj, method: &str| match cx.project.method_targets(
+            &o.class,
+            method,
+            false,
+            cx.kb,
+            cx.asker(),
+        ) {
+            Callee::External(symbol) => Some(symbol),
+            _ => None,
+        };
         let catalogued =
             |o: &Obj, method: &str| library(o, method).is_some_and(|s| cx.catalog(&s).is_some());
         let right = self.need(rhs)?;
@@ -3856,7 +3862,9 @@ impl<'e, 'a> Engine<'e, 'a> {
         {
             return Some(result);
         }
-        let callee = cx.project.method_targets(class, method, skip_self, cx.kb);
+        let callee = cx
+            .project
+            .method_targets(class, method, skip_self, cx.kb, cx.asker());
         let entry = match &callee {
             Callee::External(symbol) => cx.catalog(symbol),
             _ => None,

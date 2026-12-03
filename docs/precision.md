@@ -191,8 +191,10 @@ Exact claims hold in every run consistent with eight assumptions:
   gives up `setattr(cls, name, hook)` binding `__setattr__` through such a `name`. Code heki
   does not read is taken to bind none either: a class decorator outside the project, and a call
   or a closure the class is handed to, bind on it only what the stores heki reads bind.
-- **R2**: a value annotated `C` is an instance of `C` or of a project subclass. A premise that
-  goes through a method call holds only when every implementation in such a subclass has it.
+- **R2**: a value annotated `C` is an instance of `C` or of a project subclass. For code outside
+  test modules the subclass is one in a module that is no test module, as production code runs
+  without the tests, and for test code it is any subclass. A premise that goes through a method
+  call holds only when every implementation in such a subclass has it.
   A value annotated with a nominal container ABC (`Sequence`, `Mapping`, `Set`, and their mutable
   ABCs) is one of its family's builtins or another library class implementing it, taken to run
   what the builtin runs, or a project class implementing it (deriving from it or from a class of

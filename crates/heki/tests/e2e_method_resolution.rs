@@ -1273,6 +1273,116 @@ fn an_implementation_in_test_code_is_a_candidate_only_for_test_code() {
     );
 }
 
+const TEST_SUBCLASSES_STORE: &str = r#"class Connection:
+    def execute(self, sql: str) -> None:
+        pass
+
+    @property
+    def ready(self) -> bool:
+        return True
+
+
+class Cache:
+    def load(self, key: str) -> None:
+        pass
+
+
+class Store:
+    def __init__(self, conn: Connection) -> None:
+        self.conn = conn
+
+    async def save_all(self, rows: list[str]) -> None:
+        for row in rows:
+            self.conn.execute(row)
+"#;
+
+const TEST_SUBCLASSES_DISK: &str = r#"import time
+
+from pkg.store import Cache
+
+
+class DiskCache(Cache):
+    def load(self, key: str) -> None:
+        time.sleep(0.01)
+"#;
+
+const TEST_SUBCLASSES_API: &str = r#"from pkg.store import Cache, Connection, Store
+
+
+async def handler(conn: Connection, rows: list[str]) -> None:
+    await Store(conn).save_all(rows)
+
+
+async def direct(conn: Connection) -> None:
+    conn.execute("select 1")
+
+
+async def probe(conn: Connection) -> bool:
+    return conn.ready
+
+
+async def cached(cache: Cache) -> None:
+    cache.load("key")  # EFF101 [heuristic]
+"#;
+
+const TEST_SUBCLASSES_FAKES: &str = r#"import time
+
+from pkg.store import Cache, Connection
+
+
+class SlowConnection(Connection):
+    def execute(self, sql: str) -> None:
+        time.sleep(0.01)
+
+
+class SlowerConnection(SlowConnection):
+    @property
+    def ready(self) -> bool:
+        time.sleep(0.01)
+        return True
+
+
+class MemoryCache(Cache):
+    def load(self, key: str) -> None:
+        pass
+"#;
+
+const TEST_SUBCLASSES_TESTS: &str = r#"from pkg.store import Cache, Connection
+
+
+async def test_direct(conn: Connection) -> None:
+    conn.execute("select 1")  # EFF101 [heuristic]
+
+
+async def test_probe(conn: Connection) -> bool:
+    return conn.ready  # EFF101 [heuristic]
+
+
+async def test_cached(cache: Cache) -> None:
+    cache.load("key")  # EFF101 [heuristic]
+"#;
+
+/// A subclass a test module defines overrides a method or a getter for test code alone:
+/// production code runs without the tests, so a call or a read through the base there never
+/// runs the test class's override, also below another test class, while one in test code may.
+/// A subclass of production code overrides it for both.
+#[test]
+fn a_subclass_in_test_code_is_a_candidate_only_for_test_code() {
+    check_marks_in(
+        "test_subclasses",
+        TEST_IMPLEMENTERS_CONFIG,
+        &[
+            ("pkg/store.py", TEST_SUBCLASSES_STORE),
+            ("pkg/disk.py", TEST_SUBCLASSES_DISK),
+            ("pkg/api.py", TEST_SUBCLASSES_API),
+            ("tests/__init__.py", ""),
+            ("tests/fakes.py", TEST_SUBCLASSES_FAKES),
+            ("tests/test_store.py", TEST_SUBCLASSES_TESTS),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// A production class whose base a test file defines implements a protocol on its own for
 /// production code, which does not see the base: a call there runs it.
 #[test]
