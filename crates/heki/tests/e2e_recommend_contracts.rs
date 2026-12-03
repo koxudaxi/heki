@@ -938,7 +938,7 @@ fn a_file_heki_cannot_parse_makes_every_candidate_medium() {
     let p = owners("recommend_contract_unparsed");
     p.write("app/broken.py", "def broken(:\n");
     let (code, out, err) = p.heki(&["recommend", "--output-format", "json", "--ignore", "EFF201"]);
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 0, "{err}");
     let report: Value = serde_json::from_str(&out).unwrap();
     let kept = kept(&report);
     assert!(

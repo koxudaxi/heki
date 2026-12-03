@@ -120,7 +120,7 @@
           "description": "The page of the documentation that explains it."
         },
         "errors": {
-          "description": "With `kind` `unknown`: the files heki could not analyze.",
+          "description": "With `kind` `unknown` or `invalid_syntax`: the files heki could not analyze.",
           "items": {
             "type": "string"
           },
@@ -147,10 +147,11 @@
           "type": "array"
         },
         "kind": {
-          "description": "`invalid` (the symbol does not parse), `outside_project` (it names a file heki did not\ncheck), `unknown`, `ambiguous`, `class`, or `module`.",
+          "description": "`invalid` (the symbol does not parse), `outside_project` (it names a file heki did not\ncheck), `invalid_syntax` (it names a function or module of a file that does not parse or\ndecode), `unknown`, `ambiguous`, `class`, or `module`.",
           "enum": [
             "invalid",
             "outside_project",
+            "invalid_syntax",
             "unknown",
             "ambiguous",
             "class",

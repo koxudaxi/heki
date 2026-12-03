@@ -6,7 +6,7 @@
 
 use crate::check::shown_path;
 use crate::{BaselineArgs, BaselineCommand, Commands, OutputFormat, ReportFormat};
-use heki_diagnostics::{Stylesheet, file_line, github_escape, path_text, render_problem};
+use heki_diagnostics::{Stylesheet, file_line, github_escape, path_text, render, render_problem};
 use heki_env::{ConfigError, Explain, Problem};
 use heki_rules::project::{FileError, ProjectError, ProjectOptions};
 use std::path::{Path, PathBuf};
@@ -161,6 +161,28 @@ pub(crate) fn print(format: OutputFormat, problem: &Problem) {
 /// The problems of files that could not be read, parsed, or fixed.
 pub(crate) fn of_files<'a>(errors: impl IntoIterator<Item = &'a FileError>) -> Vec<Problem> {
     errors.into_iter().map(Explain::explain).collect()
+}
+
+/// The problems of the files of `errors` that fail a command that advises on or describes the
+/// files that parse (exit code 2): the files it cannot read. A file that does not parse or decode
+/// is named on stderr by its report, as `heki check` prints it ([`FileError::diagnostic`]), and
+/// the command goes on as it does without that file.
+pub(crate) fn of_unanalyzed<'a>(errors: impl IntoIterator<Item = &'a FileError>) -> Vec<Problem> {
+    let mut reports = Vec::new();
+    let mut failed = Vec::new();
+    for error in errors {
+        match error.diagnostic() {
+            Some(mut report) => {
+                report.path = shown_path(&report.path);
+                reports.push(report);
+            }
+            None => failed.push(error),
+        }
+    }
+    let format = heki_diagnostics::OutputFormat::Full;
+    let text = render(&reports, &[], format, &Stylesheet::plain(), &file_line);
+    crate::progress::hidden(|| eprint!("{text}"));
+    of_files(failed)
 }
 
 /// A file the command cannot write.

@@ -606,6 +606,7 @@ changes meaning.
 | `config`, `config_toml` | the keys to add or change, as keys and values and as TOML |
 | `content` | the report as the text output prints it |
 
-Exit codes: `0` the report was printed; `2` configuration, I/O, or syntax errors (the report
-of the other files is still printed, as `heki check` does). It never exits with `1`: it checks
-nothing.
+Exit codes: `0` the report was printed; `2` configuration or I/O errors (the report of the
+other files is still printed, as `heki check` does). It never exits with `1`: it checks nothing.
+A file that does not parse or decode is named on stderr by its `invalid-syntax` report, as
+`heki check` prints it, and the advice is on the other files.

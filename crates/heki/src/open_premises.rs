@@ -1,8 +1,10 @@
 //! `heki dump-open-premises [PATHS]...` (hidden): the reports `heki check` prints for the same
 //! configuration and selection, after inline suppressions, each heuristic report of an exact
 //! claim with the premises it left open (`heki_rules::premises::OpenCause`) and the conditions of
-//! the exact tier that are no premise (`heki_rules::premises::ConditionCause`). Exit codes: 0,
-//! or 2 when a file could not be analyzed (the reports of the others are still printed).
+//! the exact tier that are no premise (`heki_rules::premises::ConditionCause`). A file that does
+//! not parse or decode is named on stderr by its `invalid-syntax` report, and the reports are of
+//! the other files. Exit codes: 0, or 2 when a file could not be read (the reports of the others
+//! are still printed).
 
 use crate::check::{load_and_index, selectors, shown_text};
 use crate::{DumpOpenPremisesArgs, OutputFormat};
@@ -131,6 +133,6 @@ pub(crate) fn run(args: &DumpOpenPremisesArgs) -> Result<ExitCode> {
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({ "reports": reports }))?
     );
-    let errors = crate::failure::of_files(&indexed.project.errors);
+    let errors = crate::failure::of_unanalyzed(&indexed.project.errors);
     crate::check::finish(OutputFormat::Json, &errors, ExitCode::SUCCESS)
 }

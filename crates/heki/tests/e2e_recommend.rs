@@ -439,22 +439,25 @@ fn a_baseline_splits_the_reports_into_allowed_and_regressions() {
     );
 }
 
+/// A file that does not parse is named on stderr by its `invalid-syntax` report, as `heki check`
+/// prints it, and the advice is on the other files, with exit code 0 as without that file.
 #[test]
-fn a_file_that_does_not_parse_exits_2_after_the_report() {
+fn a_file_that_does_not_parse_is_named_by_its_report_after_the_advice() {
     let p = shop("recommend_errors");
     p.write("app/broken.py", "def f(:\n");
     let (code, out, err) = p.heki(&["recommend"]);
-    assert_eq!(code, 2);
+    assert_eq!(code, 0, "{err}");
     assert!(
         out.starts_with("heki recommend (experimental) on .: 8 file(s)"),
         "{out}"
     );
     assert!(
-        err.starts_with("error: app/broken.py:1:7: syntax error"),
+        err.ends_with("app/broken.py:1:7: invalid-syntax [error] syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error, or exclude the file with `extend-exclude`\n\n")
+            && !err.lines().any(|l| l.starts_with("error: ")),
         "{err}"
     );
     let (code, report, _) = recommend_json(&p, &[]);
-    assert_eq!(code, 2);
+    assert_eq!(code, 0);
     let errors = report["analyzed"]["errors"].as_array().unwrap();
     assert!(
         errors.len() == 1
