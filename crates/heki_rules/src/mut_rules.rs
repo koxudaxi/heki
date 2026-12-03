@@ -3661,9 +3661,10 @@ impl OwnerRule {
     }
 
     /// What `site` writes of the contract: the targets it hits, or a member of an object of a
-    /// class some targets cover that no `write-owners` target names (`named`), when the contract
-    /// reports such writes ([`Self::reports_unlisted`]), once for each family of the contract's
-    /// targets covering the class. Each comes with the index of a target whose family it is. The
+    /// class some targets cover that is no listed member ([`NamedMembers::lists`]), when the
+    /// contract reports such writes ([`Self::reports_unlisted`]), once for each family of the
+    /// contract's targets covering the class: an attribute of a universe class is new to it
+    /// ([`Written::New`]). Each comes with the index of a target whose family it is. The
     /// items of an instance are no member, and a copy of a callee's item write with the key a call
     /// passes is the callee's write of the attribute.
     fn written<'s>(
@@ -3676,15 +3677,25 @@ impl OwnerRule {
             || site.attr == ITEMS_ATTR
             || site.passed
             || !self.reports_unlisted(site.kind, &site.class_qualname)
-            || named.names(&site.class_qualname, &site.attr)
+            || named.lists(site.kind, &site.class_qualname, &site.attr)
         {
             return hits
                 .into_iter()
                 .map(|(k, t)| (k, Written::Target(t)))
                 .collect();
         }
+        let new = self.universe.is_some() && site.kind != WriteKind::DictDirect;
         (self.families_of(&site.class_qualname).into_iter())
-            .map(|(k, f)| (k, Written::Unlisted(f)))
+            .map(|(k, f)| {
+                (
+                    k,
+                    if new {
+                        Written::New(f)
+                    } else {
+                        Written::Unlisted(f)
+                    },
+                )
+            })
             .collect()
     }
 
@@ -3710,10 +3721,11 @@ impl OwnerRule {
 struct NamedMembers<'r> {
     /// The targets covering each class (fqn); empty when no contract reports unlisted members.
     by_class: FxHashMap<&'r str, Vec<&'r ContractTarget>>,
+    decls: &'r ProjectDecls,
 }
 
 impl<'r> NamedMembers<'r> {
-    fn new(rules: &'r [OwnerRule]) -> Self {
+    fn new(rules: &'r [OwnerRule], decls: &'r ProjectDecls) -> Self {
         let mut by_class: FxHashMap<&str, Vec<&ContractTarget>> = FxHashMap::default();
         if rules
             .iter()
@@ -3726,7 +3738,7 @@ impl<'r> NamedMembers<'r> {
                 }
             }
         }
-        Self { by_class }
+        Self { by_class, decls }
     }
 
     /// Whether a target covering `class` names the attribute or `__dict__` key `member`.
@@ -3734,6 +3746,23 @@ impl<'r> NamedMembers<'r> {
         self.by_class
             .get(class)
             .is_some_and(|targets| targets.iter().any(|t| t.matches_attr(member)))
+    }
+
+    /// Whether the attribute `attr` of `class` is no unlisted attribute: a target covering the
+    /// class names it, or it is a class variable of the class
+    /// ([`ProjectDecls::is_class_var`]), which no instance sets.
+    fn lists_attr(&self, class: &str, attr: &str) -> bool {
+        self.names(class, attr) || self.decls.is_class_var(class, attr)
+    }
+
+    /// Whether `member`, written on an object of `class` by a write of `kind`, is no unlisted
+    /// member: an attribute [`Self::lists_attr`] lists, or a `__dict__` key a target names.
+    fn lists(&self, kind: WriteKind, class: &str, member: &str) -> bool {
+        if kind == WriteKind::DictDirect {
+            self.names(class, member)
+        } else {
+            self.lists_attr(class, member)
+        }
     }
 }
 
@@ -3807,7 +3836,7 @@ fn inventory_declarations<'c>(
                 }
                 for (ti, _) in rule.families_of(&class) {
                     for (&attr, &span) in &declared {
-                        if named.names(&class, attr) {
+                        if named.lists_attr(&class, attr) {
                             continue;
                         }
                         let qualname = cx.decls.class_qualname(&class).unwrap_or(&class);
@@ -3915,7 +3944,7 @@ fn universe_declarations<'c>(
             };
             let key = CheckContext::key(unit, f);
             for (attr, span) in class_body_names(f, unit.input.semantic) {
-                if !named.names(&class, attr) {
+                if !named.lists_attr(&class, attr) {
                     let at = (unit.input.path.as_path(), &key, span);
                     add_universe_declaration(
                         cx,
@@ -3948,7 +3977,7 @@ fn universe_initializer_write<'c>(
         && binds
         && site.via_chain.is_empty()
         && initializes_itself(cx, owner, universe, site.obj_params)
-        && !named.names(&site.class_qualname, &site.attr)
+        && !named.lists_attr(&site.class_qualname, &site.attr)
     {
         let at = (unit.input.path.as_path(), owner, site.span);
         let how = "in its own initializer";
@@ -4072,8 +4101,13 @@ pub(crate) fn named_part(target: &str) -> &str {
 enum Written<'r> {
     Target(&'r ContractTarget),
     /// An attribute or a `__dict__` key no target names, on an object of this target family's
-    /// class.
+    /// class, judged as a write of a target is.
     Unlisted(&'r FxHashSet<String>),
+    /// An attribute no target names, on an object of this target family's class that is in the
+    /// contract's `universe`: new to the class, whoever writes it. What the contract allows (its
+    /// allowed writers, exempt methods and decorators, allowed protocols, `own-receiver`,
+    /// `fresh-objects`, and the functions that run only inside them) is a write of the targets.
+    New(&'r FxHashSet<String>),
 }
 
 /// The `write-owners` contracts parsed (`MUT201`, `MUT205`), or the first configuration error.
@@ -4223,7 +4257,7 @@ pub(crate) fn mut205(
         return Ok(());
     }
     let rules = owner_rules(cx)?;
-    unresolved::mut205(cx, &rules, &NamedMembers::new(&rules), out);
+    unresolved::mut205(cx, &rules, &NamedMembers::new(&rules, cx.decls), out);
     Ok(())
 }
 
@@ -4293,7 +4327,7 @@ pub(crate) fn mut201(
         return Ok(());
     }
     let rules = owner_rules(cx)?;
-    let named_members = NamedMembers::new(&rules);
+    let named_members = NamedMembers::new(&rules, cx.decls);
 
     let keys_by_fqn = (cx.shared_tables().function_keys).get_or_init(|| {
         let mut keys = FxHashMap::default();
@@ -4346,10 +4380,6 @@ pub(crate) fn mut201(
                     &mut reports,
                 );
                 for (r, rule) in rules.iter().enumerate() {
-                    // Constructing an object is no write of its owners' state.
-                    if rule.allow_fresh && site.construction == Construction::Yes {
-                        continue;
-                    }
                     let lexical = rule.allowance.is_lexical();
                     // A write a callee hands up is that callee's own, except the change of a
                     // typed object handed to a helper that never sees its class.
@@ -4362,8 +4392,16 @@ pub(crate) fn mut201(
                         rule.allowance
                             .judged_access(cx.decls, owner, site.obj_params);
                     for (ti, written) in rule.written(site, &named_members) {
+                        // What the contract allows is a write of its targets, never of an
+                        // attribute new to a class of its universe.
+                        let allowed = !matches!(written, Written::New(_));
+                        // Constructing an object is no write of its owners' state.
+                        if allowed && rule.allow_fresh && site.construction == Construction::Yes {
+                            continue;
+                        }
                         // Asked for a written target only: it marks the protocol's entries.
-                        if site.through_protocol
+                        if allowed
+                            && site.through_protocol
                             && protocols.get(&write_of(site)).is_some_and(|p| {
                                 rule.allowance.allows_protocol(cx.decls, p, &site.attr)
                             })
@@ -4372,10 +4410,10 @@ pub(crate) fn mut201(
                         }
                         let family = match written {
                             Written::Target(t) => &t.classes,
-                            Written::Unlisted(family) => family,
+                            Written::Unlisted(family) | Written::New(family) => family,
                         };
-                        let inventory =
-                            rule.inventory_attrs && matches!(written, Written::Unlisted(_));
+                        let inventory = !allowed
+                            || rule.inventory_attrs && matches!(written, Written::Unlisted(_));
                         // The universe reports the declaration once, whoever writes it.
                         if inventory && declared {
                             continue;
@@ -4393,7 +4431,7 @@ pub(crate) fn mut201(
                         );
                         // Allowed writers and exempt methods anywhere on the chain; with
                         // `forbidden-writers`, a forbidden function must be on it.
-                        if chain.iter().any(|k| rule.allowance.allows(k))
+                        if allowed && chain.iter().any(|k| rule.allowance.allows(k))
                             || !chain.iter().any(|k| rule.allowance.in_scope(k))
                         {
                             continue;
@@ -4423,16 +4461,21 @@ pub(crate) fn mut201(
                                 .any(|k| is_private(&k.qualname) && keeps(k))
                         };
                         if !lexical && (kept_below() || !keeps(owner))
-                            || rule
-                                .allowance
-                                .owns(cx, &judged, family, (obj_params, obj_params))
+                            || allowed
+                                && rule.allowance.owns(
+                                    cx,
+                                    &judged,
+                                    family,
+                                    (obj_params, obj_params),
+                                )
                         {
                             continue;
                         }
                         // A helper handed the field that changes it only inside allowed
                         // writers or exempt methods.
                         let allowed_callees = std::cell::RefCell::new(Vec::new());
-                        if site.kind.through_helper()
+                        if allowed
+                            && site.kind.through_helper()
                             && !indirect_write_outside(cx, sites, site, |callee| {
                                 let allowed = rule.allowance.admits(callee);
                                 if allowed {
@@ -4447,7 +4490,8 @@ pub(crate) fn mut201(
                         }
                         // A function that only runs inside the owner's operations (every caller
                         // path starts in an allowed context) writes inside them.
-                        if !rule.allowance.escapes(owner)
+                        if allowed
+                            && !rule.allowance.escapes(owner)
                             && judged_inside_allowed(
                                 cx,
                                 sites,
@@ -4468,7 +4512,7 @@ pub(crate) fn mut201(
                         // target naming it would (`Class.key`).
                         let (text, named, unlisted) = match written {
                             Written::Target(t) => (t.text.clone(), written_member(t, site), ""),
-                            Written::Unlisted(_) => {
+                            Written::Unlisted(_) | Written::New(_) => {
                                 let class = &site.class_qualname;
                                 let qualname = cx.decls.class_qualname(class).unwrap_or(class);
                                 let text = format!("{qualname}.{}", site.attr);
@@ -4495,15 +4539,19 @@ pub(crate) fn mut201(
                                     .last()
                                     .map(|h| format!(" via `{}`", h.callee))
                                     .unwrap_or_default();
-                                format!(
-                                    "`{}` writes `{named}` ({}){via}{unlisted} {}",
-                                    judged.qualname,
-                                    site.kind.describe(),
+                                let place = if allowed {
                                     rule.allowance.where_text(
                                         "write owners",
                                         "forbidden writers",
-                                        &rule.label
+                                        &rule.label,
                                     )
+                                } else {
+                                    format!("of a class in the universe of {}", rule.label)
+                                };
+                                format!(
+                                    "`{}` writes `{named}` ({}){via}{unlisted} {place}",
+                                    judged.qualname,
+                                    site.kind.describe(),
                                 )
                             },
                             || heki_effect::owned_chain(&site.via_chain),

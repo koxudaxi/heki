@@ -5378,9 +5378,10 @@ fn universe_project(name: &str, universe: &str, targets: &str) -> Project {
 /// `unlisted-attributes = "report"`, each attribute a universe class declares itself, in its
 /// class body (`seed = seed` too) or on `self` in its own initializer (`setattr` with a constant
 /// name too), that no target of any contract names is reported once; a subclass is in the
-/// universe. A method, a property, a dunder name, an attribute set outside the initializer, the
-/// change of a container an attribute holds, a write a base initializer hands up, an inherited
-/// attribute a base outside the universe declares, and a class outside the universe are not.
+/// universe. A method, a property, a dunder name, a class variable, an attribute set outside the
+/// initializer, the change of a container an attribute holds, a write a base initializer hands
+/// up, an inherited attribute a base outside the universe declares, and a class outside the
+/// universe are not.
 #[test]
 fn a_universe_reports_the_declarations_no_target_names() {
     let m = "pkg/model.py";
@@ -5392,7 +5393,6 @@ fn a_universe_reports_the_declarations_no_target_names() {
         vec![
             d(m, 14, "MUT201", "Field", "Field.seed"),
             d(m, 16, "MUT201", "Field", "Field.marker"),
-            d(m, 18, "MUT201", "Field", "Field.counter"),
             d(m, 24, "MUT201", "Field.__init__", "Field.required"),
             d(m, 25, "MUT201", "Field.__init__", "Field.dynamic"),
             // `unlisted-attributes = "report"` judges these writes as it does without a universe.
@@ -5434,6 +5434,155 @@ fn a_universe_reports_the_declarations_no_target_names() {
     assert!(
         diags.contains(&d(m, 14, "MUT201", "Field", "Field.seed")),
         "{diags:?}"
+    );
+}
+
+const CLASS_VARS_BASE: &str = r#"import typing
+from typing import ClassVar as CV
+
+
+class Base:
+    KIND: CV[str] = "base"
+    ORDER: typing.ClassVar[int] = 0
+    BARE: "ClassVar" = 1
+    plain: int = 0
+"#;
+
+const CLASS_VARS_GRAPH: &str = r#"from typing import ClassVar
+
+from pkg.base import Base
+
+
+class Node(Base):
+    LIMIT: ClassVar[int] = 3
+    KIND = "node"
+    ORDER = 1
+
+    def __init__(self) -> None:
+        self.name = "n"
+        self._setup()
+
+    def _setup(self) -> None:
+        self.from_helper = 1
+
+    def store_op(self) -> None:
+        self.added_later = 1
+        self.name = "y"
+
+    def __deepcopy__(self, memo: dict) -> "Node":
+        new = Node()
+        new.copied = 1
+        return new
+
+
+class Leaf(Node):
+    BARE = 2
+
+
+def store_set(node: Node, leaf: Leaf) -> None:
+    node.name = "x"
+    node.other_new = 2
+    leaf.leaf_new = 3
+    Node.LIMIT = 4
+    node.KIND = "k"
+
+
+def outsider() -> None:
+    Node.LIMIT = 5
+    fresh = Node()
+    fresh.on_fresh = 1
+
+
+def untyped(obj) -> None:
+    obj.LIMIT = 6
+    obj.unknown_new = 7
+"#;
+
+/// `[[write-owners]]` `facts` over `Node.name`, its allowed writers and `__deepcopy__`, with
+/// `universe` and `unlisted-attributes = "inventory"`; `extra` is added to the contract.
+fn class_vars_project(name: &str, extra: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+             [[tool.heki.write-owners]]\nname = \"facts\"\ntargets = [\"pkg.graph.Node.name\"]\n\
+             allowed-writers = [\"pkg.graph:store_set\", \"pkg.graph:Node.store_op\"]\n\
+             exempt-methods = [\"__deepcopy__\"]\nunlisted-attributes = \"inventory\"\n{extra}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/base.py", CLASS_VARS_BASE)
+    .write("pkg/graph.py", CLASS_VARS_GRAPH);
+    p
+}
+
+/// With a `universe`, a class variable is no unlisted attribute: a name a universe class's body
+/// annotates `ClassVar` (through an alias, as `typing.ClassVar`, or bare), or binds again after
+/// a base declares it one, is not reported, nor is a store of it through the class or an
+/// instance. An attribute no target names written on an object of a universe class, a subclass
+/// included, is new to the class whoever writes it: an allowed writer, an exempt method, a
+/// helper of the initializer, and the writer of a new object are reported, and an allowed
+/// writer may still write the targets. On an object of unknown class (`MUT205`), a class
+/// variable of a universe class is no new attribute of it either. Without a universe the
+/// inventory leaves out the class variables too and judges the writes as before.
+#[test]
+fn a_universe_leaves_out_class_variables_and_reports_what_allowed_writers_add() {
+    let g = "pkg/graph.py";
+    let universe = "universe = [\"pkg.graph.Node\"]\nunresolved = \"report\"\n";
+    let p = class_vars_project("universe_class_vars", universe);
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(g, 13, "MUT201", "Node.__init__", "Node.from_helper"),
+            d(g, 19, "MUT201", "Node.store_op", "Node.added_later"),
+            d(g, 24, "MUT201", "Node.__deepcopy__", "Node.copied"),
+            d(g, 34, "MUT201", "store_set", "Node.other_new"),
+            d(g, 35, "MUT201", "store_set", "Leaf.leaf_new"),
+            d(g, 43, "MUT201", "outsider", "Node.on_fresh"),
+            d(g, 48, "MUT205", "untyped", "unknown_new"),
+        ]
+    );
+    assert_eq!(
+        message_at(&diags, g, 19),
+        "`Node.store_op` writes `pkg.graph.Node.added_later` (by attribute), an attribute no target names, of a class in the universe of `facts`"
+    );
+    // Without a universe the inventory reports no class variable either, and the allowed
+    // writers, the exempt method, and the new object keep their writes.
+    let p = class_vars_project("inventory_class_vars", "");
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![d(g, 13, "MUT201", "Node.__init__", "Node.from_helper")]
+    );
+}
+
+/// A store of a class variable through the class (`Node.LIMIT = 4`) is judged as a write by the
+/// targets that name it: outside their allowed writers it is reported, never as an unlisted
+/// attribute.
+#[test]
+fn a_universe_judges_a_class_variable_a_target_names() {
+    let limits = "universe = [\"pkg.graph.Node\"]\n\n[[tool.heki.write-owners]]\n\
+                  name = \"limits\"\ntargets = [\"pkg.graph.Node.LIMIT\"]\n\
+                  allowed-writers = [\"pkg.graph:store_set\"]\n";
+    let p = class_vars_project("universe_class_var_target", limits);
+    let diags = diagnostics(&p, &[]);
+    let limit: Vec<_> = (found(&diags).into_iter())
+        .filter(|f| f.4.ends_with("LIMIT"))
+        .collect();
+    assert_eq!(
+        limit,
+        vec![d(
+            "pkg/graph.py",
+            41,
+            "MUT201",
+            "outsider",
+            "pkg.graph.Node.LIMIT"
+        )]
+    );
+    assert_eq!(
+        message_at(&diags, "pkg/graph.py", 41),
+        "`outsider` writes `pkg.graph.Node.LIMIT` (by attribute) outside the write owners of `limits`"
     );
 }
 

@@ -195,9 +195,9 @@ pub(super) fn mut205(
 
 /// The classes of `rule`'s targets that the attribute or constant `__dict__` key `key`, written
 /// on an object of unknown class by a write of `kind`, would be a new member of
-/// (`unlisted-attributes`, `unlisted-dict-keys`): those the rule reports such a write on and no
-/// `write-owners` target covering them names it for (`named`), as `MUT201` judges a typed
-/// object. `None` when there is no such class.
+/// (`unlisted-attributes`, `unlisted-dict-keys`): those the rule reports such a write on that do
+/// not list it ([`NamedMembers::lists`]), as `MUT201` judges a typed object. `None` when there
+/// is no such class.
 fn unlisted_key_classes(
     rule: &OwnerRule,
     named: &NamedMembers<'_>,
@@ -206,7 +206,7 @@ fn unlisted_key_classes(
 ) -> Option<FxHashSet<String>> {
     let classes: FxHashSet<String> = (rule.targets.iter())
         .flat_map(|t| &t.classes)
-        .filter(|c| rule.reports_unlisted(kind, c) && !named.names(c, key))
+        .filter(|c| rule.reports_unlisted(kind, c) && !named.lists(kind, c, key))
         .cloned()
         .collect();
     (!classes.is_empty()).then_some(classes)

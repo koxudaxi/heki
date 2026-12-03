@@ -126,7 +126,8 @@ target write (allowed writers, a class's own initialization, `fresh-objects`). A
 is left to `unlisted-dict-keys`. With `unlisted-attributes = "inventory"`, the attributes the body
 of such a class declares (`seed: int = 0`, `seed = 0`, `seed: int`) and the ones its own
 initializers set are reported as well, so a table of every attribute of the contract classes can be
-checked for completeness.
+checked for completeness. A class variable (a name the class or a base annotates `ClassVar`) is
+never an unlisted attribute, in its declaration or a store of it (`Node.LIMIT = 4`).
 
 With `universe` (class patterns, their subclasses included) and `unlisted-attributes` set to
 `"report"` or `"inventory"`, each attribute a class of the universe declares itself (in its body,
@@ -135,7 +136,12 @@ or on `self` in its own initializer, also by a constant `setattr`) that no targe
 (`` `Field` declares `pkg.model.Field.alias` (in the class body), an attribute no target names, of a class in the universe of `fields` ``).
 The universe is also the set of classes `unlisted-attributes` judges: a write of an attribute no
 target names is reported on a class of the universe only (`MUT201`, and `MUT205` on an object of
-unknown class). Without a universe, every class a target covers is judged.
+unknown class). Without a universe, every class a target covers is judged. On a class of the
+universe such an attribute is new whoever writes it: what the contract allows (allowed writers,
+exempt methods and decorators, allowed protocols, `own-receiver`, `fresh-objects`) is a write of
+the targets, so an allowed writer that adds an attribute (`self.added_later = 1` in
+`Node.store_op`) is reported
+(`` `Node.store_op` writes `pkg.graph.Node.added_later` (by attribute), an attribute no target names, of a class in the universe of `facts` ``).
 
 A target can also name the items of the instances of a project class deriving from a builtin
 `dict`, `list`, or `set` (`collections.defaultdict` and the other standard-library classes
@@ -420,12 +426,13 @@ No automatic fix.
   - `unlisted-dict-keys`: `"ignore"` (default) or `"report"`: also report a constant `__dict__`
     key of a target's class that no target of any `write-owners` contract names.
   - `unlisted-attributes`: `"ignore"` (default), `"report"`, or `"inventory"`: also report an
-    attribute of a target's class that no target of any `write-owners` contract names;
+    attribute of a target's class that no target of any `write-owners` contract names (a class
+    variable never);
     `"inventory"` also the attributes the class body declares and the class's own initializers set.
   - `universe`: class patterns (subclasses included, no `+` suffix): with `unlisted-attributes`
     set to `"report"` or `"inventory"`, also report each attribute these classes declare
     themselves that no target of any `write-owners` contract names, and judge the writes of
-    unlisted attributes on these classes only.
+    unlisted attributes on these classes only, the allowed writers' included.
   - `allowed-writers-marked-by`, `allowed-writers-decorated-by`: restrict the functions
     `allowed-writers` may name to the ones a list of patterns or a list of decorators marks;
     `heki check` over the whole project reports an entry that names no marked function.
