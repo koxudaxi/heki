@@ -15,12 +15,16 @@
 //! builtin container (an item store or delete, a mutating method of the container's class).
 //! Attributes of a `threading.local` are no shared state: every thread sees its own.
 
+use crate::FuncKey;
 use crate::held::{self, Acquisitions, Change};
 use crate::readonly::ContainerKind;
 use crate::resolver::{TypeCtx, Val};
 use heki_ast::Span;
 use heki_ir::walk::{And, Budget, Facts, FnShape, Sparse, Visit, fixpoint, reach};
-use heki_ir::{BlockId, Inst, InstKind, IrFunction, Terminator, VarId};
+use heki_ir::{
+    BlockId, CompareOpKind, ConstLiteral, FunctionKind, Inst, InstKind, IrFunction, Terminator,
+    UnaryOpKind, VarId,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -119,11 +123,17 @@ pub struct GuardFacts {
     /// the outermost such lock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_writes: Vec<LockedWrite>,
+    /// The state every return of the function tests for a live thread: a live thread there
+    /// makes every value it returns true (`return self._t is not None and self._t.is_alive()`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returns_alive: Option<StateKey>,
 }
 
 impl GuardFacts {
     pub fn is_empty(&self) -> bool {
-        self.returns_holding.is_empty() && self.locked_writes.is_empty()
+        self.returns_holding.is_empty()
+            && self.locked_writes.is_empty()
+            && self.returns_alive.is_none()
     }
 
     /// Copy with every source location zeroed (Early Cutoff).
@@ -670,4 +680,271 @@ fn released_later(
             out
         })
         .open_means(FxHashMap::default())
+}
+
+/// The thread a call making one thread object makes (`heki_kb::UnawaitedCall::one_thread`), as
+/// the function making it keeps and tests it ([`crate::UnawaitedHandoff::one_thread`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OneThread {
+    /// The call is in a loop of the function: each pass makes a thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_loop: bool,
+    /// The thread runs a method bound to the instance the function runs on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_self: bool,
+    /// The state the function stores the thread object in, in the block of the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_in: Option<StateKey>,
+    /// How the function found no live thread in [`Self::kept_in`] on every path to the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found_dead: Option<FoundDead>,
+}
+
+/// How a function found no live thread in a state before a call ([`OneThread::found_dead`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoundDead {
+    /// By its own test (`if self._t is None or not self._t.is_alive():`).
+    Test,
+    /// By a call on `self` that returned false, to these functions: their
+    /// [`GuardFacts::returns_alive`] tell whether it tests the state.
+    Calls(Vec<FuncKey>),
+}
+
+/// What the truth of a value tells of the thread a state holds ([`alive_makes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AliveTest {
+    /// A live thread in the state makes the value as asked.
+    State(StateKey),
+    /// The value is what a call on `self` (the receiver, and the method) returns: what its
+    /// callees return tells.
+    SelfCall(VarId, String),
+}
+
+/// Whether a live thread in some state makes `v` true (`truthy`) or false, read from how `v` is
+/// computed: `t.is_alive()`, `t is not None`, `t` itself (a thread object is true), `not`, and
+/// a phi whose every value says so of the same state (`a and b`, `a or b`). A thread object is
+/// told by the state it is loaded from. Each value read takes a step of `steps`.
+pub fn alive_makes(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    v: VarId,
+    truthy: bool,
+    steps: &Budget,
+) -> Option<AliveTest> {
+    steps.take(1).then_some(())?;
+    let v = shape.copy_root(v);
+    let none = |x: VarId| {
+        matches!(
+            shape.inst(shape.copy_root(x)).map(|i| &i.kind),
+            Some(InstKind::Const {
+                literal: ConstLiteral::None,
+                ..
+            })
+        )
+    };
+    let state = |x: VarId| state_of(tcx, shape, types, x).map(AliveTest::State);
+    if let heki_ir::walk::Def::Phi(b, i) = shape.def(v) {
+        let phi = &shape.f.block(b).phis[i as usize];
+        let mut answers =
+            (phi.incoming.iter()).map(|(_, x)| alive_makes(tcx, shape, types, *x, truthy, steps));
+        let first = answers.next()??;
+        return answers.all(|a| a.as_ref() == Some(&first)).then_some(first);
+    }
+    match &shape.inst(v)?.kind {
+        InstKind::UnaryOp {
+            op: UnaryOpKind::Not,
+            operand,
+            ..
+        } => alive_makes(tcx, shape, types, *operand, !truthy, steps),
+        InstKind::Compare { op, lhs, rhs, .. }
+            if matches!(op, CompareOpKind::Is | CompareOpKind::IsNot)
+                && (*op == CompareOpKind::IsNot) == truthy =>
+        {
+            let tested = [(lhs, rhs), (rhs, lhs)]
+                .into_iter()
+                .find(|(_, x)| none(**x));
+            tested.and_then(|(t, _)| state(*t))
+        }
+        InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            is_awaited: false,
+            ..
+        } if truthy && args.is_empty() && kwargs.is_empty() => {
+            if method == heki_kb::THREAD_IS_ALIVE {
+                state(*recv)
+            } else {
+                matches!(
+                    receiver(tcx, shape, types, *recv),
+                    Some(Receiver::Instance(_))
+                )
+                .then(|| AliveTest::SelfCall(*recv, method.clone()))
+            }
+        }
+        InstKind::AttrLoad { .. } | InstKind::LoadGlobal { .. } if truthy => state(v),
+        _ => None,
+    }
+}
+
+/// The state every return of the function of `shape` tests for a live thread
+/// ([`GuardFacts::returns_alive`]): each return gives a value a live thread there makes true,
+/// none returns nothing, and a run returns at all.
+pub fn returns_alive(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    live: &crate::ownership::Live,
+) -> Option<StateKey> {
+    let f = shape.f;
+    if f.kind != FunctionKind::Sync || f.is_module_body || f.is_class_body {
+        return None;
+    }
+    let steps = Budget::of_function("heki_effect::guarded::returns_alive", f);
+    let tested = (f.blocks.iter().filter(|b| live.block(b.id)))
+        .filter_map(|bb| match bb.terminator {
+            Terminator::Return(v) => Some(v),
+            _ => None,
+        })
+        .map(
+            |v| match alive_makes(tcx, shape, types, v?, true, &steps)? {
+                AliveTest::State(state) => Some(state),
+                AliveTest::SelfCall(..) => None,
+            },
+        )
+        .collect::<Option<Vec<StateKey>>>()?;
+    let (first, rest) = tested.split_first()?;
+    rest.iter().all(|s| s == first).then(|| first.clone())
+}
+
+/// The thread the call at the end of `dst`'s definition in block `bb` makes, as the function
+/// of `shape` keeps and tests it ([`OneThread`]): `bound` is the receiver the handed callable
+/// is bound to. `self_calls` names the callees of a call of a method on `self`.
+#[allow(clippy::too_many_arguments)]
+pub fn one_thread(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    bb: BlockId,
+    dst: Option<VarId>,
+    bound: Option<VarId>,
+    self_calls: &dyn Fn(VarId, &str) -> Option<Vec<FuncKey>>,
+    steps: &Budget,
+) -> OneThread {
+    let on_self = bound.is_some_and(|recv| {
+        matches!(
+            receiver(tcx, shape, types, recv),
+            Some(Receiver::Instance(_))
+        )
+    });
+    let kept_in = dst.and_then(|t| kept_in(tcx, shape, types, bb, t, steps));
+    let found_dead =
+        kept_in.as_ref().and_then(
+            |state| match found_dead(tcx, shape, types, bb, state, steps)? {
+                AliveTest::State(_) => Some(FoundDead::Test),
+                AliveTest::SelfCall(recv, method) => {
+                    self_calls(recv, &method).map(FoundDead::Calls)
+                }
+            },
+        );
+    OneThread {
+        in_loop: shape.loop_depth(bb) > 0,
+        on_self,
+        kept_in,
+        found_dead,
+    }
+}
+
+/// The state an assignment in block `bb` stores the thread object `t` in, directly or through a
+/// copy (`self._t = threading.Thread(...)`, `t = ...; t.start(); self._t = t`).
+fn kept_in(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    bb: BlockId,
+    t: VarId,
+    steps: &Budget,
+) -> Option<StateKey> {
+    let mut held = vec![t];
+    let mut at = 0;
+    while let Some(&v) = held.get(at) {
+        at += 1;
+        for read in shape.readers(v).iter().take_while(|_| steps.take(1)) {
+            let heki_ir::walk::Use::Inst(b, i) = *read else {
+                continue;
+            };
+            let inst = &shape.f.block(b).insts[i as usize];
+            match &inst.kind {
+                InstKind::Copy { dst, .. } => held.push(*dst),
+                InstKind::AttrStore { value, .. } | InstKind::StoreGlobal { value, .. }
+                    if b == bb && *value == v =>
+                {
+                    if let Some((state, WriteKind::Assigns)) =
+                        state_written(tcx, shape, types, &inst.kind)
+                    {
+                        return Some(state);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// How every path to block `bb` found no live thread in `state`: through an edge of a branch
+/// that a live thread there never takes, from the only block with an edge to a block
+/// dominating `bb`. A test of the state's thread itself comes first; otherwise the nearest
+/// call on `self` returning a value tested so.
+fn found_dead(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    bb: BlockId,
+    state: &StateKey,
+    steps: &Budget,
+) -> Option<AliveTest> {
+    let dominators = shape.dominators();
+    let mut call = None;
+    let mut at = Some(bb);
+    while let Some(c) = at.filter(|_| steps.take(1)) {
+        at = dominators.strict_dominator(c);
+        let &[p] = shape.preds(c) else {
+            continue;
+        };
+        let from = shape.f.block(p);
+        // An exception raised in the test reaches its handler whatever the thread is.
+        let (
+            Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            },
+            false,
+        ) = (&from.terminator, from.exc_target == Some(c))
+        else {
+            continue;
+        };
+        // The edge taken when the condition is false is one a live thread never takes when it
+        // makes the condition true, and the other way round.
+        debug_assert!(c == *then_bb || c == *else_bb);
+        match alive_makes(tcx, shape, types, *cond, c == *else_bb, steps) {
+            Some(AliveTest::State(s)) if same_state(&s, state) => return Some(AliveTest::State(s)),
+            Some(found @ AliveTest::SelfCall(..)) if call.is_none() => call = Some(found),
+            _ => {}
+        }
+    }
+    call
+}
+
+/// Whether two functions name the same state: an attribute of the instance by its name, since
+/// a method of a base and one of a subclass name its class differently.
+pub fn same_state(a: &StateKey, b: &StateKey) -> bool {
+    match (a, b) {
+        (StateKey::Attr { attr: x, .. }, StateKey::Attr { attr: y, .. }) => x == y,
+        _ => a == b,
+    }
 }

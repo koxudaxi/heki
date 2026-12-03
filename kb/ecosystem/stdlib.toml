@@ -4665,17 +4665,21 @@ symbol = "concurrent.futures.ProcessPoolExecutor.submit"
 arg = 0
 hands_back = true
 
+# `threading.Thread` and `threading.Timer` make one thread object each, whose second `start()`
+# raises (EFF117: `one_thread`).
 [[calls_unawaited]]
 symbol = "threading.Thread"
 arg = 1
 param = "target"
 runs_on = "thread"
+one_thread = true
 
 [[calls_unawaited]]
 symbol = "threading.Timer"
 arg = 1
 param = "function"
 runs_on = "thread"
+one_thread = true
 
 [[calls_unawaited]]
 symbol = "multiprocessing.Process"

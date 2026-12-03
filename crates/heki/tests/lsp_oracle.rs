@@ -1234,6 +1234,13 @@ const GEN_USE: &str = "import threading\n\nfrom pkg.gen_base import Source\nfrom
 // lock, and the start of the thread are in the base class's module; a subclass in another module
 // writes the state.
 const LOCKED_BASE: &str = "import threading\n\n\nclass Counter:\n    def __init__(self):\n        self._lock = threading.Lock()\n        self.count = 0\n\n    def start(self):\n        threading.Thread(target=self._tick).start()\n\n    def _tick(self):\n        with self._lock:\n            self.count += 1\n\n    def _acquire(self):\n        self._lock.acquire()\n\n    def _give(self):\n        self._lock.release()\n";
+// A scheduler only the generation thread of its manager runs (`EFF117`): the manager starts that
+// thread after a method of its base class, in a module of its own, found the thread it keeps not
+// alive, and a fourth module starts the manager.
+const ONE_SCHEDULER: &str = "import threading\n\n\nclass Scheduler:\n    def __init__(self):\n        self._lock = threading.Lock()\n        self.waiting = {}\n\n    def add(self, rid):\n        self.waiting[rid] = None\n\n    def clear(self):\n        with self._lock:\n            self.waiting.clear()\n";
+const ONE_BASE: &str = "class Runner:\n    def is_running(self):\n        return self._thread is not None and self._thread.is_alive()\n";
+const ONE_MANAGER: &str = "import threading\n\nfrom pkg.one_base import Runner\nfrom pkg.one_scheduler import Scheduler\n\n\nclass Manager(Runner):\n    def __init__(self):\n        self.scheduler = Scheduler()\n        self._thread = None\n\n    def start(self):\n        if self.is_running():\n            return\n        self._thread = threading.Thread(target=self._loop)\n        self._thread.start()\n\n    def _loop(self):\n        self.scheduler.add(1)\n        self.scheduler.clear()\n";
+const ONE_SERVE: &str = "from pkg.one_manager import Manager\n\n\ndef serve(manager: Manager) -> None:\n    manager.start()\n";
 const LOCKED_USE: &str = "from pkg.locked_base import Counter\n\n\nclass Resettable(Counter):\n    def reset(self):\n        self.count = 0\n";
 const LOCKED_USE_HELD: &str = "from pkg.locked_base import Counter\n\n\nclass Resettable(Counter):\n    def reset(self):\n        self._acquire()\n        self.count = 0\n        self._give()\n";
 // A module list one module appends to holding a lock and another clears holding none; a third
@@ -8575,7 +8582,9 @@ fn steps_eff115() -> Vec<Step> {
 /// class's method is reported comes from the subclass's module, whose calls of it hold the lock
 /// or not, and from the sibling subclass's module, where a class derives from both or not. A
 /// reset made before the subclass starts the thread is reported once the base class's module
-/// starts it too.
+/// starts it too. A scheduler's writes on the one generation thread of its manager are reported
+/// once the base class's module stops testing the thread, the manager's module starts it
+/// without the test, or another module starts a second thread running the unlocked writer.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -8591,6 +8600,15 @@ fn steps_eff117() -> Vec<Step> {
         LOCKED_USE
     );
     let unthreaded_base = LOCKED_LIST_BASE.replace("(threading.Thread)", "");
+    let untested_base = ONE_BASE.replace(
+        "self._thread is not None and self._thread.is_alive()",
+        "False",
+    );
+    let untested_start =
+        ONE_MANAGER.replace("        if self.is_running():\n            return\n", "");
+    let second_thread = format!(
+        "import threading\n\n{ONE_SERVE}    threading.Thread(target=manager.scheduler.add, args=(2,)).start()\n"
+    );
     let unfed = LOCKED_LIST_FEED.replace("        add(\"fed\")\n", "        print(\"fed\")\n");
     let on_thread = format!(
         "import threading\n\n{}",
@@ -8742,6 +8760,46 @@ fn steps_eff117() -> Vec<Step> {
             vec![save("pkg/timer_loop.py", TIMER_LOOP)],
         )
         .absent(&[("pkg/timer_base.py", "EFF117")]),
+        Step::new(
+            "a scheduler only the generation thread runs, started after a base class's test",
+            vec![
+                Action::Create("pkg/one_scheduler.py", ONE_SCHEDULER.to_owned()),
+                Action::Create("pkg/one_base.py", ONE_BASE.to_owned()),
+                Action::Create("pkg/one_manager.py", ONE_MANAGER.to_owned()),
+                Action::Create("pkg/one_serve.py", ONE_SERVE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the base class's test no longer tests the thread",
+            vec![save("pkg/one_base.py", &untested_base)],
+        )
+        .present(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "it tests the thread again",
+            vec![save("pkg/one_base.py", ONE_BASE)],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the manager starts the thread without the test",
+            vec![save("pkg/one_manager.py", &untested_start)],
+        )
+        .present(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "it tests before the start again",
+            vec![save("pkg/one_manager.py", ONE_MANAGER)],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "a second thread runs the unlocked writer",
+            vec![save("pkg/one_serve.py", &second_thread)],
+        )
+        .present(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the second thread is gone",
+            vec![save("pkg/one_serve.py", ONE_SERVE)],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
     ]
 }
 

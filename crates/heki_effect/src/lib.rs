@@ -3571,6 +3571,10 @@ pub struct UnawaitedHandoff {
     /// `callees` are every implementation calling the handed value can run, as
     /// [`CallSite::complete`] says of a call.
     pub complete: bool,
+    /// The thread the API makes, for one making one thread object
+    /// (`heki_kb::UnawaitedCall::one_thread`), with [`OptInFacts::guarded`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_thread: Option<Box<guarded::OneThread>>,
 }
 
 impl FileSummary {
