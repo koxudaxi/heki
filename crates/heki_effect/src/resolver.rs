@@ -4965,13 +4965,14 @@ impl ProjectDecls {
                 .all(|g| taken.iter().any(|t| self.takes_declared(t, g)))
     }
 
-    /// Whether a parameter declared with the class `taken` may take an argument declared with the
-    /// class `given`: `false` only when heki knows every instance of `given` is no instance of
-    /// `taken`. `taken` is then a builtin class of [`CONCRETE_BUILTINS`] or a project class that is
-    /// not a protocol, `given` is not `taken`, does not derive from it and does not promote to it
-    /// ([`NUMERIC_PROMOTIONS`]), and is `object`, a builtin class of [`CONCRETE_BUILTINS`], an ABC
-    /// of [`ABSTRACT_CONTAINERS`], or a project class with no base outside the project (one may
-    /// derive from `taken`).
+    /// Whether a parameter declared with the class `taken` takes every argument declared with the
+    /// class `given`: `false` only when heki knows an instance of `given` that is no instance of
+    /// `taken`, also where other instances of `given` are (a `Mapping` that is no `dict`, an
+    /// `object`, a project class with a subclass deriving from `taken`). `taken` is then a builtin
+    /// class of [`CONCRETE_BUILTINS`] or a project class that is not a protocol, `given` is not
+    /// `taken`, does not derive from it and does not promote to it ([`NUMERIC_PROMOTIONS`]), and
+    /// is `object`, a builtin class of [`CONCRETE_BUILTINS`], an ABC of [`ABSTRACT_CONTAINERS`], or
+    /// a project class with no base outside the project.
     fn takes_declared(&self, taken: &str, given: &str) -> bool {
         let (taken, given) = (self.canonical(taken), self.canonical(given));
         let decided_taker = CONCRETE_BUILTINS.contains(&taken.as_str())

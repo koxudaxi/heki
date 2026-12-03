@@ -2072,6 +2072,69 @@ fn a_call_through_a_protocol_follows_no_class_that_cannot_take_its_calls() {
     );
 }
 
+const SESSION_LOOP: &str = r#"from typing import Protocol
+
+
+class Workspace:
+    pass
+
+
+class SessionRunner(Protocol):
+    def __call__(
+        self,
+        persona: str,
+        scenario: str,
+        harness: object,
+        *,
+        workspace_dir: Workspace | None = None,
+    ) -> object: ...
+
+
+class Orchestrator:
+    def __init__(self, run_session: SessionRunner) -> None:
+        self._run_session = run_session
+
+    def run_round(self, sessions: list[tuple[str, str]]) -> None:
+        for persona, scenario in sessions:
+            self._run_session(persona, scenario, None, workspace_dir=Workspace())
+"#;
+
+const TRIAL_EXECUTOR: &str = r#"from openai import OpenAI
+
+
+class TrialExecutor:
+    def __call__(self, trial, attempt, attempt_root):
+        with OpenAI(api_key="key") as client:
+            return client.models.list()
+"#;
+
+/// A class whose method has no parameter for a keyword-only argument the protocol's method
+/// declares is no implementation, also where the protocol's method returns `object`:
+/// `TrialExecutor.__call__` raises `TypeError` on the `workspace_dir=` every call through a
+/// `SessionRunner` passes, so the client it builds is no `EFF102` report of the loop. The same
+/// class taking the keyword, or any keyword through `**options`, implements the protocol, and the
+/// report comes back.
+#[test]
+fn a_class_without_a_keyword_the_protocols_method_takes_is_no_implementation() {
+    let rules = &["EFF102"];
+    let p = Project::new("protocol_keyword_only");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write("loop/__init__.py", "");
+    p.write("loop/orchestrator.py", SESSION_LOOP);
+    p.write("evaluation/__init__.py", "");
+    p.write("evaluation/executor.py", TRIAL_EXECUTOR);
+    assert_eq!(reported(&p, rules), Vec::new());
+    let in_loop = vec![("loop/orchestrator.py".to_owned(), 25, "EFF102".to_owned())];
+    for params in [
+        "attempt_root, *, workspace_dir=None):",
+        "attempt_root, **options):",
+    ] {
+        let executor = TRIAL_EXECUTOR.replace("attempt_root):", params);
+        p.write("evaluation/executor.py", &executor);
+        assert_eq!(reported(&p, rules), in_loop, "{params}");
+    }
+}
+
 #[test]
 fn a_call_keeps_the_candidates_heki_cannot_judge_by_its_arguments() {
     check_marks_in(
