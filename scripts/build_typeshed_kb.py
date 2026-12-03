@@ -68,12 +68,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import generated_files
+
 TYPESHED_COMMIT = "2e4d4dcf657f82305709bbe3e86bca4d27d4dd46"
 TARBALL = f"https://codeload.github.com/python/typeshed/tar.gz/{TYPESHED_COMMIT}"
 REPO = Path(__file__).resolve().parent.parent
-OUTPUT = REPO / "kb" / "ecosystem" / "typeshed_stdlib.tsv"
-THIRD_PARTY_OUTPUT = REPO / "kb" / "ecosystem" / "typeshed_thirdparty.tsv"
-SKELETONS_OUTPUT = REPO / "kb" / "ecosystem" / "typeshed_skeletons.tsv"
+OUTPUT = REPO / generated_files.TYPESHED_STDLIB
+THIRD_PARTY_OUTPUT = REPO / generated_files.TYPESHED_THIRD_PARTY
+SKELETONS_OUTPUT = REPO / generated_files.TYPESHED_SKELETONS
 # Each bundled namespace, by the directory under typeshed's `stubs/` holding its stubs. A
 # distribution's other top-level modules (`distutils` beside `setuptools`) are not bundled.
 THIRD_PARTY = {
@@ -1009,6 +1011,7 @@ def main() -> int:
             THIRD_PARTY_OUTPUT: render_third_party(typeshed),
             SKELETONS_OUTPUT: render_skeletons(typeshed),
         }
+    generated_files.require_listed(REPO, tables)
     stale = [path for path, text in tables.items() if path.read_text(encoding="utf-8") != text] if args.check else []
     for path in stale:
         print(f"{path.relative_to(REPO)} is out of date: run scripts/build_typeshed_kb.py", file=sys.stderr)
