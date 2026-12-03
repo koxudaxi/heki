@@ -208,11 +208,14 @@ struct Stores {
 
 /// A store that names its item by a value ([`GivenItem`]): its block and index in the block,
 /// whether it stores a new object the copied value cannot reach ([`Mut202Fn::unshared`]), and
-/// whether every object that one holds is new too ([`Mut202Fn::new_all_the_way`]).
+/// whether every object that one holds is new too ([`Mut202Fn::new_all_the_way`]) and nothing
+/// writes into it afterwards ([`Mut202Fn::written_into_new`]), and whether it is a builtin
+/// container.
 struct Given {
     at: (BlockId, u32),
     new: bool,
     new_below: bool,
+    container: bool,
 }
 
 /// The item a [`Given`] store names.
@@ -235,6 +238,19 @@ struct Kills {
     in_block: FxHashMap<BlockId, Vec<u32>>,
     above: FxHashSet<BlockId>,
     complete: bool,
+}
+
+impl Kills {
+    /// Whether one of them may run after the instruction at `at`: later in its block, in a block
+    /// it strictly dominates, or anywhere when the uses are incomplete.
+    fn after(&self, (block, index): (BlockId, u32)) -> bool {
+        !self.complete
+            || self.above.contains(&block)
+            || self
+                .in_block
+                .get(&block)
+                .is_some_and(|at| at.last().is_some_and(|k| *k > index))
+    }
 }
 
 /// The uses of a new object that may hand it to other code ([`Mut202Fn::handed`]): per block,
@@ -810,15 +826,11 @@ impl<'a> Mut202Fn<'a> {
             }
         };
         if *level == Level::Key(None) {
-            let Some(key) = key.map(|k| shape.copy_root(k)) else {
+            let Some(key) = key else {
                 return false;
             };
-            let (item, last) = match shape.int_const(key) {
-                Some(-1) => (GivenItem::Index(-1), Some(GivenItem::Last)),
-                Some(n) => (GivenItem::Index(n), None),
-                None => (GivenItem::Key(key), None),
-            };
-            let mut same = [Some(item), last]
+            let mut same = self
+                .read_items(key)
                 .into_iter()
                 .flatten()
                 .filter_map(|item| stores.by_value.get(&item))
@@ -834,6 +846,17 @@ impl<'a> Mut202Fn<'a> {
             return false;
         };
         facts.budget.take(same.len()) && same.iter().any(|&at| before(at))
+    }
+
+    /// The items a load under the key value `key` reads: the item under that value, or under that
+    /// integer constant, and for `-1` the last item an `append` stores.
+    fn read_items(&self, key: VarId) -> [Option<GivenItem>; 2] {
+        let key = self.ix.shape.copy_root(key);
+        match self.ix.shape.int_const(key) {
+            Some(-1) => [Some(GivenItem::Index(-1)), Some(GivenItem::Last)],
+            Some(n) => [Some(GivenItem::Index(n)), None],
+            None => [Some(GivenItem::Key(key)), None],
+        }
     }
 
     /// Whether the store `given` into the object of `stores`, which dominates the load at `to`,
@@ -884,10 +907,14 @@ impl<'a> Mut202Fn<'a> {
     /// The store at `at` of the value `value` into an item it names by a value.
     fn given(&self, facts: &BelowCopies<'a>, value: VarId, at: (BlockId, u32)) -> Given {
         let new = self.unshared(facts, value, at);
+        let root = self.ix.shape.copy_root(value);
         Given {
             at,
             new,
             new_below: new && self.new_all_the_way(facts, value),
+            container: self
+                .builtin_with(facts, root, "__setitem__", false)
+                .is_some(),
         }
     }
 
@@ -1011,12 +1038,12 @@ impl<'a> Mut202Fn<'a> {
         handed
     }
 
-    /// [`Kills`] of `root` from its `uses`: a store or delete into it, a use that may change
-    /// what it holds or hand it to other code ([`Self::copy_use_reads`], for which any item use
-    /// of an object that is no builtin container may run the project's code), or a phi.
-    fn kills(&self, facts: &BelowCopies<'a>, root: VarId, uses: &CopyUses) -> Kills {
+    /// [`Kills`] of an object from its `uses`, which is a builtin container when `container`
+    /// is set: a store or delete into it, a use that may change what it holds or hand it to other
+    /// code ([`Self::copy_use_reads`], for which any item use of an object that is no builtin
+    /// container may run the project's code), or a phi.
+    fn kills(&self, facts: &BelowCopies<'a>, container: bool, uses: &CopyUses) -> Kills {
         let dominators = self.ix.shape.dominators();
-        let container = (self.builtin_with(facts, root, "__setitem__", false)).is_some();
         let mut kills = Kills {
             complete: uses.complete && facts.budget.take(uses.uses.len()),
             ..Kills::default()
@@ -1139,11 +1166,58 @@ impl<'a> Mut202Fn<'a> {
             }
         }
         if !stores.by_value.is_empty() {
-            stores.kills = self.kills(facts, root, &uses);
+            let container = (self.builtin_with(facts, root, "__setitem__", false)).is_some();
+            stores.kills = self.kills(facts, container, &uses);
+            self.written_into_new(facts, root, &uses, &mut stores.by_value);
         }
         let stores = Rc::new(stores);
         facts.stores.borrow_mut().insert(root, Rc::clone(&stores));
         stores
+    }
+
+    /// Takes `new_below` from each new object a store gave an item of the object `root` when
+    /// a load of that item, after the store, is written into: a changing method, a store or
+    /// delete into it, or a call it is handed to ([`Self::kills`] of the loaded value). What it
+    /// was given may be an object of the copied value, so a change below it reaches that.
+    fn written_into_new(
+        &self,
+        facts: &BelowCopies<'a>,
+        root: VarId,
+        uses: &CopyUses,
+        given: &mut FxHashMap<GivenItem, Vec<Given>>,
+    ) {
+        let shape = &self.ix.shape;
+        let mut loaded: FxHashMap<GivenItem, CopyUses> = FxHashMap::default();
+        // The value an item load of `root` under a key value defines, and the key value.
+        let item_load = |kind: &InstKind| {
+            let (obj, level) = self.load_of(kind)?;
+            (level == Level::Key(None) && shape.copy_root(obj) == root).then_some(())?;
+            Some((kind.dst()?, self.key_of(kind)?))
+        };
+        for (_, u) in &uses.uses {
+            let Use::Inst(b, i) = *u else { continue };
+            let Some((dst, key)) = item_load(&self.f.block(b).insts[i as usize].kind) else {
+                continue;
+            };
+            let held = self.copy_uses(facts, shape.copy_root(dst));
+            for item in self.read_items(key).into_iter().flatten() {
+                let all = loaded.entry(item).or_insert_with(|| CopyUses {
+                    uses: Vec::new(),
+                    complete: true,
+                });
+                all.uses.extend(held.uses.iter().cloned());
+                all.complete &= held.complete;
+            }
+        }
+        for (item, gives) in given {
+            let Some(loaded) = loaded.get(item) else {
+                continue;
+            };
+            let writes = self.kills(facts, gives.iter().all(|g| g.container), loaded);
+            for g in gives {
+                g.new_below &= !writes.after(g.at);
+            }
+        }
     }
 
     /// The items the call `call` of the method `method` of the builtin container `root` stores,

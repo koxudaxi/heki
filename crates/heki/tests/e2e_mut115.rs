@@ -971,7 +971,8 @@ def holds_new_objects(plan, rows: list):
 /// with a mapping, a slice of an object that is no builtin sequence (its `__getitem__` may
 /// return a view or the object itself), and a new object stored into the copied value before
 /// the copy, by the function or by a helper handed it, also when two copies are given it, and a
-/// change below a new display that holds or unpacks an object of the copied value.
+/// change below a new display that holds or unpacks an object of the copied value, or below a
+/// new object after a method, an item store, or a helper wrote into it.
 const GIVEN_SHARED_OBJECTS: &str = r#"def one_path(plan, flag):
     selected = dict(plan)
     for key in plan:
@@ -1130,6 +1131,29 @@ def unpacks_a_shared_object(plan):
     for key in plan:
         selected[key] = {**plan[key], "tags": []}
         selected[key]["rows"].append(1)
+
+
+def appended_shared_object(plan, key):
+    selected = dict(plan)
+    selected[key] = []
+    selected[key].append(plan[key][0])
+    for row in selected[key]:
+        row["seen"] = True
+
+
+def stored_shared_object(plan, key):
+    selected = dict(plan)
+    selected[key] = [None]
+    selected[key][0] = plan[key][0]
+    selected[key][0]["seen"] = True
+
+
+def extended_by_a_helper(plan, key, fill):
+    selected = dict(plan)
+    selected[key] = []
+    fill(selected[key], plan[key])
+    for row in selected[key]:
+        row["seen"] = True
 "#;
 
 #[test]
@@ -1142,6 +1166,7 @@ fn mut115_reads_a_level_given_a_new_object_on_every_path_as_no_shared_part() {
     assert_eq!(claims(&diags, "pkg/given.py"), vec![], "{diags:#?}");
     let heuristic = [
         6, 13, 20, 28, 35, 43, 51, 59, 66, 72, 79, 85, 94, 105, 113, 126, 134, 137, 144, 151, 158,
+        166, 173, 181,
     ]
     .map(|line| (line, false));
     assert_eq!(claims(&diags, "pkg/kept.py"), heuristic, "{diags:#?}");
