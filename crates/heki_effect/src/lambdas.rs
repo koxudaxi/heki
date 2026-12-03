@@ -11,6 +11,7 @@ use heki_env::{CallConstants, LambdaScope, PassedTo};
 use heki_ir::walk::FnShape;
 use heki_ir::{BuiltinKind, DictEntry, FunctionId, InstKind, IrFunction, VarId};
 use rustc_hash::FxHashMap;
+use std::rc::Rc;
 
 /// Where a display holds a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +33,7 @@ pub struct HeldLambda {
     pub holder: Option<(String, Vec<Step>)>,
     /// The callee's fqn, the parameter's name, and the string constants of the call, for each
     /// call passing the lambda to a parameter.
-    pub passed: Vec<(String, String, CallConstants)>,
+    pub passed: Vec<(String, String, Rc<CallConstants>)>,
 }
 
 impl HeldLambda {
@@ -168,7 +169,7 @@ pub fn held_lambdas<'m>(cx: &TypeCtx<'m>) -> Vec<HeldLambda> {
             held_by.insert(shape.copy_root(e), held);
         }
     }
-    let mut passed: FxHashMap<FunctionId, Vec<(String, String, CallConstants)>> =
+    let mut passed: FxHashMap<FunctionId, Vec<(String, String, Rc<CallConstants>)>> =
         FxHashMap::default();
     let passed_lambdas = (passed_arguments(cx, false).into_iter()).filter_map(|argument| {
         let entry = (argument.callee, argument.param, argument.constants);
@@ -204,8 +205,8 @@ pub struct PassedArgument {
     pub value: VarId,
     /// The lambda the value is, through copies.
     pub lambda: Option<FunctionId>,
-    /// The string constants the call passes ([`call_constants`]).
-    pub constants: CallConstants,
+    /// The string constants the call passes, shared by every argument of the call.
+    pub constants: Rc<CallConstants>,
 }
 
 /// The arguments the calls of the module `cx` types pass, with the callee's fqn, the parameter
@@ -297,12 +298,14 @@ pub fn passed_arguments(cx: &TypeCtx<'_>, every: bool) -> Vec<PassedArgument> {
                 bound.map(|(name, _)| name).or(keyword)
             };
             let def = |v: VarId| shape.inst(v);
-            let constants: CallConstants = (slots.clone())
-                .filter_map(|(slot, v)| {
-                    let text = cx.str_constant_with(v, &def, &FxHashMap::default())?;
-                    Some((parameter(slot)?, text))
-                })
-                .collect();
+            let constants: Rc<CallConstants> = Rc::new(
+                (slots.clone())
+                    .filter_map(|(slot, v)| {
+                        let text = cx.str_constant_with(v, &def, &FxHashMap::default())?;
+                        Some((parameter(slot)?, text))
+                    })
+                    .collect(),
+            );
             for (slot, value) in values {
                 let Some(param) = parameter(slot) else {
                     continue;
@@ -313,7 +316,7 @@ pub fn passed_arguments(cx: &TypeCtx<'_>, every: bool) -> Vec<PassedArgument> {
                     param,
                     value,
                     lambda: made.get(&value).copied(),
-                    constants: constants.clone(),
+                    constants: Rc::clone(&constants),
                 });
             }
         }
