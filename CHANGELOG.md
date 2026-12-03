@@ -66,10 +66,10 @@ version, run `heki baseline upgrade` once
   comprehension, starts without the test, two entries reaching the writes, and writes that also run
   on a main thread keep the report (#1250, #1253, #1229, #1251).
 - `EFF117` takes a call on `self` that a constructor makes before its first thread start, or through
-  a method only constructors call before it, as running on the constructing thread alone, because
-  the object is not shared yet. A call after such a start, there or through a method it calls
-  (`self._t.start()` then `self._load()`), runs beside the started thread and keeps the report
-  (#1250, #1253, #1229, #1251).
+  a method only constructors call before it, as running on the constructing thread alone. This
+  assumes the constructor has not handed `self` to another thread before that call. A call after
+  such a start, there or through a method it calls (`self._t.start()` then `self._load()`), runs
+  beside the started thread and keeps the report (#1250, #1253, #1229, #1251).
 - `MUT112` no longer takes a callee's return that a test of a parameter keeps from the call: a
   constant argument (also through a local variable), the literal default of a parameter the call
   leaves out, or the class the caller types the argument with rules out the returns behind `if p:`,
@@ -79,13 +79,13 @@ version, run `heki baseline upgrade` once
   on, still leave every return (#1245, #1236).
 - `EFF102` and `EFF103` (heuristic) no longer report a client or a query that a cache keeps as made
   on every loop iteration. A function decorated with `functools.cache` or
-  `functools.lru_cache(maxsize=None)` runs once per distinct arguments, a cached method once per
-  receiver, and a client made only where a lookup of a key misses in a dict held by an attribute or a
-  module global (`key in d`, `key not in d`, `d.get(key) is None`), then stored under that key, is
-  made once per key. A bounded `lru_cache`, which may evict, keeps the report. So does a loop that
-  clears the cache, empties or rebinds the dict, or sets a lazily made attribute back to `None`, and
-  a call inside a `try` whose handler goes round the loop, since a call that raised stored nothing
-  (#1223, #1212).
+  `functools.lru_cache(maxsize=None)` keeps one result per distinct arguments, a cached method one
+  per receiver and arguments, and a client made only where a lookup of a key misses in a dict held
+  by an attribute or a module global (`key in d`, `key not in d`, `d.get(key) is None`), then stored
+  under that key, is made once per key, within the loop's own thread. A bounded `lru_cache`, which
+  may evict, keeps the report. So does a loop that clears the cache, empties or rebinds the dict, or
+  sets a lazily made attribute back to `None`, and a call inside a `try` whose handler goes round
+  the loop, since a call that raised stored nothing (#1223, #1212).
 - `MUT114` takes `@functools.lru_cache()` with empty parentheses as the cache the bare
   `@functools.lru_cache` is, so a change of what such a function returns is reported as for the
   bare form (#1223, #1212).
