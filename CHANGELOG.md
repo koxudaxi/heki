@@ -8,6 +8,148 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.17.0] - Unreleased
+
+### Breaking changes
+
+- A call through a project `Protocol` no longer runs a class whose methods cannot take what the
+  protocol's methods are declared to take. A class with every member name of the protocol implements
+  it only when each of its methods for one of the protocol's takes as many positions, requires no
+  more of them, requires no keyword-only argument the protocol's method does not require, and, where
+  both annotate a parameter, takes every class the protocol's annotation names (a `dict` parameter
+  takes neither a `Sequence` nor an `object`). Heuristic reports that came only through such a class
+  are gone, and a report that named one names a real implementation or goes. A class that names the
+  protocol as a base still implements it whatever its methods take (#1219, #1213).
+- A call through `self` or `super()` that reaches a method of a base class no longer brings a call
+  cycle or a change of an argument that only another subclass's override of a method the base calls
+  on `self` makes, when the receiver cannot be that subclass. Heuristic `EFF114` and `MUT112` reports
+  that came only through such an override are gone, and so are reports of rules that follow argument
+  changes through calls. The base method's own reports, and those through the receiver's own
+  override, stay (#1220, #1160).
+- `EFF114`: a base method whose call on `self` runs a subclass's override that calls the base method
+  back is on a call cycle only for a receiver that can be that subclass. A call through a sibling's
+  method, `super()` in a sibling, or a parameter annotated with a sibling no longer reports that
+  recursion. A receiver of the subclass or of the base class still does (#1246, #1160).
+- `EFF114`: the calls a report lists down to a recursion go through the overrides the receiver can
+  run. A report through `super().__getitem__` in one subclass no longer names a recursion only a
+  sibling subclass's override reaches when the receiver's own override reaches another one (#1246,
+  #1160).
+- `MUT115` no longer reports a change reached through an attribute of a copy made the way a builtin
+  container is copied (`copied = x.copy()`, then `copied.data.append(v)`, `copied.index.name = v`, or
+  a helper changing an object below an attribute of the copy). A builtin list, dict, or set holds
+  nothing at an attribute, so `x` is an object of another class, whose `copy()` copies as deeply as
+  that class makes it. A `.copy(...)` called with arguments is no builtin container's copy either
+  and is no longer followed. Changes reached through an item of such a copy are still reported
+  (#1239, #1227).
+- With `[tool.heki.library-types]`, a report that rests on a type the project's Python environment
+  declares is heuristic: nothing pins those declarations yet. This covers calls on such a value and
+  on what is read, called, iterated or awaited from it, also through returns, attributes and module
+  variables in other files. `EFF101`, `EFF102`, `EFF103` and `EFF105` record the open cause
+  `unlocked-library-type`. The standard library's declarations and the bundled stubs keep their
+  reports exact, and nothing changes without the table (#1240, #1165).
+- `EFF117` (heuristic) no longer reports an unlocked write made in a function that starts every
+  thread running the locked writer, before those starts on every path: none of those threads can run
+  yet. A write after a start, a start on one path only, threads also started elsewhere, and the `run`
+  of a `threading.Thread` subclass keep the report (#1244, #1229).
+- `EFF117` (heuristic) no longer reports two writes of one state that only the threads of one entry
+  run, when that entry has at most one live thread at a time: a `threading.Thread` or
+  `threading.Timer` started outside every loop, either in a module body, in a constructor for a
+  method of the object it builds, or after the starting function found the thread it keeps in an
+  attribute or a global not alive (`if self._t is not None and self._t.is_alive(): return`, also
+  through a method of `self` returning that test). One thread per object counts for attributes of an
+  instance, one per process for any state. A container that a class body binds (`cache: dict = {}`)
+  and that no constructor binds through `self` is shared by every instance, so only a start in a
+  module body keeps two changes of it apart. The `run` of a `threading.Thread` subclass keeps two
+  changes of a container apart only when the thread object makes the container (every binding
+  through `self` is a new container or an instance a class call makes), not when it is a list or
+  dict handed to the constructor. Pool handoffs, `asyncio.to_thread`, starts in a loop or a
+  comprehension, starts without the test, two entries reaching the writes, and writes that also run
+  on a main thread keep the report (#1250, #1253, #1229, #1251).
+- `EFF117` takes a call on `self` that a constructor makes before its first thread start, or through
+  a method only constructors call before it, as running on the constructing thread alone. This
+  assumes the constructor has not handed `self` to another thread before that call. A call after
+  such a start, there or through a method it calls (`self._t.start()` then `self._load()`), runs
+  beside the started thread and keeps the report (#1250, #1253, #1229, #1251).
+- `MUT112` no longer takes a callee's return that a test of a parameter keeps from the call: a
+  constant argument (also through a local variable), the literal default of a parameter the call
+  leaves out, or the class the caller types the argument with rules out the returns behind `if p:`,
+  `if not p:`, `p is None`, `isinstance(p, C)` and `and` / `or` chains of them. `pick(items,
+  fresh=True)`, where `pick` returns `items` only without `fresh`, is a new object, so changing its
+  result is no longer reported. An argument heki cannot tell, and a wrapper handing its own parameter
+  on, still leave every return (#1245, #1236).
+- `EFF102` and `EFF103` (heuristic) no longer report a client or a query that a cache keeps as made
+  on every loop iteration. A call of a function or method decorated with `functools.cache` or
+  `functools.lru_cache(maxsize=None)` that the loop repeats the same way (the same arguments, and
+  for a method the same receiver) returns the result the cache kept, and a client made only where a
+  lookup of a key misses in a dict held by an attribute or a module global (`key in d`, `key not in
+  d`, `d.get(key) is None`), then stored under that key, is made once per key, within the loop's own
+  thread. A bounded `lru_cache`, which may evict, keeps the report. So does a loop that clears the
+  cache, empties or rebinds the dict, or sets a lazily made attribute back to `None`, and a call
+  inside a `try` whose handler goes round the loop, since a call that raised stored nothing (#1223,
+  #1212).
+- `MUT114` takes `@functools.lru_cache()` with empty parentheses as the cache the bare
+  `@functools.lru_cache` is, so a change of what such a function returns is reported as for the
+  bare form (#1223, #1212).
+- A call through an attribute that a method other than `__init__` stores (`setUp`, `setup_method`,
+  `connect`) now resolves to the method of the class stored, where nothing in the class bodies or on
+  a class object binds the attribute first. Rules may report such calls (for example `EFF101` on
+  `self.client.get(...)` after `self.client = httpx.Client()` in `setUp`), and the heuristic `MUT115`
+  reports through `self.table.copy()` go where `copy` is a method of the stored class (#1248, #1238).
+- `MUT114` is exact on a memo that `__init__` sets to `None` and the first call makes a dict (`if
+  self._memo is None: self._memo = {}`). It was heuristic (#1248, #1238).
+
+### Added
+
+- `[tool.heki.library-types]` with `python` and `discover-python`, the options `--python`,
+  `--discover-python` and `--no-discover-python`, and the language server's `python` initialization
+  option select the Python environment library types are read from. `python` takes a virtual
+  environment or prefix directory, or a Python executable inside one, and heki reads it from files
+  without running it. `discover-python = true` takes ty's `environment.python`, then `VIRTUAL_ENV`,
+  then an active Conda or Pixi environment that is not a base one, then `.venv` in the project root.
+  A base Conda environment, `PATH` and `PYTHONPATH` are never taken, heki's own tool environment
+  (pre-commit, uvx) is passed over, and a script with inline metadata (PEP 723) does not take the
+  project's `.venv`. The path lines of `.pth` files are read without running anything. `heki
+  library-types show` prints the environment, the step that chose it, the module roots and the
+  `.pyi` declarations they hold. Without the table nothing changes (#1214, #1215, #1165).
+- With `[tool.heki.library-types]`, a call into a package of the project's Python environment is
+  typed from the `.pyi` declarations the package or its stub package holds, as a call into a bundled
+  library is. A package is read on the first lookup of a name under it, once per run.
+  Standard-library names and the namespaces heki's catalog registers are never read from the
+  environment, and a script with inline metadata (`# /// script`) is typed without the project's
+  discovered `.venv`. The cache stores what the run read of the environment, so an upgraded package,
+  a new stub package, or a package installed under a name the run looked up analyzes the project
+  again (#1217, #1222, #1165).
+
+### Changed
+
+- The cache keys a run of a project that reads library types by its Python environment: another
+  environment, or a `.pth` file that adds a module root, analyzes the project again. `heki
+  library-types show` marks the declarations heki never reads from an environment (standard-library
+  names, and the namespaces its catalog registers, also as `-stubs` packages) and names the bundled
+  stubs a declaration replaces (#1215, #1165).
+- The Rule Precision page has round 4 of the measurement: up to 50 heuristic reports per rule for 31
+  rules, judged by two reviewers and, where they disagreed, a third. `heki recommend` and `heki
+  init` read these figures, so they now propose `EFF107`, `MUT106` and `MUT107`, whose measured share
+  of real harm is above the 10 % line (#1243).
+- On the corpus of 378 projects, the default output of 0.17.0 holds 527 reports in 88 projects,
+  where 0.16.0 held 526 in 87. The one added report is an exact `EFF103` in a project that had none
+  (#1248). The other 526 reports are the same in both versions. With every rule selected, the output
+  holds 19,125 reports, 2,667 exact and 16,458 heuristic, where 0.16.0 held 19,035, 2,660 and 16,375.
+  There are 475 added, 385 removed, and 122 that change their message or certainty. The added reports
+  are heuristic apart from 7 exact ones (1 `EFF103` and 6 `EFF105`, all #1248). 396 of them come from
+  calls through an attribute that a method other than `__init__` stores, which now resolve (#1248,
+  261 `EFF101`, 98 `EFF103`, 13 `EFF114`), 59 are loops reported through another callee (#1223), 18
+  follow calls through a protocol (#1219), and 2 follow the receiver's overrides (#1246). The removed
+  reports are 252 `MUT115` reports through an attribute of a copy (#1239), 37 of `EFF102` and
+  `EFF103` for a client a cache keeps (#1223), 30 of `MUT112` through a call whose arguments rule
+  out the borrowed return (#1245), 25 through a protocol class that cannot take the calls (#1219),
+  16 through a sibling's override (#1220), 10 of `EFF117` for threads that never overlap (#1250), 10
+  that follow the newly resolved calls (#1248), 3 of `EFF114` (#1246), and 2 of `EFF117` for a
+  write before the threads start (#1244). Of the changes, 63 are `EFF102` and `EFF103` reports that
+  name another callee (#1223), 52 are `EFF114` reports with another chain (#1246), and 7 others.
+  The corpus has no contracts and no `[tool.heki.library-types]` table, so the changes above that
+  concern them show only on projects that declare them.
+
 ## [0.16.0] - 2026-12-03
 
 ### Breaking changes
@@ -5263,6 +5405,7 @@ The first public preview.
 - Wheels for Linux (x86_64 and aarch64 with glibc, x86_64 with musl), macOS (arm64 and x86_64),
   and Windows (x86_64), and a source distribution.
 
+[0.17.0]: https://github.com/koxudaxi/heki/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/koxudaxi/heki/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/koxudaxi/heki/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/koxudaxi/heki/compare/v0.14.1...v0.14.2
