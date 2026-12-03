@@ -5532,20 +5532,17 @@ impl<'a> Extractor<'a> {
             &Budget::of_function("summary::returned_by_tests", self.f),
             returned.iter().copied(),
             |(v, _), next| {
-                if let Some((block, phi)) = phi_of(v) {
-                    next.extend(
-                        (phi.incoming.iter())
-                            .filter(|(from, _)| live.edge(*from, *block))
-                            .map(|(from, w)| (*w, *from)),
-                    );
-                }
+                next.extend(phi_of(v).into_iter().flat_map(|(block, phi)| {
+                    (phi.incoming.iter())
+                        .filter(|(from, _)| live.edge(*from, *block))
+                        .map(|(from, w)| (*w, *from))
+                }));
             },
             |(v, at)| {
-                if phi_of(v).is_some() {
-                    return heki_ir::walk::Visit::<()>::Expand;
+                if phi_of(v).is_none() {
+                    values.push((v, at));
                 }
-                values.push((v, at));
-                heki_ir::walk::Visit::Prune
+                heki_ir::walk::Visit::<()>::Expand
             },
         );
         if walked.is_open() || values.len() < 2 {
