@@ -7907,6 +7907,57 @@ fn changes_below_many_copies_decide_each_copy_once() {
     assert_eq!(found, 5_000 + 1);
 }
 
+/// Two thousand stores of a new object under one key value of a copy, each on a branch of its
+/// own before a change, and one such store before two thousand changes on branches: the uses
+/// that may store between a store and a change are listed once per copy, each block above them
+/// marked once, and each change checks only the stores under its key value.
+#[test]
+fn stores_under_a_key_value_list_the_uses_between_once_per_copy() {
+    // 2,000 branches per function at the full size.
+    let shape = |k: usize| {
+        let branches = 250 * k;
+        let mut lines = vec![
+            "def stores(p: dict[str, dict[str, int]], xs):".to_owned(),
+            "    c = dict(p)".to_owned(),
+            "    for x in xs:".to_owned(),
+        ];
+        for i in 0..branches {
+            lines.push(format!("        if x == {i}:"));
+            lines.push("            c[x] = {}".to_owned());
+        }
+        lines.push("        c[x][\"k\"] = 1".to_owned());
+        lines.extend(
+            [
+                "",
+                "",
+                "def changes(p: dict[str, dict[str, int]], xs):",
+                "    c = dict(p)",
+                "    for x in xs:",
+                "        c[x] = {}",
+            ]
+            .map(str::to_owned),
+        );
+        for i in 0..branches {
+            lines.push(format!("        if x == {i}:"));
+            lines.push(format!("            c[x][\"k\"] = {i}"));
+        }
+        let p = Project::new(&format!("bounds_key_value_stores_{k}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT115\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found: Vec<u64> = check_linear(SCALE, shape)
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT115")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    // Only the change no store dominates is below the copy.
+    assert_eq!(found, vec![4_004]);
+}
+
 /// A copied class with a chain of two thousand subclasses, copied and changed below the copy in
 /// a thousand functions: the classes a value of it may be are walked once per question, not
 /// once per subclass along each subclass's bases.

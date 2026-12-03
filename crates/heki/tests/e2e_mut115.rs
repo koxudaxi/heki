@@ -885,6 +885,188 @@ fn mut115_does_not_report_the_copys_own_changes_deep_copies_or_iterated_copies()
     assert_eq!(claims(&diags, "pkg/none.py"), vec![], "{diags:#?}");
 }
 
+/// A level an item store under the same key value, or an append read back at `[-1]`, gives a
+/// new object (a display, a builtin constructor, a copy) on every path to the change, and one
+/// `update` names by a keyword or a constant key of a dict display: no report.
+const GIVEN_NEW_OBJECTS: &str = r#"def store_by_key(plan: dict, allowed: set) -> dict:
+    selected = dict(plan)
+    for key in ("revisions", "delivery"):
+        value = plan.get(key)
+        if isinstance(value, dict):
+            selected[key] = {}
+            for path, row in value.items():
+                if path in allowed:
+                    selected[key][path] = row
+    return selected
+
+
+def store_copy(plan):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = dict(plan[key])
+        selected[key]["seen"] = True
+
+
+def store_at_index(rows):
+    copied = list(rows)
+    copied[0] = []
+    copied[0].append(1)
+
+
+def append_then_last(arg, kwargs):
+    opts = list(arg)
+    if kwargs:
+        opts.append({"__kwarg__": True})
+        opts[-1].update(kwargs)
+    return opts
+
+
+def append_to_typed_copy(arg: list[dict[str, bool]], kwargs):
+    opts = arg.copy()
+    opts.append({})
+    opts[-1].update(kwargs)
+
+
+def update_keyword(fields, rows):
+    report = dict(fields or {})
+    report.update(status="incomplete", checks=[])
+    for row in rows:
+        report["checks"].append(row)
+    return report
+
+
+def update_display(fields, extra):
+    report = dict(fields)
+    report.update({**extra, "checks": []})
+    report["checks"].append(1)
+"#;
+
+/// The same stores where a path reaches the change without the new object: the store on one
+/// path, a store of a shared object or of a value heki cannot tell is new, an alias read before
+/// the store, another key value, a store, a call, or the copy in a phi between the store and
+/// the change (also around a loop), an append to a copy heki does not know is a list, `update`
+/// with a mapping, and a slice of an object that is no builtin sequence (its `__getitem__` may
+/// return a view or the object itself).
+const GIVEN_SHARED_OBJECTS: &str = r#"def one_path(plan, flag):
+    selected = dict(plan)
+    for key in plan:
+        if flag:
+            selected[key] = {}
+        selected[key]["seen"] = True
+
+
+def shared_object(plan):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = plan[key]
+        selected[key]["seen"] = True
+
+
+def call_result(plan, make):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = make(key)
+        selected[key]["seen"] = True
+
+
+def alias_before(plan):
+    selected = dict(plan)
+    for key in plan:
+        held = selected[key]
+        selected[key] = {}
+        held["seen"] = True
+
+
+def other_key(plan, other):
+    selected = dict(plan)
+    for key in plan:
+        selected[other] = {}
+        selected[key]["seen"] = True
+
+
+def store_between(plan, other):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = {}
+        selected[other] = plan[other]
+        selected[key]["seen"] = True
+
+
+def store_around_loop(plan, others):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = {}
+        for other in others:
+            selected[key]["seen"] = True
+            selected[other] = plan[other]
+
+
+def append_shared(arg, kwargs):
+    opts = list(arg)
+    opts.append({})
+    opts.append(arg[0])
+    opts[-1].update(kwargs)
+
+
+def append_handed(arg, kwargs, helper):
+    opts = list(arg)
+    opts.append({})
+    helper(opts)
+    opts[-1].update(kwargs)
+
+
+def append_unknown(arg, kwargs):
+    opts = arg.copy()
+    opts.append({})
+    opts[-1].update(kwargs)
+
+
+def update_one_path(fields, flag):
+    report = dict(fields)
+    if flag:
+        report.update(checks=[])
+    report["checks"].append(1)
+
+
+def update_mapping(fields):
+    report = dict(fields)
+    report.update(fields)
+    report["checks"].append(1)
+
+
+def copy_in_phi_between(plan, other, flag):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = {}
+        target = selected if flag else other
+        target[key] = plan[key]
+        selected[key]["seen"] = True
+
+
+class Grid:
+    def __getitem__(self, key):
+        return self
+
+
+def slice_of_a_class(rows: list[Grid]):
+    copied = list(rows)
+    copied[0] = rows[0][1:]
+    copied[0].cells = []
+"#;
+
+#[test]
+fn mut115_reads_a_level_given_a_new_object_on_every_path_as_no_shared_part() {
+    let p = Project::new("mut115_given_new_objects");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/given.py", GIVEN_NEW_OBJECTS)
+        .write("pkg/kept.py", GIVEN_SHARED_OBJECTS);
+    let diags = diagnostics(&p);
+    assert_eq!(claims(&diags, "pkg/given.py"), vec![], "{diags:#?}");
+    let heuristic =
+        [6, 13, 20, 28, 35, 43, 51, 59, 66, 72, 79, 85, 94, 105].map(|line| (line, false));
+    assert_eq!(claims(&diags, "pkg/kept.py"), heuristic, "{diags:#?}");
+}
+
 /// A helper changing what its parameter holds, handed the copy itself, and one changing its
 /// parameter, handed an object below the copy: heuristic reports at the call, with the helper
 /// as related location.
