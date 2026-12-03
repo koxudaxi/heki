@@ -5291,6 +5291,10 @@ impl<'a> Extractor<'a> {
             // The body runs at `at`, which the call making the object reaches first.
             site.on_every_return.unreached |=
                 at.is_some_and(|(b, _)| self.dead_blocks.contains(&b));
+            if let Some((b, _)) = at {
+                let drops = (self.guards).kept_drops(&self.guard_inputs(), self.loops_around(b));
+                guards::rebase_drops(&mut site, drops);
+            }
             if let (Some(events), Some((b, i))) = (self.events.as_mut(), at) {
                 events.calls.push((b, i, base + k));
             }
@@ -9233,6 +9237,8 @@ impl<'a> Extractor<'a> {
                     // The receiver is the first positional argument: it binds the first
                     // parameter where a position binds that one, else `*args` holds it.
                     let receiver_binds = offset == 1 && decl.positional_param(0).is_some();
+                    // What is known of the receiver `*args` holds (`None` inside: nothing).
+                    let mut collected_recv: Option<Option<ArgBinding>> = None;
                     if offset == 1 {
                         // A class method binds the class (no value of the caller), a
                         // constructor the object it creates; calling an instance (`p()`) binds
@@ -9261,11 +9267,12 @@ impl<'a> Extractor<'a> {
                                 .or_else(|| call.value.map(|v| self.origin(v)))
                                 .unwrap_or_default()
                         };
-                        params.push(if receiver_binds {
-                            receiver
+                        if receiver_binds {
+                            params.push(receiver);
                         } else {
-                            ArgOrigin::default()
-                        });
+                            collected_recv = Some(receiver.binding);
+                            params.push(ArgOrigin::default());
+                        }
                     }
                     // A position binds its parameter, and a keyword too unless it lands in
                     // `**kwargs`.
@@ -9348,14 +9355,21 @@ impl<'a> Extractor<'a> {
                         passing.collected(decl)
                     };
                     for (pos, collected) in collected {
-                        let joined = collected.iter().fold(
+                        // The receiver is the first item of the `*args` that holds it: a
+                        // receiver heki knows nothing of is a new object in every loop.
+                        let recv = (collected_recv.clone())
+                            .filter(|_| decl.varargs_param() == Some(pos))
+                            .map(|b| b.unwrap_or_default());
+                        let items = recv
+                            .into_iter()
+                            .chain((collected.iter()).map(|v| self.binding(*v, loops)));
+                        let joined = items.fold(
                             ArgBinding {
                                 derived_fresh: true,
                                 stays_in_loops: around,
                                 ..ArgBinding::default()
                             },
-                            |mut b, v| {
-                                let one = self.binding(*v, loops);
+                            |mut b, one| {
                                 b.derived_params |= one.derived_params;
                                 b.stays_in_loops &= one.stays_in_loops;
                                 b
@@ -12313,7 +12327,9 @@ fn role_site(
         once_per: site.once_per,
         once_loops: 0,
         kept: Vec::new(),
-        kept_drops: Vec::new(),
+        // The call's own: `guards::rebase_drops` moves them to the position where the bodies
+        // run when that is in this function.
+        kept_drops: site.kept_drops.clone(),
         runner: site.runner,
         offloads_to: site.offloads_to,
         worker_unstarted: site.worker_unstarted,

@@ -633,6 +633,99 @@ fn cached_functions_run_once_per_key() {
     );
 }
 
+/// A cache stores a result only when the body returns: a cached function or a
+/// `cached_property` getter that always raises makes its client again on every call, which a
+/// loop catching the exception repeats. One that returns on some path keeps it.
+const CACHE_RAISING: &str = r#"import functools
+
+import requests
+
+
+@functools.cache
+def failing(key):
+    requests.Session()
+    raise OSError(key)
+
+
+@functools.cache
+def checked(key):
+    session = requests.Session()
+    if not key:
+        raise OSError(key)
+    return session
+
+
+class Lazy:
+    @functools.cached_property
+    def client(self):
+        requests.Session()
+        raise OSError("down")
+
+
+def retried(lazy: Lazy, urls):
+    for url in urls:
+        try:
+            failing("api")  # EFF102
+        except OSError:
+            pass
+        try:
+            lazy.client  # EFF102
+        except OSError:
+            pass
+        try:
+            checked("api").get(url)
+        except OSError:
+            pass
+"#;
+
+#[test]
+fn cached_functions_that_never_return_store_nothing() {
+    check_marks(
+        "guards_cache_raising",
+        &[("pkg/__init__.py", ""), ("pkg/cached.py", CACHE_RAISING)],
+        &[],
+        &["EFF102"],
+    );
+}
+
+/// The receiver of a cached method is part of the key, also where `*args` collects it: a
+/// receiver the loop constructs in each iteration misses the cache each time, one that stays
+/// the same object keeps the client.
+const CACHE_RECEIVER: &str = r#"import functools
+
+import requests
+
+
+class Api:
+    @functools.cache
+    def client(*args):
+        return requests.Session()
+
+    @functools.cache
+    def named(self, *args, **kwargs):
+        return requests.Session()
+
+
+def per_receiver(api: Api, urls):
+    for url in urls:
+        Api().client().get(url)  # EFF102
+        Api().client("eu").get(url)  # EFF102
+        Api().named(region="eu").get(url)  # EFF102
+        api.client().get(url)
+        api.client("eu").get(url)
+        api.named("eu", region="eu").get(url)
+"#;
+
+#[test]
+fn cached_methods_key_on_their_receiver() {
+    check_marks(
+        "guards_cache_receiver",
+        &[("pkg/__init__.py", ""), ("pkg/cached.py", CACHE_RECEIVER)],
+        &[],
+        &["EFF102"],
+    );
+}
+
 /// A client made only where a lookup of a key in a dict that outlives the call misses, which
 /// every way on from there stores under that key, is kept once per object holding the dict and
 /// per key: after `key in c` or `key not in c`, or a `None` test of `c.get(key)` that stores an
@@ -1093,6 +1186,58 @@ fn keyed_lazy_initialization_runs_once_per_key() {
     check_marks(
         "guards_keyed",
         &[("pkg/__init__.py", ""), ("pkg/keyed.py", KEYED)],
+        &[],
+        &["EFF102"],
+    );
+}
+
+/// A coroutine made and awaited later runs its body at the `await`, under the drops of the
+/// function there: a wrapper that unsets the attribute the body sets lazily makes the client
+/// again on every call, as it does around `await pool.session()`. One that drops nothing keeps
+/// it.
+const DEFERRED_LAZY: &str = r#"import requests
+
+
+class Pool:
+    def __init__(self):
+        self._session = None
+
+    async def session(self):
+        if self._session is None:
+            self._session = requests.Session()
+        return self._session
+
+
+async def fresh(pool: Pool):
+    pending = pool.session()
+    session = await pending
+    pool._session = None
+    return session
+
+
+async def fresh_directly(pool: Pool):
+    session = await pool.session()
+    pool._session = None
+    return session
+
+
+async def shared(pool: Pool):
+    pending = pool.session()
+    return await pending
+
+
+async def renewed(pool: Pool, urls):
+    for url in urls:
+        (await fresh(pool)).get(url)  # EFF102
+        (await fresh_directly(pool)).get(url)  # EFF102
+        (await shared(pool)).get(url)
+"#;
+
+#[test]
+fn deferred_lazy_initialization_keeps_its_drops() {
+    check_marks(
+        "guards_deferred_lazy",
+        &[("pkg/__init__.py", ""), ("pkg/pool.py", DEFERRED_LAZY)],
         &[],
         &["EFF102"],
     );

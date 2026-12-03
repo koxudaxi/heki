@@ -791,6 +791,30 @@ fn dropped_loops(site: &CallSite, bc: &BoundCallee, kept: &[KeptSlot]) -> Option
         .fold(None, |m, (_, d)| Some(m.unwrap_or(0) | d.loops))
 }
 
+/// Give `site`, made from the call making an object (an awaited coroutine, an iterated
+/// generator), `drops`, those of the loops around the position where its callees' bodies run,
+/// and rebase its arguments' [`ArgBinding::holds_dropped`] on them. An argument may hold a drop
+/// the call's own list leaves out.
+pub(crate) fn rebase_drops(site: &mut CallSite, drops: Vec<KeptDrop>) {
+    let bit = |i: usize| 1u64 << i.min(63);
+    let made: Vec<Option<u64>> = (drops.iter())
+        .map(|d| {
+            (site.kept_drops.iter())
+                .position(|k| k.slot == d.slot && k.resets == d.resets)
+                .map(bit)
+        })
+        .collect();
+    for bc in site.project_callees_mut().into_iter().flatten() {
+        for b in bc.params.iter_mut().filter_map(|o| o.binding.as_mut()) {
+            let held = b.holds_dropped;
+            b.holds_dropped = (made.iter().enumerate())
+                .filter(|(_, m)| m.is_none_or(|m| held & m != 0))
+                .fold(0, |acc, (j, _)| acc | bit(j));
+        }
+    }
+    site.kept_drops = drops;
+}
+
 /// Whether a drop of `dropped` (setting it to `None` or deleting it when `resets`) may drop
 /// what `kept` keeps. For an attribute, `same_object` says whether the drop's object may be the
 /// kept one, given the parameter `kept` names it by.

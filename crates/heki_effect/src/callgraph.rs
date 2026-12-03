@@ -631,7 +631,10 @@ fn recompute(
     s.hide_exec_effects(&hidden);
     s.declared_hidden = hidden;
     let name = func.qualname.rsplit('.').next().unwrap_or_default();
-    if s.is_cached_property {
+    // A cache stores a result only when the body returns: one that never returns normally
+    // keeps nothing, and every call runs it again.
+    let stores = !s.must_exec.as_ref().is_some_and(|m| m.never_returns);
+    if s.is_cached_property && stores {
         let slot = crate::KeptSlot::Attr {
             param: Some(0),
             attr: name.to_owned(),
@@ -639,7 +642,7 @@ fn recompute(
         };
         guards::kept_per(&mut s, 1, &slot);
     }
-    if let Some(params) = s.cached_per_arguments {
+    if let Some(params) = s.cached_per_arguments.filter(|_| stores) {
         let slot = crate::KeptSlot::Cache {
             function: func.fqn(),
         };
