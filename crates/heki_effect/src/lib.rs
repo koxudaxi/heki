@@ -3585,6 +3585,8 @@ pub struct ModuleInput<'a> {
     /// `conftest.py` covers).
     pub rel_path: String,
     pub module_name: String,
+    /// The module's text.
+    pub source: &'a str,
     pub is_package: bool,
     /// [`ModuleLayout::root_is_package`] of the project.
     pub root_is_package: bool,

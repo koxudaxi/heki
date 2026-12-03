@@ -1062,3 +1062,75 @@ fn the_python_environment_of_library_types_is_part_of_the_key() {
         "without library types the environment is no input"
     );
 }
+
+/// What library types read of the Python environment is stored with the result and checked on a
+/// hit: a file read that changed, a package installed under a name a lookup found nothing for,
+/// and a stub package that now shadows a package miss; a file written again unchanged and an
+/// install of a package no lookup asked for take the stored result.
+#[test]
+fn the_environment_files_library_types_read_are_checked_on_a_hit() {
+    const SITE: &str = ".venv/lib/python3.12/site-packages";
+    const CONNECTS: &str = "import sqlite3\n\ndef connect() -> sqlite3.Connection: ...\n";
+    let p = Project::new("cache_env_reads");
+    p.write("heki.toml", "[library-types]\ndiscover-python = true\n")
+        .write(
+            ".venv/pyvenv.cfg",
+            "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+        )
+        .write(&format!("{SITE}/envlib/__init__.pyi"), CONNECTS)
+        .write(
+            "app.py",
+            "import envlib\nimport later\n\n\nasync def rows() -> None:\n    envlib.connect().execute(\"select 1\")\n    later.connect().execute(\"select 1\")\n",
+        );
+    let run = || {
+        let mut command = heki_command();
+        for var in [
+            "VIRTUAL_ENV",
+            "CONDA_PREFIX",
+            "CONDA_DEFAULT_ENV",
+            "_CONDA_ROOT",
+        ] {
+            command.env_remove(var);
+        }
+        command
+            .args(["check", "--select", "EFF101", "--output-format", "concise"])
+            .current_dir(&p.dir)
+            .env_remove("HEKI_NO_CACHE");
+        let (_, out, err) = output(&mut command);
+        let lines: Vec<String> = (out.lines())
+            .filter(|line| line.contains("EFF101"))
+            .map(|line| line.split(':').take(2).collect::<Vec<_>>().join(":"))
+            .collect();
+        assert!(err.is_empty() || !err.contains("error"), "{err}");
+        (lines, stored(&p.dir))
+    };
+    let (first, packs) = run();
+    assert_eq!(first, ["app.py:6"]);
+    p.write(&format!("{SITE}/envlib/__init__.pyi"), CONNECTS)
+        .write(
+            &format!("{SITE}/other/__init__.pyi"),
+            "def connect() -> int: ...\n",
+        );
+    assert_eq!(
+        run(),
+        (first, packs),
+        "unchanged reads take the stored result"
+    );
+    p.write(
+        &format!("{SITE}/envlib/__init__.pyi"),
+        "def connect() -> int: ...\n",
+    );
+    assert_eq!(run().0, Vec::<String>::new(), "a changed file misses");
+    p.write(&format!("{SITE}/later.pyi"), CONNECTS);
+    assert_eq!(
+        run().0,
+        ["app.py:7"],
+        "a new package of a name looked up misses"
+    );
+    p.write(&format!("{SITE}/envlib-stubs/__init__.pyi"), CONNECTS);
+    assert_eq!(
+        run().0,
+        ["app.py:6", "app.py:7"],
+        "a stub package that shadows the package misses"
+    );
+}
