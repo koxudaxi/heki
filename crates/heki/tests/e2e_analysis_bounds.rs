@@ -12564,6 +12564,71 @@ fn a_read_of_an_absent_name_on_a_deep_class_chain_visits_each_class_once() {
     });
 }
 
+/// A thread writer holding a module lock that calls a chain of `n` helpers, started by `n`
+/// functions nested in one function, which clears the state first.
+fn threads_started_in_nested_scopes(n: usize) -> Project {
+    let mut lines: Vec<String> = [
+        "import threading",
+        "",
+        "_lock = threading.Lock()",
+        "seen: list[int] = []",
+        "",
+        "",
+        "def _work():",
+        "    with _lock:",
+        "        seen.append(1)",
+        "    _step_0()",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def _step_{i}():"),
+            format!("    _step_{}()", i + 1),
+        ]);
+    }
+    lines.extend(
+        [
+            "",
+            "",
+            &format!("def _step_{n}():"),
+            "    pass",
+            "",
+            "",
+            "def outer():",
+        ]
+        .map(str::to_owned),
+    );
+    lines.push("    seen.clear()".to_owned());
+    for i in 0..n {
+        lines.extend([
+            format!("    def start_{i}():"),
+            "        threading.Thread(target=_work).start()".to_owned(),
+            format!("    start_{i}()"),
+        ]);
+    }
+    let p = Project::new(&format!("bounds_threads_started_in_nested_scopes_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The scope holding the starts of the threads that reach each function only moves outward,
+/// so each helper of the chain is walked once per scope it takes, not once per start; the
+/// instructions holding the starts are found in one pass over the function's instructions, which
+/// at this size takes more steps than the smallest the comparison checks; the clear made before
+/// every start is not reported.
+#[test]
+fn threads_started_in_many_nested_scopes_walk_their_callees_once_per_scope() {
+    let found = check_linear(2_000, threads_started_in_nested_scopes);
+    let reported: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF117")
+        .collect();
+    assert!(reported.is_empty(), "{reported:#?}");
+}
+
 /// A project whose Python environment holds `n` packages, each declaring a function whose result
 /// is a blocking connection: the project imports all of them and calls into the first ten.
 fn environment_packages(p: &Project, n: usize) {

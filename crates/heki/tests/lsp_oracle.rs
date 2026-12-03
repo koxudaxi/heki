@@ -8553,7 +8553,9 @@ fn steps_eff115() -> Vec<Step> {
 /// also comes from a thread class's subclass whose `run` calls the writer, and from the base
 /// class in a module of its own, which stops or starts being a thread class. Whether a base
 /// class's method is reported comes from the subclass's module, whose calls of it hold the lock
-/// or not, and from the sibling subclass's module, where a class derives from both or not.
+/// or not, and from the sibling subclass's module, where a class derives from both or not. A
+/// reset made before the subclass starts the thread is reported once the base class's module
+/// starts it too.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -8564,6 +8566,10 @@ fn steps_eff117() -> Vec<Step> {
         "        self._tick()\n",
     );
     let coroutine = LOCKED_BASE.replace("    def _tick(self):", "    async def _tick(self):");
+    let starting_use = format!(
+        "import threading\n\n{}        threading.Thread(target=self._tick).start()\n",
+        LOCKED_USE
+    );
     let unthreaded_base = LOCKED_LIST_BASE.replace("(threading.Thread)", "");
     let unfed = LOCKED_LIST_FEED.replace("        add(\"fed\")\n", "        print(\"fed\")\n");
     let on_thread = format!(
@@ -8623,6 +8629,26 @@ fn steps_eff117() -> Vec<Step> {
         Step::new(
             "the base class no longer starts the thread",
             vec![save("pkg/locked_base.py", &unstarted)],
+        )
+        .absent(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the subclass starts the thread after resetting the count",
+            vec![save("pkg/locked_use.py", &starting_use)],
+        )
+        .absent(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the base class starts it too, so it can run before the reset",
+            vec![save("pkg/locked_base.py", LOCKED_BASE)],
+        )
+        .present(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the base class stops starting it again",
+            vec![save("pkg/locked_base.py", &unstarted)],
+        )
+        .absent(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the subclass no longer starts it",
+            vec![save("pkg/locked_use.py", LOCKED_USE)],
         )
         .absent(&[("pkg/locked_use.py", "EFF117")]),
         Step::new(
