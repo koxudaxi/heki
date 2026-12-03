@@ -15,6 +15,7 @@ use heki_effect::readonly::{self, ContainerKind, Derivation, ReturnStep};
 use heki_effect::{Callee, Val};
 use heki_ir::walk::{Budget, Closure, Def, Facts, Join, Sparse, Use, Visit, fixpoint, reach};
 use heki_ir::{BlockId, DictEntry, Inst, InstKind, Terminator, VarId};
+use heki_kb::CopyDepth;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
@@ -206,10 +207,12 @@ struct Stores {
 }
 
 /// A store that names its item by a value ([`GivenItem`]): its block and index in the block,
-/// and whether it stores a new object the copied value cannot reach ([`Mut202Fn::unshared`]).
+/// whether it stores a new object the copied value cannot reach ([`Mut202Fn::unshared`]), and
+/// whether every object that one holds is new too ([`Mut202Fn::new_all_the_way`]).
 struct Given {
     at: (BlockId, u32),
     new: bool,
+    new_below: bool,
 }
 
 /// The item a [`Given`] store names.
@@ -674,6 +677,19 @@ impl<'a> Mut202Fn<'a> {
             ),
             Def::Inst(b, i) => {
                 let inst = &self.f.block(b).insts[i as usize];
+                if let Some((container, level)) = self.load_of(&inst.kind) {
+                    // A holder holds the changed object below the item the load reads.
+                    let below = step.holds();
+                    let key = self.key_of(&inst.kind);
+                    if !self.rebound_before(facts, container, &level, key, (b, i), below) {
+                        let step = match level {
+                            Level::Attr(_) => Step::AttrHolder,
+                            Level::Key(_) => Step::Holder,
+                        };
+                        out.push((container, step));
+                    }
+                    return;
+                }
                 if step.holds() {
                     out.push((w, Step::Below));
                     // A copy of a copy, or of a part of one, holds those parts too.
@@ -699,23 +715,7 @@ impl<'a> Mut202Fn<'a> {
                             out.push((*iterable, Step::Holder));
                         }
                     }
-                    kind => {
-                        if let Some((container, level)) = self.load_of(kind)
-                            && !self.rebound_before(
-                                facts,
-                                container,
-                                &level,
-                                self.key_of(kind),
-                                (b, i),
-                            )
-                        {
-                            let step = match level {
-                                Level::Attr(_) => Step::AttrHolder,
-                                Level::Key(_) => Step::Holder,
-                            };
-                            out.push((container, step));
-                        }
-                    }
+                    _ => {}
                 }
             }
             Def::Param | Def::None => {}
@@ -772,13 +772,15 @@ impl<'a> Mut202Fn<'a> {
     }
 
     /// Whether a store into the copy `container` holds (or a copy of the reference to it)
-    /// rebinds `level` on every path to the load at `at`, which reads under the key value `key`:
-    /// a store of that very level dominates the load. A load of a level the copy call names
+    /// rebinds `level` on every path to the load at `at`, which reads under the key value `key`
+    /// (for a change `below` the item the load reads, when set): a store of that very level
+    /// dominates the load. A load of a level the copy call names
     /// (`replace(x, f=v)`, `model_copy(update={"f": v})`) reads none of the copied value's parts
     /// either. Under a key heki cannot read, a store names the load's item only by the same key
     /// value, or at the end of a list the load reads with `c[-1]`, and it gives the item a value
     /// of its own only when it stores a new object the copied value cannot reach and nothing
-    /// between it and the load may store another one ([`Self::gives_new_object`]).
+    /// between it and the load may store another one ([`Self::gives_new_object`]). Below that
+    /// object, a change is in a new object only when every object it holds is new too.
     fn rebound_before(
         &self,
         facts: &BelowCopies<'a>,
@@ -786,6 +788,7 @@ impl<'a> Mut202Fn<'a> {
         level: &Level,
         key: Option<VarId>,
         at: (BlockId, u32),
+        below: bool,
     ) -> bool {
         let shape = &self.ix.shape;
         let root = shape.copy_root(container);
@@ -823,7 +826,9 @@ impl<'a> Mut202Fn<'a> {
             // One step per store a load is checked against.
             let count = same.clone().count();
             return facts.budget.take(count)
-                && same.any(|g| before(g.at) && self.gives_new_object(&stores, g, at));
+                && same.any(|g| {
+                    before(g.at) && (g.new_below || !below) && self.gives_new_object(&stores, g, at)
+                });
         }
         let Some(same) = stores.by_level.get(level) else {
             return false;
@@ -874,6 +879,81 @@ impl<'a> Mut202Fn<'a> {
                     Some(Source::Built(_) | Source::Copied(_))
                 )
             })
+    }
+
+    /// The store at `at` of the value `value` into an item it names by a value.
+    fn given(&self, facts: &BelowCopies<'a>, value: VarId, at: (BlockId, u32)) -> Given {
+        let new = self.unshared(facts, value, at);
+        Given {
+            at,
+            new,
+            new_below: new && self.new_all_the_way(facts, value),
+        }
+    }
+
+    /// Whether every object the new object `value` holds is new as well, so that a change below
+    /// it reaches none of the copied value's parts: a constant, or an object nothing but what
+    /// holds it reads (no comprehension, which its loop fills, and nothing filled before it is
+    /// stored) that is a display of such objects, a builtin constructor called with no argument,
+    /// or a deep copy.
+    fn new_all_the_way(&self, facts: &BelowCopies<'a>, value: VarId) -> bool {
+        let shape = &self.ix.shape;
+        // What a display holds: its elements, the values of its keys and the mappings it unpacks
+        // (each through copies of the reference).
+        let next = |v: VarId, out: &mut Vec<VarId>| match shape.inst(v).map(|inst| &inst.kind) {
+            Some(InstKind::AllocBuiltin { elems, .. }) => {
+                out.extend(elems.iter().map(|e| shape.copy_root(*e)));
+            }
+            Some(InstKind::DictLiteral { entries, .. }) => {
+                out.extend(entries.iter().map(|entry| match entry {
+                    DictEntry::KeyValue { value, .. } | DictEntry::Unpack { dict: value } => {
+                        shape.copy_root(*value)
+                    }
+                }));
+            }
+            _ => {}
+        };
+        let visit = |v: VarId| {
+            let uses = self.copy_uses(facts, v);
+            let new = match shape.inst(v).map(|inst| (inst, &inst.kind)) {
+                Some((_, InstKind::Const { .. })) => return Visit::Prune,
+                _ if !uses.complete || uses.uses.len() != 1 => false,
+                Some((_, InstKind::AllocBuiltin { .. } | InstKind::DictLiteral { .. })) => true,
+                Some((
+                    inst,
+                    InstKind::Call {
+                        args,
+                        kwargs,
+                        star_from,
+                        ..
+                    }
+                    | InstKind::MethodCall {
+                        args,
+                        kwargs,
+                        star_from,
+                        ..
+                    },
+                )) => {
+                    let arguments = args.len() + kwargs.len() + usize::from(star_from.is_some());
+                    let deep = self.call_of(inst).is_some_and(|call| {
+                        matches!(&call.callee, Callee::External(symbol)
+                            if self.cx.kb.lookup(symbol).and_then(|e| e.copy_sanitizer)
+                                == Some(CopyDepth::Deep))
+                    });
+                    if deep {
+                        arguments == 1
+                    } else {
+                        arguments == 0 && self.new_object(facts, v)
+                    }
+                }
+                _ => false,
+            };
+            if new { Visit::Expand } else { Visit::Stop(()) }
+        };
+        let starts = [shape.copy_root(value)];
+        reach(&facts.budget, starts, next, visit)
+            .open_means(Some(()))
+            .is_none()
     }
 
     /// Whether the store at `at` of the value `value` gives the item a new object the copied
@@ -1033,10 +1113,7 @@ impl<'a> Mut202Fn<'a> {
                     let item = shape
                         .int_const(index)
                         .map_or(GivenItem::Key(index), GivenItem::Index);
-                    let given = Given {
-                        at: (b, i),
-                        new: self.unshared(facts, *value, (b, i)),
-                    };
+                    let given = self.given(facts, *value, (b, i));
                     stores.by_value.entry(item).or_default().push(given);
                     (*obj, Level::Key(None), Some(*value))
                 }
@@ -1111,10 +1188,7 @@ impl<'a> Mut202Fn<'a> {
                 if self.builtin_with(facts, root, "append", true) == Some(ContainerKind::List) =>
             {
                 stores.items = true;
-                let given = Given {
-                    at,
-                    new: self.unshared(facts, *value, at),
-                };
+                let given = self.given(facts, *value, at);
                 stores
                     .by_value
                     .entry(GivenItem::Last)
@@ -1463,7 +1537,7 @@ impl<'a> Mut202Fn<'a> {
         {
             return None;
         }
-        if self.rebound_before(facts, container, &level, self.key_of(kind), at) {
+        if self.rebound_before(facts, container, &level, self.key_of(kind), at, false) {
             return None;
         }
         // An object below one the copy holds lives in an object the copied value shares, so

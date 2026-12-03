@@ -888,8 +888,12 @@ fn mut115_does_not_report_the_copys_own_changes_deep_copies_or_iterated_copies()
 /// A level an item store under the same key value, or an append read back at `[-1]`, gives a
 /// new object (a display, a builtin constructor, a copy) on every path to the change, also one
 /// made before a loop storing it under each key, and one `update` names by a keyword or a
-/// constant key of a dict display: no report.
-const GIVEN_NEW_OBJECTS: &str = r#"def store_by_key(plan: dict, allowed: set) -> dict:
+/// constant key of a dict display, also a change below that object when every object it holds is
+/// new (a display of constants, a constructor called with no argument, a deep copy): no report.
+const GIVEN_NEW_OBJECTS: &str = r#"import copy
+
+
+def store_by_key(plan: dict, allowed: set) -> dict:
     selected = dict(plan)
     for key in ("revisions", "delivery"):
         value = plan.get(key)
@@ -949,6 +953,15 @@ def made_before_loop(plan, keys):
         selected[key] = value
         selected[key].append(key)
     return value
+
+
+def holds_new_objects(plan, rows: list):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = {"tags": [], "at": [dict(), None], "rows": copy.deepcopy(rows)}
+        selected[key]["tags"].append(1)
+        selected[key]["at"][0]["x"] = 1
+        selected[key]["rows"][0].append(1)
 "#;
 
 /// The same stores where a path reaches the change without the new object: the store on one
@@ -957,7 +970,8 @@ def made_before_loop(plan, keys):
 /// the change (also around a loop), an append to a copy heki does not know is a list, `update`
 /// with a mapping, a slice of an object that is no builtin sequence (its `__getitem__` may
 /// return a view or the object itself), and a new object stored into the copied value before
-/// the copy, by the function or by a helper handed it, also when two copies are given it.
+/// the copy, by the function or by a helper handed it, also when two copies are given it, and a
+/// change below a new display that holds or unpacks an object of the copied value.
 const GIVEN_SHARED_OBJECTS: &str = r#"def one_path(plan, flag):
     selected = dict(plan)
     for key in plan:
@@ -1095,6 +1109,27 @@ def stored_in_original_for_two_copies(plan, key):
     second = dict(plan)
     second[key] = value
     second[key].append(2)
+
+
+def holds_a_shared_object(plan):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = {"tags": plan[key]["tags"]}
+        selected[key]["tags"].append(1)
+
+
+def list_holds_a_shared_object(plan):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = [plan[key][0]]
+        selected[key][0].append(1)
+
+
+def unpacks_a_shared_object(plan):
+    selected = dict(plan)
+    for key in plan:
+        selected[key] = {**plan[key], "tags": []}
+        selected[key]["rows"].append(1)
 "#;
 
 #[test]
@@ -1106,7 +1141,7 @@ fn mut115_reads_a_level_given_a_new_object_on_every_path_as_no_shared_part() {
     let diags = diagnostics(&p);
     assert_eq!(claims(&diags, "pkg/given.py"), vec![], "{diags:#?}");
     let heuristic = [
-        6, 13, 20, 28, 35, 43, 51, 59, 66, 72, 79, 85, 94, 105, 113, 126, 134, 137,
+        6, 13, 20, 28, 35, 43, 51, 59, 66, 72, 79, 85, 94, 105, 113, 126, 134, 137, 144, 151, 158,
     ]
     .map(|line| (line, false));
     assert_eq!(claims(&diags, "pkg/kept.py"), heuristic, "{diags:#?}");
