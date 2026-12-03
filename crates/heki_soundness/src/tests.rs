@@ -648,18 +648,20 @@ fn opt120_needs_deque_equivalent_uses_and_an_import_point() {
     let sorted = "def f(n):\n    q = [3, 1]\n    while q:\n        q.sort()\n        q.pop(0)\n";
     let c = &analyze(sorted)[0];
     assert!(is_blocked(status(c, K::DequeEquivalentOps)));
-    // Without `collections` imported, `import collections` goes before the first import.
+    // Without `deque` imported, a private `from collections import deque as _deque` goes in
+    // sorted position, after the straight imports.
     let src = "\"\"\"Doc.\"\"\"\nfrom __future__ import annotations\n\nimport os\n\ndef f(n):\n    q = list(range(n))\n    out = []\n    while q:\n        out.append(q.pop(0))\n    return out\n";
     let c = &analyze(src)[0];
     assert!(c.is_safe(), "{:#?}", c.verdict);
     let fixed = apply(src, c.fix().unwrap());
     assert!(
-        fixed.contains("from __future__ import annotations\n\nimport collections\nimport os\n"),
+        fixed.contains(
+            "from __future__ import annotations\n\nimport os\nfrom collections import deque as _deque\n"
+        ),
         "{fixed}"
     );
     assert!(
-        fixed.contains("q = collections.deque(range(n))")
-            && fixed.contains("out.append(q.popleft())"),
+        fixed.contains("q = _deque(range(n))") && fixed.contains("out.append(q.popleft())"),
         "{fixed}"
     );
     // `from collections import deque` is reused; `del q[0]` and `q = q[1:]` become popleft.

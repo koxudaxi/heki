@@ -13,10 +13,13 @@ Checks loops that remove the first element of a list: `q.pop(0)`, `del q[0]`, an
 Opt-in and size-dependent: it runs when `extend-select` names it or with
 `--include-size-dependent`, which also applies its proven rewrites with `--fix`.
 
-The rewrite changes the list's creation to `collections.deque(...)`, rewrites the variable's
-`list[...]` annotation to `collections.deque[...]`, and adds `import collections` when needed: in
-sorted position among the module's standard-library imports, or after the docstring and
-`__future__` imports of a module without other imports.
+The rewrite changes the list's creation to a `deque(...)` and rewrites the variable's
+`list[...]` annotation to `deque[...]`. It names the class as the module already imports it
+(`deque`, or `collections.deque` after `import collections`). Otherwise it adds
+`from collections import deque as _deque`, in sorted position among the module's standard-library
+imports, or after the docstring and `__future__` imports of a module without other imports. The
+alias starts with an underscore, so `from module import *` does not copy it into an importer. It
+is the first of `_deque`, `_deque_1`, ... that the module does not use.
 
 Not reported: a small display that the loop only drains (`expected = [b"a", b""]` and
 `expected.pop(0)` in the loop: it never holds more than its items), and a list rebuilt in every

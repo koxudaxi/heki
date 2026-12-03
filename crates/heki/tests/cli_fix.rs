@@ -526,7 +526,8 @@ fn declared_source_encodings_are_read_and_fixes_keep_them() {
 }
 
 /// A module with a hoisting rewrite (`OPT130`) and a deque rewrite that adds
-/// `import collections` below a `__future__` import (`OPT120`), and a call printing both.
+/// `from collections import deque as _deque` below a `__future__` import (`OPT120`), and a call
+/// printing both.
 const LINE_BREAKS: &str = r#""""Doc."""
 from __future__ import annotations
 
@@ -567,7 +568,9 @@ fn files_with_cr_or_crlf_line_breaks_get_the_fixes_of_lf_files_in_their_own_line
     let lf = p.read("lf.py");
     assert!(
         lf.contains("    hoisted = set(\"abcdefghijklmnopq\")\n    for i in range(n):\n")
-            && lf.contains("from __future__ import annotations\n\nimport collections\n"),
+            && lf.contains(
+                "from __future__ import annotations\n\nfrom collections import deque as _deque\n"
+            ),
         "{lf}"
     );
     for (file, br) in [("cr.py", "\r"), ("crlf.py", "\r\n")] {

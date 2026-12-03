@@ -178,10 +178,14 @@ struct ModuleCtx<'a> {
 #[derive(Debug, Clone)]
 struct DequeRef {
     spelling: String,
-    /// The edit adding `import collections` first, when the module does not bind it
-    /// (`crate::imports::collections_import`).
+    /// The edit adding `from collections import deque as <spelling>` first, when the module
+    /// binds `deque` in no way the rewrite can reuse (`crate::imports::deque_import`).
     import: Option<(Span, String)>,
 }
+
+/// The name the added `deque` import binds. A leading underscore keeps it out of what
+/// `from module import *` binds in an importer of a module without `__all__`.
+const DEQUE_ALIAS: &str = "_deque";
 
 impl<'a> ModuleCtx<'a> {
     fn new(ir: &'a ModuleIr, source: &'a str, opts: &AnalysisOptions) -> Self {
@@ -207,6 +211,9 @@ impl<'a> ModuleCtx<'a> {
                 }
             }
         }
+        // A PEP 695 type parameter binds its name in the scope of what it parameterizes, which no
+        // instruction stores (`def drain[_deque](n)`): a new name must not take it.
+        used_names.extend(ir.type_param_names.iter().cloned());
         let module_fn = ir.function(ir.module_fn);
         let mut deque = None;
         // An import the rewrite reuses is one the module binds once, on every path through its
@@ -252,10 +259,11 @@ impl<'a> ModuleCtx<'a> {
             matches!(&i.kind, InstKind::Call { callee, callee_var: Some(_), args, kwargs, .. }
                 if callee == "dir" && args.is_empty() && kwargs.is_empty() && builtins.resolves("dir"))
         });
-        if deque.is_none() && !used_names.contains("collections") && !lists_names {
+        if deque.is_none() && !lists_names {
+            let alias = unused_name(DEQUE_ALIAS, &used_names, &FxHashSet::default());
             deque = Some(DequeRef {
-                spelling: "collections.deque".into(),
-                import: Some(crate::imports::collections_import(source, module_fn)),
+                import: Some(crate::imports::deque_import(source, module_fn, &alias)),
+                spelling: alias,
             });
         }
         let local_names = ir
@@ -336,15 +344,20 @@ impl<'a> ModuleCtx<'a> {
     /// A name not used anywhere in the module nor `taken` by another edit of the function.
     fn fresh_name(&self, base: &str, taken: &FxHashSet<String>) -> String {
         let base = if is_identifier(base) { base } else { "hoisted" };
-        let free = |n: &str| !self.used_names.contains(n) && !taken.contains(n);
-        if free(base) {
-            return base.to_owned();
-        }
-        (1u64..)
-            .map(|i| format!("{base}_{i}"))
-            .find(|n| free(n))
-            .expect("a module uses finitely many names")
+        unused_name(base, &self.used_names, taken)
     }
+}
+
+/// `base`, or `base_1`, `base_2`, ... for the first one in neither `used` nor `taken`.
+fn unused_name(base: &str, used: &FxHashSet<String>, taken: &FxHashSet<String>) -> String {
+    let free = |n: &str| !used.contains(n) && !taken.contains(n);
+    if free(base) {
+        return base.to_owned();
+    }
+    (1u64..)
+        .map(|i| format!("{base}_{i}"))
+        .find(|n| free(n))
+        .expect("a module uses finitely many names")
 }
 
 /// The abstract state holds a fact of each variable at each block, so its size is their

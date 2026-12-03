@@ -645,8 +645,8 @@ fn r16_an_and_of_builtin_values_runs_no_user_code_and_blockers_name_their_line()
     assert_eq!(
         replacements(&diags[0]),
         [
-            "import collections\n\n\n",
-            "collections.deque([])",
+            "from collections import deque as _deque\n\n\n",
+            "_deque([])",
             "lines.popleft()"
         ],
         "{:#}",
@@ -1097,15 +1097,15 @@ fn r15_a_module_without_imports_gets_one_after_its_docstring_and_future_imports(
     for (i, (head, fixed_head)) in [
         (
             "\"\"\"A module without imports.\"\"\"\n\n\n",
-            "\"\"\"A module without imports.\"\"\"\n\nimport collections\n\n\n",
+            "\"\"\"A module without imports.\"\"\"\n\nfrom collections import deque as _deque\n\n\n",
         ),
         (
             "\"\"\"Doc.\"\"\"\nfrom __future__ import annotations\n\n\n",
-            "\"\"\"Doc.\"\"\"\nfrom __future__ import annotations\n\nimport collections\n\n\n",
+            "\"\"\"Doc.\"\"\"\nfrom __future__ import annotations\n\nfrom collections import deque as _deque\n\n\n",
         ),
         (
             "#!/usr/bin/env python\n",
-            "#!/usr/bin/env python\nimport collections\n\n\n",
+            "#!/usr/bin/env python\nfrom collections import deque as _deque\n\n\n",
         ),
     ]
     .into_iter()
@@ -1120,7 +1120,7 @@ fn r15_a_module_without_imports_gets_one_after_its_docstring_and_future_imports(
         assert!(stderr.contains("Fixed 1 issue(s)"), "{stderr}");
         let fixed = p.read("case.py");
         assert!(fixed.starts_with(fixed_head), "{fixed}");
-        assert!(fixed.contains("queue = collections.deque([1])"), "{fixed}");
+        assert!(fixed.contains("queue = _deque([1])"), "{fixed}");
         assert_eq!(before, run_python(&p.dir, "case.py"), "{fixed}");
     }
 }
@@ -1133,22 +1133,22 @@ fn the_inserted_import_keeps_the_standard_library_block_sorted() {
         // Straight imports before `from` imports (isort's default).
         (
             "import atexit\nimport os\nfrom typing import Any\n",
-            "import atexit\nimport collections\nimport os\nfrom typing import Any\n",
+            "import atexit\nimport os\nfrom collections import deque as _deque\nfrom typing import Any\n",
         ),
         // Sorted by module whatever the style (`force-sort-within-sections`, pytest).
         (
             "import atexit\nfrom collections.abc import Callable\nfrom contextlib import contextmanager\nimport fnmatch\n",
-            "import atexit\nimport collections\nfrom collections.abc import Callable\nfrom contextlib import contextmanager\nimport fnmatch\n",
+            "import atexit\nfrom collections import deque as _deque\nfrom collections.abc import Callable\nfrom contextlib import contextmanager\nimport fnmatch\n",
         ),
         // A section of its own before third-party imports.
         (
             "from __future__ import annotations\n\nimport requests\n",
-            "from __future__ import annotations\n\nimport collections\n\nimport requests\n",
+            "from __future__ import annotations\n\nfrom collections import deque as _deque\n\nimport requests\n",
         ),
         // Last in the block.
         (
             "import abc\n\nimport requests\n",
-            "import abc\nimport collections\n\nimport requests\n",
+            "import abc\nfrom collections import deque as _deque\n\nimport requests\n",
         ),
     ]
     .into_iter()
@@ -1763,7 +1763,7 @@ fn the_inserted_import_skips_comments_parenthesized_and_guarded_imports() {
     let fixed = p.read("case.py");
     assert!(
         fixed.starts_with(
-            "# standard library\nimport atexit\nimport collections\nfrom os import path, sep\n"
+            "# standard library\nimport atexit\nfrom collections import deque as _deque\nfrom os import path, sep\n"
         ),
         "{fixed}"
     );

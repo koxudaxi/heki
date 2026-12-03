@@ -1224,8 +1224,8 @@ const DEQUE: &[Expect] = &[
 
 const UNPACKED_QUEUE: &str = "DequeEquivalentOps(q): the list is made by unpacking";
 
-/// `dir()` in the module body lists the module's names, so a fix that needs a new
-/// `import collections` is left to be made by hand.
+/// `dir()` in the module body lists the module's names, so a fix that needs a new import of
+/// `deque` is left to be made by hand.
 #[test]
 fn a_module_that_lists_its_names_gets_no_new_import() {
     let p = Project::new("sound_module_dir");
@@ -1912,21 +1912,26 @@ fn a_module_importing_builtins_shadows_them_project_wide() {
 
 #[test]
 fn deque_spellings_and_import_insertion() {
-    // `import collections` is reused; a module without it gets one before its first import.
-    for (i, head) in [
-        "import collections\n",
-        "\"\"\"Doc.\"\"\"\nfrom __future__ import annotations\n\nimport os\n",
+    // `import collections` is reused. A module without it gets a private import of `deque` in
+    // sorted position.
+    for (i, (head, reps)) in [
+        (
+            "import collections\n",
+            &["collections.deque([1, 2, 3, *range(n)])", "q.popleft()"][..],
+        ),
+        (
+            "\"\"\"Doc.\"\"\"\nfrom __future__ import annotations\n\nimport os\n",
+            &[
+                "from collections import deque as _deque\n",
+                "_deque([1, 2, 3, *range(n)])",
+                "q.popleft()",
+            ][..],
+        ),
     ]
     .into_iter()
     .enumerate()
     {
         let src = format!("{head}\n\n{DRAIN}\n\nprint(drain(3))\n");
-        let inserted: &[&str] = &[
-            "import collections\n",
-            "collections.deque([1, 2, 3, *range(n)])",
-            "q.popleft()",
-        ];
-        let reps = if i == 0 { &inserted[1..] } else { inserted };
         let p = Project::new(&format!("sound_spelling_{i}"));
         p.write("cases.py", &src);
         let diags = opt_json(&p, &[]);
@@ -1946,8 +1951,8 @@ fn deque_spellings_and_import_insertion() {
     // the import goes above that code, as in a module without imports (with the blank lines an
     // import block needs before a `def`).
     const TOP: &[&str] = &[
-        "import collections\n\n\n",
-        "collections.deque([1, 2, 3, *range(n)])",
+        "from collections import deque as _deque\n\n\n",
+        "_deque([1, 2, 3, *range(n)])",
         "q.popleft()",
     ];
     let early = format!("{DRAIN}\n\nFIRST = drain(3)\n\nimport os\n\nprint(FIRST, os.sep)\n");
@@ -1968,8 +1973,8 @@ fn deque_spellings_and_import_insertion() {
 #[test]
 fn deque_import_reuse_and_placement() {
     const INSERTED: &[&str] = &[
-        "import collections\n",
-        "collections.deque([1, 2, 3, *range(n)])",
+        "from collections import deque as _deque\n",
+        "_deque([1, 2, 3, *range(n)])",
         "q.popleft()",
     ];
     // (module head, the fix's replacements, whether CPython can run the module)
@@ -1990,8 +1995,8 @@ fn deque_import_reuse_and_placement() {
         (
             "from .typing import TYPE_CHECKING\n\nif not TYPE_CHECKING:\n    from collections import deque\n",
             &[
-                "import collections\n\n",
-                "collections.deque([1, 2, 3, *range(n)])",
+                "from collections import deque as _deque\n\n",
+                "_deque([1, 2, 3, *range(n)])",
                 "q.popleft()",
             ],
             false,
@@ -2003,8 +2008,8 @@ fn deque_import_reuse_and_placement() {
             INSERTED,
             true,
         ),
-        // With a star import, `import collections` could be rebound too: the rewrite is left
-        // to be made by hand.
+        // With a star import, a new import could be rebound too: the rewrite is left to be made
+        // by hand.
         (
             "from collections import deque\nfrom os.path import *\n",
             &[],
@@ -2014,8 +2019,8 @@ fn deque_import_reuse_and_placement() {
         (
             "from .collections import deque\n",
             &[
-                "import collections\n\n",
-                "collections.deque([1, 2, 3, *range(n)])",
+                "from collections import deque as _deque\n\n",
+                "_deque([1, 2, 3, *range(n)])",
                 "q.popleft()",
             ],
             false,
@@ -2048,6 +2053,204 @@ fn deque_import_reuse_and_placement() {
             assert!(!must_stay_first || fixed.starts_with(first), "{fixed}");
         }
     }
+}
+
+/// The import a deque fix adds binds a private name: an importer's `from module import *` does
+/// not copy it over a name the importer already has (`collections` here).
+#[test]
+fn the_deque_import_a_fix_adds_is_skipped_by_a_star_import() {
+    let p = Project::new("sound_star_import");
+    p.write(
+        "lib.py",
+        "def drain(n):\n    q = []\n    for i in range(n):\n        q.append(i)\n    out = []\n    while q:\n        out.append(q.pop(0))\n    return out\n",
+    )
+    .write(
+        "main.py",
+        "collections = \"mine\"\nfrom lib import *\nprint(collections, drain(3))\n",
+    );
+    let before = run_python(&p.dir, "main.py").replace("\r\n", "\n");
+    assert_eq!(before, "mine [0, 1, 2]\n");
+    let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+    assert!(
+        stderr.contains("Fixed 1 issue(s) in 1 file(s)."),
+        "{stderr}"
+    );
+    let fixed = p.read("lib.py");
+    assert!(
+        fixed.starts_with("from collections import deque as _deque\n")
+            && !fixed.contains("import collections"),
+        "{fixed}"
+    );
+    assert_eq!(
+        before,
+        run_python(&p.dir, "main.py").replace("\r\n", "\n"),
+        "{fixed}"
+    );
+}
+
+/// A PEP 695 type parameter binds a name the IR does not list among the function's bindings:
+/// the added import takes another name, or `_deque([])` in the function would call the
+/// `TypeVar`.
+#[test]
+fn the_deque_import_skips_a_type_parameter_of_the_same_name() {
+    let p = Project::new("sound_deque_type_param");
+    p.write(
+        "lib.py",
+        "def drain[_deque](n):\n    q = []\n    for i in range(n):\n        q.append(i)\n    out = []\n    while q:\n        out.append(q.pop(0))\n    return out\n\n\nprint(drain(3))\n",
+    );
+    let before = run_python(&p.dir, "lib.py").replace("\r\n", "\n");
+    assert_eq!(before, "[0, 1, 2]\n");
+    let (_, _, stderr) = p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+    assert!(
+        stderr.contains("Fixed 1 issue(s) in 1 file(s)."),
+        "{stderr}"
+    );
+    let fixed = p.read("lib.py");
+    assert!(
+        fixed.starts_with("from collections import deque as _deque_1\n"),
+        "{fixed}"
+    );
+    assert_eq!(
+        before,
+        run_python(&p.dir, "lib.py").replace("\r\n", "\n"),
+        "{fixed}"
+    );
+}
+
+/// The added name is one no scope of the module uses or binds, and a module that uses
+/// `collections` or `deque` for something else keeps working: the import never touches them.
+#[test]
+fn the_added_deque_import_takes_a_name_the_module_does_not_use() {
+    const REUSED: &[&str] = &["_deque([1, 2, 3, *range(n)])", "q.popleft()"];
+    // (module head, what the module prints besides `drain(3)`, the fix's replacements)
+    let cases: &[(&str, &str, &[&str])] = &[
+        // A module name `_deque` is taken, and so is `_deque_1` after it.
+        (
+            "_deque = \"mine\"\n",
+            "_deque",
+            &[
+                "from collections import deque as _deque_1\n\n",
+                "_deque_1([1, 2, 3, *range(n)])",
+                "q.popleft()",
+            ],
+        ),
+        (
+            "_deque = \"mine\"\n_deque_1 = \"other\"\n",
+            "(_deque, _deque_1)",
+            &[
+                "from collections import deque as _deque_2\n\n",
+                "_deque_2([1, 2, 3, *range(n)])",
+                "q.popleft()",
+            ],
+        ),
+        // So are a parameter of another function and a class attribute.
+        (
+            "def keep(_deque):\n    return _deque\n",
+            "keep(5)",
+            &[
+                "from collections import deque as _deque_1\n\n\n",
+                "_deque_1([1, 2, 3, *range(n)])",
+                "q.popleft()",
+            ],
+        ),
+        (
+            "class Holder:\n    _deque = \"attr\"\n",
+            "Holder._deque",
+            &[
+                "from collections import deque as _deque_1\n\n\n",
+                "_deque_1([1, 2, 3, *range(n)])",
+                "q.popleft()",
+            ],
+        ),
+        // An alias the module imports itself is reused.
+        (
+            "from collections import deque as _deque\n",
+            "_deque([4])",
+            REUSED,
+        ),
+        // One that a function deletes is not: the new import takes the next name.
+        (
+            "from collections import deque as _deque\n\n\ndef forget():\n    global _deque\n    del _deque\n",
+            "_deque([4])",
+            &[
+                "from collections import deque as _deque_1\n",
+                "_deque_1([1, 2, 3, *range(n)])",
+                "q.popleft()",
+            ],
+        ),
+        // `collections` bound to something else, or twice, does not matter: the import never
+        // names it.
+        (
+            "import os\n\ncollections = os\n",
+            "collections.sep",
+            &[
+                "from collections import deque as _deque\n",
+                "_deque([1, 2, 3, *range(n)])",
+                "q.popleft()",
+            ],
+        ),
+        (
+            "import collections\n\ncollections = None\n",
+            "collections",
+            &[
+                "from collections import deque as _deque\n",
+                "_deque([1, 2, 3, *range(n)])",
+                "q.popleft()",
+            ],
+        ),
+        (
+            "try:\n    import collections\nexcept ImportError:\n    collections = None\n",
+            "collections is not None",
+            &[
+                "from collections import deque as _deque\n\n",
+                "_deque([1, 2, 3, *range(n)])",
+                "q.popleft()",
+            ],
+        ),
+    ];
+    for (i, (head, shown, reps)) in cases.iter().enumerate() {
+        let src = format!("{head}\n\n{DRAIN}\n\nprint(drain(3), {shown})\n");
+        let p = Project::new(&format!("sound_alias_{i}"));
+        p.write("cases.py", &src);
+        let diags = opt_json(&p, &[]);
+        assert_eq!(diags.len(), 1, "{head}: {diags:#?}");
+        assert_eq!(replacements(&diags[0]), *reps, "{head}: {diags:#?}");
+        let before = run_python(&p.dir, "cases.py");
+        p.check(&["--select", "OPT", "--fix", "--include-size-dependent"]);
+        let fixed = p.read("cases.py");
+        assert_eq!(before, run_python(&p.dir, "cases.py"), "{fixed}");
+    }
+}
+
+/// A function that names the alias itself (a bare annotation makes it local) cannot see the
+/// module's import: its fix is left to be made by hand. A parameter named `collections` does not
+/// matter, since the added name is not `collections`.
+#[test]
+fn a_function_declaring_the_alias_keeps_its_report_and_a_local_collections_does_not() {
+    let declared = DRAIN.replace("def drain(n):\n", "def drain(n):\n    _deque: object\n");
+    check_module(
+        "sound_alias_declared",
+        &[("cases.py", &format!("{declared}\n\nprint(drain(3))\n"))],
+        &[("drain", &[("OPT120", V::Hand)])],
+        false,
+    );
+    let local = DRAIN.replace("def drain(n)", "def drain(n, collections=None)");
+    check_module(
+        "sound_alias_local_collections",
+        &[("cases.py", &format!("{local}\n\nprint(drain(3))\n"))],
+        &[(
+            "drain",
+            &[(
+                "OPT120",
+                V::Fix(&[
+                    "from collections import deque as _deque\n\n\n",
+                    "_deque([1, 2, 3, *range(n)])",
+                    "q.popleft()",
+                ]),
+            )],
+        )],
+        true,
+    );
 }
 
 #[test]

@@ -1289,6 +1289,11 @@ pub struct ModuleIr {
     /// annotation (Advisory lane only; `heki_soundness` ignores it).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_values: Vec<(FunctionId, VarId, String)>,
+    /// The names the PEP 695 type parameters of the module's definitions bind (`T` of
+    /// `def f[T](x: T)`), sorted, once each. A type parameter binds its name in a scope of its
+    /// own, which no instruction stores, so a pass choosing a new name reads them here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_param_names: Vec<String>,
 }
 
 impl ModuleIr {

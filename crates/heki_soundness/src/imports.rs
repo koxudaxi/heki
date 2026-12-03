@@ -1,7 +1,7 @@
-//! Where an edit adds an import of a standard-library module (`import collections` for the
-//! `deque` rewrite, `from collections.abc import Sequence` for a read-only annotation that
-//! `heki recommend` suggests): in sorted position among the module's top-level standard-library
-//! imports, so that an isort-formatted file stays formatted (Ruff `I001`).
+//! Where an edit adds an import of a standard-library module (`from collections import deque as
+//! _deque` for the `deque` rewrite, `from collections.abc import Sequence` for a read-only
+//! annotation that `heki recommend` suggests): in sorted position among the module's top-level
+//! standard-library imports, so that an isort-formatted file stays formatted (Ruff `I001`).
 //!
 //! The leading statements of the module (a docstring, then imports only) are read as text:
 //! blocks of import statements separated by blank lines, the `__future__` block first. The new
@@ -29,12 +29,14 @@ struct ImportStmt {
     is_from: bool,
 }
 
-/// The edit inserting `import collections` ([`import_edit`]).
-pub(crate) fn collections_import(source: &str, module_fn: &IrFunction) -> (Span, String) {
+/// The edit inserting `from collections import deque as {alias}` ([`import_edit`]). The alias
+/// is private (a leading underscore), so `from module import *` does not bind it in an importer.
+pub(crate) fn deque_import(source: &str, module_fn: &IrFunction, alias: &str) -> (Span, String) {
+    let statement = format!("from collections import deque as {alias}");
     let import = NewImport {
         module: "collections",
-        is_from: false,
-        statement: "import collections",
+        is_from: true,
+        statement: &statement,
     };
     import_edit(source, module_fn, &import)
 }
