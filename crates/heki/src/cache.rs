@@ -170,8 +170,9 @@ impl Command {
 /// What a pack holds the result of.
 pub(crate) struct Key {
     /// The heki build, the effective configuration with the rule selection, the catalogs, the
-    /// Python version, the source roots, the summary snapshot, the working directory, PATHS, and
-    /// the command: the pack's name.
+    /// Python version, the source roots, the Python environment of library types (the steps
+    /// that chose it and the module roots its `pyvenv.cfg` and `.pth` files give), the summary
+    /// snapshot, the working directory, PATHS, and the command: the pack's name.
     run: blake3::Hash,
     /// Every analyzed file's path, module, and content, and the files heki could not decode or read.
     files: blake3::Hash,
@@ -193,7 +194,7 @@ impl Key {
             .and_then(std::fs::metadata)
             .map(|m| (m.len(), m.modified().ok()));
         let run = format!(
-            "{FORMAT_VERSION}|{}|{build:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{selection:?}|{snapshot:?}|{}",
+            "{FORMAT_VERSION}|{}|{build:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{selection:?}|{snapshot:?}|{}",
             env!("CARGO_PKG_VERSION"),
             std::env::current_dir().ok(),
             project.paths,
@@ -202,6 +203,7 @@ impl Key {
             env.cfg,
             env.runtime,
             env.layout,
+            env.python,
             env.catalogs,
             heki_kb::builtin_digest(),
             command.key(),

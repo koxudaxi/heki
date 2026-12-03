@@ -6575,7 +6575,8 @@ the installed release changed, and the changelog on GitHub lists every release.
 `heki check` keeps what its analysis found in a cache folder, as Ruff does: `.heki_cache` in the
 project root, or the folder `cache-dir`, `--cache-dir`, or `HEKI_CACHE_DIR` names (the command
 line first, then the environment variable, then the setting). A run whose files, configuration,
-rule selection, PATHS, working directory, and heki build are those of a stored result prints
+rule selection, PATHS, working directory, Python environment of library types, and heki build are
+those of a stored result prints
 that result without analyzing the project again, byte for byte what the analysis prints. The
 baseline, `--touched`, `--fail-on`, `--output-format`, and `--color` act on the stored result, so
 they share it. A change to any analyzed file, the configuration, or heki analyzes the project
@@ -6820,8 +6821,12 @@ A script with inline metadata (a `# /// script` block, PEP 723) does not take th
 `heki library-types show` prints the environment taken and the step that chose it, the
 directories modules are found in, the `.pyi` declarations they hold (a stub package `N-stubs`
 before the package itself), what was passed over, and for each file it is given whether the file
-takes the environment. A file is read as heki reads every source, with the encoding its
-declaration names, and a file that cannot be read or decoded is an error (exit code 2).
+takes the environment. A declaration of a standard-library name or of a namespace heki's catalog
+registers (`requests`, `sqlalchemy`, and the others of `opaque_packages`), also as a stub package,
+is marked stopped: those are never read from an environment. A declaration of a namespace heki
+bundles stubs for (`dateutil`) is marked as replacing the bundled stubs. A file is read as heki
+reads every source, with the encoding its declaration names, and a file that cannot be read or
+decoded is an error (exit code 2).
 
 ## Ecosystem knowledge: `[[tool.heki.ecosystem]]`
 
