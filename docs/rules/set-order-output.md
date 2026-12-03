@@ -17,7 +17,7 @@ Opt-in: the iteration order of a set of strings, which changes between runs, rea
 ## What it does
 Checks for the iteration order of a set of strings reaching an output across a call: a
 function builds a value in the order it iterates a set (or picks an element of one) and returns
-it, and its caller writes it; or a function hands such a value to a call that writes it. The
+it, and its caller writes it, or a function hands such a value to a call that writes it. The
 rule is opt-in: enable it with `--extend-select EFF112` or `extend-select = ["EFF112"]`.
 
 The set is a `set` or `frozenset` of `str` or `bytes` values (or tuples of them), by
@@ -36,10 +36,10 @@ and the calls of the project.
 The outputs are:
 
 - files and streams: `pathlib.Path.write_text` / `write_bytes`, `print`, `sys.stdout.write`,
-  and `write` on a file the function opens;
+  and `write` on a file the function opens.
 - serializers: `json.dumps` / `json.dump` unless `sort_keys=True`, `yaml.dump` /
   `yaml.safe_dump` with `sort_keys=False`, `pprint.pprint` / `pprint.pformat` with
-  `sort_dicts=False`, and `pprint.pp`;
+  `sort_dicts=False`, and `pprint.pp`.
 - the message of a raised builtin exception built from the whole value
   (`ValueError("unknown: " + ", ".join(names))`).
 
@@ -51,28 +51,28 @@ calls on the way are related locations.
 It does not report:
 
 - a flow inside one function (`", ".join(names)` written in the same function): one expression
-  and its type decide it, which is a linter's check;
+  and its type decide it, which is a linter's check.
 - a set of other values (`set[int]` iterates in the same order in every run), or of values whose
-  type heki does not know;
+  type heki does not know.
 - a value sorted on the way (`sorted(...)`), turned back into a set, measured (`len`), compared,
-  or only tested for membership;
+  or only tested for membership.
 - a set holding at most one element on every path to where its order is taken
   (`if len(s) > 1: return None`, then `s.pop()`, also as one operand of `or` / `and`:
   `if len(s) != 1 or not ok: return None`), or a sequence copied from it holding at most one
-  where an item is read from it (`if len(rest) > 1: ...`, then `rest[0]`);
+  where an item is read from it (`if len(rest) > 1: ...`, then `rest[0]`).
 - one element at a time written to its own file (`(root / name).write_text(...)` in a loop
-  over the set): only an output that appends, such as a stream, writes the set's order;
+  over the set): only an output that appends, such as a stream, writes the set's order.
 - an exception raised for one element at a time (`for name in names: check(f"pkg.{name}")`,
   raising with its argument): it names the first element that fails, which depends on the order
-  only when two fail;
+  only when two fail.
 - a mapping read back by key (`summary[path]` for each `path` of `sorted(summary)`), and a key
   read from the mapping before and stored again (`fields[k] = fields[k].strip()`), which keeps
-  its place;
+  its place.
 - a set filled with the elements (`seen.update(...)`): a set has an order of its own, and
-  iterating it is a take of its own; `insert`, `update`, and `setdefault` on a value heki does
-  not know as a list or a mapping;
+  iterating it is a take of its own. `insert`, `update`, and `setdefault` on a value heki does
+  not know as a list or a mapping.
 - a writer whose sorting switch heki cannot evaluate (`json.dumps(data, sort_keys=flag)`), and
-  `logging` and `warnings.warn`;
+  `logging` and `warnings.warn`.
 - a value passed through code heki does not follow: a template engine, a call it cannot
   resolve.
 

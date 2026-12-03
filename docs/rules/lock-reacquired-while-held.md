@@ -11,8 +11,8 @@ Checks for a non-reentrant lock taken again while it is held: by the function ho
 a function it calls, any number of calls deep.
 
 A lock is non-reentrant when the catalog says so: `threading.Lock`, `asyncio.Lock`,
-`asyncio.Condition`, and `multiprocessing.Lock` (`threading.RLock` is reentrant; a
-`threading.Condition` uses an `RLock` unless it is given another lock; a semaphore's class does
+`asyncio.Condition`, and `multiprocessing.Lock` (`threading.RLock` is reentrant, a
+`threading.Condition` uses an `RLock` unless it is given another lock, and a semaphore's class does
 not say its count). Add your own with `non-reentrant-lock = true` in
 `[[tool.heki.ecosystem]]`. `anyio.Lock` is not one of them: taken again by the task holding it,
 it raises `RuntimeError` instead of waiting, so the error shows where it happens.
@@ -24,9 +24,9 @@ or when it waits without limit: `blocking` true and `timeout` -1, each given or 
 same object on both sides when both name it the same way, through the calls between them:
 
 - an attribute of `self`, or of another parameter (`self._lock`, passed on as `self` or as the
-  lock itself);
+  lock itself).
 - a module global, also imported from another module or read on its module (`_LOCK`,
-  `locks._LOCK`);
+  `locks._LOCK`).
 - a variable of an enclosing function that a closure it calls captures.
 
 The calls followed are those that run there, on the same thread or task: plain calls, awaited
@@ -38,27 +38,27 @@ It does not report:
 
 - a call that only creates a coroutine or a generator (`asyncio.create_task(self.refresh())`),
   a function run on another thread (`asyncio.to_thread`, `loop.run_in_executor`, a
-  `threading.Thread` target), and a callable stored or handed to code heki does not follow;
+  `threading.Thread` target), and a callable stored or handed to code heki does not follow.
 - an acquisition a branch switches off for the call's arguments (`self._close(notify=False)`
-  where only `notify` leads to the lock);
+  where only `notify` leads to the lock).
 - an acquisition behind a test of state the holder changes: an attribute of the lock's owner
   that the holder, or what it calls, changes (`if self._closed: return`,
   `if self._in_own_start(): raise`, in the acquiring function or in one on the way to it), or a
   module global the holder sets (`if _LIB is not None: return _LIB` in a lazy initialization
   under the lock): such code keeps a flag to know whether it holds the lock, which heki does not
-  evaluate;
+  evaluate.
 - a lock the code gives back before taking it again, also inside the `with` that took it
   (`self._lock.release()`, then `self._lock.acquire()`), or in a function it calls (a helper
-  releasing its caller's lock);
+  releasing its caller's lock).
 - a lock whose name may be bound to another object before it is taken again
   (`self._lock = threading.Lock()`, `global _LOCK`, `del self._lock`): by the holder, by a
-  function the holder calls first, or by the function taking the lock or one on the way to it;
-  the name then reaches another lock;
+  function the holder calls first, or by the function taking the lock or one on the way to it.
+  The name then reaches another lock.
 - a lock some function of the module releases without holding it: another thread gives it back
-  as a signal, so taking it again waits for that thread, by design;
-- `acquire(blocking=False)` and an `acquire` with a timeout of 0 or more, which return;
+  as a signal, so taking it again waits for that thread, by design.
+- `acquire(blocking=False)` and an `acquire` with a timeout of 0 or more, which return.
 - an `acquire` whose arguments are not literals, are unpacked with `*` or `**`, or do not fit
-  `acquire(blocking, timeout)`, which is not judged;
+  `acquire(blocking, timeout)`, which is not judged.
 - locks whose class is not known, a lock in a local variable handed to a helper, and the same
   lock reached under two different names.
 
@@ -81,7 +81,7 @@ Its premises:
   binds its name: neither the holder nor a function it calls, nor the code iterating the holder
   when it is a generator. Open in a heuristic report: the holder is a generator that suspends on
   the way, at a `yield` or `yield from`, so the code iterating it may give the lock back before
-  it resumes; in an async generator every `await` counts as such a suspension.
+  it resumes. In an async generator every `await` counts as such a suspension.
 - **Same lock**: both sides name the lock the same way, through the arguments of each call, and
   no function on the way may bind that name or give a lock back under it. Established for every
   report.
@@ -92,7 +92,7 @@ Its premises:
   enough.
 - **Every return**: each function on the chain attempts the next call, or the acquisition, on
   every path on which it returns normally, exception edges into handlers included. Open in a
-  heuristic report: one path is enough, and a branch heki cannot decide counts as taken; only
+  heuristic report: one path is enough, and a branch heki cannot decide counts as taken. Only
   the branches the caller's arguments switch off, and those behind a test of state the holder
   changes, are left out.
 
