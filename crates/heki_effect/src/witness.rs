@@ -7,7 +7,7 @@
 use crate::guards::{NeedAtCall, need_at_call};
 use crate::{
     BoundCallee, CallHop, CallSite, EffectSummary, GuardTest, InputGuard, PROVIDED_CHAIN_LIMIT,
-    SharedChain, WITNESS_LIMIT, WitnessWay, WitnessWays,
+    SharedChain, WITNESS_LIMIT, WayFact, WitnessWay, WitnessWays,
 };
 use heki_kb::ExecEffectKind;
 use std::collections::BTreeMap;
@@ -182,7 +182,7 @@ pub(crate) fn ways_at_call<'f>(
     tail: &'f [Arc<CallHop>],
 ) -> Vec<WayAtCall<'f>> {
     let own = needs_of(&site.guards);
-    let through_subclasses = (facts.provided_effects.as_ref()).is_some_and(|p| p.contains_key(&e));
+    let through_subclasses = facts.only_provided(WayFact::Exec(e));
     let ways = match facts.witness_ways.as_ref().and_then(|w| w.get(&e)) {
         Some(ways) if !through_subclasses => ways,
         _ => {

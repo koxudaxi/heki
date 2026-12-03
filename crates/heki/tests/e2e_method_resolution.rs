@@ -1692,7 +1692,7 @@ fn an_effect_through_self_and_a_plain_call_runs_for_every_receiver() {
 /// object such a construction hands its `__init__`; calling it or reading its property runs its
 /// class's implementations alone. A parameter, `cls(...)`, a factory's result, or an instance of
 /// the subclass may be one. The helpers handing the parameter on keep the question for their
-/// callers (`EffectSummary::provided_effects`), also where one subclass's override reaches
+/// callers (`EffectSummary::provided`), also where one subclass's override reaches
 /// another's on what it is handed (`Rack.put` on a factory's result).
 const EXACT_CORE: &str = r#"class Notes:
     def __init__(self):

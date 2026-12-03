@@ -1863,3 +1863,74 @@ fn mut112_follows_values_stored_at_constant_keys() {
         "`local_slot` changes `kwargs[\"headers\"]` in place, which is a new object on one path and the parameter `headers` on another"
     );
 }
+
+/// A base method is summarized once for every receiver, so `self.async_create_flow(data=data)`
+/// there reaches each subclass's override. A change of `data` that only another subclass's
+/// override makes does not reach a call through `super()` whose receiver cannot be that
+/// subclass, at the call or through a helper of the class. The receiver's own override, and a
+/// receiver of the base class, still change it.
+const FLOWS: &str = r#"class FlowManager:
+    async def async_init(self, handler, *, data=None):
+        return await self.async_create_flow(handler, data=data)
+
+    async def async_create_flow(self, handler, *, data=None):
+        return handler
+
+
+class MfaFlowManager(FlowManager):
+    async def async_create_flow(self, handler, *, data=None):
+        data.pop("code", None)
+        return handler
+
+
+class RepairsFlowManager(FlowManager):
+    async def async_init(self, handler, *, data=None):
+        data = data or {}
+        return await super().async_init(handler, data=data)
+
+    async def submit(self, handler, data=None):
+        data = data or {}
+        return await self.relay(handler, data)
+
+    async def relay(self, handler, data):
+        return await super().async_init(handler, data=data)
+
+
+class ChangingFlowManager(FlowManager):
+    async def async_create_flow(self, handler, *, data=None):
+        data["seen"] = True
+        return handler
+
+    async def async_init(self, handler, *, data=None):
+        data = data or {}
+        return await super().async_init(handler, data=data)
+
+    async def submit(self, handler, data=None):
+        data = data or {}
+        return await self.relay(handler, data)
+
+    async def relay(self, handler, data):
+        return await super().async_init(handler, data=data)
+
+
+async def any_manager(manager: FlowManager, data=None):
+    data = data or {}
+    return await manager.async_init(None, data=data)
+
+"#;
+
+#[test]
+fn mut112_a_change_only_another_subclass_makes_is_not_made_through_an_unrelated_receiver() {
+    let p = Project::new("mut112_subclass_overrides");
+    p.write("pkg/__init__.py", "").write("pkg/flows.py", FLOWS);
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    let path = "pkg/flows.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(path, 35, "ChangingFlowManager.async_init", "data"),
+            d(path, 39, "ChangingFlowManager.submit", "data"),
+            d(path, 47, "any_manager", "data"),
+        ]
+    );
+}
