@@ -12483,10 +12483,12 @@ fn threads_started_in_nested_scopes(n: usize) -> Project {
 
 /// The scope holding the starts of the threads that reach each function only moves outward,
 /// so each helper of the chain is walked once per scope it takes, not once per start; the
-/// clear made before every start is not reported.
+/// instructions holding the starts are found in one pass over the function's instructions, which
+/// at this size takes more steps than the smallest the comparison checks; the clear made before
+/// every start is not reported.
 #[test]
 fn threads_started_in_many_nested_scopes_walk_their_callees_once_per_scope() {
-    let found = check_linear(1_000, threads_started_in_nested_scopes);
+    let found = check_linear(2_000, threads_started_in_nested_scopes);
     let reported: Vec<&Value> = found
         .iter()
         .filter(|d| d["rule_code"] == "EFF117")

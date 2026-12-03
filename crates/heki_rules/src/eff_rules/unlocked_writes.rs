@@ -28,11 +28,12 @@ use heki_effect::guarded::{
     self, AfterStarts, LockKey, LockPoints, StateKey, StateWrite, WriteKind,
 };
 use heki_effect::{
-    Asker, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, anchors_call_site, code_kind, ownership,
+    Asker, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, UnawaitedHandoff, anchors_call_site,
+    code_kind, ownership,
 };
 use heki_env::TestFiles;
 use heki_ir::walk::{Budget, Closure, FnShape, Join};
-use heki_ir::{Inst, InstKind, IrFunction, VarId};
+use heki_ir::{BlockId, Inst, InstKind, IrFunction, VarId};
 use heki_kb::RunsOn;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -721,26 +722,48 @@ fn after_starts_of(
     f: &IrFunction,
 ) -> Option<AfterStarts> {
     let file = cx.index.files.get(&unit.input.path)?;
-    let handoffs = (file.unawaited_handoffs())
+    let handoffs: Vec<&UnawaitedHandoff> = (file.unawaited_handoffs())
         .filter(|(scope, _)| encloses(key, scope))
         .flat_map(|(_, handoffs)| handoffs)
-        .filter(|h| h.runs_on == Some(RunsOn::Thread));
-    // The instructions holding each handoff; unknown when none holds one.
-    let starts: Vec<Vec<_>> = (handoffs.map(|h| {
-        let holding: Vec<_> = (f.blocks.iter())
-            .flat_map(|b| {
-                (b.insts.iter().enumerate())
-                    .filter(|(_, inst)| {
-                        inst.span.start <= h.span.start && h.span.end <= inst.span.end
-                    })
-                    .map(move |(i, _)| (b.id, i))
-            })
-            .collect();
-        (!holding.is_empty()).then_some(holding)
-    }))
-    .collect::<Option<_>>()?;
-    let starts: Vec<_> = starts.into_iter().flatten().collect();
-    Some(AfterStarts::of(&FnShape::new(f), &starts))
+        .filter(|h| h.runs_on == Some(RunsOn::Thread))
+        .collect();
+    let steps = Budget::unmetered("eff_rules::unlocked_writes::after_starts_of");
+    let holding = instructions_holding(f, &handoffs, &steps);
+    // The starts are unknown when a handoff is in no instruction.
+    if holding.iter().any(Vec::is_empty) {
+        return None;
+    }
+    Some(AfterStarts::of(&FnShape::new(f), &holding.concat()))
+}
+
+/// The instructions of `f` holding each handoff, in the order of `handoffs`, each list in the
+/// order of the instructions: one pass over the instructions, which look up the handoffs that
+/// start inside them.
+fn instructions_holding(
+    f: &IrFunction,
+    handoffs: &[&UnawaitedHandoff],
+    steps: &Budget,
+) -> Vec<Vec<(BlockId, usize)>> {
+    let mut by_start: Vec<usize> = (0..handoffs.len()).collect();
+    by_start.sort_by_key(|&h| handoffs[h].span.start);
+    let mut holding = vec![Vec::new(); handoffs.len()];
+    for b in &f.blocks {
+        for (i, inst) in b.insts.iter().enumerate() {
+            steps.take(1);
+            let first = by_start.partition_point(|&h| handoffs[h].span.start < inst.span.start);
+            for &h in &by_start[first..] {
+                let span = handoffs[h].span;
+                if inst.span.end < span.start {
+                    break;
+                }
+                steps.take(1);
+                if span.end <= inst.span.end {
+                    holding[h].push((b.id, i));
+                }
+            }
+        }
+    }
+    holding
 }
 
 /// Whether `f` reads, stores, or deletes an attribute or a global under one of `names`: only
