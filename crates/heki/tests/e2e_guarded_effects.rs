@@ -595,12 +595,14 @@ fn cached_functions_run_once_per_key() {
 /// made on every call, a memo that never stores, stores on some paths only or under another
 /// key, one the function empties or rebinds before the lookup, a scan left by `break`, whose
 /// body never returns, returns without comparing the key, skips the comparison, compares an
-/// item heki cannot tell the added element has, or adds an element under another key, and a
+/// item heki cannot tell the added element has (a dict, or a tuple whose starred item shifts the
+/// indexes), or adds an element under another key, and a
 /// loop that empties, deletes from or rebinds the container or
 /// unsets a lazily set attribute, also through a copy of it, and a loop that empties a
 /// container heki cannot tell apart from the memo's (a parameter), also for a memo the function
 /// keeps itself in the loop, a pool a module global holds, and a cached method. A literal key
-/// is the same key on every call, a bytes literal is not known to be. A memo in a container of an
+/// is the same key on every call, also where the miss imports what it makes the client with, a
+/// bytes literal is not known to be. A memo in a container of an
 /// object the function constructs keeps nothing past the call. A lazy attribute of an object a
 /// call returns, set from another call, is kept until a loop unsets it. A loop that empties another
 /// attribute's container or one it constructs, unsets an attribute of another parameter's
@@ -662,6 +664,7 @@ class Pool:
         self._hosts = []
         self._clients = []
         self._rows = []
+        self._tagged = []
 
     def by_in(self, key):
         if key in self._sessions:
@@ -778,6 +781,14 @@ class Pool:
         self._rows.append(row)
         return row
 
+    def scan_spread(self, key, *tags):
+        for entry in self._tagged:
+            if entry[1] == key:
+                return entry[2]
+        session = requests.Session()
+        self._tagged.append((*tags, key, session))
+        return session
+
     def by_setdefault(self, key):
         return self._sessions.setdefault(key, requests.Session())
 
@@ -825,6 +836,22 @@ class Pool:
         if "main" not in self._sessions:
             self._sessions["main"] = requests.Session()
         return self._sessions["main"]
+
+    def by_literal_imported(self):
+        if "imported" not in self._sessions:
+            from requests import Session
+            from requests.adapters import HTTPAdapter
+            session = Session()
+            session.mount("https://", HTTPAdapter())
+            self._sessions["imported"] = session
+        return self._sessions["imported"]
+
+    def fetch_all(self, urls):
+        try:
+            for url in urls:
+                self.by_literal_imported().get(url)
+        except requests.RequestException as e:
+            print(e)
 
     def by_bytes(self):
         if b"main" not in self._sessions:
@@ -928,6 +955,7 @@ def made_again(pool: Pool, urls):
         pool.scan_other_return("api").get(url)  # EFF102
         pool.scan_skips("api").get(url)  # EFF102
         pool.scan_rows("api")  # EFF102
+        pool.scan_spread("api").get(url)  # EFF102
         Pool().by_in("api").get(url)  # EFF102
 
 
@@ -1033,7 +1061,8 @@ fn keyed_lazy_initialization_runs_once_per_key() {
 /// A local variable a loop carries, made only while it is unset (`if conn is None: conn =
 /// connect()`, `conn = conn or connect()`, also a parameter's default), and a call only a
 /// first-iteration flag lets run (`if first: ...; first = False`, `if not seen:`), run once
-/// per run of the loop, as does a loop around both loops that keeps the variable. A module
+/// per run of the loop, as does a loop around both loops that keeps the variable, and a loop
+/// that also empties a container (only its own stores drop a local variable). A module
 /// global set the same way (`global _session`) is set once per process, for every caller.
 /// Reported: a variable reset in the loop (also by a handler), or set there to a value the
 /// branch does not compute (`prev = row`, which may be `None`), a branch that does not always
@@ -1086,6 +1115,15 @@ def lazy_outer_kept(groups):
             if s is None:
                 s = requests.Session()
             s.get(u)
+
+
+def lazy_beside_drop(urls, cache: dict):
+    s = None
+    for u in urls:
+        if s is None:
+            s = requests.Session()
+        s.get(u)
+        cache.clear()
 
 
 def lazy_marker(cur: sqlite3.Cursor, ids):
