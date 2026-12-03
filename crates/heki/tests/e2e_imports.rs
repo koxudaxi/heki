@@ -190,9 +190,9 @@ fn app() -> Project {
 fn import_sites_say_what_they_load_and_when_they_run() {
     let p = app();
     let (code, report, err) = imports(&p, "*", &[]);
-    // `app/broken.py` cannot be parsed.
-    assert_eq!(code, 2, "{err}");
-    assert!(err.contains("app/broken.py"), "{err}");
+    // `app/broken.py` cannot be parsed: its report names it, and the others are reported.
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("app/broken.py:1:"), "{err}");
     assert_eq!(
         sites(&report, "app.util"),
         strings(&[
@@ -306,7 +306,7 @@ fn import_sites_say_what_they_load_and_when_they_run() {
 fn the_text_report_lists_each_site_and_what_the_module_loads() {
     let p = app();
     let (code, out, _) = p.heki(&["inspect", "--imports", "app.[bch]*", "."]);
-    assert_eq!(code, 2);
+    assert_eq!(code, 0);
     assert_eq!(
         out,
         "\

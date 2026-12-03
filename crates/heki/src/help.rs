@@ -155,7 +155,10 @@ pub(crate) const RULE: LongHelp = LongHelp {
 
 pub(crate) const SNAPSHOT: LongHelp = LongHelp {
     reference: Some(Docs::CliSnapshot),
-    exit_codes: &[(0, "the snapshot is printed or written"), UNPARSED_ERROR_EXIT],
+    exit_codes: &[
+        (0, "the snapshot is printed or written"),
+        UNPARSED_ERROR_EXIT,
+    ],
     examples: &[(
         "heki snapshot --write",
         "save the summaries `MUT103` compares with",
