@@ -12,7 +12,7 @@
 use crate::library_types::view::LibraryTypes;
 use crate::resolver::{split_top_level, subscript};
 use crate::types::{Args, Elem, Generic, Obj, Ty, generic, generic_args};
-use heki_kb::{StubCall, StubKind, StubLayers};
+use heki_kb::{StubCall, StubKind, StubLayers, TypeOrigin};
 
 /// Whether a subscript's index is a slice, which chooses among the overloads of `__getitem__`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +185,15 @@ fn binding<'r>(
     }
 }
 
+/// `ty` as the row of `origin` gives it: a row the Python environment holds marks every
+/// instance in it [`Obj::unlocked`].
+fn of_origin(ty: Option<Ty>, origin: TypeOrigin<'_>) -> Option<Ty> {
+    match origin {
+        TypeOrigin::Configured => ty.map(|t| t.unlocked()),
+        TypeOrigin::Stdlib | TypeOrigin::Bundled(_) => ty,
+    }
+}
+
 /// What calling the library function `fqn` by name returns, or the class or static method
 /// `fqn` names on its class (`datetime.datetime.now`), `Self` being an instance of that class.
 /// An instance method is typed only with its receiver ([`method_result`]).
@@ -196,7 +205,10 @@ pub(crate) fn function_result(stubs: &LibraryTypes<'_>, fqn: &str) -> Option<Ty>
             self_ty: None,
             params: Vec::new(),
         };
-        return result(call, &unbound, Overloads::Every);
+        return of_origin(
+            result(call, &unbound, Overloads::Every),
+            stubs.origin_of(fqn),
+        );
     }
     let (class, name) = fqn.rsplit_once('.')?;
     let member = stubs.method(class, name)?;
@@ -204,10 +216,13 @@ pub(crate) fn function_result(stubs: &LibraryTypes<'_>, fqn: &str) -> Option<Ty>
         return None;
     }
     let instance = Ty::inst(class);
-    result(
-        member.found,
-        &binding(stubs, class, &instance, None, member.base),
-        Overloads::Every,
+    of_origin(
+        result(
+            member.found,
+            &binding(stubs, class, &instance, None, member.base),
+            Overloads::Every,
+        ),
+        member.origin,
     )
 }
 
@@ -228,10 +243,13 @@ pub(crate) fn method_result(
     if !on_instance && member.found.kind != StubKind::OnClass {
         return None;
     }
-    result(
-        member.found,
-        &binding(stubs, class, recv, view, member.base),
-        chosen,
+    of_origin(
+        result(
+            member.found,
+            &binding(stubs, class, recv, view, member.base),
+            chosen,
+        ),
+        member.origin,
     )
 }
 
@@ -252,7 +270,8 @@ pub(crate) fn module_variable(stubs: &LibraryTypes<'_>, fqn: &str) -> Option<Obj
         self_ty: None,
         params: Vec::new(),
     };
-    match unbound.decode(stubs.variable(fqn)?)? {
+    let declared = unbound.decode(stubs.variable(fqn)?);
+    match of_origin(declared, stubs.origin_of(fqn))? {
         Ty::Inst(o) => Some(o),
         _ => None,
     }
@@ -267,7 +286,8 @@ pub(crate) fn attribute_result(
     recv: &Ty,
 ) -> Option<Ty> {
     let member = stubs.attribute(class, attr)?;
-    binding(stubs, class, recv, None, member.base).decode(member.found)
+    let read = binding(stubs, class, recv, None, member.base).decode(member.found);
+    of_origin(read, member.origin)
 }
 
 #[cfg(test)]
@@ -294,10 +314,12 @@ mod tests {
                 Obj {
                     class: "builtins.int".into(),
                     args: Args::None,
+                    unlocked: false,
                 },
                 Obj {
                     class: "builtins.str".into(),
                     args: Args::None,
+                    unlocked: false,
                 },
             ])
         );
@@ -318,6 +340,7 @@ mod tests {
         let odd_pairs = Obj {
             class: "typing.ItemsView".into(),
             args: Args::items(inst("builtins.str")),
+            unlocked: false,
         };
         assert!(params(&odd_pairs).is_empty());
         let counter = unbound()

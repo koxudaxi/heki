@@ -3,6 +3,8 @@
 //! tables ([`StubTable`]: a bundled library's, else the standard library's) for every other
 //! name. Each row is answered with its origin ([`TypeOrigin`]).
 
+use std::cell::Cell;
+
 use heki_kb::{EffectiveEcosystemKb, EnvironmentRows, StubLayers, StubRows, StubTable, TypeOrigin};
 
 #[derive(Debug, Clone, Copy)]
@@ -10,6 +12,8 @@ pub struct LibraryTypes<'k> {
     embedded: &'k StubTable,
     read: Option<&'k dyn EnvironmentRows>,
     catalog: &'k EffectiveEcosystemKb,
+    /// Set when the environment answers a lookup ([`Self::recording`]).
+    used: Option<&'k Cell<bool>>,
 }
 
 impl<'k> LibraryTypes<'k> {
@@ -19,6 +23,7 @@ impl<'k> LibraryTypes<'k> {
             embedded: kb.stubs(),
             read: kb.environment.as_deref(),
             catalog: kb,
+            used: None,
         }
     }
 
@@ -33,6 +38,27 @@ impl<'k> LibraryTypes<'k> {
 
     pub fn ecosystem(&self) -> &'k EffectiveEcosystemKb {
         self.catalog
+    }
+
+    /// These layers, setting `used` whenever the environment's rows answer a lookup: every
+    /// answer that rests on them, whatever value carries it on, passes [`StubLayers::layer`].
+    pub(crate) fn recording(self, used: &'k Cell<bool>) -> LibraryTypes<'k> {
+        LibraryTypes {
+            used: Some(used),
+            ..self
+        }
+    }
+
+    /// Whether the environment's rows answer for any name here.
+    pub(crate) fn reads_environment(&self) -> bool {
+        self.read.is_some()
+    }
+
+    /// Tells the recorder ([`Self::recording`]) that an answer rests on the environment's rows.
+    pub(crate) fn note_environment_use(&self) {
+        if let Some(used) = self.used {
+            used.set(true);
+        }
     }
 }
 
@@ -64,7 +90,10 @@ impl StubLayers for LibraryTypes<'_> {
             .filter(|_| stopped(self.catalog, top).is_none())
             .and_then(|read| read.rows(top));
         match read {
-            Some(rows) => (rows.rows(), TypeOrigin::Configured),
+            Some(rows) => {
+                self.note_environment_use();
+                (rows.rows(), TypeOrigin::Configured)
+            }
             None => self.embedded.layer(name),
         }
     }
@@ -106,7 +135,7 @@ mod tests {
             "C\tcfg.Store\tbuiltins.dict[builtins.str, builtins.int]\n",
             "F\tcfg.Store.flush\tm\tbuiltins.int\n",
             "F\tdateutil.parser.parse\tf\tbuiltins.str\n",
-            "F\tjson.loads\tf\tbuiltins.int\n",
+            "F\tjson.dumps\tf\tbuiltins.int\n",
         )));
         assert!(read.reads().is_empty());
         kb.environment = Some(std::sync::Arc::new(read));
@@ -119,7 +148,7 @@ mod tests {
         // Rows read for a bundled namespace answer for all of it.
         assert!(types.function("dateutil.parser.isoparse").is_none());
         // A standard-library name is never answered by an environment.
-        assert_eq!(types.layer("json.loads").1, TypeOrigin::Stdlib);
+        assert_eq!(types.layer("json.dumps").1, TypeOrigin::Stdlib);
         let script = LibraryTypes::of_module(&kb, "# /// script\n# ///\n");
         assert!(matches!(
             script.layer("dateutil.parser.isoparse").1,
@@ -128,5 +157,17 @@ mod tests {
         assert_eq!(script.layer("os.getcwd").1, TypeOrigin::Stdlib);
         let module = LibraryTypes::of_module(&kb, "import cfg\n");
         assert_eq!(module.layer("cfg.Store").1, TypeOrigin::Configured);
+        // Only a lookup the environment answers is recorded, whichever lookup makes it.
+        let used = Cell::new(false);
+        let recorded = module.recording(&used);
+        // The embedded standard library answers it (`builtins.str`), not the rows read.
+        assert!(
+            recorded
+                .function("json.dumps")
+                .is_some_and(|call| call.results().eq(["builtins.str"]))
+        );
+        assert!(!used.get());
+        assert!(recorded.declares("cfg.Store", "flush"));
+        assert!(used.get());
     }
 }

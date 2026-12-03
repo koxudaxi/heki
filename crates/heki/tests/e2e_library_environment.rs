@@ -917,3 +917,258 @@ fn declarations_that_give_no_rows_still_replace_the_bundled_stubs() {
         "a stub package that does not parse"
     );
 }
+
+/// A package of the environment whose functions, methods, attributes, and properties give a
+/// `subprocess.Popen`, whose `wait` the catalog says blocks.
+const PROCESSES: &str = "import subprocess\n\ndef proc() -> subprocess.Popen[bytes]: ...\n\nasync def started() -> subprocess.Popen[bytes]: ...\n\nclass Pool:\n    def acquire(self) -> subprocess.Popen[bytes]: ...\n    child: subprocess.Popen[bytes]\n    @property\n    def current(self) -> subprocess.Popen[bytes]: ...\n\ndef pool() -> Pool: ...\n";
+
+/// Each way a type reaches a call: directly, returned by a project function, held by an
+/// attribute set in `__init__`, given by a method, an attribute, or a property of a class the
+/// package declares, and through a helper the coroutine calls. `NAME` is the call giving the
+/// process.
+const WAITS: &str = "import envlib\n\n\nasync def direct() -> None:\n    NAME.wait()\n\n\ndef helper():\n    return NAME\n\n\nasync def returned() -> None:\n    helper().wait()\n\n\nclass Holder:\n    def __init__(self) -> None:\n        self.child = NAME\n\n    async def attribute(self) -> None:\n        self.child.wait()\n\n\ndef waits() -> None:\n    NAME.wait()\n\n\nasync def chain() -> None:\n    waits()\n";
+
+/// A report's line, certainty, and `(premise, cause)` of each open premise.
+type Opened = (u64, String, Vec<(String, String)>);
+
+/// The [`Opened`] of each `EFF101` report of `heki dump-open-premises` in `p`.
+fn open_premises(p: &Project) -> Vec<Opened> {
+    open_premises_of(p, "EFF101")
+}
+
+/// The [`Opened`] of each report of `rule` of `heki dump-open-premises` in `p`.
+fn open_premises_of(p: &Project, rule: &str) -> Vec<Opened> {
+    let (code, out, err) = run_in(p, &["dump-open-premises", "--select", rule, "."], &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let mut found: Vec<_> = (out["reports"].as_array().unwrap().iter())
+        .map(|r| {
+            let open = (r["open_premises"].as_array().unwrap().iter())
+                .map(|o| {
+                    let text = |key: &str| o[key].as_str().unwrap().to_owned();
+                    (text("premise"), text("cause"))
+                })
+                .collect();
+            let certainty = r["certainty"].as_str().unwrap().to_owned();
+            (r["line"].as_u64().unwrap(), certainty, open)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn heuristic_by_the_environment(lines: &[u64]) -> Vec<Opened> {
+    let unlocked = vec![(
+        "Every implementation".to_owned(),
+        "unlocked-library-type".to_owned(),
+    )];
+    (lines.iter())
+        .map(|line| (*line, "heuristic".to_owned(), unlocked.clone()))
+        .collect()
+}
+
+fn exact(lines: &[u64]) -> Vec<Opened> {
+    (lines.iter())
+        .map(|line| (*line, "exact".to_owned(), Vec::new()))
+        .collect()
+}
+
+/// The exit code of `heki check --select EFF101` in `p`.
+fn check_code(p: &Project) -> i32 {
+    let (code, out, err) = run_in(p, &["check", "--select", "EFF101"], &[]);
+    assert!(code == 0 || code == 1, "{out}{err}");
+    code
+}
+
+/// Calls on what a class of the package gives (a method's result, an attribute, a property)
+/// and on what awaiting a coroutine function of the package gives.
+const POOLED: &str = "\n\nasync def method() -> None:\n    envlib.pool().acquire().wait()\n\n\nasync def read() -> None:\n    envlib.pool().child.wait()\n\n\nasync def property() -> None:\n    envlib.pool().current.wait()\n\n\nasync def awaited() -> None:\n    (await envlib.started()).wait()\n";
+
+/// The lines of the reported calls of [`WAITS`], then of [`POOLED`] after it.
+const WAITS_REPORTED: [u64; 4] = [5, 13, 21, 29];
+const POOLED_REPORTED: [u64; 4] = [33, 37, 41, 45];
+
+#[test]
+fn reports_through_types_the_environment_declares_are_heuristic() {
+    let p = project("env_rows_unlocked", OPT_IN);
+    venv(&p, ".venv", "");
+    let waits = WAITS.replace("NAME", "envlib.proc()");
+    p.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), PROCESSES)
+        .write("app.py", &format!("{waits}{POOLED}"));
+    let mut lines = WAITS_REPORTED.to_vec();
+    lines.extend(POOLED_REPORTED);
+    assert_eq!(open_premises(&p), heuristic_by_the_environment(&lines));
+    assert_eq!(check_code(&p), 0);
+}
+
+#[test]
+fn the_same_calls_through_bundled_stubs_stay_exact() {
+    let p = project("env_rows_bundled_exact", OPT_IN);
+    venv(&p, ".venv", "");
+    // The bundled `pexpect` stubs type `PopenSpawn.proc` as a `subprocess.Popen`. The calls on
+    // what the environment's package gives stay heuristic beside them.
+    let waits = (WAITS.replace("import envlib", "import envlib, pexpect.popen_spawn"))
+        .replace("NAME", "pexpect.popen_spawn.PopenSpawn(\"x\").proc");
+    p.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), PROCESSES)
+        .write("app.py", &format!("{waits}{POOLED}"));
+    // `helper()` returning the bundled attribute is not typed, so line 13 has no report.
+    let mut expected = exact(&[5, 21, 29]);
+    expected.extend(heuristic_by_the_environment(&POOLED_REPORTED));
+    assert_eq!(open_premises(&p), expected);
+    assert_eq!(check_code(&p), 1);
+}
+
+#[test]
+fn a_join_with_a_type_the_environment_declares_stays_heuristic() {
+    let p = project("env_rows_joined", OPT_IN);
+    venv(&p, ".venv", "");
+    p.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), PROCESSES)
+        .write(
+            "app.py",
+            "import subprocess\n\nimport envlib\n\n\nasync def environment_first(flag: bool) -> None:\n    p = envlib.proc() if flag else subprocess.Popen([\"x\"])\n    p.wait()\n\n\nasync def environment_last(flag: bool) -> None:\n    p = subprocess.Popen([\"x\"]) if flag else envlib.proc()\n    p.wait()\n\n\nasync def known(flag: bool) -> None:\n    p = subprocess.Popen([\"a\"]) if flag else subprocess.Popen([\"x\"])\n    p.wait()\n",
+        );
+    let mut expected = heuristic_by_the_environment(&[8, 13]);
+    expected.extend(exact(&[18]));
+    assert_eq!(open_premises(&p), expected);
+}
+
+/// [`PROCESSES`] with module variables: a process, and a path whose `open` touches the file
+/// system.
+const VARIABLES: &str =
+    "\nchild: subprocess.Popen[bytes]\n\nimport pathlib\n\npath: pathlib.Path\n";
+
+/// Calls whose receiver or callable carries no instance from the declaration to the call: a
+/// bound method held in a variable, a module variable the package declares (called on, held,
+/// or returned by a project function), a `functools.partial` of a method, a lambda, a module
+/// global, and a nested function's closure.
+const UNMARKED_VALUES: &str = "import functools\n\nimport envlib\n\n\nasync def held() -> None:\n    wait = envlib.proc().wait\n    wait()\n\n\nasync def variable() -> None:\n    envlib.child.wait()\n\n\nasync def held_variable() -> None:\n    wait = envlib.child.wait\n    wait()\n\n\ndef gives():\n    return envlib.child\n\n\nasync def returned_variable() -> None:\n    gives().wait()\n\n\nasync def partial() -> None:\n    functools.partial(envlib.proc().wait)()\n\n\nasync def lambda_call() -> None:\n    wait = lambda: envlib.child.wait()\n    wait()\n\n\nCHILD = envlib.child\n\n\nasync def global_variable() -> None:\n    CHILD.wait()\n\n\nasync def closure() -> None:\n    p = envlib.proc()\n\n    def inner() -> None:\n        p.wait()\n\n    inner()\n\n\nasync def opened() -> None:\n    envlib.path.open()\n";
+
+/// The lines of the `EFF101` reports of [`UNMARKED_VALUES`], and of its `EFF105` report.
+const UNMARKED_REPORTED: [u64; 8] = [8, 12, 17, 25, 29, 34, 41, 50];
+const OPENED_REPORTED: u64 = 54;
+
+/// Coroutines in the same module that use none of the environment's declarations.
+const KNOWN: &str = "\n\nimport subprocess\nimport time\n\n\nasync def known() -> None:\n    time.sleep(1)\n    subprocess.Popen([\"x\"]).wait()\n";
+
+#[test]
+fn every_value_the_environment_types_makes_its_reports_heuristic() {
+    let p = project("env_rows_unmarked_values", OPT_IN);
+    venv(&p, ".venv", "");
+    p.write(
+        &format!(".venv/{SITE}/envlib/__init__.pyi"),
+        &format!("{PROCESSES}{VARIABLES}"),
+    )
+    .write("app.py", UNMARKED_VALUES);
+    let expected = heuristic_by_the_environment(&UNMARKED_REPORTED);
+    assert_eq!(open_premises(&p), expected);
+    assert_eq!(
+        open_premises_of(&p, "EFF105"),
+        heuristic_by_the_environment(&[OPENED_REPORTED])
+    );
+    let (code, out, err) = run_in(&p, &["check", "--select", "EFF101,EFF105"], &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    // A coroutine beside them that uses no declaration of the environment keeps its exact
+    // reports.
+    p.write("app.py", &format!("{UNMARKED_VALUES}{KNOWN}"));
+    let mut expected = expected;
+    expected.extend(exact(&[62, 63]));
+    assert_eq!(open_premises(&p), expected);
+    assert_eq!(check_code(&p), 1);
+}
+
+/// A package of the environment giving a list, and a `sqlite3.Cursor`, whose rows are a query's.
+const CONTAINERS: &str =
+    "import sqlite3\n\ndef make() -> list[int]: ...\n\ndef cursor() -> sqlite3.Cursor: ...\n";
+
+const SHAPES_HEADER: &str = "import sqlite3\n\nimport numpy as np\n\nimport envlib\n";
+
+/// A sorted copy nothing holds (`MUT119`), an array grown in a loop over the rows of a query
+/// (`DATA101`), and a list rebuilt in that loop (`OPT101`): `LIST` is the list copied, `ROWS`
+/// the rows. Each shape is reported exact when the standard library gives both.
+const SHAPES: &str = "\n\ndef copied() -> None:\n    LIST.copy().sort()\n\n\ndef grown():\n    arr = np.array([])\n    for _row in ROWS:\n        arr = np.append(arr, 1)\n    return arr\n\n\ndef rebuilt():\n    acc = []\n    for row in ROWS:\n        acc = acc + [row]\n    return acc\n";
+
+/// [`SHAPES`] over what the environment's package gives, then over the standard library under
+/// other names.
+fn shapes_through(environment: bool) -> String {
+    let (list, rows) = if environment {
+        ("envlib.make()", "envlib.cursor().fetchall()")
+    } else {
+        (
+            "sqlite3.connect(\"x\").cursor().fetchall()",
+            "sqlite3.connect(\"x\").cursor().fetchall()",
+        )
+    };
+    let shapes = SHAPES.replace("LIST", list).replace("ROWS", rows);
+    if environment {
+        shapes
+    } else {
+        shapes.replace("def ", "def known_")
+    }
+}
+
+/// The lines of the reports of [`SHAPES`] over the environment (`MUT119`, `DATA101`, `OPT101`),
+/// and of the copy over the standard library after it.
+const SHAPES_REPORTED: [u64; 3] = [9, 15, 22];
+const KNOWN_REPORTED: [u64; 3] = [27, 33, 40];
+
+fn shapes_project(name: &str) -> Project {
+    let p = project(name, OPT_IN);
+    venv(&p, ".venv", "");
+    p.write(&format!(".venv/{SITE}/envlib/__init__.pyi"), CONTAINERS);
+    p
+}
+
+#[test]
+fn reports_of_every_rule_resting_on_the_environment_are_heuristic() {
+    let p = shapes_project("env_rows_every_rule");
+    let known = shapes_through(false);
+    p.write(
+        "app.py",
+        &format!("{SHAPES_HEADER}{}{known}", shapes_through(true)),
+    );
+    let [copied, grown, rebuilt] = SHAPES_REPORTED;
+    let [known_copied, known_grown, known_rebuilt] = KNOWN_REPORTED;
+    let mut expected = heuristic_by_the_environment(&[copied]);
+    expected.extend(exact(&[known_copied]));
+    assert_eq!(open_premises_of(&p, "MUT119"), expected);
+    // The update's catalog call is not established in a function resting on the environment.
+    let catalog_call = ("Reallocates".to_owned(), "not-the-catalog-call".to_owned());
+    let mut expected = heuristic_by_the_environment(&[grown]);
+    expected[0].2.insert(0, catalog_call);
+    expected.extend(exact(&[known_grown]));
+    assert_eq!(open_premises_of(&p, "DATA101"), expected);
+    let mut expected = heuristic_by_the_environment(&[rebuilt]);
+    expected.extend(exact(&[known_rebuilt]));
+    assert_eq!(open_premises_of(&p, "OPT101"), expected);
+    let (code, out, err) = run_in(&p, &["check", "--select", "MUT119,DATA101,OPT101"], &[]);
+    assert_eq!(
+        code, 1,
+        "the standard library's reports fail the run\n{out}{err}"
+    );
+    p.write(
+        "app.py",
+        &format!("{SHAPES_HEADER}{}", shapes_through(true)),
+    );
+    let (code, out, err) = run_in(&p, &["check", "--select", "MUT119,DATA101,OPT101"], &[]);
+    assert_eq!(code, 0, "{out}{err}");
+}
+
+#[test]
+fn a_rewrite_in_a_function_resting_on_the_environment_is_not_applied_by_default() {
+    let p = shapes_project("env_rows_no_default_fix");
+    let source = format!("{SHAPES_HEADER}{}", shapes_through(true));
+    p.write("app.py", &source);
+    let fix = ["check", "--select", "OPT101", "--fix"];
+    let (code, out, err) = run_in(&p, &fix, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(p.read("app.py"), source);
+    let (_, out, _) = run_in(&p, &["check", "--select", "OPT101"], &[]);
+    assert!(out.contains("[proven safe; rewrite it by hand]"), "{out}");
+    // The same rewrite over the standard library is applied.
+    let known = shapes_through(false);
+    p.write("app.py", &format!("{source}{known}"));
+    let (code, out, err) = run_in(&p, &fix, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let fixed = known.replace("acc = acc + [row]", "acc.append(row)");
+    assert_eq!(p.read("app.py"), format!("{source}{fixed}"));
+}

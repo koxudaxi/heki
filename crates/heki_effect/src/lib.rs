@@ -1634,6 +1634,13 @@ pub struct EffectSummary {
     /// `resolver::CHA_CANDIDATE_LIMIT` candidates, or the function has an A1 hazard (`eval`,
     /// `exec`, `locals()`, frame introspection, a body too large to model).
     pub unknown_calls: bool,
+    /// The function's analysis, or that of a project function it calls (propagated), rests on
+    /// declarations of the Python environment (`heki_kb::TypeOrigin::Configured`): a lookup
+    /// the environment answered, or a value of a type it gave. Nothing pins those declarations
+    /// yet, so a report resting on the function's calls is not exact
+    /// (`callgraph::MustGap::UnlockedLibraryType`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub environment_types: bool,
     /// The module globals and closure cells the function changes; `None` for the many
     /// functions that change none and whose nested functions capture no new container. Shared:
     /// a final summary holds its local summary's facts until propagation changes them.
@@ -3100,6 +3107,11 @@ pub struct CallSite {
     /// the call's: the bodies it runs there are its targets'. A comprehension in a frame of its
     /// own (`__comp_<id>`) and a generator expression run the code written there.
     pub complete: bool,
+    /// The targets would be every implementation the call can run, but the call was resolved
+    /// through a declaration of the Python environment (`heki_kb::TypeOrigin::Configured`),
+    /// which nothing pins: [`Self::complete`] is false for that alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlocked: bool,
     /// Whether the caller has made the call whenever it returns normally (computed when an
     /// enabled rule reads [`EffectSummary::must_exec`]).
     pub on_every_return: OnEveryReturn,

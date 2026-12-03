@@ -135,6 +135,7 @@ fn chain_open_premises(
                 MustGap::NeverReturns => (&premises::NEVER_RETURNS, None),
                 MustGap::NotOnEveryReturn => (&premises::NOT_MADE_ON_EVERY_RETURN, None),
                 MustGap::IncompleteTargets => (&premises::INCOMPLETE_TARGETS, None),
+                MustGap::UnlockedLibraryType => (&premises::UNLOCKED_LIBRARY_TYPE, None),
                 MustGap::NotRunAtCall(target) => (&premises::NOT_RUN_AT_THE_CALL, target.as_ref()),
                 MustGap::Decorated(target) => (&premises::DECORATED, Some(target)),
                 MustGap::DefinedTwice(target) => (&premises::DEFINED_TWICE, Some(target)),

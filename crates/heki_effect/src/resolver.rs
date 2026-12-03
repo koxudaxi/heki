@@ -7850,6 +7850,7 @@ impl ProjectDecls {
         let instance = |k: &BuiltinKind| crate::types::Obj {
             class: format!("builtins.{}", k.name()),
             args: Args::None,
+            unlocked: false,
         };
         keeps_bound_values
             .then(|| Ty::of_members(kinds.iter().map(instance)))
@@ -8160,7 +8161,11 @@ impl ProjectDecls {
                 }
                 args => args.map_elems(|t| self.declared_ty_with(t, names)),
             };
-            Some(crate::types::Obj { class, args })
+            Some(crate::types::Obj {
+                class,
+                args,
+                unlocked: o.unlocked,
+            })
         };
         let members = ty.members();
         if let [o] = members
@@ -14214,6 +14219,26 @@ impl<'a> TypeCtx<'a> {
 
     pub fn with_layer1(self, layer1: Option<&'a EffectiveSoundnessKb>) -> Self {
         Self { layer1, ..self }
+    }
+
+    /// This context with `used` set whenever an answer rests on the Python environment's
+    /// declarations ([`LibraryTypes::recording`]).
+    pub(crate) fn recording_environment(self, used: &'a std::cell::Cell<bool>) -> Self {
+        Self {
+            library: self.library.recording(used),
+            ..self
+        }
+    }
+
+    /// Starts the analysis of another function of the module: in a module that takes the
+    /// environment, the answers kept for other functions are forgotten, so that each lookup an
+    /// answer of this function rests on is made again, under this function's recording.
+    pub(crate) fn start_function(&self) {
+        if self.library.reads_environment() {
+            self.scopes.forget();
+            self.fixture_joins.borrow_mut().clear();
+            self.fixture_renames.borrow_mut().clear();
+        }
     }
 
     /// The module's bindings ([`heki_ir::ModuleBindings`]).

@@ -6850,6 +6850,20 @@ and neither does a module `N.py` alone, from which heki reads no declarations. A
 adds a directory modules are found in changes the environment itself, and so the stored result
 taken ([The cache](https://heki.koxudaxi.dev/configuration/#the-cache)).
 
+A report that rests on what the environment declares is heuristic: nothing pins those
+declarations, and where the environment holds another release of the package, the call may run
+other code. This holds for a call on a value a declaration of the environment typed, and on what is
+read, called, iterated, or awaited from such a value, also through a function that returns it
+or an attribute or module variable that holds it, in any file. heki records this per function: a
+function whose analysis reads a declaration of the environment, or a value it typed, rests on the
+environment, and so does every function calling it. No call such a function makes is established,
+and every report made in it is heuristic, whatever its rule. Such a report records the premise
+"Every implementation" as open with the cause `unlocked-library-type`
+(`heki dump-open-premises`), does not fail a default `heki check`, and offers no fix that
+`heki check --fix` applies by default: an `OPT` rewrite there is left to the author. A lock that pins
+the environment's declarations is planned. The standard library's declarations and the bundled
+stubs keep their reports exact.
+
 ## Ecosystem knowledge: `[[tool.heki.ecosystem]]`
 
 heki ships a catalog of blocking, async-safe, and offloading APIs of the standard library and
@@ -8614,8 +8628,14 @@ trip count the data does not decide (the code fixes or caps it, or the loop's it
 parameter, the rows of a query, the lines of a file, or the entries of a directory), an `OPT113`
 join whose rule page premises do not all hold, or
 an `EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `MUT110`, `MUT114`, or
-`MUT119` report whose rule page premises are not all established. Only exact reports are shown by
-default, and only those of the exact rules that are not opt-in.
+`MUT119` report whose rule page premises are not all established. A call heki resolved through a
+declaration of the project's Python environment
+([Library types](https://heki.koxudaxi.dev/configuration/#library-types-toolhekilibrary-types)) does not establish its
+targets: nothing pins the declaration, so a report resting on the call is heuristic. The same
+holds for every report, of any rule, made in a function whose analysis reads such a declaration,
+or that calls a project function that does: `heki check --fix` applies no `OPT` rewrite there by
+default. By default heki shows the exact reports of the exact rules that are
+not opt-in, and every violation of a declared contract, the heuristic ones included.
 
 - A heuristic rule runs when `select` or `extend-select` names its code or name. With
   `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by
@@ -8786,6 +8806,8 @@ Exact claims hold in every run consistent with eight assumptions:
   calls into the library and the reads of its attributes, as the standard library's stubs do;
   they give no effect, a catalog row answers before them, and a project module of the same name
   is the project's.
+  The declarations of the project's Python environment (`[tool.heki.library-types]`) are no
+  assumption: nothing pins them, so a report that rests on one is heuristic.
 
 "A branch heki cannot decide can go both ways" is not an assumption: a report that needs it is
 heuristic. Neither is a context manager heki does not resolve: it may suppress exceptions, so an

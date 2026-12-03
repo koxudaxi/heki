@@ -15665,7 +15665,7 @@ fn each_workspace_folder_shows_what_heki_check_finds_there() {
 // A call into a package of the project's Python environment is typed from its declarations, read
 // once per load: the server equals `heki check` as the calling module changes, and as a project
 // module of the package's name starts to answer for the import.
-const ENV_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n\n[tool.heki.library-types]\npython = \".venv\"\n";
+const ENV_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\", \"OPT101\"]\n\n[tool.heki.library-types]\npython = \".venv\"\n";
 const ENV_CONNECTS: &str = "import sqlite3\n\ndef connect() -> sqlite3.Connection: ...\n";
 const ENV_CALLS: &str =
     "import envlib\n\n\nasync def rows() -> None:\n    envlib.connect().execute(\"select 1\")\n";
@@ -15711,6 +15711,80 @@ fn lsp_diagnostics_equal_a_full_check_for_library_types_of_the_environment() {
             )],
         )
         .absent(blocking),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+const ENV_PROC: &str = "import subprocess\n\ndef proc() -> subprocess.Popen[bytes]: ...\n\nchild: subprocess.Popen[bytes]\n";
+const MADE_BY_THE_ENVIRONMENT: &str = "import envlib\n\n\ndef make():\n    return envlib.proc()\n";
+/// `make` hands back a module variable of the package: what it returns names the variable and
+/// holds no instance, so only `make`'s summary says that it rests on the environment.
+const HELD_BY_THE_ENVIRONMENT: &str = "import envlib\n\n\ndef make():\n    return envlib.child\n";
+const MADE_BY_THE_STANDARD_LIBRARY: &str =
+    "import subprocess\n\n\ndef make():\n    return subprocess.Popen([\"x\"])\n";
+/// `run` waits on what `make` returns, and `rebuilt`, which calls `make`, rebuilds a list in a
+/// loop (`OPT101`): both rest on the environment when `make` does.
+const WAITS_ON_MADE: &str = "from pkg.made import make\n\n\nasync def run() -> None:\n    make().wait()\n\n\ndef rebuilt(xs):\n    make()\n    acc = []\n    for x in xs:\n        acc = acc + [x]\n    return acc\n";
+
+/// A type the Python environment declares, returned by a function of another file, makes the
+/// reports of the calls on it heuristic: the return facts of `pkg/made.py` differ only by where
+/// the type comes from, and Early Cutoff compares that too. Where `make` returns a module
+/// variable of the package, only its summary's mark (`EffectSummary::environment_types`)
+/// differs. The `OPT101` report of `rebuilt` takes the tier of `make`'s mark too: the labels
+/// name no tier of `OPT101`, so the comparison of each step checks it.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_types_the_environment_gives_another_file() {
+    let p = Project::new("lsp_oracle_environment_unlocked");
+    p.write("pyproject.toml", ENV_CONFIG)
+        .write(
+            ".venv/pyvenv.cfg",
+            "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+        )
+        .write(
+            ".venv/lib/python3.12/site-packages/envlib/__init__.pyi",
+            ENV_PROC,
+        );
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/made.py", MADE_BY_THE_ENVIRONMENT.to_owned()),
+        ("pkg/waits.py", WAITS_ON_MADE.to_owned()),
+    ];
+    let mut s = Session::start_in(p, None, files, false, &[]);
+    let heuristic: &[(&str, &str)] = &[("pkg/waits.py", "EFF101 [heuristic]")];
+    let exact: &[(&str, &str)] = &[("pkg/waits.py", "EFF101")];
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(heuristic)
+            .absent(exact),
+        Step::new(
+            "the function makes the process with the standard library",
+            vec![save("pkg/made.py", MADE_BY_THE_STANDARD_LIBRARY)],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "the function makes it with the environment's package again",
+            vec![save("pkg/made.py", MADE_BY_THE_ENVIRONMENT)],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "the function returns a module variable of the environment's package",
+            vec![save("pkg/made.py", HELD_BY_THE_ENVIRONMENT)],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "the function makes the process with the standard library after the variable",
+            vec![save("pkg/made.py", MADE_BY_THE_STANDARD_LIBRARY)],
+        )
+        .present(exact)
+        .absent(heuristic),
     ];
     let mut failures = Vec::new();
     for step in &steps {

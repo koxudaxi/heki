@@ -564,6 +564,8 @@ fn recompute(
                 consumed = Some(0);
                 continue;
             };
+            // What the callee returns or runs may rest on the environment's declarations.
+            s.environment_types |= callee.environment_types;
             if site.recv_is_self && !local.returns_self_attrs.is_empty() {
                 self_calls.push((site, callee));
             }
@@ -997,6 +999,9 @@ pub enum MustGap {
     NotOnEveryReturn,
     /// The targets may not be every implementation the call can run ([`CallSite::complete`]).
     IncompleteTargets,
+    /// The targets are every implementation the call can run as declarations of the Python
+    /// environment say, which nothing pins ([`CallSite::unlocked`]).
+    UnlockedLibraryType,
     /// The call does not run a body there and then: it iterates or hands on what a call
     /// returns, an API runs the callable, or the target (`Some`) is a generator or an
     /// `async def`.
@@ -1037,7 +1042,10 @@ impl<G: FnMut(MustGap) -> ControlFlow<()>> Steps<'_, G> {
 /// The decision of [`site_must_chain`], telling each step that does not hold to `gaps`. Every
 /// step that makes the decision fail is told, so the result is `None` exactly when `gaps` heard
 /// of one. Past a call that runs no body at the call, the targets' facts are not read: they are
-/// not what runs there.
+/// not what runs there. A call made by a function whose analysis rests on declarations of the
+/// Python environment ([`EffectSummary::environment_types`]) is never established: its targets
+/// and what reaches them are what those declarations say, and nothing pins them. The facts
+/// propagation derives ([`site_steps`]) are kept, so only the reports change.
 pub(crate) fn site_must_steps(
     index: &ProjectIndex,
     path: &Path,
@@ -1045,7 +1053,18 @@ pub(crate) fn site_must_steps(
     e: ExecEffectKind,
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> Option<SiteMust> {
-    site_steps(index, path, site, e, false, gaps)
+    let unlocked = index
+        .summary(&site.caller)
+        .is_some_and(|caller| caller.environment_types);
+    if unlocked && gaps(MustGap::UnlockedLibraryType).is_break() {
+        return None;
+    }
+    // The call's own gap of that kind is the one told above.
+    let mut rest = |gap: MustGap| match gap {
+        MustGap::UnlockedLibraryType if unlocked => ControlFlow::Continue(()),
+        gap => gaps(gap),
+    };
+    site_steps(index, path, site, e, false, &mut rest).filter(|_| !unlocked)
 }
 
 /// [`site_must_steps`], also taking, with `caller_binds`, the facts of the targets that hold
@@ -1063,8 +1082,15 @@ fn site_steps(
         steps.stops_at(MustGap::NotRunAtCall(None));
         return None;
     }
-    if !site.complete && steps.stops_at(MustGap::IncompleteTargets) {
-        return None;
+    if !site.complete {
+        let gap = if site.unlocked {
+            MustGap::UnlockedLibraryType
+        } else {
+            MustGap::IncompleteTargets
+        };
+        if steps.stops_at(gap) {
+            return None;
+        }
     }
     match &site.target {
         CallTarget::Layer2 {
@@ -1288,9 +1314,18 @@ impl<'i> MustExplainer<'i> {
             .filter(|&(hop, _)| deepest > hop)
             .map(|(_, i)| i)
             .collect();
+        // A function is marked as resting on the environment's declarations when a callee is
+        // ([`EffectSummary::environment_types`]): the deepest hop names the call that uses them.
+        let unlocked_at = (out.iter())
+            .filter(|g| g.gap == MustGap::UnlockedLibraryType)
+            .map(|g| g.hop)
+            .max();
         out.into_iter()
             .enumerate()
-            .filter(|(i, _)| !replaced.contains(i))
+            .filter(|(i, g)| {
+                !replaced.contains(i)
+                    && (g.gap != MustGap::UnlockedLibraryType || Some(g.hop) == unlocked_at)
+            })
             .map(|(_, g)| g)
             .collect()
     }

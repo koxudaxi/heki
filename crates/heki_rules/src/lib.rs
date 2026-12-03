@@ -1949,6 +1949,7 @@ pub fn check_project(
         units.par_iter().map(check_unit).collect()
     };
     out.extend(per_unit.into_iter().flatten());
+    cap_environment_reports(&cx, &mut out);
     heki_diagnostics::sort_diagnostics(&mut out);
     // One report per access, rule, and target: the one kept stands for the contracts of both.
     out.dedup_by(|a, b| {
@@ -1973,6 +1974,45 @@ pub fn check_project(
     }
     gates::add_contract_facts(config, selection, &mut out);
     Ok(out)
+}
+
+/// The last step of the tier of every exact claim ([`premises::tier`]), taken once every rule of
+/// the check has reported: a report made in a function whose analysis rests on declarations of
+/// the Python environment (`EffectSummary::environment_types`, which propagation also sets on
+/// every function calling such a function) is heuristic, with "Every implementation" open as
+/// [`premises::UNLOCKED_LIBRARY_TYPE`]. Nothing pins those declarations, so what a rule
+/// established there may not hold where the environment holds another release of the package.
+/// `--fix` applies a rewrite without options only on an exact report, so such a report offers
+/// none ([`opt_rules::withdraw_default_fix`]).
+fn cap_environment_reports(cx: &CheckContext<'_>, reports: &mut [Diagnostic]) {
+    let unlocked = &premises::UNLOCKED_LIBRARY_TYPE;
+    for d in reports {
+        if premises::of_rule(&d.rule_code).is_empty() || !rests_on_the_environment(cx.index, d) {
+            continue;
+        }
+        d.certainty = Certainty::Heuristic;
+        let recorded = d.open_records.iter().any(|r| {
+            matches!(r, heki_diagnostics::OpenRecord::Premise(p)
+                if p.premise == unlocked.premise.name && p.cause == unlocked.id)
+        });
+        if cx.open_premises && !recorded {
+            d.open_records.push(unlocked.open_at(None, None).into());
+        }
+        if fixes_unconditionally(d) {
+            opt_rules::withdraw_default_fix(d);
+        }
+    }
+}
+
+/// Whether the function `d` is reported in rests on declarations of the Python environment.
+fn rests_on_the_environment(index: &ProjectIndex, d: &Diagnostic) -> bool {
+    index.files.get(&d.path).is_some_and(|file| {
+        let key = FuncKey {
+            module: file.module_name.clone(),
+            qualname: d.qualname.clone(),
+        };
+        index.summary(&key).is_some_and(|s| s.environment_types)
+    })
 }
 
 /// Whether `d` reports slower code in test code, which `relax-slowdown-in-tests` leaves out.
