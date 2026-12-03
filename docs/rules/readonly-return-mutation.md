@@ -8,7 +8,7 @@ Mutating a shared object returned by a declared `readonly-returns` producer, dir
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 20 sampled reports (round 3, 2026-11-21), 70% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. It has not been measured yet. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks mutations of objects returned by a shared producer declared in
@@ -16,14 +16,14 @@ Checks mutations of objects returned by a shared producer declared in
 of it, on some path: a wrapper is a producer itself, without configuration, through any number
 of wrappers, property getters, and recursion. The rule runs when such a contract is declared.
 The results of `functools.lru_cache` / `functools.cache` functions are checked without
-configuration by `MUT114` (`cached-result-mutation`); a value that is a producer's on some paths
+configuration by `MUT114` (`cached-result-mutation`). A value that is a producer's on some paths
 and a cached function's on others is reported under both rules.
 
 Mutations through attributes, subscripts, container methods, in-place operators, and helpers
-that mutate their argument (also run on a worker thread: `asyncio.to_thread(clear, shared)`; not
+that mutate their argument (also run on a worker thread: `asyncio.to_thread(clear, shared)`, not
 a worker in another process, which changes a copy made by pickling: `ProcessPoolExecutor`,
 `anyio.to_process.run_sync`) are followed, also on the call result itself
-(`schema_of(raw).items.append(x)`); a generator function mutates its argument only where the
+(`schema_of(raw).items.append(x)`). A generator function mutates its argument only where the
 generator that call returns is iterated. Copies end the protection: `copy.deepcopy(...)`,
 `model.model_copy(deep=True)` (without `update=`, whose values Pydantic assigns to the copy by
 reference), and the deep copy sanitizers of the ecosystem knowledge base clear it, shallow copies
@@ -76,7 +76,7 @@ Its premises:
 - **Same object**: the changed object is the returned one, or an object below it, not a copy. Open:
   a value that is the shared one on one path counts.
 - **Changed in place**: a store, a mutator, an in-place operator, or a helper changing its argument.
-  The memo fills listed above are left out; a memo fill heki does not recognize does change the
+  The memo fills listed above are left out. A memo fill heki does not recognize does change the
   object.
 
 ## Why is this bad?
@@ -120,7 +120,7 @@ def extend(name: str) -> dict[str, list[str]]:
   method is not followed.
 - A generator's values and a coroutine's result (`await`) are not followed.
 - A method call on a shared value whose class heki cannot resolve (a producer returning a type
-  variable) is not followed; a wrapper with a concrete return annotation resolves it.
+  variable) is not followed. A wrapper with a concrete return annotation resolves it.
 - A dict that also holds values of its own (`{**shared, "extra": []}`,
   `dict(shared, extra=[])`) or unpacks another mapping (`{**shared, **overrides}`) is not
   followed.

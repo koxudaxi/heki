@@ -8,7 +8,7 @@ State that another writer changes holding a thread lock (`threading.Lock`, `RLoc
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` names its code or name, and with `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes and `ALL`. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` names its code or name, and with `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes and `ALL`. Of 50 sampled reports (round 4, 2026-12-03), 50% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks for shared state that one function changes while it holds a thread lock and another
@@ -21,15 +21,15 @@ A thread lock is a value whose class the catalog flags `sync-lock-or-tx`: `threa
 `threading.BoundedSemaphore`. A function holds one:
 
 - from a `with` over it to the end of that statement, and from an `acquire()` (with or without a
-  timeout) to a `release()`, on every path;
+  timeout) to a `release()`, on every path.
 - after a call of a helper that returns holding it (`def _acquire(self): self._lock.acquire()`),
-  a lock of `self` when the call passes the caller's own `self`;
+  a lock of `self` when the call passes the caller's own `self`.
 - before a `release()` that comes on every path from there: code that gives back a lock it did
-  not take itself took it through a helper or was called holding it;
+  not take itself took it through a helper or was called holding it.
 - in a function every call of which is made holding a lock, up to two calls above it: a
   generator expression made, or a lambda called (`sorted(xs, key=lambda x: self._rank(x))`),
   inside `with self._lock:` runs holding the lock, and so does a private method only such code
-  calls, until it gives that lock back with a `release()`;
+  calls, until it gives that lock back with a `release()`.
 - against the writes of a subclass, in a method of its base class every call of which that may
   run on an instance of the subclass is made holding a lock, up to two calls above it: a call on
   `self` in a method of another subclass, which no class derives from together with this one,
@@ -53,7 +53,9 @@ thread pool (or of an executor of unknown kind), `anyio.to_thread.run_sync`,
 `threading.Thread` subclass, with every function they reach over project calls. A coroutine
 function or a generator function handed to a thread is no entry (the thread only creates the
 object), nor is a function `loop.run_in_executor` hands to a process pool. A function a thread
-runs is not taken for one that only construction runs, even when a constructor calls it too.
+runs is not taken for one that only construction runs, even when a constructor calls it too. A
+call on `self` made only while the object is built runs the callee then, not later on the
+caller's threads. A function no project code calls runs on a main thread.
 
 The rule reports the first such write of each state in a function, with a write made holding
 the lock in another function as a related location.
@@ -62,11 +64,28 @@ It does not report:
 
 - a write in a constructor (`__init__`, `__new__`, `__post_init__`, `__init_subclass__`), in an
   `os.register_at_fork(after_in_child=...)` handler, or in a function only those call (up to two
-  calls above): the object or the child process is not shared yet; nor does a write there make
-  the state one a lock guards;
-- a write in test code;
+  calls above): the object or the child process is not shared yet. Nor does a write there make
+  the state one a lock guards.
+- a write made before every thread that runs the other writer is started, in the function that
+  starts all of them: no path from such a start (a `threading.Thread(target=...)`, an executor's
+  `submit`, or the like, made there or in a scope nested there) reaches the write, and the
+  function itself runs on no thread heki resolves. A thread object whose start heki does not tie
+  to its making (the `run` of a `threading.Thread` subclass) leaves the write reported.
+- a write and a write holding the lock that run only on the threads of one entry with at most
+  one live thread at a time for the state. Such an entry is a `threading.Thread` or
+  `threading.Timer` made outside every loop of its function, either in a module body, in a
+  constructor for a method of the object it builds, or after the function found the thread it
+  stores in an attribute of `self` or a global not alive (`if self._t is not None and
+  self._t.is_alive(): return`, also through a method of `self` returning that test), for a method
+  of `self` when it is an attribute. It is also the `run` of a `threading.Thread` subclass, for an
+  attribute of the thread object. A start in a module body, or one kept in a global, makes one
+  thread in the process, for any state. The others make one per object, for an attribute of an
+  instance. A pool's `submit` or `map`, `asyncio.to_thread`, a start in a loop or a
+  comprehension, a start without that test or testing another attribute, two entries reaching the
+  writes, and a write that also runs on a main thread (a direct call of `run`) stay reported.
+- a write in test code.
 - state no writer changes holding a lock, and a write where heki finds any thread lock held,
-  whether or not it is the one the other writer holds;
+  whether or not it is the one the other writer holds.
 - a method call heki cannot tie to a builtin container (`self.client.add(...)`).
 
 ## What a report states
@@ -87,9 +106,17 @@ Its premises:
   not see (a public method called from outside the project), a helper taking the lock through
   another helper, and a project context manager taking it in `__enter__` may hold one.
 - **Shared**: the write runs after the object or the state is shared. Open: a function that runs
-  before any thread starts, or only on one thread, is not told apart.
-- **Threaded**: a thread entry heki resolves reaches one of the two writes. Open: one path is
-  enough, and that two threads touch the same instance at once is not established.
+  only on one thread heki does not find single, a helper called before the threads start, a
+  locked write made before the thread running the other writer starts, and a second call of the
+  function that starts the threads while those an earlier call started still run are not told
+  apart. One thread per object (a start in a constructor, or after the test of an attribute)
+  assumes that threads started for two objects write two instances, the reverse of R1; two
+  threads making the start at once, both finding no live thread, and an attribute set to
+  another value while its thread still runs are not told apart.
+- **Threaded**: a thread entry heki resolves reaches one of the two writes, and runs of the two
+  functions can overlap: on threads of two entries, on a thread and on a main thread, or on two
+  threads of one entry. Open: one path is enough, the callers are the ones the project shows,
+  and that two threads touch the same instance at once is not established.
 
 An exact tier, with the same lock object on both sides, every caller known (a private method or
 a module-private function), and every thread entry and helper followed, is future work.
@@ -134,6 +161,6 @@ Use instead:
 No automatic fix.
 
 ## Options
-- `lint.heuristic = true` (or `--heuristic`) runs the rule by default; `--select EFF117` runs
+- `lint.heuristic = true` (or `--heuristic`) runs the rule by default. `--select EFF117` runs
   it alone.
 - `[[tool.heki.ecosystem]]` entries with `sync-lock-or-tx = true` add lock classes.

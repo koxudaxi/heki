@@ -29,7 +29,6 @@
 //! callable returns: `await asyncio.to_thread(f, x)` gives what `f(x)` does.
 
 use crate::invokes;
-use crate::library_types::view::LibraryTypes;
 use crate::ownership::CASTS;
 use crate::partial::Partial;
 use crate::resolver::stores::Read;
@@ -1378,6 +1377,22 @@ struct Pending;
 
 type Step = Result<Option<Ty>, Pending>;
 
+/// The value whose type decides what `kind` gives by what that type declares: the object read,
+/// the receiver or callable called, the value iterated, entered, or awaited, the left operand.
+fn read_from(kind: &InstKind) -> Option<VarId> {
+    match kind {
+        InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } => Some(*obj),
+        InstKind::MethodCall { recv, .. } => Some(*recv),
+        InstKind::Call { callee_var, .. } => *callee_var,
+        InstKind::MakeIter { iterable, .. } => Some(*iterable),
+        InstKind::IterNext { iter, .. } => Some(*iter),
+        InstKind::EnterWith { mgr, .. } => Some(*mgr),
+        InstKind::Await { value, .. } => Some(*value),
+        InstKind::BinOp { lhs, .. } => Some(*lhs),
+        _ => None,
+    }
+}
+
 /// The fact a transfer's operand has.
 fn to_fact(operand: Result<Option<&Ty>, Pending>) -> Fact {
     match operand {
@@ -2029,7 +2044,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 for inst in &block.insts {
                     self.add_contents(inst);
                     if let Some(dst) = inst.kind.dst() {
-                        let fact = match self.step(inst) {
+                        let fact = match self.step(inst).map(|t| self.unlocked_from(inst, t)) {
                             Ok(Some(t)) => Fact::Known(t),
                             Ok(None) => Fact::Unknown,
                             Err(Pending) => Fact::Unset,
@@ -2414,6 +2429,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 Ty::of_members(classes.iter().map(|c| Obj {
                     class: c.clone(),
                     args: Args::None,
+                    unlocked: false,
                 }))
             } else {
                 Ty::of_part(kept, members)
@@ -2478,14 +2494,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             };
             let recv = Ty::Inst(o.clone());
             let view = cx.project.library_view(&o.class, name, cx.asker());
-            stub_types::method_result(
-                &LibraryTypes::of(cx.kb),
-                symbol,
-                &recv,
-                view.as_ref(),
-                true,
-                chosen,
-            )
+            stub_types::method_result(&cx.library, symbol, &recv, view.as_ref(), true, chosen)
         })
     }
 
@@ -2523,7 +2532,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     name_of,
                     &|fqn| {
                         (self.cx.project)
-                            .followed_module_variable(fqn, None, self.cx.kb)
+                            .followed_module_variable(fqn, None, &self.cx.library)
                             .map(|o| o.class)
                     },
                     &|inst| self.cx.module_constant(inst, &name_of),
@@ -2546,6 +2555,21 @@ impl<'e, 'a> Engine<'e, 'a> {
             &|inst| self.cx.module_constant(inst, &name_of),
             var,
         )
+    }
+
+    /// `t`, the type [`Self::step`] gives `inst`, marked [`Obj::unlocked`] when `inst` reads,
+    /// calls, iterates, or awaits a value of an unlocked type: the result rests on the
+    /// declaration that typed the value.
+    fn unlocked_from(&self, inst: &Inst, t: Option<Ty>) -> Option<Ty> {
+        let from_unlocked = read_from(&inst.kind)
+            .is_some_and(|v| self.need(v).ok().flatten().is_some_and(Ty::is_unlocked));
+        if from_unlocked {
+            self.cx.library.note_environment_use();
+        }
+        match t {
+            Some(t) if from_unlocked => Some(t.unlocked()),
+            t => t,
+        }
     }
 
     fn step(&self, inst: &Inst) -> Step {
@@ -3148,6 +3172,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     Some(Obj {
                         class: o.class.clone(),
                         args: Args::None,
+                        unlocked: o.unlocked,
                     })
                 });
                 Some(Elem::Of(classes?))
@@ -3507,7 +3532,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             return None;
         };
         (self.cx.project)
-            .followed_module_variable(fqn, Some(member), self.cx.kb)
+            .followed_module_variable(fqn, Some(member), &self.cx.library)
             .map(Ty::Inst)
     }
 
@@ -3689,7 +3714,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         // An instance of a library class: the attribute its stub declares. A project subclass
         // may bind the name itself, which the project's own facts above decide.
         Ok((!cx.project.is_project_class(class))
-            .then(|| stub_types::attribute_result(&LibraryTypes::of(cx.kb), class, attr, &self_ty))
+            .then(|| stub_types::attribute_result(&cx.library, class, attr, &self_ty))
             .flatten())
     }
 
@@ -3751,8 +3776,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             let call = Passed::positional(std::slice::from_ref(&lhs_var));
             return Ok(self.member_call(&Ty::Inst(o.clone()), op.reflected_method(), call));
         }
-        let declared = library(left, op.method())
-            .is_some_and(|s| stub_types::types_call(&LibraryTypes::of(cx.kb), &s));
+        let declared =
+            library(left, op.method()).is_some_and(|s| stub_types::types_call(&cx.library, &s));
         let handled =
             right_class.is_some_and(|o| o.class == "builtins.str" || o.class == left.class);
         Ok((declared && handled).then(left_result).flatten())
@@ -3905,7 +3930,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         };
                     }
                     stub_types::method_result(
-                        &LibraryTypes::of(cx.kb),
+                        &cx.library,
                         symbol,
                         &self_ty,
                         view.as_ref(),

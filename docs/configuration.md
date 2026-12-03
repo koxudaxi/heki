@@ -248,8 +248,10 @@ the installed release changed, and the changelog on GitHub lists every release.
 `heki check` keeps what its analysis found in a cache folder, as Ruff does: `.heki_cache` in the
 project root, or the folder `cache-dir`, `--cache-dir`, or `HEKI_CACHE_DIR` names (the command
 line first, then the environment variable, then the setting). A run whose files, configuration,
-rule selection, PATHS, working directory, and heki build are those of a stored result prints
-that result without analyzing the project again, byte for byte what the analysis prints. The
+rule selection, PATHS, working directory, Python environment of library types, and heki build are
+those of a stored result, and whose environment still holds the declarations the stored result
+read (below), prints that result without analyzing the project again, byte for byte what the
+analysis prints. The
 baseline, `--touched`, `--fail-on`, `--output-format`, and `--color` act on the stored result, so
 they share it. A change to any analyzed file, the configuration, or heki analyzes the project
 again and replaces the result. A run reads the files and the configuration and looks the result
@@ -422,6 +424,116 @@ module-distributions = { cv2 = ["opencv-python-headless"], "google.cloud.storage
   naming a module decides it.
 - Distribution names are compared as PEP 503 normalizes them. A module the map gives only
   distributions the project does not declare is not judged.
+
+## Library types: `[tool.heki.library-types]`
+
+heki types the receivers of library calls from the declarations it ships: the standard library's
+and the bundled third-party stubs. This table connects the project's own Python environment: a
+call into one of its packages is typed from the `.pyi` declarations the package or its stub
+package holds, as a call into a bundled library is. `heki library-types show` lists the
+environment and those declarations.
+
+Without the table, heki reads no environment, whatever the shell has activated: `VIRTUAL_ENV` and
+a `.venv` directory change nothing.
+
+```toml
+[tool.heki.library-types]
+discover-python = true
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `python` | none | The environment: a virtual environment or prefix directory (Conda, Pixi, a system install), or a Python executable inside one, relative to the project root. `--python` overrides it. |
+| `discover-python` | `false` | Without `python`, find the environment (below). `--discover-python` and `--no-discover-python` override it. |
+
+With `discover-python = true` and no `python`, heki takes the first of:
+
+1. ty's `environment.python`: `[environment]` of `ty.toml`, else `[tool.ty.environment]` of
+   `pyproject.toml`, in the project root, so that heki reads the environment the type checker
+   reads.
+2. `VIRTUAL_ENV`, as an activated virtual environment and `uv run` set it.
+3. `CONDA_PREFIX` of an active Conda environment that is not a base one, or of a Pixi environment
+   (`conda-meta/pixi`), when it holds a Python. `CONDA_DEFAULT_ENV` of `base` or `root`, or
+   `_CONDA_ROOT` naming the prefix, marks a base environment.
+4. `.venv` in the project root. heki does not look in the directories above it.
+
+A base Conda environment, a `python` on `PATH`, `PYTHONPATH` and the user site directory are
+never taken: they belong to the machine rather than to the project. A `VIRTUAL_ENV` that holds the
+running heki and lies outside the project is heki's own tool environment (pre-commit's hook
+environment, `uvx`), and discovery passes over it, unless it extends another environment
+(`uv run --with heki`). When no step finds an environment, each run prints one warning that names
+the steps.
+
+`--python` and the editor's `python` option are taken only when the project reads library types:
+it sets `python` or `discover-python = true`, or the run passes `--discover-python`. A path given
+by `--python` or `python` that names no environment is an error (exit code 2).
+
+heki reads the environment from its files and never runs its interpreter:
+
+- A directory with `pyvenv.cfg` is a virtual environment. heki reads its `version` (or
+  `version_info`), `include-system-site-packages`, `home` and `extends-environment`.
+- Another directory is a prefix. With several Python versions under its `lib`, the one
+  `conda-meta/python-*.json` names is taken.
+- A file is a Python executable. Its environment is the directory above its `bin` or `Scripts`
+  directory, else the directory that holds it.
+- The site-packages directories are the environment's (`lib/python3.X/site-packages`, also
+  `python3.Xt`, or `Lib/site-packages` in a Windows layout, then the one under `lib64` when it is
+  another directory), then the extended environment's, then the base interpreter's when
+  `include-system-site-packages = true`.
+- Each `.pth` file of a site-packages directory adds the directories its lines name, right after
+  that site-packages directory, as `site` adds them. The files are read in name order. A name
+  that starts with `.` or a hidden file is skipped. A line that starts with `#` or `import ` is
+  skipped as written (`import` lines run code), a line that names a directory keeps its leading
+  whitespace and loses its trailing whitespace, as in `site`. A file that is not UTF-8 is
+  skipped with a note, so that the result does not depend on the locale. A directory inside the
+  project is the project's own code, and an editable install through an import hook
+  (`__editable___*_finder.py`) is not read.
+
+A script with inline metadata (a `# /// script` block, PEP 723) does not take the project's
+`.venv`, as ty does not: the script declares its own dependencies. An environment from
+`VIRTUAL_ENV`, Conda, ty's setting or `python` is the script's too.
+
+`heki library-types show` prints the environment taken and the step that chose it, the
+directories modules are found in, the `.pyi` declarations they hold (a stub package `N-stubs`
+before the package itself), what was passed over, and for each file it is given whether the file
+takes the environment. A declaration of a standard-library name or of a namespace heki's catalog
+registers (`requests`, `sqlalchemy`, and the others of `opaque_packages`), also as a stub package,
+is marked stopped: those are never read from an environment. A declaration of a namespace heki
+bundles stubs for (`dateutil`) is marked as replacing the bundled stubs. A file is read as heki
+reads every source, with the encoding its declaration names, and a file that cannot be read or
+decoded is an error (exit code 2).
+
+A package's declarations are read on the first lookup of a name under it, once per run: a
+package the project imports but never calls into is not read. The names they take from the
+standard library resolve through the standard library's declarations heki ships, and a name of
+another package of the environment is not followed. A module of the project with the package's
+name is what the import binds, and its own code answers. The declarations found for a name replace
+the bundled stubs of that name also when they give no rows: a `.pyi` file that is empty, does not
+parse or is not UTF-8 declares nothing for its module.
+
+The cache keeps, with a result, what the run read of the environment: for each name the run looked
+up, the `N-stubs`, `N` and `N.pyi` entries of each directory modules are found in, and for each
+package it read, the directories it listed and the bytes of each `.pyi` file it read. A change
+there analyzes the project again: a declaration file that changed, an entry added to or removed
+from a directory of a package read, or a stub package, package or `.pyi` module installed or
+removed under a name the run looked up. An install under a name the run never looked up does not,
+and neither does a module `N.py` alone, from which heki reads no declarations. A `.pth` file that
+adds a directory modules are found in changes the environment itself, and so the stored result
+taken ([The cache](#the-cache)).
+
+A report that rests on what the environment declares is heuristic: nothing pins those
+declarations, and where the environment holds another release of the package, the call may run
+other code. This holds for a call on a value a declaration of the environment typed, and on what is
+read, called, iterated, or awaited from such a value, also through a function that returns it
+or an attribute or module variable that holds it, in any file. heki records this per function: a
+function whose analysis reads a declaration of the environment, or a value it typed, rests on the
+environment, and so does every function calling it. No call such a function makes is established,
+and every report made in it is heuristic, whatever its rule. Such a report records the premise
+"Every implementation" as open with the cause `unlocked-library-type`
+(`heki dump-open-premises`), does not fail a default `heki check`, and offers no fix that
+`heki check --fix` applies by default: an `OPT` rewrite there is left to the author. A lock that pins
+the environment's declarations is planned. The standard library's declarations and the bundled
+stubs keep their reports exact.
 
 ## Ecosystem knowledge: `[[tool.heki.ecosystem]]`
 

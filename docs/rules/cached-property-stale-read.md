@@ -15,7 +15,7 @@ Checks for functions that read a `@functools.cached_property` that a method can 
 method that changes an attribute the property reads without invalidating the cached value, as
 `MUT101` reports it. The rule is opt-in: enable it with `--extend-select MUT111` or
 `extend-select = ["MUT111"]`. Its exact reports are true claims (census on the measurement corpus:
-60 exact reports, none false; holdout: 2, none false), but at most 2 of the 60 show real harm,
+60 exact reports, none false. Holdout: 2, none false), but at most 2 of the 60 show real harm,
 below the 10% share a default rule needs: they read values that the writers behind them leave
 stale only in setup or on objects nothing reads again.
 
@@ -31,7 +31,7 @@ stale: the first definition of each along its MRO, or one that the definitions b
 through `super()` without invalidating the property themselves. A method of a sibling class, or
 one that a subclass replaces without calling it, does not count for that subclass's instances.
 
-A `@property` getter or a helper that reads the cached property is the function reported; the
+A `@property` getter or a helper that reads the cached property is the function reported. The
 functions calling it are not. One new reader of a stale value is one new diagnostic under a
 Ratchet baseline. The rule reports one diagnostic per function and property name, at the first
 read, and lists every method that can leave the value stale as related locations.

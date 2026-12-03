@@ -18,7 +18,7 @@ $ cargo fmt --all -- --check
 - A test waits for `heki` by what it reports, not by the clock: a wait for the language server's
   diagnostics ends when `heki/stats` shows the server idle, and fails then if they never came. The
   only time limit, `HANG` in `crates/heki/tests/common/mod.rs`, stops a run, a reply, or a
-  `--watch` report that never comes; a debug build on a loaded CI runner can take many times its
+  `--watch` report that never comes. A debug build on a loaded CI runner can take many times its
   usual time without hanging.
 - The `--fix` tests run the original and the rewritten programs on CPython and require identical
   output. They use `python3.15`, or the interpreter in `HEKI_TEST_PYTHON`.
@@ -46,31 +46,33 @@ $ CARGO_INCREMENTAL=1 cargo llvm-cov --workspace --profile ci-coverage --show-mi
 $ cargo nextest run --workspace --cargo-profile ci
 ```
 
-- CI builds the tests once per platform in the `ci` profile of `Cargo.toml` (the workspace
-  crates at `opt-level = 1`, the dependencies at 3: the real binary the tests spawn runs 3.7 times
-  as fast as in `dev`) and runs them in parallel shards with
-  [cargo-nextest](https://nexte.st), each test in a process of its own. A test that holds a long
+- CI builds the tests once per platform and runs them in parallel shards with
+  [cargo-nextest](https://nexte.st), each test in a process of its own. macOS and Windows build
+  them in the `ci` profile of `Cargo.toml` (the workspace crates at `opt-level = 1`, the
+  dependencies at 3: the real binary the tests spawn runs 3.7 times as fast as in `dev`). Linux
+  runs them once, in the coverage jobs. A test that holds a long
   sequence of steps, such as the language server's editing sessions, is split into independent
   tests, so the shards stay short.
 - `scripts/ci_test_shards.py` splits the tests over the shards by their measured time, from
   `scripts/ci_test_durations.tsv`: the slow tests go to the shard with the least work so far, the
   others by the length of their names, and the slowest of a shard start first. A binary a run
   leaves out takes no part in the split. A test missing from the table still runs in exactly one
-  shard; a stale table only unbalances them. After a change that adds slow tests, write the table
+  shard. A stale table only unbalances them. After a change that adds slow tests, write the table
   again from the logs of a run (`ci_test_shards.py durations`, one comma-separated list of logs
   per platform or coverage).
 - A pull request builds the workspace crates on Windows and macOS at `opt-level` 0 (the
   dependencies stay optimized and cached) and leaves `lsp_oracle` out of the Windows and macOS
   shards: it compares the language server with `heki check` on one machine, does not depend on the
   platform, and would take several times as long at that level. Without it, macOS runs in 2 shards
-  instead of 4. Linux and the coverage shards run it on pull requests. Pushes to main, releases,
-  and manual runs build the optimized tests and run everything on every platform.
+  instead of 4. The coverage shards run it on pull requests. Pushes to main, releases, and manual
+  runs build the optimized tests and run everything on every platform.
 - On Linux the tests are built and run from the unpacked source distribution, which must
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
-- Coverage runs the same way, in the `ci-coverage` profile (the workspace crates at `opt-level = 1`:
-  optimizing can only remove counters, so a line can show as uncovered but none is hidden, and the
-  suite runs about 3 times faster than at `opt-level = 0`), in 10 shards. The processes of a test
-  binary share a pool of raw profiles instead of writing one file each; each shard merges its
+- Linux runs the tests instrumented for coverage, in the `ci-coverage` profile (the workspace
+  crates at `opt-level = 1`: optimizing can only remove counters, so a line can show as uncovered
+  but none is hidden, and the suite runs about 3 times faster than at `opt-level = 0`), in 10
+  shards. A failing test fails its shard, as on the other platforms. The processes of a test
+  binary share a pool of raw profiles instead of writing one file each. Each shard merges its
   profiles, and one job reports and enforces the limit. A process writes its counters when it
   exits, so the tests' `Lsp::stop` ends a language server only once it is idle: an analysis still
   running at the exit leaves some of its counters counted and others not, and a line counted as
@@ -78,6 +80,11 @@ $ cargo nextest run --workspace --cargo-profile ci
   it. The build job sets `CARGO_INCREMENTAL=1`: a
   non-incremental build at `opt-level = 1` inlines small functions across crates, and the report
   shows them as uncovered. The local coverage commands set `CARGO_INCREMENTAL=1` explicitly, so a cargo configuration with `build.incremental = false` does not change the report.
+- The Linux jobs that build `heki` (the CPython checks and the memory gate) compile the library
+  crates of the workspace through [sccache](https://github.com/mozilla/sccache) on the GitHub
+  Actions cache: a push to main writes, a pull request reads, and so compiles only the crates it
+  changes, those that depend on them, and the binary. rust-cache keeps the dependencies. sccache
+  refuses incremental builds, so the coverage build compiles the workspace crates itself.
 
 ## Every check
 
@@ -116,7 +123,8 @@ python3.15 tests/difftest/cached_result_counterexamples.py
 python3.15 tests/difftest/suppression_fix_counterexamples.py
 # Shapes the IR models (frames, bindings, paths); CPython 3.15 only (template strings, PEP 798)
 python3.15 tests/difftest/ir_counterexamples.py
-# The declaration reader against scripts/build_typeshed_kb.py on typeshed and the fixtures
+# The declaration reader against scripts/build_typeshed_kb.py on typeshed and the fixtures, and
+# each bundled namespace read alone against the embedded skeletons
 python3.15 tests/library_types/differential.py --heki target/debug/heki
 # The checked-in typeshed tables against the generator at its pinned typeshed revision
 python3.15 scripts/build_typeshed_kb.py --check
@@ -154,16 +162,16 @@ CI runs them on CPython 3.11 to 3.15 (`ir_counterexamples.py` on 3.15 only).
 
 | Script | Checks |
 | ------ | ------ |
-| `verify_symtable.py` | heki's scope analysis against CPython's `symtable`: the scope tree (kind, name, definition line, parent), bindings, parameters, `global` / `nonlocal` declarations, and every read. Every target must exist and every file must parse on the running CPython, except fixtures marked for a newer one in their name (`312_315`, `313_315`, `_314`, `pep810`); a run that compares no file fails. |
-| `verify_imports.py` | heki's import facts (`heki inspect --imports`) against CPython: each fixture module is imported first in a fresh interpreter that records the imports the module bodies run, and the `body` edges are compared both ways (every recorded import is one of heki's `body` sites, and every unconditional one heki lists that no `ImportError` handler guards is recorded); an `ast` reader checks the function, `TYPE_CHECKING`, and `lazy` classes. The fixtures under `py315` need CPython 3.15. |
+| `verify_symtable.py` | heki's scope analysis against CPython's `symtable`: the scope tree (kind, name, definition line, parent), bindings, parameters, `global` / `nonlocal` declarations, and every read. Every target must exist and every file must parse on the running CPython, except fixtures marked for a newer one in their name (`312_315`, `313_315`, `_314`, `pep810`). A run that compares no file fails. |
+| `verify_imports.py` | heki's import facts (`heki inspect --imports`) against CPython: each fixture module is imported first in a fresh interpreter that records the imports the module bodies run, and the `body` edges are compared both ways (every recorded import is one of heki's `body` sites, and every unconditional one heki lists that no `ImportError` handler guards is recorded). An `ast` reader checks the function, `TYPE_CHECKING`, and `lazy` classes. The fixtures under `py315` need CPython 3.15. |
 | `verify_soundness_kb.py` | every claim of the Layer 1 knowledge base (`kb/soundness/builtins.toml`), on the running interpreter |
-| `verify_stdlib_kb.py` | the Layer 2 rows of the standard library that type a value (`kb/ecosystem/stdlib.toml`: attribute rows, the class a method returns, a method's copy of its receiver, the value a holder's method returns), on instances it builds of each class, subclasses too; and that each `[[patches]]` row names positional parameters of its callable in the roles it gives them (`patch_rows.py`) |
+| `verify_stdlib_kb.py` | the Layer 2 rows of the standard library that type a value (`kb/ecosystem/stdlib.toml`: attribute rows, the class a method returns, a method's copy of its receiver, the value a holder's method returns), on instances it builds of each class, subclasses too, and that each `[[patches]]` row names positional parameters of its callable in the roles it gives them (`patch_rows.py`) |
 | `verify_container_families.py` | the container family table (`ContainerFamily::TABLE`): each row's class is in its family as the row says, every public class of the standard library that a class can derive from and that implements a family's read-only ABC has a row (and the read-only classes no class can derive from, such as `types.MappingProxyType`, are where the row says), the ABCs of the rows are nominal, and what opens a family (a registration, a subclass's `__subclasshook__`) |
 | `counterexamples.py` | that the naive rewrites heki refuses really change behavior |
-| `soundness_e2e_counterexamples.py` | that the rewrites earlier versions of heki made of these shapes change behavior; the end-to-end tests check that heki now blocks or disproves each |
-| `ir_counterexamples.py` | that the rewrites heki made before the IR modeled a shape (a binding, an alias, a path) change behavior; needs CPython 3.15 |
-| `container_abc_counterexamples.py` | that a value of a container ABC may be of a class that runs project code when the writer iterates it (a project implementer through the ABC, `UserDict`, or `list`, a registered class, a `register` heki cannot resolve, a `__subclasshook__`, a structural ABC); `e2e_mut101_exact.rs` checks that heki reports each heuristic |
-| `cached_result_counterexamples.py` | that a call whose one project target is cached may run an implementation heki does not see, which caches nothing (an object of a class outside the project with a protocol's method, a class taking the method from a base made at run time), so the change reaches no kept list; `e2e_mut114.rs` checks that heki reports each heuristic and the call through the cached class exact |
+| `soundness_e2e_counterexamples.py` | that the rewrites earlier versions of heki made of these shapes change behavior. The end-to-end tests check that heki now blocks or disproves each |
+| `ir_counterexamples.py` | that the rewrites heki made before the IR modeled a shape (a binding, an alias, a path) change behavior. Needs CPython 3.15 |
+| `container_abc_counterexamples.py` | that a value of a container ABC may be of a class that runs project code when the writer iterates it (a project implementer through the ABC, `UserDict`, or `list`, a registered class, a `register` heki cannot resolve, a `__subclasshook__`, a structural ABC). `e2e_mut101_exact.rs` checks that heki reports each heuristic |
+| `cached_result_counterexamples.py` | that a call whose one project target is cached may run an implementation heki does not see, which caches nothing (an object of a class outside the project with a protocol's method, a class taking the method from a base made at run time), so the change reaches no kept list. `e2e_mut114.rs` checks that heki reports each heuristic and the call through the cached class exact |
 
 The Layer 2 rows of the distributions the catalog lists (`[[distributions]]`) are checked against
 releases of each distribution:
@@ -190,7 +198,7 @@ an instance of the row's class (and an `[[attributes]]` row of a class only a fi
 read on the fixture's value), that each `[[patches]]` row names positional parameters of its
 callable in the roles it gives them, that each `async_safe` method is a coroutine function
 and each blocking one is not, and that each `return_type = "Self"` method returns an instance of
-the receiver's class, also on a subclass; the clients and builders run with the network refused.
+the receiver's class, also on a subclass. The clients and builders run with the network refused.
 It needs `uv` and PyPI, so it runs in its own workflow (`sentinel.yml`): when the catalog or the
 script changes, and weekly, so that a new release that breaks a row fails there first.
 
@@ -226,7 +234,7 @@ a rule becomes exact](precision.md#how-a-rule-becomes-exact):
    iteration whose new value was not built from the previous one, a `MUT110` or `MUT114` line
    that ran without changing the object the report names, a `MUT115` line that changed another
    object than the copied value held at the access path when the copy line ran (or left it as it
-   was, or whose copy held another object there; `monitor.py` loads each path at those lines
+   was, or whose copy held another object there. `monitor.py` loads each path at those lines
    without running code of the program), a `MUT118` deep copy whose copy kept the `object()` the
    original held in the attribute, a `MUT119` change whose object the program still holds when
    the statement ends (or that ran a method of the program, or whose assigned result is not
@@ -237,11 +245,11 @@ a rule becomes exact](precision.md#how-a-rule-becomes-exact):
 5. `minimize.py` shrinks a refuting project, running heki again on every candidate, until no
    statement can go.
 
-`premise_generator.py` generates from the premise table instead (`--mode table`; `--mode both`,
+`premise_generator.py` generates from the premise table instead (`--mode table`, and `--mode both`,
 the default, alternates the two): for an exact rule it reads the premises `heki rule
 --output-format json` lists, and builds a program that keeps all of them or strips one, false
 by construction on an input the program runs. With a premise stripped, an exact report of the
-rule is a refutation whatever the runs show (step 1 of the certification, premise stripping); a
+rule is a refutation whatever the runs show (step 1 of the certification, premise stripping). A
 base program heki does not report is counted, not refuted. A premise of the table the generator
 cannot strip stops the run, so the generator grows with the table. `--table-heki` takes the
 table from another build, to check a release older than the table with it, and `--table-rules`
@@ -255,14 +263,14 @@ its open ones, since the causes come from the decision that made the report heur
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
 
-A refutation is a heki bug unless the program breaks one of the assumptions R1 to R10; the oracle
+A refutation is a heki bug unless the program breaks one of the assumptions R1 to R10. The oracle
 reports such a case as a violation instead (for example a library call whose deciding argument is
 computed, R6), and the generator keeps its programs inside them. The output directory holds
 `summary.json` and one folder per refutation with the project, `finding.json`, and with
 `--minimize` the shrunk repro in `min/`. Runs take a seed range (`--seeds`, `--start`), stop
 starting new seeds after `--time-limit` seconds, and use `--jobs` processes.
-`--fail-on-refutation` makes a refutation fail the run; an oracle error always does (heki
-failing on a project, a child process that crashed or timed out, the recorder failing). The programs need CPython 3.12 or newer;
+`--fail-on-refutation` makes a refutation fail the run. An oracle error always does (heki
+failing on a project, a child process that crashed or timed out, the recorder failing). The programs need CPython 3.12 or newer.
 CI runs the checker tests and seeds 0 to 199 with `--fail-on-refutation` on CPython 3.12 to
 3.15.
 
@@ -274,7 +282,7 @@ two helpers deep), a factory's return (with or without a return annotation), a m
 function `asyncio.to_thread` runs, or a factory called through `functools.partial` does not
 change what heki reports about the effect. Each row of the table is an expression (a connection
 opened in memory or on a file, also one a module constant names, a sleep, also of a value read
-from the environment, a URL, a queue, a flag, the rows of a query) and the statement using it; the
+from the environment, a URL, a queue, a flag, the rows of a query) and the statement using it. The
 test writes the row in every form and requires the code and certainty the inline form reports, or
 no report where the inline form has none.
 
@@ -315,14 +323,14 @@ $ python3 scripts/check_memory.py --heki target/release/heki
   `heki recommend`, an experimental command that runs several analyses and that no editor waits
   on: the owner set them to 100 MiB. Another machine reads a few hundred bytes more or less,
   from the length of the generated project's path. The `check` and `owners` budgets
-  were last set from main at 410c17b2 (57.48 and 70.79 MiB on the runner); the `watch` budget
+  were last set from main at 410c17b2 (57.48 and 70.79 MiB on the runner). The `watch` budget
   from 81.25 MiB, the engine holding pass 1 of every module next to the completed declarations. The margin
-  is 25 % because a few percent made every change to the analysis fail the gate on noise; the gate
+  is 25 % because a few percent made every change to the analysis fail the gate on noise. The gate
   is there for a large regression. The release
-  build's budgets were set from the same commit (Linux 90.3, 102.4, and 106.3 MiB; macOS 75.4,
+  build's budgets were set from the same commit (Linux 90.3, 102.4, and 106.3 MiB, and macOS 75.4,
   82.7, and 94.6 MiB).
 - A budget changes, down or up, only with the owner's decision. A change that would exceed one
-  first finds what grew (below) and removes it where it lives; when the growth is the cost of
+  first finds what grew (below) and removes it where it lives. When the growth is the cost of
   facts a default rule needs, the measurements go to the owner.
 - The generated project is shaped after what dominates heki's memory on real code bases: typed
   field writes reached through long chains of private helpers (with an ownership contract, every
@@ -347,9 +355,9 @@ $ python3 scripts/check_memory.py --heki target/release/heki --measure rss
 To find what grew:
 
 - the script prints each mode's peak and total heap bytes, so counting builds of two commits
-  compare to the byte;
+  compare to the byte.
 - a heap profiler (`dhat` in a scratch build, or heaptrack on Linux) shows the allocation sites
-  live at the peak;
+  live at the peak.
 - `/usr/bin/time -l` (macOS) or `-v` (Linux) gives the peak memory of a run as the system sees
   it.
 
@@ -418,16 +426,16 @@ the call graph, or the class hierarchy goes through them:
   `recommend`, `snapshot`, and the `--watch` engine run on one thread of
   `heki::stack::ANALYSIS_STACK` (256 MiB), and the thread pool of the parallel work gets the
   same stack. The language server runs on that thread too, and its analyses and code actions
-  run on the pool; the threads that handle the protocol keep the platform's default stack, so
+  run on the pool. The threads that handle the protocol keep the platform's default stack, so
   a many-core host under a limit on virtual memory still starts them. A level takes under
   2 KiB in a release build (about 10 KiB in a debug build), so the stack holds several times
-  the deepest chain CPython compiles; the platforms map a thread's stack as it is used, so the
+  the deepest chain CPython compiles. The platforms map a thread's stack as it is used, so the
   size costs nothing until a source needs it. A limit on virtual memory (`ulimit -v`) counts
   every reservation, though, so on Linux the analysis stacks reserve at most half of it: the
   pool gets fewer threads where the limit holds fewer stacks, and the rest holds the heap, a
   malloc arena of 64 MiB of address space for each thread, and the language server's protocol
   threads. A host that refuses the reservation runs them on the platform's default stack after
-  one warning; a host that cannot create the pool's threads at all, or the server's protocol
+  one warning. A host that cannot create the pool's threads at all, or the server's protocol
   threads, gets an error before the command starts. A command that reads no source
   (`rule`, `version`) starts neither the thread nor the pool. Dropping a parsed module does not
   recurse: the tree is taken apart a node at a time.
@@ -448,7 +456,7 @@ linear lookups `FnShape` answers from a table (W4). A repeated pass is a `loop`,
 `for` over a range whose end is no constant (`0..links`, `1..`), around a sweep of a function's
 blocks, phis, instructions, or reverse postorder, or stopping on the facts `before` the pass, on a
 size, or on a flag each pass clears and sets. Such a pass costs the function once per pass, and a
-chain laid against the order of the sweep takes a pass per link; no walk counts it, so its cost
+chain laid against the order of the sweep takes a pass per link. No walk counts it, so its cost
 shows only in time. A data flow over a function's blocks is a `fixpoint` whose nodes are the
 blocks, and its facts are counted like any other. `crates/heki/tests/walks.allow` lists the
 functions it still allows, each with its reason. The test fails on a finding the list does not
@@ -463,7 +471,7 @@ $ python3 scripts/check_walk_shapes.py --heki target/release/heki
 the memory gate, in two jobs that each run half of the shapes (`--shard 1/2` and `--shard 2/2`).
 A shape that lives in one function is placed in a function, a method, and a module body, and grown
 to the largest size whose function the IR budget still models, so a builder change moves the size
-with it; a shape spread over a project (a wide class hierarchy, a chain of private helpers,
+with it. A shape spread over a project (a wide class hierarchy, a chain of private helpers,
 thousands of argument lists) has a fixed size, and so has a shape in one function whose cost
 already shows at a smaller size, where the walks it does not gate stay cheap. A fixed size must be
 modeled too, since past the budget a shape measures the cutoff, not the walks it gates, and a
@@ -473,7 +481,7 @@ each kind (a family may add its own), through `heki check` and the `--watch` eng
 the facts only `heki recommend` reads also through `heki dump-recommend-facts`), and fails when it
 costs more than 2 s (on the machine the limits were measured on, scaled to the machine running
 the gate by linear shapes of calls and of loops, and for a project shape also of a module of
-thousands of functions, whose heap slows down more on a CI runner; they are timed on a fixed
+thousands of functions, whose heap slows down more on a CI runner. They are timed on a fixed
 release of heki from PyPI, so that a change to the binary under test never moves its own limits)
 or 1 GiB beyond an empty module. The limits are calibrated per mode: a run through the `--watch`
 engine is measured beyond an empty module watched the same way and compared with 2 s scaled by
@@ -497,7 +505,7 @@ The test counts the steps of the walks (`heki check --walk-steps`, and `heki ins
 shape eight times smaller, and compares the counts, not times, so the result does not depend on the
 machine's speed or load: each owner's steps may grow at most sixteen times, and no owner may spend
 its budget on the full shape unless the test names it (`check_past_budgets`: a shape made to pass
-a budget). A walk made quadratic spends its budget, and a walk without one takes the extra steps;
+a budget). A walk made quadratic spends its budget, and a walk without one takes the extra steps.
 either fails. Work no walk counts (the IR builder, the indexes, the language server's engine)
 shows only in time, which these tests do not compare: `scripts/check_walk_shapes.py` times its own
 shapes on the release build, and here a run fails only once it hangs (`HANG` in
@@ -603,7 +611,7 @@ $ uv run --only-group docs --isolated zensical serve
 - `llms.txt` holds a quick reference (the commands, the exit codes, and the contract tables, each
   with the first sentence of its section in `cli-reference.md` or `configuration.md`), every page
   of the navigation, and the exact rules that run by default. `llms-full.txt` holds the text of
-  the navigation's pages except Development; each rule's page stays at its URL.
+  the navigation's pages except Development. Each rule's page stays at its URL.
 - Rule documentation lives in `crates/heki_rules/rule-docs/<CODE>.md`: `heki rule <CODE>` prints
   it, and the generator copies it into `docs/rules/`. CI fails when the generated pages are
   stale.
@@ -611,7 +619,7 @@ $ uv run --only-group docs --isolated zensical serve
   `crates/heki_rules/src/experimental.rs`. `heki rule <CODE>` and the generated pages (the rule
   pages and [Experimental Features](experimental.md)) read the list, and the generator fails
   when a hand-written page marks a rule differently. An experimental feature can change or go
-  away in any release, and the release notes list each change; once it is stable, its entry is
+  away in any release, and the release notes list each change. Once it is stable, its entry is
   removed.
 - Each rule's certainty (`exact` or `heuristic`) and activation (`Default`, `OptIn`, or
   `Contract`) are fields of its entry in `crates/heki_rules/src/lib.rs`, and the certifications
@@ -657,20 +665,20 @@ decides whether it breaks something the newest published release has. A change i
 when:
 
 - existing code gets new reports from the rules enabled by default: a new rule enabled by
-  default, a rule turned on by default, or wider detection in a rule enabled by default;
-- a rule enabled by default becomes opt-in or is removed;
-- a rule's default severity changes;
-- a rule code or name changes;
+  default, a rule turned on by default, or wider detection in a rule enabled by default.
+- a rule enabled by default becomes opt-in or is removed.
+- a rule's default severity changes.
+- a rule code or name changes.
 - configuration keys or their meaning, command-line options, or exit codes change, including how
-  `requires-python` selects the target Python version;
-- fields of the JSON or SARIF output are removed or change meaning;
-- the language server behavior that editors rely on changes;
-- the format of `--fix` rewrites changes;
+  `requires-python` selects the target Python version.
+- fields of the JSON or SARIF output are removed or change meaning.
+- the language server behavior that editors rely on changes.
+- the format of `--fix` rewrites changes.
 - the supported Python versions or platforms change.
 
 These are not breaking: a change that only removes false reports, in a default or an opt-in rule
-(a fixed false positive), even though it narrows what the rule detects; new opt-in rules; new
-optional keys and new output fields; and any change to a feature that `docs/experimental.md`
+(a fixed false positive), even though it narrows what the rule detects. New opt-in rules. New
+optional keys and new output fields, and any change to a feature that `docs/experimental.md`
 lists. The analysis context that Claude reads holds that page as the trusted checkout of `main`
 has it (while the page does not exist, no feature is experimental), and Claude describes each
 change to an experimental feature separately. The workflow then:
@@ -678,7 +686,7 @@ change to an experimental feature separately. The workflow then:
 - adds the breaking changes to the draft's `## Breaking Changes` section, under one heading per
   kind, the changes to experimental features to `## Experimental`, and a line
   `* <title> (#<number>)` to `## Changes`, except for pull requests labeled `maintenance` or
-  `dependencies`; every item ends with `(#<number>)`;
+  `dependencies`. Every item ends with `(#<number>)`.
 - labels a breaking pull request `breaking-change`, comments the result on every pull request,
   and labels each `breaking-change-analyzed`, so that a re-run skips it. A pull request analyzed
   again keeps one comment, which is updated, and loses `breaking-change` when it is no longer
@@ -745,7 +753,7 @@ $ gh workflow run release-draft.yml --ref <branch> -f pr_number=123 -f dry_run=t
 - A replay on `main` analyzes one merged pull request again, for example after a failed run. A
   pull request labeled `breaking-change-analyzed` is skipped: remove the label first. One that a
   published release already holds is skipped too, so that its changes are not listed again in
-  the next draft; a dry run still analyzes it.
+  the next draft. A dry run still analyzes it.
 - Up to 100 runs wait for the one in progress, in order. GitHub cancels a run that arrives while
   100 are waiting, and a later run does not take over its pull requests. A canceled run shows in
   `gh run list --workflow release-draft.yml --status cancelled`. Its pull requests are among those
@@ -774,7 +782,7 @@ The tools CI runs (pytest, zensical, twine, pre-commit, zizmor) are the dependen
 `exclude-newer = "3d"` keeps a release younger than three days out of the lock, and
 `no-build = true` allows wheels only. Change a version in the group, run `uv lock`, and commit
 both files. Dependabot opens the weekly updates, with a three day cooldown. The `workflow lint`
-job runs zizmor over `.github/workflows`; a finding is fixed, or kept with an inline
+job runs zizmor over `.github/workflows`. A finding is fixed, or kept with an inline
 `# zizmor: ignore[<audit>]` and its reason.
 
 ## Architecture

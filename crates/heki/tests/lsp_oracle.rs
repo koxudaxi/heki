@@ -784,6 +784,11 @@ const OWN_PREPARE_SAME: &str =
 const OWN_WRAP: &str = "from pkg.own_prepare import prepare\n\n\ndef prepare_twice(config):\n    return prepare(config)\n";
 const OWN_WRAP_NESTED: &str = "from pkg.own_prepare import prepare\n\n\ndef prepare_twice(config):\n    return prepare(prepare(config))\n";
 const OWN_USE: &str = "from pkg.own_wrap import prepare_twice\n\n\ndef configure(config):\n    cfg = prepare_twice(config)\n    cfg[\"debug\"] = True\n    return cfg\n";
+const OWN_PICK: &str =
+    "def pick(items, fresh=False):\n    if fresh:\n        return []\n    return items\n";
+const OWN_PICK_UNTESTED: &str =
+    "def pick(items, fresh=False):\n    if items:\n        return items\n    return []\n";
+const OWN_PICK_USE: &str = "from pkg.own_pick import pick\n\n\ndef add(items):\n    out = pick(items, fresh=True)\n    out.append(1)\n    return out\n";
 const OWN_BASE: &str =
     "class Box:\n    def __init__(self, items=None):\n        self.items = items or []\n";
 const OWN_SUB: &str = "from pkg.own_base import Box\n\n\nclass Bag(Box):\n    def order(self):\n        return sorted(self.items)\n";
@@ -1085,6 +1090,13 @@ const ST_LITE_IN_MEMORY: &str =
     "import sqlite3\n\nconn: sqlite3.Connection = sqlite3.connect(\":memory:\")\n";
 const ST_LITE_USE: &str =
     "from pkg.st_lite import conn\n\n\nasync def serve():\n    conn.execute(\"SELECT 1\")\n";
+// An attribute only a method other than `__init__` stores (`connect`) has the class of what it
+// stores: a caller in another module waits on the client while `connect` stores a blocking one.
+const ST_CONN: &str =
+    "import httpx\n\n\nclass Conn:\n    def connect(self):\n        self.client = httpx.Client()\n";
+const ST_CONN_ASYNC: &str = "import httpx\n\n\nclass Conn:\n    def connect(self):\n        self.client = httpx.AsyncClient()\n";
+const ST_CONN_USE: &str =
+    "from pkg.st_conn import Conn\n\n\nasync def serve(c: Conn):\n    c.client.get(\"u\")\n";
 
 // Method lookups (`ProjectDecls::method_read_runs_no_code`): a helper looks up a method before it
 // sleeps, inside a `try` whose handler goes on; a subclass in another module comes and goes.
@@ -1230,6 +1242,13 @@ const GEN_USE: &str = "import threading\n\nfrom pkg.gen_base import Source\nfrom
 // lock, and the start of the thread are in the base class's module; a subclass in another module
 // writes the state.
 const LOCKED_BASE: &str = "import threading\n\n\nclass Counter:\n    def __init__(self):\n        self._lock = threading.Lock()\n        self.count = 0\n\n    def start(self):\n        threading.Thread(target=self._tick).start()\n\n    def _tick(self):\n        with self._lock:\n            self.count += 1\n\n    def _acquire(self):\n        self._lock.acquire()\n\n    def _give(self):\n        self._lock.release()\n";
+// A scheduler only the generation thread of its manager runs (`EFF117`): the manager starts that
+// thread after a method of its base class, in a module of its own, found the thread it keeps not
+// alive, and a fourth module starts the manager.
+const ONE_SCHEDULER: &str = "import threading\n\n\nclass Scheduler:\n    def __init__(self):\n        self._lock = threading.Lock()\n        self.waiting = {}\n\n    def add(self, rid):\n        self.waiting[rid] = None\n\n    def clear(self):\n        with self._lock:\n            self.waiting.clear()\n";
+const ONE_BASE: &str = "class Runner:\n    def is_running(self):\n        return self._thread is not None and self._thread.is_alive()\n";
+const ONE_MANAGER: &str = "import threading\n\nfrom pkg.one_base import Runner\nfrom pkg.one_scheduler import Scheduler\n\n\nclass Manager(Runner):\n    def __init__(self):\n        self.scheduler = Scheduler()\n        self._thread = None\n\n    def start(self):\n        if self.is_running():\n            return\n        self._thread = threading.Thread(target=self._loop)\n        self._thread.start()\n\n    def _loop(self):\n        self.scheduler.add(1)\n        self.scheduler.clear()\n";
+const ONE_SERVE: &str = "from pkg.one_manager import Manager\n\n\ndef serve(manager: Manager) -> None:\n    manager.start()\n";
 const LOCKED_USE: &str = "from pkg.locked_base import Counter\n\n\nclass Resettable(Counter):\n    def reset(self):\n        self.count = 0\n";
 const LOCKED_USE_HELD: &str = "from pkg.locked_base import Counter\n\n\nclass Resettable(Counter):\n    def reset(self):\n        self._acquire()\n        self.count = 0\n        self._give()\n";
 // A module list one module appends to holding a lock and another clears holding none; a third
@@ -1376,6 +1395,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/own_use.py", OWN_USE),
         ("pkg/own_base.py", OWN_BASE),
         ("pkg/own_sub.py", OWN_SUB),
+        ("pkg/own_pick.py", OWN_PICK),
+        ("pkg/own_pick_use.py", OWN_PICK_USE),
         ("pkg/lock_pool.py", LOCK_POOL),
         ("pkg/lock_use.py", LOCK_USE),
         ("pkg/fan_read.py", FAN_READ),
@@ -1634,6 +1655,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/st_exporting.py", ST_EXPORTING),
         ("pkg/st_lite.py", ST_LITE),
         ("pkg/st_lite_use.py", ST_LITE_USE),
+        ("pkg/st_conn.py", ST_CONN),
+        ("pkg/st_conn_use.py", ST_CONN_USE),
         ("pkg/lc_settings.py", LC_SETTINGS),
         ("pkg/pb_paths.py", PB_PATHS),
         ("pkg/pb_use.py", PB_USE),
@@ -3286,6 +3309,7 @@ fn steps_store_types() -> Vec<Step> {
     const ATTR_ACTIVE: &[(&str, &str)] = &[("pkg/st_attr_active.py", "EFF101")];
     const STAR: &[(&str, &str)] = &[("pkg/st_star.py", "EFF101")];
     const LITE: &[(&str, &str)] = &[("pkg/st_lite_use.py", "EFF101")];
+    const CONN: &[(&str, &str)] = &[("pkg/st_conn_use.py", "EFF101")];
     vec![
         Step::new(
             "another function rebinds the global to an async client",
@@ -3448,6 +3472,16 @@ fn steps_store_types() -> Vec<Step> {
             vec![save("pkg/st_lite.py", ST_LITE)],
         )
         .present(LITE),
+        Step::new(
+            "the method storing the attribute stores an async client",
+            vec![save("pkg/st_conn.py", ST_CONN_ASYNC)],
+        )
+        .absent(CONN),
+        Step::new(
+            "it stores a blocking client again",
+            vec![save("pkg/st_conn.py", ST_CONN)],
+        )
+        .present(CONN),
     ]
 }
 
@@ -3608,10 +3642,62 @@ const XN_MODELS: &str = "from django.db import models\n\n\nclass Stream(models.M
 const XN_ROWS: &str = "from pkg.xn_models import Stream\n\n\ndef per_item(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.count()\n";
 const XN_INSTALL: &str = "from pkg.xn_models import Stream\n\n\ndef install(name: str, value: object) -> None:\n    setattr(Stream, name, value)\n";
 
+const SO_BASE: &str = "class Base:\n    def run(self, key):\n        return self._load(key)\n\n    def _load(self, key):\n        return key\n";
+const SO_DEEP: &str = "from pkg.so_base import Base\n\n\nclass Deep(Base):\n    def _load(self, key):\n        return self._load(key[1:]) if key else key\n";
+const SO_PLAIN: &str = "from pkg.so_base import Base\n\n\nclass Plain(Base):\n    def go(self, key):\n        try:\n            return self.run(key)\n        except RecursionError:\n            return None\n";
+const SO_SUB: &str = "from pkg.so_plain import Plain\n\n\nclass Sub(Plain):\n    def _load(self, key):\n        return self._load(key[1:]) if key else key\n";
+const SO_LOOP: &str = "from pkg.so_base import Base\n\n\nclass Loop(Base):\n    def _load(self, key):\n        return self.run(key[1:]) if key else key\n";
+const SO_SUB_LOOP: &str = "from pkg.so_plain import Plain\n\n\nclass SubLoop(Plain):\n    def _load(self, key):\n        return self.run(key[1:]) if key else key\n";
+
+/// A base method calling a method on `self` reaches each subclass's override of it, and a call
+/// cycle only one subclass's override closes reaches the callers whose receiver can be that
+/// subclass (`EffectSummary::provided`). A subclass of the caller's class added in another
+/// module closes a second cycle: the base method still reaches a cycle, by another way, and the
+/// caller now reaches it. An override calling the base method back puts the base method on a
+/// cycle only for a receiver of that subclass (`ProvidedWay::on_call_cycle`).
+fn steps_override_cycles() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a base method reaches a cycle only through another subclass's override",
+            vec![
+                Action::Create("pkg/so_base.py", SO_BASE.to_owned()),
+                Action::Create("pkg/so_deep.py", SO_DEEP.to_owned()),
+                Action::Create("pkg/so_plain.py", SO_PLAIN.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/so_plain.py", "EFF114")]),
+        Step::new(
+            "a subclass of the caller's class in another module overrides it with a recursion",
+            vec![Action::Create("pkg/so_sub.py", SO_SUB.to_owned())],
+        )
+        .present(&[("pkg/so_plain.py", "EFF114")]),
+        Step::new(
+            "the subclass is deleted",
+            vec![Action::Delete("pkg/so_sub.py")],
+        )
+        .absent(&[("pkg/so_plain.py", "EFF114")]),
+        Step::new(
+            "another subclass's override calls the base method back",
+            vec![Action::Create("pkg/so_loop.py", SO_LOOP.to_owned())],
+        )
+        .absent(&[("pkg/so_plain.py", "EFF114")]),
+        Step::new(
+            "a subclass of the caller's class calls the base method back",
+            vec![Action::Create("pkg/so_sub_loop.py", SO_SUB_LOOP.to_owned())],
+        )
+        .present(&[("pkg/so_plain.py", "EFF114")]),
+        Step::new(
+            "the subclass calling the base method back is deleted",
+            vec![Action::Delete("pkg/so_sub_loop.py")],
+        )
+        .absent(&[("pkg/so_plain.py", "EFF114")]),
+    ]
+}
+
 /// A subclass in another module overriding a method a helper calls on its parameter: a caller
 /// passing an instance of exactly the base class runs only the base's implementation, a caller
 /// passing its own parameter or an instance of the subclass may run the subclass's
-/// (`EffectSummary::provided_effects`), as the subclass is added and removed. A `__new__` added
+/// (`EffectSummary::provided`), as the subclass is added and removed. A `__new__` added
 /// to a base in a third module, in its body or by a store on the class object, makes the
 /// construction no exact instance, and so does a module the class is read through binding the
 /// name again; a test module's store of `__new__` does so for test modules alone. A store under a
@@ -5383,7 +5469,7 @@ fn steps_receiver_typing() -> Vec<Step> {
 
 // A protocol in one module, the class implementing it structurally in a second, and a call
 // through the protocol in a third under a boundary forbidding what the implementation writes.
-const CAND_MODEL: &str = "from typing import Protocol\n\n\nclass Switch:\n    def __init__(self) -> None:\n        self.on = False\n\n\nCURRENT = Switch()\n\n\nclass Step(Protocol):\n    def execute(self, state: dict) -> None: ...\n\n\nclass LocalStep:\n    def execute(self, state: dict) -> None:\n        state[\"n\"] = 1\n";
+const CAND_MODEL: &str = "from typing import Protocol\n\n\nclass Switch:\n    def __init__(self) -> None:\n        self.on = False\n\n\nCURRENT = Switch()\n\n\nclass Step(Protocol):\n    def execute(self, state: dict) -> dict | None: ...\n\n\nclass LocalStep:\n    def execute(self, state: dict) -> None:\n        state[\"n\"] = 1\n";
 const CAND_CALLS: &str = "from pkg.cand_model import Step\n\n\ndef run(step: Step, state: dict) -> None:\n    step.execute(state)\n";
 
 /// The candidates of a call through a protocol that its arguments can bind
@@ -5391,6 +5477,10 @@ const CAND_CALLS: &str = "from pkg.cand_model import Step\n\n\ndef run(step: Ste
 /// while its parameters can bind it, so the caller's boundary report comes and goes as the
 /// implementation gains or loses parameters, and stays while the module defines the method a
 /// second time, on another path, with other parameters (`FunctionDecl::definitions_differ`).
+/// A class implements the protocol only while its method takes what the protocol's method is
+/// declared to take and returns what it is declared to return
+/// (`SparseDecls::method_signature_classes`), so the report also comes and goes with the
+/// implementation's annotations.
 fn steps_call_candidates() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-switch\"\nscopes = [\"pkg.cand_calls\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Switch.on\"]\n"
@@ -5421,6 +5511,26 @@ fn steps_call_candidates() -> Vec<Step> {
         Step::new(
             "the implementation takes the one argument the call passes",
             vec![save("pkg/cand_client.py", &client(&execute("state")))],
+        )
+        .reported("pkg/cand_calls.py", &[(5, "EFF201")]),
+        Step::new(
+            "it declares a list where the protocol's method takes a dict",
+            vec![save("pkg/cand_client.py", &client(&execute("state: list")))],
+        )
+        .reported("pkg/cand_calls.py", &[]),
+        Step::new(
+            "it declares a dict, as the protocol's method does",
+            vec![save("pkg/cand_client.py", &client(&execute("state: dict")))],
+        )
+        .reported("pkg/cand_calls.py", &[(5, "EFF201")]),
+        Step::new(
+            "it returns a list where the protocol's method returns a dict",
+            vec![save("pkg/cand_client.py", &client(&execute("state: dict")).replace("None", "list"))],
+        )
+        .reported("pkg/cand_calls.py", &[]),
+        Step::new(
+            "it returns a dict again",
+            vec![save("pkg/cand_client.py", &client(&execute("state: dict")).replace("None", "dict"))],
         )
         .reported("pkg/cand_calls.py", &[(5, "EFF201")]),
         Step::new(
@@ -7703,7 +7813,8 @@ fn steps_hash_writers() -> Vec<Step> {
 
 /// `MUT112`: what a function returns reaches its callers through a wrapper in another module
 /// (`EffectSummary::return_origins`), also when the wrapper hands it a call's result
-/// (`ReturnOrigins::returned`), and a store in `self.<attr>` follows the in-place changes
+/// (`ReturnOrigins::returned`), a call's constant argument rules out the returns a test of the
+/// parameter keeps from it (`ReturnOrigins::ways`), and a store in `self.<attr>` follows the in-place changes
 /// that the methods of its class family make in other modules (`heki_rules::family_readers`).
 fn steps_mut112() -> Vec<Step> {
     vec![
@@ -7750,6 +7861,18 @@ fn steps_mut112() -> Vec<Step> {
             ],
         )
         .absent(&[("pkg/own_use.py", "MUT112")]),
+        // The callee returns a new object or its argument either way; only the test choosing
+        // between them changes (`ReturnOrigins::ways`).
+        Step::new(
+            "the callee in another module stops testing the parameter the call passes a constant for",
+            vec![save("pkg/own_pick.py", OWN_PICK_UNTESTED)],
+        )
+        .present(&[("pkg/own_pick_use.py", "MUT112")]),
+        Step::new(
+            "the callee tests the parameter again",
+            vec![save("pkg/own_pick.py", OWN_PICK)],
+        )
+        .absent(&[("pkg/own_pick_use.py", "MUT112")]),
         Step::new(
             "a subclass method in another module starts sorting the stored list in place",
             vec![save("pkg/own_sub.py", OWN_SUB_SORTING)],
@@ -8478,7 +8601,11 @@ fn steps_eff115() -> Vec<Step> {
 /// also comes from a thread class's subclass whose `run` calls the writer, and from the base
 /// class in a module of its own, which stops or starts being a thread class. Whether a base
 /// class's method is reported comes from the subclass's module, whose calls of it hold the lock
-/// or not, and from the sibling subclass's module, where a class derives from both or not.
+/// or not, and from the sibling subclass's module, where a class derives from both or not. A
+/// reset made before the subclass starts the thread is reported once the base class's module
+/// starts it too. A scheduler's writes on the one generation thread of its manager are reported
+/// once the base class's module stops testing the thread, the manager's module starts it
+/// without the test, or another module starts a second thread running the unlocked writer.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -8489,7 +8616,20 @@ fn steps_eff117() -> Vec<Step> {
         "        self._tick()\n",
     );
     let coroutine = LOCKED_BASE.replace("    def _tick(self):", "    async def _tick(self):");
+    let starting_use = format!(
+        "import threading\n\n{}        threading.Thread(target=self._tick).start()\n",
+        LOCKED_USE
+    );
     let unthreaded_base = LOCKED_LIST_BASE.replace("(threading.Thread)", "");
+    let untested_base = ONE_BASE.replace(
+        "self._thread is not None and self._thread.is_alive()",
+        "False",
+    );
+    let untested_start =
+        ONE_MANAGER.replace("        if self.is_running():\n            return\n", "");
+    let second_thread = format!(
+        "import threading\n\n{ONE_SERVE}    threading.Thread(target=manager.scheduler.add, args=(2,)).start()\n"
+    );
     let unfed = LOCKED_LIST_FEED.replace("        add(\"fed\")\n", "        print(\"fed\")\n");
     let on_thread = format!(
         "import threading\n\n{}",
@@ -8548,6 +8688,26 @@ fn steps_eff117() -> Vec<Step> {
         Step::new(
             "the base class no longer starts the thread",
             vec![save("pkg/locked_base.py", &unstarted)],
+        )
+        .absent(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the subclass starts the thread after resetting the count",
+            vec![save("pkg/locked_use.py", &starting_use)],
+        )
+        .absent(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the base class starts it too, so it can run before the reset",
+            vec![save("pkg/locked_base.py", LOCKED_BASE)],
+        )
+        .present(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the base class stops starting it again",
+            vec![save("pkg/locked_base.py", &unstarted)],
+        )
+        .absent(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the subclass no longer starts it",
+            vec![save("pkg/locked_use.py", LOCKED_USE)],
         )
         .absent(&[("pkg/locked_use.py", "EFF117")]),
         Step::new(
@@ -8621,6 +8781,46 @@ fn steps_eff117() -> Vec<Step> {
             vec![save("pkg/timer_loop.py", TIMER_LOOP)],
         )
         .absent(&[("pkg/timer_base.py", "EFF117")]),
+        Step::new(
+            "a scheduler only the generation thread runs, started after a base class's test",
+            vec![
+                Action::Create("pkg/one_scheduler.py", ONE_SCHEDULER.to_owned()),
+                Action::Create("pkg/one_base.py", ONE_BASE.to_owned()),
+                Action::Create("pkg/one_manager.py", ONE_MANAGER.to_owned()),
+                Action::Create("pkg/one_serve.py", ONE_SERVE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the base class's test no longer tests the thread",
+            vec![save("pkg/one_base.py", &untested_base)],
+        )
+        .present(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "it tests the thread again",
+            vec![save("pkg/one_base.py", ONE_BASE)],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the manager starts the thread without the test",
+            vec![save("pkg/one_manager.py", &untested_start)],
+        )
+        .present(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "it tests before the start again",
+            vec![save("pkg/one_manager.py", ONE_MANAGER)],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "a second thread runs the unlocked writer",
+            vec![save("pkg/one_serve.py", &second_thread)],
+        )
+        .present(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the second thread is gone",
+            vec![save("pkg/one_serve.py", ONE_SERVE)],
+        )
+        .absent(&[("pkg/one_scheduler.py", "EFF117")]),
     ]
 }
 
@@ -11405,6 +11605,7 @@ sessions!(editing, Session::start, {
     path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
+    override_cycles: steps_override_cycles,
     injected_receivers: steps_injected_receivers,
     typed_dict_items: steps_typed_dict_items,
     stdlib_inherited_members: steps_stdlib_inherited_members,
@@ -14432,7 +14633,7 @@ fn lsp_diagnostics_equal_a_full_check_for_fixture_scopes() {
         ("pkg/frame.py", FIXTURE_SCOPE_FRAME.to_owned()),
         (
             "pkg/helpers.py",
-            "def change_part(x):\n    x.part[0] = 1\n".to_owned(),
+            "def change_part(x):\n    x[0].append(1)\n".to_owned(),
         ),
         ("tests/conftest.py", FIXTURE_SCOPE_CONFTEST.to_owned()),
         ("tests/test_a.py", FIXTURE_SCOPE_TEST.to_owned()),
@@ -15611,4 +15812,138 @@ fn each_workspace_folder_shows_what_heki_check_finds_there() {
     );
     lsp.stop(true);
     assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+// ------------------------------------------------- library types of the Python environment
+
+// A call into a package of the project's Python environment is typed from its declarations, read
+// once per load: the server equals `heki check` as the calling module changes, and as a project
+// module of the package's name starts to answer for the import.
+const ENV_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\", \"OPT101\"]\n\n[tool.heki.library-types]\npython = \".venv\"\n";
+const ENV_CONNECTS: &str = "import sqlite3\n\ndef connect() -> sqlite3.Connection: ...\n";
+const ENV_CALLS: &str =
+    "import envlib\n\n\nasync def rows() -> None:\n    envlib.connect().execute(\"select 1\")\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_library_types_of_the_environment() {
+    let p = Project::new("lsp_oracle_environment");
+    p.write("pyproject.toml", ENV_CONFIG)
+        .write(
+            ".venv/pyvenv.cfg",
+            "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+        )
+        .write(
+            ".venv/lib/python3.12/site-packages/envlib/__init__.pyi",
+            ENV_CONNECTS,
+        );
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/app.py", ENV_CALLS.to_owned()),
+    ];
+    let mut s = Session::start_in(p, None, files, false, &[]);
+    let blocking: &[(&str, &str)] = &[("pkg/app.py", "EFF101 [heuristic]")];
+    let steps = [
+        Step::new("initial index", Vec::new()).present(blocking),
+        Step::new(
+            "the call goes to a name the package does not declare",
+            vec![save(
+                "pkg/app.py",
+                &ENV_CALLS.replace("connect()", "open_db()"),
+            )],
+        )
+        .absent(blocking),
+        Step::new(
+            "the declared call is back",
+            vec![save("pkg/app.py", ENV_CALLS)],
+        )
+        .present(blocking),
+        Step::new(
+            "a project module of the package's name answers for the import",
+            vec![Action::Write(
+                "envlib.py",
+                "def connect():\n    return 1\n".to_owned(),
+            )],
+        )
+        .absent(blocking),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+const ENV_PROC: &str = "import subprocess\n\ndef proc() -> subprocess.Popen[bytes]: ...\n\nchild: subprocess.Popen[bytes]\n";
+const MADE_BY_THE_ENVIRONMENT: &str = "import envlib\n\n\ndef make():\n    return envlib.proc()\n";
+/// `make` hands back a module variable of the package: what it returns names the variable and
+/// holds no instance, so only `make`'s summary says that it rests on the environment.
+const HELD_BY_THE_ENVIRONMENT: &str = "import envlib\n\n\ndef make():\n    return envlib.child\n";
+const MADE_BY_THE_STANDARD_LIBRARY: &str =
+    "import subprocess\n\n\ndef make():\n    return subprocess.Popen([\"x\"])\n";
+/// `run` waits on what `make` returns, and `rebuilt`, which calls `make`, rebuilds a list in a
+/// loop (`OPT101`): both rest on the environment when `make` does.
+const WAITS_ON_MADE: &str = "from pkg.made import make\n\n\nasync def run() -> None:\n    make().wait()\n\n\ndef rebuilt(xs):\n    make()\n    acc = []\n    for x in xs:\n        acc = acc + [x]\n    return acc\n";
+
+/// A type the Python environment declares, returned by a function of another file, makes the
+/// reports of the calls on it heuristic: the return facts of `pkg/made.py` differ only by where
+/// the type comes from, and Early Cutoff compares that too. Where `make` returns a module
+/// variable of the package, only its summary's mark (`EffectSummary::environment_types`)
+/// differs. The `OPT101` report of `rebuilt` takes the tier of `make`'s mark too: the labels
+/// name no tier of `OPT101`, so the comparison of each step checks it.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_types_the_environment_gives_another_file() {
+    let p = Project::new("lsp_oracle_environment_unlocked");
+    p.write("pyproject.toml", ENV_CONFIG)
+        .write(
+            ".venv/pyvenv.cfg",
+            "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+        )
+        .write(
+            ".venv/lib/python3.12/site-packages/envlib/__init__.pyi",
+            ENV_PROC,
+        );
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/made.py", MADE_BY_THE_ENVIRONMENT.to_owned()),
+        ("pkg/waits.py", WAITS_ON_MADE.to_owned()),
+    ];
+    let mut s = Session::start_in(p, None, files, false, &[]);
+    let heuristic: &[(&str, &str)] = &[("pkg/waits.py", "EFF101 [heuristic]")];
+    let exact: &[(&str, &str)] = &[("pkg/waits.py", "EFF101")];
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(heuristic)
+            .absent(exact),
+        Step::new(
+            "the function makes the process with the standard library",
+            vec![save("pkg/made.py", MADE_BY_THE_STANDARD_LIBRARY)],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "the function makes it with the environment's package again",
+            vec![save("pkg/made.py", MADE_BY_THE_ENVIRONMENT)],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "the function returns a module variable of the environment's package",
+            vec![save("pkg/made.py", HELD_BY_THE_ENVIRONMENT)],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "the function makes the process with the standard library after the variable",
+            vec![save("pkg/made.py", MADE_BY_THE_STANDARD_LIBRARY)],
+        )
+        .present(exact)
+        .absent(heuristic),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
 }

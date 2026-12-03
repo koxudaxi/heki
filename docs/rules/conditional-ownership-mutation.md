@@ -8,7 +8,7 @@ Opt-in: changing in place a value that is a new object on one path and borrowed 
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 4, 2026-12-03), 58% were right about the code. See [Rule Precision](../precision.md).
 
 !!! warning "Experimental"
 
@@ -28,9 +28,9 @@ such state. An attribute of an object the function makes itself (`visitor = Visi
 `visitor.errors`) is part of that object, not borrowed state. The paths meet in a conditional
 expression or an `if`:
 
-- `items = given or []`, `items = given if given else []`;
-- `options = dict(defaults, **extra) if extra else defaults`;
-- `seen = registry.get(key, {})`, `tags = getattr(obj, "tags", [])`;
+- `items = given or []`, `items = given if given else []`.
+- `options = dict(defaults, **extra) if extra else defaults`.
+- `seen = registry.get(key, {})`, `tags = getattr(obj, "tags", [])`.
 - `x = shared`, then `if c: x = []`.
 
 A value stored at a constant key of a builtin `dict` or `list` and read back is followed as a
@@ -38,7 +38,7 @@ variable is: `kwargs["headers"] = headers or {}`, then `kwargs["headers"]["X"] =
 through a display (`{"headers": headers or {}}`) or `kwargs.get("headers")`. The key is a string
 or an integer that is not negative. A store with another key, a deletion, a changing method
 (`kwargs.update(extra)`), or a call the container is handed to, between the store and the read,
-leaves the read the container's item as before; so does any call when others may hold the
+leaves the read the container's item as before. So does any call when others may hold the
 container (a parameter, or one stored elsewhere).
 
 What a project function returns is part of its summary, through any number of wrappers: a
@@ -46,47 +46,54 @@ function that returns its argument on one path and a new object on another makes
 result both when the caller passes borrowed state, also when that state is what another call
 returns (`identity(identity(shared))`), and one returning an attribute it caches makes its
 call's result borrowed. Only the returns a run can reach count: a `return` after a
-`while True:` loop that no `break` leaves, or under `if False:`, returns nothing.
+`while True:` loop that no `break` leaves, or under `if False:`, returns nothing. Nor do the
+returns behind a test of a parameter that the call's argument decides against: a constant
+(`convert(data, ensure_copy=True)`, also through a local variable), the literal default of a
+parameter the call leaves out, or the class the caller types the argument with decides `if p:`,
+`if not p:`, `p is None`, `isinstance(p, C)`, and `and` / `or` chains of them, for a `return` or
+for the value a conditional expression or an `if` gives the returned variable. An argument heki
+cannot tell leaves every return.
 
 A change is an item assignment or deletion, a container method (`append`, `extend`, `update`,
 `setdefault`, `pop`, ...), an in-place operator on a `list`, `dict`, `set`, or `bytearray`, or a
 call of a project function that changes the container it is handed. The rule reports the first
-change of the value in the function. It also reports:
+change of the value in the function. A callee that changes the parameter only in a subclass override counts for a caller
+only when the receiver of the caller can be that subclass. An override in a sibling subclass does not count. It also reports:
 
-- a change made by a closure to a variable of the enclosing function that holds such a value;
+- a change made by a closure to a variable of the enclosing function that holds such a value.
 - a store of such a value in `self.<attr>` when a method of the class, of a subclass, or of a
   base class changes that attribute in place (`self.items.append(x)`, through an alias, or
   through a helper), at the store.
 
 It does not report:
 
-- a value that is a new object on every path, or borrowed on every path;
+- a value that is a new object on every path, or borrowed on every path.
 - a value rebound to a copy before the change (`x = list(x)`), also when the copy is made only
-  where the value is still the borrowed object (`if x is shared: x = shared.copy()`);
+  where the value is still the borrowed object (`if x is shared: x = shared.copy()`).
 - a value that a flag of the caller's copies, a test of parameters alone
   (`if not in_place: x = x.copy()`, `list(x) if copy else x`): where it does not copy, the
   function changes the borrowed object on purpose. A copy that another test picks
-  (`x if isinstance(x, set) else set(x)`, `if config.get("strict"): x = set(x)`) still counts;
+  (`x if isinstance(x, set) else set(x)`, `if config.get("strict"): x = set(x)`) still counts.
 - the accumulator idiom, where a parameter is replaced by a new object only when it is `None`
   or a sentinel (`if out is None: out = []`, `out = [] if out is None else out`): the function
   fills what its caller hands it. Such a value counts when it may also be a new object the test
   does not select (`x = [] if fresh else out` after it), and when it is also stored on `self`,
   where the instance keeps the caller's object. A test that replaces nothing (`if out is None:
-  raise ...`) leaves the parameter borrowed;
+  raise ...`) leaves the parameter borrowed.
 - a new object the function stores in other state before the paths meet
   (`rows = table[key] = []`, `table.setdefault(key, rows)`, `if "s" not in opts: opts["s"] = {}`
-  before `opts["s"]["x"] = 1`): it is that state's on every path;
+  before `opts["s"]["x"] = 1`): it is that state's on every path.
 - a value stored back where it borrows from, the same attribute of the same object or an item
   of the same container (`self.items = self.items or []`, `d[k] = d.get(k) or []`, but not
-  `self.items = other.items or []`);
-- attributes named as memos or caches (`_cache`, `memo`), which are meant to be filled;
+  `self.items = other.items or []`).
+- attributes named as memos or caches (`_cache`, `memo`), which are meant to be filled.
 - removing from a value whose new objects all start empty (`d.get(k, {}).pop(x, None)`): the
-  removal does nothing to them;
+  removal does nothing to them.
 - a conditional expression changed in place without a name (`(a if c else b).append(x)`): the
-  code picks the container on purpose;
+  code picks the container on purpose.
 - attribute assignments, and changes of a value below the borrowed one (`x[0].append(1)`): a
   copy of `x` shares those too (an item or attribute of a shallow copy of `x`, `dict(x)["k"]`,
-  is the item of `x` it holds, borrowed);
+  is the item of `x` it holds, borrowed).
 - `self` in its own methods, and paths a branch on a constant never takes (`while True:`).
 
 ## What a report states
@@ -126,9 +133,11 @@ def collect(name: str, scopes: list[str] | None = None) -> list[str]:
 
 ## Known limitations
 - The paths are not told apart by the tests on them: a value that an `if v is SENTINEL: return`
-  excludes, or a callee that returns its argument only when it is not a container, still counts,
-  and so does a callee's borrowed return that a constant argument rules out
-  (`convert(data, ensure_copy=True)` where `convert` returns `data` itself only without it).
+  excludes, or a callee that returns its argument only when it is not a container, still counts.
+  A call rules out a callee's return only by a constant, a literal default, or the class it
+  types the argument with: a wrapper handing its own parameter on (`return convert(data, copy)`)
+  returns both for its callers whatever they pass, and an `isinstance` test of a parameter the
+  caller passes on is not decided by the parameter's annotation.
 - A new object that a function gets from a project call and stores on its argument before
   returning it (`state = runtime.state = make_state()`) still counts as new for its callers,
   which change the argument's state.

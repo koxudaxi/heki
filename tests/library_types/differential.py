@@ -5,9 +5,11 @@
 heki's own parser; its rows must equal the rows of `kb/ecosystem/typeshed_stdlib.tsv` and
 `typeshed_thirdparty.tsv`, which `build_typeshed_kb.py --check` holds to the script, and on each
 standard-library tree under `tests/library_types/fixtures/` the rows the script's rules give for
-it. The tables'
-comment lines and `D` rows (the revision and the release range of each bundled distribution)
-are the script's bookkeeping, not declarations, and are left out of the comparison.
+it. With `--skeletons` it reads each bundled namespace on its own, without `stdlib/`, the names
+the namespace takes from elsewhere resolved through `typeshed_skeletons.tsv`, as heki reads a
+library's stubs at run time: its rows must equal the bundled table's too. The tables' comment
+lines and `D` rows (the revision and the release range of each bundled distribution) are the
+script's bookkeeping, not declarations, and are left out of the comparison.
 
 The typeshed tree is downloaded as the script does and kept under `--cache` by revision.
 """
@@ -26,6 +28,9 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def load_builder():
+    # The generator imports the list of generated files from its own directory, which a module
+    # loaded by its path does not put on the import path.
+    sys.path.insert(0, str(REPO / "scripts"))
     spec = importlib.util.spec_from_file_location("build_typeshed_kb", REPO / "scripts" / "build_typeshed_kb.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -83,7 +88,9 @@ def main() -> int:
         tree, tmp = typeshed_tree(builder, args.cache)
     try:
         equal = compare("stdlib", table_rows(builder.OUTPUT), dump(args.heki, str(tree / "stdlib"), "--stdlib"))
-        equal &= compare("bundled", table_rows(builder.THIRD_PARTY_OUTPUT), dump(args.heki, str(tree / "stubs")))
+        bundled = table_rows(builder.THIRD_PARTY_OUTPUT)
+        equal &= compare("bundled", bundled, dump(args.heki, str(tree / "stubs")))
+        equal &= compare("bundled, each alone", bundled, dump(args.heki, str(tree / "stubs"), "--skeletons"))
         for fixture in sorted((REPO / "tests" / "library_types" / "fixtures").iterdir()):
             expected = builder.Table(builder.Stubs(builder.read_stdlib(fixture))).rows()
             equal &= compare(f"fixture {fixture.name}", expected, dump(args.heki, str(fixture), "--stdlib"))

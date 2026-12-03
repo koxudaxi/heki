@@ -7,7 +7,9 @@
 //! - The run-time oracle (`tests/oracle`) enumerates them: it generates programs that keep every
 //!   premise of a claim but one.
 //! - A rule's exact or heuristic tier comes from [`tier`], which takes the rule's premises from
-//!   this table.
+//!   this table. Once every rule of a check has reported, a report made in a function whose
+//!   analysis rests on declarations of the Python environment becomes heuristic
+//!   (`crate::cap_environment_reports`, [`UNLOCKED_LIBRARY_TYPE`]), whatever its rule decided.
 //! - A heuristic report of a rule with a row can record which premises it left open and why
 //!   (`heki_diagnostics::Diagnostic::open_records`), each with an [`OpenCause`] from the closed
 //!   list kept next to its premise below ([`CAUSES`]). The causes come from the steps of the
@@ -156,6 +158,7 @@ pub const EVERY_IMPLEMENTATION: Premise = Premise {
         "heki_effect::resolver::ProjectDecls::effect_methods_replaced",
         "heki_effect::callgraph::site_must_chain",
         "heki_effect::ProjectIndex::site_must_take",
+        "heki_rules::cap_environment_reports",
     ],
 };
 
@@ -163,6 +166,13 @@ pub const INCOMPLETE_TARGETS: OpenCause = OpenCause {
     id: "incomplete-targets",
     premise: &EVERY_IMPLEMENTATION,
     states: "the call's targets may not be every implementation it can run: a receiver typed by a protocol (R5), a base class heki knows nothing of that may define the method, a project subclass of a library class binding a name the ecosystem catalog says the library's method looks up on the instance (R3: a Django manager's `get_queryset` or `_queryset_class`, a queryset's `_fetch_all` or `get`), a project model whose `save` may return without calling `super().save(...)` behind a Django `create`, a base another module binds only under `if TYPE_CHECKING:`, more than 64 classes to dispatch over, a member of a union that does not resolve, or a name the project binds to another object (R1: a store or `del` of the function, the class, or the method in its module or another, also through `setattr`, its `__code__`, or a class's `__bases__`)",
+    closer: Closer::None,
+};
+
+pub const UNLOCKED_LIBRARY_TYPE: OpenCause = OpenCause {
+    id: "unlocked-library-type",
+    premise: &EVERY_IMPLEMENTATION,
+    states: "the report rests on a declaration of the Python environment (`[tool.heki.library-types]`), which no lock pins yet: a call was resolved through a type the environment declares, or the function the report is made in, or one it calls, read such a declaration. Where the environment holds another version of the package, that code may differ",
     closer: Closer::None,
 };
 
@@ -1185,6 +1195,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &NOT_MADE_ON_EVERY_RETURN,
     &NEVER_RETURNS,
     &INCOMPLETE_TARGETS,
+    &UNLOCKED_LIBRARY_TYPE,
     &IMPLEMENTATION_WITHOUT_THE_FACT,
     &NOT_RUN_AT_THE_CALL,
     &DECORATED,

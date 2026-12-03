@@ -165,7 +165,7 @@ jobs:
           args: --out dist
       - run: uv run --only-group release --isolated twine check dist/*
       # ci.yml's Linux tests are built and run from the unpacked source distribution (`build
-      # tests` and its `test` shards), which the `ci` job below runs on the release commit.
+      # coverage tests` and its shards), which the `ci` job below runs on the release commit.
       - name: heki builds and runs from the source distribution
         run: |
           uv venv .sdist-smoke

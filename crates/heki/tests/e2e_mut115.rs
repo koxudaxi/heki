@@ -930,6 +930,144 @@ fn mut115_follows_helpers_handed_the_copy_or_a_part_of_it() {
     assert_eq!(hop["line"], 15, "{:#}", diags[0]);
 }
 
+/// Changes reached through an attribute of a copy made the way a builtin container is copied: a
+/// builtin container holds nothing at an attribute, so each copied value is an object of another
+/// class, whose `copy()` copies as deeply as that class makes it. Also a `.copy(...)` with
+/// arguments, which no builtin container's `copy()` takes, and a helper changing an object below
+/// an attribute of the copy it is handed.
+const ATTRIBUTE_LEVELS: &str = r#"class Graph:
+    def __init__(self):
+        self.nodes = {}
+
+    def copy(self):
+        g = Graph()
+        g.nodes = {n: dict(d) for n, d in self.nodes.items()}
+        return g
+
+
+class TestGraph:
+    def setup_method(self):
+        self.G = Graph()
+
+    def test_getitem(self):
+        G = self.G.copy()
+        G.nodes[3]["foo"] = "bar"
+
+
+def change_frame(frame):
+    df = frame.copy()
+    df.loc[0, "a"] = 1
+
+
+def by_position(frame):
+    part = frame.copy()
+    part.iloc[0] = None
+
+
+def index_name(df):
+    pdf = df.copy()
+    pdf.index.name = "index"
+
+
+def header(signature):
+    hdr = signature.copy()
+    hdr.root.RRC = 0
+
+
+def info_name(q):
+    copied = q.copy()
+    copied.info.name = None
+
+
+def facts(factbase, row):
+    sat = factbase.copy()
+    sat.data.append([row])
+
+
+def positions(initial):
+    atoms = initial.copy()
+    atoms.positions[2, 2] = 0.5
+
+
+def meta(table):
+    t2 = table.copy()
+    t2.meta.clear()
+
+
+def payload(pkt):
+    pkt = pkt.copy()
+    pkt.payload.seq = 1
+
+
+def flat(raw):
+    data = raw.copy()
+    data.flat[0] = 0
+
+
+def transposed(gram, i, j):
+    g = gram.copy()
+    g.T[i], g.T[j] = g.T[j], g.T[i]
+
+
+def sliced(frame):
+    endog = frame[:20]
+    endog.iloc[0, 0] = 0
+
+
+def block(state, tasks):
+    target = state.blocks[0].copy(exclude_tasks=True)
+    target.block[0:0] = tasks
+
+
+def copied_with_an_argument(table):
+    copied = table.copy(True)
+    copied["rows"].append(1)
+
+
+def clear_meta(obj):
+    obj.meta.clear()
+
+
+def handed_to_a_helper(table):
+    copied = table.copy()
+    clear_meta(copied)
+"#;
+
+/// The same copies changed through an item, directly, below another level, and in a helper.
+const ITEM_LEVELS: &str = r#"def through_an_item(options):
+    copied = options.copy()
+    copied["tags"].append("x")
+
+
+def below_an_item(options):
+    copied = options.copy()
+    copied["node"].children.append(1)
+
+
+def tag(options):
+    options["tags"].append("x")
+
+
+def handed_the_copy(options):
+    copied = options.copy()
+    tag(copied)
+"#;
+
+#[test]
+fn mut115_reads_a_change_through_an_attribute_of_a_container_copy_as_no_shared_part() {
+    let p = Project::new("mut115_attribute_levels");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/attrs.py", ATTRIBUTE_LEVELS)
+        .write("pkg/items.py", ITEM_LEVELS);
+    let diags = diagnostics(&p);
+    assert_eq!(claims(&diags, "pkg/attrs.py"), vec![], "{diags:#?}");
+    assert_eq!(
+        claims(&diags, "pkg/items.py"),
+        vec![(3, false), (8, false), (17, false)],
+        "{diags:#?}"
+    );
+}
+
 #[test]
 fn mut115_runs_only_when_selected() {
     let p = Project::new("mut115_selection");
@@ -1453,7 +1591,7 @@ fn a_copy_read_from_a_function_scoped_fixture_value_is_no_copy_of_shared_state()
         )
         .write(
             "pkg/helpers.py",
-            "def change_part(x):\n    x.part[0] = 1\n",
+            "def change_part(x):\n    x[0].append(1)\n",
         )
         .write("tests/test_frame.py", FIXTURE_COPIES)
         .write(
@@ -1489,5 +1627,82 @@ fn a_copy_read_from_a_function_scoped_fixture_value_is_no_copy_of_shared_state()
             "test_widened_elsewhere",
         ],
         "{reported:?} {diags:#?}"
+    );
+}
+
+/// The issue's shape: a class with its own `copy` that a test class reaches through an attribute
+/// its `setup_method` stores, beside the same read through `__init__` and through an attribute
+/// that a store of another class or of an unknown value leaves without a class.
+const COPIES_THROUGH_STORED_ATTRIBUTES: &str = r#"from helpers import load
+
+
+class Table:
+    def __init__(self):
+        self.rows = {}
+
+    def __getitem__(self, key):
+        return self.rows[key]
+
+    def copy(self):
+        t = Table()
+        t.rows = {k: dict(v) for k, v in self.rows.items()}
+        return t
+
+
+class TestTable:
+    def setup_method(self):
+        self.t = Table()
+
+    def test_set(self):
+        t = self.t.copy()
+        t["a"]["x"] = 1
+
+
+class TestInit:
+    def __init__(self):
+        self.t = Table()
+
+    def test_set(self):
+        t = self.t.copy()
+        t["a"]["x"] = 1
+
+
+class TestUnknown:
+    def setup_method(self):
+        self.t = load()
+
+    def test_set(self):
+        t = self.t.copy()
+        t["a"]["x"] = 1
+
+
+class TestJoined:
+    def setup_method(self):
+        self.t = Table()
+
+    def reset(self):
+        self.t = {}
+
+    def test_set(self):
+        t = self.t.copy()
+        t["a"]["x"] = 1
+"#;
+
+#[test]
+fn mut115_reads_a_copy_method_of_a_class_through_an_attribute_other_methods_store() {
+    let p = Project::new("mut115_copy_through_stored_attribute");
+    p.write("helpers.py", "def load():\n    return {}\n")
+        .write("m.py", COPIES_THROUGH_STORED_ATTRIBUTES);
+    let diags = diagnostics(&p);
+    let lines: Vec<u64> = claims(&diags, "m.py").iter().map(|(l, _)| *l).collect();
+    let functions: Vec<&str> = diags
+        .iter()
+        .filter(|d| d["path"] == "m.py")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        functions,
+        ["TestUnknown.test_set", "TestJoined.test_set"],
+        "{lines:?} {diags:#?}"
     );
 }

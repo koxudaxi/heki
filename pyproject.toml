@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "heki"
-version = "0.15.0"
+version = "0.16.0"
 description = "Static checker for Python that tracks side effects and mutations across function calls"
 readme = "README.md"
 license = "MIT"
@@ -52,6 +52,7 @@ include = [
     { path = "docs/llms.txt", format = "sdist" },
     { path = "docs/schemas/*.json", format = "sdist" },
     { path = "scripts/build_docs.py", format = "sdist" },
+    { path = "scripts/generated_files.py", format = "sdist" },
     { path = "scripts/ansi_svg.py", format = "sdist" },
     { path = "scripts/set_release_versions.py", format = "sdist" },
     { path = "zensical.toml", format = "sdist" },

@@ -140,6 +140,7 @@ pub(crate) fn run(args: &DumpRecommendFactsArgs) -> Result<ExitCode> {
         config: args.analysis.config.as_deref(),
         working_dir: None,
         target_version: args.analysis.target_version.as_deref(),
+        python: args.analysis.environment.choices(),
         ..ProjectOptions::default()
     })?;
     let selection = selection(&selectors(&args.analysis), &project)?;

@@ -1467,6 +1467,674 @@ def run_mapped(step: Step, states: list[dict[str, int]]) -> None:
     list(map(step.execute, states))  # EFF201
 "#;
 
+const SIGNATURES_CONFIG: &str = r#"[project]
+name = "t"
+"#;
+
+/// Protocols, each with one class of another module that has its member names.
+const SIGNATURES_PROTOCOLS: &str = r#"from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, Protocol
+
+from pkg.nodes import Leaf, Node, Ordered
+
+
+class Sender(Protocol):
+    def send(self, messages: Sequence[Mapping[str, object]], timeout: float) -> None: ...
+
+
+class Reader(Protocol):
+    def get(self, path: str) -> object: ...
+
+
+class Client(Reader, Protocol):
+    def post(self, path: str, payload: object) -> object: ...
+
+
+class Store(Protocol):
+    def get(self, key: str) -> object: ...
+
+    def put(self, key: str) -> None: ...
+
+
+class Job(Protocol):
+    def run(self) -> None: ...
+
+    def stop(self) -> None: ...
+
+
+class Task(Protocol):
+    def start(self) -> None: ...
+
+    def cancel(self) -> None: ...
+
+
+class Keyed(Protocol):
+    def keep(self, value: int | str) -> None: ...
+
+
+class Visitor(Protocol):
+    def visit(self, node: object) -> None: ...
+
+
+class Plain(Protocol):
+    def deliver(self, messages: Sequence[Mapping[str, object]], timeout: float) -> None: ...
+
+
+class Counter(Protocol):
+    def add(self, n: int) -> None: ...
+
+
+class Flag(Protocol):
+    def flag(self, on: bool) -> None: ...
+
+
+class Loader(Protocol):
+    def load(self, rows: list[str]) -> None: ...
+
+
+class Nominal(Protocol):
+    def note(self, messages: Sequence[str]) -> None: ...
+
+
+class LeafVisitor(Protocol):
+    def enter(self, node: Leaf) -> None: ...
+
+
+class Fetcher(Protocol):
+    def fetch(self, url: str, retries: int) -> None: ...
+
+
+class Loose(Protocol):
+    def take(self, value, limit: int) -> None: ...
+
+
+class Either(Protocol):
+    def hold(self, value: int) -> None: ...
+
+
+class Writer(Protocol):
+    def write(self, path: Path) -> None: ...
+
+
+class Sorter(Protocol):
+    def order(self, rows: Ordered) -> None: ...
+
+
+class Explicit(Nominal, Protocol):
+    def mark(self) -> None: ...
+
+
+class Builder(Protocol):
+    def build(self, values: dict[str, Any]) -> dict[str, Any]: ...
+
+
+class Opener(Protocol):
+    def open(self, *, mode: str) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class Starter(Protocol):
+    def begin(self, *, state: dict) -> None: ...
+
+    def end(self) -> None: ...
+
+
+class Emitter(Protocol):
+    def emit(self, event: str, **fields: object) -> None: ...
+
+
+class Applier(Protocol):
+    def apply(self, *, state: dict) -> None: ...
+
+
+class Factory(Protocol):
+    def make(self) -> Node: ...
+
+
+class Runner(Protocol):
+    def run_case(self, case: dict) -> Leaf: ...
+
+
+class Saver(Protocol):
+    def save(self, state: dict) -> None: ...
+"#;
+
+const SIGNATURES_NODES: &str = r#"from collections import OrderedDict
+
+
+class Node:
+    pass
+
+
+class Leaf(Node):
+    pass
+
+
+class Ordered(OrderedDict):
+    pass
+"#;
+
+/// The classes. Those of the first group cannot take what the protocol's method is declared
+/// to take, or return what it is not declared to return; those of the second can, or heki
+/// cannot tell.
+const SIGNATURES_CLASSES: &str = r#"import os
+import time
+from collections.abc import Sequence
+from typing import Any, Dict
+
+from pkg.nodes import Leaf, Node
+from pkg.protocols import Explicit
+
+FLAG = bool(os.environ.get("FLAG"))
+
+
+class DictSender:
+    def send(self, body: Dict[str, object], timeout: float) -> None:
+        time.sleep(1)
+
+
+class DictClient:
+    def get(self, path: str) -> object:
+        return None
+
+    def post(self, path: str, body: dict[str, Any]) -> object:
+        time.sleep(1)
+
+
+class NoKeyStore:
+    def get(self) -> object:
+        return None
+
+    def put(self, key: str) -> None:
+        time.sleep(1)
+
+
+class ForcedJob:
+    def run(self, force: bool) -> None:
+        pass
+
+    def stop(self) -> None:
+        time.sleep(1)
+
+
+class NamedTask:
+    def start(self, *, now: bool) -> None:
+        pass
+
+    def cancel(self) -> None:
+        time.sleep(1)
+
+
+class IntKeeper:
+    def keep(self, value: int) -> None:
+        time.sleep(1)
+
+
+class NodeVisitor:
+    def visit(self, node: Node) -> None:
+        time.sleep(1)
+
+
+class AnySender:
+    def deliver(self, messages, timeout) -> None:
+        time.sleep(1)
+
+
+class FloatCounter:
+    def add(self, n: float) -> None:
+        time.sleep(1)
+
+
+class IntFlag:
+    def flag(self, on: int) -> None:
+        time.sleep(1)
+
+
+class SequenceLoader:
+    def load(self, rows: Sequence[str]) -> None:
+        time.sleep(1)
+
+
+class StrictNominal(Explicit):
+    def note(self, messages: dict) -> None:
+        time.sleep(1)
+
+    def mark(self) -> None:
+        pass
+
+
+class NodeEnterer:
+    def enter(self, node: Node) -> None:
+        time.sleep(1)
+
+
+class StarFetcher:
+    def fetch(self, *args) -> None:
+        time.sleep(1)
+
+
+class AnyTaker:
+    def take(self, value: Any, limit: int) -> None:
+        time.sleep(1)
+
+
+class EitherHolder:
+    def hold(self, value: int | str) -> None:
+        time.sleep(1)
+
+
+class StrWriter:
+    def write(self, path: str) -> None:
+        time.sleep(1)
+
+
+class DictSorter:
+    def order(self, rows: dict) -> None:
+        time.sleep(1)
+
+
+class ListBuilder:
+    def build(self, source: Any, /) -> list[int]:
+        time.sleep(1)
+        return []
+
+
+class FlagOpener:
+    def open(self, *, flags: str) -> None:
+        pass
+
+    def close(self) -> None:
+        time.sleep(1)
+
+
+class ListStarter:
+    def begin(self, *, state: list) -> None:
+        pass
+
+    def end(self) -> None:
+        time.sleep(1)
+
+
+class PlainEmitter:
+    def emit(self, event: str) -> None:
+        time.sleep(1)
+
+
+class PositionalApplier:
+    def apply(self, state: dict) -> None:
+        time.sleep(1)
+
+
+class LeafFactory:
+    def make(self) -> Leaf:
+        time.sleep(1)
+        return Leaf()
+
+
+class QuietRunner:
+    def run_case(self, case: dict) -> None:
+        time.sleep(1)
+
+
+class TwoWaySaver:
+    if FLAG:
+
+        def save(self, state: dict) -> None:
+            time.sleep(1)
+
+    else:
+
+        def save(self, state: list) -> None:
+            time.sleep(1)
+"#;
+
+const SIGNATURES_CALLS: &str = r#"from pkg.protocols import (
+    Applier,
+    Builder,
+    Client,
+    Counter,
+    Either,
+    Emitter,
+    Explicit,
+    Factory,
+    Fetcher,
+    Flag,
+    Job,
+    Keyed,
+    LeafVisitor,
+    Loader,
+    Loose,
+    Opener,
+    Plain,
+    Runner,
+    Saver,
+    Sender,
+    Sorter,
+    Starter,
+    Store,
+    Task,
+    Visitor,
+    Writer,
+)
+
+
+async def send(sender: Sender) -> None:
+    sender.send([], 1.0)
+
+
+async def post(client: Client) -> None:
+    client.post("/add", {})
+
+
+async def put(store: Store) -> None:
+    store.put("key")
+
+
+async def stop(job: Job) -> None:
+    job.stop()
+
+
+async def cancel(task: Task) -> None:
+    task.cancel()
+
+
+async def keep(keyed: Keyed) -> None:
+    keyed.keep(1)
+
+
+async def visit(visitor: Visitor) -> None:
+    visitor.visit(None)
+
+
+async def plain(sender: Plain) -> None:
+    sender.deliver([], 1.0)  # EFF101 [heuristic]
+
+
+async def add(counter: Counter) -> None:
+    counter.add(1)  # EFF101 [heuristic]
+
+
+async def flag(flag: Flag) -> None:
+    flag.flag(True)  # EFF101 [heuristic]
+
+
+async def load(loader: Loader) -> None:
+    loader.load([])  # EFF101 [heuristic]
+
+
+async def note(nominal: Explicit) -> None:
+    nominal.note([])  # EFF101 [heuristic]
+
+
+async def enter(visitor: LeafVisitor, node) -> None:
+    visitor.enter(node)  # EFF101 [heuristic]
+
+
+async def fetch(fetcher: Fetcher) -> None:
+    fetcher.fetch("/", 1)  # EFF101 [heuristic]
+
+
+async def take(loose: Loose) -> None:
+    loose.take([], 1)  # EFF101 [heuristic]
+
+
+async def hold(either: Either) -> None:
+    either.hold(1)  # EFF101 [heuristic]
+
+
+async def write(writer: Writer, path) -> None:
+    writer.write(path)  # EFF101 [heuristic]
+
+
+async def order(sorter: Sorter, rows) -> None:
+    sorter.order(rows)  # EFF101 [heuristic]
+
+
+async def build(builder: Builder) -> None:
+    builder.build({})
+
+
+async def close(opener: Opener) -> None:
+    opener.close()
+
+
+async def end(starter: Starter) -> None:
+    starter.end()
+
+
+async def emit(emitter: Emitter) -> None:
+    emitter.emit("start")
+
+
+async def apply(applier: Applier) -> None:
+    applier.apply(state={})  # EFF101 [heuristic]
+
+
+async def make(factory: Factory) -> None:
+    factory.make()  # EFF101 [heuristic]
+
+
+async def run_case(runner: Runner) -> None:
+    runner.run_case({})  # EFF101 [heuristic]
+
+
+async def save(saver: Saver) -> None:
+    saver.save({})  # EFF101 [heuristic]
+"#;
+
+/// A class with the member names of a protocol implements it only when each method it has for
+/// one of the protocol's can take every call the protocol's method is declared to take: as
+/// many positions, no more required ones, each keyword-only argument under its name, any
+/// keyword where the protocol's method takes `**kwargs`, no keyword-only argument the
+/// protocol's method does not require, and, where both declare a parameter's classes, every
+/// class the protocol's method takes (`Sequence` is no `dict`, `object` no `dict`, a `str` no
+/// `int`, an `object` no project class, a keyword-only `dict` no `list`). It also returns only
+/// what the protocol's method is declared to return (a `list` is no `dict`). A class that does
+/// not take it is no candidate of any call through the protocol, also of a member it does
+/// take. What heki cannot tell keeps the candidate: no annotation, `Any`, `None`, an ABC or a
+/// union that takes the class, a subclass or a numeric promotion, `*args`, a class outside the
+/// project (`Path` for `str`), a project class with a base outside the project (`Ordered` for
+/// `dict`), definitions of the method on two paths with other annotations, and a class naming
+/// the protocol as a base. A required keyword-only argument binds a positional parameter of the
+/// same name past the positions a call passes (`PositionalApplier`).
+#[test]
+fn a_class_implements_a_protocol_only_where_its_methods_take_the_protocols_calls() {
+    check_marks_in(
+        "protocol_signatures",
+        SIGNATURES_CONFIG,
+        &[
+            ("pkg/nodes.py", SIGNATURES_NODES),
+            ("pkg/protocols.py", SIGNATURES_PROTOCOLS),
+            ("pkg/classes.py", SIGNATURES_CLASSES),
+            ("pkg/calls.py", SIGNATURES_CALLS),
+        ],
+        &["EFF101"],
+    );
+}
+
+const PROVIDER_AGENT: &str = r#"from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+
+class Provider(Protocol):
+    def __call__(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        tools: Sequence[Mapping[str, object]],
+    ) -> Mapping[str, object]: ...
+
+
+@dataclass(frozen=True)
+class Row:
+    provider: Provider
+
+
+class Prepared:
+    def __init__(self, messages: list[dict[str, object]]) -> None:
+        self.messages = messages
+
+
+def call(
+    row: Row,
+    messages: Sequence[Mapping[str, object]],
+    tools: Sequence[Mapping[str, object]],
+) -> Mapping[str, object]:
+    return row.provider(messages, tools)
+
+
+def run(row: Row, prepared: Prepared | None) -> None:
+    messages: list[dict[str, object]] = []
+    request_messages: Sequence[Mapping[str, object]] = messages
+    if prepared is not None:
+        request_messages = prepared.messages
+    call(row, request_messages, [])
+"#;
+
+const PROVIDER_HOST: &str = r#"from collections.abc import Mapping
+
+
+class PlainHost:
+    def __call__(self, body: dict, timeout: float) -> Mapping[str, object]:
+        body.clear()
+        body.update({"timeout": timeout})
+        return {}
+"#;
+
+const RECONCILE: &str = r#"from typing import Protocol
+
+
+class Reader(Protocol):
+    def get(self, path: str) -> object: ...
+
+
+class Client(Reader, Protocol):
+    def post(self, path: str, payload: object) -> object: ...
+
+
+def reconcile(client: Client, items: list[str]) -> None:
+    for item in items:
+        client.post("/api/add", {"item": item})
+"#;
+
+const OTHER_APP_SYNC: &str = r#"import json
+import urllib.request
+from typing import Any
+
+
+class OtherClient:
+    def get(self, path: str) -> Any:
+        return self._call(path, None)
+
+    def post(self, path: str, body: dict[str, Any]) -> Any:
+        return self._call(path, json.dumps(body).encode())
+
+    def _call(self, path: str, data: bytes | None) -> Any:
+        with urllib.request.urlopen("http://other" + path, data) as response:
+            return json.load(response)
+"#;
+
+/// A call through a protocol follows no class whose method cannot take what the protocol's
+/// method is declared to take: `PlainHost.__call__` takes a `dict` and a `float` where a
+/// `Provider` is called with two sequences, so no `MUT112` report of `run` comes from what it
+/// changes; `OtherClient.post` takes a `dict` where a `Client`'s `post` takes any object, so no
+/// `EFF102` report names it. The same classes declared to take what the protocols' methods take
+/// are implementations, and the reports come back.
+#[test]
+fn a_call_through_a_protocol_follows_no_class_that_cannot_take_its_calls() {
+    let rules = &["EFF102", "MUT112"];
+    let p = Project::new("protocol_issue_shapes");
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT112\"]\n";
+    p.write("pyproject.toml", config);
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/agent.py", PROVIDER_AGENT);
+    p.write("pkg/host.py", PROVIDER_HOST);
+    p.write("reconciler/reconcile.py", RECONCILE);
+    p.write("other_app/sync.py", OTHER_APP_SYNC);
+    assert_eq!(reported(&p, rules), Vec::new());
+    p.write(
+        "pkg/host.py",
+        &PROVIDER_HOST.replace("body: dict, timeout: float", "body, timeout"),
+    );
+    p.write(
+        "other_app/sync.py",
+        &OTHER_APP_SYNC.replace("body: dict[str, Any]", "body: object"),
+    );
+    let at = |path: &str, line: u64, rule: &str| (path.to_owned(), line, rule.to_owned());
+    assert_eq!(
+        reported(&p, rules),
+        vec![
+            at("pkg/agent.py", 37, "MUT112"),
+            at("reconciler/reconcile.py", 14, "EFF102"),
+        ]
+    );
+}
+
+const SESSION_LOOP: &str = r#"from typing import Protocol
+
+
+class Workspace:
+    pass
+
+
+class SessionRunner(Protocol):
+    def __call__(
+        self,
+        persona: str,
+        scenario: str,
+        harness: object,
+        *,
+        workspace_dir: Workspace | None = None,
+    ) -> object: ...
+
+
+class Orchestrator:
+    def __init__(self, run_session: SessionRunner) -> None:
+        self._run_session = run_session
+
+    def run_round(self, sessions: list[tuple[str, str]]) -> None:
+        for persona, scenario in sessions:
+            self._run_session(persona, scenario, None, workspace_dir=Workspace())
+"#;
+
+const TRIAL_EXECUTOR: &str = r#"from openai import OpenAI
+
+
+class TrialExecutor:
+    def __call__(self, trial, attempt, attempt_root):
+        with OpenAI(api_key="key") as client:
+            return client.models.list()
+"#;
+
+/// A class whose method has no parameter for a keyword-only argument the protocol's method
+/// declares is no implementation, also where the protocol's method returns `object`:
+/// `TrialExecutor.__call__` raises `TypeError` on the `workspace_dir=` every call through a
+/// `SessionRunner` passes, so the client it builds is no `EFF102` report of the loop. The same
+/// class taking the keyword, or any keyword through `**options`, implements the protocol, and the
+/// report comes back.
+#[test]
+fn a_class_without_a_keyword_the_protocols_method_takes_is_no_implementation() {
+    let rules = &["EFF102"];
+    let p = Project::new("protocol_keyword_only");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write("loop/__init__.py", "");
+    p.write("loop/orchestrator.py", SESSION_LOOP);
+    p.write("evaluation/__init__.py", "");
+    p.write("evaluation/executor.py", TRIAL_EXECUTOR);
+    assert_eq!(reported(&p, rules), Vec::new());
+    let in_loop = vec![("loop/orchestrator.py".to_owned(), 25, "EFF102".to_owned())];
+    for params in [
+        "attempt_root, *, workspace_dir=None):",
+        "attempt_root, **options):",
+    ] {
+        let executor = TRIAL_EXECUTOR.replace("attempt_root):", params);
+        p.write("evaluation/executor.py", &executor);
+        assert_eq!(reported(&p, rules), in_loop, "{params}");
+    }
+}
+
 #[test]
 fn a_call_keeps_the_candidates_heki_cannot_judge_by_its_arguments() {
     check_marks_in(
@@ -1686,13 +2354,78 @@ fn an_effect_through_self_and_a_plain_call_runs_for_every_receiver() {
     assert_eq!(hops, [(42, 14), (43, 19)], "{diags:#?}");
 }
 
+/// An object of a class deriving from both of two classes that implement the call a helper makes
+/// on `self` may run either implementation, so the helper's effect reaches it by both chains.
+/// The report shows the shorter one.
+const TWO_PROVIDERS: &str = r#"import time
+
+
+class Pipeline:
+    def run(self):
+        return self.step()
+
+    def step(self):
+        return 1
+
+
+class Behind(Pipeline):
+    def step(self):
+        return self.wait()
+
+    def wait(self):
+        time.sleep(1)
+
+
+class Direct(Pipeline):
+    def step(self):
+        time.sleep(1)
+
+
+class Both(Direct, Behind):
+    pass
+
+
+async def on_both():
+    Both().run()  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn an_object_of_a_class_deriving_from_two_providers_reaches_the_shorter_chain() {
+    check_marks(
+        "two_providers",
+        &[("pkg/steps.py", TWO_PROVIDERS)],
+        &["EFF101"],
+    );
+    let p = Project::new("two_providers_chains");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/steps.py", TWO_PROVIDERS);
+    let (_, stdout, _) = p.check(&["--select", "EFF101", "--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    // `(line, call)` of each hop: `Pipeline.run` calls `Direct.step`, which calls `time.sleep`.
+    let hops: Vec<(u64, &str)> = diags[0]["related"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["line"].as_u64().unwrap(), r["message"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        hops,
+        [
+            (30, "`on_both` calls `pkg.steps.Pipeline.run`"),
+            (6, "`Pipeline.run` calls `pkg.steps.Direct.step`"),
+            (22, "`Direct.step` calls `time.sleep`"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// A helper calling a method on its parameter runs a subclass's override only when the argument
 /// may be an instance of the subclass: an object the caller constructs by calling the class by
 /// name (directly, through a copy, through its module) is exactly that class, and so is the
 /// object such a construction hands its `__init__`; calling it or reading its property runs its
 /// class's implementations alone. A parameter, `cls(...)`, a factory's result, or an instance of
 /// the subclass may be one. The helpers handing the parameter on keep the question for their
-/// callers (`EffectSummary::provided_effects`), also where one subclass's override reaches
+/// callers (`EffectSummary::provided`), also where one subclass's override reaches
 /// another's on what it is handed (`Rack.put` on a factory's result).
 const EXACT_CORE: &str = r#"class Notes:
     def __init__(self):
@@ -3147,6 +3880,254 @@ fn an_attribute_has_the_type_every_store_into_an_instance_binds() {
         &[("pkg/rebound_attrs.py", REBOUND_ATTRS)],
         &["EFF101"],
     );
+}
+
+/// Attributes only methods other than `__init__` store (`setup_method`, `connect`), or only
+/// other receivers of the class: the join of every store types them where a read before the
+/// stores run finds nothing, also a store that reads the attribute another store of the same
+/// method binds (`self.active = self.session`), and in a class whose base is `object`. A
+/// class-level binding of the name (in a body of the family, on the class object),
+/// `__getattr__`, a base outside the project (`unittest.TestCase`, `argparse.Namespace`,
+/// `threading.local`), which may bind any name, another class stored by another method, a
+/// subclass or another module, and a value of unknown type leave them untyped.
+const LATER_ATTRS: &str = r#"import argparse
+import threading
+import unittest
+
+import httpx
+
+
+class TestPlain:
+    def setup_method(self) -> None:
+        self.client = httpx.Client()
+
+    async def test_get(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class Explicit(object):
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class TestUnit(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = httpx.Client()
+
+    async def fetch(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Options(argparse.Namespace):
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class PerThread(threading.local):
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Conn:
+    def __init__(self) -> None:
+        self.client = None
+
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class Chained:
+    def connect(self) -> None:
+        self.session = httpx.Client()
+        self.active = self.session
+
+    async def handle(self) -> None:
+        self.active.get("https://example.com")  # EFF101
+
+
+class Lazy:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+
+class Built:
+    pass
+
+
+def build() -> Built:
+    built = Built()
+    built.client = httpx.Client()
+    return built
+
+
+async def through_built(built: Built) -> None:
+    built.client.get("https://example.com")  # EFF101
+
+
+class Swapping:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    def reconnect(self) -> None:
+        self.client = httpx.AsyncClient()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Handed:
+    def connect(self, make) -> None:
+        self.client = make()
+
+    def reset(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Defaulted:
+    client = None
+
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Forwarding:
+    def __getattr__(self, name):
+        return getattr(httpx.AsyncClient(), name)
+
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Shared:
+    @classmethod
+    def setup_class(cls) -> None:
+        cls.pool = httpx.AsyncClient()
+
+    def setup_method(self) -> None:
+        self.pool = httpx.Client()
+
+    async def handle(self) -> None:
+        self.pool.get("https://example.com")
+
+
+class Base:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class AsyncChild(Base):
+    def connect(self) -> None:
+        self.client = httpx.AsyncClient()
+
+
+class Shadowed:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class ShadowingChild(Shadowed):
+    client = httpx.AsyncClient
+
+
+class Patched:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+"#;
+
+/// Another module reads an attribute `connect` stores, and stores another class into one.
+const LATER_USERS: &str = r#"import httpx
+
+from pkg.later_attrs import Lazy, Patched
+
+
+async def through_lazy(lazy: Lazy) -> None:
+    lazy.client.get("https://example.com")  # EFF101
+
+
+def patch(patched: Patched) -> None:
+    patched.client = httpx.AsyncClient()
+"#;
+
+#[test]
+fn an_attribute_only_later_methods_store_has_the_type_of_every_store() {
+    check_marks(
+        "later_attrs",
+        &[
+            ("pkg/later_attrs.py", LATER_ATTRS),
+            ("pkg/later_users.py", LATER_USERS),
+        ],
+        &["EFF101"],
+    );
+}
+
+/// A lookup hook bound on a class object after its body (`Hooked.__getattr__ = missing`,
+/// `setattr(...)`) may answer a read before `connect` runs. R1 takes a special method to be
+/// installed under its own name, so such a store of `__getattr__` or `__getattribute__` leaves
+/// the attributes only later methods store untyped on every class, as a class-object store of
+/// the attribute's own name does.
+const HOOKED: &str = r#"import httpx
+
+
+class Hooked:
+    def connect(self) -> None:
+        self.client = httpx.Client()
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+def missing(self, name):
+    return httpx.AsyncClient()
+"#;
+
+#[test]
+fn a_lookup_hook_bound_after_the_body_leaves_later_attributes_untyped() {
+    check_marks(
+        "later_attrs_unhooked",
+        &[("pkg/hooked.py", HOOKED)],
+        &["EFF101"],
+    );
+    let unmarked = HOOKED.replace("  # EFF101", "");
+    for (name, install) in [
+        ("later_attrs_getattr", "\n\nHooked.__getattr__ = missing\n"),
+        (
+            "later_attrs_setattr",
+            "\n\nsetattr(Hooked, \"__getattribute__\", missing)\n",
+        ),
+    ] {
+        let hooked = format!("{unmarked}{install}");
+        check_marks(name, &[("pkg/hooked.py", &hooked)], &["EFF101"]);
+    }
 }
 
 /// `setattr` and `vars` called on their module (`builtins.setattr(self, name, v)`) are the

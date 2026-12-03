@@ -3,7 +3,7 @@
 `heki server` (alias `heki lsp`) is a Language Server Protocol server on stdin / stdout: it shows
 heki's diagnostics and fixes while you edit, with the results `heki check` reports. It checks no
 types, so run it beside the language server of your type checker, whether that is mypy, Pyright,
-Pyrefly, or ty; the Helix example pairs it with Pyright, and the others work the same way.
+Pyrefly, or ty. The Helix example pairs it with Pyright, and the others work the same way.
 
 ## Set up your editor
 
@@ -60,12 +60,23 @@ Pyrefly, or ty; the Helix example pairs it with Pyright, and the others work the
     }
     ```
 
+### The Python environment
+
+The server takes the `python` initialization option, the interpreter the editor selected, for a
+project that reads library types
+([`[tool.heki.library-types]`](configuration.md#library-types-toolhekilibrary-types)). It comes
+before the project's `python` key, as `--python` does on the command line. A project without the
+table ignores it. Without the option, the server discovers the environment in its own process
+environment, which is the editor's and often has no `VIRTUAL_ENV`. Problems with the environment
+are logged as warnings. A path that names no environment is a configuration error, so the project
+is not loaded, as for any other configuration error.
+
 ## What the server provides
 
 - Diagnostics for open files, with every hop of a call chain (for example the path from an
   `async def` to `time.sleep`) as related information you can jump to, and a contract report's
   [contract and entry](output-formats.md#where-a-contract-report-points) after them. The message is the
-  report's one sentence; its help, what to do about it, is the last related-information entry
+  report's one sentence. Its help, what to do about it, is the last related-information entry
   (`help: ...`) at the diagnostic's own range, the way rust-analyzer shows a `help:` note.
 - The message of a [heuristic](precision.md) report ends in `[heuristic]`, and every diagnostic's
   `data.certainty` is `"exact"` or `"heuristic"`. The rule code links to the rule's page
@@ -84,7 +95,7 @@ Pyrefly, or ty; the Helix example pairs it with Pyright, and the others work the
 
 Code actions edit the version of the document their diagnostics were computed on:
 
-- while an edit waits for its analysis, none are offered;
+- while an edit waits for its analysis, none are offered.
 - a client that applies versioned workspace edits (`workspaceEdit.documentChanges`) gets them
   with that version, so it rejects them if the document changed meanwhile.
 
@@ -107,7 +118,7 @@ Code actions edit the version of the document their diagnostics were computed on
   it is fixed.
 
 One difference is deliberate. When more than ten `async def` boundaries reach the same blocking
-call, `heki check` reports them once, with a count; the server groups them per file, so the file
+call, `heki check` reports them once, with a count. The server groups them per file, so the file
 you edit always shows its own boundary.
 
 ## When the server re-analyzes
@@ -128,7 +139,7 @@ running.
 | ----- | ----------- |
 | An edit, 250 ms after the last keystroke | the edited file alone |
 | A save | the saved file, and the files whose results depend on the edit (below) |
-| A file created, changed, or deleted outside the editor (`git checkout`, code generators) | as for a save; needs a client that supports watching files |
+| A file created, changed, or deleted outside the editor (`git checkout`, code generators) | as for a save. Needs a client that supports watching files |
 | A change to the configuration or to an ignore file | the whole workspace, indexed again |
 | A change to the baseline file or an `include`d file | every file |
 | Closing a document with unsaved changes | the file as it is on the disk (or it leaves the project when it was never saved), and everything that affects |
@@ -137,12 +148,12 @@ On a save, the edit reaches other files only through what it changes:
 
 | The edit changes | Also re-analyzed |
 | ---------------- | ---------------- |
-| a function's effects, the locks it takes (`EFF109`), the objects it uses one operation at a time (`EFF110`), what it returns in a set's order or writes of its parameters (`EFF112`), whether it reaches a call cycle (`EFF114`), or what the object it returns may be (a new one, its argument, or state it keeps; for `MUT119`, a new container on every return) | its callers, and the functions of a call cycle through it (their effects change with it) |
+| a function's effects, the locks it takes (`EFF109`), the objects it uses one operation at a time (`EFF110`), what it returns in a set's order or writes of its parameters (`EFF112`), whether it reaches a call cycle (`EFF114`), or what the object it returns may be (a new one, its argument, or state it keeps, and for `MUT119`, a new container on every return) | its callers, and the functions of a call cycle through it (their effects change with it) |
 | a declaration that names resolve through: a re-exported class, a new method or base class, a property getter, a subclass, an offloading decorator, a function becoming an `async def` or a plain `def` (`EFF115`), or a generator function or a plain one (`EFF116`) | every file that resolved names through it |
-| a method of a class family | the classes of that family; with `MUT112` selected, every changed method counts: a value stored in `self.<attr>` is reported when a method of the family changes that attribute in place |
+| a method of a class family | the classes of that family. With `MUT112` selected, every changed method counts: a value stored in `self.<attr>` is reported when a method of the family changes that attribute in place |
 | what a function changes of its own containers, or what it does with the generators it calls (`MUT113`, when selected) | the classes of its family with generators suspending inside an iteration of their containers, and those of the generators it calls |
 | the writes that leave a `@cached_property` stale (`MUT111`, when selected) | the files reading such a property: whether a read is reported depends on every writer of the class family, wherever it is |
-| the states written holding a thread lock, the functions threads reach, those every call of which holds a lock, or those only construction and the after-fork handlers run (`EFF117`, when selected) | every file when the states, their locked writers, or whether a thread runs those writers change; otherwise the files of the functions that joined or left those sets |
+| the states written holding a thread lock, the threads that run each function and the function holding every start of those threads, the thread entries with at most one live thread, those every call of which holds a lock, or those only construction and the after-fork handlers run (`EFF117`, when selected) | every file when the states, their locked writers, or the threads that run those writers change. Otherwise the files of the functions that joined or left those sets or whose threads changed, of the functions an entry runs whose single thread came or went, and of the functions where those threads start |
 | the cancellation checkpoints a function's awaits reach, or whether a call runs under a shield (`EFF118`, when selected) | the callers of the function, as for any effect, and the files of the functions a changed call reaches: whether every call of a function shields it decides its report |
 | a function generators are handed to | those generators: whether it iterates them decides where their writes and reads are reported |
 | a function's own in-place changes, attribute rebindings, or calls, while its effects stay the same | the files with `MUT108` / `MUT110` / `MUT120` reports above it: a report's call chain ends at the first function whose body makes the change |
@@ -169,18 +180,18 @@ Edits that change none of these, such as most comments, stop at the edited file.
 When the client supports watching files, the server registers for
 `workspace/didChangeWatchedFiles` on:
 
-- Python files (`**/*.{py,pyi}`);
+- Python files (`**/*.{py,pyi}`).
 - the configuration: `pyproject.toml`, `heki.toml`, `.heki.toml`, and the summary snapshot of
-  `MUT103`;
-- the ignore files: `.gitignore`, `.ignore`, `.hekiignore`;
-- TOML files, for the Ratchet baseline;
+  `MUT103`.
+- the ignore files: `.gitignore`, `.ignore`, `.hekiignore`.
+- TOML files, for the Ratchet baseline.
 - the baseline file `baseline` names in the configuration and the files it pulls in with
   `include`, whatever their names and places, inside the workspace or outside (the server asks the
   client to watch those paths, and again when the configuration names other files).
 
 An open document stays the file's text until it is closed:
 
-- indexing the workspace again keeps documents that were never saved;
+- indexing the workspace again keeps documents that were never saved.
 - a file deleted on the disk while its document is open stays in the project until the document
   closes.
 
@@ -201,7 +212,7 @@ $ heki check --watch
 - It reloads everything when the configuration (`pyproject.toml`, `heki.toml`, `.heki.toml`, or
   the `--config` file), a `hatch.toml` (its workspace members), the summary snapshot, or the
   baseline changes. So does a change of the detected source roots (`src/`, `python/`, or the
-  directory named after the project appearing, or becoming a package with an `__init__.py`; a
+  directory named after the project appearing, or becoming a package with an `__init__.py`, and a
   workspace member's `pyproject.toml`, source roots, or packages appearing or disappearing) or a
   root `__init__.py` appearing or disappearing: module names below a source root, or relative imports that climb to the root,
   change with the module layout. The server does the same.

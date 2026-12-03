@@ -441,6 +441,65 @@ def test_generated_files_are_summarised_over_the_budget(
     )
 
 
+def added_file_diff(path: str, lines: int) -> bytes:
+    """Return the diff of a new file of ``lines`` short lines."""
+    return (
+        f"diff --git a/{path} b/{path}\nnew file mode 100644\nindex 0000000..2222222\n"
+        f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n"
+    ).encode() + b"+row\ttype\n" * lines
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "kb/ecosystem/typeshed_stdlib.tsv",
+        "kb/ecosystem/typeshed_thirdparty.tsv",
+        "kb/ecosystem/typeshed_skeletons.tsv",
+    ],
+)
+def test_a_large_generated_table_is_one_summary_line_and_a_hand_written_file_keeps_its_diff(
+    history: tuple[Repository, str, str], tmp_path: Path, table: str
+) -> None:
+    repository, base, merge = history
+    lines = artifacts.BUDGET_LINES + 1_000
+    source = diff_of("scripts/build_typeshed_kb.py", "TYPESHED_COMMIT = 'old'", "TYPESHED_COMMIT = 'new'")
+    hand_written = diff_of("kb/ecosystem/stdlib.toml", "old = 1", "new = 2")
+
+    result, paths = prepare(
+        tmp_path,
+        added_file_diff(table, lines) + source + hand_written,
+        repository=repository.path,
+        merge_sha=merge,
+        base_sha=base,
+        releases=[],
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert paths["claude.diff"].read_bytes() == (
+        f"{MARKER} generated file summarised: {table} (added, {lines:,} added and 0 removed lines)\n".encode()
+        + source
+        + hand_written
+    )
+    assert "the diff of each of the 1 generated files" in paths["sections.md"].read_text(
+        encoding="utf-8"
+    )
+
+
+def test_a_large_hand_written_file_is_never_summarised(
+    history: tuple[Repository, str, str], tmp_path: Path
+) -> None:
+    repository, base, merge = history
+    diff = added_file_diff("kb/ecosystem/stdlib.toml", artifacts.BUDGET_LINES + 1_000)
+
+    result, paths = prepare(
+        tmp_path, diff, repository=repository.path, merge_sha=merge, base_sha=base, releases=[]
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert paths["claude.diff"].read_bytes() == diff
+    assert "- No generated file was summarised." in paths["sections.md"].read_text(encoding="utf-8")
+
+
 def test_a_diff_that_holds_the_marker_is_refused(
     history: tuple[Repository, str, str], tmp_path: Path
 ) -> None:
@@ -485,8 +544,21 @@ def test_malformed_identities_are_rejected(tmp_path: Path, argument: str, value:
         ("docs/rules/index.md", True),
         ("docs/rules/async-blocking-call.md", True),
         ("docs/cli-reference.md", True),
+        ("docs/experimental.md", True),
         ("docs/llms.txt", True),
+        ("docs/llms-full.txt", True),
+        ("docs/schemas/check-1.json", True),
+        ("docs/schemas/recommend-3.json", True),
+        ("docs/assets/example-check.svg", True),
+        ("kb/ecosystem/typeshed_stdlib.tsv", True),
+        ("kb/ecosystem/typeshed_thirdparty.tsv", True),
+        ("kb/ecosystem/typeshed_skeletons.tsv", True),
         ("docs/configuration.md", False),
+        ("docs/precision.md", False),
+        ("docs/schemas/recommend-1.json", False),
+        ("kb/ecosystem/stdlib.toml", False),
+        ("kb/ecosystem/web_db_data.toml", False),
+        ("kb/soundness/builtins.toml", False),
         ("crates/heki_rules/rule-docs/MUT101.md", False),
     ],
 )

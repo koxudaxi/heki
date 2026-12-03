@@ -61,6 +61,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
         None => {
             let project = sources.parse()?;
             let errors = project.errors.clone();
+            let environment = project.env.kb.environment.clone();
             let analysis = Analysis {
                 project,
                 current,
@@ -70,7 +71,13 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
             };
             let printed = advise(args, &paths, analysis)?;
             if let Some((cache, key)) = &cache {
-                cache.write(key, &errors, &printed, OutputFormat::Full);
+                cache.write(
+                    key,
+                    &errors,
+                    environment.as_deref(),
+                    &printed,
+                    OutputFormat::Full,
+                );
             }
             (printed, crate::failure::of_unanalyzed(&errors))
         }

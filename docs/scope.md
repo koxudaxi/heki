@@ -168,7 +168,15 @@ heki looks for the callee in this order:
 1. local constructors and imports;
 2. annotations;
 3. attributes `__init__` or `__post_init__` assigns and globals the module body assigns: the
-   join of what every store of each binds;
+   join of what every store of each binds. A call through an attribute that only other methods
+   assign (`setUp`, `connect()`) resolves to the methods of that join too, where reading the
+   attribute before those methods run would raise. It stays unresolved when a class of the
+   instance has a class-level value of the name, a lookup hook (`__getattr__` or
+   `__getattribute__`, also one installed after the class body), a base outside the project
+   other than `object`, `ABC`, `Generic`, or `Protocol` (a library base such as
+   `unittest.TestCase` or `argparse.Namespace` may bind any name), or a metaclass other than
+   `type` and `ABCMeta`, when some store of the same name goes through a class object
+   (`cls.client = ...`), and when only other modules assign the attribute;
 4. the class hierarchy, up to eight overriding methods.
 
 It also follows container item types (`list[Model]`), return annotations along the MRO,

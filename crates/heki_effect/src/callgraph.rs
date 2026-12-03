@@ -14,16 +14,17 @@ use crate::scc::tarjan_scc;
 use crate::witness;
 use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallHop, CallSite, CallTarget, CallTests,
-    CellChange, Construction, Delivery, EffectSummary, EntryKey, Facts, FuncKey, KeptBy,
+    CellChange, ClassLine, Construction, Delivery, EffectSummary, EntryKey, Facts, FuncKey, KeptBy,
     LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind, Origins, PROVIDED_CHAIN_LIMIT,
-    PROVIDED_LIMIT, ParamCall, ProjectIndex, ProtectedReturn, Provided, ReturnsNew, Runner,
-    SharedChain, SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite,
-    UnresolvedWriteSite, WriteKind, cache_flow, readonly,
+    PROVIDED_LIMIT, ParamCall, ProjectIndex, ProtectedReturn, ReturnsNew, Runner, SharedChain,
+    SharedState, SiteRole, Slot, TypedFieldWrite, TypedFieldWriteSite, UnresolvedWriteSite,
+    WayFact, WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
+use heki_ir::walk::{Answer, Budget, Join, Sparse, fixpoint};
 use heki_kb::ExecEffectKind;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -190,7 +191,7 @@ pub(crate) fn propagate_with_budget(
     let on_cycle = if index.opt_in.call_cycles {
         on_call_cycles(index, &out, &nodes, &pos)
     } else {
-        vec![false; nodes.len()]
+        vec![Membership::Off; nodes.len()]
     };
 
     for scc in tarjan_scc(nodes.len(), &succ) {
@@ -208,7 +209,7 @@ pub(crate) fn propagate_with_budget(
                 break;
             }
             let in_scc = |k: &FuncKey| pos.get(k).is_some_and(|j| members.contains(j));
-            let new = recompute(index, &out, &nodes[i], &in_scc, on_cycle[i]);
+            let new = recompute(index, &out, &nodes[i], &in_scc, &on_cycle[i]);
             let fresh = Resolver {
                 index,
                 in_scc: &in_scc,
@@ -275,6 +276,19 @@ fn store_fresh_return(index: &mut ProjectIndex, func: &FuncKey, fact: Option<Fre
     }
 }
 
+/// Whether a propagation node is on a call cycle ([`on_call_cycles`]).
+#[derive(Clone)]
+enum Membership {
+    Off,
+    On,
+    /// Only when its parameters are instances of the classes of one of these sets of needs:
+    /// every cycle through it runs an implementation a subclass gives a call on a parameter.
+    OnWhen(Vec<Vec<Need>>),
+}
+
+/// The calls a propagation node makes to nodes, each with its site, callee binding, and callee.
+type CycleCalls<'i> = Vec<Vec<(usize, &'i CallSite, &'i BoundCallee, &'i EffectSummary)>>;
+
 /// The propagation nodes on a call cycle ([`CallCycle`]): the members of the components, over
 /// the calls whose targets are every implementation they can run ([`CallSite::complete`]) and
 /// whose callee's body runs on the caller's stack ([`body_runs_on_stack`]), of more than one
@@ -283,38 +297,207 @@ fn store_fresh_return(index: &mut ProjectIndex, func: &FuncKey, fact: Option<Fre
 /// there is what heki does not know. A cycle lies within the region a propagation recomputes:
 /// the region holds every function sharing a cycle with an edited one, and every caller of a
 /// changed one, each member of its cycle included.
+///
+/// A member is on a cycle whatever its parameters are when a cycle through it calls no
+/// subclass's implementation chosen by the class of a parameter ([`CallSite::provider`]).
+/// Otherwise it is on one only under the needs of its ways back to itself ([`returns_to`]), as a
+/// caller takes a callee's facts ([`arrival_of`]).
 fn on_call_cycles(
     index: &ProjectIndex,
     out: &OutSites,
     nodes: &[FuncKey],
     pos: &FxHashMap<&FuncKey, usize>,
-) -> Vec<bool> {
-    let mut succ: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+) -> Vec<Membership> {
+    let mut calls: CycleCalls<'_> = vec![Vec::new(); nodes.len()];
     for (i, f) in nodes.iter().enumerate() {
         for (path, si) in out.get(f).into_iter().flatten() {
             let site = &index.files[path].call_sites[*si];
             for c in site.project_callees() {
-                let runs = index
-                    .summary(&c.callee)
-                    .is_some_and(|callee| body_runs_on_stack(site, callee));
-                if let (true, Some(&j)) = (runs && site.complete, pos.get(&c.callee)) {
-                    succ[i].push(j);
+                let runs = (index.summary(&c.callee))
+                    .filter(|callee| body_runs_on_stack(site, callee) && site.complete);
+                if let (Some(callee), Some(&j)) = (runs, pos.get(&c.callee)) {
+                    calls[i].push((j, site, c, callee));
                 }
             }
         }
     }
-    let mut on_cycle = vec![false; nodes.len()];
+    let targets = |provided: bool| -> Vec<Vec<usize>> {
+        (calls.iter())
+            .map(|out| {
+                let mut to: Vec<usize> = (out.iter())
+                    .filter(|(_, site, bc, _)| provided || site.provider(bc).is_none())
+                    .map(|(j, ..)| *j)
+                    .collect();
+                to.sort_unstable();
+                to.dedup();
+                to
+            })
+            .collect()
+    };
+    let cycles = |succ: &[Vec<usize>]| {
+        let mut on = vec![false; succ.len()];
+        for component in tarjan_scc(succ.len(), succ) {
+            if let [only] = component[..]
+                && !succ[only].contains(&only)
+            {
+                continue;
+            }
+            for i in component {
+                on[i] = true;
+            }
+        }
+        on
+    };
+    let succ = targets(true);
+    let unconditional = cycles(&targets(false));
+    let mut membership = vec![Membership::Off; nodes.len()];
     for component in tarjan_scc(nodes.len(), &succ) {
         if let [only] = component[..]
             && !succ[only].contains(&only)
         {
             continue;
         }
-        for i in component {
-            on_cycle[i] = true;
+        // Nodes are sorted by key, so a region of the language server holding the component
+        // visits its members and calls in the order `heki check` does.
+        let mut component = component;
+        component.sort_unstable();
+        let local: FxHashMap<usize, usize> = (component.iter().enumerate())
+            .map(|(m, &g)| (g, m))
+            .collect();
+        let member_calls: CycleCalls<'_> = (component.iter())
+            .map(|&g| {
+                (calls[g].iter())
+                    .filter_map(|&(j, site, bc, callee)| Some((*local.get(&j)?, site, bc, callee)))
+                    .collect()
+            })
+            .collect();
+        let mut callers: Vec<Vec<usize>> = vec![Vec::new(); component.len()];
+        for (m, out) in member_calls.iter().enumerate() {
+            for &(to, ..) in out {
+                callers[to].push(m);
+            }
+        }
+        for c in &mut callers {
+            c.dedup();
+        }
+        let budget = Budget::of_graph(
+            "call_cycle_members",
+            member_calls.iter().map(Vec::len).sum::<usize>(),
+        );
+        let most_calls = member_calls.iter().map(Vec::len).max().unwrap_or(0);
+        for (m, &f) in component.iter().enumerate() {
+            membership[f] = if unconditional[f] {
+                Membership::On
+            } else {
+                returns_to(&member_calls, &callers, most_calls, m, &budget)
+            };
         }
     }
-    on_cycle
+    membership
+}
+
+/// Under which needs the member `f` of a component of call cycles is on a cycle: the ways its
+/// calls come back to it, each as its caller takes the callee's facts ([`arrival_of`]). `calls`
+/// and `callers` list the calls between the members, numbered in the component's order, and
+/// `most_calls` is the most any one of them makes (found once per component). The facts are those of a [`fixpoint`] over the members, taking steps from `budget`, the
+/// component's: past it the member is on a cycle whatever its parameters are.
+fn returns_to(
+    calls: &CycleCalls<'_>,
+    callers: &[Vec<usize>],
+    most_calls: usize,
+    f: usize,
+    budget: &Budget,
+) -> Membership {
+    // A member is visited again only when the ways back of a member it calls grow, at most
+    // PROVIDED_LIMIT + 1 times each before they are taken whatever the parameters are.
+    let spec = Sparse {
+        nodes: calls.len(),
+        // `f` reads no ways back of its own: a call of `f` has come back.
+        readers: &|h, out| {
+            if h != f {
+                out.extend_from_slice(&callers[h]);
+            }
+        },
+        max_visits: u32::try_from(1 + (PROVIDED_LIMIT + 1) * most_calls).unwrap_or(u32::MAX),
+    };
+    let back = fixpoint(budget, spec, |g, back| {
+        // Each visit looks at every call of the member again.
+        if !budget.take(calls[g].len()) {
+            return None;
+        }
+        let mut joined = Arrival::Never;
+        for &(h, site, bc, callee) in &calls[g] {
+            let (unconditional, ways) = match back.get(h) {
+                // A call of `f` itself has come back, whatever ways `f` comes back by.
+                _ if h == f => (Some(()), &[][..]),
+                Some(Arrival::Always(())) => (Some(()), &[][..]),
+                Some(Arrival::Provided(ways)) => (None, &ways[..]),
+                Some(Arrival::Never) | None => continue,
+            };
+            let ways = ways.iter().map(|(needs, ())| (needs.as_slice(), ()));
+            joined.join(&arrival_of(
+                unconditional,
+                ways,
+                |(), ()| false,
+                callee,
+                site,
+                bc,
+            ));
+        }
+        (!matches!(joined, Arrival::Never)).then_some(joined)
+    });
+    match back.map(|back| back.into_vec().swap_remove(f)) {
+        Answer::Known(Some(Arrival::Provided(ways))) if !budget.spent() => {
+            Membership::OnWhen(ways.into_iter().map(|(needs, ())| needs).collect())
+        }
+        Answer::Known(None | Some(Arrival::Never)) if !budget.spent() => Membership::Off,
+        // Past the budget or the visits, or back whatever the parameters are.
+        Answer::Known(_) | Answer::Open => Membership::On,
+    }
+}
+
+/// The ways a member of a component of call cycles comes back to another ([`returns_to`]),
+/// joined like [`EffectSummary::add_provided_fact`]: past [`PROVIDED_LIMIT`] ways, or a way past
+/// [`PROVIDED_CHAIN_LIMIT`] needs, whatever the parameters are.
+impl Join for Arrival<()> {
+    fn join(&mut self, other: &Self) -> bool {
+        match (&mut *self, other) {
+            (_, Arrival::Never) | (Arrival::Always(()), _) => false,
+            (_, Arrival::Always(())) => {
+                *self = Arrival::Always(());
+                true
+            }
+            (Arrival::Never, Arrival::Provided(_)) => {
+                *self = Arrival::Provided(Vec::new());
+                self.join(other);
+                true
+            }
+            (Arrival::Provided(kept), Arrival::Provided(ways)) => {
+                let mut grew = false;
+                for way in ways {
+                    if !kept.contains(way) {
+                        kept.push(way.clone());
+                        grew = true;
+                    }
+                }
+                if kept.len() > PROVIDED_LIMIT
+                    || kept
+                        .iter()
+                        .any(|(needs, ())| needs.len() > PROVIDED_CHAIN_LIMIT)
+                {
+                    *self = Arrival::Always(());
+                }
+                grew
+            }
+        }
+    }
+
+    fn weight(&self) -> usize {
+        match self {
+            Arrival::Provided(ways) => ways.len(),
+            Arrival::Never | Arrival::Always(()) => 1,
+        }
+    }
 }
 
 /// Whether the callee's body runs on the caller's stack at `site`: called there (not a
@@ -330,20 +513,29 @@ fn body_runs_on_stack(site: &CallSite, callee: &EffectSummary) -> bool {
 }
 
 /// Final summary of `func` = its local facts joined with every outgoing edge's transfer;
-/// `on_cycle`: `func` is on a call cycle ([`on_call_cycles`]).
+/// `on_cycle`: whether `func` is on a call cycle ([`on_call_cycles`]).
 fn recompute(
     index: &ProjectIndex,
     out: &FxHashMap<FuncKey, Vec<(PathBuf, usize)>>,
     func: &FuncKey,
     in_scc: &dyn Fn(&FuncKey) -> bool,
-    on_cycle: bool,
+    on_cycle: &Membership,
 ) -> EffectSummary {
     let path = &index.func_files[func];
     let file = &index.files[path];
     let local = &file.local_functions[func];
     let mut s = EffectSummary::clone(local);
-    if on_cycle {
-        s.call_cycle = Some(CallCycle::On);
+    match on_cycle {
+        Membership::Off => {}
+        Membership::On => s.call_cycle = Some(CallCycle::On),
+        Membership::OnWhen(ways) => {
+            s.call_cycle = Some(CallCycle::On);
+            for needs in ways {
+                let way = s.provided_way_mut(needs);
+                way.call_cycle = true;
+                way.on_call_cycle = true;
+            }
+        }
     }
     index.param_capacities.realize(local, &mut s);
     s.sync_driven_only = file
@@ -372,6 +564,8 @@ fn recompute(
                 consumed = Some(0);
                 continue;
             };
+            // What the callee returns or runs may rest on the environment's declarations.
+            s.environment_types |= callee.environment_types;
             if site.recv_is_self && !local.returns_self_attrs.is_empty() {
                 self_calls.push((site, callee));
             }
@@ -817,6 +1011,9 @@ pub enum MustGap {
     NotOnEveryReturn,
     /// The targets may not be every implementation the call can run ([`CallSite::complete`]).
     IncompleteTargets,
+    /// The targets are every implementation the call can run as declarations of the Python
+    /// environment say, which nothing pins ([`CallSite::unlocked`]).
+    UnlockedLibraryType,
     /// The call does not run a body there and then: it iterates or hands on what a call
     /// returns, an API runs the callable, or the target (`Some`) is a generator or an
     /// `async def`.
@@ -857,7 +1054,10 @@ impl<G: FnMut(MustGap) -> ControlFlow<()>> Steps<'_, G> {
 /// The decision of [`site_must_chain`], telling each step that does not hold to `gaps`. Every
 /// step that makes the decision fail is told, so the result is `None` exactly when `gaps` heard
 /// of one. Past a call that runs no body at the call, the targets' facts are not read: they are
-/// not what runs there.
+/// not what runs there. A call made by a function whose analysis rests on declarations of the
+/// Python environment ([`EffectSummary::environment_types`]) is never established: its targets
+/// and what reaches them are what those declarations say, and nothing pins them. The facts
+/// propagation derives ([`site_steps`]) are kept, so only the reports change.
 pub(crate) fn site_must_steps(
     index: &ProjectIndex,
     path: &Path,
@@ -865,7 +1065,18 @@ pub(crate) fn site_must_steps(
     e: ExecEffectKind,
     gaps: &mut impl FnMut(MustGap) -> ControlFlow<()>,
 ) -> Option<SiteMust> {
-    site_steps(index, path, site, e, false, gaps)
+    let unlocked = index
+        .summary(&site.caller)
+        .is_some_and(|caller| caller.environment_types);
+    if unlocked && gaps(MustGap::UnlockedLibraryType).is_break() {
+        return None;
+    }
+    // The call's own gap of that kind is the one told above.
+    let mut rest = |gap: MustGap| match gap {
+        MustGap::UnlockedLibraryType if unlocked => ControlFlow::Continue(()),
+        gap => gaps(gap),
+    };
+    site_steps(index, path, site, e, false, &mut rest).filter(|_| !unlocked)
 }
 
 /// [`site_must_steps`], also taking, with `caller_binds`, the facts of the targets that hold
@@ -883,8 +1094,15 @@ fn site_steps(
         steps.stops_at(MustGap::NotRunAtCall(None));
         return None;
     }
-    if !site.complete && steps.stops_at(MustGap::IncompleteTargets) {
-        return None;
+    if !site.complete {
+        let gap = if site.unlocked {
+            MustGap::UnlockedLibraryType
+        } else {
+            MustGap::IncompleteTargets
+        };
+        if steps.stops_at(gap) {
+            return None;
+        }
     }
     match &site.target {
         CallTarget::Layer2 {
@@ -1108,9 +1326,18 @@ impl<'i> MustExplainer<'i> {
             .filter(|&(hop, _)| deepest > hop)
             .map(|(_, i)| i)
             .collect();
+        // A function is marked as resting on the environment's declarations when a callee is
+        // ([`EffectSummary::environment_types`]): the deepest hop names the call that uses them.
+        let unlocked_at = (out.iter())
+            .filter(|g| g.gap == MustGap::UnlockedLibraryType)
+            .map(|g| g.hop)
+            .max();
         out.into_iter()
             .enumerate()
-            .filter(|(i, _)| !replaced.contains(i))
+            .filter(|(i, g)| {
+                !replaced.contains(i)
+                    && (g.gap != MustGap::UnlockedLibraryType || Some(g.hop) == unlocked_at)
+            })
             .map(|(_, g)| g)
             .collect()
     }
@@ -1451,12 +1678,12 @@ fn returned_results(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut Ef
     let mut index_of: FxHashMap<Resolved, usize> = FxHashMap::default();
     let mut value: Vec<Origins> = Vec::new();
     let mut needs: Vec<Vec<(Resolved, bool)>> = Vec::new();
-    let mut pending: Vec<Resolved> = facts
-        .returned
-        .results
-        .iter()
-        .map(|r| Resolved::Call(r.span))
-        .chain(facts.returned.nodes.iter().map(|n| Resolved::Node(*n)))
+    let mut pending: Vec<Resolved> = std::iter::once(&facts.returned)
+        .chain(facts.ways.iter().map(|w| &w.origins))
+        .flat_map(|local| {
+            (local.results.iter().map(|r| Resolved::Call(r.span)))
+                .chain(local.nodes.iter().map(|n| Resolved::Node(*n)))
+        })
         .collect();
     while let Some(item) = pending.pop() {
         if index_of.contains_key(&item) {
@@ -1479,11 +1706,11 @@ fn returned_results(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut Ef
                 let callees = at.get(&span).into_iter().flat_map(|site| {
                     site.project_callees()
                         .iter()
-                        .filter_map(|bc| Some((bc, index.summary(&bc.callee)?)))
-                        .filter(|(_, callee)| runs_at_call(callee, site))
+                        .filter_map(move |bc| Some((site, bc, index.summary(&bc.callee)?)))
+                        .filter(|(site, _, callee)| runs_at_call(callee, site))
                 });
-                for (bc, callee) in callees {
-                    let returned = callee.return_origin_facts().returned.known;
+                for (site, bc, callee) in callees {
+                    let returned = callee.return_origin_facts().at_call(site, bc);
                     own.join(Origins {
                         params: 0,
                         elements: 0,
@@ -1545,25 +1772,25 @@ fn returned_results(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut Ef
             }
         }
     }
-    let resolved: Vec<Origins> = facts
-        .returned
-        .results
-        .iter()
-        .map(|r| (Resolved::Call(r.span), r.element))
-        .chain(
-            facts
-                .returned
-                .nodes
-                .iter()
-                .map(|n| (Resolved::Node(*n), false)),
-        )
-        .filter_map(|(item, element)| {
-            let v = value[*index_of.get(&item)?];
-            Some(if element { v.element() } else { v })
-        })
-        .collect();
-    for o in resolved {
-        facts.returned.known.join(o);
+    // What the calls and phis a returned value may be resolve to.
+    let resolved = |local: &LocalOrigins| {
+        let mut out = Origins::default();
+        let items = (local
+            .results
+            .iter()
+            .map(|r| (Resolved::Call(r.span), r.element)))
+        .chain(local.nodes.iter().map(|n| (Resolved::Node(*n), false)));
+        for (item, element) in items {
+            let v = value[index_of[&item]];
+            out.join(if element { v.element() } else { v });
+        }
+        out
+    };
+    let returned = resolved(&facts.returned);
+    facts.returned.known.join(returned);
+    for way in &mut facts.ways {
+        let returned = resolved(&way.origins);
+        way.origins.known.join(returned);
     }
 }
 
@@ -1734,7 +1961,19 @@ fn transfer(
 
     // A recursion raises on the stack it runs on: a worker thread's is not the caller's.
     if facts.call_cycle.is_some() && site.runner != Runner::Worker {
-        t.call_cycle = t.call_cycle.max(Some(CallCycle::Reaches));
+        let fact = WayFact::CallCycle;
+        let arrival = plain_arrival(facts, callee, fact, site, bc);
+        let had = t.call_cycle.is_some();
+        match arrival {
+            Arrival::Never => {}
+            Arrival::Always(()) => t.clear_provided(fact),
+            Arrival::Provided(_) => {
+                t.add_provided_fact(fact, had, &arrival.needs(), |w| w.call_cycle = true);
+            }
+        }
+        if !matches!(arrival, Arrival::Never) {
+            t.call_cycle = t.call_cycle.max(Some(CallCycle::Reaches));
+        }
     }
 
     // a. Offload wrappers: a callee offloading its parameter k offloads the caller's
@@ -1859,73 +2098,23 @@ fn transfer(
                 .extend(slots.iter().cloned());
         }
     }
+    // A change the callee makes only through subclasses' implementations arrives where the call
+    // can run them ([`arrival_of`]).
+    let conditional = facts.provided.is_some() || site.provider(bc).is_some();
     for (&i, paths) in &facts.mutated_param_paths {
         let Some(o) = origin(usize::from(i)) else {
             continue;
         };
-        // A callee changing its argument in place changes the slot `p.a` / `p["k"]` it is.
-        if paths.contains("")
-            && let Some((p, slot)) = &o.param_slot
-        {
-            t.inplace_param_slots
-                .entry(*p)
-                .or_default()
-                .insert(slot.clone());
+        if !conditional {
+            add_param_changes(t, o, i, paths, callee, facts);
+            continue;
         }
-        let memos = facts.memo_param_paths.as_deref().and_then(|m| m.get(&i));
-        let memo = |path: &String| memos.is_some_and(|m| m.contains(path));
-        match &o.param {
-            Some((p, None)) => {
-                for path in paths {
-                    t.note_keyed_param_change(*p, path.clone(), memo(path), facts.store_keys(i));
-                }
-                if let Some(attrs) = facts.changed_param_attrs.get(&i) {
-                    t.changed_param_attrs
-                        .entry(*p)
-                        .or_default()
-                        .extend(attrs.iter().cloned());
-                }
+        for (needs, paths) in param_change_arrivals(facts, callee, i, paths, site, bc) {
+            if needs.is_empty() {
+                add_param_changes(t, o, i, &paths, callee, facts);
+            } else {
+                add_provided_param_changes(t, o, i, &paths, callee, facts, &needs);
             }
-            // The callee's parameter is the caller's `p.attr`: any change of it changes the
-            // object that attribute holds, which fills a memo when the callee only fills one or
-            // when the attribute itself is named as a memo (`self._cache.set(k, v)`).
-            Some((p, Some(attr))) => {
-                let into_memo = matches!(&o.param_slot, Some((q, Slot::Attr(a)))
-                    if q == p && a == attr && cache_flow::is_memo_name(a));
-                t.note_param_change(*p, attr.clone(), into_memo || paths.iter().all(memo));
-                t.changed_param_attrs
-                    .entry(*p)
-                    .or_default()
-                    .insert(attr.clone());
-            }
-            None => {}
-        }
-        t.entry_change_params |= entry_changes_at_call(o, i, paths, callee, facts);
-        // The callee's parameter is an object the caller's parameter holds as an item or an
-        // element, or one below it: any change of it is a change below that parameter.
-        for (p, path) in &o.param_elements {
-            t.note_param_change(*p, path.clone(), paths.iter().all(memo));
-            t.changed_param_attrs
-                .entry(*p)
-                .or_default()
-                .insert(path.clone());
-        }
-        // A shallow copy of the caller's parameter shares exactly the objects below its top
-        // level with it.
-        if let Some((p, copied)) = &o.param_copy
-            && let Some(attrs) = facts.changed_param_attrs.get(&i)
-        {
-            for attr in attrs {
-                let path = copied.clone().unwrap_or_else(|| attr.clone());
-                t.note_param_change(*p, path.clone(), memo(attr));
-                t.changed_param_attrs.entry(*p).or_default().insert(path);
-            }
-        }
-        if let Some(attr) = &o.self_attr {
-            t.mutates_self_attrs.insert(AttrKeyPath {
-                attr: attr.clone(),
-                const_key: None,
-            });
         }
     }
     t.escapes_params |= caller_params(facts.escapes_params, bc);
@@ -1983,6 +2172,142 @@ fn transfer(
             crate::one_at_a_time::add_use(t.exclusive_uses_mut(), obj, u);
         }
     }
+}
+
+/// Add to `t` the changes a callee makes of its parameter `i` at `paths`, bound to the argument
+/// `o`: the changes of the caller's parameters, slots, and `self` attributes it is.
+fn add_param_changes(
+    t: &mut EffectSummary,
+    o: &ArgOrigin,
+    i: u8,
+    paths: &BTreeSet<String>,
+    callee: &EffectSummary,
+    facts: &EffectSummary,
+) {
+    // A callee changing its argument in place changes the slot `p.a` / `p["k"]` it is.
+    if paths.contains("")
+        && let Some((p, slot)) = &o.param_slot
+    {
+        t.inplace_param_slots
+            .entry(*p)
+            .or_default()
+            .insert(slot.clone());
+    }
+    let memos = facts.memo_param_paths.as_deref().and_then(|m| m.get(&i));
+    let memo = |path: &String| memos.is_some_and(|m| m.contains(path));
+    match &o.param {
+        Some((p, None)) => {
+            for path in paths {
+                t.note_keyed_param_change(*p, path.clone(), memo(path), facts.store_keys(i));
+            }
+            if let Some(attrs) = facts.changed_param_attrs.get(&i) {
+                t.changed_param_attrs
+                    .entry(*p)
+                    .or_default()
+                    .extend(attrs.iter().cloned());
+            }
+        }
+        // The callee's parameter is the caller's `p.attr`: any change of it changes the
+        // object that attribute holds, which fills a memo when the callee only fills one or
+        // when the attribute itself is named as a memo (`self._cache.set(k, v)`).
+        Some((p, Some(attr))) => {
+            let into_memo = matches!(&o.param_slot, Some((q, Slot::Attr(a)))
+                if q == p && a == attr && cache_flow::is_memo_name(a));
+            t.note_param_change(*p, attr.clone(), into_memo || paths.iter().all(memo));
+            t.changed_param_attrs
+                .entry(*p)
+                .or_default()
+                .insert(attr.clone());
+        }
+        None => {}
+    }
+    t.entry_change_params |= entry_changes_at_call(o, i, paths, callee, facts);
+    // The callee's parameter is an object the caller's parameter holds as an item or an
+    // element, or one below it: any change of it is a change below that parameter.
+    for (p, path) in &o.param_elements {
+        t.note_param_change(*p, path.clone(), paths.iter().all(memo));
+        t.changed_param_attrs
+            .entry(*p)
+            .or_default()
+            .insert(path.clone());
+    }
+    // A shallow copy of the caller's parameter shares exactly the objects below its top
+    // level with it.
+    if let Some((p, copied)) = &o.param_copy
+        && let Some(attrs) = facts.changed_param_attrs.get(&i)
+    {
+        for attr in attrs {
+            let path = copied.clone().unwrap_or_else(|| attr.clone());
+            t.note_param_change(*p, path.clone(), memo(attr));
+            t.changed_param_attrs.entry(*p).or_default().insert(path);
+        }
+    }
+    if let Some(attr) = &o.self_attr {
+        t.mutates_self_attrs.insert(AttrKeyPath {
+            attr: attr.clone(),
+            const_key: None,
+        });
+    }
+}
+
+/// [`add_param_changes`] of changes that arrive only under each set of `needs`: the merged
+/// facts take them, and the ways of `needs` the changes of the caller's parameters they are,
+/// unless the caller makes those whatever its parameters are.
+fn add_provided_param_changes(
+    t: &mut EffectSummary,
+    o: &ArgOrigin,
+    i: u8,
+    paths: &BTreeSet<String>,
+    callee: &EffectSummary,
+    facts: &EffectSummary,
+    needs: &[Vec<Need>],
+) {
+    let mut brought = EffectSummary::default();
+    add_param_changes(&mut brought, o, i, paths, callee, facts);
+    let had: Vec<(u8, String, bool)> = (brought.mutated_param_paths.into_iter())
+        .flat_map(|(p, paths)| paths.into_iter().map(move |path| (p, path)))
+        .map(|(p, path)| {
+            let had = (t.mutated_param_paths.get(&p)).is_some_and(|kept| kept.contains(&path));
+            (p, path, had)
+        })
+        .collect();
+    // Taken whatever the parameters are, the changes would clear the ways that bring them.
+    let ways = t.provided.take();
+    add_param_changes(t, o, i, paths, callee, facts);
+    t.provided = ways;
+    for (p, path, had) in had {
+        t.add_provided_fact(WayFact::ParamPath(p, &path), had, needs, |w| {
+            w.mutated_param_paths
+                .entry(p)
+                .or_default()
+                .insert(path.clone());
+        });
+    }
+}
+
+/// The paths at which the callee whose call-time facts are `facts` changes its parameter `i`
+/// (`paths`), grouped by how they arrive at the caller through `bc` at `site` ([`arrival_of`]):
+/// each group with the sets of needs it arrives under, none for a group that arrives whatever
+/// the caller's parameters are. Paths that do not arrive are left out.
+fn param_change_arrivals(
+    facts: &EffectSummary,
+    callee: &EffectSummary,
+    i: u8,
+    paths: &BTreeSet<String>,
+    site: &CallSite,
+    bc: &BoundCallee,
+) -> BTreeMap<Vec<Vec<Need>>, BTreeSet<String>> {
+    let mut groups: BTreeMap<Vec<Vec<Need>>, BTreeSet<String>> = BTreeMap::new();
+    for path in paths {
+        let arrival = plain_arrival(facts, callee, WayFact::ParamPath(i, path), site, bc);
+        if !matches!(arrival, Arrival::Never) {
+            groups
+                .entry(arrival.needs())
+                .or_default()
+                .insert(path.clone());
+        }
+    }
+    groups
 }
 
 /// The typed writes a call hands its caller: an `IndirectHelper` site for each typed field or
@@ -2137,19 +2462,20 @@ enum KeptChain {
     Kept,
 }
 
-/// How an execution effect of a callee reaches the caller at one call ([`arrival`]).
-pub(crate) enum Arrival<'f> {
+/// How a fact of a callee reaches the caller at one call ([`arrival_of`]).
+#[derive(Clone, PartialEq)]
+pub(crate) enum Arrival<T> {
     /// It does not: only implementations of classes the arguments cannot be reach it.
     Never,
-    /// Whatever the caller's parameters are, by this chain of the callee.
-    Always(&'f [Arc<CallHop>]),
+    /// Whatever the caller's parameters are, by this of the callee (its chain to an execution
+    /// effect).
+    Always(T),
     /// Only when parameters of the caller are instances of classes: each way's parameters and
-    /// classes ([`Provided::needs`]), with the callee's chain through the classes'
-    /// implementations.
-    Provided(Vec<(Vec<Need>, &'f [Arc<CallHop>])>),
+    /// classes ([`crate::ProvidedWay::needs`]), with what the callee brings it by.
+    Provided(Vec<(Vec<Need>, T)>),
 }
 
-impl<'f> Arrival<'f> {
+impl<'f> Arrival<&'f [Arc<CallHop>]> {
     /// The callee's shortest chain to the effect, `None` when it does not arrive.
     pub(crate) fn tail(&self) -> Option<&'f [Arc<CallHop>]> {
         match self {
@@ -2160,114 +2486,257 @@ impl<'f> Arrival<'f> {
     }
 }
 
+impl<T> Arrival<T> {
+    /// The sets of needs it arrives under, empty when it arrives whatever the caller's
+    /// parameters are.
+    fn needs(&self) -> Vec<Vec<Need>> {
+        match self {
+            Self::Provided(ways) => ways.iter().map(|(needs, _)| needs.clone()).collect(),
+            Self::Never | Self::Always(_) => Vec::new(),
+        }
+    }
+}
+
 /// How the execution effect `e` that `facts` (of `callee`, or of iterating its result) reach
-/// arrives at the caller through `bc` at `site` ([`EffectSummary::provided_effects`]). An
-/// implementation a subclass `P` provides for the callee's parameter `k` runs when the argument
-/// bound to `k` may be a `P`: not when it is an instance of exactly a class without `P` on its
-/// MRO (a subclass inheriting `P`'s implementation has `P` on its MRO), nor, for the receiver of
-/// a call binding it to `self`, when the receiver's class and `P` derive not one from the other;
-/// when it is a parameter of the caller as itself, the caller's callers decide. A way runs when
-/// every implementation it needs may run. A callee that is itself a subclass's override of a
-/// call on a parameter of the caller runs only when that parameter is an instance of the
-/// subclass, so each of its ways needs that too.
+/// arrives at the caller through `bc` at `site` ([`arrival_of`]).
 pub(crate) fn arrival<'f>(
     facts: &'f EffectSummary,
     callee: &EffectSummary,
     e: ExecEffectKind,
     site: &CallSite,
     bc: &BoundCallee,
-) -> Arrival<'f> {
+) -> Arrival<&'f [Arc<CallHop>]> {
+    let unconditional =
+        (!facts.only_provided(WayFact::Exec(e))).then(|| witness::chosen(facts, e, site, bc));
+    let ways = facts
+        .provided_effect(e)
+        .map(|(needs, chain)| (needs, chain.as_slice()));
+    arrival_of(
+        unconditional,
+        ways,
+        |a, b| a.len() < b.len(),
+        callee,
+        site,
+        bc,
+    )
+}
+
+/// How `fact`, which `facts` (of `callee`, or of iterating its result) hold, arrives at the
+/// caller through `bc` at `site`, for a fact that keeps nothing per way ([`arrival_of`]).
+fn plain_arrival(
+    facts: &EffectSummary,
+    callee: &EffectSummary,
+    fact: WayFact<'_>,
+    site: &CallSite,
+    bc: &BoundCallee,
+) -> Arrival<()> {
+    let unconditional = (!facts.only_provided(fact)).then_some(());
+    let ways = (facts.provided_ways().iter())
+        .filter(|w| w.holds(fact))
+        .map(|w| (w.needs.as_slice(), ()));
+    arrival_of(unconditional, ways, |(), ()| false, callee, site, bc)
+}
+
+/// The parts of `facts` (of `callee`, or of iterating its result) that hold a call cycle and
+/// arrive at the caller through `bc` at `site` (`EFF114`), each with what it holds and the needs
+/// it arrives under ([`part_needs_at`]): the part `facts` hold whatever the callee's parameters
+/// are (`None`), then each way by its index in [`EffectSummary::provided_ways`].
+pub fn call_cycle_parts(
+    facts: &EffectSummary,
+    callee: &EffectSummary,
+    site: &CallSite,
+    bc: &BoundCallee,
+) -> Vec<(Option<usize>, CallCycle, Vec<Need>)> {
+    let Some(cycle) = facts.call_cycle else {
+        return Vec::new();
+    };
+    let on = cycle == CallCycle::On;
+    let own_on = on && !facts.on_call_cycle_only_provided();
+    let own = (own_on || !facts.only_provided(WayFact::CallCycle))
+        .then_some((None, own_on, None))
+        .into_iter();
+    let ways = (facts.provided_ways().iter().enumerate())
+        .filter(|(_, w)| w.call_cycle || w.on_call_cycle)
+        .map(|(i, w)| (Some(i), w.on_call_cycle, Some(w.needs.as_slice())));
+    own.chain(ways)
+        .filter_map(|(part, on, needs)| {
+            let level = if on {
+                CallCycle::On
+            } else {
+                CallCycle::Reaches
+            };
+            Some((part, level, part_needs_at(needs, callee, site, bc)?))
+        })
+        .collect()
+}
+
+/// The needs, in the caller's terms, under which a part of a callee's facts arrives through `bc`
+/// at `site`, as a way of the caller records it ([`arrival_of`]): `None` when the call cannot
+/// take it, empty when it arrives whatever the caller's parameters are. `needs` is the way's,
+/// `None` for the part the callee has whatever its parameters are.
+fn part_needs_at(
+    needs: Option<&[Need]>,
+    callee: &EffectSummary,
+    site: &CallSite,
+    bc: &BoundCallee,
+) -> Option<Vec<Need>> {
+    let mut out = match needs {
+        Some(needs) => needs_at_call(needs, bound_receiver(site, callee), bc)?,
+        None => Vec::new(),
+    };
+    out.extend(site.provider(bc));
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
+/// The class of the receiver `site` binds to the callee's `self`, when it binds one.
+fn bound_receiver<'s>(site: &'s CallSite, callee: &EffectSummary) -> Option<&'s ClassLine> {
+    site.receiver()
+        .filter(|_| site.binds_recv && callee.binds_self())
+}
+
+/// Whether the change of the callee's parameter `p` at `path` that `facts` (of `callee`, or of
+/// iterating its result) hold arrives at the caller through `bc` at `site`.
+pub fn param_change_at(
+    facts: &EffectSummary,
+    callee: &EffectSummary,
+    p: u8,
+    path: &str,
+    site: &CallSite,
+    bc: &BoundCallee,
+) -> bool {
+    facts
+        .mutated_param_paths
+        .get(&p)
+        .is_some_and(|paths| paths.contains(path))
+        && !matches!(
+            plain_arrival(facts, callee, WayFact::ParamPath(p, path), site, bc),
+            Arrival::Never
+        )
+}
+
+/// How a fact of a callee arrives at the caller through `bc` at `site`
+/// ([`crate::EffectSummary::provided`]): the callee has it whatever its parameters are by
+/// `unconditional`, or only through the `ways` holding it, each with what it brings the fact
+/// by (`shorter` picks the better of two). A way runs when every implementation it needs may run
+/// ([`needs_at_call`]). A callee that is itself a subclass's override of a call on a parameter
+/// of the caller runs only when that parameter is an instance of the subclass, so each of its
+/// ways needs that too.
+pub(crate) fn arrival_of<'w, T: Copy>(
+    unconditional: Option<T>,
+    ways: impl IntoIterator<Item = (&'w [Need], T)>,
+    shorter: impl Fn(&T, &T) -> bool,
+    callee: &EffectSummary,
+    site: &CallSite,
+    bc: &BoundCallee,
+) -> Arrival<T> {
     let own = site.provider(bc);
     // What runs whatever the callee's parameters are runs at the call when the callee runs.
-    let runs_with_callee = |tail| match &own {
-        Some(need) => Arrival::Provided(vec![(vec![need.clone()], tail)]),
-        None => Arrival::Always(tail),
+    let runs_with_callee = |by| match &own {
+        Some(need) => Arrival::Provided(vec![(vec![need.clone()], by)]),
+        None => Arrival::Always(by),
     };
-    let Some(ways) = facts.provided_effects.as_ref().and_then(|p| p.get(&e)) else {
-        return runs_with_callee(witness::chosen(facts, e, site, bc));
-    };
-    let receiver = site
-        .receiver()
-        .filter(|_| site.binds_recv && callee.binds_self());
-    let mut always: Option<&'f [Arc<CallHop>]> = None;
+    if let Some(by) = unconditional {
+        return runs_with_callee(by);
+    }
+    let receiver = bound_receiver(site, callee);
+    let mut always: Option<T> = None;
     let mut forwarded = Vec::new();
-    'ways: for way in ways {
-        let mut needs: Vec<Need> = Vec::new();
-        for need in &way.needs {
-            let arg = bc.params.get(usize::from(need.param));
-            if let Some(field) = need.field.as_deref() {
-                // What the argument's construction bound there decides; a parameter of the
-                // caller as itself leaves it to the caller's callers. A field of a field is
-                // not followed: the way runs.
-                let held = arg.and_then(|a| a.held.iter().find(|h| &*h.attr == field));
-                if let Some(held) = held {
-                    if !held.classes.iter().any(|c| need.provider.related(c)) {
-                        continue 'ways;
-                    }
-                } else if let Some(&(param, None)) = arg.and_then(|a| a.param.as_ref()) {
-                    needs.push(Need {
-                        param,
-                        field: Some(field.into()),
-                        provider: Arc::clone(&need.provider),
-                    });
-                }
-                continue;
-            }
-            if let Some(exact) = arg.filter(|a| a.exact).and_then(|a| a.class.as_deref()) {
-                if !exact.derives_from(&need.provider) {
-                    continue 'ways;
-                }
-            } else if need.param == 0 && receiver.is_some_and(|r| !need.provider.related(r)) {
-                continue 'ways;
-            } else if let Some((param, field)) = arg.and_then(|a| a.param.as_ref()) {
-                needs.push(Need {
-                    param: *param,
-                    field: field.as_deref().map(Box::from),
-                    provider: Arc::clone(&need.provider),
-                });
-            }
-        }
+    for (needs, by) in ways {
+        let Some(mut needs) = needs_at_call(needs, receiver, bc) else {
+            continue;
+        };
         if needs.is_empty() {
-            if always.is_none_or(|kept| way.chain.len() < kept.len()) {
-                always = Some(&way.chain);
+            if always.is_none_or(|kept| shorter(&by, &kept)) {
+                always = Some(by);
             }
             continue;
         }
         needs.extend(own.iter().cloned());
         needs.sort();
         needs.dedup();
-        forwarded.push((needs, way.chain.as_slice()));
+        forwarded.push((needs, by));
     }
     match always {
-        Some(tail) => runs_with_callee(tail),
+        Some(by) => runs_with_callee(by),
         None if forwarded.is_empty() => Arrival::Never,
         None => Arrival::Provided(forwarded),
     }
 }
 
+/// The needs of a way of the callee needing `needs` at the call binding `bc`, in the caller's
+/// terms: `None` when the call cannot take the way, empty when it takes it whatever the caller's
+/// parameters are. An implementation a subclass `P` provides for the callee's parameter `k` runs
+/// when the argument bound to `k` may be a `P`: not when it is an instance of exactly a class
+/// without `P` on its MRO (a subclass inheriting `P`'s implementation has `P` on its MRO), nor,
+/// for the receiver of a call binding it to `self` (of class `receiver`), when the receiver's
+/// class and `P` derive not one from the other; when it is a parameter of the caller as itself,
+/// the caller's callers decide.
+pub(crate) fn needs_at_call(
+    needs: &[Need],
+    receiver: Option<&ClassLine>,
+    bc: &BoundCallee,
+) -> Option<Vec<Need>> {
+    let mut out: Vec<Need> = Vec::new();
+    for need in needs {
+        let arg = bc.params.get(usize::from(need.param));
+        if let Some(field) = need.field.as_deref() {
+            // What the argument's construction bound there decides; a parameter of the caller as
+            // itself leaves it to the caller's callers. A field of a field is not followed: the
+            // way runs.
+            let held = arg.and_then(|a| a.held.iter().find(|h| &*h.attr == field));
+            if let Some(held) = held {
+                if !held.classes.iter().any(|c| need.provider.related(c)) {
+                    return None;
+                }
+            } else if let Some(&(param, None)) = arg.and_then(|a| a.param.as_ref()) {
+                out.push(Need {
+                    param,
+                    field: Some(field.into()),
+                    provider: Arc::clone(&need.provider),
+                });
+            }
+            continue;
+        }
+        if let Some(exact) = arg.filter(|a| a.exact).and_then(|a| a.class.as_deref()) {
+            if !exact.derives_from(&need.provider) {
+                return None;
+            }
+        } else if need.param == 0 && receiver.is_some_and(|r| !need.provider.related(r)) {
+            return None;
+        } else if let Some((param, field)) = arg.and_then(|a| a.param.as_ref()) {
+            out.push(Need {
+                param: *param,
+                field: field.as_deref().map(Box::from),
+                provider: Arc::clone(&need.provider),
+            });
+        }
+    }
+    Some(out)
+}
+
 /// Record in `t` whether effect `e`, arriving as `arrival` (the caller `had` it already), runs
 /// only when parameters of the caller are instances of some classes
-/// (`EffectSummary::provided_effects`): an arrival that runs whatever the parameters are clears
-/// those ways. Past [`PROVIDED_LIMIT`] ways, or a way past [`PROVIDED_CHAIN_LIMIT`] calls, the
-/// effect is taken to run whatever they are. Returns how the arrival's chain joins the kept one.
+/// (`EffectSummary::provided`): an arrival that runs whatever the parameters are clears those
+/// ways. Past [`PROVIDED_LIMIT`] ways, or a way past [`PROVIDED_CHAIN_LIMIT`] calls, the effect
+/// is taken to run whatever they are. Returns how the arrival's chain joins the kept one.
 fn add_provided_effect(
     t: &mut EffectSummary,
     e: ExecEffectKind,
     had: bool,
-    arrival: &Arrival<'_>,
+    arrival: &Arrival<&[Arc<CallHop>]>,
     lead: &[Arc<CallHop>],
     rewrite: bool,
 ) -> KeptChain {
-    let only_provided = t
-        .provided_effects
-        .as_ref()
-        .is_some_and(|r| r.contains_key(&e));
+    let fact = WayFact::Exec(e);
+    let only_provided = t.only_provided(fact);
     let ways = match arrival {
         Arrival::Provided(ways) if !(had && !only_provided) => ways,
         // Already reached whatever the parameters are.
         Arrival::Provided(_) => return KeptChain::Kept,
         Arrival::Never | Arrival::Always(_) => {
-            clear_provided(t, e);
+            t.clear_provided(fact);
             return if only_provided {
                 KeptChain::Replaced
             } else {
@@ -2275,39 +2744,23 @@ fn add_provided_effect(
             };
         }
     };
-    let slot = t
-        .provided_effects
-        .get_or_insert_with(Box::default)
-        .entry(e)
-        .or_default();
     for (needs, tail) in ways {
         let c = extend_chain(lead, tail, rewrite);
-        match slot.iter_mut().find(|w| w.needs == *needs) {
-            Some(kept) if kept.chain.len() <= c.len() => {}
-            Some(kept) => kept.chain = c,
-            None => slot.push(Provided {
-                needs: needs.clone(),
-                chain: c,
-            }),
+        let way = t.provided_way_mut(needs);
+        match way.exec_effects.get_mut(&e) {
+            Some(kept) if kept.len() <= c.len() => {}
+            Some(kept) => *kept = c,
+            None => {
+                way.exec_effects.insert(e, c);
+            }
         }
     }
-    if slot.len() > PROVIDED_LIMIT || slot.iter().any(|w| w.chain.len() > PROVIDED_CHAIN_LIMIT) {
-        clear_provided(t, e);
-    } else {
-        slot.sort();
+    let (count, longest) =
+        (t.provided_effect(e)).fold((0, 0), |(n, m), (_, chain)| (n + 1, m.max(chain.len())));
+    if count > PROVIDED_LIMIT || longest > PROVIDED_CHAIN_LIMIT {
+        t.clear_provided(fact);
     }
     KeptChain::Shorter
-}
-
-/// Drop the ways `t` reaches `e` only through subclasses' implementations: it runs whatever the
-/// parameters are.
-fn clear_provided(t: &mut EffectSummary, e: ExecEffectKind) {
-    if let Some(r) = &mut t.provided_effects {
-        r.remove(&e);
-        if r.is_empty() {
-            t.provided_effects = None;
-        }
-    }
 }
 
 /// How a callee writes a typed field it does not know through an argument ([`IndirectWrite`]).

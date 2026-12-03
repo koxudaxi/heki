@@ -830,9 +830,11 @@ fn mut114_takes_a_memo_the_function_fills_itself_as_a_cache() {
             (8, true),
             (9, true),
             (10, true),
-            // A memo made lazily (`None` or a dict), and a class's memo through `cls` and through
-            // the class: heki does not type the container a builtin dict there.
-            (11, false),
+            // A memo made lazily: `__init__` stores `None`, which binds no type, and only the
+            // memo function stores a dict, so the container every return reads is a builtin dict.
+            (11, true),
+            // A class's memo through `cls` and through the class: heki does not type the
+            // container a builtin dict there.
             (12, false),
             (13, false),
             (14, true),
@@ -879,7 +881,32 @@ fn mut114_takes_a_memo_the_function_fills_itself_as_a_cache() {
         .filter(|d| d["rule_code"] == "MUT114" && d["certainty"] == "exact")
         .map(|d| d["line"].as_u64().unwrap())
         .collect();
-    assert_eq!(exact, vec![7, 8, 9, 10, 14, 28]);
+    assert_eq!(exact, vec![7, 8, 9, 10, 11, 14, 28]);
+}
+
+/// A memo that `__init__` leaves `None` and the first call makes a dict is a builtin dict only
+/// while every store binds one: a shelf that another method of the class or of a subclass
+/// stores there reads a new object on each lookup, so the claim stays heuristic.
+#[test]
+fn mut114_leaves_a_lazily_made_memo_heuristic_where_another_method_stores_no_dict() {
+    let reopen = "\n    def reopen(self):\n        self._memo = shelve.open(\"memo\")\n";
+    let in_class = HAND_MEMOS.replace("\n    def lazily(", &format!("{reopen}\n    def lazily("));
+    assert_ne!(in_class, HAND_MEMOS);
+    let subclass =
+        format!("import shelve\n\nfrom memos import Configs\n\n\nclass Reopened(Configs):{reopen}");
+    for (name, memos, extra) in [
+        ("mut114_memo_in_class", in_class.as_str(), None),
+        ("mut114_memo_in_sub", HAND_MEMOS, Some(subclass.as_str())),
+    ] {
+        let p = Project::new(name);
+        p.write("memos.py", memos).write("uses.py", MEMO_USES);
+        if let Some(extra) = extra {
+            p.write("reopened.py", extra);
+        }
+        let diags = diagnostics(&p, &["--select", "MUT114"]);
+        let lazily = claims(&diags).into_iter().find(|(line, _)| *line == 11);
+        assert_eq!(lazily, Some((11, false)), "{name}: {diags:#?}");
+    }
 }
 
 /// A memo function named as a `readonly-returns` producer reports under the contract, as before

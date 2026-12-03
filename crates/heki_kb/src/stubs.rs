@@ -16,6 +16,15 @@ use std::sync::OnceLock;
 
 const TABLE: &str = include_str!("../../../kb/ecosystem/typeshed_stdlib.tsv");
 const THIRD_PARTY: &str = include_str!("../../../kb/ecosystem/typeshed_thirdparty.tsv");
+const SKELETONS: &str = include_str!("../../../kb/ecosystem/typeshed_skeletons.tsv");
+
+/// What the declaration reader takes from the standard library's modules and the bundled
+/// namespaces' modules when it reads a library's stubs without them: each module's bindings,
+/// exports, declared names, class bases and type aliases (`kb/ecosystem/typeshed_skeletons.tsv`,
+/// written with the tables above). No lookup of the tables reads it.
+pub fn skeletons() -> &'static str {
+    SKELETONS
+}
 
 /// The declarations of the standard library and of the bundled libraries, each library's
 /// decoded on the first lookup of a name under its namespace, so a project importing none of
@@ -372,6 +381,12 @@ pub trait StubLayers {
         along_mro(self, class, name, |key| {
             self.layer(key).0.get(Tag::Read, key)
         })
+    }
+
+    /// Where the rows of the module function or variable `fqn` come from, under any spelling
+    /// that re-exports it.
+    fn origin_of(&self, fqn: &str) -> TypeOrigin<'_> {
+        self.layer(self.canonical(fqn)).1
     }
 
     /// The type the module variable `fqn` (`sys.stdout`) is annotated with, under any spelling

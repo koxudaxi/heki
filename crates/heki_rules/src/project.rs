@@ -14,10 +14,12 @@ use heki_diagnostics::{
     BaselineKey, Certainty, Diagnostic, InlineIgnores, RatchetBaseline, Suppression,
     SuppressionForm,
 };
+use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::{
     Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectIndex,
     TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
 };
+use heki_env::environment::{self, Choices, Process, Selection};
 use heki_env::{
     ConfigError, ConfigLayout, Docs, Explain, HekiConfig, LintConfig, Problem, PythonVersion,
     RuntimeProfile, Setting, Severity,
@@ -76,6 +78,8 @@ pub enum ProjectError {
     MissingPath(PathBuf),
     #[error("failed to walk `{path}`: {cause}")]
     Walk { path: PathBuf, cause: ignore::Error },
+    #[error("the Python environment of `[tool.heki.library-types]`: {0}")]
+    Environment(String),
 }
 
 impl Explain for ProjectError {
@@ -110,6 +114,9 @@ impl Explain for ProjectError {
             Self::Walk { .. } => problem
                 .help("make the directory readable, or exclude it with `extend-exclude`")
                 .docs(Docs::CheckedFiles),
+            Self::Environment(_) => problem
+                .help("`python` and `--python` name a virtual environment, a prefix, or a Python executable inside one")
+                .docs(Docs::LibraryTypes),
         }
     }
 }
@@ -166,6 +173,7 @@ impl<T> ProjectFile<T> {
             path: self.path.clone(),
             rel_path: self.rel.clone(),
             module_name: self.module_name.clone(),
+            source: &self.source,
             is_package: self.is_package,
             root_is_package: self.root_is_package,
             test_module: self.test_module,
@@ -1051,6 +1059,9 @@ pub struct ProjectOptions<'a> {
     /// discovery leaves them out, and the module layout counts them absent. An open document's
     /// path does not belong here: its text is in `overrides`.
     pub removed: Option<&'a FxHashSet<PathBuf>>,
+    /// `--python` and `--discover-python` of the command line, or the editor's `python`
+    /// initialization option.
+    pub python: Choices<'a>,
 }
 
 impl ProjectOptions<'_> {
@@ -1101,6 +1112,9 @@ pub struct ProjectEnv<C = Catalogs> {
     pub cfg: HekiConfig,
     pub runtime: RuntimeProfile,
     pub layout: ModuleLayout,
+    /// The Python environment library types are read from, chosen once per load so that
+    /// `heki check`, the cache key and the language server see the same one.
+    pub python: Selection,
     pub catalogs: C,
 }
 
@@ -1155,6 +1169,7 @@ impl<C> ProjectEnv<C> {
             cfg: self.cfg,
             runtime: self.runtime,
             layout: self.layout,
+            python: self.python,
             catalogs,
         }
     }
@@ -1174,6 +1189,9 @@ impl ProjectEnv<CatalogInputs> {
             None => cfg.runtime_profile(),
         };
         let catalog_inputs = CatalogInputs::new(&root, &cfg)?;
+        let python =
+            environment::select(&root, &cfg.library_types, opts.python, &Process::current())
+                .map_err(ProjectError::Environment)?;
         let removed = opts.removed;
         let layout = ModuleLayout::detect_without(&root, &cfg, &|p| {
             removed.is_some_and(|r| r.contains(&display_path(p)))
@@ -1185,12 +1203,19 @@ impl ProjectEnv<CatalogInputs> {
             runtime,
             catalogs: catalog_inputs,
             layout,
+            python,
         })
     }
 
+    /// The catalogs, the ecosystem catalog with the rows of the selected environment.
     fn catalogs(&self) -> Result<Catalogs, ProjectError> {
+        let mut kb = self.catalogs.ecosystem()?;
+        if let Selection::Found(environment) = &self.python {
+            let store = EnvironmentStore::new(environment.clone(), &kb);
+            kb.environment = Some(std::sync::Arc::new(store));
+        }
         Ok(Catalogs {
-            kb: self.catalogs.ecosystem()?,
+            kb,
             soundness_kb: EffectiveSoundnessKb::load_builtin(self.runtime.python_version)?,
         })
     }

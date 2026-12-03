@@ -8,7 +8,7 @@ Opt-in: an `except` clause around a recursion (a call cycle reached from its `tr
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 4, 2026-12-03), 38% were right about the code. See [Rule Precision](../precision.md).
 
 !!! warning "Experimental"
 
@@ -29,7 +29,11 @@ cycle has as its targets every implementation it can run: a call heki resolves, 
 a class it knows whose overrides it has all. A method found only by its name, such as a member
 of a protocol a receiver is typed with, closes no cycle: a getter that reads the same attribute
 of another object (`self._backend.max_bits` in a property `max_bits`) does not call itself. The
-way down from the `try` body to the cycle may go through such a call. A clause takes a `RecursionError` when it names
+way down from the `try` body to the cycle may go through such a call. A cycle that only a
+subclass's override closes, such as a base method whose call on `self` runs an override calling
+the base method back, counts for a call only when its receiver (or the argument the override is
+chosen by) can be an instance of that subclass, and the calls a report lists down to a cycle go
+through the overrides that receiver can run. A clause takes a `RecursionError` when it names
 `RecursionError`, `RuntimeError`, `Exception`, or `BaseException` (also in a tuple, or imported
 from `builtins`), or is a bare `except`, and no earlier clause of the same `try` takes it. The
 rule reports the clause, with the call in the `try` body as a related location, and, when the
@@ -43,19 +47,19 @@ It does not report:
 - a clause after one that takes `RecursionError` first (`except RecursionError: raise`), or after
   one whose classes heki cannot tell: a name bound to a tuple of classes, or a class that is
   neither a builtin nor a class statement of the project (one of a dependency or of the standard
-  library may be `RuntimeError` itself, as `threading.ThreadError` is);
+  library may be `RuntimeError` itself, as `threading.ThreadError` is).
 - a clause that raises on some path (`if isinstance(error, RecursionError): raise`), or calls
   `sys.exit`, `os._exit`, `os.abort`, `exit`, `quit`, or a project function that returns on no
-  path (it raises on every path);
+  path (it raises on every path).
 - a CLI boundary: a clause that reports the error (`print(..., file=sys.stderr)`,
   `sys.stderr.write`, `traceback.print_exc()`, or a `logging` call with the exception:
   `logger.exception(...)`, `exc_info=...`, or the exception as an argument) and returns an
   integer constant, an exit status, on every `return` (a literal, or a module-level name bound
-  once to an integer);
+  once to an integer).
 - a `try` body whose calls reach no call cycle, or reach one only through a call heki cannot
   resolve, a coroutine only created, or a function run on another thread
   (`asyncio.to_thread`, `loop.run_in_executor`), and a cycle closed only through a method found
-  by its name;
+  by its name.
 - `except*` clauses, and a `RecursionError` that reaches the clause only through a `finally`
   body.
 

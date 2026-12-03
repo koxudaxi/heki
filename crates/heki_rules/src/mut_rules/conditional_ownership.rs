@@ -23,8 +23,8 @@ use heki_effect::Asker;
 use heki_effect::cache_flow::is_memo_name;
 use heki_effect::ownership::{self, Holder, Place, Source};
 use heki_effect::{
-    CallHop, CallSite, Callee, EffectSummary, FuncKey, SiteRole, TypeCtx, Val, container_mutator,
-    self_aliases,
+    BoundCallee, CallHop, CallSite, Callee, EffectSummary, FuncKey, SiteRole, TypeCtx, Val,
+    container_mutator, param_change_at, self_aliases,
 };
 use heki_ir::walk::{FnShape, ReadLog as _};
 use heki_ir::{
@@ -715,14 +715,13 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         let site = call.site?;
         let mut out: Option<Own> = None;
         let mut add = |o: &Own| out = Some(out.as_ref().map_or_else(|| o.clone(), |a| a.join(o)));
+        // What each callee returns at this call: its arguments may rule out some returns.
+        let mut at_call: FxHashMap<&FuncKey, ownership::Origins> = FxHashMap::default();
         for bc in site.project_callees() {
-            let r = self
-                .u
-                .cx
-                .index
-                .summary(&bc.callee)
-                .map(|s| s.return_origin_facts().returned.known)
-                .unwrap_or_default();
+            let summary = self.u.cx.index.summary(&bc.callee);
+            let r =
+                (summary.map(|s| s.return_origin_facts().at_call(site, bc))).unwrap_or_default();
+            at_call.entry(&bc.callee).or_default().join(r);
             if r.new {
                 add(&Own::new_at(inst.span, false));
             }
@@ -732,12 +731,12 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 )));
             }
         }
-        for (_, s, pos, var) in call.bound_arguments(self.u.cx) {
+        for (key, _, pos, var) in call.bound_arguments(self.u.cx) {
             let Some(o) = self.own.get(&var).filter(|_| pos < 64) else {
                 continue;
             };
             let bit = 1u64 << pos;
-            let returned = s.return_origin_facts().returned.known;
+            let returned = at_call[key];
             if returned.params & bit != 0 {
                 add(o);
             }
@@ -1115,8 +1114,9 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         let site = call.site.expect("`site_call` names the call site");
         let mut out = Vec::new();
         for (key, callee, pos, var) in call.bound_arguments(self.u.cx) {
-            let changes = facts_run_at(self.u.cx.index, site, callee)
-                .is_some_and(|facts| changes_itself(facts, pos));
+            let bc = (site.project_callees().iter()).find(|bc| std::ptr::eq(&bc.callee, key));
+            let changes = (facts_run_at(self.u.cx.index, site, callee).zip(bc))
+                .is_some_and(|(facts, bc)| changes_itself(facts, callee, site, bc, pos));
             if changes && self.own.get(&var).is_some_and(Own::is_conditional) {
                 out.push(Change {
                     span: inst.span,
@@ -1319,13 +1319,19 @@ fn join_opt(a: Option<Own>, b: Option<Own>) -> Option<Own> {
     }
 }
 
-/// Whether the facts of a callee change the container bound to its parameter `pos` in place
-/// (`mutated_param_paths` entry `""`), not only an attribute or the objects below it.
-fn changes_itself(facts: &EffectSummary, pos: usize) -> bool {
+/// Whether the facts of `callee` that run at `site` change the container bound to its
+/// parameter `pos` in place (`mutated_param_paths` entry `""`), not only an attribute or the
+/// objects below it, through an implementation the call binding `bc` can run.
+fn changes_itself(
+    facts: &EffectSummary,
+    callee: &EffectSummary,
+    site: &CallSite,
+    bc: &BoundCallee,
+    pos: usize,
+) -> bool {
     u8::try_from(pos)
         .ok()
-        .and_then(|p| facts.mutated_param_paths.get(&p))
-        .is_some_and(|paths| paths.contains(""))
+        .is_some_and(|p| param_change_at(facts, callee, p, "", site, bc))
 }
 
 /// The `is` / `is not` comparison a branch condition `cond` is, through `not` and copies:

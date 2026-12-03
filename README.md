@@ -22,7 +22,7 @@ your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code. hek
 - [Fixes that keep behavior](https://heki.koxudaxi.dev/fixes/)
   - `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same.
 - [A single fast binary](https://heki.koxudaxi.dev/installation/)
-  - It has no Python dependencies and checks a 100,000-line project in a few seconds; a run over unchanged files prints its [cached result](https://heki.koxudaxi.dev/configuration/#the-cache).
+  - It has no Python dependencies and checks a 100,000-line project in a few seconds. A run over unchanged files prints its [cached result](https://heki.koxudaxi.dev/configuration/#the-cache).
 - [CI, editors, and coding agents](https://heki.koxudaxi.dev/coding-agents/)
   - It runs in CI, in editors through its LSP server, and for coding agents as JSON. In [our agent runs](https://heki.koxudaxi.dev/coding-agents/#what-agents-did-with-heki-measurements), it found an N+1 query that had passed the tests, Ruff, and strict mypy.
 - [Optional contracts](https://heki.koxudaxi.dev/configuration/#contracts)
@@ -87,13 +87,13 @@ A write through a helper in another file is then reported as `MUT201` ([the whol
 
 Install heki with `uv tool install heki`, `pipx install heki`, or `pip install heki`. The prebuilt
 wheels for Linux, macOS, and Windows need no Rust toolchain ([Installation](https://heki.koxudaxi.dev/installation/)).
-heki is pre-release, so pin the version in CI with `uvx heki==0.15.0 check` and in the pre-commit hook.
+heki is pre-release, so pin the version in CI with `uvx heki==0.16.0 check` and in the pre-commit hook.
 
 ```yaml
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.15.0
+    rev: v0.16.0
     hooks:
       - id: heki
 ```

@@ -88,9 +88,37 @@ const MIN_KEPT_PAIRS: usize = 4096;
 /// above a floor: a function past it returns objects of unknown origin.
 const ORIGIN_STEPS_PER_SOURCE_BYTE: usize = 1;
 const MIN_ORIGIN_STEPS: usize = 4096;
+/// The values an origin walk starts from ([`ownership::origins_of`]).
+type OriginRoots = Vec<(VarId, ownership::Part)>;
+
+/// The most groups of returned values by the tests of parameters holding where they are
+/// returned that a function keeps ([`ReturnOrigins::ways`]).
+const MAX_RETURN_WAYS: usize = 8;
 
 /// Execution effects `EFF101` treats as blocking the event loop.
 pub const BLOCKING_EFFECTS: &[ExecEffectKind] = ExecEffectKind::BLOCKING;
+
+/// What a call's targets are ([`Extractor::targets_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Targets {
+    /// Every implementation the call can run ([`CallSite::complete`]).
+    Complete,
+    /// Every implementation the call can run as declarations of the Python environment say,
+    /// which nothing pins ([`CallSite::unlocked`]).
+    Unlocked,
+    /// Maybe not every implementation.
+    Incomplete,
+}
+
+impl Targets {
+    fn of(complete: bool, unlocked: bool) -> Self {
+        match (complete, unlocked) {
+            (true, false) => Targets::Complete,
+            (true, true) => Targets::Unlocked,
+            (false, _) => Targets::Incomplete,
+        }
+    }
+}
 
 /// What an offloading API runs on a worker ([`offloaded_callable`]).
 enum Offloaded {
@@ -203,9 +231,11 @@ fn extract_module(
     opt_in: OptInFacts,
     seeded: Option<&crate::resolver::SeededParams>,
 ) -> FileSummary {
+    let used_environment = std::cell::Cell::new(false);
     let mut cx = TypeCtx::new(input, decls, kb)
         .with_layer1(soundness)
-        .with_seeded(seeded);
+        .with_seeded(seeded)
+        .recording_environment(&used_environment);
     let mut file = FileSummary {
         path: input.path.clone(),
         module_name: input.module_name.clone(),
@@ -251,10 +281,14 @@ fn extract_module(
     let scope_marks = (contracts.map(|c| c.exempt_decorators()))
         .filter(|listed| !listed.is_empty())
         .map(|listed| crate::exempt_marks::ScopeMarks::new(input.ir, cx.module, listed));
+    // What the module's own lookups above rest on, every function's facts may rest on.
+    let module_used_environment = used_environment.get();
     for f in &input.ir.functions {
         if f.is_class_body || (is_overload(f) && implemented.contains(func_qualname(f))) {
             continue;
         }
+        cx.start_function();
+        used_environment.set(module_used_environment);
         let key = FuncKey {
             module: input.module_name.clone(),
             qualname: func_qualname(f).to_owned(),
@@ -416,6 +450,7 @@ fn extract_module(
             handoffs.sort_by_key(|h| h.span);
             handoffs.dedup();
         }
+        summary.environment_types = used_environment.get();
         if file.local_functions.contains_key(&key) {
             if let Some(tables) = &mut file.opt_in_tables {
                 tables.fresh_returns.join_definition(&key, fresh_return);
@@ -696,6 +731,9 @@ fn rebase_origin_nodes(summary: &mut EffectSummary, sites: &mut [CallSite], offs
         for o in &mut facts.nodes {
             shift(&mut o.nodes);
         }
+        for w in &mut facts.ways {
+            shift(&mut w.origins.nodes);
+        }
     }
     let args = sites
         .iter_mut()
@@ -711,6 +749,7 @@ fn rebase_origin_nodes(summary: &mut EffectSummary, sites: &mut [CallSite], offs
 fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKey) {
     // A name defined twice is not followed by the registration contexts.
     into.dispatch = None;
+    into.environment_types |= other.environment_types;
     for p in (0..64u8).filter(|p| other.retains_params & (1u64 << p) != 0) {
         into.keep_params(1u64 << p, &other.retained_given(p));
     }
@@ -850,6 +889,8 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         facts.returned.results.extend(other.returned.results);
         facts.returned.nodes.extend(other.returned.nodes);
         facts.nodes.extend(other.nodes);
+        // The ways of one definition leave out what the other returns.
+        facts.ways.clear();
     }
     into.unresolved_write_sites
         .extend(other.unresolved_write_sites);
@@ -1150,6 +1191,9 @@ struct Extractor<'a> {
     lock_held: OnceCell<FxHashSet<Position>>,
     /// Where the function certainly holds thread locks (`EFF117`, [`Self::thread_lock_points`]).
     thread_locks: OnceCell<guarded::LockPoints>,
+    /// The steps of the reads of the threads the function makes ([`guarded::one_thread`]),
+    /// shared by all of them.
+    one_thread_steps: OnceCell<Budget>,
     /// Where the function runs shielded from cancellation (`EFF118`, [`Self::shield_here`]).
     shields: OnceCell<cancellation::ShieldPoints>,
     /// The budget of the walks after the function's re-delivery checkpoints (`EFF118`, its own:
@@ -1660,6 +1704,7 @@ impl<'a> Extractor<'a> {
             takes_on_every_return: FxHashSet::default(),
             lock_held: OnceCell::new(),
             thread_locks: OnceCell::new(),
+            one_thread_steps: OnceCell::new(),
             shields: OnceCell::new(),
             redelivery_budget: OnceCell::new(),
             state_tests: OnceCell::new(),
@@ -1912,7 +1957,7 @@ impl<'a> Extractor<'a> {
             name_of,
             &|fqn| {
                 (self.cx.project)
-                    .followed_module_variable(fqn, None, self.cx.kb)
+                    .followed_module_variable(fqn, None, &self.cx.library)
                     .map(|o| o.class)
             },
             &|inst| self.cx.module_constant(inst, &name_of),
@@ -4798,6 +4843,7 @@ impl<'a> Extractor<'a> {
             shield: crate::ShieldAt::Unshielded,
             // Handing a function on does not run it: no must-fact goes through the reference.
             complete: false,
+            unlocked: false,
             on_every_return: OnEveryReturn::default(),
             made_by: None,
             module_member: None,
@@ -5506,6 +5552,71 @@ impl<'a> Extractor<'a> {
             .collect()
     }
 
+    /// The values the function returns (`returned`, each with its block) grouped by the tests of
+    /// parameters themselves that hold where each is returned ([`ReturnOrigins::ways`]): a
+    /// returned phi (through copies) is each value its live edges bring, under the tests holding
+    /// in the edge's source block, through any number of phis, each value from each block once.
+    /// A phi the function stores somewhere (`kept`) is one value, as the origin walk takes it:
+    /// held state whichever value it is, which a way from an incoming parameter would not say.
+    /// Empty unless the values fall into more than one group and one group has a test; a group
+    /// past [`crate::MAX_GIVEN_TESTS`] tests has none, and past [`MAX_RETURN_WAYS`] groups, or
+    /// past the walk's budget, there are no ways.
+    fn returned_by_tests(
+        &self,
+        returned: &[(VarId, BlockId)],
+        phis: &FxHashMap<VarId, (BlockId, &PhiNode)>,
+        kept: &FxHashMap<VarId, Vec<ownership::Place<'_>>>,
+    ) -> Vec<(Vec<InputGuard>, OriginRoots)> {
+        let live = &self.live;
+        // A store keeps the values a stored copy or phi copies too (`kept`), so the end of a
+        // copy chain is kept whenever a value on it is.
+        let split_phi = |v: VarId| {
+            let root = self.shape.copy_root(v);
+            phis.get(&root).filter(|_| !kept.contains_key(&root))
+        };
+        let mut values: Vec<(VarId, BlockId)> = Vec::new();
+        let walked = heki_ir::walk::reach(
+            &Budget::of_function("summary::returned_by_tests", self.f),
+            returned.iter().copied(),
+            |(v, _), next| {
+                next.extend(split_phi(v).into_iter().flat_map(|(block, phi)| {
+                    (phi.incoming.iter())
+                        .filter(|(from, _)| live.edge(*from, *block))
+                        .map(|(from, w)| (*w, *from))
+                }));
+            },
+            |(v, at)| {
+                if split_phi(v).is_none() {
+                    values.push((v, at));
+                }
+                heki_ir::walk::Visit::<()>::Expand
+            },
+        );
+        if walked.is_open() || values.len() < 2 {
+            return Vec::new();
+        }
+        let cx = self.guard_inputs();
+        let mut groups: BTreeMap<Vec<InputGuard>, OriginRoots> = BTreeMap::new();
+        for (v, at) in values {
+            let mut needs: Vec<InputGuard> = (self.guards.facts_at(&cx, at).into_iter())
+                .filter(|g| g.subject.attr.is_none())
+                .collect();
+            needs.sort();
+            needs.dedup();
+            if needs.len() > crate::MAX_GIVEN_TESTS {
+                needs.clear();
+            }
+            groups
+                .entry(needs)
+                .or_default()
+                .push((v, ownership::Part::Object));
+        }
+        if groups.len() < 2 || groups.len() > MAX_RETURN_WAYS {
+            return Vec::new();
+        }
+        groups.into_iter().collect()
+    }
+
     /// `MUT112`: what the object the function returns may be and the project calls whose results
     /// it may be ([`EffectSummary::return_origins`]), and what each argument of those calls may
     /// be, in turn through the calls whose results the arguments may be ([`ArgOrigin::origins`]:
@@ -5525,17 +5636,17 @@ impl<'a> Extractor<'a> {
                     },
                     ..LocalOrigins::default()
                 },
-                nodes: Vec::new(),
+                ..ReturnOrigins::default()
             }));
             return;
         }
         let live = &self.live;
-        let returned: Vec<VarId> = f
+        let returned: Vec<(VarId, BlockId)> = f
             .blocks
             .iter()
             .filter(|b| live.block(b.id))
             .filter_map(|b| match b.terminator {
-                Terminator::Return(Some(v)) => Some(v),
+                Terminator::Return(Some(v)) => Some((v, b.id)),
                 _ => None,
             })
             .collect();
@@ -5615,7 +5726,7 @@ impl<'a> Extractor<'a> {
         };
         let roots: Vec<(VarId, ownership::Part)> = returned
             .iter()
-            .map(|v| (*v, ownership::Part::Object))
+            .map(|(v, _)| (*v, ownership::Part::Object))
             .collect();
         let returns = origins(&roots, &mut nodes);
         // The arguments of the project calls whose results the function may return, and in
@@ -5661,9 +5772,20 @@ impl<'a> Extractor<'a> {
             queue.extend(o.results.iter().map(|r| r.span));
             nodes.set(id, o);
         }
+        // Each way walks values the walks above took, and meets the phis and calls they met: at
+        // most `MAX_RETURN_WAYS` times their steps, within their budget.
+        let ways: Vec<ownership::ReturnWay> = self
+            .returned_by_tests(&returned, &phis, &kept)
+            .into_iter()
+            .map(|(needs, roots)| ownership::ReturnWay {
+                needs,
+                origins: origins(&roots, &mut nodes),
+            })
+            .collect();
         let facts = ReturnOrigins {
             returned: returns,
             nodes: nodes.into_origins(),
+            ways,
         };
         self.summary.return_origins = (!facts.is_empty()).then(|| Box::new(facts));
         for (site, ci, slot, o) in args {
@@ -9030,6 +9152,7 @@ impl<'a> Extractor<'a> {
                         locks: crate::LockHeld::None,
                         shield: crate::ShieldAt::Unshielded,
                         complete: false,
+                        unlocked: false,
                         on_every_return: crate::OnEveryReturn::default(),
                         made_by: None,
                         module_member: None,
@@ -9037,7 +9160,7 @@ impl<'a> Extractor<'a> {
                     });
                 }
                 if self.opt_in.unawaited_handoffs {
-                    self.unawaited_handoff(symbol, call);
+                    self.unawaited_handoff(bb, symbol, call);
                 }
                 self.handed_callable(bb, Handing::Api(symbol), call);
                 None
@@ -9419,6 +9542,7 @@ impl<'a> Extractor<'a> {
                     // the getters a call of a property's value runs, as a read of the property,
                     // never are complete.
                     complete: site.complete && call.dst.is_some(),
+                    unlocked: site.unlocked && call.dst.is_some(),
                     ..site
                 });
                 let at = self.sites.len() - 1;
@@ -10000,7 +10124,7 @@ impl<'a> Extractor<'a> {
     /// awaiting what it returns (`OptInTables::unawaited_handoffs`): the callable the catalog
     /// names (`heki_kb::EffectiveEcosystemKb::unawaited_callable`), through a
     /// `functools.partial` object and a bound method. A class constructs an object instead.
-    fn unawaited_handoff(&mut self, symbol: &str, call: &Call<'_>) {
+    fn unawaited_handoff(&mut self, bb: BlockId, symbol: &str, call: &Call<'_>) {
         let catalog = self.cx.catalog(symbol);
         let Some(slot) = catalog.and_then(|entry| self.cx.kb.unawaited_callable(entry)) else {
             return;
@@ -10012,11 +10136,29 @@ impl<'a> Extractor<'a> {
         if self.class_called(target).is_some() {
             return;
         }
-        let (callee, _) = self.callable_callee(target);
+        let (callee, bound) = self.callable_callee(target);
         let complete = self.callable_targets_complete(target, &callee);
         let Callee::Project(callees, _) = callee else {
             return;
         };
+        let one_thread = (slot.one_thread && self.opt_in.guarded).then(|| {
+            let steps = (self.one_thread_steps)
+                .get_or_init(|| Budget::of_function("heki_effect::summary::one_thread", self.f));
+            let self_calls = |recv: VarId, method: &str| match self.method_callee(recv, method) {
+                Callee::Project(keys, _) => Some(keys).filter(|keys| !keys.is_empty()),
+                _ => None,
+            };
+            Box::new(guarded::one_thread(
+                self.cx,
+                self.shape,
+                &self.types,
+                bb,
+                call.dst,
+                bound,
+                &self_calls,
+                steps,
+            ))
+        });
         self.unawaited.push(UnawaitedHandoff {
             span: call.span,
             api: symbol.to_owned(),
@@ -10027,6 +10169,7 @@ impl<'a> Extractor<'a> {
                 catalog.is_none_or(|entry| self.offload_target(entry, call) != OffloadsTo::Process)
             }),
             complete,
+            one_thread,
         });
     }
 
@@ -10255,19 +10398,21 @@ impl<'a> Extractor<'a> {
 
     fn site(&self, bb: BlockId, target: CallTarget, is_awaited: bool, span: Span) -> CallSite {
         let cx = self.guard_inputs();
-        let (complete, on_every_return) = if self.opt_in.site_paths() {
+        let (complete, unlocked, on_every_return) = if self.opt_in.site_paths() {
             // A site made at an instruction that is no call (a `with` entering a catalogued
             // manager, the creation of a generator expression) has only its reachability.
             let placed = OnEveryReturn {
                 unreached: self.dead_blocks.contains(&self.pos.0),
                 ..OnEveryReturn::default()
             };
+            let targets = self.targets_at(self.pos);
             (
-                self.targets_complete(),
+                targets == Targets::Complete,
+                targets == Targets::Unlocked,
                 self.must_run.get(&self.pos).copied().unwrap_or(placed),
             )
         } else {
-            (false, OnEveryReturn::default())
+            (false, false, OnEveryReturn::default())
         };
         CallSite {
             caller: self.key.clone(),
@@ -10316,6 +10461,7 @@ impl<'a> Extractor<'a> {
             ),
             shield: self.shield_here(),
             complete,
+            unlocked,
             on_every_return,
             made_by: None,
             module_member: None,
@@ -10359,22 +10505,51 @@ impl<'a> Extractor<'a> {
         self.targets_complete_at(self.pos)
     }
 
-    /// [`Self::targets_complete`] of the call at `(bb, index)`, with the types its block narrows
-    /// (those its callee was resolved with); for a call of a held callable, those of the call
-    /// it was resolved to ([`Self::held_calls_complete`]).
-    fn targets_complete_at(&self, (bb, index): Position) -> bool {
+    /// [`Self::targets_complete`] of the call at `(bb, index)`.
+    fn targets_complete_at(&self, at: Position) -> bool {
+        self.targets_at(at) == Targets::Complete
+    }
+
+    /// The targets of the call at `(bb, index)`, with the types its block narrows (those its
+    /// callee was resolved with); for a call of a held callable, those of the call it was
+    /// resolved to ([`Self::held_calls_complete`]).
+    fn targets_at(&self, (bb, index): Position) -> Targets {
         if self.alternative_calls.contains(&(bb, index)) {
-            return false;
+            return Targets::Incomplete;
         }
         if let Some(&complete) = self.held_calls_complete.get(&(bb, index)) {
-            return complete;
+            return Targets::of(complete, false);
         }
         // A read that runs property getters ([`Self::property_read`]) runs the getter each class
         // the object may be finds for the name (more than CHA follows are none).
-        self.f.block(bb).insts.get(index).is_some_and(|i| {
+        let inst = self.f.block(bb).insts.get(index);
+        let complete = inst.is_some_and(|i| {
             self.cx
                 .inst_targets_complete(&i.kind, |v| self.val_in(bb, v))
-        })
+        });
+        Targets::of(
+            complete,
+            complete && inst.is_some_and(|i| self.resolved_unpinned(&i.kind)),
+        )
+    }
+
+    /// Whether the call `kind` was resolved through a declaration the Python environment holds:
+    /// its receiver or callable has an [`Obj::unlocked`] type.
+    ///
+    /// [`Obj::unlocked`]: crate::types::Obj::unlocked
+    fn resolved_unpinned(&self, kind: &InstKind) -> bool {
+        let resolved_through = match kind {
+            InstKind::MethodCall { recv, .. } => *recv,
+            InstKind::Call {
+                callee_var: Some(callee),
+                ..
+            } => *callee,
+            InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } => *obj,
+            _ => return false,
+        };
+        self.inferred
+            .ty(resolved_through)
+            .is_some_and(Ty::is_unlocked)
     }
 
     /// Whether `v` is a phi, with its inputs pushed on `next`.
@@ -10630,11 +10805,14 @@ impl<'a> Extractor<'a> {
     /// `EFF117`: the thread locks the function returns holding, and its writes of shared state
     /// made holding a named one.
     fn guarded_facts(&mut self) {
+        let returns_alive = guarded::returns_alive(self.cx, self.shape, &self.types, &self.live);
         let points = self.thread_lock_points();
-        if points.is_empty() {
+        if points.is_empty() && returns_alive.is_none() {
             return;
         }
-        let locked_writes: Vec<guarded::LockedWrite> =
+        let locked_writes: Vec<guarded::LockedWrite> = if points.is_empty() {
+            Vec::new()
+        } else {
             guarded::state_writes(self.cx, self.shape, &self.types, &self.live)
                 .into_iter()
                 .filter_map(|w| {
@@ -10648,10 +10826,12 @@ impl<'a> Extractor<'a> {
                         span: w.span,
                     })
                 })
-                .collect();
+                .collect()
+        };
         let facts = guarded::GuardFacts {
             returns_holding: points.returns_holding().clone(),
             locked_writes,
+            returns_alive,
         };
         if !facts.is_empty() {
             self.summary.guarded = Some(Box::new(facts));
@@ -11226,7 +11406,7 @@ impl<'a> Extractor<'a> {
         let occurrence_of = |e: &ExecEffectKind| match flagged {
             Some((off, param)) if !off.contains(e) => {
                 let mut needs_flag = occurrence.clone();
-                needs_flag.inputs.insert(crate::InputGuard {
+                needs_flag.inputs.insert(InputGuard {
                     subject: GuardSubject { param, attr: None },
                     test: crate::GuardTest::Truthy,
                     holds: true,
@@ -11553,8 +11733,8 @@ impl<'a> Extractor<'a> {
         entry: &heki_kb::EcosystemEntry,
         passed: Passed<'_>,
         effects: &BTreeSet<ExecEffectKind>,
-    ) -> Vec<(ExecEffectKind, crate::InputGuard)> {
-        let guard = |param, test| crate::InputGuard {
+    ) -> Vec<(ExecEffectKind, InputGuard)> {
+        let guard = |param, test| InputGuard {
             subject: GuardSubject { param, attr: None },
             test: crate::GuardTest::Value(Box::new(test)),
             holds: true,
@@ -12154,6 +12334,7 @@ fn role_site(
         // An iterated generator or an awaited coroutine runs, there, the bodies of the call's
         // targets: the call's targets are theirs.
         complete: runs_bodies_here && site.complete,
+        unlocked: runs_bodies_here && site.unlocked,
         on_every_return: crate::OnEveryReturn {
             unreached: site.on_every_return.unreached,
             ..crate::OnEveryReturn::default()

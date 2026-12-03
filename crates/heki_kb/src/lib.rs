@@ -22,8 +22,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
+pub mod environment_rows;
 pub mod sqlite;
 pub mod stubs;
+pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use stubs::{
     OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSignature,
     StubSource, StubTable, TypeOrigin,
@@ -212,6 +214,10 @@ pub const FUTURE_CLASSES: &[&str] = &[
 /// thread sees its own, so they are no state threads share (`EFF117`). The class is the fact: a
 /// `return_type` may name it with no member catalogued.
 pub const THREAD_LOCAL_CLASSES: &[&str] = &["threading.local", "_threading_local.local"];
+
+/// The method of `threading.Thread` telling whether the thread an object made still runs: false
+/// before `start()` and after the thread ends (`EFF117`).
+pub const THREAD_IS_ALIVE: &str = "is_alive";
 
 /// Execution Effect tags owned exclusively by Layer 2 (`heki_effect`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -785,6 +791,10 @@ pub struct UnawaitedCall {
     /// an offloading API naming its executor ([`EcosystemEntry::offloads_executor_arg`]), on the
     /// default executor and a thread pool, not on a process pool.
     pub runs_on: Option<RunsOn>,
+    /// The call makes one thread object running the callable once it is started, and a second
+    /// `start()` of that object raises (`threading.Thread`, `threading.Timer`; not a pool's
+    /// `submit`, whose workers run many calls) (`EFF117`).
+    pub one_thread: bool,
 }
 
 /// Where an offloading API's worker runs the callable it is handed
@@ -1824,6 +1834,10 @@ pub struct EffectiveEcosystemKb {
     pub case_classes: BTreeSet<String>,
     pub case_flags: BTreeSet<String>,
     pub digest: String,
+    /// The rows of the Python environment library types are read from
+    /// (`[tool.heki.library-types]`), `None` when the project reads none.
+    #[serde(skip)]
+    pub environment: Option<std::sync::Arc<dyn EnvironmentRows>>,
 }
 
 impl EffectiveEcosystemKb {
@@ -1906,6 +1920,7 @@ impl EffectiveEcosystemKb {
             case_classes,
             case_flags,
             digest,
+            environment: None,
         }
     }
 
@@ -6967,6 +6982,9 @@ mod tests {
         ("os.register_at_fork", RunsOn::ForkChild),
     ];
 
+    /// The calls of [`RUNS_ON`] that make one thread object.
+    const ONE_THREAD: &[&str] = &["threading.Thread", "threading.Timer"];
+
     const UNAWAITED_CALLS: &[UnawaitedCallRow] = &[
         (
             Some(1),
@@ -8039,6 +8057,7 @@ mod tests {
                     tests_result: *tests_result,
                     hands_back: *hands_back,
                     runs_on: (RUNS_ON.iter()).find(|(s, _)| s == symbol).map(|(_, r)| *r),
+                    one_thread: ONE_THREAD.contains(symbol),
                 })
             })
             .map(|call| (call.symbol.clone(), call))
@@ -8082,6 +8101,7 @@ mod tests {
                 tests_result: false,
                 hands_back: false,
                 runs_on: Some(RunsOn::Thread),
+                one_thread: true,
             })
         );
         assert_eq!(

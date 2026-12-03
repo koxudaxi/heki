@@ -19,19 +19,19 @@ The strict mode of a `[[tool.heki.import-boundaries]]` contract that sets `unres
 reports the imports of the judged modules that `IMP201` cannot judge because heki cannot name
 the module they load, when that module may be one the contract does not allow:
 
-- a by-name import (`importlib.import_module`, `__import__`) of a name the code does not fix;
+- a by-name import (`importlib.import_module`, `__import__`) of a name the code does not fix.
 - a by-name import of a name built from a known start (`f"pkg.plugins.{name}"`), unless no
   forbidden pattern can match a module under it, or an allowed glob covers every one
-  (`pkg.plugins.*`); a full name may also be one of a module `relative-imports` allows only
-  through a relative import;
+  (`pkg.plugins.*`). A full name may also be one of a module `relative-imports` allows only
+  through a relative import.
 - a call that may be a by-name import: a method named `import_module` or `__import__` on an
   object of unknown class (`loader.import_module("pkg.backend")`), or a call of a name that may be
   bound to one of them on some path (`load = importlib.import_module if flag else print`). The
-  call may be another function, so its modules are not read and the report says it may be one;
+  call may be another function, so its modules are not read and the report says it may be one.
 - a relative import that climbs past the top-level package (`from ... import x` in
-  `pkg/sub/use.py`): it names no module and raises `ImportError` when it runs;
-- a by-name import of one of several names, some breaking the contract and some not;
-  the report gives every reason one of them may break it for;
+  `pkg/sub/use.py`): it names no module and raises `ImportError` when it runs.
+- a by-name import of one of several names, some breaking the contract and some not.
+  The report gives every reason one of them may break it for.
 - `from a import c` where heki cannot tell whether `c` is the submodule `a.c`: a package outside
   the project, one whose `__init__.py` binds `c` before the submodule may be imported, one that
   binds `c` to an object of the submodule after importing it (`from .c import c`), which the
@@ -39,7 +39,7 @@ the module they load, when that module may be one the contract does not allow:
   `c` while the project has no module `a.c`, which Python then looks for outside the project's
   files (a compiled extension module). The package `a` loads either way, and `IMP201` judges it.
   A forbidden name (`forbidden-imports = ["xml:etree"]`) is exact only where heki knows `c` is
-  not a submodule; otherwise `from xml import etree` is reported here, as it may be the submodule.
+  not a submodule. Otherwise `from xml import etree` is reported here, as it may be the submodule.
   A by-name import takes no forbidden name, but it is still reported for the rest of the contract
   (`relative-imports`).
 

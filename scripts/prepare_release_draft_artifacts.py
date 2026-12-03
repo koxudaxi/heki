@@ -7,8 +7,10 @@ route and the validator judge the diff Claude reads. Claude's copy keeps every l
 every line to be read. A longer changed line paired with its counterpart shows only the segments that
 changed; any other long changed line is folded into pieces without loss, and a long unchanged
 context line is shortened. If the copy is still over the reading budget, the diff of each
-generated file becomes one summary line. Every line the workflow writes starts with
-``⟪heki <nonce>⟫`` after the diff's sign, so text of the pull request cannot pass for one.
+generated file becomes one summary line; `scripts/generated_files.py` lists the generated files, which
+are the documentation and the knowledge base tables that scripts write from sources in the repository.
+Every line the workflow writes starts with ``⟪heki <nonce>⟫`` after the diff's sign, so text of the pull
+request cannot pass for one.
 
 The baseline is the newest published release whose tag is an ancestor of the diff's base. The
 rules, command-line options, and configuration keys of a revision are read from its documentation
@@ -29,6 +31,7 @@ from dataclasses import dataclass, field
 from itertools import accumulate, groupby
 from pathlib import Path
 
+from generated_files import is_generated
 from release_draft_common import COMMIT_SHA, MARKER_NAME, json_lines, published_versions
 
 LINE_LIMIT = 2_000
@@ -48,10 +51,6 @@ STATUS_PREFIXES = (
     (b"rename from ", "renamed"),
     (b"copy from ", "copied"),
 )
-GENERATED_DIRECTORIES = ("docs/rules/",)
-GENERATED_FILES = frozenset({"docs/cli-reference.md", "docs/llms.txt", "docs/llms-full.txt"})
-"""Files `scripts/build_docs.py` and `scripts/build_llms_txt.py` write from sources that are in the diff too."""
-
 RULE_ROW = re.compile(r"^\| ([A-Z]+[0-9]+) \| \[([a-z0-9-]+)\]\([^)]*\) \|(.*)\|$", re.MULTILINE)
 OPT_IN_MARK = "\N{ELECTRIC PLUG}"
 HEURISTIC_MARK = "\N{ALMOST EQUAL TO}"
@@ -323,11 +322,6 @@ def changed_files(repository: Path, base_sha: str, merge_sha: str) -> list[dict[
     return records
 
 
-def is_generated(path: str) -> bool:
-    """Return whether a path holds documentation that a script generates from sources."""
-    return path.startswith(GENERATED_DIRECTORIES) or path in GENERATED_FILES
-
-
 def _summary_line(nonce: str, file: _FileDiff) -> bytes:
     """Return the one line that replaces a generated file's diff: its path, status and line counts."""
     kinds = Counter(line.kind for line in file.lines)
@@ -500,8 +494,9 @@ def _diff_section(
     """Return the context section that says how Claude's copy of the diff differs from the exact diff."""
     generated = (
         f"- The diff copy was over the reading budget, so the diff of each of the {len(summarised):,} generated "
-        "files (`docs/rules/`, `docs/cli-reference.md`, `docs/llms.txt`, `docs/llms-full.txt`) was replaced by one "
-        "summary line with its path, status and line counts. Use the changes of their sources for them.\n"
+        "files (documentation and knowledge base tables that scripts write from sources in the repository) was "
+        "replaced by one summary line with its path, status and line counts. Use the changes of their sources for "
+        "them.\n"
         if summarised
         else "- No generated file was summarised.\n"
     )

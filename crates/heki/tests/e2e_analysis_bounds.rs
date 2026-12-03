@@ -25,7 +25,8 @@
 //! wide class graph, a long chain of bases, or hundreds of parameters, the classes thousands of
 //! `raise` statements construct, the marks the class bodies around many nested methods pass on
 //! to them, the receivers constructors inject, handed down a long chain of helpers, and the
-//! re-exports and bases the declaration reader follows through library stubs.
+//! re-exports and bases the declaration reader follows through library stubs, and the namespaces
+//! of a Python environment library types read.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them), and a shape is compared with the
@@ -472,6 +473,49 @@ fn store_types_take_steps_linear_in_the_storing_functions() {
         .filter(|d| d["rule_code"] == "EFF101")
         .collect();
     assert_eq!(blocking.len(), 1);
+    let message = blocking[0]["message"].as_str().unwrap();
+    assert!(message.contains("(+399 more async call sites"), "{message}");
+}
+
+/// One class whose `methods` methods each store a client in an attribute of their own, and as
+/// many `async def`s each calling the client's blocking method through one of them. No
+/// `__init__` binds an attribute, so only the methods' stores give the class of the receiver.
+fn attributes_stored_by_methods(methods: usize) -> String {
+    let mut out = vec![
+        "import httpx".to_owned(),
+        String::new(),
+        String::new(),
+        "class Holder:".to_owned(),
+    ];
+    for k in 0..methods {
+        out.extend([
+            format!("    def connect{k}(self):"),
+            format!("        self.a{k} = httpx.Client()"),
+            String::new(),
+            format!("    async def handle{k}(self):"),
+            format!("        self.a{k}.get(\"https://example.com\")"),
+            String::new(),
+        ]);
+    }
+    out.join("\n") + "\n"
+}
+
+/// The attributes only other methods than `__init__` store are decided in the module's store
+/// fixpoint, from every store of each: a class with many such methods takes steps in proportion
+/// to them, and each read of an attribute finds the class its stores give.
+#[test]
+fn attributes_stored_by_many_methods_take_steps_linear_in_the_methods() {
+    let shape = |methods: usize| {
+        let p = Project::new(&format!("bounds_method_stores_{methods}"));
+        p.write("m.py", &attributes_stored_by_methods(methods));
+        p
+    };
+    let found = check_linear(400, shape);
+    let blocking: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .collect();
+    assert_eq!(blocking.len(), 1, "{found:#?}");
     let message = blocking[0]["message"].as_str().unwrap();
     assert!(message.contains("(+399 more async call sites"), "{message}");
 }
@@ -1572,6 +1616,45 @@ fn branches_on_a_long_copy_chain_of_an_is_test_read_it_once() {
             .write("m.py", &(lines.join("\n") + "\n"));
         p
     });
+}
+
+/// A function returning the last of a long chain of conditional expressions, each choosing
+/// between a new list and the previous value under a test of a parameter: the returned phis are
+/// expanded once each into the values their edges bring, grouped by the tests holding there,
+/// and a call passing a constant takes only the new lists.
+#[test]
+fn returns_grouped_by_parameter_tests_down_a_long_phi_chain_stay_linear() {
+    let found = check_linear(2_000, |links| {
+        let mut lines = vec![
+            "def chain(items, fresh, copy):".to_owned(),
+            "    x0 = items".to_owned(),
+        ];
+        for i in 1..=links {
+            let test = if i % 2 == 0 { "fresh" } else { "copy" };
+            lines.push(format!("    x{i} = [] if {test} else x{}", i - 1));
+        }
+        lines.push(format!("    return x{links}"));
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push("def decided(items):".to_owned());
+        lines.push("    out = chain(items, True, True)".to_owned());
+        lines.push("    out.append(1)".to_owned());
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push("def open_flags(items, flag):".to_owned());
+        lines.push("    out = chain(items, flag, flag)".to_owned());
+        lines.push("    out.append(1)".to_owned());
+        let p = Project::new(&format!("bounds_return_ways_{links}"));
+        p.write("pyproject.toml", MUT112_CONFIG)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reported: Vec<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT112")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, vec!["open_flags"]);
 }
 
 /// A function storing a value new on one path and the caller's on another at each of the 64 keys
@@ -6715,6 +6798,54 @@ fn many_try_statements_into_one_cycle_are_decided_once_each() {
     assert_eq!(found, n);
 }
 
+/// A ring of two thousand base classes, each with a subclass whose override of the method the
+/// base method calls on `self` goes on to the next base method, and a handler calling each base
+/// method on its subclass: every member is on the cycle only through the overrides, and the
+/// ways each member comes back to itself are looked for within visits proportional to the calls
+/// of the cycle, past which a member is on it whatever its parameters are.
+#[test]
+fn members_of_a_ring_the_overrides_close_are_decided_within_a_budget() {
+    let n = 2_000;
+    let found = check_past_budgets(n, &["call_cycle_members"], |n| {
+        let mut lines = Vec::new();
+        for k in 0..n {
+            lines.extend([
+                format!("class B{k}:"),
+                "    def run(self, key):".to_owned(),
+                "        return self.step(key)".to_owned(),
+                String::new(),
+                "    def step(self, key):".to_owned(),
+                "        return key".to_owned(),
+                String::new(),
+                String::new(),
+                format!("class S{k}(B{k}):"),
+                "    def step(self, key):".to_owned(),
+                format!("        return nxt{k}(self.peer, key)"),
+                String::new(),
+                String::new(),
+                format!("def nxt{k}(x: B{}, key):", (k + 1) % n),
+                "    return x.run(key)".to_owned(),
+                String::new(),
+                String::new(),
+                format!("def call{k}(s: S{k}, key):"),
+                "    try:".to_owned(),
+                "        return s.run(key)".to_owned(),
+                "    except RecursionError:".to_owned(),
+                "        return None".to_owned(),
+                String::new(),
+                String::new(),
+            ]);
+        }
+        eff114_project(
+            "bounds_ring_closed_by_overrides",
+            n,
+            &(lines.join("\n") + "\n"),
+        )
+    });
+    let reported = found.iter().filter(|d| d["rule_code"] == "EFF114").count();
+    assert_eq!(reported, n);
+}
+
 /// A call cycle through four thousand functions, each calling the next inside a `try`: the cycle
 /// is found once, by the components of the propagation.
 #[test]
@@ -11013,6 +11144,90 @@ fn subclass_needs_on_two_parameters_stay_bounded_down_a_long_chain() {
     );
 }
 
+/// The overrides of the shape above, each closing a call cycle and changing its argument in
+/// place instead of blocking: a way to the cycle or the change keeps no chain, and needs one more
+/// parameter and subclass at each call, until past `PROVIDED_CHAIN_LIMIT` needs the fact is taken
+/// to arrive whatever the arguments are, so what each override keeps stays bounded and the
+/// propagation linear in the chain. A caller passing its parameters may reach the cycle and the
+/// change; one calling an exact instance with an argument no needed subclass can be reaches
+/// neither, unless the override it runs is past the limit.
+#[test]
+fn subclass_cycles_and_changes_on_two_parameters_stay_bounded_down_a_long_chain() {
+    let class = |lines: &mut Vec<String>, head: String, param: String, body: &[&str]| {
+        lines.extend([
+            String::new(),
+            String::new(),
+            head,
+            format!("    def go(self, {param}):"),
+        ]);
+        lines.extend(body.iter().map(|line| format!("        {line}")));
+    };
+    let shape = |n: usize| {
+        let mut lines = Vec::new();
+        class(&mut lines, "class C0:".into(), "x".into(), &["return 1"]);
+        class(
+            &mut lines,
+            "class D0(C0):".into(),
+            "x".into(),
+            &["x.append(1)", "return self.go(x)"],
+        );
+        for k in 1..n {
+            class(
+                &mut lines,
+                format!("class C{k}:"),
+                "x".into(),
+                &["return 1"],
+            );
+            let typed = format!("x: C{}", k - 1);
+            class(
+                &mut lines,
+                format!("class D{k}(C{k}):"),
+                typed,
+                &["return x.go(self)"],
+            );
+        }
+        let (top, below) = (n - 1, n - 2);
+        for (name, params, call) in [
+            (
+                "open_top",
+                format!("a: C{top}, b: C{below}"),
+                "a.go(b)".to_owned(),
+            ),
+            (
+                "exact_top",
+                String::new(),
+                format!("C{top}().go(C{below}())"),
+            ),
+            // `D{k}.go` needs `k` subclasses: within the limit at 32, past it at 33.
+            ("exact_within", String::new(), "D32().go(C31())".to_owned()),
+            ("exact_past", String::new(), "D33().go(C32())".to_owned()),
+        ] {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def {name}({params}):"),
+                "    try:".to_owned(),
+                format!("        {call}"),
+                "    except RecursionError:".to_owned(),
+                "        return None".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_provided_plain_needs_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF114\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(2000, shape);
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF114")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["open_top", "exact_past"]);
+}
+
 /// A receiver a constructor injects (`self.client = client`), called through a long chain of
 /// helpers each handing the holder on (`h{k}(holder)` calling `h{k-1}(holder)`): each helper keeps
 /// the ways the client's subclasses provide as needs on its parameter's attribute, until past
@@ -12465,6 +12680,259 @@ fn a_read_of_an_absent_name_on_a_deep_class_chain_visits_each_class_once() {
     check_linear(2000, |n| {
         let p = Project::new(&format!("bounds_absent_chain_{n}"));
         p.write("m.py", &read_of_an_absent_name_on_a_deep_chain(n));
+        p
+    });
+}
+
+/// A thread writer holding a module lock that calls a chain of `n` helpers, started by `n`
+/// functions nested in one function, which clears the state first.
+fn threads_started_in_nested_scopes(n: usize) -> Project {
+    let mut lines: Vec<String> = [
+        "import threading",
+        "",
+        "_lock = threading.Lock()",
+        "seen: list[int] = []",
+        "",
+        "",
+        "def _work():",
+        "    with _lock:",
+        "        seen.append(1)",
+        "    _step_0()",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def _step_{i}():"),
+            format!("    _step_{}()", i + 1),
+        ]);
+    }
+    lines.extend(
+        [
+            "",
+            "",
+            &format!("def _step_{n}():"),
+            "    pass",
+            "",
+            "",
+            "def outer():",
+        ]
+        .map(str::to_owned),
+    );
+    lines.push("    seen.clear()".to_owned());
+    for i in 0..n {
+        lines.extend([
+            format!("    def start_{i}():"),
+            "        threading.Thread(target=_work).start()".to_owned(),
+            format!("    start_{i}()"),
+        ]);
+    }
+    let p = Project::new(&format!("bounds_threads_started_in_nested_scopes_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The scope holding the starts of the threads that reach each function only moves outward,
+/// so each helper of the chain is walked once per scope it takes, not once per start; the
+/// instructions holding the starts are found in one pass over the function's instructions, which
+/// at this size takes more steps than the smallest the comparison checks; the clear made before
+/// every start is not reported.
+#[test]
+fn threads_started_in_many_nested_scopes_walk_their_callees_once_per_scope() {
+    let found = check_linear(2_000, threads_started_in_nested_scopes);
+    let reported: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF117")
+        .collect();
+    assert!(reported.is_empty(), "{reported:#?}");
+}
+
+/// `n` thread entries, each started after a test that the thread a global holds is not alive,
+/// all reaching one chain of `n` helpers, the last writing a list holding a lock, which a root
+/// clears holding none.
+fn tested_starts_reaching_a_chain(n: usize) -> Project {
+    let mut lines: Vec<String> = [
+        "import threading",
+        "",
+        "_lock = threading.Lock()",
+        "_t = None",
+        "seen: list[int] = []",
+        "",
+        "",
+        "def running():",
+        "    return _t is not None and _t.is_alive()",
+        "",
+        "",
+        "def clear():",
+        "    seen.clear()",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("def start_{i}():"),
+            "    global _t".to_owned(),
+            "    if running():".to_owned(),
+            "        return".to_owned(),
+            format!("    _t = threading.Thread(target=_entry_{i})"),
+            "    _t.start()".to_owned(),
+            String::new(),
+            String::new(),
+            format!("def _entry_{i}():"),
+            "    _step_0()".to_owned(),
+            String::new(),
+            String::new(),
+            format!("def _step_{i}():"),
+            format!("    _step_{}()", i + 1),
+        ]);
+    }
+    lines.extend(
+        [
+            "",
+            "",
+            &format!("def _step_{n}():"),
+            "    with _lock:",
+            "        seen.append(1)",
+        ]
+        .map(str::to_owned),
+    );
+    let p = Project::new(&format!("bounds_tested_starts_reaching_a_chain_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The threads that run each function only grow from no entry to one to many, so each helper
+/// of the chain is walked a bounded number of times however many entries reach it; each start
+/// reads its test once. The clear on the main thread meets the writer on the threads.
+#[test]
+fn tested_starts_reaching_a_chain_walk_each_helper_a_bounded_number_of_times() {
+    let found = check_linear(2_000, tested_starts_reaching_a_chain);
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF117")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["clear"]);
+}
+
+/// One function making `n` threads each in a branch nested in the previous one, each stored in
+/// a global after a test that the thread there is not alive.
+fn tested_starts_in_nested_branches(n: usize) -> Project {
+    let mut lines: Vec<String> = [
+        "import threading",
+        "",
+        "_lock = threading.Lock()",
+        "_t = None",
+        "seen: list[int] = []",
+        "",
+        "",
+        "def _work():",
+        "    with _lock:",
+        "        seen.append(1)",
+        "",
+        "",
+        "def start(flags):",
+        "    global _t",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for i in 0..n {
+        let indent = "    ".repeat(i + 1);
+        lines.extend([
+            format!("{indent}if _t is None or not _t.is_alive():"),
+            format!("{indent}    _t = threading.Thread(target=_work)"),
+            format!("{indent}    _t.start()"),
+            format!("{indent}if flags[{i}]:"),
+        ]);
+    }
+    lines.push(format!("{}seen.clear()", "    ".repeat(n + 1)));
+    let p = Project::new(&format!("bounds_tested_starts_in_nested_branches_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Each start reads the branches above it for its test, within one budget for the function,
+/// so the reads stay proportional to the function however deep the branches nest.
+#[test]
+fn tested_starts_in_nested_branches_read_their_tests_within_the_function_budget() {
+    let found = check_linear(200, tested_starts_in_nested_branches);
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF117")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["start"]);
+}
+
+/// A project whose Python environment holds `n` packages, each declaring a function whose result
+/// is a blocking connection: the project imports all of them and calls into the first ten.
+fn environment_packages(p: &Project, n: usize) {
+    let site = ".venv/lib/python3.12/site-packages";
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"app\"\n\n[tool.heki.library-types]\npython = \".venv\"\n",
+    )
+    .write(
+        ".venv/pyvenv.cfg",
+        "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+    );
+    let mut app = String::new();
+    for i in 0..n {
+        p.write(
+            &format!("{site}/ns{i}/__init__.pyi"),
+            "import sqlite3\n\ndef connect() -> sqlite3.Connection: ...\n",
+        );
+        app.push_str(&format!("import ns{i}\n"));
+    }
+    app.push_str("\n\nasync def rows() -> None:\n");
+    for i in 0..10 {
+        app.push_str(&format!("    ns{i}.connect().execute(\"select 1\")\n"));
+    }
+    p.write("app.py", &app);
+}
+
+/// A namespace of the environment is read on the first lookup of a name under it, never for an
+/// import alone: of three hundred packages the project imports, the ten it calls into are read,
+/// and the stored result depends on their files alone.
+#[test]
+fn only_the_environment_namespaces_a_lookup_asks_for_are_read() {
+    let p = Project::new("bounds_environment_namespaces");
+    environment_packages(&p, 300);
+    let mut command = common::heki_command();
+    for var in [
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "CONDA_DEFAULT_ENV",
+        "_CONDA_ROOT",
+    ] {
+        command.env_remove(var);
+    }
+    command
+        .args(["check", "--select", "EFF101", "--output-format", "concise"])
+        .current_dir(&p.dir)
+        .env_remove("HEKI_NO_CACHE");
+    let (code, out, err) = common::output(&mut command);
+    // Heuristic reports, which do not fail the run.
+    assert_eq!(code, 0, "{out}{err}");
+    let reports = out.lines().filter(|line| line.starts_with("app.py:"));
+    assert_eq!(reports.count(), 10, "{out}");
+    let packs = common::packs(&p.dir.join(".heki_cache"));
+    assert_eq!(packs.len(), 1, "{packs:?}");
+    let stored = String::from_utf8_lossy(&std::fs::read(&packs[0]).unwrap()).replace("\\\\", "/");
+    let read: Vec<usize> = (0..300)
+        .filter(|i| stored.contains(&format!("/ns{i}/__init__.pyi")))
+        .collect();
+    assert_eq!(read, (0..10).collect::<Vec<_>>());
+}
+
+/// The analysis of calls into many packages of the environment grows with the calls.
+#[test]
+fn calls_into_many_environment_packages_cost_linear_steps() {
+    check_linear(300, |n| {
+        let p = Project::new(&format!("bounds_environment_calls_{n}"));
+        environment_packages(&p, n.max(10));
         p
     });
 }

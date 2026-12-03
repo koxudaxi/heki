@@ -16,6 +16,7 @@ mod failure;
 mod help;
 mod init;
 mod inspect;
+mod library_env;
 mod open_premises;
 mod progress;
 mod prompt;
@@ -175,6 +176,9 @@ enum Commands {
     /// from a few questions or the options.
     #[command(after_long_help = help::INIT.render())]
     Init(InitArgs),
+    /// The Python environment library types are read from (`[tool.heki.library-types]`).
+    #[command(name = "library-types")]
+    LibraryTypes(LibraryTypesArgs),
     /// Work on the Ratchet baseline.
     Baseline(BaselineArgs),
     /// Experimental: install heki's Agent Skill where a coding agent reads skills.
@@ -374,7 +378,7 @@ enum BaselineCommand {
     /// its reports, record the release's other new reports in a group `heki-<version>`, and remove
     /// the entries that match nothing. Runs only on a baseline an older heki wrote (or one
     /// that does not say), over the whole project.
-    Upgrade(BaselineUpgradeArgs),
+    Upgrade(Box<BaselineUpgradeArgs>),
     /// Count what the baseline allows per rule and per contract, exact and heuristic sites apart,
     /// from the file alone (no analysis).
     Summary(BaselineSummaryArgs),
@@ -442,6 +446,55 @@ struct AnalysisArgs {
     /// which `MUT103` is not enabled.
     #[arg(long, value_name = "PATH")]
     snapshot: Option<PathBuf>,
+    #[command(flatten)]
+    environment: EnvironmentArgs,
+}
+
+/// The Python environment library types are read from, over `[tool.heki.library-types]`.
+#[derive(Debug, Args)]
+struct EnvironmentArgs {
+    /// The Python environment library types are read from, over `library-types.python`: a
+    /// virtual environment or prefix directory, or a Python executable inside one, read from
+    /// files and never run. It is taken only when the project reads library types (`python` or
+    /// `discover-python = true` in `[tool.heki.library-types]`, or `--discover-python`).
+    #[arg(long, value_name = "PATH")]
+    python: Option<PathBuf>,
+    /// Without `python`, take the first of ty's `environment.python`, `VIRTUAL_ENV`, an active
+    /// Conda or Pixi environment that is not a base one, and `.venv` in the project root
+    /// (`library-types.discover-python = true`).
+    #[arg(long, overrides_with = "no_discover_python")]
+    discover_python: bool,
+    /// Find no environment (`library-types.discover-python = false`).
+    #[arg(long, overrides_with = "discover_python")]
+    no_discover_python: bool,
+}
+
+#[derive(Debug, Args)]
+struct LibraryTypesArgs {
+    #[command(subcommand)]
+    command: LibraryTypesCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum LibraryTypesCommand {
+    /// Print the Python environment taken and the step that chose it, the directories modules
+    /// are found in (each site-packages directory, then the directories its `.pth` files name),
+    /// the `.pyi` declarations they hold, and for each file among PATHS whether it takes the
+    /// environment.
+    Show(LibraryTypesShowArgs),
+}
+
+#[derive(Debug, Args)]
+struct LibraryTypesShowArgs {
+    /// The project's directory, or files of it.
+    #[arg(default_value = ".")]
+    paths: Vec<PathBuf>,
+    /// Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file
+    /// with the keys at its top level, like `heki.toml`.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    #[command(flatten)]
+    environment: EnvironmentArgs,
 }
 
 /// The cache of the commands that keep their result between runs over unchanged files.
@@ -798,6 +851,11 @@ struct DumpLibraryTypesArgs {
     /// Read `dir` as the standard library's stubs and print their rows.
     #[arg(long)]
     stdlib: bool,
+    /// Read each bundled namespace on its own, without typeshed's `stdlib/`, as heki reads a
+    /// library's stubs at run time: the names it takes from the standard library and from the
+    /// other bundled namespaces resolve through the skeletons heki embeds.
+    #[arg(long, conflicts_with = "stdlib")]
+    skeletons: bool,
 }
 
 #[derive(Debug, Args)]
@@ -925,9 +983,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Inspect(args) => inspect::run(&args),
         Commands::Recommend(args) => recommend::run(&args),
         Commands::Init(args) => init::run(&args),
+        Commands::LibraryTypes(LibraryTypesArgs {
+            command: LibraryTypesCommand::Show(args),
+        }) => library_env::show(&args),
         Commands::Baseline(BaselineArgs {
             command: BaselineCommand::Upgrade(args),
-        }) => check::run(&CheckArgs::upgrading(args)),
+        }) => check::run(&CheckArgs::upgrading(*args)),
         Commands::Baseline(BaselineArgs {
             command: BaselineCommand::Summary(args),
         }) => baseline::run(&args),
@@ -970,6 +1031,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     .map_or_else(|| "m".to_owned(), |s| s.to_string_lossy().into_owned()),
                 path: args.file.clone(),
                 rel_path: args.file.to_string_lossy().replace('\\', "/"),
+                source: &src,
                 is_package: false,
                 root_is_package: false,
                 test_module: false,
@@ -1016,7 +1078,11 @@ fn dump_library_types(args: &DumpLibraryTypesArgs) -> Result<ExitCode> {
         let bundled: Vec<(&str, &str)> = (kb.stubs().bundled().iter())
             .map(|s| (s.namespace, s.distribution))
             .collect();
-        reader::bundled_rows(&args.dir, &bundled)
+        if args.skeletons {
+            Ok(reader::bundled_rows_on_skeletons(&args.dir, &bundled))
+        } else {
+            reader::bundled_rows(&args.dir, &bundled)
+        }
     };
     let read = match read {
         Ok(read) => read,

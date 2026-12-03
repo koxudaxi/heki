@@ -206,6 +206,12 @@ impl HeldKeywords {
 pub struct Obj {
     pub class: String,
     pub args: Args,
+    /// A declaration the Python environment holds gave the instance its class, directly or
+    /// through the value it was read from (`heki_kb::TypeOrigin::Configured`). Nothing pins
+    /// that declaration, so a call on the instance may run other code where the environment
+    /// holds another version of the package.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlocked: bool,
 }
 
 /// The tracked type arguments of an instance.
@@ -438,6 +444,7 @@ impl Ty {
         Ty::Inst(Obj {
             class: class.into(),
             args: Args::None,
+            unlocked: false,
         })
     }
 
@@ -446,6 +453,7 @@ impl Ty {
         Ty::Inst(Obj {
             class: class.to_owned(),
             args: args.within_depth(),
+            unlocked: false,
         })
     }
 
@@ -489,6 +497,26 @@ impl Ty {
         }
     }
 
+    /// The type with every instance in it marked [`Obj::unlocked`], also those of its type
+    /// arguments: what a declaration the Python environment holds gives, and what is read from
+    /// a value of such a type. Declarations give no partial object or coroutine.
+    pub(crate) fn unlocked(&self) -> Ty {
+        self.map_members(|o| {
+            Some(Obj {
+                class: o.class.clone(),
+                args: o.args.map_elems(|t| Some(t.unlocked())),
+                unlocked: true,
+            })
+        })
+        .unwrap_or_else(|| self.clone())
+    }
+
+    /// Whether a call on the value resolves through a declaration nothing pins: an instance it
+    /// may be is [`Obj::unlocked`].
+    pub(crate) fn is_unlocked(&self) -> bool {
+        self.members().iter().any(|o| o.unlocked)
+    }
+
     /// The type of a value that is one of `objs` (joined by class) as stores or paths collect
     /// them: an instance, a union of at most [`MAX_UNION`] classes, or `None` for none or more.
     pub(crate) fn of_members(objs: impl IntoIterator<Item = Obj>) -> Option<Ty> {
@@ -514,7 +542,10 @@ impl Ty {
         let mut out: Vec<Obj> = Vec::new();
         for o in objs {
             match out.binary_search_by(|x| x.class.cmp(&o.class)) {
-                Ok(i) => out[i].args = out[i].args.join(&o.args),
+                Ok(i) => {
+                    out[i].args = out[i].args.join(&o.args);
+                    out[i].unlocked |= o.unlocked;
+                }
                 Err(i) => out.insert(i, o),
             }
         }
@@ -551,6 +582,7 @@ impl Ty {
                     Args::Fields(_) => Args::None,
                     other => other.clone(),
                 },
+                unlocked: o.unlocked,
             })
         })
         .unwrap_or_else(|| self.clone())
@@ -579,6 +611,7 @@ impl Ty {
             Some(Obj {
                 class: o.class.clone(),
                 args: Args::None,
+                unlocked: o.unlocked,
             })
         })
         .unwrap_or_else(|| self.clone())
@@ -601,6 +634,7 @@ impl Ty {
             Some(Obj {
                 class: o.class.clone(),
                 args: args.within_depth(),
+                unlocked: o.unlocked,
             })
         })
         .unwrap_or_else(|| self.clone())
@@ -615,6 +649,7 @@ impl Ty {
                 Some(Obj {
                     class: o.class.clone(),
                     args: o.args.map_elems(|t| t.bind_self(recv)),
+                    unlocked: o.unlocked,
                 })
             }),
         }
@@ -632,6 +667,7 @@ impl Ty {
             (Ty::Inst(a), Ty::Inst(b)) if a.class == b.class => Some(Ty::Inst(Obj {
                 class: a.class.clone(),
                 args: a.args.join(&b.args),
+                unlocked: a.unlocked || b.unlocked,
             })),
             (Ty::Ref(_) | Ty::OneOf(_), Ty::Ref(_) | Ty::OneOf(_)) => {
                 Ty::one_of(self.named().iter().chain(other.named()).cloned())
@@ -1314,7 +1350,8 @@ mod tests {
             Ty::container("builtins.tuple", Args::Tuple(Vec::new())).obj(),
             Some(&Obj {
                 class: "builtins.tuple".into(),
-                args: Args::Tuple(Vec::new())
+                args: Args::Tuple(Vec::new()),
+                unlocked: false,
             })
         );
         assert_eq!(Ty::Super("m.C".into()).obj(), None);

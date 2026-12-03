@@ -12,7 +12,7 @@
 //! differs, no other file's summary does.
 
 use crate::imports::ModuleImports;
-use crate::resolver::{FunctionDecl, ModuleDecls};
+use crate::resolver::{FunctionDecl, ModuleDecls, SignatureClasses, SparseDecls};
 use crate::{CallSite, EffectSummary, FileSummary, FuncKey, OptInTables};
 use heki_ast::Span;
 use rustc_hash::FxHashMap;
@@ -243,6 +243,10 @@ impl Changes {
             std::mem::take(&mut now.functions),
             std::mem::take(&mut then.functions),
         );
+        let (classes_now, classes_then) = (
+            take_signature_classes(&mut now),
+            take_signature_classes(&mut then),
+        );
         // The added imports' own entries: the binding, and what the module's tables of its
         // globals say of it. An edit imports only a name the module does not bind.
         for name in &restated.imports {
@@ -285,11 +289,26 @@ impl Changes {
                     d
                 })
             };
-            let fields = differing_fields(
+            let mut fields = differing_fields(
                 &unrestated(&functions_now, &reads_now),
                 &unrestated(&functions_then, &reads_then),
                 map,
             );
+            let unrestated_classes = |all: &[SignatureClasses]| {
+                let found = all.iter().find(|m| *m.qualname == **qualname)?;
+                let mut params = found.params.to_vec();
+                for (i, classes) in params.iter_mut().enumerate().take(64) {
+                    if mask & (1u64 << i) == 0 {
+                        *classes = Box::default();
+                    }
+                }
+                let returns = found.returns.clone();
+                (params.iter().any(|p| !p.is_empty()) || !returns.is_empty())
+                    .then_some((params, returns))
+            };
+            let classes_differ =
+                unrestated_classes(&classes_now) != unrestated_classes(&classes_then);
+            fields.extend(classes_differ.then(|| "method_signature_classes".to_owned()));
             self.add(
                 Some(qualname),
                 fields.iter().map(|f| format!("decls.{f}")).collect(),
@@ -796,6 +815,19 @@ impl ModuleImports {
             loads_dynamically: self.loads_dynamically,
         }
     }
+}
+
+/// Take the classes of the methods' signatures out of `decls` ([`ModuleDecls::sparse`]): they
+/// are compared by method, without what the edits restate.
+fn take_signature_classes(decls: &mut ModuleDecls) -> Box<[SignatureClasses]> {
+    let Some(sparse) = decls.sparse.as_deref_mut() else {
+        return Box::default();
+    };
+    let taken = std::mem::take(&mut sparse.method_signature_classes);
+    if *sparse == SparseDecls::default() {
+        decls.sparse = None;
+    }
+    taken
 }
 
 #[cfg(test)]

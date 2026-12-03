@@ -173,6 +173,64 @@ const ENUM_MIXINS: &[(&str, &str)] = &[
 /// CHA fan-out limit: more candidates than this leave the call unresolved (`unknown_calls`).
 pub const CHA_CANDIDATE_LIMIT: usize = 8;
 
+/// Builtin classes whose instances are instances of no other class heki can name besides their
+/// builtin bases (`bool` of `int`): a parameter declared with one takes no other class
+/// ([`ProjectDecls::takes_declared`]).
+const CONCRETE_BUILTINS: &[&str] = &[
+    "builtins.bool",
+    "builtins.bytearray",
+    "builtins.bytes",
+    "builtins.complex",
+    "builtins.dict",
+    "builtins.float",
+    "builtins.frozenset",
+    "builtins.int",
+    "builtins.list",
+    "builtins.set",
+    "builtins.str",
+    "builtins.tuple",
+];
+
+/// `(given, taken)`: an argument of the class `given` that a parameter declared with the class
+/// `taken` takes, though `given` does not derive from it (the numeric promotions, `bool` as an
+/// `int`, and the buffers a type checker takes as `bytes`).
+const NUMERIC_PROMOTIONS: &[(&str, &str)] = &[
+    ("builtins.bool", "builtins.complex"),
+    ("builtins.bool", "builtins.float"),
+    ("builtins.bool", "builtins.int"),
+    ("builtins.bytearray", "builtins.bytes"),
+    ("builtins.float", "builtins.complex"),
+    ("builtins.int", "builtins.complex"),
+    ("builtins.int", "builtins.float"),
+    ("builtins.memoryview", "builtins.bytes"),
+];
+
+/// The container ABCs of `collections.abc` and `typing`: an instance of one may be of any
+/// class, so a parameter declared with a class of [`CONCRETE_BUILTINS`] or a project class does
+/// not take every instance of it.
+const ABSTRACT_CONTAINERS: &[&str] = &[
+    "collections.abc.Collection",
+    "collections.abc.Container",
+    "collections.abc.Iterable",
+    "collections.abc.Iterator",
+    "collections.abc.Mapping",
+    "collections.abc.MutableMapping",
+    "collections.abc.MutableSequence",
+    "collections.abc.MutableSet",
+    "collections.abc.Sequence",
+    "collections.abc.Set",
+    "typing.AbstractSet",
+    "typing.Collection",
+    "typing.Container",
+    "typing.Iterable",
+    "typing.Iterator",
+    "typing.Mapping",
+    "typing.MutableMapping",
+    "typing.MutableSequence",
+    "typing.MutableSet",
+    "typing.Sequence",
+];
+
 /// The classes whose implementations [`ProjectDecls::instance_targets_complete`] checks at most:
 /// a receiver class with more subclasses than this has no complete set of targets.
 pub const DISPATCH_CLASS_LIMIT: usize = 64;
@@ -623,7 +681,9 @@ pub enum AttrStore {
     /// `__init__` or `__post_init__` binds it through `self` to a value of known type, and
     /// every store binds a value of this type (Priority 3).
     Established(Ty),
-    /// Every store binds a value of this type, and none of `__init__`'s does.
+    /// Every store binds a value of this type, and none of `__init__`'s does (`setUp`,
+    /// `connect`). A read has this type only where it finds nothing before those methods run
+    /// ([`ProjectDecls::found_before_stores`]), so it is no fact about every instance.
     Of(Ty),
     /// A store binds a value of unknown type, or values no tracked type covers.
     Open,
@@ -846,8 +906,10 @@ pub struct ClassDecl {
     /// What the module's code stores in the attributes of the class's instances it does not
     /// annotate or annotates with a bare container class (`list`), through `self` or another
     /// receiver of the class, sorted by attribute
-    /// (`stores::record`). A slice rather than a map: most classes store a few, and a map's
-    /// first node would hold room for eleven.
+    /// (`stores::record`). [`ProjectDecls::member_type`] reads a store of `__init__` or
+    /// `__post_init__` ([`AttrStore::Established`]) and one of any other method
+    /// ([`AttrStore::Of`]) to resolve a call through the attribute. A slice rather than a map:
+    /// most classes store a few, and a map's first node would hold room for eleven.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub attr_stores: Box<[(Box<str>, AttrStore)]>,
     /// The module's code stores or deletes an attribute of an instance heki cannot name
@@ -1585,6 +1647,55 @@ impl FunctionDecl {
             .get(first..usize::from(self.named_params))?;
         Some(first + named.iter().position(|p| p == name)?)
     }
+
+    /// The keyword-only parameters, by position and name, with whether each has no default
+    /// (`unknown` past the 8th, which [`Self::required_keyword_only`] does not hold).
+    fn keyword_only(&self, unknown: bool) -> impl Iterator<Item = (usize, &str, bool)> {
+        let first = usize::from(self.positional_params);
+        let names = (self.param_names.get(first..usize::from(self.named_params))).unwrap_or(&[]);
+        names.iter().enumerate().map(move |(j, name)| {
+            let bits = u32::try_from(j)
+                .ok()
+                .and_then(|j| self.required_keyword_only.checked_shr(j));
+            (
+                first + j,
+                name.as_str(),
+                bits.map_or(unknown, |bits| bits & 1 == 1),
+            )
+        })
+    }
+
+    /// Whether this method binds every call the method `declared` is declared to take: one
+    /// passing by position between the required and all of `declared`'s positional parameters
+    /// (more with `*args`), each of its required keyword-only parameters, any of its other
+    /// keyword-only ones, and any keyword with `**kwargs`. Positions bind by position only, as an
+    /// implementation may rename its positional parameters. A keyword binds a positional
+    /// parameter only past every position a call passes: a position would bind it too.
+    pub(crate) fn takes_calls_of(&self, declared: &FunctionDecl) -> bool {
+        let (own, passed) = (
+            usize::from(self.positional_params),
+            usize::from(declared.positional_params),
+        );
+        let by_keyword = |at: usize| at >= own || (at >= passed && !declared.has_varargs);
+        let always_given = |name: &str| {
+            declared
+                .keyword_only(true)
+                .any(|(_, n, required)| required && n == name)
+        };
+        let positions = self.has_varargs || (!declared.has_varargs && own >= passed);
+        let keywords = (self.has_kwargs || !declared.has_kwargs)
+            && (declared.keyword_only(true))
+                .all(|(_, name, _)| self.keyword_param(name).map_or(self.has_kwargs, by_keyword));
+        let required_positions = (usize::from(declared.required_positional)
+            ..usize::from(self.required_positional))
+            .all(|at| {
+                let name = self.param_names.get(at).map_or("", String::as_str);
+                by_keyword(at) && self.keyword_param(name) == Some(at) && always_given(name)
+            });
+        let required_keywords =
+            (self.keyword_only(false)).all(|(_, name, required)| !required || always_given(name));
+        positions && keywords && required_positions && required_keywords
+    }
 }
 
 /// What a name an annotation reads is bound to ([`ModuleDecls::lookup`]).
@@ -1894,7 +2005,27 @@ pub struct SparseDecls {
     /// function's items sorted, each once.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub called_items: Box<[FunctionItems]>,
+    /// The classes the annotations of the parameters and the return of the module's methods
+    /// name, for the methods with such an annotation whose every definition names the same ones,
+    /// sorted by qualname ([`ProjectDecls::protocol_implementations`] compares a protocol's
+    /// methods with a candidate's).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub method_signature_classes: Box<[SignatureClasses]>,
 }
+
+/// The classes the annotations of one method name ([`SparseDecls::method_signature_classes`]):
+/// one class, or the members of a union without `None`, and none for an annotation naming no
+/// class (`None`, `Any`, a type variable).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignatureClasses {
+    pub qualname: Box<str>,
+    /// By parameter position, the receiver first.
+    pub params: Box<[DeclaredClasses]>,
+    pub returns: DeclaredClasses,
+}
+
+/// The classes one annotation names ([`SignatureClasses`]).
+pub type DeclaredClasses = Box<[Box<str>]>;
 
 /// The items one function calls of its parameters ([`SparseDecls::called_items`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2424,6 +2555,16 @@ impl ModuleDecls {
         if !all.is_empty() {
             self.sparse.get_or_insert_with(Box::default).called_items = all;
         }
+    }
+
+    /// [`SparseDecls::method_signature_classes`] of the method `qualname`.
+    pub(crate) fn signature_classes(&self, qualname: &str) -> Option<&SignatureClasses> {
+        let all = self
+            .sparse
+            .as_deref()
+            .map_or(&[][..], |s| &s.method_signature_classes);
+        let at = all.binary_search_by(|m| (*m.qualname).cmp(qualname)).ok()?;
+        Some(&all[at])
     }
 
     /// Add `found` to [`SparseDecls::callable_annotations`], keeping them sorted.
@@ -3699,6 +3840,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::may_have_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     attr_candidates: KeptAnswers<(String, String), bool>,
+    /// The answers of [`Self::found_before_stores`] so far, by class and attribute; cleared
+    /// with the indexes.
+    found_before_stores: KeptAnswers<(String, String), bool>,
     /// The answers of [`Self::held_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     held_attrs: KeptAnswers<(String, String), Option<Ty>>,
@@ -4214,6 +4358,7 @@ impl ProjectDecls {
         self.class_constants.clear();
         self.attr_joins.clear();
         self.attr_candidates.clear();
+        self.found_before_stores.clear();
         self.held_attrs.clear();
         self.constructed_values.clear();
         self.overriding.clear();
@@ -4729,10 +4874,13 @@ impl ProjectDecls {
                 out.insert(p.clone(), unlisted);
                 continue;
             }
+            // A class naming the protocol as a base implements it whatever its methods take.
             let satisfies = |c: &str| {
                 members
                     .get(c)
                     .is_some_and(|m| required.iter().all(|n| m.contains(n)))
+                    && (self.mro(c).iter().any(|b| b == p)
+                        || required.iter().all(|n| self.takes_protocol_calls(p, c, n)))
             };
             // The implementers that no other implementer the code sees covers. Production code
             // sees no test class, so a production class under a test base that implements the
@@ -4758,6 +4906,103 @@ impl ProjectDecls {
             out.insert(p.clone(), entry);
         }
         out
+    }
+
+    /// Whether the member `name` of the class `class` can take every call the member `name` of
+    /// the project protocol `protocol` is declared to take, when both are methods: it binds every
+    /// such call ([`FunctionDecl::takes_calls_of`]), each of its parameters a call binds to one
+    /// of the protocol's method takes every class that one is declared with, and it returns only
+    /// classes the protocol's method is declared to return ([`Self::takes_declared`]). Anything
+    /// else, or a definition whose parameters may not be those it binds, is taken to.
+    fn takes_protocol_calls(&self, protocol: &str, class: &str, name: &str) -> bool {
+        let method = |class: &str| {
+            let key = self.mro_method(class, name)?;
+            let decl = self.function_decl(&key)?;
+            Some((key, decl))
+        };
+        let (Some((declared, d)), Some((own, o))) = (method(protocol), method(class)) else {
+            return true;
+        };
+        let plain = |f: &FunctionDecl| {
+            f.is_method
+                && f.called_as_defined
+                && !(f.is_staticmethod || f.is_classmethod || f.is_property)
+                && !(f.definitions_differ || f.overloaded)
+        };
+        if !plain(d) || !plain(o) {
+            return true;
+        }
+        if !o.takes_calls_of(d) {
+            return false;
+        }
+        let (Some(given), Some(taken)) = (
+            self.method_signature_classes(&declared),
+            self.method_signature_classes(&own),
+        ) else {
+            return true;
+        };
+        // The parameters a call binds to each other: by position, and by name.
+        let shared = usize::from(d.positional_params.min(o.positional_params));
+        let by_name =
+            (d.keyword_only(true)).filter_map(|(at, name, _)| Some((at, o.keyword_param(name)?)));
+        let param = |classes: &SignatureClasses, at: usize| classes.params.get(at).cloned();
+        (1..shared)
+            .map(|at| (at, at))
+            .chain(by_name)
+            .all(|(at, own_at)| {
+                let (taken, given) = (param(taken, own_at), param(given, at));
+                self.takes_declared_classes(&taken.unwrap_or_default(), &given.unwrap_or_default())
+            })
+            && self.takes_declared_classes(&given.returns, &taken.returns)
+    }
+
+    /// [`ModuleDecls::signature_classes`] of the project function `key`.
+    fn method_signature_classes(&self, key: &FuncKey) -> Option<&SignatureClasses> {
+        self.modules
+            .get(&key.module)?
+            .signature_classes(&key.qualname)
+    }
+
+    /// Whether what an annotation naming the classes `taken` declares may hold every object one
+    /// naming the classes `given` declares: each of `given` is taken by one of `taken`
+    /// ([`Self::takes_declared`]). An annotation naming no class takes and gives anything.
+    fn takes_declared_classes(&self, taken: &[Box<str>], given: &[Box<str>]) -> bool {
+        taken.is_empty()
+            || given
+                .iter()
+                .all(|g| taken.iter().any(|t| self.takes_declared(t, g)))
+    }
+
+    /// Whether a parameter declared with the class `taken` takes every argument declared with the
+    /// class `given`: `false` only when heki knows an instance of `given` that is no instance of
+    /// `taken`, also where other instances of `given` are (a `Mapping` that is no `dict`, an
+    /// `object`, a project class with a subclass deriving from `taken`). `taken` is then a builtin
+    /// class of [`CONCRETE_BUILTINS`] or a project class that is not a protocol, `given` is not
+    /// `taken`, does not derive from it and does not promote to it ([`NUMERIC_PROMOTIONS`]), and
+    /// is `object`, a builtin class of [`CONCRETE_BUILTINS`], an ABC of [`ABSTRACT_CONTAINERS`], or
+    /// a project class with no base outside the project.
+    fn takes_declared(&self, taken: &str, given: &str) -> bool {
+        let (taken, given) = (self.canonical(taken), self.canonical(given));
+        let decided_taker = CONCRETE_BUILTINS.contains(&taken.as_str())
+            || (self.is_project_class(&taken) && !self.is_protocol(&taken));
+        if taken == given
+            || !decided_taker
+            || NUMERIC_PROMOTIONS.contains(&(given.as_str(), taken.as_str()))
+        {
+            return true;
+        }
+        if given == "builtins.object"
+            || CONCRETE_BUILTINS.contains(&given.as_str())
+            || ABSTRACT_CONTAINERS.contains(&given.as_str())
+        {
+            return false;
+        }
+        if !self.is_project_class(&given) {
+            return true;
+        }
+        let mro = self.mro(&given);
+        let outside = |b: &String| !self.is_project_class(b) && b != "builtins.object";
+        mro.contains(&taken) || mro.iter().any(outside)
     }
 
     /// The project classes implementing the project protocol `class` structurally whose
@@ -6004,16 +6249,16 @@ impl ProjectDecls {
         &self,
         fqn: &str,
         member: Option<&str>,
-        kb: &EffectiveEcosystemKb,
+        types: &LibraryTypes<'_>,
     ) -> Option<crate::types::Obj> {
         let named = member.is_some_and(|member| {
             let name = format!("{fqn}.{member}");
-            !self.under_unread(&name) && kb.names_symbol(&name)
+            !self.under_unread(&name) && types.ecosystem().names_symbol(&name)
         });
         if self.in_project_module(fqn) || named {
             return None;
         }
-        let declared = crate::stub_types::module_variable(&LibraryTypes::of(kb), fqn)?;
+        let declared = crate::stub_types::module_variable(types, fqn)?;
         let (_, name) = fqn.rsplit_once('.')?;
         (!self.attr_stored_untyped(name)).then_some(declared)
     }
@@ -7613,6 +7858,7 @@ impl ProjectDecls {
         let instance = |k: &BuiltinKind| crate::types::Obj {
             class: format!("builtins.{}", k.name()),
             args: Args::None,
+            unlocked: false,
         };
         keeps_bound_values
             .then(|| Ty::of_members(kinds.iter().map(instance)))
@@ -7719,8 +7965,10 @@ impl ProjectDecls {
     /// what the project's code stores into the instances of every class whose code may store
     /// into the instance ([`Self::stored_attr_type`]). A bare container annotation (`list`)
     /// gives its class only: with the items of that join where `__init__` or `__post_init__`
-    /// establishes the attribute and the join is an instance of the class. The getter's module
-    /// is a declaration read like any other (`DeclKeys::modules`).
+    /// establishes the attribute and the join is an instance of the class. An attribute only
+    /// other methods store (`setUp`, `connect`) has the same join where a read before they run
+    /// finds nothing ([`Self::found_before_stores`]). The getter's module is a declaration read
+    /// like any other (`DeclKeys::modules`).
     pub(crate) fn member_type(&self, class: &str, attr: &str, skip_self: bool) -> Option<Ty> {
         self.read(|k| note(&mut k.property_names, attr));
         let property = self.property_names.contains(attr);
@@ -7731,12 +7979,8 @@ impl ProjectDecls {
             let Some(decl) = self.class(c) else {
                 continue;
             };
-            let established = || {
-                matches!(
-                    self.attr_store(c, decl, attr),
-                    Some(AttrStore::Established(_))
-                )
-            };
+            let store = || self.attr_store(c, decl, attr);
+            let established = || matches!(store(), Some(AttrStore::Established(_)));
             if let Some(t) = decl.attr_types.get(attr) {
                 if !t.is_bare_container() {
                     return Some(t.clone());
@@ -7744,7 +7988,12 @@ impl ProjectDecls {
                 let stored = established().then(|| self.stored_attr_type(class, attr));
                 return Some(t.holding_stored(stored.flatten()));
             }
-            if established() {
+            let typed = match store() {
+                Some(AttrStore::Established(_)) => true,
+                Some(AttrStore::Of(_)) => !self.found_before_stores(class, attr),
+                Some(AttrStore::Open) | None => false,
+            };
+            if typed {
                 return self.stored_attr_type(class, attr);
             }
         }
@@ -7923,7 +8172,11 @@ impl ProjectDecls {
                 }
                 args => args.map_elems(|t| self.declared_ty_with(t, names)),
             };
-            Some(crate::types::Obj { class, args })
+            Some(crate::types::Obj {
+                class,
+                args,
+                unlocked: o.unlocked,
+            })
         };
         let members = ty.members();
         if let [o] = members
@@ -10100,6 +10353,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         .collect();
     // The `Callable[[A, B], R]` parameters of the last definition of each name, as its decl.
     let mut callable_params: BTreeMap<&str, Vec<CallableAnnotation>> = BTreeMap::new();
+    // The classes the annotations of each method name, `None` once two definitions differ.
+    let mut signature_classes: BTreeMap<&str, Option<SignatureClasses>> = BTreeMap::new();
     for f in &input.ir.functions {
         if !is_summarized_function(f) {
             continue;
@@ -10183,8 +10438,26 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
         callable_params.insert(&f.qualname, callable_params_of(f, &decls));
+        if f.owner_class_qualname.is_some() {
+            let found = signature_classes_of(f, &decls);
+            (signature_classes.entry(&f.qualname))
+                .and_modify(|seen| {
+                    if seen.as_ref() != found.as_ref() {
+                        *seen = None;
+                    }
+                })
+                .or_insert(found);
+        }
     }
     decls.add_callable_annotations(callable_params.into_values().flatten());
+    let signature_classes: Box<[SignatureClasses]> =
+        signature_classes.into_values().flatten().collect();
+    if !signature_classes.is_empty() {
+        decls
+            .sparse
+            .get_or_insert_with(Box::default)
+            .method_signature_classes = signature_classes;
+    }
     handed::record(input.ir, &mut decls, &captured_params);
     readonly_metadata(input, &mut decls);
     decls.small_globals = input.ir.constants.displays.clone();
@@ -12303,6 +12576,35 @@ fn callable_params_of(f: &IrFunction, decls: &ModuleDecls) -> Vec<CallableAnnota
         .collect()
 }
 
+/// [`SparseDecls::method_signature_classes`] of the method `f`: `None` when no annotation names
+/// a class. A variadic parameter's annotation names the class of each item it takes, not of a
+/// position, so it names none here.
+fn signature_classes_of(f: &IrFunction, decls: &ModuleDecls) -> Option<SignatureClasses> {
+    let classes = |annotation: Option<&str>| -> DeclaredClasses {
+        match annotation.and_then(|a| decls.resolve_annotation_ty(a)) {
+            Some(Ty::Inst(obj)) => Box::new([obj.class.as_str().into()]),
+            Some(Ty::Union(objs)) => objs.iter().map(|o| o.class.as_str().into()).collect(),
+            _ => Box::default(),
+        }
+    };
+    let params: Box<[DeclaredClasses]> = (f.params.iter())
+        .map(|p| {
+            classes(
+                p.annotation
+                    .as_deref()
+                    .filter(|_| !p.is_vararg && !p.is_kwarg),
+            )
+        })
+        .collect();
+    let returns = classes(f.return_annotation.as_deref());
+    let qualname = f.qualname.as_str().into();
+    (params.iter().any(|p| !p.is_empty()) || !returns.is_empty()).then_some(SignatureClasses {
+        qualname,
+        params,
+        returns,
+    })
+}
+
 /// `FunctionDecl::readonly_params` and `FunctionDecl::mutable_params` of `f`.
 fn param_accesses(f: &IrFunction, decls: &ModuleDecls) -> (u64, u64) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
@@ -13733,6 +14035,9 @@ pub struct TypeCtx<'a> {
     pub project: &'a ProjectDecls,
     pub module: &'a ModuleDecls,
     pub kb: &'a EffectiveEcosystemKb,
+    /// The library declarations the module's calls are typed with: the environment's rows only
+    /// when the module takes the environment ([`LibraryTypes::of_module`]).
+    pub(crate) library: LibraryTypes<'a>,
     /// Layer 1, which lists the library calls that only read an argument
     /// (`EffectSummary::only_read_params`); `None` reads none as only reading.
     pub layer1: Option<&'a EffectiveSoundnessKb>,
@@ -13886,6 +14191,7 @@ impl<'a> TypeCtx<'a> {
             project,
             module: project.module(&input.module_name).unwrap_or(&EMPTY_DECLS),
             kb,
+            library: LibraryTypes::of_module(kb, input.source),
             layer1: None,
             module_name: input.module_name.clone(),
             ir: input.ir,
@@ -13924,6 +14230,26 @@ impl<'a> TypeCtx<'a> {
 
     pub fn with_layer1(self, layer1: Option<&'a EffectiveSoundnessKb>) -> Self {
         Self { layer1, ..self }
+    }
+
+    /// This context with `used` set whenever an answer rests on the Python environment's
+    /// declarations ([`LibraryTypes::recording`]).
+    pub(crate) fn recording_environment(self, used: &'a std::cell::Cell<bool>) -> Self {
+        Self {
+            library: self.library.recording(used),
+            ..self
+        }
+    }
+
+    /// Starts the analysis of another function of the module: in a module that takes the
+    /// environment, the answers kept for other functions are forgotten, so that each lookup an
+    /// answer of this function rests on is made again, under this function's recording.
+    pub(crate) fn start_function(&self) {
+        if self.library.reads_environment() {
+            self.scopes.forget();
+            self.fixture_joins.borrow_mut().clear();
+            self.fixture_renames.borrow_mut().clear();
+        }
     }
 
     /// The module's bindings ([`heki_ir::ModuleBindings`]).
@@ -14228,7 +14554,7 @@ impl<'a> TypeCtx<'a> {
         }
         // Layer 2 factory or constructor registered with a lowercase name (`sqlite3.connect`,
         // `boto3.client`, `open`), else what the standard library's stubs declare.
-        let declared = || crate::stub_types::function_result(&LibraryTypes::of(self.kb), fqn);
+        let declared = || crate::stub_types::function_result(&self.library, fqn);
         let Some(entry) = self.catalog(fqn) else {
             return declared();
         };
@@ -14650,7 +14976,7 @@ impl<'a> TypeCtx<'a> {
     fn followed_class(&self, fqn: &str, method: &str) -> Option<String> {
         let declared = self
             .project
-            .followed_module_variable(fqn, Some(method), self.kb)?;
+            .followed_module_variable(fqn, Some(method), &self.library)?;
         Some(declared.class)
     }
 
