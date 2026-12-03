@@ -81,6 +81,10 @@ fn tables() -> &'static [Table] {
             table(GROUP_TABLE, keys_of::<GroupTable>()),
             table("imports", keys_of::<ImportsConfig>()),
             table("imports.module-distributions", None),
+            table(
+                "library-types",
+                keys_of::<crate::environment::LibraryTypesConfig>(),
+            ),
             table("ecosystem", keys_of::<EcosystemOverride>()),
             table(
                 "ecosystem.writes-in-order",
@@ -277,6 +281,8 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("imports.cycle-edges", r#"["body", "lazy"]"#),
     ("imports.module-distributions", r#"{ yaml = ["PyYAML"] }"#),
     ("imports.module-distributions.*", r#"["PyYAML"]"#),
+    ("library-types.python", r#"".venv""#),
+    ("library-types.discover-python", "true"),
     ("ecosystem.symbol", r#""mypkg.db.run_query""#),
     ("ecosystem.effects", r#"["blocking_db", "db_query"]"#),
     ("ecosystem.async-safe", "true"),
@@ -585,7 +591,11 @@ mod tests {
                     "ecosystem.writes-in-order" => {
                         format!("[[ecosystem]]\n[ecosystem.writes-in-order]\n{line}\n")
                     }
-                    path if path == "lint" || path == "imports" || path.ends_with(SUFFIX) => {
+                    path if path == "lint"
+                        || path == "imports"
+                        || path == "library-types"
+                        || path.ends_with(SUFFIX) =>
+                    {
                         format!("[{path}]\n{line}\n")
                     }
                     GROUP_TABLE => format!("[groups.parser]\n{line}\n"),

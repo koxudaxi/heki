@@ -423,6 +423,76 @@ module-distributions = { cv2 = ["opencv-python-headless"], "google.cloud.storage
 - Distribution names are compared as PEP 503 normalizes them. A module the map gives only
   distributions the project does not declare is not judged.
 
+## Library types: `[tool.heki.library-types]`
+
+heki types the receivers of library calls from the declarations it ships: the standard library's
+and the bundled third-party stubs. This table connects the project's own Python environment.
+heki selects the environment and lists the `.pyi` declarations it holds
+(`heki library-types show`). The reports do not use them yet.
+
+Without the table, heki reads no environment, whatever the shell has activated: `VIRTUAL_ENV` and
+a `.venv` directory change nothing.
+
+```toml
+[tool.heki.library-types]
+discover-python = true
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `python` | none | The environment: a virtual environment or prefix directory (Conda, Pixi, a system install), or a Python executable inside one, relative to the project root. `--python` overrides it. |
+| `discover-python` | `false` | Without `python`, find the environment (below). `--discover-python` and `--no-discover-python` override it. |
+
+With `discover-python = true` and no `python`, heki takes the first of:
+
+1. ty's `environment.python`: `[environment]` of `ty.toml`, else `[tool.ty.environment]` of
+   `pyproject.toml`, in the project root, so that heki reads the environment the type checker
+   reads.
+2. `VIRTUAL_ENV`, as an activated virtual environment and `uv run` set it.
+3. `CONDA_PREFIX` of an active Conda environment that is not a base one, or of a Pixi environment
+   (`conda-meta/pixi`), when it holds a Python. `CONDA_DEFAULT_ENV` of `base` or `root`, or
+   `_CONDA_ROOT` naming the prefix, marks a base environment.
+4. `.venv` in the project root. heki does not look in the directories above it.
+
+A base Conda environment, a `python` on `PATH`, `PYTHONPATH` and the user site directory are
+never taken: they belong to the machine rather than to the project. A `VIRTUAL_ENV` that holds the
+running heki and lies outside the project is heki's own tool environment (pre-commit's hook
+environment, `uvx`), and discovery passes over it, unless it extends another environment
+(`uv run --with heki`). When no step finds an environment, each run prints one warning that names
+the steps.
+
+`--python` and the editor's `python` option are taken only when the project reads library types:
+it sets `python` or `discover-python = true`, or the run passes `--discover-python`. A path given
+by `--python` or `python` that names no environment is an error (exit code 2).
+
+heki reads the environment from its files and never runs its interpreter:
+
+- A directory with `pyvenv.cfg` is a virtual environment. heki reads its `version` (or
+  `version_info`), `include-system-site-packages`, `home` and `extends-environment`.
+- Another directory is a prefix. With several Python versions under its `lib`, the one
+  `conda-meta/python-*.json` names is taken.
+- A file is a Python executable. Its environment is the directory above its `bin` or `Scripts`
+  directory, else the directory that holds it.
+- The site-packages directories are the environment's (`lib/python3.X/site-packages`, also
+  `python3.Xt`, or `Lib/site-packages` in a Windows layout, then the one under `lib64` when it is
+  another directory), then the extended environment's, then the base interpreter's when
+  `include-system-site-packages = true`.
+- Each `.pth` file of a site-packages directory adds the directories its lines name, right after
+  that site-packages directory, as `site` adds them. The files are read in name order. A name
+  that starts with `.` or a hidden file is skipped, and so are `import` lines, which run code. A
+  file that is not UTF-8 is skipped with a note, so that the result does not depend on the
+  locale. A directory inside the project is the project's own code, and an editable install
+  through an import hook (`__editable___*_finder.py`) is not read.
+
+A script with inline metadata (a `# /// script` block, PEP 723) does not take the project's
+`.venv`, as ty does not: the script declares its own dependencies. An environment from
+`VIRTUAL_ENV`, Conda, ty's setting or `python` is the script's too.
+
+`heki library-types show` prints the environment taken and the step that chose it, the
+directories modules are found in, the `.pyi` declarations they hold (a stub package `N-stubs`
+before the package itself), what was passed over, and for each file it is given whether the file
+takes the environment.
+
 ## Ecosystem knowledge: `[[tool.heki.ecosystem]]`
 
 heki ships a catalog of blocking, async-safe, and offloading APIs of the standard library and

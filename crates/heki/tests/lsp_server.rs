@@ -1435,3 +1435,41 @@ fn lsp_reloads_when_an_included_file_is_named_through_a_parent_component() {
     );
     lsp.stop(true);
 }
+
+/// The editor's `python` option is taken for a project that reads library types, and the
+/// problems of the environment are logged as `heki check` warns about them.
+#[test]
+fn lsp_logs_the_python_environment_of_a_project_that_reads_library_types() {
+    let unset = [("VIRTUAL_ENV", ""), ("CONDA_PREFIX", "")];
+    let p = Project::new("lsp_env_missing");
+    p.write("heki.toml", "[library-types]\ndiscover-python = true\n")
+        .write("a.py", UTIL);
+    let mut lsp = Lsp::start_with_env(&p.dir, &["lsp"], &unset);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    let log = lsp.log("no Python environment found for library types");
+    assert_eq!(log["params"]["type"], 2);
+    lsp.stop(true);
+    let gone = p.dir.join("gone").join("bin").join("python");
+    let mut lsp = Lsp::start_with_env(&p.dir, &["lsp"], &unset);
+    lsp.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri(&p.dir),
+            "capabilities": {},
+            "initializationOptions": {"python": gone},
+        }),
+    );
+    lsp.notify("initialized", json!({}));
+    let log = lsp.log("no such file or directory");
+    let message = log["params"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("the Python environment of `[tool.heki.library-types]`"),
+        "{message}"
+    );
+    lsp.stop(true);
+}

@@ -60,6 +60,16 @@ Pyrefly, or ty; the Helix example pairs it with Pyright, and the others work the
     }
     ```
 
+### The Python environment
+
+The server takes the `python` initialization option, the interpreter the editor selected, for a
+project that reads library types
+([`[tool.heki.library-types]`](configuration.md#library-types-toolhekilibrary-types)). It comes
+before the project's `python` key, as `--python` does on the command line. A project without the
+table ignores it. Without the option, the server discovers the environment in its own process
+environment, which is the editor's and often has no `VIRTUAL_ENV`. Problems with the environment
+are logged as warnings.
+
 ## What the server provides
 
 - Diagnostics for open files, with every hop of a call chain (for example the path from an

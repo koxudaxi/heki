@@ -147,6 +147,7 @@ pub(crate) fn read(
         ..ProjectOptions::default()
     })?;
     warn_missing_source_roots(&project.env.cfg, &project.env.root, format);
+    crate::library_env::for_run(&project.env, &analysis.environment, format)?;
     let selection = selection(selectors, &project)?;
     warn_each(format, selection.warnings());
     let snapshot = snapshot_for(

@@ -2,6 +2,7 @@
 
 mod declared;
 mod defaults;
+pub mod environment;
 mod fold;
 pub mod glob;
 mod markers;
@@ -1073,6 +1074,8 @@ pub struct HekiConfig {
     pub import_boundaries_defaults: Option<ImportBoundaryRule>,
     pub path_boundaries_defaults: Option<PathBoundaryRule>,
     pub imports: ImportsConfig,
+    /// `[tool.heki.library-types]`: the environment library declarations are read from.
+    pub library_types: environment::LibraryTypesConfig,
     pub ecosystem: Vec<EcosystemOverride>,
     /// Further files of contract tables, their defaults tables, and groups, relative to this
     /// file; the loaders fold them in ([`fold`]).
@@ -1771,6 +1774,7 @@ impl HekiConfig {
         "import-boundaries-defaults",
         "path-boundaries-defaults",
         "imports",
+        "library-types",
         "ecosystem",
         "include",
         "groups",
@@ -2316,6 +2320,10 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
             import_boundaries_defaults: Some(ImportBoundaryRule::default()),
             path_boundaries_defaults: Some(PathBoundaryRule::default()),
             imports: ImportsConfig::default(),
+            library_types: environment::LibraryTypesConfig {
+                python: Some(PathBuf::from(".venv")),
+                discover_python: true,
+            },
             ecosystem: Vec::new(),
             include: Vec::new(),
             groups: BTreeMap::new(),
