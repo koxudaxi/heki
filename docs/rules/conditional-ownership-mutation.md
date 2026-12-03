@@ -51,7 +51,8 @@ call's result borrowed. Only the returns a run can reach count: a `return` after
 A change is an item assignment or deletion, a container method (`append`, `extend`, `update`,
 `setdefault`, `pop`, ...), an in-place operator on a `list`, `dict`, `set`, or `bytearray`, or a
 call of a project function that changes the container it is handed. The rule reports the first
-change of the value in the function. It also reports:
+change of the value in the function. A callee that changes the parameter only in a subclass override counts for a caller
+only when the receiver of the caller can be that subclass. An override in a sibling subclass does not count. It also reports:
 
 - a change made by a closure to a variable of the enclosing function that holds such a value;
 - a store of such a value in `self.<attr>` when a method of the class, of a subclass, or of a
