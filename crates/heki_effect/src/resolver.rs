@@ -1084,6 +1084,11 @@ pub struct ClassDecl {
     /// instance whose own attribute is deleted finds ([`ProjectDecls::class_binding`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub body_attrs: Box<[Box<str>]>,
+    /// The names the class body annotates `ClassVar` (also through an alias, bare, or inside
+    /// `Annotated`), sorted: attributes of the class that no instance sets
+    /// ([`ProjectDecls::is_class_var`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub class_vars: Box<[Box<str>]>,
     /// The builtin classes of what the class body binds its names to, sorted, each once, when
     /// every binding is a constant or a display (`A = "x"`, `B = A`, `C = (1, 2)`): each name
     /// other than a function it defines (none decorated `member`) and its `__dunder__` and
@@ -6578,6 +6583,21 @@ impl ProjectDecls {
         !carries_transform || self.bound_after_body(&mro, "__call__", Asker::Production)
     }
 
+    /// Whether `attr` is a class variable of the project class `class`: a class along its MRO
+    /// annotates it `ClassVar` in its body ([`ClassDecl::class_vars`]). A type checker keeps an
+    /// inherited class variable one in a subclass that binds the name again, and refuses a
+    /// store of it on an instance, so no instance of `class` sets it.
+    pub fn is_class_var(&self, class: &str, attr: &str) -> bool {
+        self.mro(class).iter().any(|c| {
+            self.read(|k| note(&mut k.class_facts, c));
+            self.class(c).is_some_and(|decl| {
+                (decl.class_vars)
+                    .binary_search_by(|v| (**v).cmp(attr))
+                    .is_ok()
+            })
+        })
+    }
+
     /// Whether storing or deleting `attr` on an instance of the project class `class` may run
     /// code instead of changing the instance's own attribute: a class along its MRO defines
     /// `__setattr__` or `__delattr__`, binds `attr` to a property (`ClassDecl::properties`), or
@@ -10915,15 +10935,23 @@ const FIELD_SPECIFIERS: &[&str] = &[
     "attrs.field",
 ];
 
-/// `ClassDecl::code_attrs`, `ClassDecl::body_attrs` and `ClassDecl::body_value_kinds` of the
-/// module's classes, from their bodies.
+/// `ClassDecl::code_attrs`, `ClassDecl::body_attrs`, `ClassDecl::class_vars` and
+/// `ClassDecl::body_value_kinds` of the module's classes, from their bodies.
 fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     for f in input.ir.functions.iter().filter(|f| f.is_class_body) {
         let names = class_body_names(input, decls, f);
+        let resolve = |name: &str| decls.resolve_dotted(name, true);
+        let class_vars: BTreeSet<&str> = (f.local_annotations.iter())
+            .filter(|a| !a.target.contains('.'))
+            .filter(|a| qualifiers(&a.annotation, &resolve).0.class_var)
+            .map(|a| a.target.as_str())
+            .collect();
+        let class_vars = class_vars.into_iter().map(Box::from).collect();
         // The semantic model declares every class the IR has (one AST).
         if let Some(class) = decls.classes.get_mut(&f.qualname) {
             class.code_attrs = names.code_attrs;
             class.body_attrs = names.bound.into_iter().map(Box::from).collect();
+            class.class_vars = class_vars;
             class.body_value_kinds = names.value_kinds;
         }
     }

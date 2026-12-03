@@ -14072,6 +14072,48 @@ fn lsp_diagnostics_equal_a_full_check_for_attributes_another_contract_names() {
     s.lsp.stop(true);
 }
 
+/// A universe with a class variable a base in another module declares: whether the base
+/// annotates the name `ClassVar` decides whether the universe class binding it again declares an
+/// unlisted attribute, and whether an allowed writer storing it adds one
+/// (`ProjectDecls::is_class_var`), as the base drops the annotation and takes it again.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_class_variables_of_a_universe() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+                  [[tool.heki.write-owners]]\nname = \"fields\"\ntargets = [\"pkg.model.Field.name\"]\n\
+                  allowed-writers = [\"pkg.parser:*\"]\nuniverse = [\"pkg.model.Field\"]\n\
+                  unlisted-attributes = \"inventory\"\n";
+    let base = "from typing import ClassVar\n\n\nclass Base:\n    KIND: ClassVar[str] = \"base\"\n";
+    let model = "from pkg.base import Base\n\n\nclass Field(Base):\n    KIND = \"field\"\n\n    def __init__(self) -> None:\n        self.name = \"\"\n";
+    let parser = "from pkg.model import Field\n\n\ndef retag(field: Field) -> None:\n    field.KIND = \"x\"\n";
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/base.py", base.to_owned()),
+        ("pkg/model.py", model.to_owned()),
+        ("pkg/parser.py", parser.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_universe_class_vars", config, files, false);
+    let reported: &[(&str, &str)] = &[("pkg/model.py", "MUT201"), ("pkg/parser.py", "MUT201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).absent(reported),
+        Step::new(
+            "the base stops declaring the name a class variable",
+            vec![save("pkg/base.py", &base.replace("ClassVar[str]", "str"))],
+        )
+        .present(reported),
+        Step::new(
+            "the base declares it a class variable again",
+            vec![save("pkg/base.py", base)],
+        )
+        .absent(reported),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
 // ------------------------------------- the items of a class deriving from a builtin container
 
 const ITEMS_CONFIG: &str = r#"[project]
