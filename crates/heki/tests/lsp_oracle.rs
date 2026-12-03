@@ -203,7 +203,8 @@ const READER: &str =
 // Guarded effects (`EFF102`): loops in other modules call a helper with a constant argument
 // and with its default; the helper gains the `if cache:` guard the constant switches off, its
 // default changes, and it loses the guard again. A connection class gains, then loses, a lazy
-// initialization that a loop calls on one object.
+// initialization that a loop calls on one object: of an attribute, of an item of a dict it
+// holds, and by a `functools` cache.
 const GUARD_NET: &str = "from urllib.request import urlopen\n\n\ndef fetch(url, cache=True):\n    return urlopen(url)\n";
 const GUARD_NET_GUARDED: &str = "from urllib.request import urlopen\n\n\ndef fetch(url, cache=True):\n    if cache:\n        return urlopen(url)\n    return None\n";
 const GUARD_USE: &str = "from pkg.guard_net import fetch\n\n\ndef sync(urls):\n    for u in urls:\n        fetch(u, cache=False)\n";
@@ -9598,6 +9599,35 @@ fn steps_guarded_effects() -> Vec<Step> {
             vec![save(
                 "pkg/guard_conn.py",
                 &GUARD_CONN_CACHED.replace("@cached_property", "@property"),
+            )],
+        )
+        .present(&[("pkg/guard_conn_use.py", "EFF102")]),
+        Step::new(
+            "the connection class keeps its connections in a dict by key",
+            vec![save(
+                "pkg/guard_conn.py",
+                &GUARD_CONN
+                    .replace("        self._sock = None", "        self._socks = {}")
+                    .replace(
+                        "        self._sock = urlopen(\"https://example.com\")",
+                        "        if \"main\" not in self._socks:\n            self._socks[\"main\"] = urlopen(\"https://example.com\")",
+                    ),
+            )],
+        )
+        .absent(&[("pkg/guard_conn_use.py", "EFF102")]),
+        Step::new(
+            "a `functools` cache keeps the connection",
+            vec![save(
+                "pkg/guard_conn.py",
+                &GUARD_CONN.replace("    def send", "    @functools.lru_cache(maxsize=None)\n    def send").replace("from urllib", "import functools\nfrom urllib"),
+            )],
+        )
+        .absent(&[("pkg/guard_conn_use.py", "EFF102")]),
+        Step::new(
+            "the cache keeps nothing",
+            vec![save(
+                "pkg/guard_conn.py",
+                &GUARD_CONN.replace("    def send", "    @functools.lru_cache(maxsize=0)\n    def send").replace("from urllib", "import functools\nfrom urllib"),
             )],
         )
         .present(&[("pkg/guard_conn_use.py", "EFF102")]),

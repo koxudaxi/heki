@@ -1186,8 +1186,51 @@ fn annotated_kind(text: &str, resolve: &impl Fn(&str) -> Option<String>) -> Opti
 
 /// The one `functools` cache among the decorators of a function of `module`, when every other
 /// one keeps the cache's results ([`crate::decorators::Decorator::beside_cache`]) and the cache
-/// keeps results (no `maxsize` of the literal `0`).
-fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<Keeper> {
+/// keeps results (no `maxsize` of the literal `0`). `@lru_cache` and `@lru_cache()` keep 128.
+pub(crate) fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<Keeper> {
+    let (keeper, args) = functools_cache(decorators, module)?;
+    // The cache keeps results when `maxsize` is left out (128), `None`, or a literal number
+    // above 0; any other expression may be 0.
+    let keeps = cache_arguments(args)
+        .filter_map(|(i, part)| {
+            part.strip_prefix("maxsize")
+                .map_or((i == 0 && !part.contains('=')).then_some(part), |rest| {
+                    rest.trim_start().strip_prefix('=').map(str::trim)
+                })
+        })
+        .all(|v| v == "None" || v.parse::<u64>().is_ok_and(|n| n > 0));
+    keeps.then_some(keeper)
+}
+
+/// Whether the `functools` cache of a function of `module` ([`cache_decorator`]) never evicts
+/// what it keeps: `functools.cache`, or `functools.lru_cache` with `maxsize=None` and at most
+/// `typed`. A bounded cache (`@lru_cache` keeps 128) may evict an entry before its key comes
+/// again, and an unpacked argument may set any size.
+pub(crate) fn unbounded_cache(decorators: &[String], module: &ModuleDecls) -> bool {
+    let Some((keeper, args)) = functools_cache(decorators, module) else {
+        return false;
+    };
+    let mut unbounded = keeper == Keeper::Cache;
+    for (i, part) in cache_arguments(args) {
+        let value = |name: &str| {
+            let rest = part.strip_prefix(name)?.trim_start().strip_prefix('=')?;
+            Some(rest.trim())
+        };
+        if value("maxsize") == Some("None") || i == 0 && part == "None" {
+            unbounded = true;
+        } else if !matches!(value("typed"), Some("True" | "False")) {
+            return false;
+        }
+    }
+    unbounded
+}
+
+/// The one `functools` cache among the decorators of a function of `module`, with the text of
+/// its arguments, when every other decorator keeps the cache's results.
+fn functools_cache<'d>(
+    decorators: &'d [String],
+    module: &ModuleDecls,
+) -> Option<(Keeper, Option<&'d str>)> {
     let mut found = None;
     for d in decorators {
         let args = match d.split_once('(') {
@@ -1200,26 +1243,20 @@ fn cache_decorator(decorators: &[String], module: &ModuleDecls) -> Option<Keeper
             _ if crate::decorators::is(d, module, |k| k.beside_cache) => continue,
             _ => return None,
         };
-        // The cache keeps results when `maxsize` is left out (128), `None`, or a literal number
-        // above 0; any other expression may be 0.
-        let maxsize = args
-            .into_iter()
-            .flat_map(|a| a.split(','))
-            .map(str::trim)
-            .enumerate();
-        let keeps = maxsize
-            .filter_map(|(i, part)| {
-                part.strip_prefix("maxsize")
-                    .map_or((i == 0 && !part.contains('=')).then_some(part), |rest| {
-                        rest.trim_start().strip_prefix('=').map(str::trim)
-                    })
-            })
-            .all(|v| v == "None" || v.parse::<u64>().is_ok_and(|n| n > 0));
-        if !keeps || found.replace(decorator).is_some() {
+        if found.replace((decorator, args)).is_some() {
             return None;
         }
     }
     found
+}
+
+/// The arguments of a cache decorator, by position, from the text inside its parentheses.
+fn cache_arguments(args: Option<&str>) -> impl Iterator<Item = (usize, &str)> {
+    args.into_iter()
+        .flat_map(|a| a.split(','))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .enumerate()
 }
 
 /// The container kind every value in `returned` is built as, through copies and phis (along

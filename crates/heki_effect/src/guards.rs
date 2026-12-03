@@ -17,9 +17,16 @@
 //!   come from; a loop calling it on objects it does not construct does not run it per
 //!   iteration. The recognition of the branch is shared with `MUT107`
 //!   ([`lazy_init_branches`]). A `functools.cached_property` getter is one as a whole
-//!   ([`cached_per_instance`]), a module global set the same way is set once per process, and a
+//!   ([`kept_per`]), a module global set the same way is set once per process, and a
 //!   local variable a loop carries (`if conn is None: conn = connect()`, or a first-iteration
-//!   flag) once per run of the loop.
+//!   flag) once per run of the loop. The keyed form is an item of a container held by an
+//!   attribute or a module global, made where a lookup of a key misses and stored there on
+//!   every way on ([`keyed_tests`]), once per holder and key; a function a `functools` cache
+//!   keeps is one as a whole, once per distinct arguments. A loop that drops what one of them
+//!   keeps runs it again in each iteration (`CallSite::kept_drops`, [`KeptSlot`]): it calls
+//!   `cache_clear()` on the cached function, empties, deletes from or rebinds the container
+//!   holding the items, or sets the attribute or global to `None` or deletes it. A container
+//!   or an object heki cannot tell apart from the one kept counts as that one.
 //! - **Loop exits**: a call every way on from which leaves the loop (`break`, `return`,
 //!   `raise`) runs at most once per run of it.
 //! - **Finished futures**: waiting on a future known to be done returns at once
@@ -34,8 +41,8 @@ use crate::capacity::{ParamCapacities, bound_capacity};
 use crate::resolver::{ProjectDecls, Val, aliases_of};
 use crate::{
     ArgBinding, ArgOrigin, ArgView, BoundCallee, CallSite, CallTests, ConstArg, ConstClass,
-    EffectGuards, EffectSummary, GuardSubject, GuardTest, InputGuard, MayGiven, SiteRole, Slot,
-    ValueTest,
+    DroppedSlot, EffectGuards, EffectSummary, GuardSubject, GuardTest, InputGuard, KeptDrop,
+    KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
 };
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Or, Visit, reach};
 use heki_ir::{
@@ -61,17 +68,23 @@ impl EffectGuards {
     pub(crate) fn join(&mut self, other: &Self) {
         self.inputs.retain(|g| other.inputs.contains(g));
         self.once_per = self.once_per.zip(other.once_per).map(|(a, b)| a | b);
+        self.kept = match self.once_per {
+            Some(_) => union(&self.kept, &other.kept),
+            None => Vec::new(),
+        };
         self.bounded_queue = self
             .bounded_queue
             .filter(|p| other.bounded_queue == Some(*p));
     }
 }
 
-/// A `functools.cached_property` getter (`EffectSummary::is_cached_property`) runs at most
-/// once per instance: the first read stores its result in the instance's `__dict__`, which the
-/// later reads return. Every effect it reaches, through any callee, is then a lazy
-/// initialization of its `self` (parameter 0), unless its own guards bound it further.
-pub(crate) fn cached_per_instance(s: &mut EffectSummary) {
+/// A function that runs at most once per object of the parameters in `roots`, as a whole: a
+/// `functools.cached_property` getter (`EffectSummary::is_cached_property`, its `self`), whose
+/// first read stores its result in the instance's `__dict__`, which the later reads return, or
+/// a function a `functools` cache keeps the results of (`EffectSummary::cached_per_arguments`,
+/// every parameter). Every effect it reaches, through any callee, is then a lazy initialization
+/// of those objects, unless its own guards bound it by fewer. `slot` is what keeps the result.
+pub(crate) fn kept_per(s: &mut EffectSummary, roots: u64, slot: &KeptSlot) {
     let effects: Vec<ExecEffectKind> = s
         .direct_exec_effects
         .iter()
@@ -80,9 +93,20 @@ pub(crate) fn cached_per_instance(s: &mut EffectSummary) {
         .collect();
     for e in effects {
         let g = s.exec_guards.entry(e).or_default();
-        // `Some(0)`: at most once whatever the objects, a tighter bound.
-        g.once_per = Some(g.once_per.filter(|m| *m == 0).unwrap_or(1));
+        g.once_per = Some(match g.once_per {
+            Some(m) if m.count_ones() < roots.count_ones() => m,
+            _ => roots,
+        });
+        g.kept = union(&g.kept, std::slice::from_ref(slot));
     }
+}
+
+/// The slots of `a` and `b`, sorted and without repeats.
+fn union(a: &[KeptSlot], b: &[KeptSlot]) -> Vec<KeptSlot> {
+    let mut out: Vec<KeptSlot> = a.iter().chain(b).cloned().collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Record one more occurrence of `effect` with guards `occ`; `had`: the function already
@@ -644,6 +668,7 @@ pub(crate) fn through_call(
                 inputs: site.guards.iter().cloned().collect(),
                 once_per: site.once_per,
                 bounded_queue: None,
+                kept: site.kept.clone(),
             },
             once_loops: site.once_loops,
         },
@@ -704,10 +729,125 @@ pub(crate) fn through_call(
                 }
             }
         }
-        guards.once_per = guards.once_per.or(per_call);
-        once_loops |= stays;
+        // A drop anywhere in the caller of what the callee keeps makes each call of the caller
+        // run the effect again: only the loops that do not drop it run it once. So does a loop
+        // that goes round after the call raised, which stored nothing.
+        let dropped = dropped_loops(site, bc, &callee.kept);
+        if guards.once_per.is_none()
+            && per_call.is_some()
+            && dropped.is_none()
+            && site.caught_in_loops == 0
+        {
+            guards.once_per = per_call;
+            guards.kept = callee
+                .kept
+                .iter()
+                .flat_map(|k| kept_by_caller(k, bc))
+                .collect();
+            guards.kept.sort();
+            guards.kept.dedup();
+        }
+        once_loops |= stays & !dropped.unwrap_or(0) & !site.caught_in_loops;
     }
     Some(Through { guards, once_loops })
+}
+
+/// A slot a callee keeps, in the caller's terms: an attribute of the objects of the caller's
+/// parameters the argument may come from, or of an object it cannot name by a parameter.
+fn kept_by_caller(slot: &KeptSlot, bc: &BoundCallee) -> Vec<KeptSlot> {
+    let KeptSlot::Attr {
+        param: Some(p),
+        attr,
+        container,
+    } = slot
+    else {
+        return vec![slot.clone()];
+    };
+    let params = (bc.params.get(usize::from(*p)))
+        .and_then(|o| o.binding.as_ref())
+        .map_or(0, |b| b.derived_params);
+    let attr_of = |param| KeptSlot::Attr {
+        param,
+        attr: attr.clone(),
+        container: *container,
+    };
+    if params == 0 {
+        return vec![attr_of(None)];
+    }
+    (0..64u8)
+        .filter(|q| params & (1u64 << q) != 0)
+        .map(|q| attr_of(Some(q)))
+        .collect()
+}
+
+/// The loops around `site` whose body drops one of the slots in `kept`, `None` when the caller
+/// drops none of them. A callee that keeps nothing heki can name loses it to any drop.
+fn dropped_loops(site: &CallSite, bc: &BoundCallee, kept: &[KeptSlot]) -> Option<u64> {
+    let holds = |p: u8, i: usize| {
+        (bc.params.get(usize::from(p)))
+            .and_then(|o| o.binding.as_ref())
+            .is_none_or(|b| b.holds_dropped & (1u64 << i.min(63)) != 0)
+    };
+    let drops = |slot: &KeptSlot, i: usize, d: &KeptDrop| {
+        may_drop(slot, &d.slot, d.resets, |p| p.is_none_or(|p| holds(p, i)))
+    };
+    (site.kept_drops.iter().enumerate())
+        .filter(|(i, d)| kept.is_empty() || kept.iter().any(|k| drops(k, *i, d)))
+        .fold(None, |m, (_, d)| Some(m.unwrap_or(0) | d.loops))
+}
+
+/// Give `site`, made from the call making an object (an awaited coroutine, an iterated
+/// generator), `drops`, those of the loops around the position where its callees' bodies run,
+/// and rebase its arguments' [`ArgBinding::holds_dropped`] on them. An argument may hold a drop
+/// the call's own list leaves out.
+pub(crate) fn rebase_drops(site: &mut CallSite, drops: Vec<KeptDrop>) {
+    let bit = |i: usize| 1u64 << i.min(63);
+    let made: Vec<Option<u64>> = (drops.iter())
+        .map(|d| {
+            (site.kept_drops.iter())
+                .position(|k| k.slot == d.slot && k.resets == d.resets)
+                .map(bit)
+        })
+        .collect();
+    for bc in site.project_callees_mut().into_iter().flatten() {
+        for b in bc.params.iter_mut().filter_map(|o| o.binding.as_mut()) {
+            let held = b.holds_dropped;
+            b.holds_dropped = (made.iter().enumerate())
+                .filter(|(_, m)| m.is_none_or(|m| held & m != 0))
+                .fold(0, |acc, (j, _)| acc | bit(j));
+        }
+    }
+    site.kept_drops = drops;
+}
+
+/// Whether a drop of `dropped` (setting it to `None` or deleting it when `resets`) may drop
+/// what `kept` keeps. For an attribute, `same_object` says whether the drop's object may be the
+/// kept one, given the parameter `kept` names it by.
+fn may_drop(
+    kept: &KeptSlot,
+    dropped: &DroppedSlot,
+    resets: bool,
+    same_object: impl FnOnce(Option<u8>) -> bool,
+) -> bool {
+    match (kept, dropped) {
+        (KeptSlot::Cache { function }, DroppedSlot::Cache(name)) => {
+            name.as_ref().is_none_or(|n| n == function)
+        }
+        (KeptSlot::Attr { container, .. } | KeptSlot::Global { container, .. }, _)
+            if !(*container || resets) =>
+        {
+            false
+        }
+        (KeptSlot::Attr { param, attr, .. }, DroppedSlot::Attr(a)) => {
+            a == attr && same_object(*param)
+        }
+        (KeptSlot::Global { name, .. }, DroppedSlot::Global(n)) => n == name,
+        (
+            KeptSlot::Attr { container, .. } | KeptSlot::Global { container, .. },
+            DroppedSlot::Container,
+        ) => *container,
+        _ => false,
+    }
 }
 
 // ---------------------------------------------------------------------- lazy initialization
@@ -1036,9 +1176,13 @@ struct LazyRegion {
 enum Initialized {
     /// An attribute of this object: set once per object, across the loops that do not
     /// construct it.
-    Attr(VarId),
+    Attr(VarId, String),
     /// A module global (`global _client`): set once per process.
-    Global,
+    Global(String),
+    /// An item of a container ([`keyed_regions`](LocalGuards::keyed_regions)): kept once per
+    /// object holding the container (none for a module global) and key, across the loops that
+    /// construct neither.
+    Keyed { container: Container, key: VarId },
     /// A local variable: set once per run of each of these loops ([`loop_bit`]), which carry
     /// it from one iteration to the next.
     Local(u64),
@@ -1194,6 +1338,8 @@ pub(crate) struct GuardInputs<'f, 'a> {
 pub(crate) struct LocalGuards {
     facts: OnceCell<LocalFacts>,
     regions: OnceCell<Vec<LazyRegion>>,
+    /// The drops of what a cache or a lazy initialization may keep ([`Self::function_drops`]).
+    dropping: OnceCell<Vec<(BlockId, SlotDrop)>>,
     classes: OnceCell<Classes>,
     /// The blocks of each loop (by header) from which a path comes back to the header without
     /// leaving the loop, along normal and exception edges.
@@ -1232,7 +1378,10 @@ impl LocalGuards {
             let mut cells = Cells::of(cx.f);
             let classes = self.classes(cx);
             let mut regions = self.attr_regions(cx, &mut cells);
-            regions.extend(global_regions(cx, classes, &mut cells));
+            let globals = global_regions(cx, classes, &mut cells);
+            let keyed = self.keyed_regions(cx, [&regions, &globals], &mut cells);
+            regions.extend(keyed);
+            regions.extend(globals);
             regions.extend(local_regions(cx, classes, &mut cells));
             // Which ones would fit depends on the order of the blocks: none is kept.
             if cells.spent() {
@@ -1322,6 +1471,68 @@ impl LocalGuards {
             .min_by_key(|m| (m.count_ones(), *m))
     }
 
+    /// `CallSite::kept` for a site in block `bb`: what the lazy initializations around it keep.
+    pub(crate) fn kept_at(&self, cx: &GuardInputs<'_, '_>, bb: BlockId) -> Vec<KeptSlot> {
+        let attr_of = |obj: VarId, attr: &str, container: bool| {
+            let params = self.derived(cx, obj).open_means(Derived::ANY).params;
+            let slot = |param| KeptSlot::Attr {
+                param,
+                attr: attr.to_owned(),
+                container,
+            };
+            if params == 0 {
+                return vec![slot(None)];
+            }
+            (0..64u8)
+                .filter(|q| params & (1u64 << q) != 0)
+                .map(|q| slot(Some(q)))
+                .collect()
+        };
+        let mut out: Vec<KeptSlot> = (self.regions(cx).iter())
+            .filter(|r| r.blocks[bb.0 as usize] && r.root.is_some())
+            .filter_map(|r| region_slot(&r.initialized))
+            .flat_map(|(slot, obj)| match (slot, obj) {
+                (
+                    KeptSlot::Attr {
+                        attr, container, ..
+                    },
+                    Some(obj),
+                ) => attr_of(obj, &attr, container),
+                (slot, _) => vec![slot],
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// `CallSite::caught_in_loops` for a site in block `bb`, inside `loops`: those that go round
+    /// from the handler an exception of the site reaches. heki does not know which exceptions a
+    /// body raises, so any handler may catch it. A `with` statement's exit is passed by: heki
+    /// takes the managers' `__exit__` to raise it again.
+    pub(crate) fn caught_in_loops(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        bb: BlockId,
+        loops: &[&NaturalLoop],
+    ) -> u64 {
+        let exits_with = |b: BlockId| {
+            (cx.f.block(b).insts.first())
+                .is_some_and(|i| matches!(i.kind, InstKind::ExitWith { .. }))
+        };
+        let mut handler = cx.f.block(bb).exc_target;
+        while let Some(exit) = handler.filter(|b| exits_with(*b)) {
+            handler = cx.f.block(exit).exc_target;
+        }
+        let Some(handler) = handler.filter(|_| !loops.is_empty()) else {
+            return 0;
+        };
+        let repeating = self.repeating(cx.shape);
+        (loops.iter())
+            .filter(|lp| repeating[&lp.header].contains(&handler))
+            .fold(0, |m, lp| m | loop_bit(lp))
+    }
+
     /// `CallSite::once_loops` for a site in block `bb`, inside `loops`.
     pub(crate) fn once_loops_at(
         &self,
@@ -1346,16 +1557,150 @@ impl LocalGuards {
                     // Once per object across `lp` only where heki shows that the loop does not
                     // construct the object: EFF102 and EFF103 count a call as running on every
                     // iteration unless heki shows that it runs once.
-                    Initialized::Attr(obj) => !self.fresh_in_loop(cx, obj, lp).open_means(true),
-                    Initialized::Global => true,
+                    Initialized::Attr(obj, _) => !self.fresh_in_loop(cx, obj, lp).open_means(true),
+                    Initialized::Global(_) => true,
                     Initialized::Local(carried) => carried & loop_bit(lp) != 0,
+                    Initialized::Keyed { ref container, key } => (container.holder().into_iter())
+                        .chain([key])
+                        .all(|v| !self.fresh_in_loop(cx, v, lp).open_means(true)),
                 };
-                if once {
+                if once && !self.region_dropped(cx, &r.initialized, lp) {
                     out |= loop_bit(lp);
                 }
             }
         }
         out
+    }
+
+    /// Whether the body of `lp` drops what the lazy initialization `kept` keeps. A local
+    /// variable the loop carries is dropped by no other statement than its own stores.
+    fn region_dropped(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        kept: &Initialized,
+        lp: &NaturalLoop,
+    ) -> bool {
+        (self.function_drops(cx).iter())
+            .filter(|(b, _)| cx.shape.in_body(lp, *b))
+            .any(|(_, d)| self.drops_kept(cx, kept, d))
+    }
+
+    /// Whether a drop of `dropped` ([`Self::kept_drops_of`]) may drop what the lazy
+    /// initialization `kept` keeps: for an attribute, when the drop's object may be the kept one.
+    fn drops_kept(&self, cx: &GuardInputs<'_, '_>, kept: &Initialized, d: &SlotDrop) -> bool {
+        region_slot(kept).is_some_and(|(slot, obj)| {
+            may_drop(&slot, &d.slot, d.resets, |_| {
+                obj.zip(d.holder)
+                    .is_none_or(|(o, h)| self.may_be_same(cx, h, o))
+            })
+        })
+    }
+
+    /// The drops `kind` makes of what a cache or a lazy initialization may keep ([`drops_of`]),
+    /// each with the object whose attribute it drops. A container only the function constructs,
+    /// or the dict `**kwargs` collects in each call, holds no memo kept across calls.
+    fn kept_drops_of(&self, cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<SlotDrop> {
+        let made_here = |v: VarId| {
+            let collected =
+                (cx.param_index(cx.shape.copy_root(v))).is_some_and(|i| cx.f.params[i].is_kwarg);
+            let d = self.derived(cx, v).open_means(Derived::ANY);
+            collected || d.fresh && d.params == 0
+        };
+        let stores = matches!(
+            kind,
+            InstKind::AttrStore { .. } | InstKind::StoreGlobal { .. }
+        );
+        (drops_of(cx, kind).into_iter())
+            .filter_map(|(slot, resets, of)| {
+                let holder = match slot {
+                    DroppedSlot::Attr(_) => of,
+                    DroppedSlot::Container if of.is_some_and(made_here) => return None,
+                    _ => None,
+                };
+                Some(SlotDrop {
+                    slot,
+                    resets,
+                    rebinds: stores && !resets,
+                    holder,
+                })
+            })
+            .collect()
+    }
+
+    /// `CallSite::kept_drops` for a site inside `loops`: the drops of the function, one entry per
+    /// slot and kind, with the loops among `loops` whose body makes it.
+    pub(crate) fn kept_drops(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        loops: &[&NaturalLoop],
+    ) -> Vec<KeptDrop> {
+        let mut out: Vec<KeptDrop> = Vec::new();
+        for (b, d) in self.function_drops(cx) {
+            let around = (loops.iter())
+                .filter(|lp| cx.shape.in_body(lp, *b))
+                .fold(0, |m, lp| m | loop_bit(lp));
+            if around == 0 && d.rebinds {
+                continue;
+            }
+            match out
+                .iter_mut()
+                .find(|k| k.slot == d.slot && k.resets == d.resets)
+            {
+                Some(k) => k.loops |= around,
+                None => out.push(KeptDrop {
+                    loops: around,
+                    resets: d.resets,
+                    slot: d.slot.clone(),
+                }),
+            }
+        }
+        out
+    }
+
+    /// `ArgBinding::holds_dropped` of the argument `var` of a call inside `loops`: the entries
+    /// of [`Self::kept_drops`] whose object `var` may be.
+    fn holds_dropped(&self, cx: &GuardInputs<'_, '_>, var: VarId, loops: &[&NaturalLoop]) -> u64 {
+        let drops = self.kept_drops(cx, loops);
+        let mut out = 0;
+        for (_, d) in self.function_drops(cx) {
+            let held = (d.holder).is_some_and(|h| self.may_be_same(cx, h, var));
+            if held
+                && let Some(i) = drops
+                    .iter()
+                    .position(|k| k.slot == d.slot && k.resets == d.resets)
+            {
+                out |= 1u64 << i.min(63);
+            }
+        }
+        out
+    }
+
+    /// The drops in the blocks of the function of what a cache or a lazy initialization may keep
+    /// ([`Self::kept_drops_of`]), each with its block, computed on first use.
+    fn function_drops(&self, cx: &GuardInputs<'_, '_>) -> &[(BlockId, SlotDrop)] {
+        self.dropping.get_or_init(|| {
+            (cx.f.blocks.iter())
+                .flat_map(|b| {
+                    (b.insts.iter())
+                        .flat_map(|i| self.kept_drops_of(cx, &i.kind))
+                        .map(move |d| (b.id, d))
+                })
+                .collect()
+        })
+    }
+
+    /// Whether `a` and `b` may be one object by what heki knows of where they come from. Only an
+    /// object the function constructs is known apart from one a parameter holds, which existed
+    /// before the call: two parameters may hold one object (`run(pool, pool)`).
+    fn may_be_same(&self, cx: &GuardInputs<'_, '_>, a: VarId, b: VarId) -> bool {
+        if cx.shape.copy_root(a) == cx.shape.copy_root(b) {
+            return true;
+        }
+        let da = self.derived(cx, a).open_means(Derived::ANY);
+        let db = self.derived(cx, b).open_means(Derived::ANY);
+        let made = |d: Derived| d.fresh && d.params == 0;
+        let passed = |d: Derived| !d.fresh && d.params != 0;
+        !(made(da) && passed(db) || made(db) && passed(da))
     }
 
     /// The guards of an effect site in block `bb`.
@@ -1364,6 +1709,7 @@ impl LocalGuards {
             inputs: self.facts_at(cx, bb).into_iter().collect(),
             once_per: self.once_per_at(cx, bb),
             bounded_queue: None,
+            kept: self.kept_at(cx, bb),
         }
     }
 
@@ -1390,6 +1736,7 @@ impl LocalGuards {
                 .iter()
                 .filter(|lp| !d.fresh || !self.fresh_in_loop(cx, var, lp).open_means(true))
                 .fold(0, |m, lp| m | loop_bit(lp)),
+            holds_dropped: self.holds_dropped(cx, var, loops),
             from_params: false,
         }
     }
@@ -1463,13 +1810,345 @@ impl LocalGuards {
             let d = self.derived(cx, t.subject.0).open_means(Derived::ANY);
             out.push(LazyRegion {
                 test: t.test,
-                initialized: Initialized::Attr(t.subject.0),
+                initialized: Initialized::Attr(t.subject.0, t.subject.1.clone()),
                 root: (!d.fresh).then_some(d.params),
                 blocks: dominated(cx.shape, t.init, cells),
             });
         }
         out
     }
+
+    /// The lazy initializations of items of dicts ([`keyed_tests`]): every path from the miss to
+    /// a normal return, or back to the lookup, stores under the key ([`adds_to`]). An item is
+    /// kept once per object holding the dict and per key, from the parameters they come from:
+    /// none for a module global or a literal key. A holder that may be an object the function
+    /// constructs keeps nothing past the call, and a key that may be one and comes from no
+    /// parameter misses on every call. Nothing is kept past the call either when the function
+    /// drops the dict anywhere ([`Self::drops_own_memo`], `slots` holds the lazy initializations
+    /// of attributes and globals), and then only the loops of the function that do not drop it
+    /// run the miss once.
+    fn keyed_regions(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        slots: [&[LazyRegion]; 2],
+        cells: &mut Cells,
+    ) -> Vec<LazyRegion> {
+        let mut out = Vec::new();
+        for t in keyed_tests(cx) {
+            let objects = match (t.container.holder())
+                .map(|h| self.derived(cx, h).open_means(Derived::ANY))
+            {
+                Some(d) if d.fresh => continue,
+                Some(d) => d.params,
+                None => 0,
+            };
+            let keys = match self.derived(cx, t.key).open_means(Derived::ANY) {
+                _ if literal_key(cx, t.key).is_some() => 0,
+                d if d.fresh && d.params == 0 => continue,
+                d => d.params,
+            };
+            let initialized = Initialized::Keyed {
+                container: t.container.clone(),
+                key: t.key,
+            };
+            let adds = |i: &Inst| adds_to(cx, &t, &i.kind);
+            if sets_on_every_way(cx.f, t.test, t.init, true, adds, cells) {
+                let kept = !self.drops_own_memo(cx, &t, &initialized, slots);
+                out.push(LazyRegion {
+                    test: t.test,
+                    initialized,
+                    root: kept.then_some(objects | keys),
+                    blocks: dominated(cx.shape, t.init, cells),
+                });
+            }
+        }
+        out
+    }
+
+    /// Whether the function drops the dict the lookup `t` looks up, by the test of a drop in a
+    /// caller's loop ([`Self::drops_kept`]): before the lookup it misses again, and between the
+    /// store and the return (`MEMO.pop(key)`) or on another way the next call misses. A lazy
+    /// initialization of the attribute or the global holding the dict (one of `slots`) runs only
+    /// while it holds nothing, and drops nothing.
+    fn drops_own_memo(
+        &self,
+        cx: &GuardInputs<'_, '_>,
+        t: &KeyedTest,
+        kept: &Initialized,
+        slots: [&[LazyRegion]; 2],
+    ) -> bool {
+        let root = |v: VarId| cx.shape.copy_root(v);
+        let holds_container = |r: &LazyRegion| match &t.container {
+            Container::Attr(holder, b) => matches!(&r.initialized,
+                Initialized::Attr(obj, a) if a == b && root(*obj) == root(*holder)),
+            Container::Global(b) => matches!(&r.initialized, Initialized::Global(a) if a == b),
+        };
+        let in_own_init = |b: BlockId| {
+            (slots.iter().copied().flatten()).any(|r| r.blocks[b.0 as usize] && holds_container(r))
+        };
+        (self.function_drops(cx).iter())
+            .any(|(b, drop)| self.drops_kept(cx, kept, drop) && !in_own_init(*b))
+    }
+}
+
+/// What a lazy initialization keeps, with the object holding an attribute (its `param` is
+/// left to the caller). A local variable is no slot.
+fn region_slot(kept: &Initialized) -> Option<(KeptSlot, Option<VarId>)> {
+    let attr = |obj: VarId, attr: &String, container| {
+        let slot = KeptSlot::Attr {
+            param: None,
+            attr: attr.clone(),
+            container,
+        };
+        (slot, Some(obj))
+    };
+    let global = |name: &String, container| {
+        let slot = KeptSlot::Global {
+            name: name.clone(),
+            container,
+        };
+        (slot, None)
+    };
+    Some(match kept {
+        Initialized::Attr(obj, a) => attr(*obj, a, false),
+        Initialized::Global(name) => global(name, false),
+        Initialized::Keyed { container, .. } => match container {
+            Container::Attr(obj, a) => attr(*obj, a, true),
+            Container::Global(name) => global(name, true),
+        },
+        Initialized::Local(_) => return None,
+    })
+}
+
+/// A drop of what a cache or a lazy initialization may keep ([`LocalGuards::kept_drops_of`]).
+struct SlotDrop {
+    slot: DroppedSlot,
+    resets: bool,
+    /// A store of a value other than `None` in an attribute or a global: it rebinds a container
+    /// held there. A call site lists it only from the loops around it, since a function stores
+    /// many attributes and a list of each for every call would grow with their product.
+    rebinds: bool,
+    /// The object whose attribute an [`DroppedSlot::Attr`] drop drops.
+    holder: Option<VarId>,
+}
+
+/// The drops `kind` makes of what a cache or a lazy initialization may keep, each with whether
+/// it resets an attribute or a global (sets it to `None` or deletes it) and the object whose
+/// attribute it drops, or the container it empties: `f.cache_clear()`, by the function `f` is
+/// (any one when heki cannot tell); a container emptied or deleted from (`clear`, `pop`,
+/// `popitem`, `remove`, `discard`, `del c[k]`), or given `None` under a key (`c[k] = None`),
+/// which a lookup by `c.get(k) is None` misses; an attribute or a global stored or deleted,
+/// which rebinds a container held there. The attribute of an object a module global holds may
+/// be a module's global.
+fn drops_of(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Vec<(DroppedSlot, bool, Option<VarId>)> {
+    let attr = |obj: VarId, a: &str, resets: bool| {
+        let module_held = matches!(
+            cx.def(cx.shape.copy_root(obj)),
+            Some(InstKind::LoadGlobal { .. })
+        );
+        let mut out = vec![(DroppedSlot::Attr(a.to_owned()), resets, Some(obj))];
+        if module_held {
+            out.push((DroppedSlot::Global(a.to_owned()), resets, None));
+        }
+        out
+    };
+    let emptied = |c: VarId| match container_of(cx, c) {
+        Some(Container::Attr(obj, a)) => attr(obj, &a, false),
+        Some(Container::Global(name)) => vec![(DroppedSlot::Global(name), false, None)],
+        None => vec![(DroppedSlot::Container, false, Some(c))],
+    };
+    match kind {
+        InstKind::MethodCall { recv, method, .. } if method == "cache_clear" => {
+            let function = match cx.types.get(&cx.shape.copy_root(*recv)) {
+                Some(Val::Ref(fqn)) => Some(fqn.clone()),
+                _ => None,
+            };
+            vec![(DroppedSlot::Cache(function), true, None)]
+        }
+        InstKind::MethodCall { recv, method, .. }
+            if matches!(
+                method.as_str(),
+                "clear" | "pop" | "popitem" | "remove" | "discard"
+            ) =>
+        {
+            emptied(*recv)
+        }
+        InstKind::SubscriptDelete { obj, .. } => emptied(*obj),
+        InstKind::SubscriptStore { obj, value, .. } if is_none(cx, value) => emptied(*obj),
+        InstKind::AttrDelete { obj, attr: a } => attr(*obj, a, true),
+        InstKind::AttrStore {
+            obj,
+            attr: a,
+            value,
+        } => attr(*obj, a, is_none(cx, value)),
+        InstKind::StoreGlobal { name, value } => {
+            vec![(DroppedSlot::Global(name.clone()), is_none(cx, value), None)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A container that outlives the call: an attribute of an object, or a module global.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Container {
+    Attr(VarId, String),
+    Global(String),
+}
+
+impl Container {
+    /// The object holding the container, none for a module global.
+    fn holder(&self) -> Option<VarId> {
+        match self {
+            Self::Attr(obj, _) => Some(*obj),
+            Self::Global(_) => None,
+        }
+    }
+}
+
+/// The container `v` reads, through copies.
+fn container_of(cx: &GuardInputs<'_, '_>, v: VarId) -> Option<Container> {
+    match cx.def(cx.shape.copy_root(v))? {
+        InstKind::AttrLoad { obj, attr, .. } => Some(Container::Attr(*obj, attr.clone())),
+        InstKind::LoadGlobal { name, .. } => Some(Container::Global(name.clone())),
+        _ => None,
+    }
+}
+
+/// A lookup of `key` in the dict `container` that missed: `test` ends in it, and only the miss
+/// leads to `init`.
+struct KeyedTest {
+    test: BlockId,
+    init: BlockId,
+    container: Container,
+    key: VarId,
+    /// The lookup is a `None` test of `c.get(key)`, which an item `None` also misses.
+    by_get: bool,
+}
+
+/// The dict classes whose `in` tests the keys and whose items stay until code removes them. A
+/// list's `in` tests its elements, and a cache class may evict an item itself.
+const MEMO_DICTS: &[&str] = &[
+    "builtins.dict",
+    "collections.OrderedDict",
+    "collections.defaultdict",
+];
+
+/// Whether heki infers `v` to be a dict of [`MEMO_DICTS`].
+fn is_memo_dict(cx: &GuardInputs<'_, '_>, v: VarId) -> bool {
+    matches!(cx.types.get(&cx.shape.copy_root(v)),
+        Some(Val::Inst(class, _)) if MEMO_DICTS.contains(&class.as_str()))
+}
+
+/// The lookups of a key in a dict that outlives the call ([`is_memo_dict`]), each with the block
+/// only its miss leads to: `key in c` (its `else` branch), `key not in c` (its `then` branch),
+/// and a `None` test of `c.get(key)`.
+fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
+    let (shape, f) = (cx.shape, cx.f);
+    let def = |v: &VarId| cx.def(*v);
+    let memo = |v: VarId| container_of(cx, v).filter(|_| is_memo_dict(cx, v));
+    let mut out = Vec::new();
+    for bb in &f.blocks {
+        let Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+        } = &bb.terminator
+        else {
+            continue;
+        };
+        let Some(InstKind::Compare { op, lhs, rhs, .. }) = def(cond) else {
+            continue;
+        };
+        let init = match op {
+            CompareOpKind::In => *else_bb,
+            CompareOpKind::NotIn => *then_bb,
+            _ => continue,
+        };
+        if let Some(container) = memo(*rhs) {
+            out.push(KeyedTest {
+                test: bb.id,
+                init,
+                container,
+                key: *lhs,
+                by_get: false,
+            });
+        }
+    }
+    out.retain(|t| shape.preds(t.init) == [t.test]);
+    let got = |v: &VarId| match def(&shape.copy_root(*v))? {
+        InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } if method == "get"
+            && kwargs.is_empty()
+            && (args.len() == 1 || args.len() == 2 && is_none(cx, &args[1])) =>
+        {
+            Some((memo(*recv)?, args[0]))
+        }
+        _ => None,
+    };
+    let missed = unset_branches(shape, &def, got).into_iter();
+    out.extend(
+        missed
+            .filter(|t| t.found == Found::None)
+            .map(|t| KeyedTest {
+                test: t.test,
+                init: t.init,
+                container: t.subject.0,
+                key: t.subject.1,
+                by_get: true,
+            }),
+    );
+    out
+}
+
+/// The literal `v` is when it is a key equal on every call, although each run evaluates it anew:
+/// a string, a number, a bool or `None`. A bytes literal holds no value to compare.
+fn literal_key<'i>(cx: &GuardInputs<'_, 'i>, v: VarId) -> Option<&'i ConstLiteral> {
+    let InstKind::Const { literal, .. } = cx.def(cx.shape.copy_root(v))? else {
+        return None;
+    };
+    match literal {
+        ConstLiteral::Str(_)
+        | ConstLiteral::Int(_)
+        | ConstLiteral::Float(_)
+        | ConstLiteral::Bool(_)
+        | ConstLiteral::None => Some(literal),
+        ConstLiteral::Bytes | ConstLiteral::Ellipsis | ConstLiteral::Other => None,
+    }
+}
+
+/// Whether `kind` stores in the dict `t` looks up an item the lookup of a later call finds: an
+/// item under the lookup's key, which for a lookup by `c.get(key)` heki infers to be an instance
+/// of a class other than `NoneType`.
+fn adds_to(cx: &GuardInputs<'_, '_>, t: &KeyedTest, kind: &InstKind) -> bool {
+    let root = |v: VarId| cx.shape.copy_root(v);
+    let InstKind::SubscriptStore {
+        obj,
+        index,
+        value,
+        is_slice: false,
+        ..
+    } = kind
+    else {
+        return false;
+    };
+    let same_key = root(*index) == root(t.key)
+        || literal_key(cx, *index).is_some_and(|l| literal_key(cx, t.key) == Some(l));
+    let instance = matches!(cx.types.get(&root(*value)),
+        Some(Val::Inst(class, _)) if !matches!(class.as_str(), "builtins.NoneType" | "types.NoneType"));
+    let found = !t.by_get || instance;
+    let same_container = match (container_of(cx, *obj), &t.container) {
+        (Some(Container::Attr(obj, attr)), Container::Attr(holder, a)) => {
+            attr == *a && root(obj) == root(*holder)
+        }
+        (found, wanted) => found.as_ref() == Some(wanted),
+    };
+    same_container && same_key && found
 }
 
 impl<'a> GuardInputs<'_, 'a> {
@@ -1670,7 +2349,7 @@ fn global_regions(
         if !resets && sets_on_every_way(f, t.test, t.init, true, sets, cells) {
             out.push(LazyRegion {
                 test: t.test,
-                initialized: Initialized::Global,
+                initialized: Initialized::Global(t.subject.clone()),
                 root: Some(0),
                 blocks: dominated(cx.shape, t.init, cells),
             });

@@ -2727,6 +2727,8 @@ Three rules are exact and run by default, and two more are exact by default and 
 
 A loop over data steps through items. A retry or a poll is not one, so it is reported by neither rule: a loop over a small constant range or a target named like `attempt`, a `while` loop or a `for` loop that never reads its target in which every iteration sleeps or waits with a timeout, and such a loop in which every iteration that goes round enters an `except` clause of its body (`while True: try: ... except Conflict: continue`, then `return`), since it repeats only after a statement raised. A `for` loop that reads its target steps through items, also when it sleeps per item. [`EFF102`](https://heki.koxudaxi.dev/rules/loop-unpooled-client/) lists every shape. Tier: exact, default, for both rules.
 
+A client or a query under a cache that keeps it runs once per key, so a loop that calls it with the same key is not reported. Only a cache heki can prove counts: a function decorated with `functools.cache` or `functools.lru_cache(maxsize=None)`, and a dict held by an attribute or a module global that the function looks the key up in (`key in d`, `key not in d`, `d.get(key) is None`) and stores the made object under on a miss. A bounded `lru_cache` (the bare decorator keeps 128) may evict the entry before its key comes again and stays reported. A loop that invalidates the entry runs the call again in each iteration and keeps the report: `cache_clear()` on the function, the dict emptied, rebound, or given `None` under a key, an item popped or deleted, also in a wrapper the loop calls. This only removes heuristic reports: an exact `EFF102` or `EFF103` report does not change. [`EFF102`](https://heki.koxudaxi.dev/rules/loop-unpooled-client/) lists the shapes.
+
 `EFF103` knows Django's model managers from the ecosystem catalog. `Model.objects`, read on a model class or on `cls`, is the `Manager` Django adds, or the manager the model's body declares (`objects = StreamManager()`, a project subclass of `models.Manager`). Its query methods (`get`, `count`, `create`, `get_or_create`, `update`, ...) send a statement on every call, so calling one per item of a loop over data is an exact, default `EFF103` report; `filter`, `exclude`, and `all` only build a `QuerySet`. A method the manager adds is followed as project code. Some managers keep the report heuristic (with `--heuristic`) or unknown:
 
 - a manager that binds a name its query methods use (`get_queryset`, `_queryset_class`, `__init__`) runs its own code under them: heuristic. So is a model's default `objects` while the project defines such a manager, since heki takes a `Manager` to be possibly an instance of any project subclass;
@@ -9321,7 +9323,10 @@ Two more cases stay quiet by design:
 - A branch the caller's arguments switch off is not followed: `load(name, cache=False)` does not
   reach the request under `if cache:`.
 - A client or query created only while an attribute is unset counts once per object, not once
-  per loop iteration, and so does a `functools.cached_property` getter; one created only while
+  per loop iteration, and so does a `functools.cached_property` getter. One a `functools` cache
+  that never evicts (`cache`, `lru_cache(maxsize=None)`) or a dict keyed by the call's arguments
+  keeps counts once per key while the entry stays, unless the function or the loop clears that
+  cache or empties that dict. A bounded `lru_cache` may evict the entry and is not followed. One created only while
   a module global or a local variable the loop carries is unset (or a first-iteration flag
   holds), or right before the loop ends (`break`, `return`, `raise`), counts once per loop.
 - A blocking wait on a `concurrent.futures.Future` known to be done (`if f.done():`, after
@@ -9646,8 +9651,10 @@ A generator's body runs where it is iterated:
 - **Not followed:** `a or b` (no guard on either value), and `isinstance` with project classes or
   annotated types.
 - A lazy initialization needs a direct test and the store in the function itself: a test in a
-  caller of the method that stores, a test combined with `or` / `and`, and memos keyed by an
-  argument (`@lru_cache`, a dict) are not followed.
+  caller of the method that stores and a test combined with `or` / `and` are not followed. A
+  loop that drops what is kept (`cache_clear()` on the cached function, the container emptied,
+  deleted from or rebound, the attribute set to `None` or deleted) keeps the call reported,
+  also when heki cannot tell the dropped container or object apart from the kept one.
 - A future is known to be done only through `f.done()` and `await asyncio.wrap_future(f)`, not
   through an event or another future its done callback sets.
 - A queue is known to be bounded through local variables, the attributes its class family's own

@@ -73,6 +73,34 @@ a pool, or held by the receiver is not reported. The receiver of a bound method,
 `kombu.utils.cached_property`) runs once per instance in the same way, and a lazy
 initialization of a module global (`global _session`) once per process.
 
+A client a cache keeps is created once per key in the same way, while the entry stays in the
+cache. Only a cache that never evicts counts: a function decorated with `functools.cache`, or with
+`functools.lru_cache(maxsize=None)`, runs once per distinct arguments. A method's receiver is
+part of them, also where `*args` collects it, so `Api().client()` makes a client in each
+iteration. A body that never returns normally (it always raises) stores nothing, and a loop that
+catches the exception runs it again. A call inside a `try` whose handler goes round the loop is
+reported for the same reason, since heki does not know which arguments raise. `@lru_cache`,
+`lru_cache()` and `lru_cache(maxsize=32)` keep 128 or 32 results and may evict one before its key
+comes again, so a call through them stays reported, as does a size an unpacked argument may set
+(`lru_cache(**options)`). So is a client created only where a lookup of a key misses in a dict
+held by an attribute or a module global (`key in self._sessions` false, or
+`self._sessions.get(key)` `None`), when every way on stores the client under that key
+(`self._sessions[key] = session`) and the function never empties, rebinds or evicts from the dict,
+or pops or deletes the item before it returns. heki has to infer the container to be a `dict`: a
+list's `in` tests its elements. The call is not reported unless a data-sized loop around it
+constructs an argument or the object holding the dict in each iteration (`session(Key(url))`), or
+the function or a loop around the call drops what is kept: `cache_clear()` on the cached function
+(by any name, or on a function heki cannot name), the dict emptied, deleted from, given `None`
+under a key, or rebound (`pool._sessions.clear()`, `del _SESSIONS[key]`, `pool._sessions = {}`),
+or a lazily set attribute or global set to `None` or deleted. The drop counts when heki cannot
+tell its container or object apart from the kept one (a copy of it, a container passed in, another
+parameter that may be the same object), not when it empties another container
+(`engine.loaded.clear()`). A wrapper that clears the cache or empties the dict before it calls
+the factory runs it again on each call. `self._sessions.setdefault(key, requests.Session())`
+creates the client before `setdefault` runs, on every call. The `except KeyError:` clause around
+`self._sessions[key]`, a falsy test of `get`, and a `for` loop over the container that looks for
+the key are not followed: the call stays reported.
+
 A client created only while a local variable the loop carries is unset (`if conn is None: conn
 = connect()`, `conn = conn or connect()`), or only while a first-iteration flag holds (`if
 first: ...; first = False`), is created once per run of the loop, and so is one created where

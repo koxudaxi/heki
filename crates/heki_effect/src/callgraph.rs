@@ -630,8 +630,23 @@ fn recompute(
     let hidden = std::mem::take(&mut s.declared_hidden);
     s.hide_exec_effects(&hidden);
     s.declared_hidden = hidden;
-    if s.is_cached_property {
-        guards::cached_per_instance(&mut s);
+    let name = func.qualname.rsplit('.').next().unwrap_or_default();
+    // A cache stores a result only when the body returns: one that never returns normally
+    // keeps nothing, and every call runs it again.
+    let stores = !s.must_exec.as_ref().is_some_and(|m| m.never_returns);
+    if s.is_cached_property && stores {
+        let slot = crate::KeptSlot::Attr {
+            param: Some(0),
+            attr: name.to_owned(),
+            container: false,
+        };
+        guards::kept_per(&mut s, 1, &slot);
+    }
+    if let Some(params) = s.cached_per_arguments.filter(|_| stores) {
+        let slot = crate::KeptSlot::Cache {
+            function: func.fqn(),
+        };
+        guards::kept_per(&mut s, params, &slot);
     }
     // Returned objects that run nothing when iterated hand nothing out.
     if s.iterated

@@ -290,7 +290,10 @@ Two more cases stay quiet by design:
 - A branch the caller's arguments switch off is not followed: `load(name, cache=False)` does not
   reach the request under `if cache:`.
 - A client or query created only while an attribute is unset counts once per object, not once
-  per loop iteration, and so does a `functools.cached_property` getter; one created only while
+  per loop iteration, and so does a `functools.cached_property` getter. One a `functools` cache
+  that never evicts (`cache`, `lru_cache(maxsize=None)`) or a dict keyed by the call's arguments
+  keeps counts once per key while the entry stays, unless the function or the loop clears that
+  cache or empties that dict. A bounded `lru_cache` may evict the entry and is not followed. One created only while
   a module global or a local variable the loop carries is unset (or a first-iteration flag
   holds), or right before the loop ends (`break`, `return`, `raise`), counts once per loop.
 - A blocking wait on a `concurrent.futures.Future` known to be done (`if f.done():`, after
@@ -615,8 +618,10 @@ A generator's body runs where it is iterated:
 - **Not followed:** `a or b` (no guard on either value), and `isinstance` with project classes or
   annotated types.
 - A lazy initialization needs a direct test and the store in the function itself: a test in a
-  caller of the method that stores, a test combined with `or` / `and`, and memos keyed by an
-  argument (`@lru_cache`, a dict) are not followed.
+  caller of the method that stores and a test combined with `or` / `and` are not followed. A
+  loop that drops what is kept (`cache_clear()` on the cached function, the container emptied,
+  deleted from or rebound, the attribute set to `None` or deleted) keeps the call reported,
+  also when heki cannot tell the dropped container or object apart from the kept one.
 - A future is known to be done only through `f.done()` and `await asyncio.wrap_future(f)`, not
   through an event or another future its done callback sets.
 - A queue is known to be bounded through local variables, the attributes its class family's own

@@ -1048,6 +1048,7 @@ pub(crate) fn own_acquisition(
         chain: vec![Arc::new(hop)],
         guards: EffectGuards {
             once_per: None,
+            kept: Vec::new(),
             ..guards
         },
         tests: Answer::Known(OwnerTests::default()),
