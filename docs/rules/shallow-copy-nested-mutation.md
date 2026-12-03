@@ -8,7 +8,7 @@ Opt-in: changing in place an object below a shallow copy the function made of st
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 4, 2026-12-03), 50% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks in-place changes of an object that the function reaches below a shallow copy it made
@@ -29,15 +29,21 @@ handed to.
 It does not report:
 
 - a change of the copy itself (`copied["k"] = v`, `copied.name = v`): the copy is the
-  function's own;
+  function's own.
 - an object the copy was given a value of its own for: rebound before the change on every path
   (`copied.tags = [*tags]`, then `copied.tags.append(x)`), passed to `replace(x, tags=...)`, or
-  named by `model_copy(update={"tags": ...})`;
-- a deep copy (`copy.deepcopy`, `model_copy(deep=True)`);
-- a store into the copy's own `__dict__` (`copied.__dict__["_k"] = v`);
+  named by `model_copy(update={"tags": ...})`.
+- a deep copy (`copy.deepcopy`, `model_copy(deep=True)`).
+- an object reached through an attribute of a copy made the way a builtin container is copied
+  (`copied = x.copy()`, then `copied.data.append(v)` or `copied.index.name = v`). A builtin
+  list, dict, or set holds nothing at an attribute, so `x` is an object of another class, whose
+  `copy()` copies as deeply as that class makes it. The same holds for a helper handed the copy
+  that changes an object below one of its attributes.
+- a `.copy(...)` called with arguments, which no builtin container's `copy()` takes.
+- a store into the copy's own `__dict__` (`copied.__dict__["_k"] = v`).
 - the elements of an iteration over the copy (`for task in list(tasks): task.x = 1`): iterating
-  a copy is how code changes a container while looping over it;
-- a copy of a value the function made itself;
+  a copy is how code changes a container while looping over it.
+- a copy of a value the function made itself.
 - filling a memo of the shared object, or initializing one of its attributes lazily (as for
   `MUT202`).
 
@@ -53,16 +59,16 @@ Its premises:
 - **Shallow copy**: the value is the result of a copy that shares what is below its top level: a
   builtin container's `copy()`, its constructor (`dict(x)`, `list(x)`, `set(x)`), `{**x}`,
   `[*x]`, or a slice, of a builtin container (by annotation, R2) whose copying methods no
-  project subclass replaces; `copy.copy` of an instance of a project class no class of which
+  project subclass replaces. `copy.copy` of an instance of a project class no class of which
   (R2) defines `__copy__`, `__reduce__`, `__reduce_ex__`, `__getstate__`, or `__setstate__`, or
-  has a metaclass or a base heki does not know; or `model_copy()` without `deep=True` of a
+  has a metaclass or a base heki does not know. Or `model_copy()` without `deep=True` of a
   pydantic model (R3) whose classes define no `__copy__` or `model_copy`. A class defines a
   name also when a store heki reads binds it on the class after its body: a store through a
   value that may be a class object (any value heki does not establish as an instance: `self`,
   what a class call makes, a parameter annotated with a class other than `type`) under the
   name, or under a name built at run time whose constant text at its ends may be the name's
   (`Node.__copy__ = f`, `setattr(cls, "__copy__", f)` in a class decorator, an
-  `__init_subclass__`, or another function handed the class; `f"_cached_{name}"` is never
+  `__init_subclass__`, or another function handed the class. `f"_cached_{name}"` is never
   `__copy__`). A store under a name of unknown value (a parameter, a key of `vars()` or of a
   mapping, a value read from data) binds none, and so does code heki does not read: a class
   decorator outside the project, and a call or a closure the class is handed to, bind only what
@@ -90,7 +96,7 @@ Its premises:
   changing method, or an in-place operator on a builtin `list`, `dict`, or `set` (by
   annotation, R2) that no project subclass replaces, or a plain attribute store or delete on an
   instance of a project class (no property, descriptor, `__setattr__`, or metaclass in a class it
-  may be, also none bound on the class after its body as for **Shallow copy**; pydantic's
+  may be, also none bound on the class after its body as for **Shallow copy**. Pydantic's
   `BaseModel.__setattr__` stores on the instance, R3). Open: a change made by a helper the
   object is handed to.
 
@@ -121,6 +127,9 @@ def with_base(options: dict[str, list[str]], base: str) -> dict[str, list[str]]:
   is not followed: a project copy method copies as deeply as its body does, which its summary
   does not state level by level.
 - A copy stored in an attribute and changed in another method is not followed.
+- A `.copy()` of a value whose class heki does not know is taken as a builtin container's copy
+  when the change is reached through an item, though an object of another class may copy its
+  items too.
 
 ## Fix safety
 No automatic fix.

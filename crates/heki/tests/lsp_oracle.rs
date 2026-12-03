@@ -3607,10 +3607,44 @@ const XN_MODELS: &str = "from django.db import models\n\n\nclass Stream(models.M
 const XN_ROWS: &str = "from pkg.xn_models import Stream\n\n\ndef per_item(ids: list[int]) -> None:\n    for i in ids:\n        Stream.objects.count()\n";
 const XN_INSTALL: &str = "from pkg.xn_models import Stream\n\n\ndef install(name: str, value: object) -> None:\n    setattr(Stream, name, value)\n";
 
+const SO_BASE: &str = "class Base:\n    def run(self, key):\n        return self._load(key)\n\n    def _load(self, key):\n        return key\n";
+const SO_DEEP: &str = "from pkg.so_base import Base\n\n\nclass Deep(Base):\n    def _load(self, key):\n        return self._load(key[1:]) if key else key\n";
+const SO_PLAIN: &str = "from pkg.so_base import Base\n\n\nclass Plain(Base):\n    def go(self, key):\n        try:\n            return self.run(key)\n        except RecursionError:\n            return None\n";
+const SO_SUB: &str = "from pkg.so_plain import Plain\n\n\nclass Sub(Plain):\n    def _load(self, key):\n        return self._load(key[1:]) if key else key\n";
+
+/// A base method calling a method on `self` reaches each subclass's override of it, and a call
+/// cycle only one subclass's override closes reaches the callers whose receiver can be that
+/// subclass (`EffectSummary::provided`). A subclass of the caller's class added in another
+/// module closes a second cycle: the base method still reaches a cycle, by another way, and the
+/// caller now reaches it.
+fn steps_override_cycles() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a base method reaches a cycle only through another subclass's override",
+            vec![
+                Action::Create("pkg/so_base.py", SO_BASE.to_owned()),
+                Action::Create("pkg/so_deep.py", SO_DEEP.to_owned()),
+                Action::Create("pkg/so_plain.py", SO_PLAIN.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/so_plain.py", "EFF114")]),
+        Step::new(
+            "a subclass of the caller's class in another module overrides it with a recursion",
+            vec![Action::Create("pkg/so_sub.py", SO_SUB.to_owned())],
+        )
+        .present(&[("pkg/so_plain.py", "EFF114")]),
+        Step::new(
+            "the subclass is deleted",
+            vec![Action::Delete("pkg/so_sub.py")],
+        )
+        .absent(&[("pkg/so_plain.py", "EFF114")]),
+    ]
+}
+
 /// A subclass in another module overriding a method a helper calls on its parameter: a caller
 /// passing an instance of exactly the base class runs only the base's implementation, a caller
 /// passing its own parameter or an instance of the subclass may run the subclass's
-/// (`EffectSummary::provided_effects`), as the subclass is added and removed. A `__new__` added
+/// (`EffectSummary::provided`), as the subclass is added and removed. A `__new__` added
 /// to a base in a third module, in its body or by a store on the class object, makes the
 /// construction no exact instance, and so does a module the class is read through binding the
 /// name again; a test module's store of `__new__` does so for test modules alone. A store under a
@@ -11425,6 +11459,7 @@ sessions!(editing, Session::start, {
     path_constants: steps_path_constants,
     method_lookups: steps_method_lookups,
     exact_instances: steps_exact_instances,
+    override_cycles: steps_override_cycles,
     injected_receivers: steps_injected_receivers,
     typed_dict_items: steps_typed_dict_items,
     stdlib_inherited_members: steps_stdlib_inherited_members,
@@ -14452,7 +14487,7 @@ fn lsp_diagnostics_equal_a_full_check_for_fixture_scopes() {
         ("pkg/frame.py", FIXTURE_SCOPE_FRAME.to_owned()),
         (
             "pkg/helpers.py",
-            "def change_part(x):\n    x.part[0] = 1\n".to_owned(),
+            "def change_part(x):\n    x[0].append(1)\n".to_owned(),
         ),
         ("tests/conftest.py", FIXTURE_SCOPE_CONFTEST.to_owned()),
         ("tests/test_a.py", FIXTURE_SCOPE_TEST.to_owned()),
@@ -15631,4 +15666,64 @@ fn each_workspace_folder_shows_what_heki_check_finds_there() {
     );
     lsp.stop(true);
     assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+// ------------------------------------------------- library types of the Python environment
+
+// A call into a package of the project's Python environment is typed from its declarations, read
+// once per load: the server equals `heki check` as the calling module changes, and as a project
+// module of the package's name starts to answer for the import.
+const ENV_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n\n[tool.heki.library-types]\npython = \".venv\"\n";
+const ENV_CONNECTS: &str = "import sqlite3\n\ndef connect() -> sqlite3.Connection: ...\n";
+const ENV_CALLS: &str =
+    "import envlib\n\n\nasync def rows() -> None:\n    envlib.connect().execute(\"select 1\")\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_library_types_of_the_environment() {
+    let p = Project::new("lsp_oracle_environment");
+    p.write("pyproject.toml", ENV_CONFIG)
+        .write(
+            ".venv/pyvenv.cfg",
+            "home = /nonexistent/bin\nversion_info = 3.12.4\n",
+        )
+        .write(
+            ".venv/lib/python3.12/site-packages/envlib/__init__.pyi",
+            ENV_CONNECTS,
+        );
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/app.py", ENV_CALLS.to_owned()),
+    ];
+    let mut s = Session::start_in(p, None, files, false, &[]);
+    let blocking: &[(&str, &str)] = &[("pkg/app.py", "EFF101 [heuristic]")];
+    let steps = [
+        Step::new("initial index", Vec::new()).present(blocking),
+        Step::new(
+            "the call goes to a name the package does not declare",
+            vec![save(
+                "pkg/app.py",
+                &ENV_CALLS.replace("connect()", "open_db()"),
+            )],
+        )
+        .absent(blocking),
+        Step::new(
+            "the declared call is back",
+            vec![save("pkg/app.py", ENV_CALLS)],
+        )
+        .present(blocking),
+        Step::new(
+            "a project module of the package's name answers for the import",
+            vec![Action::Write(
+                "envlib.py",
+                "def connect():\n    return 1\n".to_owned(),
+            )],
+        )
+        .absent(blocking),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
 }

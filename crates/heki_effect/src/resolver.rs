@@ -6241,16 +6241,16 @@ impl ProjectDecls {
         &self,
         fqn: &str,
         member: Option<&str>,
-        kb: &EffectiveEcosystemKb,
+        types: &LibraryTypes<'_>,
     ) -> Option<crate::types::Obj> {
         let named = member.is_some_and(|member| {
             let name = format!("{fqn}.{member}");
-            !self.under_unread(&name) && kb.names_symbol(&name)
+            !self.under_unread(&name) && types.ecosystem().names_symbol(&name)
         });
         if self.in_project_module(fqn) || named {
             return None;
         }
-        let declared = crate::stub_types::module_variable(&LibraryTypes::of(kb), fqn)?;
+        let declared = crate::stub_types::module_variable(types, fqn)?;
         let (_, name) = fqn.rsplit_once('.')?;
         (!self.attr_stored_untyped(name)).then_some(declared)
     }
@@ -14019,6 +14019,9 @@ pub struct TypeCtx<'a> {
     pub project: &'a ProjectDecls,
     pub module: &'a ModuleDecls,
     pub kb: &'a EffectiveEcosystemKb,
+    /// The library declarations the module's calls are typed with: the environment's rows only
+    /// when the module takes the environment ([`LibraryTypes::of_module`]).
+    pub(crate) library: LibraryTypes<'a>,
     /// Layer 1, which lists the library calls that only read an argument
     /// (`EffectSummary::only_read_params`); `None` reads none as only reading.
     pub layer1: Option<&'a EffectiveSoundnessKb>,
@@ -14172,6 +14175,7 @@ impl<'a> TypeCtx<'a> {
             project,
             module: project.module(&input.module_name).unwrap_or(&EMPTY_DECLS),
             kb,
+            library: LibraryTypes::of_module(kb, input.source),
             layer1: None,
             module_name: input.module_name.clone(),
             ir: input.ir,
@@ -14514,7 +14518,7 @@ impl<'a> TypeCtx<'a> {
         }
         // Layer 2 factory or constructor registered with a lowercase name (`sqlite3.connect`,
         // `boto3.client`, `open`), else what the standard library's stubs declare.
-        let declared = || crate::stub_types::function_result(&LibraryTypes::of(self.kb), fqn);
+        let declared = || crate::stub_types::function_result(&self.library, fqn);
         let Some(entry) = self.catalog(fqn) else {
             return declared();
         };
@@ -14936,7 +14940,7 @@ impl<'a> TypeCtx<'a> {
     fn followed_class(&self, fqn: &str, method: &str) -> Option<String> {
         let declared = self
             .project
-            .followed_module_variable(fqn, Some(method), self.kb)?;
+            .followed_module_variable(fqn, Some(method), &self.library)?;
         Some(declared.class)
     }
 

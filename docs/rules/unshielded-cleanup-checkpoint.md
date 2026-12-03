@@ -8,7 +8,7 @@ A cleanup (a `finally` body, an `except` taking the cancellation, an `__aexit__`
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` names its code or name, and with `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes and `ALL`. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` names its code or name, and with `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes and `ALL`. Of 11 sampled reports (round 4, 2026-12-03), 91% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks for cleanup code that awaits a call reaching an AnyIO or Trio cancellation checkpoint with
@@ -17,12 +17,12 @@ and with `--heuristic` (`lint.heuristic = true`).
 
 A cleanup is:
 
-- a `finally` body;
+- a `finally` body.
 - an `except` clause that is the first of its `try` to take the cancellation: a bare `except`,
   `BaseException`, `asyncio.CancelledError`, `trio.Cancelled`,
-  `anyio.get_cancelled_exc_class()`, or a tuple holding one; a clause after one whose classes
+  `anyio.get_cancelled_exc_class()`, or a tuple holding one. A clause after one whose classes
   heki cannot tell is left out, and so is a clause after one taking the cancellation
-  (`except Cancelled: raise` first);
+  (`except Cancelled: raise` first).
 - the body of an `__aexit__` method.
 
 A checkpoint is an await of a call the catalog lists as one: `anyio.sleep`, the `to_thread`,
@@ -40,19 +40,19 @@ It does not report:
 - a checkpoint inside a `with` over `CancelScope(shield=True)` or `move_on_after(...,
   shield=True)` (and the other `move_on_*` and `fail_*` calls) on every path to it, in the
   cleanup or in any function on the way, also when the code names the scope by the module that
-  defines it (`anyio._core._tasks.CancelScope`); a project function whose checkpoints are all
-  shielded reaches none;
+  defines it (`anyio._core._tasks.CancelScope`). A project function whose checkpoints are all
+  shielded reaches none.
 - a checkpoint inside a cancel scope that may shield: one made with a `shield` argument that is
-  not a constant, one whose `shield` attribute the function sets, or one made elsewhere;
+  not a constant, one whose `shield` attribute the function sets, or one made elsewhere.
 - a checkpoint on a branch the call's constant arguments never take (`await self._stop()` where
-  the checkpoint is under `if force:` and `force` defaults to `False`);
+  the checkpoint is under `if force:` and `force` defaults to `False`).
 - a function every call of which runs it shielded: each awaits it inside a shield, or only
   creates its coroutine (`await _shielded(self._close())`, a task) where heki does not follow
-  it; a function with no call heki finds is reported;
+  it. A function with no call heki finds is reported.
 - an await of a coroutine stored first (`pending = work(); await pending`), an `async for`,
-  and a project context manager entering a shielded scope (not followed);
+  and a project context manager entering a shielded scope (not followed).
 - native asyncio awaits (`asyncio.sleep`, `asyncio.Lock`): what cancels them is a task's
-  `cancel()`, which is delivered once;
+  `cancel()`, which is delivered once.
 - test code.
 
 ## What a report states
@@ -79,7 +79,7 @@ closes a connection, or puts a worker back into its pool. Cancellation is the us
 cleanup runs, and an AnyIO or Trio scope cancelled once cancels every checkpoint inside it, so
 the first await that checks for cancellation raises again. A shutdown loop that stops each
 process inside `try: ... except Exception:` ends at the first process, because the cancellation
-is not an `Exception`; a pool that pops a stale worker into a call argument and then awaits
+is not an `Exception`. A pool that pops a stale worker into a call argument and then awaits
 neither destroys nor keeps it.
 
 ## Example
@@ -112,6 +112,6 @@ No automatic fix. A shield keeps the cleanup running while the scope is cancelle
 cleanup that can wait for long a deadline too (`anyio.move_on_after(10, shield=True)`).
 
 ## Options
-- `lint.heuristic = true` (or `--heuristic`) runs the rule by default; `--select EFF118` runs
+- `lint.heuristic = true` (or `--heuristic`) runs the rule by default. `--select EFF118` runs
   it alone.
 - `[[tool.heki.ecosystem]]` entries with `effects = ["checkpoint"]` add checkpoints.

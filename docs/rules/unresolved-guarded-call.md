@@ -15,7 +15,7 @@ The strict mode of a `[[tool.heki.call-owners]]` contract that sets `unresolved 
 reports the calls outside the call owners that `MUT204` cannot tie to a target, so a clean
 `MUT204` run says how much it did not check. A call of a method named like a target (the last
 name of the target: `replace_reference` for `DataType.replace_reference`, also for a function or
-class target; for a glob, `Parser._*`, a name `Parser`, a project subclass, or a project base
+class target. For a glob, `Parser._*`, a name `Parser`, a project subclass, or a project base
 gives its instances in project code, not one only a base outside the project gives them:
 `_replace` of a `NamedTuple` is none,
 [configuration](../contracts/ownership.md#globs-on-objects-of-unknown-class)) is reported once, at
@@ -39,7 +39,7 @@ parameter that its function does not type, so the callers decide for such a rece
 reported unless every caller path binds to it an instance of a project class whose method of that
 name is no target: a class outside the target's family (`DataType` and its subclasses for
 `DataType.replace_reference`) whose MRO finds no method the target names either (for the target
-`reset`, any project class's `reset`; a `reset` inherited from a library base is none). With
+`reset`, any project class's `reset`. A `reset` inherited from a library base is none). With
 `attribution = "lexical"`, a function that only runs inside allowed callers is not allowed, and a
 caller path through an allowed caller counts like any other: the call is the function's own, and
 its callers only tell the receiver's class.
@@ -67,7 +67,7 @@ Its premises:
 ## Why is this bad?
 `MUT204` reports a call only when every function it may call is a target, which needs the
 receiver's class: a call on an object it cannot type is not seen, so a contract that passes says
-nothing about those calls. Name-based checkers report them all; heki reports them separately,
+nothing about those calls. Name-based checkers report them all. heki reports them separately,
 under their own code, so they can be counted, ratcheted with a baseline, and reduced by
 annotating the receivers, without mixing them with the violations `MUT204` proves.
 

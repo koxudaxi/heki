@@ -12,10 +12,10 @@ Checks `async def` functions that reach blocking local filesystem I/O: `open(...
 `os.scandir`, iterating `os.walk(...)`, `shutil` copies and removals, file metadata (`os.stat`,
 `os.path.exists` / `isfile` / `isdir` / `realpath`, `pathlib.Path.exists` / `stat` / `is_file` /
 `is_dir` / `resolve`, Starlette's `StaticFiles.lookup_path`), the pandas file readers
-(`pd.read_csv(path)`; one given a URL literal downloads it and is `EFF101`, one given an
+(`pd.read_csv(path)`. One given a URL literal downloads it and is `EFF101`, one given an
 `io.StringIO` / `io.BytesIO` buffer does no I/O), zip archives (`zipfile.ZipFile(path)` and the
-reads of its members; over an `io.BytesIO` buffer only extracting a member touches the file
-system), a loguru sink naming a file (`logger.add("out.log")`; a stream such as `sys.stderr`, a
+reads of its members. Over an `io.BytesIO` buffer only extracting a member touches the file
+system), a loguru sink naming a file (`logger.add("out.log")`. A stream such as `sys.stderr`, a
 buffer, or a `logging` handler opens nothing, and emitting a record is logging, which the
 rules leave out), and a rich console saving its recording (`Console.save_html(path)`). It follows the same boundary,
 offload, and guard rules as `EFF101`, generators, offloading decorators, and calls that cannot
@@ -38,9 +38,9 @@ can reach the blocking filesystem call at the end of the chain: some premise bel
 Its premises:
 
 - **Every return**: each function on the chain has made the next call on every path on which it
-  returns normally, exception edges into handlers included; the last call counts as made also
+  returns normally, exception edges into handlers included. The last call counts as made also
   when it raised. Open in a heuristic report: one path that reaches the next call is enough, and
-  a branch heki cannot decide counts as taken; only the branches the caller's arguments switch
+  a branch heki cannot decide counts as taken. Only the branches the caller's arguments switch
   off, and the cases listed above, are left out.
 - **Every implementation**: each call on the chain has as its targets every implementation it
   can run (assumptions R1, R2, and R5), each a synchronous function run as written, and each
@@ -51,10 +51,10 @@ Its premises:
   `open(name)` opens a path, not a file descriptor). Open in a heuristic report: a call the
   catalog marks as one that can do its work without the file system (`emits =
   "may-avoid-the-file-system"`): a member of a file object (`f.read()`, `f.write()`, iterating
-  `f`), which its buffer or the memory it wraps can answer; `Path.iterdir()`, which before Python
-  3.13 lists the directory only when its result is iterated; `os.path.isjunction`, which does no
-  I/O on POSIX; psutil, which reads `/proc` on Linux only; fsspec, whose file system may be memory
-  or the network; a pandas or polars reader whose source may be a URL; and a call that takes a
+  `f`), which its buffer or the memory it wraps can answer. `Path.iterdir()`, which before Python
+  3.13 lists the directory only when its result is iterated. `os.path.isjunction`, which does no
+  I/O on POSIX. Psutil, which reads `/proc` on Linux only. Fsspec, whose file system may be memory
+  or the network. A pandas or polars reader whose source may be a URL. And a call that takes a
   path or a file object (`zipfile.ZipFile`, `torch.load`, `torch.save`, `pandas.read_sas`, a
   loguru sink) given a value heki does not establish as a path (a string or a path object), which
   may be a buffer in memory (for `pandas.read_sas`, also a string other than a file name, which

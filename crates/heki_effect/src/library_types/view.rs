@@ -1,42 +1,71 @@
-//! The layers of library declarations the receiver typing reads: rows read at run time
-//! ([`OwnedStubTable`]) answer for the namespaces they hold, and the embedded tables
-//! ([`StubTable`]: a bundled library's, else the standard library's) for every other name.
-//! Each row is answered with its origin ([`TypeOrigin`]).
+//! The layers of library declarations the receiver typing reads: the rows of the Python
+//! environment ([`EnvironmentRows`]) answer for the namespaces it declares, and the embedded
+//! tables ([`StubTable`]: a bundled library's, else the standard library's) for every other
+//! name. Each row is answered with its origin ([`TypeOrigin`]).
 
-use heki_kb::{EffectiveEcosystemKb, OwnedStubTable, StubLayers, StubRows, StubTable, TypeOrigin};
+use heki_kb::{EffectiveEcosystemKb, EnvironmentRows, StubLayers, StubRows, StubTable, TypeOrigin};
 
 #[derive(Debug, Clone, Copy)]
 pub struct LibraryTypes<'k> {
     embedded: &'k StubTable,
-    read: Option<&'k OwnedStubTable>,
+    read: Option<&'k dyn EnvironmentRows>,
     catalog: &'k EffectiveEcosystemKb,
 }
 
 impl<'k> LibraryTypes<'k> {
-    /// The embedded tables alone.
+    /// The environment's rows, when the project reads one, over the embedded tables.
     pub fn of(kb: &'k EffectiveEcosystemKb) -> LibraryTypes<'k> {
         LibraryTypes {
             embedded: kb.stubs(),
-            read: None,
+            read: kb.environment.as_deref(),
             catalog: kb,
         }
     }
 
-    /// `read`'s rows over the embedded tables.
-    pub fn with_read(kb: &'k EffectiveEcosystemKb, read: &'k OwnedStubTable) -> LibraryTypes<'k> {
+    /// [`Self::of`] for the module with `source`, which may not take the environment
+    /// ([`EnvironmentRows::takes`]).
+    pub fn of_module(kb: &'k EffectiveEcosystemKb, source: &str) -> LibraryTypes<'k> {
         LibraryTypes {
-            embedded: kb.stubs(),
-            read: Some(read),
-            catalog: kb,
+            read: kb.environment.as_deref().filter(|rows| rows.takes(source)),
+            ..LibraryTypes::of(kb)
         }
+    }
+
+    pub fn ecosystem(&self) -> &'k EffectiveEcosystemKb {
+        self.catalog
+    }
+}
+
+/// Why the declarations of a top-level name are never read from an environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    /// A standard-library name: the embedded standard library answers for it.
+    Stdlib,
+    /// A namespace heki's catalog registers (`opaque_packages`), also through its stub package.
+    Catalog,
+}
+
+/// Why the declarations of the top-level name `top` are never read from an environment, if
+/// they are not.
+pub fn stopped(kb: &EffectiveEcosystemKb, top: &str) -> Option<Stopped> {
+    if heki_env::is_stdlib_module(top) {
+        Some(Stopped::Stdlib)
+    } else if kb.is_opaque_to_layer3(top) {
+        Some(Stopped::Catalog)
+    } else {
+        None
     }
 }
 
 impl StubLayers for LibraryTypes<'_> {
     fn layer(&self, name: &str) -> (StubRows<'_>, TypeOrigin<'_>) {
-        match self.read {
-            Some(read) if read.answers_for(name) => (read.rows(), TypeOrigin::Configured),
-            _ => self.embedded.layer(name),
+        let top = name.split('.').next().unwrap_or(name);
+        let read = (self.read)
+            .filter(|_| stopped(self.catalog, top).is_none())
+            .and_then(|read| read.rows(top));
+        match read {
+            Some(rows) => (rows.rows(), TypeOrigin::Configured),
+            None => self.embedded.layer(name),
         }
     }
 
@@ -50,16 +79,38 @@ impl StubLayers for LibraryTypes<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heki_kb::{EnvironmentReads, OwnedStubTable};
+
+    /// Rows that every module but a script takes.
+    #[derive(Debug)]
+    struct Fixed(OwnedStubTable);
+
+    impl EnvironmentRows for Fixed {
+        fn rows(&self, top: &str) -> Option<&OwnedStubTable> {
+            self.0.answers_for(top).then_some(&self.0)
+        }
+
+        fn takes(&self, source: &str) -> bool {
+            !source.starts_with("# /// script")
+        }
+
+        fn reads(&self) -> EnvironmentReads {
+            EnvironmentReads::default()
+        }
+    }
 
     #[test]
     fn read_rows_answer_before_the_embedded_ones() {
-        let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
-        let read = OwnedStubTable::parse(concat!(
+        let mut kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
+        let read = Fixed(OwnedStubTable::parse(concat!(
             "C\tcfg.Store\tbuiltins.dict[builtins.str, builtins.int]\n",
             "F\tcfg.Store.flush\tm\tbuiltins.int\n",
             "F\tdateutil.parser.parse\tf\tbuiltins.str\n",
-        ));
-        let types = LibraryTypes::with_read(&kb, &read);
+            "F\tjson.loads\tf\tbuiltins.int\n",
+        )));
+        assert!(read.reads().is_empty());
+        kb.environment = Some(std::sync::Arc::new(read));
+        let types = LibraryTypes::of(&kb);
         let flush = types.method("cfg.Store", "flush").unwrap();
         assert_eq!((flush.base, flush.origin), (None, TypeOrigin::Configured));
         let get = types.method("cfg.Store", "get").unwrap();
@@ -67,11 +118,15 @@ mod tests {
         assert!(get.base.unwrap().starts_with("builtins.dict["));
         // Rows read for a bundled namespace answer for all of it.
         assert!(types.function("dateutil.parser.isoparse").is_none());
-        let embedded = LibraryTypes::of(&kb);
+        // A standard-library name is never answered by an environment.
+        assert_eq!(types.layer("json.loads").1, TypeOrigin::Stdlib);
+        let script = LibraryTypes::of_module(&kb, "# /// script\n# ///\n");
         assert!(matches!(
-            embedded.layer("dateutil.parser.isoparse").1,
+            script.layer("dateutil.parser.isoparse").1,
             TypeOrigin::Bundled(source) if source.distribution == "python-dateutil"
         ));
-        assert_eq!(embedded.layer("os.getcwd").1, TypeOrigin::Stdlib);
+        assert_eq!(script.layer("os.getcwd").1, TypeOrigin::Stdlib);
+        let module = LibraryTypes::of_module(&kb, "import cfg\n");
+        assert_eq!(module.layer("cfg.Store").1, TypeOrigin::Configured);
     }
 }

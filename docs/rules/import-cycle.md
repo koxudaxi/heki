@@ -8,7 +8,7 @@ Opt-in: project modules that import each other while they load (an import cycle)
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 4, 2026-12-03), 98% were right about the code. See [Rule Precision](../precision.md).
 
 !!! warning "Experimental"
 
@@ -128,7 +128,7 @@ of the module (for a public name), an attribute read off the module object (`imp
 through a package that re-exports the name. A later statement of the module rebinding the name
 takes the import out of this only when no code runs between them (no other import, no call),
 so that no other module can see the import's binding. Moved, the import leaves the module
-without the name, so the move is offered only while no other module reads it at all; a read in
+without the name, so the move is offered only while no other module reads it at all. A read in
 a function leaves `lazy`, which loads at that read. An import in a class body binds a
 class attribute, which heki does not follow, so it is never named. Without such an import, the
 help lists the general ways out.

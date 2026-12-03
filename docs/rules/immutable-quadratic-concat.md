@@ -9,7 +9,7 @@ Opt-in: size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `s
 ## What it does
 Checks quadratic accumulation of immutable values in a loop:
 
-- `acc = acc + chunk` / `acc += chunk` where `acc` is a `bytes` or `tuple`;
+- `acc = acc + chunk` / `acc += chunk` where `acc` is a `bytes` or `tuple`.
 - `self.text += piece` on an attribute that the class's methods in the module (or, for another
   receiver, the function) only ever assign a string, bytes, or tuple literal of the pieces'
   kind (`self.text = ""`): `self.values += (i,)` extends a list in place.
@@ -27,7 +27,7 @@ Local `str` accumulation is not reported: CPython already appends in place when 
 no other reference. Neither are:
 
 - an accumulator the loop's own test caps at a small constant (`while len(buf) < 10`, also
-  as one `and` operand or with a module constant: at most 4096), whatever the input;
+  as one `and` operand or with a module constant: at most 4096), whatever the input.
 - `obj.attr += x` where `obj` is a different object in every iteration (the loop element, or
   an object created in the iteration): each attribute gets one piece.
 
@@ -45,7 +45,7 @@ Its premises:
 - **In a loop**: the statement is in the body of a loop. Established by the IR.
 - **Rewrite proven safe**: the help says `[safe fix: ...]`, `[proven-safe suggestion: ...]`, or
   `[proven safe; ...]`. A report whose help names a blocking obligation instead (`[not auto-fixable:
-  ...]`) lacks this premise and is heuristic whatever the rule's certainty; the proven reports are
+  ...]`) lacks this premise and is heuristic whatever the rule's certainty. The proven reports are
   the rule's exact tier.
 
 Not part of the claim: how many times the statement runs (one under a branch inside the loop

@@ -1292,7 +1292,12 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
             .direct_exec_effects
             .iter()
             .chain(&facts.transitive_exec_effects)
-            .chain(facts.provided_effects.iter().flat_map(|r| r.keys()))
+            .chain(
+                facts
+                    .provided_ways()
+                    .iter()
+                    .flat_map(|w| w.exec_effects.keys()),
+            )
             .copied()
             .collect();
         for e in all {
@@ -1335,11 +1340,8 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
                         .map(|h| &**h),
                 ),
                 via_subclasses: facts
-                    .provided_effects
-                    .iter()
-                    .flat_map(|r| r.get(&e))
-                    .flatten()
-                    .filter_map(|way| {
+                    .provided_effect(e)
+                    .filter_map(|(needs, chain)| {
                         let subclass_of = |need: &Need| SubclassOf {
                             param: match need.field.as_deref() {
                                 Some(field) => {
@@ -1349,13 +1351,13 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
                             },
                             class: need.provider.class().to_owned(),
                         };
-                        let (first, also) = way.needs.split_first()?;
+                        let (first, also) = needs.split_first()?;
                         let SubclassOf { param, class } = subclass_of(first);
                         Some(SubclassChain {
                             param,
                             class,
                             also: also.iter().map(subclass_of).collect(),
-                            chain: b.hops(way.chain.iter().map(|h| &**h)),
+                            chain: b.hops(chain.iter().map(|h| &**h)),
                         })
                     })
                     .collect(),

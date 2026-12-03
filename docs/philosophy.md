@@ -5,7 +5,7 @@ choices behind it, and what Python leaves open that heki checks.
 
 | Question | Short answer |
 | --- | --- |
-| Does heki lock me in? | No. Your code imports nothing from it; remove it and the code runs as before ([1](#1-a-linter-not-a-library)). |
+| Does heki lock me in? | No. Your code imports nothing from it. Remove it and the code runs as before ([1](#1-a-linter-not-a-library)). |
 | Does it run my code? | No. It reads the source, and never runs, imports, or instruments it ([3](#3-static-only)). |
 | How does it share the work with Ruff and type checkers? | Ruff keeps syntax and style, and mypy, Pyright, Pyrefly, and ty keep types. heki takes what needs the call graph: effects, changes to state, and aliases ([6](#6-a-third-layer-gated-by-evidence)). |
 
@@ -39,7 +39,7 @@ guardrail: a wall in `heki.toml` holds for an agent's change as it does for a pe
 heki is a program you run beside your code, not a package your code imports. There are no
 decorators, contract types, or wrappers to add, and nothing runs with your program: the `heki`
 package installs one executable and no Python dependencies. Remove heki and the code runs as
-before; what stays behind is a configuration file and any `# heki: ignore[...]` comments.
+before. What stays behind is a configuration file and any `# heki: ignore[...]` comments.
 
 A library of decorators would put each check next to the code it guards, but every module would
 then import it, in tests and in production, and leaving it would mean editing that code again. A
@@ -49,18 +49,18 @@ tool you can drop at any time is cheap to try, and nothing in your code depends 
 
 heki adds no syntax and asks for no new annotations. It reads what the code already says:
 
-- a `Sequence`, `Mapping`, or `AbstractSet` parameter is one the function only reads (`MUT110`);
+- a `Sequence`, `Mapping`, or `AbstractSet` parameter is one the function only reads (`MUT110`).
 - a `frozen` dataclass, a `Final` attribute, or a `ReadOnly` key is not changed in place
-  (`MUT108`);
-- an `async def` must not wait on a blocking call, even several helpers below (`EFF101`);
+  (`MUT108`).
+- an `async def` must not wait on a blocking call, even several helpers below (`EFF101`).
 - a lock that is not reentrant, held by a `with` block, is not taken again inside it, also
-  through a call (`EFF109`);
+  through a call (`EFF109`).
 - what an `lru_cache` or `cache` function, or one keeping a memo it fills itself, returns is
   shared by every caller (`MUT114`).
 
 Ownership or borrow markers would make some checks easier, but they would be a dialect only heki
 understands. Type checkers, editors, and readers already know these types and statements, so the
-promise is already written down; heki checks that the code keeps it.
+promise is already written down. heki checks that the code keeps it.
 
 ### 3. Static only
 
@@ -99,7 +99,7 @@ The rewrites go further. `heki check --fix` uses a separate analysis that does n
 type annotations, because a subclass can override any method, and it applies a rewrite only when
 it proves that the program behaves the same under CPython's semantics
 ([What a fix must prove](fixes.md#what-a-fix-must-prove)). A checker that guesses gets ignored or
-turned off; one that reports only what it can back can fail a build.
+turned off. One that reports only what it can back can fail a build.
 
 ### 6. A third layer, gated by evidence
 
@@ -122,9 +122,9 @@ so heki reports the code that breaks the expectation.
 
 | What Python leaves open | What other languages enforce | What heki checks |
 | --- | --- | --- |
-| Any code can change any object it reaches | ownership and borrowing (Rust; [each idea mapped to heki](ownership.md#if-you-know-rust)), `const` / `readonly` | read-only parameters, fields, and views changed through helpers (`MUT110`, `MUT108`, `MUT120`); `write-owners` / `read-owners` contracts (`MUT201`, `MUT203`) |
-| A signature does not say what a function does | effect types, `IO` in the type (Haskell) | blocking calls reached from `async def`, and clients and queries in loops (`EFF101`–`EFF103`); `effect-boundaries` (`EFF201`); effect snapshots (`MUT103`) |
-| Shared mutable objects hide changes | value semantics, immutability by default | stale cached properties and hashes (`MUT101`, `MUT107`); changed shared return values (`MUT114`, `MUT202`); writes an `invalidation` contract must announce (`MUT208`) |
+| Any code can change any object it reaches | ownership and borrowing (Rust, [each idea mapped to heki](ownership.md#if-you-know-rust)), `const` / `readonly` | read-only parameters, fields, and views changed through helpers (`MUT110`, `MUT108`, `MUT120`), and `write-owners` / `read-owners` contracts (`MUT201`, `MUT203`) |
+| A signature does not say what a function does | effect types, `IO` in the type (Haskell) | blocking calls reached from `async def`, and clients and queries in loops (`EFF101`–`EFF103`), `effect-boundaries` (`EFF201`), and effect snapshots (`MUT103`) |
+| Shared mutable objects hide changes | value semantics, immutability by default | stale cached properties and hashes (`MUT101`, `MUT107`), changed shared return values (`MUT114`, `MUT202`), and writes an `invalidation` contract must announce (`MUT208`) |
 | Dynamic dispatch blocks optimizations | static types let a compiler prove a rewrite | quadratic patterns (`OPT`), rewritten only when proven under CPython's semantics |
 
 The [Rust table](ownership.md#if-you-know-rust) on State Ownership and Mutation maps each Rust

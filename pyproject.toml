@@ -52,6 +52,7 @@ include = [
     { path = "docs/llms.txt", format = "sdist" },
     { path = "docs/schemas/*.json", format = "sdist" },
     { path = "scripts/build_docs.py", format = "sdist" },
+    { path = "scripts/generated_files.py", format = "sdist" },
     { path = "scripts/ansi_svg.py", format = "sdist" },
     { path = "scripts/set_release_versions.py", format = "sdist" },
     { path = "zensical.toml", format = "sdist" },

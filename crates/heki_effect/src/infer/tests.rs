@@ -33,6 +33,7 @@ fn input(b: &Built) -> ModuleInput<'_> {
         path: PathBuf::from(format!("{}.py", b.module_name.replace('.', "/"))),
         rel_path: format!("{}.py", b.module_name.replace('.', "/")),
         module_name: b.module_name.clone(),
+        source: "",
         is_package: false,
         root_is_package: false,
         test_module: false,

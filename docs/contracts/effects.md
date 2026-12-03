@@ -38,10 +38,10 @@ import-probes = "report"
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The boundary's name in reports. |
-| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary; nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)). |
+| `scopes` | `[]` | Modules, classes, or functions whose functions must stay inside the boundary. Nested functions are included. A module body is included only where a pattern names `<module>` (`pkg.gen:<module>`, below). Lambdas are named with `<lambda>` ([Lambda scopes](#lambda-scopes)). |
 | `forbid` | `[]` | What the scope functions must not reach (tokens below). |
 | `self-type` | none | The class of the first parameter of the lambdas the lambda scopes select, as their module names it (`Parser`) or by its full dotted name ([Lambda scopes](#lambda-scopes)). |
-| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`); `_` or `""` leaves a position as it is ([Lambda scopes](#lambda-scopes)). |
+| `lambda-parameters` | `[]` | The classes of the parameters of the lambdas the lambda scopes select, by position: a class or protocol as their module names it or by its full dotted name, or a pattern of the classes of a module (`pkg.state.*`). `_` or `""` leaves a position as it is ([Lambda scopes](#lambda-scopes)). |
 | `write-targets` | `[]` | `Class.attr` targets of `writes-targets`, required with it. `Class.attr["key"]` names one entry, and `Class[*]` / `Class["key"]` the items of a container class, as in `write-owners`. |
 | `read-targets` | `[]` | `Class.attr` targets of `reads-targets`, required with it: reads as `read-owners` sees them, also inside property getters. A container entry or items target is a configuration error. An entry can also name an attribute of a module outside the project by its full name (`sys.platform`, `os.environ`, below), or a name of a project module ([below](#names-of-a-project-module-in-read-entries)). |
 | `call-targets` | `[]` | Functions, methods, or classes of `calls`, required with it, matched as the `targets` of `call-owners` (also with an argument list). An entry can also name a function or class outside the project by its full name (`os.getenv`, `platform.*`, below). |
@@ -50,17 +50,17 @@ import-probes = "report"
 | `read-universe` | `[]` | `Class.attr` entries, or names of a project module ([below](#names-of-a-project-module-in-read-entries)): a reached read of one that `allow-reads` does not name is reported, once per read `Class.attr` or name, in every form `reads-targets` follows. |
 | `allow-reads` | `[]` | `Class.attr` reads, or names of a project module, the boundary allows, exempt from `read-targets` too. Needs `read-universe`. |
 | `allowed-callees` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `calls` violation. |
-| `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are allowed callees, and a scope function carrying one is not searched; see [Exempting decorators](governance.md#exempting-decorators). |
+| `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are allowed callees, and a scope function carrying one is not searched. See [Exempting decorators](governance.md#exempting-decorators). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`, as for `call-owners`: whether a reference handing a `call-targets` entry on (and a class statement naming one among its bases, and any other use of its value) counts for `calls`. |
 | `import-probes` | `"allow"` | `"allow"` or `"report"`: whether `reads-environment` also forbids an import probe, an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`. `"report"` without `reads-environment` is a configuration error. |
 | `include-overrides` | `false` | `true`: a `scopes` or `allowed-callees` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`, with the scopes nested in them. See [Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions). |
-| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain; the JSON output lists every site of a call or write report ([Output Formats](../output-formats.md#what-an-effect-boundary-cannot-judge)). |
+| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](../output-formats.md#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
-| `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity; see [Failing on a contract](index.md#failing-on-a-contract). |
-| `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract; see [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callees`, `allow-writes`, `allow-reads`, and `exempt-decorators` that allowed no effect the boundary forbids; see [Unused allowances](governance.md#unused-allowances). |
-| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allow-writes` and `allowed-callees` comes from a group with a reason; see [Reasons for allowances](governance.md#reasons-for-allowances). |
+| `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. See [Failing on a contract](index.md#failing-on-a-contract). |
+| `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callees`, `allow-writes`, `allow-reads`, and `exempt-decorators` that allowed no effect the boundary forbids. See [Unused allowances](governance.md#unused-allowances). |
+| `allowance-reasons` | `"optional"` | `"required"`: every entry of `allow-writes` and `allowed-callees` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
 
 | `forbid` token | Forbids |
 | -------------- | ------- |
@@ -80,7 +80,7 @@ such as a registry or a `ContextVar` that holds run state, as a `read-owners` ta
 ([Names of a module's namespace](ownership.md#names-of-a-modules-namespace)): `pkg.tables:REGISTRY`, and
 `pkg.tables:*` for every name of `pkg.tables`. A dotted entry without a glob
 (`pkg.tables.REGISTRY`) names the same when `pkg.tables` is a project module that binds the name
-and no project class matches `pkg.tables`; otherwise it is a `Class.attr` entry, and one naming
+and no project class matches `pkg.tables`. Otherwise it is a `Class.attr` entry, and one naming
 no class is an [entry that matches nothing](governance.md#entries-that-match-nothing) as before.
 
 ```toml
@@ -127,7 +127,7 @@ origin is not reported.
 `os.getenvb`, the functions of `platform` that describe the machine or the interpreter
 (`platform.system`, `platform.machine`, `platform.python_version`, ...),
 `importlib.util.find_spec`, `importlib.import_module`, `importlib.metadata.version`,
-`importlib.metadata.distribution`, `shutil.which`, and `sysconfig.get_config_var`; and these
+`importlib.metadata.distribution`, `shutil.which`, and `sysconfig.get_config_var`. It tags these
 reads: `os.environ`, `os.environb`, `os.name`, `sys.platform`, `sys.version`,
 `sys.version_info`, `sys.hexversion`, `sys.implementation`, and `sys.flags`. An entry set
 `excluded = true` (`[[tool.heki.ecosystem]]`, below) is never reported. A call on
@@ -140,9 +140,9 @@ environment unless the module they import is established to be the project's own
 - every text `name` may hold names a module of the project (`"pkg.config"`, a module constant,
   either of two such texts) that the import finds in the project, or starts with a package of
   the project and a dot (`f"pkg.parser.{name}"`, `"pkg.parser." + name`, `"pkg.%s" % name`)
-  under which it finds only modules of the project (below);
+  under which it finds only modules of the project (below).
 - a relative name (`".config"`, `f"..parser.{name}"`) is anchored at `package`: a text the code
-  fixes, or the module's own `__package__` or `__name__`;
+  fixes, or the module's own `__package__` or `__name__`.
 - the call is not inside a `try` with an `except` clause naming `ImportError` or
   `ModuleNotFoundError`: the code expects the import to fail.
 
@@ -155,7 +155,7 @@ import __path__`):
   `__path__ += ds`, `__path__ = __path__ + ds`, `__path__ = pkgutil.extend_path(__path__,
   __name__)`, also on `__import__("pkgutil")`, and `pkg_resources.declare_namespace`) leaves the
   package's own modules found first, but any other name under the package may be an installed
-  module;
+  module.
 - any other change (`__path__ = [d]`, `__path__.insert(0, d)`, a slice store, `del __path__`), or
   a use heki does not follow (the list handed to a function other than a builtin that only reads
   it and `pkgutil.iter_modules`, `walk_packages`, or `extend_path`, returned, or stored
@@ -188,7 +188,7 @@ method (`update`, `pop`, `setdefault`, `clear`, `popitem`, `|=`), or by a patch 
 (`monkeypatch.setenv`, `monkeypatch.delenv`, `monkeypatch.setitem(os.environ, ...)`,
 `mock.patch.dict(os.environ, ...)`). A copy (`os.environ.copy()`, `{**os.environ, "K": v}`)
 passed to a child process as `env=` writes nothing. `allowed-callees` names the callees that
-may set the environment (a project function outside the scopes, or `os.putenv` itself); a
+may set the environment (a project function outside the scopes, or `os.putenv` itself). A
 function the scopes select is checked itself, whatever `allowed-callees` says. One report per
 scope function names the first write it reaches and counts every one.
 
@@ -255,7 +255,7 @@ module whose code holds the lambdas and the calls, passed to the parameter `when
 module the call is (in a display, a module constant, a function). `PassSpec` itself may be
 defined in another module.
 `PassSpec` is named as the module names it (`PassSpec`, `specs.PassSpec`) or by its full dotted
-name, and the call names it directly; a lambda bound to a local first counts when the call passes
+name, and the call names it directly. A lambda bound to a local first counts when the call passes
 that local. The parentheses tell this form from `MODULE:VALUE:<lambda>`, so no entry of that
 form changes meaning. Other lambdas of the call (`run` below) are not in the scope:
 
@@ -285,7 +285,7 @@ PASSES = (
 Every parameter of a lambda passed to a parameter of a project callable annotated `Callable[[A, B],
 R]` takes its class from the annotation by position, scope or not: a module function's parameter,
 a dataclass or `NamedTuple` field (as the generated constructor binds it, a subclass's annotation
-of a field winning), and an `__init__` parameter; `X | None` and `Optional[X]` count as `X`, and
+of a field winning), and an `__init__` parameter. `X | None` and `Optional[X]` count as `X`, and
 `Callable[..., R]` types nothing. A lambda that its function also calls, returns, or passes on
 elsewhere keeps a class only where every use gives it the same one. `self-type`, when set, types
 the first parameter instead.
@@ -294,10 +294,10 @@ the first parameter instead.
 annotation that gives them none, such as the type variables of a generic class
 (`Callable[[P, S], bool]` in a `PassSpec(Generic[P, S])`). Each entry is a class or protocol, as
 the lambdas' module names it or by its full dotted name, or `MODULE.GLOB`, every class the module
-`MODULE` declares whose name the glob matches (`pkg.state.*`, `pkg.state.*State`); `_` or `""`
+`MODULE` declares whose name the glob matches (`pkg.state.*`, `pkg.state.*State`). `_` or `""`
 leaves its position as it is. A parameter is typed as an annotation of that class, or of the union
-of the classes a pattern matches, would type it, so the read, call, and write rules see through it;
-a pattern of more than eight classes types nothing, as such a union does. The entries win over the
+of the classes a pattern matches, would type it, so the read, call, and write rules see through it.
+A pattern of more than eight classes types nothing, as such a union does. The entries win over the
 annotation, and `self-type = "Parser"` is the same as `lambda-parameters = ["Parser"]` (setting
 both is a configuration error, as is the key on a boundary without a lambda scope, or an entry
 naming no class of the lambdas' module):
@@ -321,7 +321,7 @@ EXPLICIT = (PassSpec[Parser, State]("explicit", run_pass, when=lambda self, _: b
 
 A call through a subscripted project class (`PassSpec[Parser, State](...)`) passes its lambdas to
 the class as `PassSpec(...)` does, unless the project defines the subscript (a `__class_getitem__`
-of the class, or a metaclass), which may return another class; a subscript of anything else
+of the class, or a metaclass), which may return another class. A subscript of anything else
 (`HANDLERS[kind](...)`) calls an item, which names no callable.
 
 ## `path-boundaries`
@@ -348,7 +348,7 @@ or below a root: `__file__`, module constants (also imported ones), locals, `/`,
 | `scopes` | `[]` | the functions checked (dotted patterns, as for `effect-boundaries`) |
 | `exempt-scopes` | `[]` | the functions of `scopes` that are not checked |
 | `forbid` | `[]` | the operations reported: `read`, `copy`, `list` |
-| `sanitizers` | `[]` | project functions whose result may be read or copied, though it names a file below a root; listing it is reported |
+| `sanitizers` | `[]` | project functions whose result may be read or copied, though it names a file below a root. Listing it is reported |
 | `unresolved` | `"ignore"` | `"report"`: also report a call on a path heki cannot place (a parameter, another call's result, a path relative to the working directory) |
 | `message` | none | the help of every report |
 | `fail` | `false` | as for the other contracts ([below](index.md#failing-on-a-contract)) |

@@ -22,8 +22,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
+pub mod environment_rows;
 pub mod sqlite;
 pub mod stubs;
+pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use stubs::{
     OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSignature,
     StubSource, StubTable, TypeOrigin,
@@ -1824,6 +1826,10 @@ pub struct EffectiveEcosystemKb {
     pub case_classes: BTreeSet<String>,
     pub case_flags: BTreeSet<String>,
     pub digest: String,
+    /// The rows of the Python environment library types are read from
+    /// (`[tool.heki.library-types]`), `None` when the project reads none.
+    #[serde(skip)]
+    pub environment: Option<std::sync::Arc<dyn EnvironmentRows>>,
 }
 
 impl EffectiveEcosystemKb {
@@ -1906,6 +1912,7 @@ impl EffectiveEcosystemKb {
             case_classes,
             case_flags,
             digest,
+            environment: None,
         }
     }
 

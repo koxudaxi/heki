@@ -4,6 +4,7 @@
 use crate::check::warn_each;
 use crate::{EnvironmentArgs, LibraryTypesShowArgs, OutputFormat};
 use anyhow::Result;
+use heki_effect::library_types::view::{Stopped, stopped};
 use heki_env::environment::{self, Choices, Environment, Selection, Step};
 use heki_kb::EffectiveEcosystemKb;
 use heki_rules::project::{FileError, Project, ProjectEnv, ProjectOptions};
@@ -115,11 +116,12 @@ fn describe(
 /// namespaces heki's catalog registers are never read from an environment, also through their
 /// stub packages, and the declarations of a namespace heki bundles stubs for replace them.
 fn standing(kb: &EffectiveEcosystemKb, name: &str) -> Option<String> {
-    if heki_env::is_stdlib_module(name) {
-        return Some("stopped: a standard-library name".to_owned());
-    }
-    if kb.is_opaque_to_layer3(name) {
-        return Some("stopped: registered in heki's catalog".to_owned());
+    if let Some(stop) = stopped(kb, name) {
+        let why = match stop {
+            Stopped::Stdlib => "stopped: a standard-library name",
+            Stopped::Catalog => "stopped: registered in heki's catalog",
+        };
+        return Some(why.to_owned());
     }
     let bundled = (kb.stubs().bundled().iter()).find(|source| source.namespace == name)?;
     Some(format!(
