@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{# The home page: the page with a title and an empty URL (the 404 page has no title). #}
+
+{% block htmltitle %}
+  {% if page.title and not page.url %}
+    <title>heki: Python static checker for side effects, mutations, and contracts</title>
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock %}
+
+{% block extrahead %}
+  {{ super() }}
+  {% if page.title and not page.url %}
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "heki",
+        "applicationCategory": "DeveloperApplication",
+        "programmingLanguage": "Python",
+        "url": "https://heki.koxudaxi.dev/",
+        "codeRepository": "https://github.com/koxudaxi/heki"
+      }
+    </script>
+  {% endif %}
+{% endblock %}

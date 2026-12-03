@@ -5,6 +5,7 @@ site_url = "https://heki.koxudaxi.dev"
 repo_name = "koxudaxi/heki"
 repo_url = "https://github.com/koxudaxi/heki"
 extra_css = ["stylesheets/heki.css"]
+exclude_docs = "overrides/"
 
 nav = [
   { "Overview" = "index.md" },
@@ -43,6 +44,7 @@ nav = [
 ]
 
 [project.theme]
+custom_dir = "docs/overrides"
 logo = "assets/heki-icon.png"
 favicon = "assets/favicon.png"
 features = [
