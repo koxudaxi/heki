@@ -1934,3 +1934,70 @@ fn mut112_a_change_only_another_subclass_makes_is_not_made_through_an_unrelated_
         ]
     );
 }
+
+/// A base method that hands two parameters to calls on `self` is summarized once for every
+/// receiver. `First` changes only the first parameter, `Second` only the second, and the base
+/// method changes the first one itself through a plain helper, so the first parameter is changed
+/// whatever the receiver is and the second only by a `Second`.
+const RUNNERS: &str = r#"class Runner:
+    def run(self, a, b):
+        self.hook_a(a)
+        self.hook_b(b)
+        self.touch(a)
+
+    def hook_a(self, a):
+        pass
+
+    def hook_b(self, b):
+        pass
+
+    def touch(self, a):
+        a.append(1)
+
+
+class First(Runner):
+    def hook_a(self, a):
+        a.append(2)
+
+
+class Second(Runner):
+    def hook_b(self, b):
+        b["seen"] = True
+
+
+def with_base(runner: Runner, a=None, b=None):
+    a = a or []
+    b = b or {}
+    return runner.run(a, b)
+
+
+def with_first(runner: First, a=None, b=None):
+    a = a or []
+    b = b or {}
+    return runner.run(a, b)
+
+
+def with_second(runner: Second, a=None, b=None):
+    a = a or []
+    b = b or {}
+    return runner.run(a, b)
+"#;
+
+#[test]
+fn mut112_a_change_made_whatever_the_receiver_is_leaves_the_other_changes_conditional() {
+    let p = Project::new("mut112_two_parameter_overrides");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/runners.py", RUNNERS);
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    let path = "pkg/runners.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(path, 30, "with_base", "a"),
+            d(path, 30, "with_base", "b"),
+            d(path, 36, "with_first", "a"),
+            d(path, 42, "with_second", "a"),
+            d(path, 42, "with_second", "b"),
+        ]
+    );
+}

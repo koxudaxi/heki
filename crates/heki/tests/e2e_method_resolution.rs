@@ -1686,6 +1686,71 @@ fn an_effect_through_self_and_a_plain_call_runs_for_every_receiver() {
     assert_eq!(hops, [(42, 14), (43, 19)], "{diags:#?}");
 }
 
+/// An object of a class deriving from both of two classes that implement the call a helper makes
+/// on `self` may run either implementation, so the helper's effect reaches it by both chains.
+/// The report shows the shorter one.
+const TWO_PROVIDERS: &str = r#"import time
+
+
+class Pipeline:
+    def run(self):
+        return self.step()
+
+    def step(self):
+        return 1
+
+
+class Behind(Pipeline):
+    def step(self):
+        return self.wait()
+
+    def wait(self):
+        time.sleep(1)
+
+
+class Direct(Pipeline):
+    def step(self):
+        time.sleep(1)
+
+
+class Both(Direct, Behind):
+    pass
+
+
+async def on_both():
+    Both().run()  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn an_object_of_a_class_deriving_from_two_providers_reaches_the_shorter_chain() {
+    check_marks(
+        "two_providers",
+        &[("pkg/steps.py", TWO_PROVIDERS)],
+        &["EFF101"],
+    );
+    let p = Project::new("two_providers_chains");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/steps.py", TWO_PROVIDERS);
+    let (_, stdout, _) = p.check(&["--select", "EFF101", "--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    // `(line, call)` of each hop: `Pipeline.run` calls `Direct.step`, which calls `time.sleep`.
+    let hops: Vec<(u64, &str)> = diags[0]["related"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["line"].as_u64().unwrap(), r["message"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        hops,
+        [
+            (30, "`on_both` calls `pkg.steps.Pipeline.run`"),
+            (6, "`Pipeline.run` calls `pkg.steps.Direct.step`"),
+            (22, "`Direct.step` calls `time.sleep`"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// A helper calling a method on its parameter runs a subclass's override only when the argument
 /// may be an instance of the subclass: an object the caller constructs by calling the class by
 /// name (directly, through a copy, through its module) is exactly that class, and so is the
