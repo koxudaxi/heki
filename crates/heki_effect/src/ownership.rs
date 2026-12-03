@@ -13,8 +13,10 @@
 mod slots;
 pub use slots::{SlotRead, Slots};
 
+use crate::guards::{NeedAtCall, need_at_call};
 use crate::readonly::{self, COPY_METHODS, SLICE_COPYING_TYPES};
 use crate::resolver::Callee;
+use crate::{BoundCallee, CallSite, InputGuard};
 use heki_ast::Span;
 use heki_ir::{Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
@@ -102,6 +104,21 @@ pub struct ReturnOrigins {
     /// once (local).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<LocalOrigins>,
+    /// The returned values grouped by the tests of parameters themselves that hold where each
+    /// is returned ([`ReturnWay`]), when a group has such a test: a call whose arguments decide
+    /// a test of a way against it does not get what that way returns ([`Self::at_call`]).
+    /// Together they return what [`Self::returned`] does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways: Vec<ReturnWay>,
+}
+
+/// The values a function returns where the tests `needs` of its parameters hold
+/// ([`ReturnOrigins::ways`]), and what they may be (propagation adds what the project calls in
+/// `origins.results` return).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ReturnWay {
+    pub needs: Vec<InputGuard>,
+    pub origins: LocalOrigins,
 }
 
 /// The facts of a function that returns nothing `MUT112` knows of.
@@ -117,11 +134,29 @@ pub(crate) static NO_RETURN_ORIGINS: ReturnOrigins = ReturnOrigins {
         nodes: Vec::new(),
     },
     nodes: Vec::new(),
+    ways: Vec::new(),
 };
 
 impl ReturnOrigins {
     pub fn is_empty(&self) -> bool {
         self.returned.is_empty() && self.nodes.is_empty()
+    }
+
+    /// What the object the function returns may be at the call at `site` binding `bc`: what the
+    /// ways the call's arguments do not decide against return ([`guards::need_at_call`]). A test
+    /// the call cannot decide leaves its way taken.
+    pub fn at_call(&self, site: &CallSite, bc: &BoundCallee) -> Origins {
+        let taken = |w: &&ReturnWay| {
+            (w.needs.iter()).all(|n| !matches!(need_at_call(n, site, bc), NeedAtCall::Fails))
+        };
+        if self.ways.iter().all(|w| taken(&w)) {
+            return self.returned.known;
+        }
+        let mut out = Origins::default();
+        for w in self.ways.iter().filter(taken) {
+            out.join(w.origins.known);
+        }
+        out
     }
 }
 

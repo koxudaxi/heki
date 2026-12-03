@@ -715,14 +715,13 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         let site = call.site?;
         let mut out: Option<Own> = None;
         let mut add = |o: &Own| out = Some(out.as_ref().map_or_else(|| o.clone(), |a| a.join(o)));
+        // What each callee returns at this call: its arguments may rule out some returns.
+        let mut at_call: FxHashMap<&FuncKey, ownership::Origins> = FxHashMap::default();
         for bc in site.project_callees() {
-            let r = self
-                .u
-                .cx
-                .index
-                .summary(&bc.callee)
-                .map(|s| s.return_origin_facts().returned.known)
-                .unwrap_or_default();
+            let summary = self.u.cx.index.summary(&bc.callee);
+            let r =
+                (summary.map(|s| s.return_origin_facts().at_call(site, bc))).unwrap_or_default();
+            at_call.entry(&bc.callee).or_default().join(r);
             if r.new {
                 add(&Own::new_at(inst.span, false));
             }
@@ -732,12 +731,12 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 )));
             }
         }
-        for (_, s, pos, var) in call.bound_arguments(self.u.cx) {
+        for (key, _, pos, var) in call.bound_arguments(self.u.cx) {
             let Some(o) = self.own.get(&var).filter(|_| pos < 64) else {
                 continue;
             };
             let bit = 1u64 << pos;
-            let returned = s.return_origin_facts().returned.known;
+            let returned = at_call[key];
             if returned.params & bit != 0 {
                 add(o);
             }

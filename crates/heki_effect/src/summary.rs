@@ -88,6 +88,12 @@ const MIN_KEPT_PAIRS: usize = 4096;
 /// above a floor: a function past it returns objects of unknown origin.
 const ORIGIN_STEPS_PER_SOURCE_BYTE: usize = 1;
 const MIN_ORIGIN_STEPS: usize = 4096;
+/// The values an origin walk starts from ([`ownership::origins_of`]).
+type OriginRoots = Vec<(VarId, ownership::Part)>;
+
+/// The most groups of returned values by the tests of parameters holding where they are
+/// returned that a function keeps ([`ReturnOrigins::ways`]).
+const MAX_RETURN_WAYS: usize = 8;
 
 /// Execution effects `EFF101` treats as blocking the event loop.
 pub const BLOCKING_EFFECTS: &[ExecEffectKind] = ExecEffectKind::BLOCKING;
@@ -696,6 +702,9 @@ fn rebase_origin_nodes(summary: &mut EffectSummary, sites: &mut [CallSite], offs
         for o in &mut facts.nodes {
             shift(&mut o.nodes);
         }
+        for w in &mut facts.ways {
+            shift(&mut w.origins.nodes);
+        }
     }
     let args = sites
         .iter_mut()
@@ -850,6 +859,8 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         facts.returned.results.extend(other.returned.results);
         facts.returned.nodes.extend(other.returned.nodes);
         facts.nodes.extend(other.nodes);
+        // The ways of one definition leave out what the other returns.
+        facts.ways.clear();
     }
     into.unresolved_write_sites
         .extend(other.unresolved_write_sites);
@@ -5502,6 +5513,66 @@ impl<'a> Extractor<'a> {
             .collect()
     }
 
+    /// The values the function returns (`returned`, each with its block) grouped by the tests of
+    /// parameters themselves that hold where each is returned ([`ReturnOrigins::ways`]): a
+    /// returned phi (through copies) is each value its live edges bring, under the tests holding
+    /// in the edge's source block, through any number of phis, each value from each block once.
+    /// Empty unless the values fall into more than one group and one group has a test; a group
+    /// past [`crate::MAX_GIVEN_TESTS`] tests has none, and past [`MAX_RETURN_WAYS`] groups, or
+    /// past the walk's budget, there are no ways.
+    fn returned_by_tests(
+        &self,
+        returned: &[(VarId, BlockId)],
+        phis: &FxHashMap<VarId, (BlockId, &PhiNode)>,
+    ) -> Vec<(Vec<InputGuard>, OriginRoots)> {
+        let live = &self.live;
+        let phi_of = |v: VarId| phis.get(&self.shape.copy_root(v));
+        let mut values: Vec<(VarId, BlockId)> = Vec::new();
+        let walked = heki_ir::walk::reach(
+            &Budget::of_function("summary::returned_by_tests", self.f),
+            returned.iter().copied(),
+            |(v, _), next| {
+                if let Some((block, phi)) = phi_of(v) {
+                    next.extend(
+                        (phi.incoming.iter())
+                            .filter(|(from, _)| live.edge(*from, *block))
+                            .map(|(from, w)| (*w, *from)),
+                    );
+                }
+            },
+            |(v, at)| {
+                if phi_of(v).is_some() {
+                    return heki_ir::walk::Visit::<()>::Expand;
+                }
+                values.push((v, at));
+                heki_ir::walk::Visit::Prune
+            },
+        );
+        if walked.is_open() || values.len() < 2 {
+            return Vec::new();
+        }
+        let cx = self.guard_inputs();
+        let mut groups: BTreeMap<Vec<InputGuard>, OriginRoots> = BTreeMap::new();
+        for (v, at) in values {
+            let mut needs: Vec<InputGuard> = (self.guards.facts_at(&cx, at).into_iter())
+                .filter(|g| g.subject.attr.is_none())
+                .collect();
+            needs.sort();
+            needs.dedup();
+            if needs.len() > crate::MAX_GIVEN_TESTS {
+                needs.clear();
+            }
+            groups
+                .entry(needs)
+                .or_default()
+                .push((v, ownership::Part::Object));
+        }
+        if groups.len() < 2 || groups.len() > MAX_RETURN_WAYS {
+            return Vec::new();
+        }
+        groups.into_iter().collect()
+    }
+
     /// `MUT112`: what the object the function returns may be and the project calls whose results
     /// it may be ([`EffectSummary::return_origins`]), and what each argument of those calls may
     /// be, in turn through the calls whose results the arguments may be ([`ArgOrigin::origins`]:
@@ -5521,17 +5592,17 @@ impl<'a> Extractor<'a> {
                     },
                     ..LocalOrigins::default()
                 },
-                nodes: Vec::new(),
+                ..ReturnOrigins::default()
             }));
             return;
         }
         let live = &self.live;
-        let returned: Vec<VarId> = f
+        let returned: Vec<(VarId, BlockId)> = f
             .blocks
             .iter()
             .filter(|b| live.block(b.id))
             .filter_map(|b| match b.terminator {
-                Terminator::Return(Some(v)) => Some(v),
+                Terminator::Return(Some(v)) => Some((v, b.id)),
                 _ => None,
             })
             .collect();
@@ -5611,7 +5682,7 @@ impl<'a> Extractor<'a> {
         };
         let roots: Vec<(VarId, ownership::Part)> = returned
             .iter()
-            .map(|v| (*v, ownership::Part::Object))
+            .map(|(v, _)| (*v, ownership::Part::Object))
             .collect();
         let returns = origins(&roots, &mut nodes);
         // The arguments of the project calls whose results the function may return, and in
@@ -5657,9 +5728,20 @@ impl<'a> Extractor<'a> {
             queue.extend(o.results.iter().map(|r| r.span));
             nodes.set(id, o);
         }
+        // Each way walks values the walks above took, and meets the phis and calls they met: at
+        // most `MAX_RETURN_WAYS` times their steps, within their budget.
+        let ways: Vec<ownership::ReturnWay> = self
+            .returned_by_tests(&returned, &phis)
+            .into_iter()
+            .map(|(needs, roots)| ownership::ReturnWay {
+                needs,
+                origins: origins(&roots, &mut nodes),
+            })
+            .collect();
         let facts = ReturnOrigins {
             returned: returns,
             nodes: nodes.into_origins(),
+            ways,
         };
         self.summary.return_origins = (!facts.is_empty()).then(|| Box::new(facts));
         for (site, ci, slot, o) in args {
@@ -11188,7 +11270,7 @@ impl<'a> Extractor<'a> {
         let occurrence_of = |e: &ExecEffectKind| match flagged {
             Some((off, param)) if !off.contains(e) => {
                 let mut needs_flag = occurrence.clone();
-                needs_flag.inputs.insert(crate::InputGuard {
+                needs_flag.inputs.insert(InputGuard {
                     subject: GuardSubject { param, attr: None },
                     test: crate::GuardTest::Truthy,
                     holds: true,
@@ -11515,8 +11597,8 @@ impl<'a> Extractor<'a> {
         entry: &heki_kb::EcosystemEntry,
         passed: Passed<'_>,
         effects: &BTreeSet<ExecEffectKind>,
-    ) -> Vec<(ExecEffectKind, crate::InputGuard)> {
-        let guard = |param, test| crate::InputGuard {
+    ) -> Vec<(ExecEffectKind, InputGuard)> {
+        let guard = |param, test| InputGuard {
             subject: GuardSubject { param, attr: None },
             test: crate::GuardTest::Value(Box::new(test)),
             holds: true,

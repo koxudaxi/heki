@@ -46,7 +46,13 @@ function that returns its argument on one path and a new object on another makes
 result both when the caller passes borrowed state, also when that state is what another call
 returns (`identity(identity(shared))`), and one returning an attribute it caches makes its
 call's result borrowed. Only the returns a run can reach count: a `return` after a
-`while True:` loop that no `break` leaves, or under `if False:`, returns nothing.
+`while True:` loop that no `break` leaves, or under `if False:`, returns nothing. Nor do the
+returns behind a test of a parameter that the call's argument decides against: a constant
+(`convert(data, ensure_copy=True)`, also through a local variable), the literal default of a
+parameter the call leaves out, or the class the caller types the argument with decides `if p:`,
+`if not p:`, `p is None`, `isinstance(p, C)`, and `and` / `or` chains of them, for a `return` or
+for the value a conditional expression or an `if` gives the returned variable. An argument heki
+cannot tell leaves every return.
 
 A change is an item assignment or deletion, a container method (`append`, `extend`, `update`,
 `setdefault`, `pop`, ...), an in-place operator on a `list`, `dict`, `set`, or `bytearray`, or a
@@ -126,9 +132,11 @@ def collect(name: str, scopes: list[str] | None = None) -> list[str]:
 
 ## Known limitations
 - The paths are not told apart by the tests on them: a value that an `if v is SENTINEL: return`
-  excludes, or a callee that returns its argument only when it is not a container, still counts,
-  and so does a callee's borrowed return that a constant argument rules out
-  (`convert(data, ensure_copy=True)` where `convert` returns `data` itself only without it).
+  excludes, or a callee that returns its argument only when it is not a container, still counts.
+  A call rules out a callee's return only by a constant, a literal default, or the class it
+  types the argument with: a wrapper handing its own parameter on (`return convert(data, copy)`)
+  returns both for its callers whatever they pass, and an `isinstance` test of a parameter the
+  caller passes on is not decided by the parameter's annotation.
 - A new object that a function gets from a project call and stores on its argument before
   returning it (`state = runtime.state = make_state()`) still counts as new for its callers,
   which change the argument's state.

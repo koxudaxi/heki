@@ -783,6 +783,11 @@ const OWN_PREPARE_SAME: &str =
 const OWN_WRAP: &str = "from pkg.own_prepare import prepare\n\n\ndef prepare_twice(config):\n    return prepare(config)\n";
 const OWN_WRAP_NESTED: &str = "from pkg.own_prepare import prepare\n\n\ndef prepare_twice(config):\n    return prepare(prepare(config))\n";
 const OWN_USE: &str = "from pkg.own_wrap import prepare_twice\n\n\ndef configure(config):\n    cfg = prepare_twice(config)\n    cfg[\"debug\"] = True\n    return cfg\n";
+const OWN_PICK: &str =
+    "def pick(items, fresh=False):\n    if fresh:\n        return []\n    return items\n";
+const OWN_PICK_UNTESTED: &str =
+    "def pick(items, fresh=False):\n    if items:\n        return items\n    return []\n";
+const OWN_PICK_USE: &str = "from pkg.own_pick import pick\n\n\ndef add(items):\n    out = pick(items, fresh=True)\n    out.append(1)\n    return out\n";
 const OWN_BASE: &str =
     "class Box:\n    def __init__(self, items=None):\n        self.items = items or []\n";
 const OWN_SUB: &str = "from pkg.own_base import Box\n\n\nclass Bag(Box):\n    def order(self):\n        return sorted(self.items)\n";
@@ -1375,6 +1380,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/own_use.py", OWN_USE),
         ("pkg/own_base.py", OWN_BASE),
         ("pkg/own_sub.py", OWN_SUB),
+        ("pkg/own_pick.py", OWN_PICK),
+        ("pkg/own_pick_use.py", OWN_PICK_USE),
         ("pkg/lock_pool.py", LOCK_POOL),
         ("pkg/lock_use.py", LOCK_USE),
         ("pkg/fan_read.py", FAN_READ),
@@ -7726,7 +7733,8 @@ fn steps_hash_writers() -> Vec<Step> {
 
 /// `MUT112`: what a function returns reaches its callers through a wrapper in another module
 /// (`EffectSummary::return_origins`), also when the wrapper hands it a call's result
-/// (`ReturnOrigins::returned`), and a store in `self.<attr>` follows the in-place changes
+/// (`ReturnOrigins::returned`), a call's constant argument rules out the returns a test of the
+/// parameter keeps from it (`ReturnOrigins::ways`), and a store in `self.<attr>` follows the in-place changes
 /// that the methods of its class family make in other modules (`heki_rules::family_readers`).
 fn steps_mut112() -> Vec<Step> {
     vec![
@@ -7773,6 +7781,18 @@ fn steps_mut112() -> Vec<Step> {
             ],
         )
         .absent(&[("pkg/own_use.py", "MUT112")]),
+        // The callee returns a new object or its argument either way; only the test choosing
+        // between them changes (`ReturnOrigins::ways`).
+        Step::new(
+            "the callee in another module stops testing the parameter the call passes a constant for",
+            vec![save("pkg/own_pick.py", OWN_PICK_UNTESTED)],
+        )
+        .present(&[("pkg/own_pick_use.py", "MUT112")]),
+        Step::new(
+            "the callee tests the parameter again",
+            vec![save("pkg/own_pick.py", OWN_PICK)],
+        )
+        .absent(&[("pkg/own_pick_use.py", "MUT112")]),
         Step::new(
             "a subclass method in another module starts sorting the stored list in place",
             vec![save("pkg/own_sub.py", OWN_SUB_SORTING)],
