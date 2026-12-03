@@ -22,6 +22,7 @@ use heki_effect::{
     container_mutator, initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::HekiConfig;
+use heki_env::flags;
 use heki_env::modes::{
     ATTRIBUTION, FRESH_OBJECTS, IMPORT_PROBES, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
     UNLISTED_ATTRIBUTES, UNLISTED_DICT_KEYS, UNRESOLVED,
@@ -1717,7 +1718,7 @@ impl<'a, 'c> Overrides<'a, 'c> {
         cx: &'a CheckContext<'c>,
         all: &'a [ContractClass],
     ) -> Self {
-        if include == Some(true) {
+        if include.unwrap_or(flags::INCLUDE_OVERRIDES) {
             Self::Listed(cx, all)
         } else {
             Self::Off
@@ -1726,7 +1727,7 @@ impl<'a, 'c> Overrides<'a, 'c> {
 
     /// [`Self::ByBases`] when `include-overrides` is `true`.
     pub(crate) fn by_bases(include: Option<bool>) -> Self {
-        if include == Some(true) {
+        if include.unwrap_or(flags::INCLUDE_OVERRIDES) {
             Self::ByBases
         } else {
             Self::Off
@@ -3478,7 +3479,7 @@ pub(crate) fn named_protocols(
     (patterns, subclasses): (&[String], Option<bool>),
     context: &'static str,
 ) -> Result<Vec<FxHashSet<String>>, RuleConfigError> {
-    let subclasses = Subclasses::of(subclasses);
+    let subclasses = Subclasses::of(subclasses, flags::PROTOCOL_SUBCLASSES);
     (patterns.iter())
         .map(|p| {
             let pattern = DottedPattern::new(p, context)?;

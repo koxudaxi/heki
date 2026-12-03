@@ -106,6 +106,7 @@ fn describe_defaults_tables(schema: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flags;
     use crate::schema::tables;
     use std::collections::BTreeSet;
 
@@ -200,6 +201,39 @@ mod tests {
             stale.is_empty(),
             "NO_DEFAULT lists keys that have one: {stale:?}"
         );
+    }
+
+    /// The keys the check reads unset as one of two, with the value it reads and the number of
+    /// tables (each contract kind, and its defaults table) and `[lint]` that take them.
+    const READ_UNSET: &[(&str, bool, usize)] = &[
+        ("protocol-subclasses", flags::PROTOCOL_SUBCLASSES, 6),
+        ("subclasses", flags::SUBCLASSES, 2),
+        ("include-overrides", flags::INCLUDE_OVERRIDES, 10),
+        ("relax-async-in-tests", flags::RELAX_ASYNC_IN_TESTS, 1),
+        ("relax-slowdown-in-tests", flags::RELAX_SLOWDOWN_IN_TESTS, 1),
+    ];
+
+    #[test]
+    fn a_key_read_unset_has_the_value_read_as_its_default_in_every_table_that_has_it() {
+        let schema = config_schema("config-1", "test");
+        for (key, read, count) in READ_UNSET {
+            let tables_with_key: Vec<_> = (tables().iter())
+                .filter(|t| {
+                    t.keys
+                        .as_ref()
+                        .is_some_and(|k| k.iter().any(|name| name == key))
+                })
+                .collect();
+            assert_eq!(tables_with_key.len(), *count, "{key}");
+            for table in tables_with_key {
+                assert_eq!(
+                    table_at(&schema, table.path)["properties"][key]["default"],
+                    Value::Bool(*read),
+                    "`{}.{key}`",
+                    table.path
+                );
+            }
+        }
     }
 
     #[test]

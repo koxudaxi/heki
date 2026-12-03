@@ -4,6 +4,7 @@ mod config_schema;
 mod declared;
 mod defaults;
 pub mod environment;
+pub mod flags;
 mod fold;
 pub mod glob;
 mod markers;
@@ -143,12 +144,12 @@ pub struct LintConfig {
     pub per_file_ignores: BTreeMap<String, Vec<String>>,
     /// `EFF101` / `EFF105` / `EFF106` context relaxation for test code (`test_*.py` and `*_test.py` files, `conftest.py`, and files under
     /// `tests/`). Defaults to `true`; set `false` to check test files (e.g. rule fixtures).
-    #[schemars(extend("default" = true))]
+    #[schemars(extend("default" = flags::RELAX_ASYNC_IN_TESTS))]
     pub relax_async_in_tests: Option<bool>,
     /// Whether the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the
     /// `OPT` rules) skip test code, found as `relax-async-in-tests` finds it. Defaults to `true`;
     /// set `false` to report slower code in tests too.
-    #[schemars(extend("default" = true))]
+    #[schemars(extend("default" = flags::RELAX_SLOWDOWN_IN_TESTS))]
     pub relax_slowdown_in_tests: Option<bool>,
     /// Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`,
     /// as the exact ones do. Defaults to `false`.
@@ -482,7 +483,7 @@ pub struct WriteOwnerRule {
     pub allowed_protocols: Vec<String>,
     /// `false`: an `allowed-protocols` pattern names the protocols it matches only, not their
     /// subprotocols; `true` (default) covers them.
-    #[schemars(extend("default" = true))]
+    #[schemars(extend("default" = flags::PROTOCOL_SUBCLASSES))]
     pub protocol_subclasses: Option<bool>,
     /// `"report"`: also report (`MUT201`) a constant key written through the namespace of an
     /// object of a target's class (`obj.__dict__[KEY] = v`, `vars(obj)`) that no target of any
@@ -505,7 +506,7 @@ pub struct WriteOwnerRule {
     /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
-    #[schemars(extend("default" = false))]
+    #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
     pub include_overrides: Option<bool>,
     /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
@@ -572,12 +573,12 @@ pub struct ReadOwnerRule {
     /// declares the attribute is allowed.
     pub allowed_protocols: Vec<String>,
     /// Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.
-    #[schemars(extend("default" = true))]
+    #[schemars(extend("default" = flags::PROTOCOL_SUBCLASSES))]
     pub protocol_subclasses: Option<bool>,
     /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
-    #[schemars(extend("default" = false))]
+    #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
     pub include_overrides: Option<bool>,
     /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
@@ -636,7 +637,7 @@ pub struct CallOwnerRule {
     /// `false`: a class target names the class itself (constructing a subclass is no call of
     /// it); `true` (default) covers its subclasses. `Class.method` targets cover the method's
     /// overrides either way.
-    #[schemars(extend("default" = true))]
+    #[schemars(extend("default" = flags::SUBCLASSES))]
     pub subclasses: Option<bool>,
     /// `"calls"`: a reference to a target that hands it on to be called later (`[decide]`,
     /// `return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of
@@ -661,12 +662,12 @@ pub struct CallOwnerRule {
     /// declares the method is allowed.
     pub allowed_protocols: Vec<String>,
     /// Whether `allowed-protocols` covers subprotocols, as for `WriteOwnerRule`.
-    #[schemars(extend("default" = true))]
+    #[schemars(extend("default" = flags::PROTOCOL_SUBCLASSES))]
     pub protocol_subclasses: Option<bool>,
     /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
-    #[schemars(extend("default" = false))]
+    #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
     pub include_overrides: Option<bool>,
     /// `true`: the reports of this contract make `heki check` fail (exit code 1) whatever their
     /// tier and severity, apart from the ones a baseline or a suppression hides; `false`
@@ -959,7 +960,7 @@ pub struct EffectBoundaryRule {
     /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
-    #[schemars(extend("default" = false))]
+    #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
     pub include_overrides: Option<bool>,
     /// The help of every `EFF201` report of this contract.
     pub message: Option<String>,
@@ -1081,7 +1082,7 @@ pub struct InvalidationRule {
     /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.
-    #[schemars(extend("default" = false))]
+    #[schemars(extend("default" = flags::INCLUDE_OVERRIDES))]
     pub include_overrides: Option<bool>,
     /// The help of every `MUT208` report of this contract.
     pub message: Option<String>,
