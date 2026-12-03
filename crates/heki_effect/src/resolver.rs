@@ -173,6 +173,64 @@ const ENUM_MIXINS: &[(&str, &str)] = &[
 /// CHA fan-out limit: more candidates than this leave the call unresolved (`unknown_calls`).
 pub const CHA_CANDIDATE_LIMIT: usize = 8;
 
+/// Builtin classes whose instances are instances of no other class heki can name besides their
+/// builtin bases (`bool` of `int`): a parameter declared with one takes no other class
+/// ([`ProjectDecls::takes_declared`]).
+const CONCRETE_BUILTINS: &[&str] = &[
+    "builtins.bool",
+    "builtins.bytearray",
+    "builtins.bytes",
+    "builtins.complex",
+    "builtins.dict",
+    "builtins.float",
+    "builtins.frozenset",
+    "builtins.int",
+    "builtins.list",
+    "builtins.set",
+    "builtins.str",
+    "builtins.tuple",
+];
+
+/// `(given, taken)`: an argument of the class `given` that a parameter declared with the class
+/// `taken` takes, though `given` does not derive from it (the numeric promotions, `bool` as an
+/// `int`, and the buffers a type checker takes as `bytes`).
+const NUMERIC_PROMOTIONS: &[(&str, &str)] = &[
+    ("builtins.bool", "builtins.complex"),
+    ("builtins.bool", "builtins.float"),
+    ("builtins.bool", "builtins.int"),
+    ("builtins.bytearray", "builtins.bytes"),
+    ("builtins.float", "builtins.complex"),
+    ("builtins.int", "builtins.complex"),
+    ("builtins.int", "builtins.float"),
+    ("builtins.memoryview", "builtins.bytes"),
+];
+
+/// The container ABCs of `collections.abc` and `typing`: an instance of one may be of any
+/// class, so a parameter declared with a class of [`CONCRETE_BUILTINS`] or a project class does
+/// not take every instance of it.
+const ABSTRACT_CONTAINERS: &[&str] = &[
+    "collections.abc.Collection",
+    "collections.abc.Container",
+    "collections.abc.Iterable",
+    "collections.abc.Iterator",
+    "collections.abc.Mapping",
+    "collections.abc.MutableMapping",
+    "collections.abc.MutableSequence",
+    "collections.abc.MutableSet",
+    "collections.abc.Sequence",
+    "collections.abc.Set",
+    "typing.AbstractSet",
+    "typing.Collection",
+    "typing.Container",
+    "typing.Iterable",
+    "typing.Iterator",
+    "typing.Mapping",
+    "typing.MutableMapping",
+    "typing.MutableSequence",
+    "typing.MutableSet",
+    "typing.Sequence",
+];
+
 /// The classes whose implementations [`ProjectDecls::instance_targets_complete`] checks at most:
 /// a receiver class with more subclasses than this has no complete set of targets.
 pub const DISPATCH_CLASS_LIMIT: usize = 64;
@@ -1894,7 +1952,25 @@ pub struct SparseDecls {
     /// function's items sorted, each once.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub called_items: Box<[FunctionItems]>,
+    /// The classes the annotations of the parameters of the module's methods name, of the
+    /// definitions [`ModuleDecls::functions`] keeps, for the methods with a parameter annotated
+    /// with classes, sorted by qualname ([`ProjectDecls::protocol_implementations`] compares a
+    /// protocol's methods with a candidate's).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub method_param_classes: Box<[ParamClasses]>,
 }
+
+/// The classes the annotations of one method's parameters name, by parameter position (the
+/// receiver first): one class, or the members of a union without `None`; none for a parameter
+/// without such an annotation ([`SparseDecls::method_param_classes`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamClasses {
+    pub qualname: Box<str>,
+    pub params: DeclaredClasses,
+}
+
+/// By parameter position, the classes a parameter's annotation names ([`ParamClasses`]).
+pub type DeclaredClasses = Box<[Box<[Box<str>]>]>;
 
 /// The items one function calls of its parameters ([`SparseDecls::called_items`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2424,6 +2500,17 @@ impl ModuleDecls {
         if !all.is_empty() {
             self.sparse.get_or_insert_with(Box::default).called_items = all;
         }
+    }
+
+    /// The classes the annotations of the parameters of the method `qualname` name
+    /// ([`SparseDecls::method_param_classes`]); `None` when none is annotated with classes.
+    pub(crate) fn param_classes(&self, qualname: &str) -> Option<&DeclaredClasses> {
+        let all = self
+            .sparse
+            .as_deref()
+            .map_or(&[][..], |s| &s.method_param_classes);
+        let at = all.binary_search_by(|m| (*m.qualname).cmp(qualname)).ok()?;
+        Some(&all[at].params)
     }
 
     /// Add `found` to [`SparseDecls::callable_annotations`], keeping them sorted.
@@ -4729,10 +4816,13 @@ impl ProjectDecls {
                 out.insert(p.clone(), unlisted);
                 continue;
             }
+            // A class naming the protocol as a base implements it whatever its methods take.
             let satisfies = |c: &str| {
                 members
                     .get(c)
                     .is_some_and(|m| required.iter().all(|n| m.contains(n)))
+                    && (self.mro(c).iter().any(|b| b == p)
+                        || required.iter().all(|n| self.takes_protocol_calls(p, c, n)))
             };
             // The implementers that no other implementer the code sees covers. Production code
             // sees no test class, so a production class under a test base that implements the
@@ -4758,6 +4848,89 @@ impl ProjectDecls {
             out.insert(p.clone(), entry);
         }
         out
+    }
+
+    /// Whether the member `name` of the class `class` can take every call the member `name` of
+    /// the project protocol `protocol` is declared to take, when both are methods: it takes as
+    /// many positions (or `*args`), needs no more of them, needs a keyword-only argument only
+    /// where the protocol's method does too, and each of its parameters declared with classes
+    /// takes every class the protocol's parameter at that position is declared with
+    /// ([`Self::takes_declared`]). Anything else, or a definition whose parameters may not be
+    /// those it binds, is taken to.
+    fn takes_protocol_calls(&self, protocol: &str, class: &str, name: &str) -> bool {
+        let method = |class: &str| {
+            let key = self.mro_method(class, name)?;
+            let decl = self.function_decl(&key)?;
+            Some((key, decl))
+        };
+        let (Some((declared, d)), Some((own, o))) = (method(protocol), method(class)) else {
+            return true;
+        };
+        let plain = |f: &FunctionDecl| {
+            f.is_method
+                && f.called_as_defined
+                && !(f.is_staticmethod || f.is_classmethod || f.is_property)
+                && !(f.definitions_differ || f.overloaded)
+        };
+        if !plain(d) || !plain(o) {
+            return true;
+        }
+        let positions =
+            o.has_varargs || (!d.has_varargs && o.positional_params >= d.positional_params);
+        let required = o.required_positional <= d.required_positional
+            && (o.required_keyword_only == 0 || d.required_keyword_only != 0);
+        if !(positions && required) {
+            return false;
+        }
+        let (Some(given), Some(taken)) = (
+            self.method_param_classes(&declared),
+            self.method_param_classes(&own),
+        ) else {
+            return true;
+        };
+        let shared = usize::from(d.positional_params.min(o.positional_params));
+        (1..shared).all(|i| match (given.get(i), taken.get(i)) {
+            (Some(given), Some(taken)) if !given.is_empty() && !taken.is_empty() => given
+                .iter()
+                .all(|g| taken.iter().any(|t| self.takes_declared(t, g))),
+            _ => true,
+        })
+    }
+
+    /// [`ModuleDecls::param_classes`] of the project function `key`.
+    fn method_param_classes(&self, key: &FuncKey) -> Option<&DeclaredClasses> {
+        self.modules.get(&key.module)?.param_classes(&key.qualname)
+    }
+
+    /// Whether a parameter declared with the class `taken` may take an argument declared with the
+    /// class `given`: `false` only when heki knows every instance of `given` is no instance of
+    /// `taken`. `taken` is then a builtin class of [`CONCRETE_BUILTINS`] or a project class that is
+    /// not a protocol, `given` is not `taken`, does not derive from it and does not promote to it
+    /// ([`NUMERIC_PROMOTIONS`]), and is `object`, a builtin class of [`CONCRETE_BUILTINS`], an ABC
+    /// of [`ABSTRACT_CONTAINERS`], or a project class with no base outside the project (one may
+    /// derive from `taken`).
+    fn takes_declared(&self, taken: &str, given: &str) -> bool {
+        let (taken, given) = (self.canonical(taken), self.canonical(given));
+        let decided_taker = CONCRETE_BUILTINS.contains(&taken.as_str())
+            || (self.is_project_class(&taken) && !self.is_protocol(&taken));
+        if taken == given
+            || !decided_taker
+            || NUMERIC_PROMOTIONS.contains(&(given.as_str(), taken.as_str()))
+        {
+            return true;
+        }
+        if given == "builtins.object"
+            || CONCRETE_BUILTINS.contains(&given.as_str())
+            || ABSTRACT_CONTAINERS.contains(&given.as_str())
+        {
+            return false;
+        }
+        if !self.is_project_class(&given) {
+            return true;
+        }
+        let mro = self.mro(&given);
+        let outside = |b: &String| !self.is_project_class(b) && b != "builtins.object";
+        mro.contains(&taken) || mro.iter().any(outside)
     }
 
     /// The project classes implementing the project protocol `class` structurally whose
@@ -10100,6 +10273,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         .collect();
     // The `Callable[[A, B], R]` parameters of the last definition of each name, as its decl.
     let mut callable_params: BTreeMap<&str, Vec<CallableAnnotation>> = BTreeMap::new();
+    // The classes the parameters of the last definition of each method are annotated with.
+    let mut param_classes: BTreeMap<&str, Option<DeclaredClasses>> = BTreeMap::new();
     for f in &input.ir.functions {
         if !is_summarized_function(f) {
             continue;
@@ -10183,8 +10358,24 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         };
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
         callable_params.insert(&f.qualname, callable_params_of(f, &decls));
+        if f.owner_class_qualname.is_some() {
+            param_classes.insert(&f.qualname, param_classes_of(f, &decls));
+        }
     }
     decls.add_callable_annotations(callable_params.into_values().flatten());
+    let param_classes: Box<[ParamClasses]> = (param_classes.into_iter())
+        .filter_map(|(qualname, params)| {
+            let params = params?;
+            let qualname = qualname.into();
+            Some(ParamClasses { qualname, params })
+        })
+        .collect();
+    if !param_classes.is_empty() {
+        decls
+            .sparse
+            .get_or_insert_with(Box::default)
+            .method_param_classes = param_classes;
+    }
     handed::record(input.ir, &mut decls, &captured_params);
     readonly_metadata(input, &mut decls);
     decls.small_globals = input.ir.constants.displays.clone();
@@ -12304,6 +12495,24 @@ fn callable_params_of(f: &IrFunction, decls: &ModuleDecls) -> Vec<CallableAnnota
 }
 
 /// `FunctionDecl::readonly_params` and `FunctionDecl::mutable_params` of `f`.
+/// [`SparseDecls::method_param_classes`] of the method `f`: `None` when no parameter is annotated
+/// with classes. A variadic parameter's annotation names the class of each item it takes, not of
+/// a position, so it names none here.
+fn param_classes_of(f: &IrFunction, decls: &ModuleDecls) -> Option<DeclaredClasses> {
+    let classes = |p: &heki_ir::ParamInfo| -> Box<[Box<str>]> {
+        let ty = (p.annotation.as_deref())
+            .filter(|_| !p.is_vararg && !p.is_kwarg)
+            .and_then(|a| decls.resolve_annotation_ty(a));
+        match ty {
+            Some(Ty::Inst(obj)) => Box::new([obj.class.as_str().into()]),
+            Some(Ty::Union(objs)) => objs.iter().map(|o| o.class.as_str().into()).collect(),
+            _ => Box::default(),
+        }
+    };
+    let params: DeclaredClasses = f.params.iter().map(classes).collect();
+    params.iter().any(|p| !p.is_empty()).then_some(params)
+}
+
 fn param_accesses(f: &IrFunction, decls: &ModuleDecls) -> (u64, u64) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let (mut readonly, mut mutable) = (0, 0);

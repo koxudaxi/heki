@@ -5390,6 +5390,9 @@ const CAND_CALLS: &str = "from pkg.cand_model import Step\n\n\ndef run(step: Ste
 /// while its parameters can bind it, so the caller's boundary report comes and goes as the
 /// implementation gains or loses parameters, and stays while the module defines the method a
 /// second time, on another path, with other parameters (`FunctionDecl::definitions_differ`).
+/// A class implements the protocol only while its method takes what the protocol's method is
+/// declared to take (`SparseDecls::method_param_classes`), so the report also comes and goes
+/// with the implementation's annotation.
 fn steps_call_candidates() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-switch\"\nscopes = [\"pkg.cand_calls\"]\nforbid = [\"writes-targets\"]\nwrite-targets = [\"Switch.on\"]\n"
@@ -5420,6 +5423,16 @@ fn steps_call_candidates() -> Vec<Step> {
         Step::new(
             "the implementation takes the one argument the call passes",
             vec![save("pkg/cand_client.py", &client(&execute("state")))],
+        )
+        .reported("pkg/cand_calls.py", &[(5, "EFF201")]),
+        Step::new(
+            "it declares a list where the protocol's method takes a dict",
+            vec![save("pkg/cand_client.py", &client(&execute("state: list")))],
+        )
+        .reported("pkg/cand_calls.py", &[]),
+        Step::new(
+            "it declares a dict, as the protocol's method does",
+            vec![save("pkg/cand_client.py", &client(&execute("state: dict")))],
         )
         .reported("pkg/cand_calls.py", &[(5, "EFF201")]),
         Step::new(

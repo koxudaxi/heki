@@ -202,7 +202,7 @@ the comprehension, when the comprehension's body runs. A generator expression ru
 it advances, so an unadvanced generator binds nothing. A nested scope that rebinds the variable with
 `nonlocal` makes its type unknown. A value typed with a project `Protocol` is
 an instance of the protocol and of the project classes that implement it structurally (having
-every member it defines; at most eight, counting a class and not its subclasses; for code outside
+every member it defines, with methods that take what its methods are declared to take; at most eight, counting a class and not its subclasses; for code outside
 test modules, a class of a test module does not count), also when it
 is handed to a helper that does not type it: a target on the protocol and one on an
 implementation both cover its writes. An
