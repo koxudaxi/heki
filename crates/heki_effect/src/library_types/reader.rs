@@ -116,7 +116,7 @@ pub fn stdlib_rows(stdlib: &Path) -> Result<Read, String> {
     let stubs = Stubs::new(modules.iter().collect());
     let table = Table::new(&stubs);
     Ok(Read {
-        rows: table.rows(),
+        rows: table.rows(|_| true),
         notes,
     })
 }
@@ -124,47 +124,24 @@ pub fn stdlib_rows(stdlib: &Path) -> Result<Read, String> {
 /// The rows of the bundled namespaces, each `(namespace, distribution)` read from
 /// `stubs/<distribution>/` beside the standard library at `stubs/../stdlib` (typeshed's layout),
 /// as `kb/ecosystem/typeshed_thirdparty.tsv` holds them past its `D` rows: each namespace's in
-/// the order given. A standard-library class keeps the spelling the standard library's rows
-/// use, also where a library re-exports it, so those rows answer for its members.
+/// the order given.
 pub fn bundled_rows(stubs_dir: &Path, bundled: &[(&str, &str)]) -> Result<Read, String> {
     let stdlib_dir = stubs_dir
         .parent()
         .map_or_else(|| PathBuf::from("stdlib"), |p| p.join("stdlib"));
     let mut notes = Vec::new();
     let stdlib_parsed = read_stdlib(&stdlib_dir, &mut notes)?;
-    let mut third_parsed = Vec::new();
-    let mut third_names = HashSet::new();
-    for (namespace, distribution) in bundled {
-        let root = stubs_dir.join(distribution);
-        let found = module_files(&root, |name| top_level(name) == *namespace);
-        third_names.extend(found.iter().map(|(name, ..)| name.clone()));
-        third_parsed.extend(parse_all(found, &mut notes));
-    }
+    let (third_parsed, found) = read_namespaces(stubs_dir, bundled, &mut notes);
     let stdlib_modules = collect_all(&stdlib_parsed);
     let third_modules = collect_all(&third_parsed);
-    let stdlib = Stubs::new(stdlib_modules.iter().collect());
-    let stdlib_names = canonical_names(&stdlib);
-    // A library module replaces a standard-library module of its name in its place, also one
-    // that did not parse or read: the standard library's rows do not describe it.
-    let mut combined: Vec<&Module<'_>> = stdlib_modules.iter().collect();
-    for module in &third_modules {
-        match combined.iter().position(|m| m.name == module.name) {
-            Some(at) => combined[at] = module,
-            None => combined.push(module),
-        }
-    }
-    let read: HashSet<&str> = third_modules.iter().map(|m| m.name.as_str()).collect();
-    combined.retain(|m| read.contains(m.name.as_str()) || !third_names.contains(&m.name));
-    let stubs = Stubs::new(combined);
-    let mut table = Table::new(&stubs);
-    let spellings: Vec<String> = table.canonical.keys().cloned().collect();
-    for spelling in spellings {
-        let definition = stubs.definition(&spelling);
-        if let Some(name) = stdlib_names.get(&definition) {
-            table.canonical.insert(spelling, name.clone());
-        }
-    }
-    let rows = table.rows();
+    let stdlib: Vec<&Module<'_>> = stdlib_modules.iter().collect();
+    let stdlib_names = canonical_names(&Stubs::new(stdlib.clone()));
+    let bundled_key = |key: &str| {
+        bundled
+            .iter()
+            .any(|(namespace, _)| top_level(key) == *namespace)
+    };
+    let rows = rows_against(&stdlib, &third_modules, &found, &stdlib_names, bundled_key);
     let mut grouped = Vec::new();
     for (namespace, _) in bundled {
         grouped.extend(
@@ -177,6 +154,92 @@ pub fn bundled_rows(stubs_dir: &Path, bundled: &[(&str, &str)]) -> Result<Read, 
         rows: grouped,
         notes,
     })
+}
+
+/// [`bundled_rows`] without typeshed's `stdlib/`, as a library's stubs are read at run time:
+/// each namespace is read on its own, and the names its stubs take from the standard library
+/// and from the other bundled namespaces resolve through the skeletons heki embeds
+/// (`kb/ecosystem/typeshed_skeletons.tsv`).
+pub fn bundled_rows_on_skeletons(stubs_dir: &Path, bundled: &[(&str, &str)]) -> Read {
+    let skeletons = read_skeletons(heki_kb::stubs::skeletons());
+    let modules: Vec<Module<'_>> = skeletons.iter().map(Skeleton::module).collect();
+    let bundled_key = |key: &str| {
+        bundled
+            .iter()
+            .any(|(namespace, _)| top_level(key) == *namespace)
+    };
+    let stdlib: Vec<&Module<'_>> = modules.iter().filter(|m| !bundled_key(&m.name)).collect();
+    let stdlib_names = canonical_names(&Stubs::new(stdlib));
+    let mut read = Read::default();
+    for &(namespace, distribution) in bundled {
+        let in_namespace = |key: &str| top_level(key) == namespace;
+        let (parsed, found) =
+            read_namespaces(stubs_dir, &[(namespace, distribution)], &mut read.notes);
+        let own = collect_all(&parsed);
+        let background: Vec<&Module<'_>> =
+            modules.iter().filter(|m| !in_namespace(&m.name)).collect();
+        let rows = rows_against(&background, &own, &found, &stdlib_names, in_namespace);
+        read.rows.extend(rows);
+    }
+    read
+}
+
+/// The modules of each `(namespace, distribution)` under `stubs/<distribution>/`, parsed, and
+/// the names of every module found there, also of those that did not parse or read.
+fn read_namespaces(
+    stubs_dir: &Path,
+    bundled: &[(&str, &str)],
+    notes: &mut Vec<String>,
+) -> (Vec<Parsed>, HashSet<String>) {
+    let mut parsed = Vec::new();
+    let mut found = HashSet::new();
+    for (namespace, distribution) in bundled {
+        let files = module_files(&stubs_dir.join(distribution), |name| {
+            top_level(name) == *namespace
+        });
+        found.extend(files.iter().map(|(name, ..)| name.clone()));
+        parsed.extend(parse_all(files, notes));
+    }
+    (parsed, found)
+}
+
+/// The rows of the modules `read` against the modules of `background`, those whose key `keep`
+/// takes. A module of `read`, or one `found` names that did not parse or read, replaces the
+/// `background` module of its name in its place: that module's rows do not describe it. A
+/// standard-library class keeps the spelling the standard library's rows use (`stdlib_names`),
+/// also where a library re-exports it, so those rows answer for its members.
+fn rows_against(
+    background: &[&Module<'_>],
+    read: &[Module<'_>],
+    found: &HashSet<String>,
+    stdlib_names: &HashMap<String, String>,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut combined: Vec<&Module<'_>> = background.to_vec();
+    let mut at: HashMap<&str, usize> = (combined.iter().enumerate())
+        .map(|(i, m)| (m.name.as_str(), i))
+        .collect();
+    for module in read {
+        match at.get(module.name.as_str()) {
+            Some(&i) => combined[i] = module,
+            None => {
+                at.insert(&module.name, combined.len());
+                combined.push(module);
+            }
+        }
+    }
+    let names: HashSet<&str> = read.iter().map(|m| m.name.as_str()).collect();
+    combined.retain(|m| names.contains(m.name.as_str()) || !found.contains(&m.name));
+    let stubs = Stubs::new(combined);
+    let mut table = Table::new(&stubs);
+    let spellings: Vec<String> = table.canonical.keys().cloned().collect();
+    for spelling in spellings {
+        let definition = stubs.definition(&spelling);
+        if let Some(name) = stdlib_names.get(&definition) {
+            table.canonical.insert(spelling, name.clone());
+        }
+    }
+    table.rows(keep)
 }
 
 fn top_level(name: &str) -> &str {
@@ -310,6 +373,105 @@ fn parse_all(found: Vec<(String, PathBuf, bool)>, notes: &mut Vec<String>) -> Ve
         }
     }
     parsed
+}
+
+/// One module of the embedded skeletons (`scripts/build_typeshed_kb.py` gives the grammar), its
+/// expressions parsed.
+#[derive(Default)]
+struct Skeleton {
+    name: String,
+    bindings: HashMap<String, String>,
+    exported: HashSet<String>,
+    all_names: Option<HashSet<String>>,
+    star_from: Vec<String>,
+    classes: Vec<(String, Vec<Expr>)>,
+    functions: Vec<String>,
+    variables: Vec<String>,
+    typevars: HashSet<String>,
+    aliases: Vec<(String, Expr)>,
+}
+
+impl Skeleton {
+    /// The module as [`collect`] gives it from its stub file, without what only the module's own
+    /// rows read: function definitions, annotations and class members.
+    fn module(&self) -> Module<'_> {
+        Module {
+            name: self.name.clone(),
+            // Only relative imports read it, and the skeleton's bindings are absolute.
+            is_package: false,
+            bindings: self.bindings.clone(),
+            exported: self.exported.clone(),
+            all_names: self.all_names.clone(),
+            star_from: self.star_from.clone(),
+            classes: (self.classes.iter())
+                .map(|(name, bases)| {
+                    let info = ClassInfo {
+                        module: self.name.clone(),
+                        name: name.clone(),
+                        bases: bases.iter().collect(),
+                        methods: HashMap::new(),
+                        attributes: HashMap::new(),
+                    };
+                    (name.clone(), info)
+                })
+                .collect(),
+            functions: (self.functions.iter())
+                .map(|name| (name.clone(), Vec::new()))
+                .collect(),
+            aliases: (self.aliases.iter())
+                .map(|(name, value)| (name.clone(), value))
+                .collect(),
+            typevars: self.typevars.clone(),
+            variables: (self.variables.iter())
+                .map(|name| (name.clone(), Vec::new()))
+                .collect(),
+        }
+    }
+}
+
+fn read_skeletons(text: &str) -> Vec<Skeleton> {
+    // The header's comment lines come before the first module.
+    (text.split("\nM\t").skip(1)).map(read_skeleton).collect()
+}
+
+/// A module's section of the skeletons: its name, then its rows.
+fn read_skeleton(section: &str) -> Skeleton {
+    let (name, rows) = section.split_once('\n').unwrap_or((section, ""));
+    let mut skeleton = Skeleton {
+        name: name.to_owned(),
+        ..Skeleton::default()
+    };
+    for row in rows.lines() {
+        let mut fields = row.split('\t');
+        let kind = fields.next().unwrap_or("");
+        match kind {
+            "I" => {
+                let parts: Vec<&str> = fields.collect();
+                for [name, target] in parts.as_chunks::<2>().0 {
+                    (skeleton.bindings).insert((*name).to_owned(), (*target).to_owned());
+                }
+            }
+            "E" => skeleton.exported.extend(fields.map(str::to_owned)),
+            "L" => skeleton.all_names = Some(fields.map(str::to_owned).collect()),
+            "S" => skeleton.star_from.extend(fields.map(str::to_owned)),
+            "K" => {
+                let class = fields.next().unwrap_or("").to_owned();
+                let bases = fields.filter_map(heki_ast::parse_expression).collect();
+                skeleton.classes.push((class, bases));
+            }
+            "F" => skeleton.functions.extend(fields.map(str::to_owned)),
+            "V" => skeleton.variables.extend(fields.map(str::to_owned)),
+            "T" => skeleton.typevars.extend(fields.map(str::to_owned)),
+            // `Y <name> <value>`, the grammar's last kind.
+            _ => {
+                let alias = fields.next().unwrap_or("").to_owned();
+                if let Some(value) = fields.next().and_then(heki_ast::parse_expression) {
+                    skeleton.aliases.push((alias, value));
+                }
+            }
+        }
+    }
+    skeleton
 }
 
 /// A function definition, with how a call reaches it: `f` a module function, `m` a method,
@@ -1289,19 +1451,25 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
         alts
     }
 
-    fn rows(&self) -> Vec<String> {
+    /// The rows whose key (the name in their second field) `keep` takes, sorted.
+    fn rows(&self, keep: impl Fn(&str) -> bool) -> Vec<String> {
         let mut out = BTreeSet::new();
         for (spelling, target) in &self.canonical {
-            if spelling != target {
+            if spelling != target && keep(spelling) {
                 out.insert(format!("A\t{spelling}\t{target}"));
             }
         }
         for (alias, target) in aliases_of_functions_and_variables(self.stubs) {
-            out.insert(format!("A\t{alias}\t{target}"));
+            if keep(&alias) {
+                out.insert(format!("A\t{alias}\t{target}"));
+            }
         }
         let convert = self.converter();
         for (fqn, info) in &self.stubs.classes {
             let name = self.canonical.get(fqn).unwrap_or(fqn);
+            if !keep(name) {
+                continue;
+            }
             if let Some(mro) = self.mro(fqn)
                 && !mro.is_empty()
             {
@@ -1348,6 +1516,9 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
             }
         }
         for (fqn, defs) in &self.stubs.functions {
+            if !keep(fqn) {
+                continue;
+            }
             if let Some(parameters) = positional_parameters(defs) {
                 out.insert(format!("P\t{fqn}\t{}", parameters.join("\t")));
             }
@@ -1361,6 +1532,9 @@ impl<'t, 'm, 'a> Table<'t, 'm, 'a> {
             }
         }
         for (fqn, annotations) in &self.stubs.variables {
+            if !keep(fqn) {
+                continue;
+            }
             let module = self
                 .stubs
                 .module(fqn.rsplit_once('.').map_or("", |(m, _)| m));

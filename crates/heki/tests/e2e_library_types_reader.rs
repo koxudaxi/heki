@@ -338,3 +338,112 @@ fn a_package_shadows_a_module_file_of_its_name() {
     );
     assert!(rows.iter().all(|r| !r.contains("pkg.new")), "{rows:?}");
 }
+
+const SIX: &str = "\
+import uuid
+from collections.abc import Iterator
+from typing import AnyStr, Generic, NotInTyping
+from _typeshed import Incomplete, StrPath
+from dateutil.tz import tzutc
+
+class Box(Generic[AnyStr]):
+    def get(self) -> AnyStr: ...
+
+class Id(uuid.UUID): ...
+class Ints(list[int]): ...
+
+def path() -> StrPath: ...
+def numbers() -> Iterator[int]: ...
+def unknown() -> Incomplete: ...
+def missing() -> NotInTyping: ...
+def zone() -> tzutc: ...
+";
+
+/// The library's own names of a type variable and a class, shadowing the standard library's.
+const SIX_LOCAL: &str = "\
+from typing import TypeVar
+
+AnyStr = TypeVar(\"AnyStr\")
+
+class StrPath: ...
+
+def path() -> StrPath: ...
+def same(x: AnyStr) -> AnyStr: ...
+";
+
+/// `--skeletons` reads each bundled namespace on its own with no `stdlib/` beside it: the
+/// names its stubs take from the standard library resolve through the embedded skeletons as
+/// they do with typeshed's `stdlib/` beside (`tests/library_types/differential.py` compares
+/// the two modes on typeshed): a type variable, a type alias, a re-export through a star
+/// import, a class with no `C` row of its own (`uuid.UUID`), the bases past a builtin class,
+/// and a star import of a standard-library module.
+#[test]
+fn a_namespace_read_alone_resolves_the_standard_library_through_the_skeletons() {
+    let p = Project::new("reader_skeletons");
+    p.write("stubs/six/six/__init__.pyi", SIX)
+        .write("stubs/six/six/local.pyi", SIX_LOCAL)
+        .write("stubs/six/six/moves/queue.pyi", "from queue import *\n")
+        .write("stubs/six/six/broken.pyi", "def broken(:\n");
+    let (code, out, err) = p.heki(&["dump-library-types", "stubs", "--skeletons"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("six/broken.pyi: syntax error") && err.contains("no rows for `six.broken`"),
+        "{err}"
+    );
+    let rows: Vec<String> = out.lines().map(str::to_owned).collect();
+    assert_eq!(
+        rows_of(&rows, "six.Box"),
+        ["F\tsix.Box.get\tm\t~0", "P\tsix.Box.get\tm"]
+    );
+    assert_eq!(rows_of(&rows, "six.Id"), ["C\tsix.Id\tuuid.UUID"]);
+    assert_eq!(
+        rows_of(&rows, "six.Ints"),
+        [
+            "C\tsix.Ints\tbuiltins.list[builtins.int]\ttyping.MutableSequence[builtins.int]\t\
+          typing.Sequence[builtins.int]\ttyping.Reversible[builtins.int]\t\
+          typing.Iterable[builtins.int]\ttyping.Collection[builtins.int]\ttyping.Container[?]"
+        ]
+    );
+    for row in [
+        "F\tsix.path\tf\tbuiltins.str|os.PathLike[builtins.str]",
+        "F\tsix.numbers\tf\ttyping.Iterator[builtins.int]",
+        "A\tsix.moves.queue.Queue\tqueue.Queue",
+        "F\tsix.local.path\tf\tsix.local.StrPath",
+        "P\tsix.local.same\tf\tx",
+    ] {
+        assert!(rows.contains(&row.to_owned()), "{row}\n{out}");
+    }
+    // `Incomplete` is open, `NotInTyping` names nothing, and the library's own `AnyStr` is the
+    // function's type variable: no result.
+    for function in ["six.unknown", "six.missing", "six.local.same"] {
+        let result = format!("F\t{function}\t");
+        assert!(
+            rows.iter().all(|r| !r.starts_with(&result)),
+            "{function}\n{out}"
+        );
+    }
+    assert!(rows_of(&rows, "six.broken").is_empty(), "{out}");
+}
+
+/// A namespace read alone takes another bundled namespace from that namespace's embedded
+/// skeleton, never from the files read in the same run: each namespace's rows depend only on
+/// its own files and on the embedded rows of what it names.
+#[test]
+fn a_namespace_read_alone_takes_another_namespace_from_its_skeleton() {
+    let p = Project::new("reader_skeletons_other_namespace");
+    p.write("stubs/six/six/__init__.pyi", SIX).write(
+        "stubs/python-dateutil/dateutil/tz/__init__.pyi",
+        "class tzutc(int): ...\n",
+    );
+    let (code, out, err) = p.heki(&["dump-library-types", "stubs", "--skeletons"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let rows: Vec<String> = out.lines().map(str::to_owned).collect();
+    assert_eq!(
+        rows_of(&rows, "dateutil"),
+        ["C\tdateutil.tz.tzutc\tbuiltins.int"]
+    );
+    assert!(
+        rows.contains(&"F\tsix.zone\tf\tdateutil.tz.tz.tzutc".to_owned()),
+        "{out}"
+    );
+}
