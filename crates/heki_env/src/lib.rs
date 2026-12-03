@@ -697,7 +697,9 @@ pub struct ImportsConfig {
 /// lambda of the module, `MODULE:VALUE:<lambda>`, the lambdas nested in the tuple, list, set, and
 /// dict displays of the value a module-level assignment binds to `VALUE`,
 /// `MODULE:CALLABLE(PARAM)`, every function the calls of the callable `CALLABLE` in the module pass
-/// to its parameter `PARAM`, or `MODULE:CALLABLE(PARAM)<lambda>`, the lambdas among them.
+/// to its parameter `PARAM`, or `MODULE:CALLABLE(PARAM)<lambda>`, the lambdas among them. A row
+/// filter, `MODULE:CALLABLE(PARAM, KEY="GLOB")`, keeps the calls that pass `KEY` a string constant
+/// the glob matches ([`RowFilter`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LambdaScope {
     pub module: String,
@@ -713,12 +715,36 @@ pub struct PassedTo {
     pub param: String,
     /// The entry ends in `<lambda>`: only the lambdas passed there.
     pub lambdas_only: bool,
+    pub filter: Option<RowFilter>,
+}
+
+/// `KEY="GLOB"` of a call-argument scope: the calls whose argument for the parameter `KEY` (by
+/// keyword or at its position) is a string constant the glob matches. A call passing `KEY` no
+/// constant is not kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowFilter {
+    pub key: String,
+    pub glob: glob::AnyGlob,
+}
+
+/// The string constants one call passes, by the parameter each binds; only the parameters a
+/// row filter names are kept.
+pub type CallConstants = BTreeMap<String, String>;
+
+impl PassedTo {
+    /// Whether the scope keeps a call passing `constants`: always without a row filter.
+    pub fn keeps(&self, constants: &CallConstants) -> bool {
+        self.filter.as_ref().is_none_or(|filter| {
+            (constants.get(&filter.key)).is_some_and(|text| filter.glob.is_match(text))
+        })
+    }
 }
 
 impl LambdaScope {
     /// The entry's scope, when it ends in `:<lambda>`, `)<lambda>`, or `)`: `Some(None)` when
     /// what comes before is no dotted module name, optionally followed by `:` and a name, or by
-    /// `:`, a dotted name, and a name in parentheses.
+    /// `:`, a dotted name, and in parentheses a name, optionally followed by `, KEY="GLOB"`
+    /// with a name and a glob.
     pub fn parse(entry: &str) -> Option<Option<Self>> {
         let name = |s: &str| {
             s.chars()
@@ -731,7 +757,11 @@ impl LambdaScope {
             .or_else(|| entry.strip_suffix(')').map(|rest| (rest, false)));
         if let Some((rest, lambdas_only)) = passed {
             let parsed = rest.split_once(':').and_then(|(module, call)| {
-                let (callable, param) = call.split_once('(')?;
+                let (callable, arguments) = call.split_once('(')?;
+                let (param, filter) = match arguments.split_once(',') {
+                    Some((param, filter)) => (param, Some(RowFilter::parse(filter.trim())?)),
+                    None => (arguments, None),
+                };
                 (dotted(module) && dotted(callable) && name(param)).then(|| Self {
                     module: module.to_owned(),
                     holder: None,
@@ -739,6 +769,7 @@ impl LambdaScope {
                         callable: callable.to_owned(),
                         param: param.to_owned(),
                         lambdas_only,
+                        filter,
                     }),
                 })
             });
@@ -758,6 +789,24 @@ impl LambdaScope {
     }
 }
 
+impl RowFilter {
+    /// `KEY="GLOB"`: `None` unless `KEY` is a name and the glob compiles.
+    fn parse(text: &str) -> Option<Self> {
+        let (key, quoted) = text.split_once('=')?;
+        let glob = (quoted.strip_prefix('"')?.strip_suffix('"')).filter(|g| !g.contains('"'))?;
+        let key = key.trim_end();
+        let is_name = key
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+            && key.chars().all(|c| c.is_alphanumeric() || c == '_');
+        Some(Self {
+            key: is_name.then(|| key.to_owned())?,
+            glob: glob::AnyGlob::new(glob).ok()?,
+        })
+    }
+}
+
 /// `[[tool.heki.effect-boundaries]]` contract for `EFF201`: effects that must not be reached,
 /// directly or through calls, from the functions of `scopes`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -767,9 +816,6 @@ pub struct EffectBoundaryRule {
     /// Modules, classes, or functions (dotted patterns) whose functions are checked, lambdas, and
     /// the functions calls pass ([`LambdaScope`]).
     pub scopes: Vec<String>,
-    /// The class of the first parameter of the lambdas the lambda scopes select (`self` of
-    /// `lambda self, _: ...`), as their module names it or by its full dotted name.
-    pub self_type: Option<String>,
     /// The classes of the parameters of the lambdas the lambda scopes select, by position: a
     /// class or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,
     /// any class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position
@@ -847,17 +893,6 @@ pub struct EffectBoundaryRule {
     /// `source`), when the table holds entries of several origins: reports point there instead
     /// of at the entry. Metadata only.
     pub entry_sources: BTreeMap<String, String>,
-}
-
-impl EffectBoundaryRule {
-    /// The classes the boundary gives the parameters of its lambdas, by position:
-    /// `lambda-parameters`, or `self-type` as its first entry.
-    pub fn lambda_parameter_entries(&self) -> Vec<String> {
-        match &self.self_type {
-            Some(class) if self.lambda_parameters.is_empty() => vec![class.clone()],
-            _ => self.lambda_parameters.clone(),
-        }
-    }
 }
 
 /// `[[tool.heki.path-boundaries]]` contract for `EFF202` (experimental): the functions of `scopes`
@@ -2034,7 +2069,6 @@ import-probes = "report"
             EffectBoundaryRule {
                 name: "pure-render".into(),
                 scopes: vec!["*.render".into()],
-                self_type: None,
                 lambda_parameters: Vec::new(),
                 forbid: vec![
                     "writes-targets".into(),

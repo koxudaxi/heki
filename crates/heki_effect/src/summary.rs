@@ -50,7 +50,7 @@ use crate::{
     TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite,
     UnresolvedWriteSite, WriteKind,
 };
-use crate::{ArgumentValues, ClassOwner, UnboundCall};
+use crate::{ArgumentValues, ClassOwner, PassedFunctions, UnboundCall};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
 use heki_ir::{
@@ -242,7 +242,7 @@ fn passed_function_arguments(
     if !selects {
         return Vec::new();
     }
-    let mut arguments = crate::lambdas::passed_arguments(input.ir, cx.project, cx.module, true);
+    let mut arguments = crate::lambdas::passed_arguments(cx, true);
     arguments.retain(|a| a.lambda.is_none());
     arguments
 }
@@ -268,13 +268,29 @@ fn extract_module(
         ..FileSummary::default()
     };
     let lambda_scopes = contracts.map_or(&[][..], |c| c.lambda_scopes());
+    // The constants of a call that the row filters read: a configuration without filters keeps
+    // none.
+    let filter_keys: BTreeSet<&str> = (lambda_scopes.iter())
+        .filter_map(|(scope, _)| scope.passed_to.as_ref()?.filter.as_ref())
+        .map(|filter| filter.key.as_str())
+        .collect();
+    let filtered = |constants: &heki_env::CallConstants| -> heki_env::CallConstants {
+        (constants.iter())
+            .filter(|(key, _)| filter_keys.contains(key.as_str()))
+            .map(|(key, text)| (key.clone(), text.clone()))
+            .collect()
+    };
     if !lambda_scopes.is_empty() {
-        let held = crate::lambdas::held_lambdas(input.ir, Some((cx.project, cx.module)));
+        let held = crate::lambdas::held_lambdas(&cx);
         cx.lambda_params = crate::lambdas::lambda_param_types(&cx, &held, lambda_scopes);
-        let parameters: BTreeSet<String> = (held.iter())
-            .flat_map(|l| &l.passed)
-            .map(|(callee, param)| crate::lambdas::passed_entry(callee, param))
-            .collect();
+        let mut parameters: BTreeMap<String, BTreeSet<heki_env::CallConstants>> = BTreeMap::new();
+        for (callee, param, constants) in held.iter().flat_map(|l| &l.passed) {
+            let entry = crate::lambdas::passed_entry(callee, param);
+            parameters
+                .entry(entry)
+                .or_default()
+                .insert(filtered(constants));
+        }
         let holders: BTreeSet<String> = (held.into_iter())
             .filter_map(|l| l.holder.map(|(name, _)| name))
             .collect();
@@ -295,12 +311,14 @@ fn extract_module(
             .map(|a| a.value)
             .collect()
     };
-    let record_passed = |file: &mut FileSummary, id: FunctionId, found: Vec<_>| {
+    // By parameter and the constants of the calls.
+    let mut passed_functions: BTreeMap<(String, heki_env::CallConstants), PassedFunctions> =
+        BTreeMap::new();
+    let mut record_passed = |id: FunctionId, found: Vec<_>| {
         for (argument, functions) in arguments.get(&id).into_iter().flatten().zip(found) {
             let entry = crate::lambdas::passed_entry(&argument.callee, &argument.param);
-            let passed = (file.opt_in_tables_mut().passed_functions)
-                .entry(entry)
-                .or_default();
+            let passed =
+                (passed_functions.entry((entry, filtered(&argument.constants)))).or_default();
             match functions {
                 Some(functions) => passed.functions.extend(functions),
                 None => passed.untied = passed.untied.saturating_add(1),
@@ -376,7 +394,7 @@ fn extract_module(
         .with_decorated_roles(decorated)
         .with_passed_values(passed_values(f.id))
         .run();
-        record_passed(&mut file, f.id, passed_functions);
+        record_passed(f.id, passed_functions);
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
         loads_dynamically |= function_loads_dynamically;
@@ -414,7 +432,7 @@ fn extract_module(
             )
             .with_passed_values(passed_values(body_id))
             .run();
-            record_passed(&mut file, body_id, facts.passed_functions);
+            record_passed(body_id, facts.passed_functions);
             absorb_class_body(&mut summary, facts.summary, &key, ran);
             external.extend(facts.external);
             blind.extend(facts.blind);
@@ -518,6 +536,15 @@ fn extract_module(
                 file.local_functions.insert(key, Arc::new(summary));
             }
         }
+    }
+    for ((entry, constants), passed) in passed_functions {
+        let calls = (file.opt_in_tables_mut().passed_functions)
+            .entry(entry)
+            .or_default();
+        calls.push(PassedFunctions {
+            constants,
+            ..passed
+        });
     }
     if opt_in.imports
         && let Some(imports) =

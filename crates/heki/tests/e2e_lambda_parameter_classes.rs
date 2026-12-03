@@ -196,8 +196,8 @@ fn untyped_gates_and_a_pattern_of_too_many_classes_cannot_tell() {
     }
 }
 
-/// Configuration errors: the key on a boundary without a lambda scope, an entry or a pattern
-/// naming no class of the lambdas' module, and both `self-type` and `lambda-parameters`.
+/// Configuration errors: the key on a boundary without a lambda scope, and an entry or a
+/// pattern naming no class of the lambdas' module.
 #[test]
 fn lambda_parameters_configuration_errors() {
     let p = project("lambda_parameter_classes_errors", "");
@@ -221,11 +221,6 @@ fn lambda_parameters_configuration_errors() {
             "[\"pkg.tables:PassSpec(when)<lambda>\"]",
             "lambda-parameters = [\"pkg.nowhere.*\"]\n",
             "`lambda-parameters` `pkg.nowhere.*` of effect-boundaries `gate` names no class in `pkg.tables`",
-        ),
-        (
-            "[\"pkg.tables:PassSpec(when)<lambda>\"]",
-            "self-type = \"Parser\"\nlambda-parameters = [\"Parser\"]\n",
-            "effect-boundaries `gate` sets both `self-type` and `lambda-parameters`",
         ),
     ] {
         let config = config(extra).replace("[\"pkg.tables:PassSpec(when)<lambda>\"]", scopes);

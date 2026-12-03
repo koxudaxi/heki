@@ -4414,6 +4414,62 @@ fn steps_call_argument_scopes() -> Vec<Step> {
     ]
 }
 
+/// A boundary over the rows of a table that a row filter keeps, the row's name a constant of
+/// another file: renaming the constant there drops the row and its report, naming it back
+/// keeps it, and the kept row passing another function moves the report to that function.
+fn steps_call_argument_row_filter() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = ['pkg.runs:RunSpec(run, name=\"kept\")']\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+    );
+    let runs = |row: &str| {
+        format!(
+            "from pkg.run_more import second\nfrom pkg.run_names import NAME\nfrom pkg.run_spec import RunSpec\nfrom pkg.run_steps import first\n\nRUNS = (RunSpec(NAME, run={row}), RunSpec(\"other\", run=second))\n"
+        )
+    };
+    let names = |name: &str| format!("NAME = \"{name}\"\n");
+    let step = |name: &str| {
+        format!(
+            "from pkg.gate_model import Parser\n\n\ndef {name}(parser: Parser) -> None:\n    print(parser.results)\n"
+        )
+    };
+    vec![
+        Step::new(
+            "a boundary over the row a filter keeps, named by a constant of another file",
+            vec![
+                Action::Create("pkg/gate_model.py", GATE_MODEL.to_owned()),
+                Action::Create("pkg/run_spec.py", run_spec("Callable[Q, R]")),
+                Action::Create("pkg/run_steps.py", step("first")),
+                Action::Create("pkg/run_more.py", step("second")),
+                Action::Create("pkg/run_names.py", names("kept")),
+                Action::Create("pkg/runs.py", runs("first")),
+                Action::Configure(config),
+            ],
+        )
+        .present(&[("pkg/run_steps.py", "EFF201")])
+        .absent(&[("pkg/run_more.py", "EFF201")]),
+        Step::new(
+            "the constant naming the row is renamed in its file",
+            vec![save("pkg/run_names.py", &names("renamed"))],
+        )
+        .absent(&[
+            ("pkg/run_steps.py", "EFF201"),
+            ("pkg/run_more.py", "EFF201"),
+        ]),
+        Step::new(
+            "the constant names the row again",
+            vec![save("pkg/run_names.py", &names("kept"))],
+        )
+        .present(&[("pkg/run_steps.py", "EFF201")])
+        .absent(&[("pkg/run_more.py", "EFF201")]),
+        Step::new(
+            "the kept row passes another function",
+            vec![save("pkg/runs.py", &runs("second"))],
+        )
+        .present(&[("pkg/run_more.py", "EFF201")])
+        .absent(&[("pkg/run_steps.py", "EFF201")]),
+    ]
+}
+
 fn gate_states(extra: &str) -> String {
     format!("class State:\n    with_import = True\n    models: list[int] = []\n{extra}")
 }
@@ -4523,12 +4579,12 @@ fn steps_boundary_module_names() -> Vec<Step> {
 }
 
 /// A boundary over the lambdas of a module-level value, their first parameter typed by
-/// `self-type`: editing a lambda's body to read an attribute the boundary does not allow is
+/// `lambda-parameters`: editing a lambda's body to read an attribute the boundary does not allow is
 /// reported in the lambda's file, and editing it back, or renaming the value, takes the report
 /// away.
 fn steps_lambda_scopes() -> Vec<Step> {
     let lambdas = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\nself-type = \"pkg.gate_model.Parser\"\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"gate\"\nscopes = [\"pkg.gates:GATES:<lambda>\"]\nlambda-parameters = [\"pkg.gate_model.Parser\"]\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
     );
     vec![
         Step::new(
@@ -11653,6 +11709,7 @@ sessions!(editing, Session::start, {
     boundary_module_names: steps_boundary_module_names,
     lambda_parameter_scopes: steps_lambda_parameter_scopes,
     call_argument_scopes: steps_call_argument_scopes,
+    call_argument_row_filter: steps_call_argument_row_filter,
     lambda_parameter_classes: steps_lambda_parameter_classes,
     bases_and_attribution: steps_bases_and_attribution,
     argument_lists: steps_argument_lists,

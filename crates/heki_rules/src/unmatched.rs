@@ -1287,7 +1287,7 @@ fn judge<'a>(
 
 /// What the scope selects none of, when it selects nothing: a lambda for an entry ending in
 /// `<lambda>`, else a function or a lambda the calls of its module pass, saying how many values
-/// passed there heki cannot tie to a function
+/// passed there heki cannot tie to a function, or that its row filter keeps no call
 /// ([`crate::eff_rules::passed_functions`]).
 fn selects_nothing(
     cx: &CheckContext<'_>,
@@ -1297,16 +1297,23 @@ fn selects_nothing(
     if selects_lambdas(cx, names, scope) {
         return None;
     }
-    if scope.passed_to.as_ref().is_none_or(|to| to.lambdas_only) {
-        return Some(Missing::new("lambda".to_owned(), Vec::new()));
-    }
+    let to = match &scope.passed_to {
+        Some(to) if !to.lambdas_only => to,
+        _ => return Some(Missing::new("lambda".to_owned(), Vec::new())),
+    };
     let passed = crate::eff_rules::passed_functions(cx, scope);
     if passed.iter().any(|p| !p.functions.is_empty()) {
         return None;
     }
-    let names_no = match passed.iter().map(|p| p.untied).sum::<u32>() {
-        0 => "function or lambda passed there".to_owned(),
-        untied => format!("function heki can tie to the values passed there ({untied} untied)"),
+    let names_no = match (passed.iter().map(|p| p.untied).sum::<u32>(), &to.filter) {
+        (0, None) => "function or lambda passed there".to_owned(),
+        (0, Some(filter)) => format!(
+            "call passing `{}` a string constant the filter matches",
+            filter.key
+        ),
+        (untied, _) => {
+            format!("function heki can tie to the values passed there ({untied} untied)")
+        }
     };
     Some(Missing::new(names_no, Vec::new()))
 }
@@ -1319,7 +1326,7 @@ fn selects_lambdas(cx: &CheckContext<'_>, names: &ProjectNames<'_>, scope: &Lamb
         let decls = cx.index.module_decls(&scope.module);
         let callee = heki_effect::lambdas::scope_callable(cx.decls, decls.as_deref(), to);
         let entry = heki_effect::lambdas::passed_entry(&callee, &to.param);
-        return files().any(|f| f.lambda_parameters().any(|p| p == entry));
+        return files().any(|f| f.lambda_calls(&entry).any(|constants| to.keeps(constants)));
     }
     match &scope.holder {
         None => (names.functions.iter())

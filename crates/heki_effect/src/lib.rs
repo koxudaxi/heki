@@ -3506,15 +3506,16 @@ pub struct OptInTables {
     pub lambda_holders: BTreeSet<String>,
     /// The parameters of callables the module's lambdas are passed to, as
     /// `CALLEE_FQN(PARAM)` ([`lambdas::passed_entry`]; empty unless an effect boundary has a
-    /// lambda scope). Read through [`FileSummary::lambda_parameters`].
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub lambda_parameters: BTreeSet<String>,
+    /// lambda scope), each with the string constants of the calls passing them that row filters
+    /// read ([`heki_env::RowFilter`]). Read through [`FileSummary::lambda_calls`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lambda_parameters: BTreeMap<String, BTreeSet<heki_env::CallConstants>>,
     /// What the module's calls other than lambdas pass to the parameters of callables, by
     /// `CALLEE_FQN(PARAM)` ([`lambdas::passed_entry`]; empty unless a scope of an effect boundary
-    /// selects the functions the module's calls pass). Read through
-    /// [`FileSummary::passed_functions`].
+    /// selects the functions the module's calls pass), and by the string constants of the calls
+    /// that row filters read. Read through [`FileSummary::passed_functions`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub passed_functions: BTreeMap<String, PassedFunctions>,
+    pub passed_functions: BTreeMap<String, Vec<PassedFunctions>>,
     /// The classes whose `class` statement the module body runs, nested classes included, in
     /// source order: the owners the contracts name for the code of their statements
     /// ([`OptInFacts::class_owners`]). Read through [`FileSummary::class_owner_at`].
@@ -3557,6 +3558,9 @@ pub struct UnboundCall {
 /// ([`OptInTables::passed_functions`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassedFunctions {
+    /// The string constants the calls pass to the parameters row filters read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub constants: heki_env::CallConstants,
     /// The functions calling a passed value runs.
     pub functions: BTreeSet<FuncKey>,
     /// How many arguments hold values heki cannot tie to a function.
@@ -3654,17 +3658,19 @@ impl FileSummary {
             .map(String::as_str)
     }
 
-    /// [`OptInTables::lambda_parameters`] (none while the facts are not computed).
-    pub fn lambda_parameters(&self) -> impl Iterator<Item = &str> {
-        self.opt_in_tables
-            .iter()
-            .flat_map(|t| &t.lambda_parameters)
-            .map(String::as_str)
+    /// The constants of the calls passing the module's lambdas to the parameter `entry`
+    /// ([`OptInTables::lambda_parameters`]; none while the facts are not computed).
+    pub fn lambda_calls(&self, entry: &str) -> impl Iterator<Item = &heki_env::CallConstants> {
+        (self.opt_in_tables.iter())
+            .filter_map(|t| t.lambda_parameters.get(entry))
+            .flatten()
     }
 
     /// [`OptInTables::passed_functions`] of the parameter `entry` ([`lambdas::passed_entry`]).
-    pub fn passed_functions(&self, entry: &str) -> Option<&PassedFunctions> {
-        self.opt_in_tables.as_ref()?.passed_functions.get(entry)
+    pub fn passed_functions(&self, entry: &str) -> &[PassedFunctions] {
+        (self.opt_in_tables.as_ref())
+            .and_then(|t| t.passed_functions.get(entry))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The file's import sites ([`OptInTables::imports`]; none while the facts are not computed).

@@ -12598,6 +12598,33 @@ fn the_functions_many_rows_pass_are_found_in_one_pass() {
     );
 }
 
+/// A row filter over a table whose rows each pass another name keeps its row in one pass: the
+/// constants of the calls are kept with each call, and a search of the rows for each constant
+/// grows faster than the table.
+#[test]
+fn the_row_a_filter_keeps_is_found_in_one_pass() {
+    let diags = check_linear(LAMBDA_USES, |rows| {
+        let p = Project::new(&format!("bounds_call_argument_rows_{rows}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = ['m:Spec(run, name=\"row-1\")']\nforbid = [\"sleep\"]\n",
+        );
+        let text = many_functions_passed_to_a_field(rows);
+        let named = (text.split("Spec(\"x\", ").enumerate())
+            .map(|(i, part)| match i {
+                0 => part.to_owned(),
+                i => format!("Spec(\"row-{i}\", {part}"),
+            })
+            .collect::<String>();
+        p.write("m.py", &named);
+        p
+    });
+    assert!(
+        (diags.iter()).any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "step"),
+        "{diags:?}"
+    );
+}
+
 /// A callee read through a chain of attribute aliases, called once per lambda: the callee's name
 /// is read within a bounded number of steps for each call, so a function with many calls through
 /// the end of a chain does not walk the chain for each of them.

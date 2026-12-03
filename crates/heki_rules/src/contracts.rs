@@ -460,7 +460,7 @@ impl ConfigContracts {
             // reports.
             lambda_scopes: (config.effect_boundaries.iter())
                 .flat_map(|b| {
-                    let classes = b.lambda_parameter_entries();
+                    let classes = b.lambda_parameters.clone();
                     (b.scopes.iter())
                         .filter_map(|t| LambdaScope::parse(t)?)
                         .map(move |scope| (scope, classes.clone()))

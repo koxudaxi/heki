@@ -1238,9 +1238,9 @@ pub(crate) struct BoundaryContract {
     /// The functions other than lambdas the scopes select: what the calls of a module pass to
     /// a parameter ([`passed_functions`]).
     passed_functions: PassedScopes,
-    /// The classes of the parameters of the lambdas of the scopes, by position, and the key
-    /// giving them ([`heki_env::EffectBoundaryRule::lambda_parameter_entries`]).
-    lambda_parameters: (Vec<String>, &'static str),
+    /// The classes of the parameters of the lambdas of the scopes, by position
+    /// (`lambda-parameters`).
+    lambda_parameters: Vec<String>,
     /// The forbidden execution effects, with the place in `forbid` of the token forbidding each
     /// ([`forbidden_effects`]).
     effects: BTreeMap<ExecEffectKind, usize>,
@@ -1850,9 +1850,9 @@ fn project_call_edges(cx: &CheckContext<'_>) -> usize {
     sites.map(|site| site.project_callees().len()).sum()
 }
 
-/// What the calls of the module of `scope` pass to its parameter besides lambdas, from each file
-/// of the module ([`heki_effect::FileSummary::passed_functions`]); nothing for a scope taking
-/// lambdas only.
+/// What the calls of the module of `scope` that its row filter keeps pass to its parameter
+/// besides lambdas, from each file of the module ([`heki_effect::FileSummary::passed_functions`]);
+/// nothing for a scope taking lambdas only.
 pub(crate) fn passed_functions<'i>(
     cx: &CheckContext<'i>,
     scope: &LambdaScope,
@@ -1865,7 +1865,8 @@ pub(crate) fn passed_functions<'i>(
     let entry = heki_effect::lambdas::passed_entry(&callee, &to.param);
     (cx.index.files.values())
         .filter(|f| f.module_name == scope.module)
-        .filter_map(|f| f.passed_functions(&entry))
+        .flat_map(|f| f.passed_functions(&entry))
+        .filter(|passed| to.keeps(&passed.constants))
         .collect()
 }
 
@@ -1930,19 +1931,8 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             .flat_map(|scope| passed_functions(cx, scope))
             .flat_map(|passed| passed.functions.iter())
             .collect();
-        if b.self_type.is_some() && !b.lambda_parameters.is_empty() {
-            return Err(RuleConfigError::SelfTypeAndLambdaParameters(b.name.clone()));
-        }
-        let lambda_parameters = b.lambda_parameter_entries();
-        let types_key = match b.self_type {
-            Some(_) => "self-type",
-            None => "lambda-parameters",
-        };
-        if !lambda_parameters.is_empty() && lambda_scopes.is_empty() {
-            return Err(RuleConfigError::LambdaTypesWithoutLambdas {
-                boundary: b.name.clone(),
-                key: types_key,
-            });
+        if !b.lambda_parameters.is_empty() && lambda_scopes.is_empty() {
+            return Err(RuleConfigError::LambdaTypesWithoutLambdas(b.name.clone()));
         }
         // Parsed in the order of the keys, so the first bad entry is the one reported.
         let scopes = scope_entries(&scope_texts, "effect-boundaries.scopes", overrides)?;
@@ -1985,7 +1975,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             scopes,
             lambda_scopes,
             passed_functions,
-            lambda_parameters: (lambda_parameters, types_key),
+            lambda_parameters: b.lambda_parameters.clone(),
             effects,
             mutates_params: position("mutates-params"),
             writes_targets: forbids("writes-targets"),
@@ -2121,8 +2111,7 @@ pub(crate) fn eff201(
         let module = &unit.input.module_name;
         let decls = cx.index.module_decls(module);
         let module_decls = decls.as_deref();
-        let held =
-            heki_effect::lambdas::held_lambdas(unit.input.ir, module_decls.map(|m| (cx.decls, m)));
+        let held = heki_effect::lambdas::held_lambdas(&TypeCtx::new(&unit.input, cx.decls, cx.kb));
         for (bi, b) in boundaries.iter().enumerate() {
             // The selected lambdas by key, with the first one's definition: a key a scope
             // naming a function selects whole is searched whole.
@@ -2148,8 +2137,7 @@ pub(crate) fn eff201(
             if selected.is_empty() {
                 continue;
             }
-            let (classes, key) = &b.lambda_parameters;
-            for class in classes {
+            for class in &b.lambda_parameters {
                 let names_class = heki_effect::lambdas::leaves_parameter(class)
                     || module_decls.is_some_and(|m| {
                         !heki_effect::lambdas::parameter_classes(cx.decls, m, class).is_empty()
@@ -2157,7 +2145,6 @@ pub(crate) fn eff201(
                 if !names_class {
                     return Err(RuleConfigError::LambdaTypeNamesNoClass {
                         boundary: b.name.to_owned(),
-                        key,
                         class: class.clone(),
                         module: module.clone(),
                     });
