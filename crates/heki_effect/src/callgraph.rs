@@ -1666,12 +1666,12 @@ fn returned_results(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut Ef
     let mut index_of: FxHashMap<Resolved, usize> = FxHashMap::default();
     let mut value: Vec<Origins> = Vec::new();
     let mut needs: Vec<Vec<(Resolved, bool)>> = Vec::new();
-    let mut pending: Vec<Resolved> = facts
-        .returned
-        .results
-        .iter()
-        .map(|r| Resolved::Call(r.span))
-        .chain(facts.returned.nodes.iter().map(|n| Resolved::Node(*n)))
+    let mut pending: Vec<Resolved> = std::iter::once(&facts.returned)
+        .chain(facts.ways.iter().map(|w| &w.origins))
+        .flat_map(|local| {
+            (local.results.iter().map(|r| Resolved::Call(r.span)))
+                .chain(local.nodes.iter().map(|n| Resolved::Node(*n)))
+        })
         .collect();
     while let Some(item) = pending.pop() {
         if index_of.contains_key(&item) {
@@ -1694,11 +1694,11 @@ fn returned_results(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut Ef
                 let callees = at.get(&span).into_iter().flat_map(|site| {
                     site.project_callees()
                         .iter()
-                        .filter_map(|bc| Some((bc, index.summary(&bc.callee)?)))
-                        .filter(|(_, callee)| runs_at_call(callee, site))
+                        .filter_map(move |bc| Some((site, bc, index.summary(&bc.callee)?)))
+                        .filter(|(site, _, callee)| runs_at_call(callee, site))
                 });
-                for (bc, callee) in callees {
-                    let returned = callee.return_origin_facts().returned.known;
+                for (site, bc, callee) in callees {
+                    let returned = callee.return_origin_facts().at_call(site, bc);
                     own.join(Origins {
                         params: 0,
                         elements: 0,
@@ -1760,25 +1760,25 @@ fn returned_results(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut Ef
             }
         }
     }
-    let resolved: Vec<Origins> = facts
-        .returned
-        .results
-        .iter()
-        .map(|r| (Resolved::Call(r.span), r.element))
-        .chain(
-            facts
-                .returned
-                .nodes
-                .iter()
-                .map(|n| (Resolved::Node(*n), false)),
-        )
-        .filter_map(|(item, element)| {
-            let v = value[*index_of.get(&item)?];
-            Some(if element { v.element() } else { v })
-        })
-        .collect();
-    for o in resolved {
-        facts.returned.known.join(o);
+    // What the calls and phis a returned value may be resolve to.
+    let resolved = |local: &LocalOrigins| {
+        let mut out = Origins::default();
+        let items = (local
+            .results
+            .iter()
+            .map(|r| (Resolved::Call(r.span), r.element)))
+        .chain(local.nodes.iter().map(|n| (Resolved::Node(*n), false)));
+        for (item, element) in items {
+            let v = value[index_of[&item]];
+            out.join(if element { v.element() } else { v });
+        }
+        out
+    };
+    let returned = resolved(&facts.returned);
+    facts.returned.known.join(returned);
+    for way in &mut facts.ways {
+        let returned = resolved(&way.origins);
+        way.origins.known.join(returned);
     }
 }
 

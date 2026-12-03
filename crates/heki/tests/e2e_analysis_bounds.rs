@@ -1575,6 +1575,45 @@ fn branches_on_a_long_copy_chain_of_an_is_test_read_it_once() {
     });
 }
 
+/// A function returning the last of a long chain of conditional expressions, each choosing
+/// between a new list and the previous value under a test of a parameter: the returned phis are
+/// expanded once each into the values their edges bring, grouped by the tests holding there,
+/// and a call passing a constant takes only the new lists.
+#[test]
+fn returns_grouped_by_parameter_tests_down_a_long_phi_chain_stay_linear() {
+    let found = check_linear(2_000, |links| {
+        let mut lines = vec![
+            "def chain(items, fresh, copy):".to_owned(),
+            "    x0 = items".to_owned(),
+        ];
+        for i in 1..=links {
+            let test = if i % 2 == 0 { "fresh" } else { "copy" };
+            lines.push(format!("    x{i} = [] if {test} else x{}", i - 1));
+        }
+        lines.push(format!("    return x{links}"));
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push("def decided(items):".to_owned());
+        lines.push("    out = chain(items, True, True)".to_owned());
+        lines.push("    out.append(1)".to_owned());
+        lines.push(String::new());
+        lines.push(String::new());
+        lines.push("def open_flags(items, flag):".to_owned());
+        lines.push("    out = chain(items, flag, flag)".to_owned());
+        lines.push("    out.append(1)".to_owned());
+        let p = Project::new(&format!("bounds_return_ways_{links}"));
+        p.write("pyproject.toml", MUT112_CONFIG)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reported: Vec<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT112")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, vec!["open_flags"]);
+}
+
 /// A function storing a value new on one path and the caller's on another at each of the 64 keys
 /// of one dict it follows, over and over in branches, and changing the key after each store: the
 /// keys are a data flow over the blocks whose fact is a word per key. Each key is reported once.

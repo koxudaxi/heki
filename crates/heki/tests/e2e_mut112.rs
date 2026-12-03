@@ -1864,6 +1864,374 @@ fn mut112_follows_values_stored_at_constant_keys() {
     );
 }
 
+/// Callees whose returns tests of their parameters choose between a new object and the
+/// argument.
+const DECIDED_CALLEES: &str = r#"def pick(items, fresh=False):
+    if fresh:
+        return []
+    return items
+
+
+def choose(items, fresh=False):
+    out = [] if fresh else items
+    return out
+
+
+def ensure(data, ensure_copy=None):
+    if ensure_copy is None:
+        return data
+    return list(data)
+
+
+def fill(value, inplace=False):
+    if inplace:
+        return value
+    return [value]
+
+
+def pick_mixed(items, fresh=False):
+    if fresh:
+        return []
+    if items:
+        return items
+    return []
+
+
+SETTINGS = {}
+
+
+def reloaded(items, fresh=False):
+    fresh = SETTINGS.get("fresh", fresh)
+    if fresh:
+        return []
+    return items
+
+
+class Objects:
+    def __init__(self):
+        self.cache = {}
+
+    def reference(self, clone, force_duplicate=False):
+        if not force_duplicate and clone in self.cache:
+            return self.cache[clone]
+        return clone
+
+
+class Base:
+    def get(self, items, fresh=False):
+        if fresh:
+            return []
+        return items
+
+
+class Copying(Base):
+    def get(self, items, fresh=False):
+        return items if not fresh else list(items)
+
+
+class Plain:
+    def get(self, items, fresh=False):
+        if fresh:
+            return []
+        return items
+
+
+class Keeping(Plain):
+    def get(self, items, fresh=False):
+        if fresh:
+            return items
+        return []
+
+
+class Bag(dict):
+    pass
+
+
+REGISTRY = {}
+
+
+def lookup(key) -> Bag:
+    return REGISTRY[key]
+
+
+def normalized(value):
+    if isinstance(value, Bag):
+        return Bag(value)
+    return value
+
+
+def deep(items, a=False, b=False, c=False, d=False, e=False):
+    if not a:
+        return []
+    if b:
+        if c:
+            if d:
+                if e:
+                    return items
+    return list(items)
+
+
+def many(items, q=False, p0=False, p1=False, p2=False, p3=False, p4=False, p5=False, p6=False, p7=False, p8=False):
+    x = []
+    if q:
+        x = items
+    if p0:
+        x = []
+    if p1:
+        x = []
+    if p2:
+        x = []
+    if p3:
+        x = []
+    if p4:
+        x = []
+    if p5:
+        x = []
+    if p6:
+        x = []
+    if p7:
+        x = []
+    if p8:
+        x = []
+    return x
+"#;
+
+/// Calls of [`DECIDED_CALLEES`] in another module: arguments that rule out the borrowed return, and
+/// arguments that leave it.
+const DECIDED_CALLERS: &str = r#"from pkg.callees import Base, Objects, Plain, choose, deep, ensure, fill, lookup, many, normalized, pick, pick_mixed, reloaded
+
+
+def keyword(items):
+    out = pick(items, fresh=True)
+    out.append(1)
+    return out
+
+
+def positional(items):
+    out = pick(items, True)
+    out.append(1)
+    return out
+
+
+def local_constant(items):
+    flag = True
+    out = pick(items, flag)
+    out.append(1)
+    return out
+
+
+def conditional_expression(items):
+    out = choose(items, True)
+    out.append(1)
+    return out
+
+
+def not_none(data):
+    out = ensure(data, ensure_copy=True)
+    out.append(1)
+    return out
+
+
+def omitted_default(value):
+    out = fill(value)
+    out.append(1)
+    return out
+
+
+def boolean_chain(objects: Objects, key):
+    arr = objects.reference([], force_duplicate=True)
+    arr.append(key)
+    return arr
+
+
+def through_a_wrapper(items):
+    return pick(items, fresh=True)
+
+
+def wrapped(items):
+    out = through_a_wrapper(items)
+    out.append(1)
+    return out
+
+
+def every_override(b: Base, items):
+    out = b.get(items, fresh=True)
+    out.append(1)
+    return out
+
+
+def open_flag(items, flag):
+    out = pick(items, flag)
+    out.append(1)
+    return out
+
+
+def cached(objects: Objects, key):
+    arr = objects.reference([], force_duplicate=False)
+    arr.append(key)
+    return arr
+
+
+def both_left(items):
+    out = pick_mixed(items, False)
+    out.append(1)
+    return out
+
+
+def rebound_in_the_callee(items):
+    out = reloaded(items, fresh=True)
+    out.append(1)
+    return out
+
+
+def handed_on(items, fresh):
+    return pick(items, fresh)
+
+
+def wrapped_open(items):
+    out = handed_on(items, True)
+    out.append(1)
+    return out
+
+
+def an_override_borrowing(p: Plain, items):
+    out = p.get(items, fresh=True)
+    out.append(1)
+    return out
+
+
+def typed_argument(key):
+    out = normalized(lookup(key))
+    out["x"] = 1
+    return out
+
+
+def past_the_tests(items):
+    out = deep(items, a=False)
+    out.append(1)
+    return out
+
+
+def past_the_ways(items):
+    out = many(items)
+    out.append(1)
+    return out
+"#;
+
+/// A test of a callee's parameter that the call's argument decides against rules out the return
+/// behind it: a constant passed by keyword, by position, or through a local, a conditional
+/// expression, `is None`, the literal default of an omitted parameter, an `and` chain, a wrapper
+/// returning such a call, every override of a method, and an `isinstance` test of an argument
+/// the caller types by a call's annotation. An argument heki cannot tell, one that
+/// leaves both kinds of return, a parameter the callee rebinds before testing it, a wrapper
+/// handing its own parameter on, and an override borrowing under the test are still reported, and
+/// so are returns behind more tests, or in more groups by their tests, than a summary keeps.
+#[test]
+fn mut112_drops_a_callee_return_that_the_arguments_rule_out() {
+    let p = Project::new("mut112_call_arguments");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/callees.py", DECIDED_CALLEES)
+        .write("pkg/callers.py", DECIDED_CALLERS);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let f = "pkg/callers.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(f, 65, "open_flag", "out"),
+            d(f, 71, "cached", "arr"),
+            d(f, 77, "both_left", "out"),
+            d(f, 83, "rebound_in_the_callee", "out"),
+            d(f, 93, "wrapped_open", "out"),
+            d(f, 99, "an_override_borrowing", "out"),
+            d(f, 111, "past_the_tests", "out"),
+            d(f, 117, "past_the_ways", "out"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// Callees whose returned phi, or a phi it may be, is stored in a global, and one that stores
+/// nothing.
+const STORED_CALLEES: &str = r#"LAST = None
+
+
+def register(items, fresh):
+    global LAST
+    out = [] if fresh else items
+    LAST = out
+    return out
+
+
+def kept_inside(items, fresh, other):
+    global LAST
+    x = [] if fresh else items
+    LAST = x
+    return x if other else []
+
+
+def pick(items, fresh):
+    return [] if fresh else items
+"#;
+
+/// Calls of [`STORED_CALLEES`] whose arguments decide the callees' tests.
+const STORED_CALLERS: &str = r#"from pkg.callees import kept_inside, pick, register
+
+shared = []
+
+
+def stored(flag):
+    out = register([], False) if flag else shared
+    out.append(1)
+    return out
+
+
+def stored_inside(flag):
+    out = kept_inside([], False, True) if flag else shared
+    out.append(1)
+    return out
+
+
+def unstored_way(flag):
+    out = kept_inside([], False, False) if flag else shared
+    out.append(1)
+    return out
+
+
+def not_stored(flag):
+    out = pick([], False) if flag else shared
+    out.append(1)
+    return out
+
+
+def stored_beside_new(flag):
+    out = register([], False) if flag else []
+    out.append(1)
+    return out
+"#;
+
+/// A phi the callee stores in a global is held state whichever value it is: the arguments that
+/// decide the callee's tests do not make it the argument they pass, so a call returning it is
+/// borrowed beside other borrowed state, and borrowed beside a new object. A way the store does
+/// not reach, and a callee that stores nothing, still return what the arguments decide.
+#[test]
+fn mut112_keeps_a_stored_phi_whole_under_the_arguments() {
+    let p = Project::new("mut112_stored_phi");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/callees.py", STORED_CALLEES)
+        .write("pkg/callers.py", STORED_CALLERS);
+    let diags = diagnostics(&p, &["--select", "MUT112"]);
+    let f = "pkg/callers.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(f, 20, "unstored_way", "out"),
+            d(f, 26, "not_stored", "out"),
+            d(f, 32, "stored_beside_new", "out"),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// A base method is summarized once for every receiver, so `self.async_create_flow(data=data)`
 /// there reaches each subclass's override. A change of `data` that only another subclass's
 /// override makes does not reach a call through `super()` whose receiver cannot be that
