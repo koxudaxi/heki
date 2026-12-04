@@ -34,7 +34,10 @@ one that a subclass replaces without calling it, does not count for that subclas
 A `@property` getter or a helper that reads the cached property is the function reported. The
 functions calling it are not. One new reader of a stale value is one new diagnostic under a
 Ratchet baseline. The rule reports one diagnostic per function and property name, at the first
-read, and lists every method that can leave the value stale as related locations.
+read, and lists every method that can leave the value stale as related locations. Functions
+reading one property after the same writes are shown as one report with a count once more than
+ten of them of one certainty are shown (in the editor, per file): one invalidation at those
+writes fixes them all. Inline suppressions and Ratchet baselines see every function.
 
 The writes count whatever is selected: `MUT101` need not be enabled, and a `MUT101` diagnostic
 suppressed at the write still counts. It does not report what `MUT101` does not: a property
