@@ -2220,6 +2220,85 @@ impl<'a> FnIndex<'a> {
         }
     }
 
+    /// Whether the function returns `None` only after it entered one of its own `except`
+    /// clauses: it is no generator, it returns `None` somewhere (`return`, `return None`, the
+    /// end of its body, or a value only copies and joins make of the constant), and every path
+    /// to each such return passes a block catching an exception
+    /// ([`Self::every_path_passes`]). A call of it that gives `None` reports a failed attempt,
+    /// as a caught exception does ([`NaturalLoop::none_retries`]). A value of another kind (a
+    /// call's result, an attribute) counts as not `None`: the fact is for Profitability only.
+    pub fn returns_none_only_after_a_catch(&self) -> bool {
+        let f = self.f;
+        if !matches!(f.kind, FunctionKind::Sync | FunctionKind::Async) {
+            return false;
+        }
+        let catches: Vec<BlockId> = f
+            .blocks
+            .iter()
+            .filter(|bb| {
+                bb.insts
+                    .iter()
+                    .any(|i| matches!(i.kind, InstKind::CatchException { .. }))
+            })
+            .map(|bb| bb.id)
+            .collect();
+        if catches.is_empty() {
+            return false;
+        }
+        let budget = Budget::of_function(
+            "heki_ir::facts::FnIndex::returns_none_only_after_a_catch",
+            f,
+        );
+        let Some(nones) = self.none_constants(&budget) else {
+            return false;
+        };
+        let mut none_returns = f
+            .blocks
+            .iter()
+            .filter(|bb| self.shape.reachable(bb.id))
+            .filter(|bb| match bb.terminator {
+                Terminator::Return(None) => true,
+                Terminator::Return(Some(v)) => nones.contains(&v),
+                _ => false,
+            })
+            .peekable();
+        none_returns.peek().is_some()
+            && none_returns.all(|bb| catches.iter().any(|&c| self.every_path_passes(c, bb.id)))
+    }
+
+    /// The values that may be the constant `None`: the constants, and the copies and joins
+    /// (phis) made of one, found by one walk forward from the constants. `None` past `budget`.
+    fn none_constants(&self, budget: &Budget) -> Option<FxHashSet<VarId>> {
+        let constants = self
+            .f
+            .blocks
+            .iter()
+            .flat_map(|bb| &bb.insts)
+            .filter_map(|i| match i.kind {
+                InstKind::Const {
+                    dst,
+                    literal: ConstLiteral::None,
+                } => Some(dst),
+                _ => None,
+            });
+        let mut found: FxHashSet<VarId> = FxHashSet::default();
+        let made_of = |v: VarId, next: &mut Vec<VarId>| {
+            next.extend(self.shape.readers(v).iter().filter_map(|u| match *u {
+                Use::Inst(b, i) => match &self.f.block(b).insts[i as usize].kind {
+                    InstKind::Copy { dst, .. } => Some(*dst),
+                    _ => None,
+                },
+                Use::Phi(b, i) => Some(self.f.block(b).phis[i as usize].dst),
+                Use::Terminator(_) => None,
+            }));
+        };
+        let walked = reach(budget, constants, made_of, |v| {
+            found.insert(v);
+            Visit::<()>::Expand
+        });
+        matches!(walked, Answer::Known(_)).then_some(found)
+    }
+
     /// Whether every path from the entry to block `at` passes block `through`, over the graph of
     /// the path facts (`paths::Paths`): a branch the module's constants decide is not taken, and
     /// a block raises into its handler only where an instruction of it may raise. Past the
@@ -2841,6 +2920,130 @@ where
         Progress::Called,
         paths,
     )
+}
+
+/// The most `None` arms [`none_retries`] reads in one loop: past it the loop keeps its verdict.
+const NONE_ARMS_MAX: usize = 8;
+
+/// The results of the calls whose `None` arms make `f.loops[li]` go round without entering an
+/// `except` clause of its body ([`NaturalLoop::none_retries`]): with the head of each such arm
+/// counted as a catch, every iteration that completes passes one
+/// ([`Paths::on_every_iteration_passes_one_of`]). An arm is the branch of an `is None` (or the
+/// other one of an `is not None`) test of the result of a call the body makes, and a block only
+/// that branch enters. Only the arms the iterations need are kept. Empty when the arms do not
+/// cover every iteration, or past [`NONE_ARMS_MAX`] of them.
+fn none_retries<'q, 'r, 's>(
+    ix: &FnIndex<'_>,
+    li: usize,
+    lp: &NaturalLoop,
+    paths: impl FnOnce() -> &'q Paths<'r, 's>,
+) -> Vec<VarId>
+where
+    'r: 'q,
+    's: 'r,
+{
+    let f = ix.f;
+    let shape = &ix.shape;
+    let is_none = |v: VarId| {
+        matches!(
+            shape.inst(v).map(|i| &i.kind),
+            Some(InstKind::Const {
+                literal: ConstLiteral::None,
+                ..
+            })
+        )
+    };
+    // The call making `v` in the body, through copies (`if (x := attempt()) is None:`).
+    let call_in_body = |mut v: VarId| {
+        for _ in 0..NONE_ARMS_MAX {
+            match shape.defining(v) {
+                Some((
+                    _,
+                    Inst {
+                        kind: InstKind::Copy { src, .. },
+                        ..
+                    },
+                )) => v = *src,
+                Some((b, i)) if shape.in_body(lp, b) => {
+                    return matches!(i.kind, InstKind::Call { .. } | InstKind::MethodCall { .. })
+                        .then_some(v);
+                }
+                _ => return None,
+            }
+        }
+        None
+    };
+    let mut arms: Vec<(BlockId, VarId)> = Vec::new();
+    for &b in &lp.body {
+        let Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+        } = f.block(b).terminator
+        else {
+            continue;
+        };
+        let Some(InstKind::Compare { op, lhs, rhs, .. }) = shape.inst(cond).map(|i| &i.kind) else {
+            continue;
+        };
+        let arm = match op {
+            CompareOpKind::Is => then_bb,
+            CompareOpKind::IsNot => else_bb,
+            _ => continue,
+        };
+        let tested = match (is_none(*lhs), is_none(*rhs)) {
+            (false, true) => *lhs,
+            (true, false) => *rhs,
+            _ => continue,
+        };
+        if let Some(call) = call_in_body(tested)
+            && shape.in_body(lp, arm)
+            && shape.preds(arm) == [b]
+        {
+            arms.push((arm, call));
+        }
+    }
+    if arms.is_empty() || arms.len() > NONE_ARMS_MAX {
+        return Vec::new();
+    }
+    let catches: Vec<(BlockId, usize)> = lp
+        .body
+        .iter()
+        .flat_map(|&b| {
+            f.block(b)
+                .insts
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| matches!(i.kind, InstKind::CatchException { .. }))
+                .map(move |(k, _)| (b, k))
+        })
+        .collect();
+    let paths = paths();
+    let covered = |kept: &[(BlockId, VarId)]| {
+        let points: Vec<(BlockId, usize)> = catches
+            .iter()
+            .copied()
+            .chain(kept.iter().map(|&(arm, _)| (arm, 0)))
+            .collect();
+        paths.on_every_iteration_passes_one_of(li, &points, Progress::Called) == Answer::Known(true)
+    };
+    if !covered(&arms) {
+        return Vec::new();
+    }
+    // Leave out each arm the others and the catches cover without it.
+    let mut k = 0;
+    while k < arms.len() {
+        let mut without = arms.clone();
+        without.remove(k);
+        if covered(&without) {
+            arms = without;
+        } else {
+            k += 1;
+        }
+    }
+    let mut calls: Vec<VarId> = arms.into_iter().map(|(_, call)| call).collect();
+    calls.dedup();
+    calls
 }
 
 /// Whether the body of `f.loops[li]` has an instruction `marks` picks and every iteration that
@@ -3808,21 +4011,25 @@ fn refine_round(
     hints: &[(FunctionId, Vec<LoopHint>)],
     constants: &ModuleConstants,
 ) {
-    for (fi, li, bound, caps) in refined_loops(functions, hints, constants) {
+    for (fi, li, bound, caps, none_retries) in refined_loops(functions, hints, constants) {
         let lp = &mut functions[fi].loops[li];
         lp.bound = bound;
         lp.len_caps = caps;
+        lp.none_retries = none_retries;
     }
 }
 
-/// The loops of `hints` whose bound or caps [`refine_round`] changes: the index of the
-/// function and of the loop, and the new bound and caps.
+/// A loop [`refined_loops`] changes: the index of the function and of the loop, and the new
+/// bound, caps and `None` retries.
+type RefinedLoop = (usize, usize, LoopBound, Vec<LenCap>, Vec<VarId>);
+
+/// The loops of `hints` whose bound, caps or `None` retries [`refine_round`] changes.
 fn refined_loops(
     functions: &[IrFunction],
     hints: &[(FunctionId, Vec<LoopHint>)],
     constants: &ModuleConstants,
-) -> Vec<(usize, usize, LoopBound, Vec<LenCap>)> {
-    let mut updates: Vec<(usize, usize, LoopBound, Vec<LenCap>)> = Vec::new();
+) -> Vec<RefinedLoop> {
+    let mut updates: Vec<RefinedLoop> = Vec::new();
     let mut passed = PassedBounds::new(functions, constants);
     for (fid, loop_hints) in hints {
         let f = &functions[fid.0 as usize];
@@ -3874,6 +4081,13 @@ fn refined_loops(
                     LoopBound::Unbounded
                 };
             }
+            let none_retries = if bound == LoopBound::Unbounded && hint.repeats {
+                none_retries(&ix, li, lp, || {
+                    paths.get_or_init(|| Paths::new(&ix, &PathReader::ir(), &budget))
+                })
+            } else {
+                Vec::new()
+            };
             let caps: Vec<LenCap> = if hint.cap_tests.is_empty() {
                 Vec::new()
             } else {
@@ -3890,8 +4104,8 @@ fn refined_loops(
                     })
                     .collect()
             };
-            if bound != lp.bound || !caps.is_empty() {
-                updates.push((fid.0 as usize, li, bound, caps));
+            if bound != lp.bound || !caps.is_empty() || none_retries != lp.none_retries {
+                updates.push((fid.0 as usize, li, bound, caps, none_retries));
             }
         }
     }

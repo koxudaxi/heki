@@ -1088,6 +1088,126 @@ fn loops_that_go_round_only_after_a_caught_exception_are_retries() {
     );
 }
 
+const RETRIES_ON_A_FAILED_ATTEMPT: &str = r#"import sqlite3
+
+import httpx
+
+
+class RetryRequest(Exception):
+    pass
+
+
+def prepare() -> httpx.Client:
+    return httpx.Client()
+
+
+def next_attempt() -> httpx.Client | None:
+    try:
+        return prepare()
+    except RetryRequest:
+        return None
+
+
+def maybe_attempt(url: str) -> httpx.Client | None:
+    if not url:
+        return None
+    return prepare()
+
+
+def on_error(path: str, exc: Exception) -> None:
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO errors VALUES (?)", (str(exc),))
+
+
+def open_stream(url: str, path: str) -> bytes:
+    while True:
+        if (client := next_attempt()) is None:
+            continue
+        try:
+            return client.get(url).content
+        except httpx.HTTPError as exc:
+            on_error(path, exc)
+            continue
+
+
+def open_stream_built_in_try(url: str, path: str) -> bytes:
+    while True:
+        try:
+            client = prepare()
+            return client.get(url).content
+        except httpx.HTTPError as exc:
+            on_error(path, exc)
+            continue
+
+
+class Streams:
+    def _next(self) -> httpx.Client | None:
+        try:
+            return prepare()
+        except RetryRequest:
+            pass
+
+    def open(self, url: str) -> bytes:
+        while True:
+            client = self._next()
+            if client is not None:
+                return client.get(url).content
+
+
+def open_unless_empty(url: str) -> bytes:
+    while True:
+        if (client := maybe_attempt(url)) is None:
+            continue
+        return client.get(url).content
+
+
+def first_row(conn: sqlite3.Connection, ids: list[str]) -> tuple:
+    while ids:
+        key = ids.pop()
+        if (row := conn.execute("SELECT * FROM t WHERE k = ?", (key,)).fetchone()) is None:
+            continue
+        return row
+    return ()
+
+
+def first_row_of_each(conn: sqlite3.Connection, ids: list[str]) -> tuple:
+    for key in ids:
+        if (row := conn.execute("SELECT * FROM t WHERE k = ?", (key,)).fetchone()) is None:
+            continue
+        return row
+    return ()
+
+
+def fetch_each(urls: list[str], path: str) -> None:
+    for url in urls:
+        client = next_attempt()
+        if client is None:
+            on_error(path, RetryRequest())
+            continue
+        client.get(url)
+"#;
+
+#[test]
+fn loops_that_go_round_on_none_from_a_failed_attempt_are_retries() {
+    // Not reported: a loop that goes round on the `None` a function returns only from an
+    // `except` clause of its own (or by falling out of one), as on a caught exception.
+    // Reported: such a loop over data, a `None` returned on a normal path, and a find-first
+    // loop over items testing a library call's result.
+    assert_reports(
+        "reg_retries_on_a_failed_attempt",
+        RETRIES_ON_A_FAILED_ATTEMPT,
+        "EFF102,EFF103",
+        &[
+            ("open_unless_empty", "EFF102"),
+            ("first_row", "EFF103 [heuristic]"),
+            ("first_row_of_each", "EFF103"),
+            ("fetch_each", "EFF102"),
+            ("fetch_each", "EFF102"),
+            ("fetch_each", "EFF103 [heuristic]"),
+        ],
+    );
+}
+
 // ======================================================================== fix quality
 
 const R15_NO_IMPORT: &str = "\"\"\"A module without imports.\"\"\"\n\n\ndef bfs(start, children):\n    queue = [1]\n    order = []\n    while queue:\n        node = queue.pop(0)\n        order.append(node)\n        if node < 4:\n            queue.append(node + 1)\n    return order\n\n\nprint(bfs(1, lambda n: [n + 1] if n < 4 else []))\n";

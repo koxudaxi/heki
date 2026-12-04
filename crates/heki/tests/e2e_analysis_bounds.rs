@@ -5498,6 +5498,68 @@ fn dump_facts(p: &Project) -> Value {
     heki_json(p, &["dump-facts", "m.py"])
 }
 
+/// Loops going round on the `None` of a call and functions returning `None` after a catch: a
+/// loop testing thousands of call results for `None` (past the arms one loop reads), thousands
+/// of retry loops one after another with one such arm each, and a function returning, from
+/// thousands of returns, a value thousands of joins may make of `None`. Each loop and each
+/// return is decided a bounded number of times.
+#[test]
+fn none_retries_decide_each_loop_and_return_a_few_times() {
+    // 2,000 arms, 1,000 loops and 2,000 returns at the full size.
+    let shape = |k: usize| {
+        let (arms, loops, returns) = (250 * k, 125 * k, 250 * k);
+        let mut lines: Vec<String> = [
+            "def attempt(db, i):",
+            "    try:",
+            "        return db.open(i)",
+            "    except OSError:",
+            "        return None",
+            "",
+            "def many_arms(db):",
+            "    while True:",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for i in 0..arms {
+            lines.push(format!("        if (a := attempt(db, {i})) is None:"));
+            lines.push("            continue".to_owned());
+        }
+        lines.push("        return db.fetch()".to_owned());
+        lines.push(String::new());
+        lines.push("def many_loops(db):".to_owned());
+        for i in 0..loops {
+            lines.push("    while True:".to_owned());
+            lines.push(format!("        if (c := attempt(db, {i})) is None:"));
+            lines.push("            continue".to_owned());
+            lines.push("        db.use(c)".to_owned());
+            lines.push("        break".to_owned());
+        }
+        lines.push(String::new());
+        lines.push("def many_returns(db, flags):".to_owned());
+        lines.extend(
+            [
+                "    x = None",
+                "    try:",
+                "        db.open()",
+                "    except OSError:",
+                "        return None",
+            ]
+            .map(str::to_owned),
+        );
+        for i in 0..returns {
+            lines.push(format!("    if flags[{i}]:"));
+            lines.push(format!("        x = {i}"));
+            lines.push(format!("    if flags[-{i}]:"));
+            lines.push("        return x".to_owned());
+        }
+        lines.push("    return x".to_owned());
+        let p = Project::new(&format!("bounds_none_retries_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(SCALE, shape);
+}
+
 /// The path facts of a function decide dominance once per region, over two nodes per block: a
 /// `try` body of thousands of calls whose handler returns (thousands of exception edges into one
 /// block), loops nested twenty deep with a call at each depth (each asked for every loop around

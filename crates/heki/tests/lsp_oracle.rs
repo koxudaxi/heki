@@ -515,6 +515,11 @@ const VIEW: &str = "from pkg.offload import fetch_profile\n\n\nasync def view():
 // A function run on a worker thread, awaited per item in another module (`EFF103`).
 const WORKER_OPS: &str = "from asgiref.sync import sync_to_async\nfrom sqlalchemy.orm import Session\n\n\n@sync_to_async\ndef load(session: Session, i):\n    return i\n";
 const WORKER_VIEW: &str = "from pkg.worker_ops import load\n\n\nasync def load_all(session, ids):\n    for i in ids:\n        await load(session, i)\n";
+// A retry loop going round on the `None` of a function in another module: it is a retry
+// while that function returns `None` only from its `except` clause (`ReturnFact::none_after_catch`).
+const RETRY_ATTEMPT: &str = "import httpx\n\n\ndef next_attempt(ready: bool) -> httpx.Client | None:\n    try:\n        return httpx.Client()\n    except ValueError:\n        return None\n";
+const RETRY_ATTEMPT_UNREADY: &str = "import httpx\n\n\ndef next_attempt(ready: bool) -> httpx.Client | None:\n    if not ready:\n        return None\n    return httpx.Client()\n";
+const RETRY_LOOP: &str = "from pkg.retry_attempt import next_attempt\n\n\ndef open_stream(url: str) -> bytes:\n    while True:\n        if (client := next_attempt(True)) is None:\n            continue\n        return client.get(url).content\n";
 const RANK_KEY: &str =
     "from sqlalchemy.orm import Session\n\n\ndef rank(session: Session, i):\n    return i\n";
 const RANK_USER: &str = "from functools import partial\n\nfrom pkg.rank_key import rank\n\n\ndef ordered(session, ids):\n    return sorted(ids, key=partial(rank, session))\n";
@@ -6476,6 +6481,24 @@ fn steps_body_runs() -> Vec<Step> {
             vec![save("pkg/worker_ops.py", WORKER_OPS)],
         )
         .absent(&[("pkg/worker_view.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "a loop goes round on the None a function in another module returns from its except",
+            vec![
+                Action::Create("pkg/retry_attempt.py", RETRY_ATTEMPT.to_owned()),
+                Action::Create("pkg/retry_loop.py", RETRY_LOOP.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/retry_loop.py", "EFF102")]),
+        Step::new(
+            "the function returns None on a normal path instead",
+            vec![save("pkg/retry_attempt.py", RETRY_ATTEMPT_UNREADY)],
+        )
+        .present(&[("pkg/retry_loop.py", "EFF102")]),
+        Step::new(
+            "the function returns None from its except again",
+            vec![save("pkg/retry_attempt.py", RETRY_ATTEMPT)],
+        )
+        .absent(&[("pkg/retry_loop.py", "EFF102")]),
         // A function a builtin calls once per item: its caller is re-checked when the
         // function in another module starts or stops querying.
         Step::new(

@@ -19,8 +19,8 @@ use crate::types::{Args, Elem, Excluded};
 use crate::{ConstClass, FuncKey, ModuleInput};
 use heki_ir::walk::{Answer, Budget, FnShape};
 use heki_ir::{
-    BuiltinKind, FunctionKind, Inst, InstKind, IrFunction, ItemOrigins, ItemSource, Terminator,
-    VarId,
+    BuiltinKind, FnIndex, FunctionKind, Inst, InstKind, IrFunction, ItemOrigins, ItemSource,
+    Terminator, VarId,
 };
 use heki_kb::{EffectiveEcosystemKb, LiteralValue, ResultItems};
 use rustc_hash::FxHashMap;
@@ -62,6 +62,12 @@ pub struct ReturnFact {
     /// subclass, which decides the callee's tests of the class of such an argument.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<ConstClass>,
+    /// Every definition returns `None` only after entering one of its own `except` clauses
+    /// ([`heki_ir::FnIndex::returns_none_only_after_a_catch`]): a call giving `None` reports a
+    /// failed attempt, which decides the loops going round on it
+    /// ([`TypeCtx::none_only_after_a_catch`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub none_after_catch: bool,
 }
 
 /// Items of a positional parameter that a function returns ([`ReturnFact::passed`]): `return
@@ -401,6 +407,33 @@ impl TypeCtx<'_> {
 }
 
 impl TypeCtx<'_> {
+    /// Whether every function the call `inst` runs returns `None` only after entering one of its
+    /// own `except` clauses ([`ReturnFact::none_after_catch`]), as defined (no decorator
+    /// replaces it): a `None` the call gives reports a failed attempt, as a caught exception
+    /// does ([`heki_ir::NaturalLoop::none_retries`]). A library call, or one heki does not
+    /// resolve to every function it may run, does not. `types` are those of the function making
+    /// the call.
+    pub fn none_only_after_a_catch(&self, types: &FxHashMap<VarId, Val>, inst: &Inst) -> bool {
+        let callee = match &inst.kind {
+            InstKind::Call { callee_var, .. } => {
+                self.resolve_call(callee_var.and_then(|c| types.get(&c)))
+            }
+            InstKind::MethodCall { recv, method, .. } => {
+                self.resolve_method(types.get(recv), method)
+            }
+            _ => return false,
+        };
+        let Callee::Project(keys, _) = callee else {
+            return false;
+        };
+        !keys.is_empty()
+            && keys.iter().all(|key| {
+                self.project.function_decl(key).is_some_and(|d| {
+                    d.called_as_defined && d.returns.as_ref().is_some_and(|r| r.none_after_catch)
+                })
+            })
+    }
+
     /// What calling `method` on an instance of the project class `class` gives by the return
     /// facts of the definitions the call may run: `found`, the one the MRO finds, and the
     /// override of every project subclass ([`ProjectDecls::method_targets`]), when they are every
@@ -587,12 +620,15 @@ pub(super) fn record_return_facts(
     let mut ruled_out: Vec<&str> = Vec::new();
     let mut passed: FxHashMap<&str, Option<PassedItems>> = FxHashMap::default();
     let mut classes: FxHashMap<&str, Option<ConstClass>> = FxHashMap::default();
+    let mut none_after_catch: FxHashMap<&str, bool> = FxHashMap::default();
     for f in input
         .ir
         .functions
         .iter()
         .filter(|f| is_summarized_function(f))
     {
+        let this = FnIndex::new(f, &input.ir.constants).returns_none_only_after_a_catch();
+        *none_after_catch.entry(&f.qualname).or_insert(this) &= this;
         match returned_origins(&origins, decls, f) {
             Some(returns) => candidates.entry(&f.qualname).or_default().push(returns),
             None => ruled_out.push(&f.qualname),
@@ -628,6 +664,11 @@ pub(super) fn record_return_facts(
     for (qualname, class) in classes {
         if let Some(class) = class {
             decided.entry(qualname).or_default().class = Some(class);
+        }
+    }
+    for (qualname, agreed) in none_after_catch {
+        if agreed {
+            decided.entry(qualname).or_default().none_after_catch = true;
         }
     }
     // Written with the other facts once they are decided: what a call of a method gives depends
