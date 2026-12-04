@@ -847,8 +847,8 @@ fn the_false_branch_of_a_test_of_a_subclass_rules_out_its_overrides() {
 }
 
 // `Storage` declares no `get_stats`: of the classes implementing `StatsProvider`, only
-// `MemoryStorage` derives from it. `Buffered` is the one class deriving from both `Storage` and
-// `Flushing`.
+// `MemoryStorage` derives from it, as `Job` is the one implementing `Runner`. `Buffered` is the
+// one class deriving from both `Storage` and `Flushing`.
 const INTERSECTION_STORES: &str = r#"import time
 from typing import Protocol, runtime_checkable
 
@@ -900,6 +900,21 @@ class Logger(Flushing):
 class Buffered(Storage, Flushing):
     def flush(self) -> None:
         requests.get("https://example.com")
+
+
+@runtime_checkable
+class Runner(Protocol):
+    def __call__(self) -> None: ...
+
+
+class Job(Storage):
+    def __call__(self) -> None:
+        requests.get("https://example.com")
+
+
+class Task:
+    def __call__(self) -> None:
+        time.sleep(1)
 "#;
 
 const INTERSECTION_TESTED: &str = r#"from pkg.stores import (
@@ -907,6 +922,7 @@ const INTERSECTION_TESTED: &str = r#"from pkg.stores import (
     MemoryStorage,
     Plain,
     Pool,
+    Runner,
     Sessions,
     StatsProvider,
     Storage,
@@ -974,6 +990,18 @@ async def outside_declared(e: ValueError) -> None:
         e.get_stats()
 
 
+async def ruled_out_first(s: Storage) -> None:
+    if isinstance(s, MemoryStorage):
+        return
+    if isinstance(s, StatsProvider):
+        s.get_stats()
+
+
+async def called(s: Storage) -> None:
+    if isinstance(s, Runner):
+        s()
+
+
 class Cache:
     def __init__(self, storage: Storage) -> None:
         self.storage = storage
@@ -1008,18 +1036,19 @@ fn the_true_branch_of_a_test_of_a_class_that_is_no_subclass_keeps_the_declared_c
     found.sort_unstable();
     found.dedup();
     let expected: Vec<_> = [
-        (14, "requests.get", "heuristic"),
-        (19, "requests.get", "exact"),
-        (34, "requests.get", "exact"),
-        (39, "requests.get", "exact"),
-        (44, "requests.get", "heuristic"),
-        (49, "requests.get", "heuristic"),
-        (54, "requests.get", "heuristic"),
-        (60, "requests.get", "heuristic"),
-        (65, "requests.get", "heuristic"),
-        (65, "time.sleep", "heuristic"),
-        (70, "requests.get", "exact"),
-        (79, "requests.get", "heuristic"),
+        (15, "requests.get", "heuristic"),
+        (20, "requests.get", "exact"),
+        (35, "requests.get", "exact"),
+        (40, "requests.get", "exact"),
+        (45, "requests.get", "heuristic"),
+        (50, "requests.get", "heuristic"),
+        (55, "requests.get", "heuristic"),
+        (61, "requests.get", "heuristic"),
+        (66, "requests.get", "heuristic"),
+        (66, "time.sleep", "heuristic"),
+        (71, "requests.get", "exact"),
+        (83, "requests.get", "heuristic"),
+        (92, "requests.get", "heuristic"),
     ]
     .into_iter()
     .map(|(line, call, certainty)| (line, call, certainty.to_owned()))
