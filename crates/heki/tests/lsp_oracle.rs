@@ -10095,6 +10095,32 @@ fn steps_guarded_effects() -> Vec<Step> {
         )
         .present(&[("pkg/guard_conn_use.py", "EFF102")]),
         Step::new(
+            "the connection class sets the socket in the `except AttributeError:` clause of its read",
+            vec![save(
+                "pkg/guard_conn.py",
+                &GUARD_CONN
+                    .replace("        self._sock = None", "        pass")
+                    .replace(
+                        "        self._sock = urlopen(\"https://example.com\")",
+                        "        try:\n            return self._sock\n        except AttributeError:\n            self._sock = urlopen(\"https://example.com\")",
+                    ),
+            )],
+        )
+        .absent(&[("pkg/guard_conn_use.py", "EFF102")]),
+        Step::new(
+            "the `try` also calls a method of the socket, which may raise `AttributeError` once it is set",
+            vec![save(
+                "pkg/guard_conn.py",
+                &GUARD_CONN
+                    .replace("        self._sock = None", "        pass")
+                    .replace(
+                        "        self._sock = urlopen(\"https://example.com\")",
+                        "        try:\n            self._sock.fileno()\n            return self._sock\n        except AttributeError:\n            self._sock = urlopen(\"https://example.com\")",
+                    ),
+            )],
+        )
+        .present(&[("pkg/guard_conn_use.py", "EFF102")]),
+        Step::new(
             "the connection class fills the dict by `setdefault` after `not in`",
             vec![save(
                 "pkg/guard_conn.py",

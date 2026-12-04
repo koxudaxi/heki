@@ -151,10 +151,10 @@ It does not report:
 - lazy initialization: a write where a `None` / falsy test of the attribute found it unset
   (`if self._conn is None: self._conn = connect()`, also in a `@property` getter, and the test may
   be of `getattr(self, "_conn", None)` or `hasattr(self, "_conn")`, or the write in the
-  `except AttributeError:` clause of a `try` that reads it), when the
-  cached property reads the attribute only through such initializations
-  (`return self._connect().db`): computing the cached value set the attribute, so the test
-  cannot find it unset again. A cached property that reads it directly
+  `except AttributeError:` clause, taking no other type, of a `try` whose body can raise one
+  only from reading it), when the cached property reads the attribute only through such
+  initializations (`return self._connect().db`): computing the cached value set the
+  attribute, so the test cannot find it unset again. A cached property that reads it directly
   (`return self._conn is not None`) may have cached its unset value and is reported.
 - changes made in place (`clear()`, `append()`, item assignment) to an attribute whose object
   the cached value holds itself, when the getter reads it for nothing else: it returns

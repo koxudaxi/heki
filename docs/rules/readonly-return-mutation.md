@@ -63,7 +63,8 @@ key missing (`if k not in self._decoders:`, the `else` of `if k in ...:`, a `Non
 a lazy initialization leave what the object computes as it was. A lazy initialization stores
 an attribute (`self._x = v`, `setattr`, `object.__setattr__`) where a test found it unset: `if
 self._runtime is None:`, `if not hasattr(self, "_runtime"):`, a `None` test of `getattr(self,
-"_runtime", None)`, or the `except AttributeError:` clause of a `try` that reads it.
+"_runtime", None)`, or the `except AttributeError:` clause, taking no other type, of a `try`
+whose body can raise one only from reading it.
 
 ## What a report states
 
