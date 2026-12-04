@@ -6464,9 +6464,10 @@ impl ProjectDecls {
     /// The small tuple or string attribute `attr` of the project class `class` holds for good,
     /// read on an instance or on the class object: the body of the first class along the MRO
     /// defining it binds it to the display (`ClassDecl::attr_displays`), every class an
-    /// instance may be of finds that binding first, and no code of the project stores or
-    /// deletes the name through a class along their MROs or an instance of one. That is: no
-    /// store in the module, through `self`, the class object or another receiver of the class
+    /// instance may be of finds that binding first and has no base outside the project but a
+    /// plain one ([`PLAIN_BASES`]), and no code of the project stores or deletes the name
+    /// through a class along their MROs or an instance of one. That is: no store in the
+    /// module, through `self`, the class object or another receiver of the class
     /// (`ClassDecl::rebound_attrs`, [`Self::attr_store`]), none in another module through a
     /// receiver of the class or the class object ([`Self::attr_stored_elsewhere`],
     /// [`Self::rebound_elsewhere`]), none through a receiver of no class heki knows
@@ -6503,11 +6504,12 @@ impl ProjectDecls {
         let mut family = self.subclasses_of(&class, asker);
         family.push(class);
         let mut along = BTreeSet::new();
+        // A base outside the project may define the name, or store it on the instance wherever
+        // it stands along the MRO (`argparse.Namespace(TABLES=rows)`).
+        let outside = |m: &String| !self.is_project_class(m) && !PLAIN_BASES.contains(&m.as_str());
         for member in &family {
             let mro = self.mro(member);
-            // A base outside the project before the owner may define the name.
-            let at = mro.iter().position(|m| defines(m))?;
-            if mro[at] != owner || mro[..at].iter().any(|m| !self.is_project_class(m)) {
+            if mro.iter().any(outside) || mro.iter().find(|m| defines(m)) != Some(&owner) {
                 return None;
             }
             along.extend(mro.iter().filter(|m| self.is_project_class(m)).cloned());

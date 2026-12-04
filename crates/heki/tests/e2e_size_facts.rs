@@ -718,6 +718,45 @@ fn class_constants_no_code_stores_fix_sizes_through_self() {
     );
 }
 
+const CLASS_CONSTANTS_OUTSIDE_BASES: &str = r#"import argparse
+
+import httpx
+
+
+class Store(argparse.Namespace):
+    TABLES = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+
+
+class Plain:
+    TABLES = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+
+
+class Parsed(Plain, argparse.Namespace):
+    pass
+"#;
+
+#[test]
+fn class_constants_under_a_base_outside_the_project_stay_data_sized() {
+    // Reported: a base outside the project after the class binding the tuple may store the
+    // name on the instance (`Store(TABLES=tuple(rows))`), on the class itself or on a subclass.
+    let p = Project::new("sizes_class_constants_outside_bases");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_CONSTANTS_OUTSIDE_BASES);
+    assert_both_versions(
+        &p,
+        "EFF102",
+        &[("pkg/store.py:11", "EFF102"), ("pkg/store.py:19", "EFF102")],
+    );
+}
+
 const SHARED_ITERABLES: &str = r#"import sqlite3
 
 from pkg.defs import STATUS_ORDER
