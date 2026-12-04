@@ -547,6 +547,11 @@ const FIELDS_USER: &str = "from pkg.fields import fields\n\n\ndef extended(name)
 const PAIR: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, dict(**configs(-key))\n    return up\n";
 const PAIR_SHARED: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, configs(-key)\n    return up\n";
 const PAIR_USER: &str = "from pkg.pair import bundle\n\n\ndef use(key):\n    _, down = bundle(key, True)\n    down.pop(key)\n";
+// `MUT114` by the exit a constant argument takes: the wrapper's tuple exit, then its cached exit,
+// is behind the test the call's `True` passes.
+const PAIR_FLIPPED: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if not both:\n        return up, dict(**configs(-key))\n    return up\n";
+const PAIR_PICKED: &str =
+    "from pkg.pair import bundle\n\n\ndef pick(key):\n    bundle(key, True)[1].pop(key)\n";
 // `MUT114` at a position counted from the end: the tuple a function in another module returns
 // grows by one element, so the caller's `[-2]` reads a fresh value instead of the cached one.
 const ENDS: &str =
@@ -1503,6 +1508,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/tagger.py", TAGGER),
         ("pkg/pair.py", PAIR),
         ("pkg/pair_user.py", PAIR_USER),
+        ("pkg/pair_picked.py", PAIR_PICKED),
         ("pkg/ends.py", ENDS_LONGER),
         ("pkg/ends_user.py", ENDS_USER),
         ("pkg/ends_sliced.py", ENDS_SLICED),
@@ -7833,6 +7839,16 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             vec![save("pkg/pair.py", PAIR)],
         )
         .absent(&[("pkg/pair_user.py", "MUT114")]),
+        Step::new(
+            "the wrapper's cached exit moves behind the test a constant argument passes",
+            vec![save("pkg/pair.py", PAIR_FLIPPED)],
+        )
+        .present(&[("pkg/pair_picked.py", "MUT114")]),
+        Step::new(
+            "the cached exit moves back behind the test the argument fails",
+            vec![save("pkg/pair.py", PAIR)],
+        )
+        .absent(&[("pkg/pair_picked.py", "MUT114")]),
         Step::new(
             "a tuple in another module loses its last element, so `[-2]` reads the cached value",
             vec![save("pkg/ends.py", ENDS)],

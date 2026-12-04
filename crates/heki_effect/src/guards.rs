@@ -41,8 +41,8 @@ use crate::capacity::{ParamCapacities, bound_capacity};
 use crate::resolver::{ProjectDecls, Val, aliases_of};
 use crate::{
     ArgBinding, ArgOrigin, ArgView, BoundCallee, CallSite, CallTests, ConstArg, ConstClass,
-    DroppedSlot, EffectGuards, EffectSummary, GuardSubject, GuardTest, InputGuard, KeptDrop,
-    KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
+    DroppedSlot, EffectGuards, EffectSummary, ExitTests, GuardSubject, GuardTest, InputGuard,
+    KeptDrop, KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
 };
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Or, Visit, reach};
 use heki_ir::{
@@ -588,6 +588,27 @@ pub(crate) fn given_at_call(given: &MayGiven, at: &CallTests) -> MayGiven {
             }
         }
         out.add(tests);
+    }
+    out
+}
+
+/// The tests under which a function returns, through its exits `exits` (bits of `exit_tests`),
+/// a value that a call `at` describes gets from its callee under `when` (none: whatever is
+/// passed): per exit, [`given_at_call`] with the tests holding at the exit known too.
+pub(crate) fn returned_given(
+    when: Option<&MayGiven>,
+    at: &CallTests,
+    exit_tests: Option<&ExitTests>,
+    exits: u64,
+) -> MayGiven {
+    let always = MayGiven::given(Vec::new());
+    let when = when.unwrap_or(&always);
+    let no_tests = ExitTests::default();
+    let mut out = MayGiven::default();
+    for tests in exit_tests.unwrap_or(&no_tests).of(exits) {
+        let mut at = at.clone();
+        at.known.extend(tests.iter().cloned());
+        out.join(&given_at_call(when, &at));
     }
     out
 }
