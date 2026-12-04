@@ -300,7 +300,10 @@ impl ExampleOwners {
         });
         let calls = "call-owners.targets";
         let exempt = config.invalidation.iter().flat_map(|r| &r.exempt_writers);
-        let exempt: Vec<String> = exempt.cloned().collect();
+        // A selector table gives no example of a place.
+        let exempt: Vec<String> = exempt
+            .filter_map(|e| e.pattern().map(str::to_owned))
+            .collect();
         let out = Self {
             // A text that may name items (whether it does depends on the classes) may be the
             // target of any write.

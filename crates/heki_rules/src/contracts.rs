@@ -24,7 +24,7 @@ use heki_effect::{
     BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
-use heki_env::{ClassEntry, HekiConfig, LambdaScope, flags};
+use heki_env::{ClassEntry, FunctionEntry, HekiConfig, LambdaScope, flags};
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -135,8 +135,9 @@ pub(crate) struct ConfigContracts {
     /// Each `write-owners` contract's `exempt-decorators`, in configuration order
     /// ([`Contracts::decorated_roles`]).
     writer_decorators: Vec<Vec<heki_env::ExemptDecorator>>,
-    /// Whether an `invalidation` or `write-owners` contract has `include-overrides`: only then
-    /// may a function have [`Contracts::override_roles`].
+    /// Whether an `invalidation` or `write-owners` contract has `include-overrides`, or a
+    /// selector table of functions: only then may a function have
+    /// [`Contracts::override_roles`].
     include_overrides: bool,
     /// The attribute patterns of the `read-owners` targets with `unresolved = "report"`, and of
     /// the read entries of the effect boundaries with it ([`Contracts::unresolved_read`]).
@@ -365,14 +366,16 @@ impl ConfigContracts {
             })
             .collect::<Result<_, _>>()?;
         let includes = |include: Option<bool>| include.unwrap_or(flags::INCLUDE_OVERRIDES);
-        let include_overrides = config
-            .invalidation
-            .iter()
-            .any(|r| includes(r.include_overrides))
-            || config
-                .write_owners
-                .iter()
-                .any(|r| includes(r.include_overrides));
+        // The declarations judge a selector table per function, as they judge overrides.
+        let tables = |lists: &[&[FunctionEntry]]| {
+            (lists.iter()).any(|entries| entries.iter().any(|e| e.pattern().is_none()))
+        };
+        let include_overrides = config.invalidation.iter().any(|r| {
+            includes(r.include_overrides) || tables(&[&r.invalidators, &r.exempt_writers])
+        }) || config.write_owners.iter().any(|r| {
+            includes(r.include_overrides)
+                || tables(&[&r.allowed_writers, &r.forbidden_writers, &r.exempt_methods])
+        });
         let strict = |mode: &Option<String>| mode.as_deref() == Some("report");
         let reads = config.read_owners.iter().filter(|r| strict(&r.unresolved));
         let calls = config.call_owners.iter().filter(|r| strict(&r.unresolved));
@@ -1054,6 +1057,9 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     fn texts(entries: &[String]) -> Vec<&str> {
         entries.iter().map(String::as_str).collect()
     }
+    fn functions(entries: &[FunctionEntry]) -> Vec<&str> {
+        entries.iter().filter_map(FunctionEntry::pattern).collect()
+    }
     // A selector table gives no single name.
     fn patterns(entries: &[ClassEntry]) -> Vec<&str> {
         (entries.iter())
@@ -1065,13 +1071,13 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     for r in &config.write_owners {
         let lists = [
             ("targets", texts(&r.targets)),
-            ("allowed-writers", texts(&r.allowed_writers)),
-            ("forbidden-writers", texts(&r.forbidden_writers)),
+            ("allowed-writers", functions(&r.allowed_writers)),
+            ("forbidden-writers", functions(&r.forbidden_writers)),
             (
                 "forbid-cached-property-on",
                 patterns(&r.forbid_cached_property_on),
             ),
-            ("exempt-methods", texts(&r.exempt_methods)),
+            ("exempt-methods", functions(&r.exempt_methods)),
             ("allowed-protocols", patterns(&r.allowed_protocols)),
             ("universe", patterns(&r.universe)),
         ];
@@ -1080,9 +1086,9 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     for r in &config.read_owners {
         let lists = [
             ("targets", texts(&r.targets)),
-            ("allowed-readers", texts(&r.allowed_readers)),
-            ("forbidden-readers", texts(&r.forbidden_readers)),
-            ("exempt-methods", texts(&r.exempt_methods)),
+            ("allowed-readers", functions(&r.allowed_readers)),
+            ("forbidden-readers", functions(&r.forbidden_readers)),
+            ("exempt-methods", functions(&r.exempt_methods)),
             ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "read-owners", &r.name, &lists);
@@ -1090,9 +1096,9 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     for r in &config.call_owners {
         let lists = [
             ("targets", texts(&r.targets)),
-            ("allowed-callers", texts(&r.allowed_callers)),
-            ("forbidden-callers", texts(&r.forbidden_callers)),
-            ("exempt-methods", texts(&r.exempt_methods)),
+            ("allowed-callers", functions(&r.allowed_callers)),
+            ("forbidden-callers", functions(&r.forbidden_callers)),
+            ("exempt-methods", functions(&r.exempt_methods)),
             ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "call-owners", &r.name, &lists);
@@ -1122,8 +1128,8 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     for r in &config.invalidation {
         let lists = [
             ("targets", texts(&r.targets)),
-            ("invalidators", texts(&r.invalidators)),
-            ("exempt-writers", texts(&r.exempt_writers)),
+            ("invalidators", functions(&r.invalidators)),
+            ("exempt-writers", functions(&r.exempt_writers)),
         ];
         add(&mut out, "invalidation", &r.name, &lists);
     }

@@ -6,7 +6,7 @@
 //! else it names.
 
 use crate::selection::RuleSelection;
-use heki_env::{EntryPlace, HekiConfig, UnusedAllowances};
+use heki_env::{EntryPlace, FunctionEntry, HekiConfig, UnusedAllowances};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -93,6 +93,10 @@ fn texts(entries: &[String]) -> Vec<&str> {
     entries.iter().map(String::as_str).collect()
 }
 
+fn functions(entries: &[FunctionEntry]) -> Vec<&str> {
+    entries.iter().map(FunctionEntry::text).collect()
+}
+
 fn classes(entries: &[heki_env::ClassEntry]) -> Vec<&str> {
     entries.iter().map(heki_env::ClassEntry::text).collect()
 }
@@ -116,8 +120,8 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     };
     for (i, r) in config.write_owners.iter().enumerate() {
         let lists = vec![
-            texts(&r.allowed_writers),
-            texts(&r.exempt_methods),
+            functions(&r.allowed_writers),
+            functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
@@ -125,8 +129,8 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     }
     for (i, r) in config.read_owners.iter().enumerate() {
         let lists = vec![
-            texts(&r.allowed_readers),
-            texts(&r.exempt_methods),
+            functions(&r.allowed_readers),
+            functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
@@ -134,8 +138,8 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     }
     for (i, r) in config.call_owners.iter().enumerate() {
         let lists = vec![
-            texts(&r.allowed_callers),
-            texts(&r.exempt_methods),
+            functions(&r.allowed_callers),
+            functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
@@ -156,7 +160,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             i,
             &r.name,
             r.unused_allowances,
-            vec![texts(&r.exempt_writers), names(&r.exempt_decorators)],
+            vec![functions(&r.exempt_writers), names(&r.exempt_decorators)],
         );
     }
     for (i, r) in config.effect_boundaries.iter().enumerate() {

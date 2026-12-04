@@ -1,4 +1,4 @@
-//! Selector tables: the inline tables a list of classes takes beside its patterns
+//! Selector tables: the inline tables a list of classes or functions takes beside its patterns
 //! (`{ modules = ["pkg.parser.*"], subclasses-of = ["typing.Protocol"] }`). The keys of one
 //! table must all hold, the entries of a list add up, and the entries of a table's `exclude`
 //! remove what they select from the table's selection.
@@ -10,12 +10,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Class,
+    Function,
 }
 
 impl Kind {
     fn word(self) -> &'static str {
         match self {
             Self::Class => "class",
+            Self::Function => "function",
         }
     }
 }
@@ -27,7 +29,7 @@ const KEYS: [(&str, &[&str]); 9] = [
     ("modules", &["class", "function", "module"]),
     ("names", &["class", "function"]),
     ("subclasses-of", &["class", "function"]),
-    ("decorated-with", &["class", "function", "attribute"]),
+    ("decorated-with", &["class", "attribute"]),
     ("methods", &["function"]),
     ("attributes", &["attribute"]),
     ("key", &["attribute"]),
@@ -40,6 +42,9 @@ pub(crate) const EXCLUDE: &str = "exclude";
 /// The keys of a selector table in which an `@name` entry stands for the entries of a group.
 pub(crate) const GROUP_KEYS: [&str; 2] = ["modules", EXCLUDE];
 
+/// The key whose value may be a class table, itself with [`GROUP_KEYS`].
+pub(crate) const CLASSES: &str = "classes";
+
 /// The keys of the contracts whose entries are classes, by contract kind.
 const CLASS_LISTS: [(&str, &str); 5] = [
     ("write-owners", "universe"),
@@ -49,17 +54,36 @@ const CLASS_LISTS: [(&str, &str); 5] = [
     ("call-owners", "allowed-protocols"),
 ];
 
+/// The keys of the contracts whose entries are functions, by contract kind.
+const FUNCTION_LISTS: [(&str, &str); 12] = [
+    ("write-owners", "allowed-writers"),
+    ("write-owners", "forbidden-writers"),
+    ("write-owners", "exempt-methods"),
+    ("write-owners", "allowed-writers-marked-by"),
+    ("read-owners", "allowed-readers"),
+    ("read-owners", "forbidden-readers"),
+    ("read-owners", "exempt-methods"),
+    ("call-owners", "allowed-callers"),
+    ("call-owners", "forbidden-callers"),
+    ("call-owners", "exempt-methods"),
+    ("invalidation", "invalidators"),
+    ("invalidation", "exempt-writers"),
+];
+
 /// Whether the key `key` of a contract of some kind takes selector tables.
 pub(crate) fn takes_tables(key: &str) -> bool {
-    CLASS_LISTS.iter().any(|&(_, k)| k == key)
+    (CLASS_LISTS.iter().chain(&FUNCTION_LISTS)).any(|&(_, k)| k == key)
 }
 
 /// What the entries of the key `key` of a `contract` table (or its defaults table) select,
 /// when it takes selector tables.
 pub(crate) fn kind_of(contract: &str, key: &str) -> Option<Kind> {
-    (CLASS_LISTS.iter())
-        .any(|&(c, k)| c == contract && k == key)
-        .then_some(Kind::Class)
+    let listed = |lists: &[(&str, &str)]| lists.iter().any(|&(c, k)| c == contract && k == key);
+    if listed(&CLASS_LISTS) {
+        Some(Kind::Class)
+    } else {
+        listed(&FUNCTION_LISTS).then_some(Kind::Function)
+    }
 }
 
 /// An entry of a list of classes: a class pattern, as the list takes it, or a selector table.
@@ -159,34 +183,41 @@ pub struct ClassTable {
     text: String,
 }
 
+/// The strings of the list at `key` of `table`, empty when the table has no such key.
+fn globs(table: &toml::Table, key: &str) -> Result<Vec<String>, String> {
+    let Some(value) = table.get(key) else {
+        return Ok(Vec::new());
+    };
+    let listed = (value.as_array().into_iter().flatten())
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<String>>>();
+    match listed {
+        Some(listed) if !listed.is_empty() => Ok(listed),
+        _ => Err(format!("`{key}` takes a non-empty list of strings")),
+    }
+}
+
+/// The entries of the `exclude` of `table`, each read by `entry`.
+fn excluded<T>(
+    table: &toml::Table,
+    entry: fn(&toml::Value) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
+    match table.get(EXCLUDE).map(toml::Value::as_array) {
+        None => Ok(Vec::new()),
+        Some(Some(items)) if !items.is_empty() => items.iter().map(entry).collect(),
+        Some(_) => Err(format!("`{EXCLUDE}` takes a non-empty list")),
+    }
+}
+
 /// The class table `table` writes, or why it is none.
 fn class_table(table: &toml::Table) -> Result<ClassTable, String> {
     check_keys(Kind::Class, table)?;
-    let globs = |key: &str| -> Result<Vec<String>, String> {
-        let Some(value) = table.get(key) else {
-            return Ok(Vec::new());
-        };
-        let listed = (value.as_array().into_iter().flatten())
-            .map(|v| v.as_str().map(str::to_owned))
-            .collect::<Option<Vec<String>>>();
-        match listed {
-            Some(listed) if !listed.is_empty() => Ok(listed),
-            _ => Err(format!("`{key}` takes a non-empty list of strings")),
-        }
-    };
-    let exclude = match table.get(EXCLUDE).map(toml::Value::as_array) {
-        None => Vec::new(),
-        Some(Some(items)) if !items.is_empty() => {
-            items.iter().map(class_entry).collect::<Result<_, _>>()?
-        }
-        Some(_) => return Err(format!("`{EXCLUDE}` takes a non-empty list")),
-    };
     Ok(ClassTable {
-        modules: globs("modules")?,
-        names: globs("names")?,
-        subclasses_of: globs("subclasses-of")?,
-        decorated_with: globs("decorated-with")?,
-        exclude,
+        modules: globs(table, "modules")?,
+        names: globs(table, "names")?,
+        subclasses_of: globs(table, "subclasses-of")?,
+        decorated_with: globs(table, "decorated-with")?,
+        exclude: excluded(table, class_entry)?,
         text: written(table),
     })
 }
@@ -199,6 +230,216 @@ fn class_entry(value: &toml::Value) -> Result<ClassEntry, String> {
         _ => Err(format!(
             "an `{EXCLUDE}` entry is a class pattern or a table selecting classes"
         )),
+    }
+}
+
+/// An entry of a list of functions: a function pattern, as the list takes it, or a selector
+/// table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum FunctionEntry {
+    Pattern(String),
+    Table(Box<FunctionTable>),
+}
+
+impl FunctionEntry {
+    /// The entry as reports and baselines name it: the pattern, or the table in its inline
+    /// form.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Pattern(text) => text,
+            Self::Table(table) => &table.text,
+        }
+    }
+
+    /// The pattern, when the entry is one.
+    pub fn pattern(&self) -> Option<&str> {
+        match self {
+            Self::Pattern(text) => Some(text),
+            Self::Table(_) => None,
+        }
+    }
+}
+
+impl From<&str> for FunctionEntry {
+    fn from(pattern: &str) -> Self {
+        Self::Pattern(pattern.to_owned())
+    }
+}
+
+impl From<String> for FunctionEntry {
+    fn from(pattern: String) -> Self {
+        Self::Pattern(pattern)
+    }
+}
+
+impl PartialEq<&str> for FunctionEntry {
+    fn eq(&self, other: &&str) -> bool {
+        self.pattern() == Some(*other)
+    }
+}
+
+impl<'de> Deserialize<'de> for FunctionEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entry;
+        impl<'de> serde::de::Visitor<'de> for Entry {
+            type Value = FunctionEntry;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a function pattern, or a table selecting functions")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, pattern: &str) -> Result<Self::Value, E> {
+                Ok(FunctionEntry::Pattern(pattern.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
+                function_table(&table)
+                    .map(|table| FunctionEntry::Table(Box::new(table)))
+                    .map_err(A::Error::custom)
+            }
+        }
+        deserializer.deserialize_any(Entry)
+    }
+}
+
+/// A selector table of a list of functions: the project functions and methods every key of it
+/// selects, apart from those its `exclude` entries select.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(default, rename_all = "kebab-case")]
+#[schemars(
+    deny_unknown_fields,
+    extend("anyOf" = [
+        {"required": ["modules"]},
+        {"required": ["names"]},
+        {"required": ["subclasses-of"]},
+        {"required": ["classes"]},
+        {"required": ["methods"]},
+    ])
+)]
+pub struct FunctionTable {
+    /// The methods of these classes: a class pattern (its subclasses included) or a table
+    /// selecting classes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classes: Option<ClassEntry>,
+    /// Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`
+    /// entry stands for the entries of a group.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(min = 1))]
+    pub modules: Vec<String>,
+    /// Qualname globs (`run_*`, `Store.*`, `*.<locals>.*`): the functions whose qualname inside
+    /// their module matches one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(min = 1))]
+    pub names: Vec<String>,
+    /// Classes by their full dotted name (`pkg.model.Base`): the methods of the project classes
+    /// with one of them in their MRO, directly or not, as `issubclass` tells.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(min = 1))]
+    pub subclasses_of: Vec<String>,
+    /// A glob of the method names (`run`, `_[!_]*`): the methods so named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub methods: Option<String>,
+    /// Entries of the list (patterns or tables) whose functions the table leaves out. An
+    /// `@name` entry stands for the entries of a group.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(min = 1))]
+    pub exclude: Vec<FunctionEntry>,
+    #[serde(skip)]
+    text: String,
+}
+
+/// The function table `table` writes, or why it is none.
+fn function_table(table: &toml::Table) -> Result<FunctionTable, String> {
+    check_keys(Kind::Function, table)?;
+    let classes = match table.get("classes") {
+        None => None,
+        Some(toml::Value::String(pattern)) => Some(ClassEntry::Pattern(pattern.clone())),
+        Some(toml::Value::Table(inner)) => Some(ClassEntry::Table(class_table(inner)?)),
+        Some(_) => {
+            return Err("`classes` takes a class pattern or a table selecting classes".to_owned());
+        }
+    };
+    let methods = match table.get("methods") {
+        None => None,
+        Some(toml::Value::String(glob)) if !glob.is_empty() => Some(glob.clone()),
+        Some(_) => return Err("`methods` takes a glob of method names".to_owned()),
+    };
+    Ok(FunctionTable {
+        classes,
+        modules: globs(table, "modules")?,
+        names: globs(table, "names")?,
+        subclasses_of: globs(table, "subclasses-of")?,
+        methods,
+        exclude: excluded(table, function_entry)?,
+        text: written(table),
+    })
+}
+
+/// An entry of a function table's `exclude`.
+fn function_entry(value: &toml::Value) -> Result<FunctionEntry, String> {
+    match value {
+        toml::Value::String(pattern) => Ok(FunctionEntry::Pattern(pattern.clone())),
+        toml::Value::Table(table) => {
+            function_table(table).map(|table| FunctionEntry::Table(Box::new(table)))
+        }
+        _ => Err(format!(
+            "an `{EXCLUDE}` entry is a function pattern or a table selecting functions"
+        )),
+    }
+}
+
+/// An entry of a group: a pattern, or a selector table of the kind of list the group's
+/// `@name` lands in, checked there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum GroupEntry {
+    Pattern(String),
+    Class(ClassTable),
+    Function(FunctionTable),
+}
+
+impl<'de> Deserialize<'de> for GroupEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entry;
+        impl<'de> serde::de::Visitor<'de> for Entry {
+            type Value = GroupEntry;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a pattern, or a selector table")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, pattern: &str) -> Result<Self::Value, E> {
+                Ok(GroupEntry::Pattern(pattern.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
+                // A table only a function list takes is a function table, any other a class
+                // table: a key neither takes is reported in the words of a class table.
+                let function = |key: &String| {
+                    let kinds = KEYS.iter().find(|(known, _)| known == key);
+                    kinds.is_some_and(|(_, kinds)| {
+                        !kinds.contains(&"class") && kinds.contains(&"function")
+                    })
+                };
+                if table.keys().any(function) {
+                    function_table(&table).map(GroupEntry::Function)
+                } else {
+                    class_table(&table).map(GroupEntry::Class)
+                }
+                .map_err(A::Error::custom)
+            }
+        }
+        deserializer.deserialize_any(Entry)
     }
 }
 
@@ -243,10 +484,13 @@ fn check_keys(kind: Kind, table: &toml::Table) -> Result<(), String> {
     Ok(())
 }
 
-/// The groups the `@name` entries of `table` name: in its [`GROUP_KEYS`] lists, and in the
-/// tables of its `exclude`.
+/// The groups the `@name` entries of `table` name: in its [`GROUP_KEYS`] lists, in the tables
+/// of its `exclude`, and in the class table of its `classes`.
 pub(crate) fn group_references(table: &toml::Table) -> Vec<&str> {
     let mut out = Vec::new();
+    if let Some(toml::Value::Table(inner)) = table.get(CLASSES) {
+        out.extend(group_references(inner));
+    }
     for key in GROUP_KEYS {
         for item in table
             .get(key)
@@ -313,8 +557,9 @@ modules = ["pkg.*"]"#,
     fn group_references_reach_the_tables_of_exclude() {
         let t = table(
             r#"modules = ["@a", "pkg"]
-exclude = ["@b", { modules = ["@c"] }]"#,
+exclude = ["@b", { modules = ["@c"] }]
+classes = { modules = ["@d"] }"#,
         );
-        assert_eq!(group_references(&t), ["a", "b", "c"]);
+        assert_eq!(group_references(&t), ["d", "a", "b", "c"]);
     }
 }

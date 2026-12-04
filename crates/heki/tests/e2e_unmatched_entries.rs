@@ -1643,12 +1643,15 @@ class Store:
 /// `allowed-writers` entries of a contract may name: an entry naming a function that is neither
 /// listed nor decorated is reported with the entries that match nothing, as one naming no
 /// function is. A contract without the keys is not restricted, a braces entry is judged name by
-/// name, and an entry naming no function at all is reported as before.
+/// name, a table must select a marked function, and an entry naming no function at all is
+/// reported as before.
 #[test]
 fn allowed_writers_can_be_restricted_to_marked_functions() {
     let writers = "\"pkg.store.Store.set_kind\", \"pkg.store.Store.model_key\", \
                    \"pkg.store.Store.put_kind\", \"pkg.store.Store.{set_kind,model_key}\", \
-                   \"pkg.store.Store.*\", \"pkg.store.Store\", \"pkg.store.Store.gone\"";
+                   \"pkg.store.Store.*\", \"pkg.store.Store\", \"pkg.store.Store.gone\", \
+                   { classes = \"pkg.store.Store\", methods = \"model_key\" }, \
+                   { classes = \"pkg.store.Store\", methods = \"*_kind\" }";
     let keys = "allowed-writers-marked-by = [\"pkg.store.Store.put_kind\"]\n\
                 allowed-writers-decorated-by = [\"pkg.ops.store_operation\"]\n";
     let p = marked_writers("marked_writers", keys, writers);
@@ -1662,6 +1665,7 @@ fn allowed_writers_can_be_restricted_to_marked_functions() {
             format!("`allowed-writers` entry `pkg.store.Store.model_key` of write-owners `fields` names no {marked} in the analyzed files"),
             format!("`allowed-writers` entry `pkg.store.Store.{{set_kind,model_key}}` of write-owners `fields` lists `pkg.store.Store.model_key`, which names no {marked} in the analyzed files"),
             "`allowed-writers` entry `pkg.store.Store.gone` of write-owners `fields` names no function or method in the analyzed files".to_owned(),
+            format!("`allowed-writers` entry `{{ classes = \"pkg.store.Store\", methods = \"model_key\" }}` of write-owners `fields` names no {marked} in the analyzed files"),
         ],
         "{stderr}"
     );

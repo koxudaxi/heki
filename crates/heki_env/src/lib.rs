@@ -23,7 +23,7 @@ pub use fold::{ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, i
 pub use problem::{Docs, Explain, Problem, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
-pub use selector::{ClassEntry, ClassTable};
+pub use selector::{ClassEntry, ClassTable, FunctionEntry, FunctionTable, GroupEntry};
 pub use stdlib::is_stdlib_module;
 
 use serde::{Deserialize, Serialize};
@@ -400,7 +400,7 @@ pub const ALLOWING_KEYS: [&str; 12] = [
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum GroupSetting {
-    Entries(Vec<ClassEntry>),
+    Entries(Vec<GroupEntry>),
     Table(GroupTable),
 }
 
@@ -410,7 +410,7 @@ pub enum GroupSetting {
 pub struct GroupTable {
     /// Why the entries are listed: shown wherever one of them is reported.
     pub reason: Option<String>,
-    pub entries: Vec<ClassEntry>,
+    pub entries: Vec<GroupEntry>,
 }
 
 impl<'de> Deserialize<'de> for GroupSetting {
@@ -449,25 +449,25 @@ impl<'de> Deserialize<'de> for GroupSetting {
 pub struct WriteOwnerRule {
     pub name: String,
     pub targets: Vec<String>,
-    pub allowed_writers: Vec<String>,
+    pub allowed_writers: Vec<FunctionEntry>,
     /// With this or `allowed-writers-decorated-by`: every function an `allowed-writers` entry
     /// names must be one of these (function patterns, as `allowed-writers` takes them) or carry
     /// one of those decorators; `heki check` over the whole project reports an entry that names
     /// another function with the entries that match nothing.
-    pub allowed_writers_marked_by: Vec<String>,
+    pub allowed_writers_marked_by: Vec<FunctionEntry>,
     /// Decorators that mark the functions `allowed-writers` may name, written as
     /// `exempt-decorators` entries are: the object the decorator is bound to
     /// (`pkg.store.store_operation`); see `allowed-writers-marked-by`.
     pub allowed_writers_decorated_by: Vec<String>,
     /// When set, only writes by these functions (dotted patterns) are reported; `allowed-writers`
     /// and `exempt-methods` stay exceptions inside them.
-    pub forbidden_writers: Vec<String>,
+    pub forbidden_writers: Vec<FunctionEntry>,
     /// Selector tables or class patterns (subclasses included): the classes on which defining a
     /// `@cached_property` is itself reported.
     pub forbid_cached_property_on: Vec<ClassEntry>,
     /// Construction / copy methods allowed to write the targets (`__deepcopy__`,
     /// `Model.copy_deep`): a method name or a dotted pattern.
-    pub exempt_methods: Vec<String>,
+    pub exempt_methods: Vec<FunctionEntry>,
     /// The help of every `MUT201` report of this contract (`use Store.set_fields() instead`).
     pub message: Option<String>,
     /// `"allow"` (default) or `"report"`: whether writes that construct the object they write
@@ -563,11 +563,11 @@ impl WriteOwnerRule {
 pub struct ReadOwnerRule {
     pub name: String,
     pub targets: Vec<String>,
-    pub allowed_readers: Vec<String>,
+    pub allowed_readers: Vec<FunctionEntry>,
     /// When set, only reads by these functions are reported (see `WriteOwnerRule`).
-    pub forbidden_readers: Vec<String>,
+    pub forbidden_readers: Vec<FunctionEntry>,
     /// Methods allowed to read the targets: a method name or a dotted pattern.
-    pub exempt_methods: Vec<String>,
+    pub exempt_methods: Vec<FunctionEntry>,
     /// The help of every `MUT203` report of this contract.
     pub message: Option<String>,
     /// `"report"`: also report (`MUT206`) reads of an attribute named like a target on an
@@ -634,11 +634,11 @@ pub struct CallOwnerRule {
     /// `builtins.str.split("#")`, `*(0="#")`, `*(stacklevel>2)`, `*(stacklevel!=1,2)`,
     /// `*(stacklevel=<dynamic>)`).
     pub targets: Vec<String>,
-    pub allowed_callers: Vec<String>,
+    pub allowed_callers: Vec<FunctionEntry>,
     /// When set, only calls by these functions are reported (see `WriteOwnerRule`).
-    pub forbidden_callers: Vec<String>,
+    pub forbidden_callers: Vec<FunctionEntry>,
     /// Methods allowed to call the targets: a method name or a dotted pattern.
-    pub exempt_methods: Vec<String>,
+    pub exempt_methods: Vec<FunctionEntry>,
     /// The help of every `MUT204` report of this contract.
     pub message: Option<String>,
     /// `"report"`: also report (`MUT207`) calls of a method named like a target on an object
@@ -1089,10 +1089,10 @@ pub struct InvalidationRule {
     /// `Class.attr` targets whose writes must be announced (subclasses included).
     pub targets: Vec<String>,
     /// Functions or methods (dotted patterns) whose call announces the change.
-    pub invalidators: Vec<String>,
+    pub invalidators: Vec<FunctionEntry>,
     /// Functions (dotted patterns) whose writes need no announcement of their own: the
     /// owner's operations, which announce or batch the change themselves.
-    pub exempt_writers: Vec<String>,
+    pub exempt_writers: Vec<FunctionEntry>,
     /// `true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that
     /// name places or callees also names the methods of that name in the project subclasses of
     /// `Class`; `false` (default): it names the method of `Class` only.

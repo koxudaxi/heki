@@ -448,7 +448,9 @@ impl Entry {
         };
         Some(Allowance {
             functions: (allowed.iter())
-                .filter_map(|p| FunctionMatcher::place(p, "allowed", Overrides::Off, true).ok())
+                .filter_map(|p| {
+                    FunctionMatcher::place(p.pattern()?, "allowed", Overrides::Off, true).ok()
+                })
                 .collect(),
             own_receiver: own_receiver.as_deref() == Some("allow"),
         })
@@ -982,7 +984,7 @@ fn write_owner(
     Some(Candidate {
         entry: Entry::Write(WriteOwnerRule {
             targets: vec![target.clone()],
-            allowed_writers: owners.allowed(decls),
+            allowed_writers: owners.allowed(decls).into_iter().map(Into::into).collect(),
             own_receiver: owners.own_receiver(),
             ..WriteOwnerRule::default()
         }),
@@ -1031,7 +1033,7 @@ fn read_owner(
     Some(Candidate {
         entry: Entry::Read(ReadOwnerRule {
             targets: vec![target.clone()],
-            allowed_readers: owners.allowed(decls),
+            allowed_readers: owners.allowed(decls).into_iter().map(Into::into).collect(),
             own_receiver: owners.own_receiver(),
             ..ReadOwnerRule::default()
         }),
@@ -1848,10 +1850,15 @@ impl Block {
 }
 
 /// The name of a merged ownership block: what accesses its targets besides construction.
-fn owned_by(access: &str, allowed: &[String], own_receiver: Option<&str>) -> String {
+fn owned_by(
+    access: &str,
+    allowed: &[heki_env::FunctionEntry],
+    own_receiver: Option<&str>,
+) -> String {
     let mut name = if allowed.is_empty() {
         format!("attributes {access} only while constructed")
     } else {
+        let allowed: Vec<&str> = allowed.iter().map(heki_env::FunctionEntry::text).collect();
         format!("attributes {access} by {}", allowed.join(", "))
     };
     if own_receiver == Some("allow") {
