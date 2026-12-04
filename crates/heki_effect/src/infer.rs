@@ -38,8 +38,7 @@ use crate::resolver::{
 };
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
-    Added, Args, Change, Container, Elem, Excluded, Held, HeldKeywords, MAX_UNION, Obj, Operands,
-    Ty,
+    Added, Args, Change, Container, Elem, Excluded, Held, HeldKeywords, Obj, Operands, Ty,
 };
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
@@ -2620,7 +2619,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             let mut open: Vec<&String> = Vec::new();
             for o in members.iter().filter(|o| !is_a(&o.class)) {
                 for k in classes {
-                    match self.also_instance_of(o, k) {
+                    match self.also_instance_of(o, k, Ty::part_limit(members)) {
                         Some(both) => kept.extend(both),
                         None => open.push(k),
                     }
@@ -2634,10 +2633,10 @@ impl<'e, 'a> Engine<'e, 'a> {
             if kept.is_empty() {
                 Some(None)
             } else {
-                // The instances met make no type past `MAX_UNION` classes, and a union holding a
-                // protocol would lose its implementers (a call on a union dispatches on the
-                // classes alone): the value is then what the instances passing the test make, or
-                // the tested classes whole when none passes.
+                // The instances met make no type past `Ty::part_limit` classes, and a union
+                // holding a protocol would lose its implementers (a call on a union dispatches on
+                // the classes alone): the value is then what the instances passing the test make,
+                // or the tested classes whole when none passes.
                 let coarse = || {
                     if none_passed {
                         Ty::of_members(classes.iter().map(|k| instance_of(k)))
@@ -2685,8 +2684,9 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// subclasses of its class deriving from `k`, and `None` when there is none: a class outside
     /// the project may be both, and the annotation may be wrong, so `k` counts whole. No class
     /// listed for a protocol: nothing implementing it is of `o`'s class, and the value is of
-    /// unknown class.
-    fn also_instance_of(&self, o: &Obj, k: &str) -> Option<Vec<Obj>> {
+    /// unknown class. Past `most` subclasses no type holds them ([`Self::narrow`] then falls
+    /// back), so one more is all a test needs to see.
+    fn also_instance_of(&self, o: &Obj, k: &str, most: usize) -> Option<Vec<Obj>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let asker = self.cx.asker();
         if project.specializes(k, &o.class, kb) {
@@ -2726,12 +2726,10 @@ impl<'e, 'a> Engine<'e, 'a> {
             return None;
         }
         let both = project.first_subclasses_of_both(&class, k, asker)?;
-        // Past `MAX_UNION` classes no type holds them ([`Self::narrow`] then falls back), so one
-        // more is all a test needs to see.
         let first: Vec<Obj> = (both.iter())
             .filter(|c| !project.rules_out(&o.excluded, c))
             .map(|c| instance_of(c))
-            .take(MAX_UNION + 1)
+            .take(most + 1)
             .collect();
         (!first.is_empty()).then_some(first)
     }

@@ -1111,6 +1111,77 @@ fn a_test_met_by_more_classes_than_one_type_holds_narrows_to_the_tested_class() 
     assert_eq!(found, [(32, "exact".to_owned())]);
 }
 
+const MANY_BOTH_IN_A_CHAIN: &str = r#"import time
+
+
+class Storage:
+    pass
+
+
+class Local(Storage):
+    pass
+
+
+class Cached(Local):
+    pass
+
+
+class Fast(Cached):
+    pass
+
+
+class Flushing:
+    def flush(self) -> None:
+        pass
+
+
+class Both1(Fast, Flushing):
+    pass
+
+
+class Both2(Fast, Flushing):
+    pass
+
+
+class Both3(Fast, Flushing):
+    pass
+
+
+class Both4(Fast, Flushing):
+    pass
+
+
+class Both5(Fast, Flushing):
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+async def flush(s: Storage | Local | Cached | Fast) -> None:
+    if isinstance(s, Flushing):
+        s.flush()
+"#;
+
+// Each member of `Storage | Local | Cached | Fast` meets `Flushing` in the same five classes: a
+// union holds four, so the test narrows to `Flushing` whole and the call reaches `Both5`.
+#[test]
+fn a_test_met_by_more_classes_than_a_declared_union_holds_narrows_to_the_tested_class() {
+    let p = Project::new("isinstance_intersection_chain");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/stores.py", MANY_BOTH_IN_A_CHAIN);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(48, "heuristic".to_owned())]);
+}
+
 // `Timed` implements `StatsProvider` without naming it, below `Local`, and `Remote` implements
 // it whole: the true branch is `StatsProvider`, whose implementers a call reaches, not a union
 // holding the protocol. `Named` names the protocol: the true branch keeps it alone.
