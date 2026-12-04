@@ -645,7 +645,7 @@ fn files_that_cannot_be_parsed_stay_checked_and_are_listed_to_repair_by_default(
     assert!(!config.contains("extend-exclude"), "{config}");
     assert!(p.dir.join("heki-baseline.toml").exists());
     assert!(
-        stderr.contains("1 file(s) cannot be parsed or decoded and stay checked: repair them, or run `heki init --force --exclude-unparseable` to exclude them: ./broken.py\n"),
+        stderr.contains("1 file(s) cannot be parsed or decoded and stay checked: repair them, or run `heki init --force --exclude-unparseable` to exclude them: broken.py\n"),
         "{stderr}"
     );
     // The baseline records its report, so `heki check` passes, and it is checked once it is
@@ -703,6 +703,95 @@ fn the_question_about_files_that_cannot_be_parsed_is_answered_or_needs_an_option
 }
 
 #[test]
+fn the_repair_list_shows_the_file_names_and_only_the_exclusion_is_escaped() {
+    let p = Project::new("init_repair_names");
+    p.write("app.py", BLOCKING);
+    p.write("data/a[1].py", "def (:\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("to exclude them: data/a[1].py\n"),
+        "{stderr}"
+    );
+    assert!(!p.read("heki.toml").contains("extend-exclude"));
+    let (code, _, stderr) = p.heki(&[
+        "init",
+        "--yes",
+        "--force",
+        "--no-recommend",
+        "--exclude-unparseable",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        p.read("heki.toml")
+            .contains("extend-exclude = [\"./data/a[[]1[]].py\"]"),
+        "{}",
+        p.read("heki.toml")
+    );
+    assert!(
+        stderr.contains("(`extend-exclude`): data/a[1].py\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn files_that_cannot_be_parsed_are_found_without_recommend_and_baseline() {
+    let p = Project::new("init_unparseable_no_analysis");
+    p.write("app.py", "x = 1\n");
+    p.write("broken.py", "def (:\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("1 file(s) cannot be parsed or decoded and stay checked: repair them, or run `heki init --force --exclude-unparseable` to exclude them: broken.py\n"),
+        "{stderr}"
+    );
+    assert!(!p.read("heki.toml").contains("extend-exclude"));
+    assert!(!p.dir.join("heki-baseline.toml").exists());
+
+    // The exclusion is offered as well: without a terminal the question needs an answer.
+    let p = Project::new("init_unparseable_no_analysis_question");
+    p.write("app.py", "x = 1\n");
+    p.write("broken.py", "def (:\n");
+    let args = [
+        "--config",
+        "heki.toml",
+        "--no-recommend",
+        "--no-baseline",
+        "--agents-md",
+    ];
+    let (code, _, stderr) = p.heki(&[&["init"][..], &args].concat());
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("1 file(s) cannot be parsed or decoded: exclude them from the checks"),
+        "{stderr}"
+    );
+    assert!(!p.dir.join("heki.toml").exists());
+    let (code, _, stderr) = answered(&p, &args, "y\n");
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        p.read("heki.toml")
+            .contains("extend-exclude = [\"./broken.py\"]")
+    );
+    assert!(!p.dir.join("heki-baseline.toml").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_fails_init_without_recommend_and_baseline() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let p = Project::new("init_unreadable_no_analysis");
+    p.write("app.py", "x = 1\n");
+    p.write("locked.py", "x = 1\n");
+    let locked = p.dir.join("locked.py");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend", "--no-baseline"]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("error: locked.py"), "{stderr}");
+    assert!(p.dir.join("heki.toml").exists());
+}
+
+#[test]
 fn exclude_unparseable_works_without_recommend_and_baseline() {
     let p = Project::new("init_exclude_only");
     p.write("app.py", "x = 1\n");
@@ -742,7 +831,7 @@ fn files_that_cannot_be_analyzed_are_excluded_and_the_baseline_is_written() {
     assert!(p.dir.join("heki-baseline.toml").exists());
     assert!(
         stderr.contains(
-            "heki.toml excludes 2 file(s) that cannot be parsed or decoded (`extend-exclude`): ./broken.py, ./data/a[[]1[]].py\n"
+            "heki.toml excludes 2 file(s) that cannot be parsed or decoded (`extend-exclude`): broken.py, data/a[1].py\n"
         ),
         "{stderr}"
     );
