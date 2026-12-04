@@ -563,6 +563,18 @@ fn lsp_code_actions_for_rewrites_plain_diagnostics_and_other_ranges() {
         actions[1]["title"],
         "Suppress OPT110 with `# heki: ignore[OPT110]`"
     );
+    // `only` keeps the kinds asked for, a parent kind asking for the kinds below it.
+    let kinds_of = |only: Value, lsp: &mut Lsp| -> Vec<Value> {
+        let context = json!({"diagnostics": &diags[..1], "only": only});
+        let actions = lsp.code_actions_of(&a, &diags[0]["range"], context);
+        actions.iter().map(|a| a["kind"].clone()).collect()
+    };
+    assert_eq!(
+        kinds_of(json!(["refactor"]), &mut lsp),
+        ["refactor.rewrite.heki"]
+    );
+    assert_eq!(kinds_of(json!(["quickfix"]), &mut lsp), ["quickfix"]);
+    assert!(kinds_of(json!(["source.fixAll"]), &mut lsp).is_empty());
     // A diagnostic without a fix only offers the suppression.
     let actions = lsp.code_actions(&a, &diags[1]["range"], &diags[1..]);
     assert_eq!(actions.len(), 1, "{actions:#?}");

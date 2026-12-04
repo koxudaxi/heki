@@ -288,9 +288,14 @@ impl Lsp {
     }
 
     pub fn code_actions(&mut self, uri: &str, range: &Value, diags: &[Value]) -> Vec<Value> {
+        self.code_actions_of(uri, range, json!({"diagnostics": diags}))
+    }
+
+    /// The code actions of a request with its own `context` (`only` names the kinds asked for).
+    pub fn code_actions_of(&mut self, uri: &str, range: &Value, context: Value) -> Vec<Value> {
         self.request(
             "textDocument/codeAction",
-            json!({"textDocument": {"uri": uri}, "range": range, "context": {"diagnostics": diags}}),
+            json!({"textDocument": {"uri": uri}, "range": range, "context": context}),
         )
         .as_array()
         .unwrap()

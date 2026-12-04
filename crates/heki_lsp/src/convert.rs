@@ -29,6 +29,34 @@ use tower_lsp::lsp_types::{
 /// Code action kind of size-dependent `OPT` rewrites.
 pub const REWRITE_KIND: &str = "refactor.rewrite.heki";
 
+/// The kinds of the code actions the server offers.
+pub const OFFERED_KINDS: [CodeActionKind; 2] =
+    [CodeActionKind::QUICKFIX, CodeActionKind::new(REWRITE_KIND)];
+
+/// The kinds of code actions a request asks for (`CodeActionContext::only`). Kinds form a
+/// hierarchy: `refactor` asks for `refactor.rewrite.heki` too, the empty kind for every kind.
+/// A request that names no kinds asks for all of them.
+pub struct RequestedKinds<'k>(pub Option<&'k [CodeActionKind]>);
+
+impl RequestedKinds<'_> {
+    pub fn contains(&self, kind: &CodeActionKind) -> bool {
+        let kind = kind.as_str();
+        self.0.is_none_or(|only| {
+            only.iter().map(CodeActionKind::as_str).any(|asked| {
+                asked.is_empty()
+                    || kind
+                        .strip_prefix(asked)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+        })
+    }
+
+    /// Whether the request asks for any kind the server offers.
+    pub fn any_offered(&self) -> bool {
+        OFFERED_KINDS.iter().any(|kind| self.contains(kind))
+    }
+}
+
 /// Byte offset → LSP position (0-based line, UTF-16 character).
 pub fn position(text: &str, lines: &LineIndex, offset: u32) -> Position {
     let offset = (offset as usize).min(text.len());
@@ -212,25 +240,42 @@ fn applies_cleanly(text: &str, fix: &[heki_diagnostics::TextEdit]) -> bool {
     pass.refused.is_none() && !pass.applied.is_empty()
 }
 
-/// Code actions for `diags`, the diagnostics of the document touching the requested range
-/// (`touching`), with their converted forms `lsp_diags`. `lint` is the configuration of the
-/// document's project.
+/// Code actions of the `kinds` the request asks for, for `diags`, the diagnostics of the
+/// document touching the requested range (`touching`). `lsp_diag` converts a diagnostic an
+/// action is offered for. `lint` is the configuration of the document's project.
 pub fn code_actions(
     target: &EditTarget<'_>,
     text: &str,
     lines: &LineIndex,
     diags: &[&Diagnostic],
-    lsp_diags: &[tower_lsp::lsp_types::Diagnostic],
+    lsp_diag: &dyn Fn(&Diagnostic) -> tower_lsp::lsp_types::Diagnostic,
     lint: &LintConfig,
+    kinds: &RequestedKinds<'_>,
 ) -> Vec<CodeAction> {
     let mut out = Vec::new();
-    let parsed = heki_ast::parse_module(text).ok();
-    for (d, ld) in diags.iter().zip(lsp_diags) {
+    // A report on a suppression comment is not itself suppressed: its setting turns it off.
+    // Under `inline-suppressions = "report"` the comment the action writes would be a report.
+    let suppressions =
+        kinds.contains(&CodeActionKind::QUICKFIX) && !lint.reports_inline_suppressions();
+    let parsed = suppressions
+        .then(|| heki_ast::parse_module(text).ok())
+        .flatten();
+    for d in diags {
+        let ld = std::cell::OnceCell::new();
+        let ld = || ld.get_or_init(|| lsp_diag(d)).clone();
         let on_suppression = is_suppression_report(&d.rule_code);
-        if let Some(fix) = d.fix.as_ref().filter(|fix| applies_cleanly(text, fix)) {
-            let unconditional = fixes_unconditionally(d);
-            let unsafe_fix =
-                !unconditional && find_rule(&d.rule_code).is_some_and(|r| r.unsafe_fix);
+        let unconditional = fixes_unconditionally(d);
+        let unsafe_fix = !unconditional && find_rule(&d.rule_code).is_some_and(|r| r.unsafe_fix);
+        let fix_kind = if unconditional || unsafe_fix {
+            CodeActionKind::QUICKFIX
+        } else {
+            CodeActionKind::new(REWRITE_KIND)
+        };
+        // Checking that a fix applies parses the document: only for a kind that was asked for.
+        let fix = (d.fix.as_ref())
+            .filter(|_| kinds.contains(&fix_kind))
+            .filter(|fix| applies_cleanly(text, fix));
+        if let Some(fix) = fix {
             let edits = fix
                 .iter()
                 .map(|e| TextEdit {
@@ -255,20 +300,14 @@ pub fn code_actions(
                         d.rule_code
                     )
                 },
-                kind: Some(if unconditional || unsafe_fix {
-                    CodeActionKind::QUICKFIX
-                } else {
-                    CodeActionKind::new(REWRITE_KIND)
-                }),
-                diagnostics: Some(vec![ld.clone()]),
+                kind: Some(fix_kind),
+                diagnostics: Some(vec![ld()]),
                 edit: Some(target.edit(edits)),
                 is_preferred: Some(unconditional),
                 ..Default::default()
             });
         }
-        // A report on a suppression comment is not itself suppressed: its setting turns it off.
-        // Under `inline-suppressions = "report"` the comment the action writes would be a report.
-        if on_suppression || lint.reports_inline_suppressions() {
+        if on_suppression || !suppressions {
             continue;
         }
         let Some(at) = suppression_point(text, lines, parsed.as_ref(), d.line) else {
@@ -280,7 +319,7 @@ pub fn code_actions(
                 d.rule_code, d.rule_code
             ),
             kind: Some(CodeActionKind::QUICKFIX),
-            diagnostics: Some(vec![ld.clone()]),
+            diagnostics: Some(vec![ld()]),
             edit: Some(target.edit(vec![TextEdit {
                 range: Range { start: at, end: at },
                 new_text: format!("  # heki: ignore[{}]", d.rule_code),
@@ -366,14 +405,15 @@ mod tests {
                 text: text.to_owned(),
                 lines: LineIndex::from_source(text),
             };
-            let lsp = diagnostic(d, &own, &RunTexts::new(&|_: &std::path::Path| None));
+            let run = RunTexts::new(&|_: &std::path::Path| None);
             let titles: Vec<String> = code_actions(
                 &target,
                 text,
                 &own.lines,
                 &[d],
-                std::slice::from_ref(&lsp),
+                &|d| diagnostic(d, &own, &run),
                 &LintConfig::default(),
+                &RequestedKinds(None),
             )
             .into_iter()
             .map(|a| a.title)
@@ -392,6 +432,27 @@ mod tests {
             actions(&diag("x.append(i")),
             ["Suppress OPT101 with `# heki: ignore[OPT101]`"]
         );
+    }
+
+    #[test]
+    fn requested_kinds_follow_the_kind_hierarchy() {
+        let rewrite = CodeActionKind::new(REWRITE_KIND);
+        let asks = |only: &[&'static str], kind: &CodeActionKind| {
+            let only: Vec<_> = only.iter().map(|k| CodeActionKind::new(k)).collect();
+            RequestedKinds(Some(&only)).contains(kind)
+        };
+        assert!(RequestedKinds(None).contains(&rewrite));
+        assert!(asks(&["refactor"], &rewrite));
+        assert!(asks(&["refactor.rewrite"], &rewrite));
+        assert!(asks(&[REWRITE_KIND], &rewrite));
+        assert!(asks(&[""], &rewrite));
+        assert!(asks(&["source", "quickfix"], &CodeActionKind::QUICKFIX));
+        assert!(!asks(&["refactor.rew"], &rewrite));
+        assert!(!asks(&["refactor.rewrite.heki.inner"], &rewrite));
+        assert!(!asks(&["quickfix"], &rewrite));
+        assert!(!asks(&[], &CodeActionKind::QUICKFIX));
+        assert!(!RequestedKinds(Some(&[CodeActionKind::SOURCE])).any_offered());
+        assert!(RequestedKinds(Some(&[CodeActionKind::REFACTOR])).any_offered());
     }
 
     #[test]
