@@ -12227,11 +12227,13 @@ impl<'a> Extractor<'a> {
                 let at_exits = |r: &ProtectedReturn| at_exits(r, flow.exits);
                 readonly::returned_into(root, items, Some(&produced), None, *flow, &at_exits);
             }
-        } else if let Some(step) = self.returned.get(&var) {
+        } else {
+            // The callers ask only about a value the function may return (`may_return`). No
+            // argument is known here, so no exit is ruled out: `at_exits` keeps the value.
             let exits = self.returned_exits.get(&var).copied().unwrap_or(0);
-            if let Some(produced) = at_exits(&produced, exits) {
-                ProtectedReturn::add(&mut s.returns_protected, produced, *step);
-            }
+            let kept = (self.returned.get(&var)).zip(at_exits(&produced, exits));
+            (kept.into_iter())
+                .for_each(|(step, p)| ProtectedReturn::add(&mut s.returns_protected, p, *step));
         }
     }
 
