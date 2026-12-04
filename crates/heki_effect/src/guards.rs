@@ -980,10 +980,7 @@ fn catching_clause(
     names: &[&str],
     budget: &Budget,
 ) -> Answer<Option<(BlockId, BlockId)>> {
-    let catches = |b: BlockId| match f.block(b).insts.first().map(|i| &i.kind) {
-        Some(InstKind::CatchException { exc_types, .. }) => Some(exc_types),
-        _ => None,
-    };
+    let catches = |b: BlockId| caught_types(f, b);
     let test = |clause: BlockId| match f.block(clause).terminator {
         Terminator::Branch {
             then_bb, else_bb, ..
@@ -1004,11 +1001,39 @@ fn catching_clause(
     )
 }
 
+/// The texts of the types the `except` clause whose handler is `handler` takes.
+fn caught_types(f: &IrFunction, handler: BlockId) -> Option<&[String]> {
+    match f.block(handler).insts.first().map(|i| &i.kind) {
+        Some(InstKind::CatchException { exc_types, .. }) => Some(exc_types),
+        _ => None,
+    }
+}
+
+/// The exception names in the text of an `except` clause's type (one, or several in a tuple),
+/// without a `builtins.` prefix.
+fn exception_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.strip_prefix("builtins.").unwrap_or(w))
+}
+
 /// Whether the text of an `except` clause's type names one of the builtin exceptions `names`
 /// (alone or in a tuple).
 fn names_exception(text: &str, names: &[&str]) -> bool {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-        .any(|w| names.contains(&w.strip_prefix("builtins.").unwrap_or(w)))
+    exception_words(text).any(|w| names.contains(&w))
+}
+
+/// Whether the `except` clause whose handler is `handler` takes only the builtin exceptions
+/// `names`. A clause that takes another type runs its handler for that one too, so reaching the
+/// handler does not show that one of `names` was raised.
+fn takes_only(f: &IrFunction, handler: BlockId, names: &[&str]) -> bool {
+    caught_types(f, handler).is_some_and(|types| {
+        types
+            .iter()
+            .map(String::as_str)
+            .flat_map(exception_words)
+            .all(|w| names.contains(&w))
+    })
 }
 
 /// The attribute an instruction binds by a constant name: `obj.attr = v`,
@@ -2128,21 +2153,26 @@ fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
     out
 }
 
-/// The `except KeyError:` (or `LookupError`) clauses of a `try` whose body can raise into them
-/// only by missing its one lookup `c[key]` of a dict: the body's other instructions load names,
-/// constants, copies and the attribute holding the dict, none of which raises a `KeyError`, and
-/// no block of it ends in a `raise`. A call, another subscript or an operator there may raise
-/// one on every call, also after the item is stored (`try: OTHER["k"]; return MEMO["k"]`), and
-/// so may a lazy import that fails.
+/// The `except KeyError:` (or `LookupError`) clauses that take no other type, of a `try` whose
+/// body can raise into them only by missing its one lookup `c[key]` of a dict: the body's other
+/// instructions load names, constants, copies and the attribute holding the dict, none of which
+/// raises a `KeyError`, and no block of it ends in a `raise`. A call, another subscript or an
+/// operator there may raise one on every call, also after the item is stored
+/// (`try: OTHER["k"]; return MEMO["k"]`), and so may a lazy import that fails. A clause that
+/// takes another type (`except (KeyError, NameError):`) also runs for a name the body loads that
+/// is not bound, with the item in place.
 fn key_error_clauses(
     cx: &GuardInputs<'_, '_>,
     memo: impl Fn(VarId) -> Option<Container>,
 ) -> Vec<KeyedTest> {
     let f = cx.f;
     let mut out = Vec::new();
-    let clauses = catching_clauses(f, "guards::key_error_clauses", &["KeyError", "LookupError"]);
+    let names = ["KeyError", "LookupError"];
+    let clauses = catching_clauses(f, "guards::key_error_clauses", &names);
     for ((test, init), body) in clauses {
-        if (body.iter()).any(|b| matches!(f.block(*b).terminator, Terminator::Raise(_))) {
+        if !takes_only(f, init, &names)
+            || (body.iter()).any(|b| matches!(f.block(*b).terminator, Terminator::Raise(_)))
+        {
             continue;
         }
         let insts: Vec<&InstKind> = (body.iter())

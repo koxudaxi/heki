@@ -750,7 +750,8 @@ fn cached_methods_key_on_their_receiver() {
 /// first call stores. Reported: a lookup heki cannot show to be a dict's (a list's `in` tests
 /// its elements, `c[0] = v` sets an index), a falsy test of `c.get(key)`, a `setdefault` after
 /// a `None` test of `c.get(key)` (it keeps an item `None`), an `except KeyError:` clause whose
-/// `try` also reads another item, calls something or raises, a scan of the elements,
+/// `try` also reads another item, calls something or raises, a clause that also takes another
+/// type (`except (KeyError, NameError):`), a scan of the elements,
 /// `c.setdefault(key, Session())` alone, whose argument is made on every call, a dict held
 /// where heki infers no dict (a module global set
 /// to `{}` lazily from `None`), a memo that never stores, stores on some paths only or under
@@ -811,6 +812,14 @@ def shared_by_lookup_error(host):
     try:
         return _SESSIONS[host]
     except LookupError:
+        _SESSIONS[host] = requests.Session()
+        return _SESSIONS[host]
+
+
+def shared_by_key_or_name_error(host):
+    try:
+        return _SESSIONS[host]
+    except (KeyError, NameError):
         _SESSIONS[host] = requests.Session()
         return _SESSIONS[host]
 
@@ -1147,6 +1156,7 @@ def made_again(pool: Pool, urls):
         pool.by_key_error_other_first("api").get(url)  # EFF102
         pool.by_key_error_after_call("api").get(url)  # EFF102
         pool.by_key_error_raised("api", True).get(url)  # EFF102
+        shared_by_key_or_name_error("api").get(url)  # EFF102
         pool.never_stores("api").get(url)  # EFF102
         pool.stores_sometimes("api", True).get(url)  # EFF102
         pool.other_key("api").get(url)  # EFF102
