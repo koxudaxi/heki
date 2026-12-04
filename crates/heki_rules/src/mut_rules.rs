@@ -6191,9 +6191,9 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             // `__init_subclass__` / `__class_getitem__` are implicit class methods: they set
             // class attributes, not those of an instance.
             // Only checked methods are reported.
-            let class = (h.key.qualname.rsplit_once('.'))
-                .map(|(owner, _)| format!("{}.{owner}", h.key.module))
-                .unwrap_or_default();
+            let owner = (h.key.qualname.rsplit_once('.'))
+                .map_or(h.key.qualname.as_str(), |(owner, _)| owner);
+            let class = format!("{}.{owner}", h.key.module);
             let writers = family
                 .iter()
                 .filter_map(|m| Some((m, m.checked?)))
