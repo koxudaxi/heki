@@ -6,6 +6,7 @@
 
 use crate::mut_rules::{FunctionMatcher, Overrides, Subclasses, class_set, with_subclasses};
 use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
+use heki_effect::resolver::ClassDecl;
 use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
 use heki_env::{ClassEntry, ClassTable, FunctionEntry, FunctionTable};
 use heki_semantic::mangling;
@@ -247,17 +248,13 @@ impl TableKeys {
     /// The fqns of the project classes carrying a decorator of `decorated-with`, told by the
     /// object each class decorator is bound to.
     fn decorated(&self, cx: &CheckContext<'_>) -> FxHashSet<String> {
-        let listed: FxHashSet<String> = (self.decorated_with.iter())
-            .map(|d| cx.decls.canonical(d))
-            .collect();
+        let listed = decorators(cx.decls, &self.decorated_with);
         let classes = cx.index.files.values().flat_map(|f| {
             (f.decls.classes.iter()).map(move |(q, decl)| (format!("{}.{q}", f.module_name), decl))
         });
-        (classes.filter(|(_, decl)| {
-            (decl.decorators.iter()).any(|d| listed.contains(&cx.decls.canonical(&d.head)))
-        }))
-        .map(|(fqn, _)| fqn)
-        .collect()
+        (classes.filter(|(_, decl)| carries(cx.decls, decl, &listed)))
+            .map(|(fqn, _)| fqn)
+            .collect()
     }
 
     /// The classes of `all` every key selects.
@@ -338,6 +335,18 @@ impl TableKeys {
     }
 }
 
+/// The decorators of a `decorated-with` key by the object each is bound to.
+fn decorators(project: &ProjectDecls, written: &[String]) -> FxHashSet<String> {
+    written.iter().map(|d| project.canonical(d)).collect()
+}
+
+/// Whether the class `decl` carries one of `listed` ([`decorators`]), told by the object each
+/// of its decorators is bound to: the one test of `decorated-with`, for a class table and for
+/// the class table of a function table's `classes`.
+fn carries(project: &ProjectDecls, decl: &ClassDecl, listed: &FxHashSet<String>) -> bool {
+    (decl.decorators.iter()).any(|d| listed.contains(&project.canonical(&d.head)))
+}
+
 /// Whether `name` is in a project module that defines nothing by that name.
 fn names_nothing(cx: &CheckContext<'_>, name: &str) -> bool {
     let module = (name.match_indices('.').rev())
@@ -362,31 +371,34 @@ pub(crate) fn selected_by_entry(
         .collect()
 }
 
-/// A selector table of functions, compiled: its tables and patterns in post-order, each
-/// `exclude` entry before the table holding it and the table itself last, so one pass in order
-/// judges a function ([`Self::selects`]). Each key is one test of a project function by its key
-/// and the declarations, so the summaries judge it as the rules do.
-#[derive(Debug)]
+/// A selector table of functions, compiled: its keys, and the tables and patterns of its
+/// `exclude` entries in post-order, each `exclude` entry before the table holding it, so one
+/// pass in order judges a function ([`Self::selects`]). Each key is one test of a project
+/// function by its key and the declarations, so the summaries judge it as the rules do.
+#[derive(Debug, PartialEq)]
 pub(crate) struct FunctionSelector {
+    keys: FunctionKeys,
+    /// Each `exclude` entry as written, with its last node in `nodes`.
+    exclude: Vec<(String, usize)>,
     nodes: Vec<FunctionNode>,
 }
 
 /// A pattern or a table of a function selector, with the nodes of its `exclude` entries, each
 /// as written.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct FunctionNode {
     selects: FunctionSelects,
     exclude: Vec<(String, usize)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum FunctionSelects {
-    Pattern(FunctionMatcher),
-    Table(FunctionKeys),
+    Pattern(Box<FunctionMatcher>),
+    Table(Box<FunctionKeys>),
 }
 
 /// The keys of a function table that narrow its selection.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct FunctionKeys {
     modules: Vec<NamePart>,
     names: Vec<NamePart>,
@@ -398,14 +410,14 @@ struct FunctionKeys {
 /// The class entry of a function table's `classes`, tested on one class and its project
 /// bases: a class pattern takes in the subclasses of what it names, and so do the classes a
 /// table selects.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum ClassTest {
     Pattern(DottedPattern),
     Table(Box<ClassKeys>),
 }
 
 /// A class table tested on one class.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct ClassKeys {
     modules: Vec<NamePart>,
     names: Vec<NamePart>,
@@ -423,7 +435,7 @@ fn name_parts(texts: &[String], context: &'static str) -> Result<Vec<NamePart>, 
 fn derives_from(project: &ProjectDecls, lineage: &[String], bases: &[String]) -> bool {
     bases.iter().any(|base| {
         let base = project.canonical(base);
-        lineage.iter().any(|c| *c == base)
+        lineage.contains(&base)
     })
 }
 
@@ -479,16 +491,9 @@ impl ClassKeys {
     }
 
     fn decorates(&self, project: &ProjectDecls, class: &ContractClass) -> bool {
-        let (Some(m), Some(q)) = (module(class), qualname(class)) else {
-            return false;
-        };
-        let Some(decl) = project.module(m).and_then(|m| m.classes.get(q)) else {
-            return false;
-        };
-        let listed: Vec<String> = (self.decorated_with.iter())
-            .map(|d| project.canonical(d))
-            .collect();
-        (decl.decorators.iter()).any(|d| listed.contains(&project.canonical(&d.head)))
+        let decl = (module(class).zip(qualname(class)))
+            .and_then(|(m, q)| project.module(m)?.classes.get(q));
+        decl.is_some_and(|decl| carries(project, decl, &decorators(project, &self.decorated_with)))
     }
 }
 
@@ -505,13 +510,28 @@ fn push_function(
     context: &'static str,
     nodes: &mut Vec<FunctionNode>,
 ) -> Result<usize, RuleConfigError> {
+    let exclude = function_excluded(table, context, nodes)?;
+    nodes.push(FunctionNode {
+        selects: FunctionSelects::Table(Box::new(FunctionKeys::new(table, context)?)),
+        exclude,
+    });
+    Ok(nodes.len() - 1)
+}
+
+/// The `exclude` entries of the function table `table` onto `nodes`, each as written with its
+/// position.
+fn function_excluded(
+    table: &FunctionTable,
+    context: &'static str,
+    nodes: &mut Vec<FunctionNode>,
+) -> Result<Vec<(String, usize)>, RuleConfigError> {
     let mut exclude = Vec::new();
     for e in &table.exclude {
         let at = match e {
             FunctionEntry::Pattern(p) => {
                 let matcher = FunctionMatcher::place(p, context, Overrides::Off, false)?;
                 nodes.push(FunctionNode {
-                    selects: FunctionSelects::Pattern(matcher),
+                    selects: FunctionSelects::Pattern(Box::new(matcher)),
                     exclude: Vec::new(),
                 });
                 nodes.len() - 1
@@ -520,28 +540,27 @@ fn push_function(
         };
         exclude.push((e.text().to_owned(), at));
     }
-    let keys = FunctionKeys {
-        modules: name_parts(&table.modules, context)?,
-        names: name_parts(&table.names, context)?,
-        subclasses_of: table.subclasses_of.clone(),
-        classes: (table.classes.as_ref())
-            .map(|c| ClassTest::new(c, context))
-            .transpose()?,
-        methods: (table.methods.as_ref())
-            .map(|m| NamePart::new(m, m, context))
-            .transpose()?,
-    };
-    nodes.push(FunctionNode {
-        selects: FunctionSelects::Table(keys),
-        exclude,
-    });
-    Ok(nodes.len() - 1)
+    Ok(exclude)
 }
 
 /// A test of a project function by one key of a function table.
 type Test<'s> = Box<dyn Fn(&ProjectDecls, &FuncKey) -> bool + 's>;
 
 impl FunctionKeys {
+    fn new(table: &FunctionTable, context: &'static str) -> Result<Self, RuleConfigError> {
+        Ok(Self {
+            modules: name_parts(&table.modules, context)?,
+            names: name_parts(&table.names, context)?,
+            subclasses_of: table.subclasses_of.clone(),
+            classes: (table.classes.as_ref())
+                .map(|c| ClassTest::new(c, context))
+                .transpose()?,
+            methods: (table.methods.as_ref())
+                .map(|m| NamePart::new(m, m, context))
+                .transpose()?,
+        })
+    }
+
     /// The keys that narrow the selection, in the order the table is written out, each with
     /// its name, its values as a message shows them (none for `classes`), and its test.
     fn conditions(&self) -> Vec<(&'static str, String, Test<'_>)> {
@@ -597,12 +616,17 @@ impl FunctionSelector {
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
         let mut nodes = Vec::new();
-        push_function(table, context, &mut nodes)?;
-        Ok(Self { nodes })
+        let exclude = function_excluded(table, context, &mut nodes)?;
+        Ok(Self {
+            keys: FunctionKeys::new(table, context)?,
+            exclude,
+            nodes,
+        })
     }
 
-    /// Whether each node selects the project function `key`, in order: its pattern names it
-    /// or its keys hold, and none of its `exclude` entries selects it.
+    /// Whether each node of the `exclude` entries selects the project function `key`, in
+    /// order: its pattern names it or its keys hold, and none of its `exclude` entries
+    /// selects it.
     fn judged(&self, project: &ProjectDecls, key: &FuncKey) -> Vec<bool> {
         let mut out: Vec<bool> = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
@@ -617,7 +641,12 @@ impl FunctionSelector {
 
     /// Whether the table selects the project function `key`.
     pub(crate) fn selects(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        self.judged(project, key).pop().unwrap_or(false)
+        self.keys.hold(project, key) && !self.excluded(&self.judged(project, key))
+    }
+
+    /// Whether an `exclude` entry of the table selects the function `judged` is of.
+    fn excluded(&self, judged: &[bool]) -> bool {
+        self.exclude.iter().any(|(_, e)| judged[*e])
     }
 
     /// The project functions of `all` the table selects.
@@ -632,13 +661,9 @@ impl FunctionSelector {
     /// the words of `unmatched-contract-entries`; `None` when neither holds. `all`: the
     /// project's functions.
     pub(crate) fn unmatched(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Option<String> {
-        let top = self.nodes.last()?;
-        let FunctionSelects::Table(keys) = &top.selects else {
-            return None;
-        };
         let mut kept: Vec<&FuncKey> = all.to_vec();
         let mut said: Vec<String> = Vec::new();
-        for (key, values, test) in keys.conditions() {
+        for (key, values, test) in self.keys.conditions() {
             let narrowed: Vec<&FuncKey> =
                 kept.iter().copied().filter(|k| test(project, k)).collect();
             let count = narrowed.len();
@@ -668,14 +693,14 @@ impl FunctionSelector {
             kept = narrowed;
         }
         let judged: Vec<Vec<bool>> = kept.iter().map(|k| self.judged(project, k)).collect();
-        for (text, e) in &top.exclude {
+        for (text, e) in &self.exclude {
             if !judged.iter().any(|j| j[*e]) {
                 return Some(format!(
                     "has an `exclude` entry, `{text}`, that excludes nothing of this table's selection"
                 ));
             }
         }
-        (!judged.iter().any(|j| j.last() == Some(&true)))
+        (judged.iter().all(|j| self.excluded(j)))
             .then(|| "selects nothing after `exclude`".to_owned())
     }
 }

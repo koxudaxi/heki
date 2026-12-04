@@ -395,6 +395,11 @@ fn a_group_table_lands_only_where_tables_are_taken() {
             "`modules` names the group `family`, which holds a table",
         ),
         (
+            "[\"@family\"]\n\n[tool.heki.groups]\nfamily = [1]\n",
+            "pyproject.toml:11:",
+            "expected a pattern, or a selector table",
+        ),
+        (
             "[\"pkg.model.Base\"]\nallowed-writers-decorated-by = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ names = [\"Base\"] }]\n",
             "pyproject.toml:12:",
             "`allowed-writers-decorated-by` takes no selector tables, and the group `family` holds one",
@@ -570,6 +575,37 @@ fn function_tables_select_by_every_key_and_exclude_within_their_table() {
     }
 }
 
+/// A class table in `classes` takes `decorated-with` as any class table does: a class carries a
+/// decorator by the object it is bound to, here through an alias.
+#[test]
+fn a_class_table_in_classes_selects_by_decorator() {
+    let cases = [
+        (r#"["pkg.reg.register"]"#, vec![]),
+        (r#"["pkg.reg.other"]"#, vec!["pkg/kept.py:8"]),
+    ];
+    for (i, (decorators, kept)) in cases.into_iter().enumerate() {
+        let writers =
+            format!(r#"[{{ classes = {{ decorated-with = {decorators} }}, methods = "bump" }}]"#);
+        let p = writers_project(&format!("selectors_functions_decorated_{i}"), &writers, "");
+        p.write(
+            "pkg/reg.py",
+            "def register(cls):\n    return cls\n\n\ndef other(cls):\n    return cls\n",
+        )
+        .write(
+            "pkg/kept.py",
+            "from pkg.reg import register as reg\nfrom pkg.store import Store\n\n\n@reg\nclass Kept(Store):\n    def bump(self) -> None:\n        self.count = 7\n",
+        );
+        let mut expected = kept;
+        expected.extend([
+            "pkg/store.py:6",
+            "pkg/store.py:11",
+            "pkg/users.py:5",
+            "pkg/users.py:9",
+        ]);
+        assert_eq!(writes(&p), expected, "{decorators}");
+    }
+}
+
 #[test]
 fn groups_hold_function_tables() {
     let p = writers_project(
@@ -634,6 +670,7 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
     let p = writers_project(
         "selectors_function_unmatched",
         r#"[
+  { modules = ["pkg.missing"] },
   { modules = ["pkg.users"], names = ["missing_*"] },
   { classes = "pkg.store.Store", methods = "drop" },
   { modules = ["pkg.users"], exclude = ["pkg.store:Store.bump"] },
@@ -649,6 +686,7 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
     assert_eq!(
         warned,
         [
+            "selects no function: `modules = pkg.missing` names none",
             "selects no function: `modules` names 3 functions, `names = missing_*` none of them",
             "selects no function: `classes` names 3 functions, `methods = drop` none of them",
             "has an `exclude` entry, `pkg.store:Store.bump`, that excludes nothing of this table's selection",
@@ -659,7 +697,7 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
 }
 
 #[test]
-fn unused_allowances_judge_a_function_table_where_its_modules_bound_it() {
+fn unused_allowances_judge_a_function_table_as_a_whole() {
     let rest = "unused-allowances = \"warning\"\n";
     let writers = r#"[
   { classes = "pkg.store.Store", methods = "bump" },
@@ -667,27 +705,20 @@ fn unused_allowances_judge_a_function_table_where_its_modules_bound_it() {
   { subclasses-of = ["pkg.store.Store"], methods = "never" },
 ]"#;
     let p = writers_project("selectors_function_unused", writers, rest);
-    // A subclass in a module `pkg/users.py` does not load uses the `subclasses-of` table.
+    // A subclass in a module of its own uses the `subclasses-of` table.
     p.write(
         "pkg/far.py",
         "from pkg.store import Store\n\n\nclass Far(Store):\n    def never(self) -> None:\n        self.count = 3\n",
     );
-    let unused = |args: &[&str]| -> Vec<String> {
-        let (_, _, stderr) = p.check(args);
-        (stderr.lines())
-            .filter(|l| l.contains("allowed no access"))
-            .map(|l| l.split('`').nth(3).unwrap_or(l).to_owned())
-            .collect()
-    };
-    // The whole project decides every entry: a used table is not reported.
+    let (_, _, stderr) = p.check(&["--select", "MUT201"]);
+    let unused: Vec<&str> = (stderr.lines())
+        .filter(|l| l.contains("allowed no access"))
+        .map(|l| l.split('`').nth(3).unwrap_or(l))
+        .collect();
+    // A used table is not reported, also when a module no other file loads uses it.
     assert_eq!(
-        unused(&["--select", "MUT201"]),
-        [r#"{ modules = ["pkg.users"], names = ["never_*"] }"#]
-    );
-    // A run over `pkg/users.py` leaves out `pkg.far`: the `subclasses-of` table, which may
-    // select there, is not judged, and the table its `modules` bound is.
-    assert_eq!(
-        unused(&["--select", "MUT201", "pkg/users.py"]),
-        [r#"{ modules = ["pkg.users"], names = ["never_*"] }"#]
+        unused,
+        [r#"{ modules = ["pkg.users"], names = ["never_*"] }"#],
+        "{stderr}"
     );
 }

@@ -1700,7 +1700,7 @@ pub(crate) struct FunctionMatcher {
 }
 
 /// The functions a selector table of a list of functions selects ([`FunctionSelector`]).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum TableMatch {
     /// Listed against the project's functions when the contract is parsed.
     Listed(std::sync::Arc<FxHashSet<FuncKey>>),
@@ -1709,17 +1709,6 @@ enum TableMatch {
     ByDecls(std::sync::Arc<FunctionSelector>),
     /// Without the project: it names nothing.
     Unknown,
-}
-
-impl PartialEq for TableMatch {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Listed(a), Self::Listed(b)) => a == b,
-            (Self::ByDecls(a), Self::ByDecls(b)) => std::sync::Arc::ptr_eq(a, b),
-            (Self::Unknown, Self::Unknown) => true,
-            _ => false,
-        }
-    }
 }
 
 /// The methods a `Class.method` text names in the subclasses of what its class part names: the

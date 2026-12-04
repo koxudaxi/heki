@@ -236,7 +236,7 @@ fn class_entry(value: &toml::Value) -> Result<ClassEntry, String> {
 #[serde(untagged)]
 pub enum FunctionEntry {
     Pattern(String),
-    Table(FunctionTable),
+    Table(Box<FunctionTable>),
 }
 
 impl FunctionEntry {
@@ -296,7 +296,7 @@ impl<'de> Deserialize<'de> for FunctionEntry {
             ) -> Result<Self::Value, A::Error> {
                 let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
                 function_table(&table)
-                    .map(FunctionEntry::Table)
+                    .map(|table| FunctionEntry::Table(Box::new(table)))
                     .map_err(A::Error::custom)
             }
         }
@@ -381,7 +381,9 @@ fn function_table(table: &toml::Table) -> Result<FunctionTable, String> {
 fn function_entry(value: &toml::Value) -> Result<FunctionEntry, String> {
     match value {
         toml::Value::String(pattern) => Ok(FunctionEntry::Pattern(pattern.clone())),
-        toml::Value::Table(table) => function_table(table).map(FunctionEntry::Table),
+        toml::Value::Table(table) => {
+            function_table(table).map(|table| FunctionEntry::Table(Box::new(table)))
+        }
         _ => Err(format!(
             "an `{EXCLUDE}` entry is a function pattern or a table selecting functions"
         )),
@@ -396,12 +398,6 @@ pub enum GroupEntry {
     Pattern(String),
     Class(ClassTable),
     Function(FunctionTable),
-}
-
-impl From<&str> for GroupEntry {
-    fn from(pattern: &str) -> Self {
-        Self::Pattern(pattern.to_owned())
-    }
 }
 
 impl<'de> Deserialize<'de> for GroupEntry {
