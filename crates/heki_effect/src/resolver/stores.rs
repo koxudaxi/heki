@@ -3934,9 +3934,10 @@ pub(super) struct Elsewhere {
     attrs: FxHashMap<String, FxHashMap<String, StoredElsewhere>>,
     unnamed: FxHashSet<String>,
     /// The globals of other modules a test module stores into by name, or whose object it
-    /// changes in place (`cfg.HANDLERS["run"] = f`): a store for the code of test modules alone
-    /// ([`ProjectDecls::global_stored_elsewhere`]).
-    globals_in_tests: FxHashSet<String>,
+    /// changes in place (`cfg.HANDLERS["run"] = f`), joined as [`Self::globals`] are: a store for
+    /// the code of test modules alone ([`ProjectDecls::global_stored_elsewhere`],
+    /// [`ProjectDecls::global_rebound_by_store`]).
+    globals_in_tests: FxHashMap<String, StoredElsewhere>,
     /// The modules a test module stores into under a name heki cannot read: a rebinding for the
     /// code of test modules alone ([`ProjectDecls::global_rebound_by_store`]).
     unnamed_in_tests: FxHashSet<String>,
@@ -4052,25 +4053,27 @@ impl Elsewhere {
     /// classes, and the modules.
     pub(super) fn changes(&self, after: &Self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for fqn in self.globals.keys().chain(after.globals.keys()) {
-            if self.globals.get(fqn) != after.globals.get(fqn) {
-                out.insert(fqn.clone());
-            }
-        }
+        out.extend(
+            changed_keys(&self.globals, &after.globals)
+                .into_iter()
+                .cloned(),
+        );
+        out.extend(
+            changed_keys(&self.globals_in_tests, &after.globals_in_tests)
+                .into_iter()
+                .cloned(),
+        );
         for class in self.attrs.keys().chain(after.attrs.keys()) {
             if self.attrs.get(class) != after.attrs.get(class) {
                 out.insert(class.clone());
             }
         }
         out.extend(self.unnamed.symmetric_difference(&after.unnamed).cloned());
-        let in_tests = (self
-            .unnamed_in_tests
-            .symmetric_difference(&after.unnamed_in_tests))
-        .chain(
-            self.globals_in_tests
-                .symmetric_difference(&after.globals_in_tests),
+        out.extend(
+            (self.unnamed_in_tests)
+                .symmetric_difference(&after.unnamed_in_tests)
+                .cloned(),
         );
-        out.extend(in_tests.cloned());
         let untyped = (self.untyped_attrs).symmetric_difference(&after.untyped_attrs);
         out.extend(untyped.map(|attr| untyped_key(attr)));
         if self.untyped_unnamed != after.untyped_unnamed {
@@ -4186,7 +4189,7 @@ impl ProjectDecls {
                 // A test module's stores into the globals of another module run only under the
                 // test runner, never in production: the code of test modules alone sees them.
                 if m.test_module {
-                    out.globals_in_tests.insert(fqn);
+                    out.globals_in_tests.entry(fqn).or_default().join(t);
                     continue;
                 }
                 let name = fqn[fqn.len() - rest..].to_owned();
@@ -4309,7 +4312,7 @@ impl ProjectDecls {
         self.read(|k| note(&mut k.grown_globals, fqn));
         self.read(|k| note(&mut k.grown_globals, &m.module_name));
         asker == Asker::Tests
-            && (self.elsewhere.globals_in_tests.contains(fqn)
+            && (self.elsewhere.globals_in_tests.contains_key(fqn)
                 || self.elsewhere.unnamed_in_tests.contains(&m.module_name))
     }
 
@@ -4324,6 +4327,27 @@ impl ProjectDecls {
         bound.is_some_and(StoredElsewhere::binds)
             || self.elsewhere.unnamed.contains(&m.module_name)
             || (asker == Asker::Tests && self.elsewhere.unnamed_in_tests.contains(&m.module_name))
+    }
+
+    /// Whether the modules of the kind `by` names (test modules or the others) bind or delete
+    /// the name `fqn` (canonical) of another module by a store heki types by its receiver
+    /// (`ModuleDecls::stores_elsewhere`): by name, and also through what a call or a local name
+    /// gives (`get_lib().f = g`), which [`Self::rebound_elsewhere`] reads with the stores of
+    /// dotted names. A change in place of the object leaves the name bound to it.
+    pub(super) fn rebound_by_store(&self, fqn: &str, by: Asker) -> bool {
+        let stores = match by {
+            Asker::Production => &self.elsewhere.globals,
+            Asker::Tests => &self.elsewhere.globals_in_tests,
+        };
+        stores.get(fqn).is_some_and(|s| s.binds() || s.deleted)
+    }
+
+    /// The dotted prefixes of the names [`Self::rebound_by_store`] answers for.
+    pub(super) fn rebound_by_store_owners(&self) -> impl Iterator<Item = &str> {
+        (self.elsewhere.globals.iter())
+            .chain(&self.elsewhere.globals_in_tests)
+            .filter(|(_, s)| s.binds() || s.deleted)
+            .flat_map(|(fqn, _)| fqn.match_indices('.').map(move |(dot, _)| &fqn[..dot]))
     }
 
     /// Whether another module stores into `attr` of the instances of the canonical class

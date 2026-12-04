@@ -324,8 +324,10 @@ with pending changes.
 These rebind a name without heki seeing it, so a call through the name still counts as running
 its definition: a `mock.patch` or `mock.patch.object` target patched outside tests, a store
 through `sys.modules` (`sys.modules[__name__] = shim`, `setattr(sys.modules[__name__], "f", g)`),
-a `setattr` on a class object under a name heki cannot read, and an instance's `__class__` stored
-other than through `self` in a method of its class (`obj.__class__ = Other` in a helper).
+a `setattr` on a class object under a name heki cannot read, a store on a class object reached
+through what a call or a local name gives (`get_api().Holder.run = fake`), and an instance's
+`__class__` stored other than through `self` in a method of its class (`obj.__class__ = Other` in
+a helper).
 
 ## Fix safety
 No automatic fix.

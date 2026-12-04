@@ -1060,6 +1060,14 @@ const EXACT_RETURNED_TEST_USE: &str = "from pkg import exact_returned\n\n\nasync
 const EXACT_RETURNED_PATCHED: &str = "from pkg import exact_returned\n\n\nclass Quiet:\n    def run(self):\n        pass\n\n\ndef test_quiet(monkeypatch):\n    monkeypatch.setattr(exact_returned, \"Client\", Quiet)\n";
 const EXACT_RETURNED_KEPT: &str =
     "from pkg import exact_returned\n\n\ndef test_quiet():\n    assert exact_returned.Client\n";
+// A function production code and a test call, while another test may store into its module
+// global through what a call returns.
+const EXACT_STORED: &str =
+    "import time\n\n\ndef fetch():\n    time.sleep(1)\n\n\nasync def serve():\n    fetch()\n";
+const EXACT_STORED_TEST_USE: &str =
+    "from pkg import exact_stored\n\n\nasync def test_serve():\n    exact_stored.fetch()\n";
+const EXACT_STORED_STORE: &str = "from pkg import exact_stored\n\n\ndef get_module():\n    return exact_stored\n\n\ndef test_swap():\n    get_module().fetch = lambda: None\n";
+const EXACT_STORED_KEPT: &str = "from pkg import exact_stored\n\n\ndef get_module():\n    return exact_stored\n\n\ndef test_swap():\n    assert get_module().fetch\n";
 // A class whose module star-imports another module after it: the import binds the class's name
 // again once that module defines it, and may bind it to anything while the project has no such
 // module; an instance made through the name is then of either class, or of none heki knows.
@@ -2198,6 +2206,34 @@ fn steps_exact_effects() -> Vec<Step> {
             vec![save("tests/test_exact_returned.py", EXACT_RETURNED_KEPT)],
         )
         .present(&[("tests/test_exact_returned_use.py", "EFF101")]),
+        // A test's store through what a call returns binds the global again for test code
+        // alone (`ProjectDecls::global_rebound_by_store`).
+        Step::new(
+            "a test calls a function, which another test reads through a call",
+            vec![
+                Action::Create("pkg/exact_stored.py", EXACT_STORED.to_owned()),
+                Action::Create(
+                    "tests/test_exact_stored_use.py",
+                    EXACT_STORED_TEST_USE.to_owned(),
+                ),
+                Action::Create("tests/test_exact_stored.py", EXACT_STORED_KEPT.to_owned()),
+            ],
+        )
+        .present(&[
+            ("pkg/exact_stored.py", "EFF101"),
+            ("tests/test_exact_stored_use.py", "EFF101"),
+        ]),
+        Step::new(
+            "the other test stores into the function through what the call returns",
+            vec![save("tests/test_exact_stored.py", EXACT_STORED_STORE)],
+        )
+        .present(&[("pkg/exact_stored.py", "EFF101")])
+        .absent(&[("tests/test_exact_stored_use.py", "EFF101")]),
+        Step::new(
+            "the other test stops storing into it",
+            vec![save("tests/test_exact_stored.py", EXACT_STORED_KEPT)],
+        )
+        .present(&[("tests/test_exact_stored_use.py", "EFF101")]),
         Step::new(
             "the test's call is removed",
             vec![
@@ -2208,6 +2244,9 @@ fn steps_exact_effects() -> Vec<Step> {
                 Action::Delete("tests/test_exact_returned_use.py"),
                 Action::Delete("tests/test_exact_returned.py"),
                 Action::Delete("pkg/exact_returned.py"),
+                Action::Delete("tests/test_exact_stored_use.py"),
+                Action::Delete("tests/test_exact_stored.py"),
+                Action::Delete("pkg/exact_stored.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),

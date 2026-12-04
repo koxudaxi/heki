@@ -1108,6 +1108,122 @@ fn a_test_rebinding_reaches_every_read_of_test_code_alone() {
     }
 }
 
+/// A store through what a call returns (`get_api().run = fake`) binds the global again as a
+/// store by name does: for test code alone when a test makes it, for every caller when
+/// production code makes it. A change in place of another global through such a call
+/// (`get_api().HANDLERS["run"] = fake`) reaches only the reads of that global.
+#[test]
+fn a_store_through_what_a_call_returns_binds_the_global_again() {
+    let getter = "from pkg import api\n\n\ndef fake(*args):\n    pass\n\n\ndef get_api():\n    return api\n\n\n";
+    let cases: &[(&str, &str, &str, &[u64])] = &[
+        (
+            "call_store_test",
+            "tests/test_store.py",
+            "def test_store():\n    get_api().run = fake\n",
+            &[15],
+        ),
+        (
+            "call_store_table",
+            "tests/test_store.py",
+            "def test_store():\n    get_api().HANDLERS[\"run\"] = fake\n",
+            &[19],
+        ),
+        (
+            "call_store_production",
+            "pkg/patching.py",
+            "def install():\n    get_api().run = fake\n",
+            &[15, 45],
+        ),
+    ];
+    for (name, file, store, gone) in cases {
+        let text = format!("{getter}{store}");
+        let p = rebound_reads_project(name, "pass", &[(file, &text)]);
+        assert_eq!(found(&p), reads_found(gone, false), "{name}");
+    }
+}
+
+/// A project of test modules alone, whose tests report `EFF101` too.
+fn tests_project(name: &str, files: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"rebinds\"\nversion = \"0\"\ndependencies = [\"pytest\", \"pytest-mock\"]\n\n[tool.heki.lint]\nrelax-async-in-tests = false\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("tests/__init__.py", "");
+    for (file, text) in files {
+        p.write(file, text);
+    }
+    p
+}
+
+/// What a function of a test module returns by its module global (`def make(): return
+/// Client()`) is unknown for test code once another test patches the global, as a direct call
+/// of the global is.
+#[test]
+fn a_test_patch_reaches_what_a_test_modules_function_returns() {
+    let client = "import time\n\n\nclass Client:\n    def run(self):\n        time.sleep(1)\n\n\ndef make():\n    return Client()\n\n\nasync def test_make():\n    make().run()\n";
+    let patching = |body: &str| {
+        format!(
+            "from tests import test_client\n\n\nclass Quiet:\n    def run(self):\n        pass\n\n\ndef test_patch(monkeypatch):\n    {body}\n\n\nasync def test_call():\n    test_client.make().run()\n"
+        )
+    };
+    let kept = tests_project(
+        "returned_by_test_kept",
+        &[
+            ("tests/test_client.py", client),
+            ("tests/test_patch.py", &patching("pass")),
+        ],
+    );
+    let both = [
+        ("tests/test_client.py", 14, "exact"),
+        ("tests/test_patch.py", 14, "exact"),
+    ];
+    assert_eq!(found(&kept), eff101(&both));
+    let patched = tests_project(
+        "returned_by_test_patched",
+        &[
+            ("tests/test_client.py", client),
+            (
+                "tests/test_patch.py",
+                &patching("monkeypatch.setattr(test_client, \"Client\", Quiet)"),
+            ),
+        ],
+    );
+    assert_eq!(found(&patched), eff101(&[]));
+}
+
+/// A property a test patches with `PropertyMock` may run the mock's getter: a test's read of
+/// it may wait, so it is reported as heuristic, and exact with no patch.
+#[test]
+fn a_property_mock_patch_leaves_the_getter_open_for_test_code() {
+    let gauge = "import time\n\n\nclass Gauge:\n    @property\n    def level(self) -> int:\n        time.sleep(1)\n        return 1\n";
+    let reading = |body: &str| {
+        format!(
+            "from unittest.mock import PropertyMock\n\nfrom pkg import api\n\n\ndef test_patch(mocker):\n    {body}\n\n\nasync def test_read():\n    api.Gauge().level\n"
+        )
+    };
+    let cases = [
+        ("property_kept", "pass", "exact"),
+        (
+            "property_mocked",
+            "mocker.patch.object(api.Gauge, \"level\", new_callable=PropertyMock)",
+            "heuristic",
+        ),
+    ];
+    for (name, body, certainty) in cases {
+        let p = tests_project(
+            name,
+            &[
+                ("pkg/api.py", gauge),
+                ("tests/test_gauge.py", &reading(body)),
+            ],
+        );
+        let read = [("tests/test_gauge.py", 11, certainty)];
+        assert_eq!(found(&p), eff101(&read), "{name}");
+    }
+}
+
 /// A test module without imports patches by a dotted name, which needs none. A production
 /// module's store of the same method leaves both kinds of code as they were: what a test stores
 /// is the only rebinding that test code sees and production code does not.
