@@ -2371,7 +2371,7 @@ A contract that lists every allowed site itself can keep its reports out of the 
 
 Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in a [group with a `reason`](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`baseline-exact = true`](https://heki.koxudaxi.dev/adoption/#exact-baselines), a baseline entry that can shrink fails the run, so a fixed break cannot come back unnoticed.
 
-An exception outlives the code it allowed: a function that no longer writes the target keeps its place in `allowed-writers`, and a later write there passes unseen. Set [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) (opt-in, default `"ignore"`) on a `write-owners`, `read-owners`, or `call-owners` contract or its defaults table, and `heki check` reports each `allowed-*`, `exempt-methods`, and `allowed-protocols` entry that allowed no access of the targets.
+An exception outlives the code it allowed: a function that no longer writes the target keeps its place in `allowed-writers`, and a later write there passes unseen. Set [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) (opt-in, default `"ignore"`) on a `write-owners`, `read-owners`, or `call-owners` contract or its defaults table, and `heki check` reports each `allowed-*`, `exempt-methods`, and `allowed-protocols` entry that allowed no access of the targets. A run over the whole project judges every entry. A run over some paths (`heki check src`) reports only the entries the analyzed files decide: an entry naming functions of modules the paths hold, when no file left out may hold code those files reach. It never judges an `allowed-protocols` entry. See [which runs judge](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances).
 
 An exception can also live in the code, one function at a time: [`exempt-decorators`](https://heki.koxudaxi.dev/contracts/governance/#exempting-decorators) names decorators (a pytest marker such as `pytest.mark.allow_fail`) that exempt the functions they mark from the contract when they state a reason (`@pytest.mark.allow_fail("the plugin under test calls fail")`). A listed decorator without a reason exempts nothing and is reported. An `invalidation` contract takes the key too: a decorated function is an exempt writer. `--report-suppressed` lists what each decorator hid, and `report-unused-suppressions` reports a decorator that hid nothing.
 
@@ -5427,10 +5427,16 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   suffix of a name in any module, and with `include-overrides` an entry naming a method names
   overrides in any module, so neither is judged there. Nor are the `allowed-protocols`,
   `exempt-decorators`, `allowed-imports`, `ignored-imports`, `allowed-callees`, `allow-writes`,
-  and `allow-reads` entries, whose accesses can lie in any module. A run over some paths whose
-  files import a module the paths leave out (a function they call may lie there), or that
-  cannot tell what it leaves out (the count of the files below the root stops at 10,000
-  entries, or at one it cannot read), judges nothing. `--touched` analyzes the whole project,
+  and `allow-reads` entries, whose accesses can lie in any module. A run over some paths judges
+  nothing when a file it leaves out may hold code its files reach: its files import a module
+  the paths leave out, also under `if TYPE_CHECKING:` (a function they call, or the class of a
+  target, may lie there); a module left out that imports one of its files, directly or through
+  other modules left out, defines a class deriving from a project class (a call dispatches to
+  its overrides); a class left out may implement a protocol of its files; or a function of its
+  files may take a pytest fixture and a file left out may define one. Classes whose bases lie
+  outside the project (`unittest.TestCase`) do not count, nor do test classes when the files
+  hold no test code. A run that cannot tell what it leaves out (the count of the files below
+  the root stops at 10,000 entries, or at one it cannot read) judges nothing too. `--touched` analyzes the whole project,
   so an entry used outside the touched files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
   `IMP201`, `MUT208`, or `EFF201` left out of the selection) is not judged. `--watch` and the
   language server do not report them.

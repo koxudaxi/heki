@@ -165,10 +165,16 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   suffix of a name in any module, and with `include-overrides` an entry naming a method names
   overrides in any module, so neither is judged there. Nor are the `allowed-protocols`,
   `exempt-decorators`, `allowed-imports`, `ignored-imports`, `allowed-callees`, `allow-writes`,
-  and `allow-reads` entries, whose accesses can lie in any module. A run over some paths whose
-  files import a module the paths leave out (a function they call may lie there), or that
-  cannot tell what it leaves out (the count of the files below the root stops at 10,000
-  entries, or at one it cannot read), judges nothing. `--touched` analyzes the whole project,
+  and `allow-reads` entries, whose accesses can lie in any module. A run over some paths judges
+  nothing when a file it leaves out may hold code its files reach: its files import a module
+  the paths leave out, also under `if TYPE_CHECKING:` (a function they call, or the class of a
+  target, may lie there); a module left out that imports one of its files, directly or through
+  other modules left out, defines a class deriving from a project class (a call dispatches to
+  its overrides); a class left out may implement a protocol of its files; or a function of its
+  files may take a pytest fixture and a file left out may define one. Classes whose bases lie
+  outside the project (`unittest.TestCase`) do not count, nor do test classes when the files
+  hold no test code. A run that cannot tell what it leaves out (the count of the files below
+  the root stops at 10,000 entries, or at one it cannot read) judges nothing too. `--touched` analyzes the whole project,
   so an entry used outside the touched files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
   `IMP201`, `MUT208`, or `EFF201` left out of the selection) is not judged. `--watch` and the
   language server do not report them.

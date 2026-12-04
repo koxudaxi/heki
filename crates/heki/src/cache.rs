@@ -12,7 +12,8 @@ use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
 use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
-    CatalogInputs, FileError, FileErrorKind, ProjectEnv, ProjectOptions, ProjectSources,
+    AnalyzedNeeds, CatalogInputs, FileError, FileErrorKind, ProjectEnv, ProjectOptions,
+    ProjectSources,
 };
 use heki_rules::selection::RuleSelection;
 use heki_rules::unmatched::UnmatchedEntry;
@@ -51,6 +52,8 @@ const GITIGNORE: &str = "# Automatically created by heki.\n*\n";
 pub(crate) struct Findings {
     /// Import candidates whose targets may be outside a partial run's paths.
     pub imports: Vec<[Option<String>; 2]>,
+    /// What the analyzed files take from other modules besides the modules `imports` load.
+    pub needs: AnalyzedNeeds,
     /// The diagnostics after inline suppressions.
     #[serde(with = "heki_diagnostics::stored")]
     pub diags: Vec<Diagnostic>,

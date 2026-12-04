@@ -247,6 +247,177 @@ fn a_partial_run_judges_the_entries_naming_code_it_analyzes() {
     assert!(unused(&stderr).is_empty(), "{stderr}");
 }
 
+/// An analyzed file that names a module left out only under `if TYPE_CHECKING:` reaches the
+/// target through its class: the partial run does not judge the entry, the whole run finds it
+/// used.
+#[test]
+fn a_partial_run_naming_a_left_out_module_for_types_only_does_not_judge() {
+    let p = Project::new("unused_allowances_partial_type_checking");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"items\"\ntargets = [\"core.model.Model.items\"]\n\
+         allowed-writers = [\"pkg.ops:edit\"]\nunused-allowances = \"error\"\n",
+    )
+    .write("core/__init__.py", "")
+    .write(
+        "core/model.py",
+        "class Model:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/ops.py",
+        "from __future__ import annotations\n\nfrom typing import TYPE_CHECKING\n\n\
+         if TYPE_CHECKING:\n    from core.model import Model\n\n\n\
+         def edit(m: Model) -> None:\n    m.items = [3]\n",
+    );
+    for paths in [&["check", "pkg"][..], &["check"]] {
+        let (code, _, stderr) = p.heki(paths);
+        assert!(unused(&stderr).is_empty(), "{paths:?}: {stderr}");
+        assert_eq!(code, 0, "{paths:?}: {stderr}");
+    }
+}
+
+/// `run` calls `edit` on a `Base`, and a left-out module may supply the override dispatch
+/// reaches. A subclass in a module importing `pkg` (directly or through another left-out
+/// module), or a class implementing an analyzed protocol, leaves the entry unjudged. Classes
+/// whose bases lie outside the project, modules without classes, and test classes, which
+/// production code never dispatches to, leave it judged.
+#[test]
+fn a_partial_run_does_not_judge_what_a_left_out_override_may_use() {
+    let p = Project::new("unused_allowances_partial_dispatch");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"guarded\"\ntargets = [\"pkg.base.Base.guarded\"]\n\
+         allowed-writers = [\"pkg.ops:run\"]\nunused-allowances = \"error\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/base.py",
+        "class Base:\n    def __init__(self) -> None:\n        self.guarded = 0\n\n\
+         \x20   def edit(self, cfg: int) -> None:\n        pass\n",
+    )
+    .write(
+        "pkg/ops.py",
+        "from pkg.base import Base\n\n\ndef run(base: Base, cfg: int) -> None:\n    base.edit(cfg)\n",
+    )
+    .write("ext/__init__.py", "");
+    let entry =
+        "error: `allowed-writers` entry `pkg.ops:run` of write-owners `guarded` allowed no access";
+    let judged = |p: &Project, used: bool| {
+        let (code, _, stderr) = p.heki(&["check", "pkg"]);
+        let expected: Vec<String> = if used { vec![] } else { vec![entry.to_owned()] };
+        assert_eq!(unused(&stderr), expected, "{stderr}");
+        assert_eq!(code, i32::from(!used), "{stderr}");
+        let (code, _, stderr) = p.heki(&["check"]);
+        assert_eq!(unused(&stderr).is_empty(), used, "{stderr}");
+        code
+    };
+    let sub =
+        "class Sub(Base):\n    def edit(self, cfg: int) -> None:\n        self.guarded = cfg\n";
+    p.write(
+        "ext/sub.py",
+        &format!("from pkg.base import Base\n\n\n{sub}"),
+    );
+    assert_eq!(judged(&p, true), 0);
+    p.write("ext/sub.py", "");
+    p.write("ext/a.py", "from pkg.base import Base\n")
+        .write("ext/b.py", &format!("from ext.a import Base\n\n\n{sub}"));
+    assert_eq!(judged(&p, true), 0);
+    p.write("ext/b.py", "");
+    p.write(
+        "ext/cases.py",
+        "import unittest\n\nfrom pkg.ops import run\n\n\nclass Case(unittest.TestCase):\n    pass\n",
+    )
+    .write("tests/test_sub.py", &format!("from pkg.base import Base\n\n\n{sub}"));
+    assert_eq!(judged(&p, false), 1);
+
+    p.write(
+        "pkg/base.py",
+        "from typing import Protocol\n\n\nclass Base:\n    def __init__(self) -> None:\n        self.guarded = 0\n\n\n\
+         class Editor(Protocol):\n    def edit(self, base: Base) -> None: ...\n",
+    )
+    .write(
+        "pkg/ops.py",
+        "from pkg.base import Base, Editor\n\n\ndef run(e: Editor, base: Base) -> None:\n    e.edit(base)\n",
+    )
+    .write(
+        "ext/impl.py",
+        "from pkg.base import Base\n\n\nclass Impl:\n    def edit(self, base: Base) -> None:\n        base.guarded = 1\n",
+    );
+    assert_eq!(judged(&p, true), 0);
+}
+
+/// How a partial run reads the bases of the classes of a left-out module importing `pkg`: a
+/// base through an aliased import, a plain import, a star import, or an expression may be a
+/// project class and leaves the entry unjudged, as does a file heki cannot parse. A builtin base,
+/// a class of the module deriving from one, and a base from outside the project leave it judged.
+/// With a pytest fixture among the analyzed functions, a left-out file that may define fixtures
+/// leaves it unjudged.
+#[test]
+fn a_partial_run_reads_the_bases_of_left_out_classes() {
+    let p = Project::new("unused_allowances_partial_bases");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"guarded\"\ntargets = [\"pkg.base.Base.guarded\"]\n\
+         allowed-writers = [\"pkg.ops:run\"]\nunused-allowances = \"error\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/base.py",
+        "class Base:\n    def __init__(self) -> None:\n        self.guarded = 0\n\n\
+         \x20   def edit(self, cfg: int) -> None:\n        pass\n",
+    )
+    .write(
+        "pkg/ops.py",
+        "from pkg.base import Base\n\n\ndef run(base: Base, cfg: int) -> None:\n    base.edit(cfg)\n",
+    )
+    .write("ext/__init__.py", "");
+    let reported = |p: &Project| {
+        let (_, _, stderr) = p.heki(&["check", "pkg"]);
+        !unused(&stderr).is_empty()
+    };
+    let shapes = [
+        (
+            "import pkg.base as b\n\n\nclass S(b.Base):\n    pass\n",
+            false,
+        ),
+        (
+            "import pkg.base\n\n\nclass S(pkg.base.Base):\n    pass\n",
+            false,
+        ),
+        (
+            "from pkg.base import *\n\n\nclass S(Base):\n    pass\n",
+            false,
+        ),
+        ("import pkg\n\n\nclass S(pkg.make()):\n    pass\n", false),
+        ("import pkg\n\n\nclass S(Unknown):\n    pass\n", false),
+        ("import pkg\n\nclass S(:\n", false),
+        (
+            "import pkg\nfrom collections import OrderedDict\n\n\n\
+             class E(Exception):\n    pass\n\n\nclass F(E):\n    pass\n\n\n\
+             class D(OrderedDict):\n    pass\n",
+            true,
+        ),
+    ];
+    for (source, judged) in shapes {
+        p.write("ext/x.py", source);
+        assert_eq!(reported(&p), judged, "{source}");
+    }
+    p.write("ext/x.py", "");
+    assert!(reported(&p));
+
+    p.write(
+        "pkg/fixtures.py",
+        "import pytest\n\n\n@pytest.fixture\ndef cfg() -> int:\n    return 1\n",
+    );
+    assert!(reported(&p));
+    p.write("ext/x.py", "# A fixture could live here.\n");
+    assert!(!reported(&p));
+}
+
 /// A run over some paths whose count of the files below the root stops early cannot tell
 /// whether the paths leave a file out, so it judges neither unused allowances nor entries that
 /// match nothing.
@@ -602,7 +773,8 @@ fn invalidation_judges_its_exempt_writers() {
 
 /// With `include-overrides`, an `exempt-writers` method entry also names the overrides in the
 /// project subclasses, which may lie in a module a partial run leaves out, so such a run does
-/// not judge it: `Sub.edit` in `ext` writes through the entry `pkg.base:Base.edit`.
+/// not judge it: `Sub.edit` in `ext` writes through the entry `pkg.base:Base.edit`. While `ext`
+/// holds that override, the partial run judges no entry at all.
 #[test]
 fn a_partial_run_leaves_an_invalidation_method_entry_with_overrides_unjudged() {
     let p = Project::new("unused_allowances_invalidation_overrides");
@@ -638,6 +810,9 @@ fn a_partial_run_leaves_an_invalidation_method_entry_with_overrides_unjudged() {
     let (_, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(unused(&stderr), expected, "{stderr}");
     assert!(!stdout.contains("MUT208"), "{stdout}");
+    let (_, _, stderr) = p.heki(&["check", "pkg"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+    p.write("ext/sub.py", "");
     let (_, _, stderr) = p.heki(&["check", "pkg"]);
     assert_eq!(unused(&stderr), expected, "{stderr}");
 }

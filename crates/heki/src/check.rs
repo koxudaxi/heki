@@ -24,8 +24,8 @@ use heki_env::{
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
     Project, ProjectEnv, ProjectFile, ProjectOptions, ProjectSources, RulesRun, canonical,
-    canonical_allowing_missing, imports_left_out, loaded_left_out, module_of, paths_leave_out,
-    rel_posix,
+    canonical_allowing_missing, imports_left_out, left_out_supplies, loaded_left_out, module_of,
+    paths_leave_out, rel_posix,
 };
 use heki_rules::{
     RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,
@@ -332,8 +332,10 @@ fn find(
         .transpose()?;
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
     let imports = indexed.project.import_candidates();
+    let needs = indexed.project.analyzed_needs();
     let found = Findings {
         imports,
+        needs,
         diags,
         withheld,
         unused_decorators,
@@ -1953,7 +1955,7 @@ fn report_unused_allowances(analyzed: &Analyzed, notices: &mut Notices) -> Resul
     let Some(unused) = (analyzed.found.unused_allowances.as_ref()).filter(|u| !u.is_empty()) else {
         return Ok(());
     };
-    let Some(left_out) = allowances_decided_by(&analyzed.project, &analyzed.found.imports)? else {
+    let Some(left_out) = allowances_decided_by(&analyzed.project, &analyzed.found)? else {
         return Ok(());
     };
     let root = analyzed.project.env.root.as_path();
@@ -2011,23 +2013,33 @@ fn analyzes_whole_project<T, C>(project: &Project<T, C>) -> Result<bool> {
 /// The project modules the paths of the run leave out, when the analyzed files decide the use of
 /// each allowance entry naming code only in the modules they hold
 /// ([`UnusedAllowance::decided_by`](heki_rules::allowance_uses::UnusedAllowance::decided_by)):
-/// the census of the files below the root saw every entry, and the analyzed files (`imports`)
-/// load none of the modules left out, so a function an analyzed function calls is analyzed too.
-/// `None` when the run cannot tell, which judges no entry.
+/// the census of the files below the root saw every entry, the analyzed files load none of the
+/// modules left out and name none of them under `if TYPE_CHECKING:` either, and no file left
+/// out supplies code the whole project reaches from them without an import
+/// ([`left_out_supplies`]: an override dispatch reaches, a structural implementation, a pytest
+/// fixture). Then every function an analyzed function calls, and the class it reaches a target
+/// through, is analyzed. `None` when the run cannot tell, which judges no entry.
 fn allowances_decided_by<T, C>(
     project: &Project<T, C>,
-    imports: &[[Option<String>; 2]],
+    found: &Findings,
 ) -> Result<Option<Vec<String>>> {
-    let (loaded, complete) = loaded_left_out(project, recommend::MAX_CENSUS_ENTRIES, imports)?;
+    let imports: Vec<_> = (found.imports.iter())
+        .chain(&found.needs.type_checking_imports)
+        .cloned()
+        .collect();
+    let (loaded, complete) = loaded_left_out(project, recommend::MAX_CENSUS_ENTRIES, &imports)?;
     if !complete || !loaded.is_empty() {
         return Ok(None);
     }
     let (left_out, complete) = paths_leave_out(project, usize::MAX, recommend::MAX_CENSUS_ENTRIES)?;
+    if !complete || left_out_supplies(project, &left_out, &found.needs) {
+        return Ok(None);
+    }
     let env = &project.env;
     let modules = left_out
         .iter()
         .map(|path| module_of(&rel_posix(path, &env.root), path, &env.layout).0);
-    Ok(complete.then(|| modules.collect()))
+    Ok(Some(modules.collect()))
 }
 
 /// Note the project modules the analyzed files import and the paths of the run leave out
