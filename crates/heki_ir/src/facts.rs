@@ -2249,16 +2249,15 @@ impl<'a> FnIndex<'a> {
             "heki_ir::facts::FnIndex::returns_none_only_after_a_catch",
             f,
         );
-        let Some(nones) = self.none_constants(&budget) else {
-            return false;
-        };
+        let nones = self.none_constants(&budget);
         let mut none_returns = f
             .blocks
             .iter()
             .filter(|bb| self.shape.reachable(bb.id))
             .filter(|bb| match bb.terminator {
                 Terminator::Return(None) => true,
-                Terminator::Return(Some(v)) => nones.contains(&v),
+                // Past the budget, any value returned may be `None`.
+                Terminator::Return(Some(v)) => nones.as_ref().is_none_or(|n| n.contains(&v)),
                 _ => false,
             })
             .peekable();
@@ -2954,24 +2953,23 @@ where
         )
     };
     // The call making `v` in the body, through copies (`if (x := attempt()) is None:`).
-    let call_in_body = |mut v: VarId| {
-        for _ in 0..NONE_ARMS_MAX {
-            match shape.defining(v) {
-                Some((
-                    _,
-                    Inst {
-                        kind: InstKind::Copy { src, .. },
-                        ..
-                    },
-                )) => v = *src,
-                Some((b, i)) if shape.in_body(lp, b) => {
-                    return matches!(i.kind, InstKind::Call { .. } | InstKind::MethodCall { .. })
-                        .then_some(v);
-                }
-                _ => return None,
-            }
-        }
-        None
+    let call_in_body = |v: VarId| {
+        let copied = |&v: &VarId| match shape.defining(v) {
+            Some((
+                _,
+                Inst {
+                    kind: InstKind::Copy { src, .. },
+                    ..
+                },
+            )) => Some(*src),
+            _ => None,
+        };
+        let made = std::iter::successors(Some(v), copied)
+            .take(NONE_ARMS_MAX)
+            .last()?;
+        let (b, i) = shape.defining(made)?;
+        let call = matches!(i.kind, InstKind::Call { .. } | InstKind::MethodCall { .. });
+        (call && shape.in_body(lp, b)).then_some(made)
     };
     let mut arms: Vec<(BlockId, VarId)> = Vec::new();
     for &b in &lp.body {

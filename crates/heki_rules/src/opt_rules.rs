@@ -308,7 +308,11 @@ impl<'a, 'c> Sizes<'a, 'c> {
                 self.ix
                     .shape
                     .inst(call)
-                    .is_some_and(|inst| self.tcx.none_only_after_a_catch(self.types(), inst))
+                    .and_then(|inst| CallInst::of(&inst.kind))
+                    .is_some_and(|call| {
+                        let callee = call.callee(self.tcx, self.types());
+                        self.tcx.none_only_after_a_catch(&callee)
+                    })
             })
     }
 

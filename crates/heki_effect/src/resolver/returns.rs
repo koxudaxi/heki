@@ -407,22 +407,12 @@ impl TypeCtx<'_> {
 }
 
 impl TypeCtx<'_> {
-    /// Whether every function the call `inst` runs returns `None` only after entering one of its
+    /// Whether every function `callee` runs returns `None` only after entering one of its
     /// own `except` clauses ([`ReturnFact::none_after_catch`]), as defined (no decorator
     /// replaces it): a `None` the call gives reports a failed attempt, as a caught exception
     /// does ([`heki_ir::NaturalLoop::none_retries`]). A library call, or one heki does not
-    /// resolve to every function it may run, does not. `types` are those of the function making
-    /// the call.
-    pub fn none_only_after_a_catch(&self, types: &FxHashMap<VarId, Val>, inst: &Inst) -> bool {
-        let callee = match &inst.kind {
-            InstKind::Call { callee_var, .. } => {
-                self.resolve_call(callee_var.and_then(|c| types.get(&c)))
-            }
-            InstKind::MethodCall { recv, method, .. } => {
-                self.resolve_method(types.get(recv), method)
-            }
-            _ => return false,
-        };
+    /// resolve to every function it may run, does not.
+    pub fn none_only_after_a_catch(&self, callee: &Callee) -> bool {
         let Callee::Project(keys, _) = callee else {
             return false;
         };

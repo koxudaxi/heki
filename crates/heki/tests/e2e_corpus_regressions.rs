@@ -1130,6 +1130,28 @@ def open_stream(url: str, path: str) -> bytes:
             continue
 
 
+def open_stream_none_first(url: str) -> bytes:
+    while True:
+        if None is (client := next_attempt()):
+            continue
+        try:
+            return client.get(url).content
+        except httpx.HTTPError:
+            continue
+
+
+def open_stream_or_fallback(url: str) -> bytes:
+    while True:
+        if (client := next_attempt()) is None:
+            continue
+        try:
+            return client.get(url).content
+        except httpx.HTTPError:
+            if (other := maybe_attempt(url)) is None:
+                continue
+            return other.get(url).content
+
+
 def open_stream_built_in_try(url: str, path: str) -> bytes:
     while True:
         try:
@@ -1190,7 +1212,8 @@ def fetch_each(urls: list[str], path: str) -> None:
 #[test]
 fn loops_that_go_round_on_none_from_a_failed_attempt_are_retries() {
     // Not reported: a loop that goes round on the `None` a function returns only from an
-    // `except` clause of its own (or by falling out of one), as on a caught exception.
+    // `except` clause of its own (or by falling out of one), as on a caught exception, also
+    // when the `None` arm in a handler tests a call that returns `None` on a normal path.
     // Reported: such a loop over data, a `None` returned on a normal path, and a find-first
     // loop over items testing a library call's result.
     assert_reports(
