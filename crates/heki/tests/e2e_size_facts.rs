@@ -726,6 +726,243 @@ fn module_constants_through_imports_module_bodies_and_tuples() {
     );
 }
 
+const CLASS_CONSTANTS: &str = r#"import httpx
+
+
+class Store:
+    TABLES = ("x", "y")
+    ROWS = ["x", "y"]
+    SHARED = ("x", "y")
+    LOOSE = ("x", "y")
+    MOVED = ("x", "y")
+    WIDE = ("x", "y")
+    OWN = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+        for r in self.ROWS:
+            httpx.Client()
+        for s in self.SHARED:
+            httpx.Client()
+        for s in self.LOOSE:
+            httpx.Client()
+        for m in self.MOVED:
+            httpx.Client()
+        for w in self.WIDE:
+            httpx.Client()
+        for o in self.OWN:
+            httpx.Client()
+
+    def reset(self, rows):
+        self.OWN = tuple(rows)
+
+    @classmethod
+    def each(cls):
+        for t in cls.TABLES:
+            httpx.Client()
+
+
+class Wider(Store):
+    WIDE = ("x", "y", "z")
+
+
+def move(rows):
+    Store.MOVED = tuple(rows)
+"#;
+
+#[test]
+fn class_constants_no_code_stores_fix_sizes_through_self() {
+    // Not reported: loops over a class tuple read through `self` or `cls`, which no code
+    // stores. Reported: a list (it may grow through any alias), and tuples stored through an
+    // instance in another module, through a receiver of no known class, on the class object,
+    // by a subclass body, and through `self` in a method.
+    let p = Project::new("sizes_class_constants");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_CONSTANTS)
+        .write(
+            "pkg/feed.py",
+            "from pkg.store import Store\n\n\ndef feed(s: Store, rows):\n    s.SHARED = tuple(rows)\n\n\ndef loose(s, rows):\n    s.LOOSE = tuple(rows)\n",
+        );
+    assert_both_versions(
+        &p,
+        "EFF102",
+        &[
+            ("pkg/store.py:17", "EFF102"),
+            ("pkg/store.py:19", "EFF102"),
+            ("pkg/store.py:21", "EFF102"),
+            ("pkg/store.py:23", "EFF102"),
+            ("pkg/store.py:25", "EFF102"),
+            ("pkg/store.py:27", "EFF102"),
+        ],
+    );
+}
+
+const CLASS_CONSTANTS_OUTSIDE_BASES: &str = r#"import argparse
+
+import httpx
+
+
+class Store(argparse.Namespace):
+    TABLES = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+
+
+class Plain:
+    TABLES = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+
+
+class Parsed(Plain, argparse.Namespace):
+    pass
+"#;
+
+#[test]
+fn class_constants_under_a_base_outside_the_project_stay_data_sized() {
+    // Reported: a base outside the project after the class binding the tuple may store the
+    // name on the instance (`Store(TABLES=tuple(rows))`), on the class itself or on a subclass.
+    let p = Project::new("sizes_class_constants_outside_bases");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_CONSTANTS_OUTSIDE_BASES);
+    assert_both_versions(
+        &p,
+        "EFF102",
+        &[("pkg/store.py:11", "EFF102"), ("pkg/store.py:19", "EFF102")],
+    );
+}
+
+const CLASS_CONSTANTS_HOOKED: &str = r#"import httpx
+
+
+class Store:
+    TABLES = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+
+
+class Plain:
+    TABLES = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+
+
+class Hooked(Plain):
+    pass
+
+
+def redirect(self, name):
+    return object.__getattribute__(self, name)
+
+
+Store.__getattribute__ = redirect
+setattr(Hooked, "__getattribute__", redirect)
+"#;
+
+#[test]
+fn class_constants_behind_a_hook_bound_after_the_body_stay_data_sized() {
+    // Reported: `__getattribute__` bound on the class or on a subclass after its body may
+    // answer the read with anything.
+    let p = Project::new("sizes_class_constants_hooked");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_CONSTANTS_HOOKED);
+    assert_both_versions(
+        &p,
+        "EFF102",
+        &[("pkg/store.py:9", "EFF102"), ("pkg/store.py:17", "EFF102")],
+    );
+}
+
+const CLASS_CONSTANTS_GETATTR: &str = r#"import httpx
+
+ENABLED = True
+
+
+class Store:
+    if ENABLED:
+        TABLES = ("x", "y")
+
+    def __getattr__(self, name):
+        return list(range(1000))
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+"#;
+
+#[test]
+fn class_constants_of_a_class_with_getattr_stay_data_sized() {
+    // Reported: a body may bind the name on some paths only, and then the read runs
+    // `__getattr__`, which may return anything.
+    let p = Project::new("sizes_class_constants_getattr");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_CONSTANTS_GETATTR);
+    assert_both_versions(&p, "EFF102", &[("pkg/store.py:15", "EFF102")]);
+}
+
+const CLASS_CONSTANTS_ANNOTATED: &str = r#"import httpx
+
+
+class Store:
+    TABLES: tuple[str, ...] = ("x", "y")
+    NAMES: tuple = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+        for n in self.NAMES:
+            httpx.Client()
+"#;
+
+#[test]
+fn class_constants_under_an_annotation_stay_data_sized() {
+    // Reported: the module's stores into an annotated attribute are left to the annotation,
+    // so heki does not see them.
+    let p = Project::new("sizes_class_constants_annotated");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_CONSTANTS_ANNOTATED);
+    assert_both_versions(
+        &p,
+        "EFF102",
+        &[("pkg/store.py:10", "EFF102"), ("pkg/store.py:12", "EFF102")],
+    );
+}
+
+const CLASS_LISTS_IN_GENERATORS: &str = r#"class Store:
+    ROWS = ["x", "y"]
+
+    def rank(self, results: list[str]):
+        s = []
+        for r in self.ROWS:
+            s.append(results.count(r))
+        return s
+
+    def total(self, results: list[str]):
+        return sum(results.count(r) for r in self.ROWS)
+
+    def total_of(self, results: list[str], rows):
+        return sum(results.count(r) for r in rows)
+"#;
+
+#[test]
+fn opt112_takes_a_generator_over_a_class_list_for_fixed_as_a_loop() {
+    // Not reported: a loop and a generator over a class-level list the class family only
+    // stores small displays into. Reported: a generator over a parameter.
+    let p = Project::new("sizes_class_lists_in_generators");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_LISTS_IN_GENERATORS);
+    assert_both_versions(&p, "OPT112", &[("pkg/store.py:14", "OPT112")]);
+}
+
 const SHARED_ITERABLES: &str = r#"import sqlite3
 
 from pkg.defs import STATUS_ORDER
@@ -955,13 +1192,12 @@ def slice_stop_of_constants(conn: sqlite3.Connection, rows):
 #[test]
 fn a_min_with_a_constant_caps_a_range_and_a_slice_that_cannot_be_negative() {
     // Not reported: a `range` stop `min` caps with a constant (a negative stop gives no items),
-    // and a slice stop that is `min` of constants of 0 or more. Reported: a slice stop that is
-    // `min` of a constant and a value the code does not fix (`rows[:min(n, 3)]` keeps all but
-    // the last item for `n = -1`), `min` of values the code does not fix, a capped start, a key
-    // function, a `range` cap past 16 (heuristic), a stop read from an attribute, and class
-    // constants read through `self` (heuristic): the class declarations see only the stores the
-    // class's own methods make through `self`, so a list another module assigns would count as
-    // fixed.
+    // a slice stop that is `min` of constants of 0 or more, and a class tuple no code stores read
+    // through `self` (`Store.TABLES`). Reported: a slice stop that is `min` of a constant and a
+    // value the code does not fix (`rows[:min(n, 3)]` keeps all but the last item for `n = -1`),
+    // `min` of values the code does not fix, a capped start, a key function, a `range` cap past
+    // 16 (heuristic), a stop read from an attribute, and a class list the class grows
+    // (`Feeds.SOURCES`, heuristic).
     let p = Project::new("sizes_capped");
     p.write("capped.py", CAPPED);
     let c = |line: u32| format!("capped.py:{line}");
@@ -971,7 +1207,6 @@ fn a_min_with_a_constant_caps_a_range_and_a_slice_that_cannot_be_negative() {
         (c(24), "EFF103"),
         (c(29), "EFF103 [heuristic]"),
         (c(34), "EFF103"),
-        (c(42), "EFF103 [heuristic]"),
         (c(53), "EFF103 [heuristic]"),
         (c(58), "EFF103"),
     ];

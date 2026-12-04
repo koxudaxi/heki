@@ -1066,7 +1066,9 @@ def render_logged(width):
 /// `not in` test of the memo: `hasattr`, `getattr(..., None)`, `try` / `except AttributeError`,
 /// a store through `object.__setattr__`, `setattr`, or `__setattr__`, a fill under a `None` or
 /// falsy `.get(k)`, the `else` of a `k in` test, a key computed twice by the same expression
-/// (a call, a method, a tuple, an attribute), and a container a helper has as its default.
+/// (a call, a method, a tuple, an attribute), and a container a helper has as its default. A
+/// store under `except AttributeError` whose `try` body also calls a method of the attribute is
+/// none: the call may raise into the clause after the attribute is set.
 #[test]
 fn memo_fills_written_by_hand_leave_a_shared_object_alone() {
     let p = project("shared_memo_shapes", "");
@@ -1141,6 +1143,13 @@ class Node:
             self._title = self.name.title()
             return self._title
 
+    def other_raiser(self):
+        try:
+            return self._folded.upper()
+        except AttributeError:
+            self._folded = self.name.casefold()
+            return self._folded.upper()
+
     def bare_except(self):
         try:
             return self._label
@@ -1199,6 +1208,7 @@ def kept(name, raw):
 def changed(name):
     n = node(name)
     n.other_error()
+    n.other_raiser()
     n.bare_except()
     n.other_key()
     n.closes()
@@ -1208,11 +1218,12 @@ def changed(name):
     assert_eq!(
         reports(&p, "MUT114"),
         vec![
-            at("node.py", 127, "changed"),
-            at("node.py", 128, "changed"),
-            at("node.py", 129, "changed"),
-            at("node.py", 130, "changed"),
-            at("node.py", 131, "changed"),
+            at("node.py", 134, "changed"),
+            at("node.py", 135, "changed"),
+            at("node.py", 136, "changed"),
+            at("node.py", 137, "changed"),
+            at("node.py", 138, "changed"),
+            at("node.py", 139, "changed"),
         ]
     );
 }

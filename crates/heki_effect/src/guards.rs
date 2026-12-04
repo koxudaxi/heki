@@ -919,55 +919,119 @@ fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<(VarId, 
     tests
 }
 
-/// The `except AttributeError:` clauses: the first of each `try` that takes an
-/// `AttributeError`, finding unset each attribute its body reads (`try: return self._x`).
-/// Each `try`'s clauses are walked once, from the block its body raises into. Past the
-/// function's budget none is recognized: which ones fit would depend on the order of the trys.
+/// The `except AttributeError:` clauses that take no other type, of a `try` whose body can raise
+/// into them only from its one attribute read `obj.attr` ([`sole_raiser_clauses`]), each finding
+/// `obj.attr` unset (`try: return self._x`). A call, another attribute read or a subscript in the
+/// body may raise one on every call, also after the attribute is set
+/// (`try: self._x.ping(); return self._x`).
 fn attribute_error_clauses(shape: &FnShape<'_>) -> Vec<StateTest<(VarId, String)>> {
-    let f = shape.f;
+    let read = |kind: &InstKind| match kind {
+        InstKind::AttrLoad { obj, attr, .. } => Some((*obj, attr.clone())),
+        _ => None,
+    };
+    let names = ["AttributeError"];
+    let clauses = sole_raiser_clauses(
+        shape.f,
+        "guards::attribute_error_clauses",
+        &names,
+        read,
+        |_, _| false,
+    );
+    (clauses.into_iter())
+        .map(|(test, init, subject)| StateTest {
+            test,
+            init,
+            subject,
+            found: Found::None,
+        })
+        .collect()
+}
+
+/// The clauses [`catching_clauses`] finds for `names` that take no other type, of a `try` whose
+/// body can raise one of `names` into them from one instruction only: the one `raiser` picks
+/// (what it returns for it, with the clause's test block and handler). The body's other instructions load
+/// constants, copies, names and globals other than lazy imports, or are ones `also` allows beside
+/// that one, and no block of the body ends in a `raise`. Reaching the handler then shows that
+/// the one instruction raised. A clause that takes another type (`except (KeyError, NameError):`)
+/// also runs for a name the body loads that is not bound.
+fn sole_raiser_clauses<R>(
+    f: &IrFunction,
+    owner: &'static str,
+    names: &[&str],
+    raiser: impl Fn(&InstKind) -> Option<R>,
+    also: impl Fn(&R, &InstKind) -> bool,
+) -> Vec<(BlockId, BlockId, R)> {
+    let mut out = Vec::new();
+    for ((test, init), body) in catching_clauses(f, owner, names) {
+        if !takes_only(f, init, names)
+            || (body.iter()).any(|b| matches!(f.block(*b).terminator, Terminator::Raise(_)))
+        {
+            continue;
+        }
+        let insts: Vec<&InstKind> = (body.iter())
+            .flat_map(|b| &f.block(*b).insts)
+            .map(|i| &i.kind)
+            .collect();
+        let mut raisers = insts.iter().filter_map(|kind| raiser(kind));
+        let (Some(sole), None) = (raisers.next(), raisers.next()) else {
+            continue;
+        };
+        let raises_none = |kind: &&InstKind| match kind {
+            InstKind::Const { .. }
+            | InstKind::Copy { .. }
+            | InstKind::LoadName { .. }
+            | InstKind::LoadDeref { .. } => true,
+            InstKind::LoadGlobal { is_lazy_import, .. } => !is_lazy_import,
+            _ => raiser(kind).is_some() || also(&sole, kind),
+        };
+        if insts.iter().all(raises_none) {
+            out.push((test, init, sole));
+        }
+    }
+    out.sort_by_key(|(test, init, _)| (*test, *init));
+    out
+}
+
+/// For each `try` of `f`, the first clause that takes one of the builtin exceptions `names`
+/// (the block ending in its test, and its handler), with the blocks of the `try`'s body. Each
+/// `try`'s clauses are walked once, from the block its body raises into. Past the function's
+/// budget none is recognized: which ones fit would depend on the order of the trys.
+fn catching_clauses(
+    f: &IrFunction,
+    owner: &'static str,
+    names: &[&str],
+) -> Vec<((BlockId, BlockId), Vec<BlockId>)> {
     let mut bodies: FxHashMap<BlockId, Vec<BlockId>> = FxHashMap::default();
     for b in &f.blocks {
         if let Some(t) = b.exc_target {
             bodies.entry(t).or_default().push(b.id);
         }
     }
-    let budget = Budget::of_function("guards::attribute_error_clauses", f);
+    let budget = Budget::of_function(owner, f);
     let clauses: Answer<Vec<_>> = bodies
-        .iter()
+        .into_iter()
         .map(|(dispatch, body)| {
-            attribute_error_clause(f, *dispatch, &budget).map(|c| c.map(|c| (c, body)))
+            catching_clause(f, dispatch, names, &budget).map(|c| c.map(|c| (c, body)))
         })
         .collect();
-    let mut found = Vec::new();
-    for ((clause, init), body) in clauses.open_means(Vec::new()).into_iter().flatten() {
-        for inst in body.iter().flat_map(|b| &f.block(*b).insts) {
-            if let InstKind::AttrLoad { obj, attr, .. } = &inst.kind {
-                found.push(StateTest {
-                    test: clause,
-                    init,
-                    subject: (*obj, attr.clone()),
-                    found: Found::None,
-                });
-            }
-        }
-    }
-    found.sort_by_key(|t| (t.test, t.init));
-    found
+    clauses
+        .open_means(Vec::new())
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
-/// The first clause of the `try` whose body raises into `dispatch` that takes an
-/// `AttributeError`: the block ending in its test, and its handler. Each clause tests its types
-/// and falls through to the next one's test; a test whose branch catches nothing ends the
-/// clauses.
-fn attribute_error_clause(
+/// The first clause of the `try` whose body raises into `dispatch` that takes one of the
+/// builtin exceptions `names`: the block ending in its test, and its handler. Each clause tests
+/// its types and falls through to the next one's test; a test whose branch catches nothing ends
+/// the clauses.
+fn catching_clause(
     f: &IrFunction,
     dispatch: BlockId,
+    names: &[&str],
     budget: &Budget,
 ) -> Answer<Option<(BlockId, BlockId)>> {
-    let catches = |b: BlockId| match f.block(b).insts.first().map(|i| &i.kind) {
-        Some(InstKind::CatchException { exc_types, .. }) => Some(exc_types),
-        _ => None,
-    };
+    let catches = |b: BlockId| caught_types(f, b);
     let test = |clause: BlockId| match f.block(clause).terminator {
         Terminator::Branch {
             then_bb, else_bb, ..
@@ -979,7 +1043,7 @@ fn attribute_error_clause(
         [dispatch],
         |clause, next| next.extend(test(clause).map(|(_, otherwise)| otherwise)),
         |clause| match test(clause).and_then(|(handler, _)| Some((handler, catches(handler)?))) {
-            Some((handler, types)) if types.iter().any(|t| names_attribute_error(t)) => {
+            Some((handler, types)) if types.iter().any(|t| names_exception(t, names)) => {
                 Visit::Stop((clause, handler))
             }
             Some(_) => Visit::Expand,
@@ -988,10 +1052,39 @@ fn attribute_error_clause(
     )
 }
 
-/// Whether the text of an `except` clause's type names `AttributeError` (alone or in a tuple).
-fn names_attribute_error(text: &str) -> bool {
+/// The texts of the types the `except` clause whose handler is `handler` takes.
+fn caught_types(f: &IrFunction, handler: BlockId) -> Option<&[String]> {
+    match f.block(handler).insts.first().map(|i| &i.kind) {
+        Some(InstKind::CatchException { exc_types, .. }) => Some(exc_types),
+        _ => None,
+    }
+}
+
+/// The exception names in the text of an `except` clause's type (one, or several in a tuple),
+/// without a `builtins.` prefix.
+fn exception_words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-        .any(|w| w == "AttributeError" || w == "builtins.AttributeError")
+        .filter(|w| !w.is_empty())
+        .map(|w| w.strip_prefix("builtins.").unwrap_or(w))
+}
+
+/// Whether the text of an `except` clause's type names one of the builtin exceptions `names`
+/// (alone or in a tuple).
+fn names_exception(text: &str, names: &[&str]) -> bool {
+    exception_words(text).any(|w| names.contains(&w))
+}
+
+/// Whether the `except` clause whose handler is `handler` takes only the builtin exceptions
+/// `names`. A clause that takes another type runs its handler for that one too, so reaching the
+/// handler does not show that one of `names` was raised.
+fn takes_only(f: &IrFunction, handler: BlockId, names: &[&str]) -> bool {
+    caught_types(f, handler).is_some_and(|types| {
+        types
+            .iter()
+            .map(String::as_str)
+            .flat_map(exception_words)
+            .all(|w| names.contains(&w))
+    })
 }
 
 /// The attribute an instruction binds by a constant name: `obj.attr = v`,
@@ -2044,7 +2137,8 @@ fn is_memo_dict(cx: &GuardInputs<'_, '_>, v: VarId) -> bool {
 
 /// The lookups of a key in a dict that outlives the call ([`is_memo_dict`]), each with the block
 /// only its miss leads to: `key in c` (its `else` branch), `key not in c` (its `then` branch),
-/// and a `None` test of `c.get(key)`.
+/// a `None` test of `c.get(key)`, and the handler of `except KeyError:` around `c[key]`
+/// ([`key_error_clauses`]).
 fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
     let (shape, f) = (cx.shape, cx.f);
     let def = |v: &VarId| cx.def(*v);
@@ -2106,7 +2200,43 @@ fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
                 by_get: true,
             }),
     );
+    out.extend(key_error_clauses(cx, memo));
     out
+}
+
+/// The `except KeyError:` (or `LookupError`) clauses of a `try` whose body can raise into them
+/// only by missing its one lookup `c[key]` of a dict ([`sole_raiser_clauses`]). Besides it the
+/// body may load the attribute holding the dict, which raises no `KeyError`. A call, another
+/// subscript or an operator there may raise one on every call, also after the item is stored
+/// (`try: OTHER["k"]; return MEMO["k"]`), and so may a lazy import that fails.
+fn key_error_clauses(
+    cx: &GuardInputs<'_, '_>,
+    memo: impl Fn(VarId) -> Option<Container>,
+) -> Vec<KeyedTest> {
+    let lookup = |kind: &InstKind| match kind {
+        InstKind::SubscriptLoad {
+            obj,
+            index,
+            is_slice,
+            ..
+        } => Some((*obj, *index, *is_slice)),
+        _ => None,
+    };
+    let holder = |&(obj, ..): &(VarId, VarId, bool), kind: &InstKind| matches!(kind, InstKind::AttrLoad { dst, .. } if *dst == cx.shape.copy_root(obj));
+    let names = ["KeyError", "LookupError"];
+    let clauses = sole_raiser_clauses(cx.f, "guards::key_error_clauses", &names, lookup, holder);
+    (clauses.into_iter())
+        .filter(|(_, _, (_, _, is_slice))| !is_slice)
+        .filter_map(|(test, init, (obj, key, _))| {
+            Some(KeyedTest {
+                test,
+                init,
+                container: memo(obj)?,
+                key,
+                by_get: false,
+            })
+        })
+        .collect()
 }
 
 /// The literal `v` is when it is a key equal on every call, although each run evaluates it anew:
@@ -2127,24 +2257,38 @@ fn literal_key<'i>(cx: &GuardInputs<'_, 'i>, v: VarId) -> Option<&'i ConstLitera
 
 /// Whether `kind` stores in the dict `t` looks up an item the lookup of a later call finds: an
 /// item under the lookup's key, which for a lookup by `c.get(key)` heki infers to be an instance
-/// of a class other than `NoneType`.
+/// of a class other than `NoneType`. `c.setdefault(key, v)` counts for the other lookups only:
+/// any item under the key makes them find it, and `setdefault` keeps an item `None` that
+/// `c.get(key)` misses.
 fn adds_to(cx: &GuardInputs<'_, '_>, t: &KeyedTest, kind: &InstKind) -> bool {
     let root = |v: VarId| cx.shape.copy_root(v);
-    let InstKind::SubscriptStore {
-        obj,
-        index,
-        value,
-        is_slice: false,
-        ..
-    } = kind
-    else {
-        return false;
+    let (obj, index, value) = match kind {
+        InstKind::SubscriptStore {
+            obj,
+            index,
+            value,
+            is_slice: false,
+            ..
+        } => (obj, index, Some(value)),
+        InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } if method == "setdefault" && kwargs.is_empty() && matches!(args.len(), 1 | 2) => {
+            (recv, &args[0], None)
+        }
+        _ => return false,
     };
     let same_key = root(*index) == root(t.key)
         || literal_key(cx, *index).is_some_and(|l| literal_key(cx, t.key) == Some(l));
-    let instance = matches!(cx.types.get(&root(*value)),
-        Some(Val::Inst(class, _)) if !matches!(class.as_str(), "builtins.NoneType" | "types.NoneType"));
-    let found = !t.by_get || instance;
+    let instance = |value: &VarId| {
+        matches!(cx.types.get(&root(*value)),
+        Some(Val::Inst(class, _)) if !matches!(class.as_str(), "builtins.NoneType" | "types.NoneType"))
+    };
+    let found = !t.by_get || value.is_some_and(instance);
     let same_container = match (container_of(cx, *obj), &t.container) {
         (Some(Container::Attr(obj, attr)), Container::Attr(holder, a)) => {
             attr == *a && root(obj) == root(*holder)

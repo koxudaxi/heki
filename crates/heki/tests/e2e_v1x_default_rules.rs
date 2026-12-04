@@ -1205,16 +1205,16 @@ fn opt113_skips_joins_whose_loop_size_the_code_fixes() {
         .write("kinds.py", KINDS)
         .write("fixed.py", FIXED_JOINS);
     let diags = diagnostics(&p, &["--select", "OPT113"]);
-    // Reported: an outer loop over a parameter, over a class attribute or an instance
-    // attribute, and fixed sizes past 16 (a 17-item module constant, `range(17)`).
+    // Reported: an outer loop over a parameter, over an instance attribute holding a list, and
+    // fixed sizes past 16 (a 17-item module constant, `range(17)`).
     // Not reported: one side fixed by the code, so the cost grows with the other side only: a
     // module constant tuple of string literals (outer loop of a dict comprehension filtering a
-    // dict's list, also of `self.config`), a list display, `range(10)` and `range` of a module
-    // constant, a constant of another module, and a fixed inner loop.
+    // dict's list, also of `self.config`), a class tuple no code stores read through `self`, a
+    // list display, `range(10)` and `range` of a module constant, a constant of another module,
+    // and a fixed inner loop.
     assert_eq!(
         found(&diags),
         vec![
-            d("fixed.py", 15, "OPT113", "Table.by_column"),
             d("fixed.py", 18, "OPT113", "Table.by_level"),
             d("fixed.py", 46, "OPT113", "too_long"),
             d("fixed.py", 47, "OPT113", "too_long"),
@@ -1222,7 +1222,7 @@ fn opt113_skips_joins_whose_loop_size_the_code_fixes() {
         ],
         "{diags:#?}"
     );
-    let native = &diags[4];
+    let native = &diags[3];
     assert_eq!(
         native["message"],
         "nested loops join `operations` and `config[\"calls\"]` on `call[\"op\"] == name`"

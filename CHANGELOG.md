@@ -8,6 +8,171 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
+## [0.19.0] - 2026-12-04
+
+### Breaking changes
+
+- On the false branch of an `isinstance` test (or a class pattern) of every class a value is
+  declared with, the value is of unknown class. A call through it there no longer resolves to a
+  method of the declared class, so `EFF101` and the other rules no longer report a callee the call
+  cannot reach: `if isinstance(service, AssistantService): return` followed by
+  `service.get_conversation(key)`. This covers one class, a tuple of classes, a union with every
+  member tested, a base of the declared class, `not isinstance`, and a `raise` in place of the
+  `return`. The branch is still checked: every other call there is reported as before. A test that
+  leaves a member of a union narrows the value to it, and where the paths join the value has its
+  declared class again. A failed test of a class whose metaclass is other than `type` or
+  `abc.ABCMeta` rules nothing out, also from a union, since the metaclass's `__instancecheck__` may
+  reject an instance of a subclass (#1292, #1286).
+- An `isinstance` test of an attribute of `self` in a method now narrows the next read of the
+  attribute, as a test of a local name does. Past a failed test of every class the attribute is
+  declared with, no exact `EFF101` names a method of those classes as what a call through it runs,
+  and a test that leaves one member of a union keeps only that member. The narrowing ends at
+  anything that may change the attribute (a store of any attribute, a call other than the test, an
+  `await`, a loop going round again), and an attribute a property, a descriptor or a hook may supply
+  is not narrowed (#1307, #1305).
+- A production file that shares its module name with a test file (both `helpers` when `src = ["src",
+  "tests"]`) asks as production code again: a subclass that a test file defines is no candidate of
+  its calls, and a test's patch does not change its reports. Before, both files asked as whichever
+  file the module's declarations came from (#1287, #1178).
+- In test files, what a function returns by a module global it returns (`def make(): return
+  Client()`) is unknown once a test replaces that global (`monkeypatch.setattr(api, "Client",
+  Quiet)`, `api.Client = Quiet`): a call on the result is no longer reported as exact `EFF101`.
+  Production code keeps its reports (#1287, #1178).
+- `EFF102`, `EFF103`, `OPT113` and `DATA101` no longer report a loop over a tuple a class body
+  binds, read through `self` or `cls` (`for t in self.TABLES`), when no code of the project stores
+  the attribute through the class, an instance or a subclass. A list class attribute, an annotated
+  tuple, a tuple some code stores, rebinds or may store under a name heki cannot read
+  (`setattr(self, name, v)`), and a tuple of a class with a base outside the project or a
+  `__getattribute__` bound after its body stay data-sized (#1301, #1226).
+- `OPT112` no longer reports a generator over a class-level list the class family only stores small
+  displays into (`sum(rows.count(r) for r in self.ROWS)`), as it already did not for a `for` loop
+  over it (#1301, #1226).
+- `EFF102`, `EFF103`, `OPT113` (and `OPT112` and the `DATA` rules, which read the same loop sizes):
+  a loop the code fixes at 16 or fewer items is no longer reported when the bound comes from a
+  `range` stop that `min()` caps with a constant (`range(min(n, 5))`), or from an equality test on
+  every path to the loop against a tuple, a string, or a display nothing else reads (`if tuple(ops)
+  != NAMES: raise`). A `range` stop capped by `min()` past 16 (`range(min(n, 100))`) is now a
+  heuristic report. A slice stop that `min()` caps stays data-sized unless every operand is a
+  constant of 0 or more, because a negative stop counts from the end (#1294, #1226).
+- A lazy initialization in an `except AttributeError:` clause counts only when the clause takes no
+  other type and the one attribute read is the only instruction of the `try` body that may raise
+  into it. A body that also calls a method or reads a second attribute (`try: self._x.ping(); return
+  self._x`) may raise `AttributeError` on every call, also after the attribute is set. A store there
+  is no longer taken as a lazy initialization, so `MUT114` (default) and the opt-in `MUT101`,
+  `MUT107` and `MUT202` may report it, and heuristic `EFF102` / `EFF103` report a client made there
+  inside a loop (#1308, #1297).
+- A call-argument scope `MODULE:CALLABLE(PARAM)` now also selects the functions a passed lambda
+  calls when the lambda's body is one call heki resolves to project functions (`lambda self, s:
+  run_pass(self, s.models)` selects `run_pass`). The callee's reports move from the lambda to the
+  callee, under its own name, as for an entry that names it. The lambda keeps the reports of what
+  its own body runs (reads of its parameters, the calls inside its arguments).
+  `CALLABLE(PARAM)<lambda>` keeps selecting only the lambdas. Run `heki baseline upgrade` or
+  `--update-baseline` after upgrading if the baseline holds reports of such lambdas (#1290, #1281,
+  #1010).
+- `unmatched-contract-entries` judges a short entry of `read-targets`, `call-targets`,
+  `allowed-callees` and the `producers` of `readonly-returns` that starts with a class or a module
+  of the project, as it judges the full name. A producer written `Store.save`, `Outer.Inner.save` or
+  `store.Store.save` that names no method or attribute of a project class is now reported, where
+  only `pkg.store:Store.save` was. An entry whose first name exists nowhere in the project, a glob
+  first name, and a standard library name stay unjudged, as they may name code outside the project
+  (#1303, #1296).
+- `heki snapshot`, `heki assumptions` and `heki dump-recommend-facts` name a file that does not
+  parse or decode by its `invalid-syntax` report on stderr, as `heki check` prints it, and go on
+  with the other files. They exit with 0 instead of 2 (a file that cannot be read still exits with
+  2). `heki snapshot --write` still writes nothing while such a file would leave its records out,
+  exits with 2, and now names the file by its report (#1284, #1206).
+- `heki init --no-recommend --no-baseline` loads the project, so a file that does not parse or
+  decode is listed as one to repair, or offered for exclusion with `--exclude-unparseable`, as
+  without those options. A file that cannot be read now fails that run with exit 2, as it does with
+  the analysis (#1284, #1153).
+- The files `heki init` lists as ones to repair or excludes are shown by their paths
+  (`data/a[1].py`). Only the `extend-exclude` entry holds the escaped pattern (`./data/a[[]1[]].py`)
+  (#1284, #1153).
+- `per-file-ignores`: a key starting with `!` now matches every file the rest of the key does not
+  match, as in Ruff. Before, such a key matched no file, so the rules it listed stayed on
+  everywhere. A configuration that carries one now turns those rules off outside the glob (#1288,
+  #414).
+- `heki check <file> --update-baseline` and `heki check <file> --watch` exit 2 for a file outside
+  any project too, as they do inside a project. They were accepted (#1288, #345).
+
+### Added
+
+- `heki check --output-format-json-schema config-1` prints the JSON Schema of `heki.toml` and
+  `[tool.heki]`, published at https://heki.koxudaxi.dev/schemas/config-1.json. It lists every key of
+  the top level, `[lint]`, each contract kind, and each `<contract>-defaults` table with its type,
+  the words it takes, and its default, for example
+  `properties."write-owners-defaults".properties.unresolved.default`. Taplo and Even Better TOML
+  complete and check `heki.toml` with it (`#:schema https://heki.koxudaxi.dev/schemas/config-1.json`
+  on the first line) (#1278, #1256).
+- Contract lists of classes take selector tables beside strings: `universe`, `allowed-protocols` and
+  `forbid-cached-property-on` accept `{ modules = [...], names = [...], subclasses-of = [...],
+  decorated-with = [...], exclude = [...] }`. Keys in one table must all hold, `exclude` removes
+  from that table, and the list adds the tables up. Groups hold tables, and `@name` expands inside
+  `modules` and `exclude`. An unknown key, a key a class table does not take, an empty table and
+  `exclude` alone are configuration errors at their line, `unmatched-contract-entries` names a table
+  that selects no class, and the JSON schema `config-1` shows the tables (#1293).
+
+### Changed
+
+- `EFF102`, `EFF103`, `OPT113` and `DATA101` size a call's result with the function's types, as
+  `OPT112` did: a loop over `cursor.fetchmany(3)` or the one row of `SELECT count(*)` loses its
+  heuristic report (#1301, #1226).
+- `EFF102` and `EFF103` follow two more memo shapes of the cache exception: the `except KeyError:`
+  (or `LookupError`) clause of a `try` whose body reads only `d[key]`, and `d.setdefault(key, v)` as
+  the store after `key in d` or `key not in d`. A call through them in a loop is no longer a
+  heuristic report. A `try` that also reads another item, calls a function or raises, and a
+  `setdefault` after a `None` test of `d.get(key)` (it keeps an item `None`) stay reported. Exact
+  reports and the default output do not change (#1299, #1247).
+- `MUT114` and `MUT202` read an item of a slice with constant bounds and step of a tuple at the
+  positions the slice holds: `return (flat(), [])[1:][0]` and `for x in (flat(), [])[1:]: return x`
+  no longer hand out the producer's value, and `pair()[:1][0]` of a tuple another function returns
+  now does. A slice of a tuple whose length differs between returns reads no position. Bounds that
+  are not constants and a slice of a slice read every element as before. These are heuristic
+  reports, and the corpus shows no change (#1300, #925).
+- `heki baseline upgrade` takes the paths a project checks, such as `heki baseline upgrade src` for
+  a project that runs `heki check src`. Paths that leave out the file of an entry, or a module of a
+  group entry, are an error that names the entries. Before, any paths that left out a file of the
+  project were an error (#1285, #1157).
+- A run over some paths (`heki check src`) that leaves allowances unjudged now says so in a note
+  that names up to three of the files it leaves out. Only a run over the whole project judges
+  `unused-allowances`. To judge in a run over `src`, exclude the files no contract is about in the
+  configuration (`extend-exclude = ["tests", "scripts"]`), which makes that run a run over the whole
+  project (#1304, #1295).
+- The language server reads the kinds a `textDocument/codeAction` request asks for (`context.only`)
+  before it builds any action. A request for `refactor` actions on a file with 800 `OPT101` reports
+  now returns in about 10 ms instead of 0.6 s, and it no longer returns quick fixes the client did
+  not ask for (#1289, #1100).
+- `heki check` notes the packages above a project module that an analyzed file imports and the paths
+  leave out (`app/__init__.py` for `app.api.helper`), where it noted the module only. A run over
+  part of a project can print the note where it was silent, and counts the packages in it (#1288,
+  #345).
+- On the corpus of 378 projects, the default output of 0.19.0 holds 519 reports in 88 projects,
+  where 0.18.0 held 527. The 8 removed reports are exact `EFF101` past a failed `isinstance` test of
+  the declared class (#1292). With every rule selected, the output holds 19,114 reports, 2,659 exact
+  and 16,455 heuristic, where 0.18.0 held 19,124, 2,667 and 16,457 on the same machine. There are 2
+  added and 12 removed, and none change. The added reports are heuristic and follow the narrowing of
+  an attribute of `self` (#1307): 1 `MUT115`, and 1 `EFF102` that is false, tracked in #1311. The
+  removed reports are the 8 `EFF101` above, 1 heuristic `EFF103` for a loop the code bounds (#1294),
+  and 1 `EFF114` and 2 `MUT108` in test files, where an inferred return now asks for the file that
+  reads it (#1287). The downstream project with contracts that each release is checked on gives the
+  same reports in both versions.
+
+### Fixed
+
+- Matching import cycle groups (`IMP101`) against a baseline takes time linear in the groups: each
+  group looks up the entries that list its modules. With thousands of groups, `heki check`,
+  `--update-baseline` and `heki baseline upgrade` were quadratic. The output is unchanged (#1285,
+  #1118).
+- `heki baseline upgrade` is refused, with the entries it would not judge named, when a `--select`,
+  `--ignore` or `--no-heuristic` runs fewer rules than the configuration does. Before, it removed
+  the baseline entries of the rules the run left out as entries that matched no report. A `--select`
+  that keeps every rule the entries name, or `--extend-select`, upgrades as before, and so do the
+  entries of a rule the configuration itself turns off (`select`, `per-file-ignores`,
+  `lint.heuristic`) and of a rule heki no longer has, which are removed as before (#1291, #1283).
+- A run over part of a project covers the files of a directory outside the project of its first path
+  (`heki check a/sub b` with the configuration in `a`): `--update-baseline` records and updates
+  their entries, and a run over them keeps the entries of the other files (#1288, #341).
+
 ## [0.18.0] - 2026-12-03
 
 ### Breaking changes
@@ -5514,6 +5679,7 @@ The first public preview.
 - Wheels for Linux (x86_64 and aarch64 with glibc, x86_64 with musl), macOS (arm64 and x86_64),
   and Windows (x86_64), and a source distribution.
 
+[0.19.0]: https://github.com/koxudaxi/heki/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/koxudaxi/heki/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/koxudaxi/heki/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/koxudaxi/heki/compare/v0.15.0...v0.16.0

@@ -41,8 +41,8 @@ use crate::types::{Added, Args, Change, Container, Elem, Held, HeldKeywords, Obj
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use heki_ir::{
-    BinOpKind, BlockId, BuiltinKind, ConstLiteral, DictEntry, FunctionId, FunctionKind, Inst,
-    InstKind, IrFunction, ModuleIr, PhiNode, Terminator, UnaryOpKind, VarId,
+    BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
+    FunctionKind, Inst, InstKind, IrFunction, ModuleIr, PhiNode, Terminator, UnaryOpKind, VarId,
 };
 use heki_kb::{ArgFact, ResultOf};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -918,9 +918,10 @@ fn with_comprehension_cells(
 type Captured = (String, Option<String>);
 
 /// The value each variable of `shape`'s function names where that is another variable's: the end
-/// of its chain of copies ([`FnShape::copy_root`]), and for a read of a cell, the value of the
-/// store it sees (`store_read`, [`own_store_reads`]). In reverse postorder that store comes
-/// before the read.
+/// of its chain of copies ([`FnShape::copy_root`]), for a read of a cell, the value of the
+/// store it sees ([`own_store_reads`]), and for a load of a plain attribute of `self`, the value
+/// of the earlier load it reads again ([`own_attr_reads`]), both by the read in `store_read`. In
+/// reverse postorder that store or load comes before the read.
 fn values_named(
     shape: &FnShape<'_>,
     store_read: &FxHashMap<VarId, VarId>,
@@ -993,8 +994,145 @@ fn own_store_reads(
     names: &FxHashSet<&str>,
     budget: &Budget,
 ) -> FxHashMap<VarId, VarId> {
-    let f = shape.f;
     let slots: FxHashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    let step =
+        |block: &heki_ir::BasicBlock, state: &mut [Reach], read: &mut dyn FnMut(VarId, VarId)| {
+            through(block, &slots, state, read);
+        };
+    reach_reads(shape, slots.len(), budget, |_, _| false, step)
+}
+
+/// The earlier load a load of a plain attribute of `self` reads the value of, by the load: in a
+/// method, a load of `self.a` names what the load of `self.a` that every path reaching it passes
+/// last read, where no path between may change what `self.a` holds ([`through_attrs`]).
+/// Reading the attribute runs no code on any class `self` may be ([`ProjectDecls::plain_attr`]):
+/// a property, a descriptor or a hook may give a new value on each read. An exception edge or a
+/// loop's back edge ends every link, as does a join of paths passing different loads. A load
+/// with no link has its own class, so the links only carry a narrowing ([`values_named`]).
+fn own_attr_reads(
+    shape: &FnShape<'_>,
+    cx: &TypeCtx<'_>,
+    owner: Option<&str>,
+    budget: &Budget,
+) -> FxHashMap<VarId, VarId> {
+    let f = shape.f;
+    let this = (f.params.first().map(|p| p.var))
+        .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"]));
+    let (Some(owner), Some(this)) = (owner, this) else {
+        return FxHashMap::default();
+    };
+    let mut slots: FxHashMap<&str, usize> = FxHashMap::default();
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let InstKind::AttrLoad { obj, attr, .. } = &inst.kind
+            && shape.copy_root(*obj) == this
+            && !slots.contains_key(attr.as_str())
+            && cx.project.plain_attr(owner, attr)
+        {
+            slots.insert(attr.as_str(), slots.len());
+        }
+    }
+    if slots.is_empty() {
+        return FxHashMap::default();
+    }
+    let isinstance = matches!(cx.global("isinstance"), Ty::Ref(s) if s == "builtins.isinstance");
+    let attrs = SelfAttrs {
+        shape,
+        this,
+        slots: &slots,
+        isinstance,
+    };
+    let ends = |p: BlockId, b: BlockId| {
+        f.block(p).exc_target == Some(b) || shape.rpo_index(p) >= shape.rpo_index(b)
+    };
+    let step =
+        |block: &heki_ir::BasicBlock, state: &mut [Reach], read: &mut dyn FnMut(VarId, VarId)| {
+            attrs.through(block, state, read);
+        };
+    reach_reads(shape, slots.len(), budget, ends, step)
+}
+
+/// The plain attributes of `self` [`own_attr_reads`] links loads of, by slot.
+struct SelfAttrs<'s, 'f> {
+    shape: &'s FnShape<'f>,
+    this: VarId,
+    slots: &'s FxHashMap<&'f str, usize>,
+    /// The module's `isinstance` is the builtin.
+    isinstance: bool,
+}
+
+impl SelfAttrs<'_, '_> {
+    /// [`own_attr_reads`] through the instructions of `block`, from `state`: a load of a tracked
+    /// attribute reads the load that reaches it, or starts one. Only what runs no code keeps the
+    /// loads: a constant, a copy, a load of a name, `is` / `is not`, a plain attribute load of
+    /// `self`, the builtin `isinstance` and `not` of its result. Anything else may store the
+    /// attribute (a call, an operator, an item access, an attribute store of any name, which may
+    /// run a setter or `__setattr__`) or let other code run (a suspension, a `yield`).
+    fn through(
+        &self,
+        block: &heki_ir::BasicBlock,
+        state: &mut [Reach],
+        read: &mut dyn FnMut(VarId, VarId),
+    ) {
+        let is_isinstance = |v: VarId| {
+            self.isinstance
+                && matches!(self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind),
+                    Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. })
+                        if name == "isinstance")
+        };
+        let tests = |v: VarId| {
+            matches!(self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind),
+                Some(InstKind::Call { callee_var: Some(c), .. }) if is_isinstance(*c))
+        };
+        for inst in &block.insts {
+            match &inst.kind {
+                InstKind::AttrLoad { dst, obj, attr }
+                    if self.shape.copy_root(*obj) == self.this =>
+                {
+                    let Some(&i) = self.slots.get(attr.as_str()) else {
+                        state.fill(Reach::Other);
+                        continue;
+                    };
+                    match state[i] {
+                        Reach::Store(earlier) => read(*dst, earlier),
+                        _ => state[i] = Reach::Store(*dst),
+                    }
+                }
+                InstKind::Const { .. }
+                | InstKind::Copy { .. }
+                | InstKind::LoadGlobal { .. }
+                | InstKind::LoadName { .. }
+                | InstKind::LoadDeref { .. } => {}
+                InstKind::Compare {
+                    op: CompareOpKind::Is | CompareOpKind::IsNot,
+                    ..
+                } => {}
+                InstKind::Call {
+                    callee_var: Some(c),
+                    ..
+                } if is_isinstance(*c) => {}
+                InstKind::UnaryOp {
+                    op: UnaryOpKind::Not,
+                    operand,
+                    ..
+                } if tests(*operand) => {}
+                _ => state.fill(Reach::Other),
+            }
+        }
+    }
+}
+
+/// The variable each read of a slot sees, by the read, where every path reaching it passes one
+/// store of the slot last: the reach analysis of [`own_store_reads`] and [`own_attr_reads`].
+/// `step` moves a block's state through its instructions and hands it each read with its
+/// store, and an edge `ends(pred, block)` holds carries no store.
+fn reach_reads(
+    shape: &FnShape<'_>,
+    slots: usize,
+    budget: &Budget,
+    ends: impl Fn(BlockId, BlockId) -> bool,
+    step: impl Fn(&heki_ir::BasicBlock, &mut [Reach], &mut dyn FnMut(VarId, VarId)),
+) -> FxHashMap<VarId, VarId> {
+    let f = shape.f;
     let rpo = shape.rpo();
     let node = |b: BlockId| shape.rpo_index(b).map(|i| i as usize);
     let transfer = |i: usize, facts: &Facts<Reaching>| {
@@ -1003,13 +1141,17 @@ fn own_store_reads(
         } else {
             Reach::Unreached
         };
-        let mut entry = Reaching(vec![start; slots.len()]);
+        let mut entry = Reaching(vec![start; slots]);
         for &p in shape.preds(rpo[i]) {
             let Some(at) = node(p).and_then(|pi| facts.get(pi)) else {
                 continue;
             };
             let mut exit = at.clone();
-            through(f.block(p), &slots, &mut exit.0, |_, _| {});
+            if ends(p, rpo[i]) {
+                exit.0.fill(Reach::Other);
+            } else {
+                step(f.block(p), &mut exit.0, &mut |_, _| {});
+            }
             entry.join(&exit);
         }
         Some(entry)
@@ -1022,15 +1164,15 @@ fn own_store_reads(
     let spec = Sparse {
         nodes: rpo.len(),
         readers: &readers,
-        max_visits: u32::try_from(1 + most_preds * (1 + 2 * slots.len())).unwrap_or(u32::MAX),
+        max_visits: u32::try_from(1 + most_preds * (1 + 2 * slots)).unwrap_or(u32::MAX),
     };
     let mut reads = FxHashMap::default();
-    // Past the budget no read is tied to a store: each sees every value the cell may hold.
+    // Past the budget no read is tied to a store: each sees every value the slot may hold.
     if let Answer::Known(entries) = fixpoint(budget, spec, transfer) {
         let blocks = (rpo.iter().enumerate()).filter_map(|(i, b)| Some((*b, entries.get(i)?)));
         for (b, entry) in blocks {
             let mut state = entry.0.clone();
-            through(f.block(b), &slots, &mut state, |read, stored| {
+            step(f.block(b), &mut state, &mut |read, stored| {
                 reads.insert(read, stored);
             });
         }
@@ -1919,7 +2061,12 @@ impl<'e, 'a> Engine<'e, 'a> {
                 .iter()
                 .flat_map(|b| b.phis.iter().map(move |p| (p.dst, (b.id, p))))
                 .collect();
-            let value_of = values_named(self.shape, &self.store_read);
+            // A load of a plain attribute of `self` names the value an earlier load read where
+            // nothing between may change it, so a test of one narrows the other.
+            let attr_budget = Budget::of_function("self attribute loads", f);
+            let mut read_of = own_attr_reads(self.shape, cx, self.owner.as_deref(), &attr_budget);
+            read_of.extend(self.store_read.iter().map(|(r, s)| (*r, *s)));
+            let value_of = values_named(self.shape, &read_of);
             self.narrowing = Some(Narrowing {
                 defs,
                 value_of,
