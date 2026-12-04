@@ -9941,6 +9941,51 @@ fn steps_guarded_effects() -> Vec<Step> {
         )
         .absent(&[("pkg/guard_conn_use.py", "EFF102")]),
         Step::new(
+            "the connection class fills the dict in the `except KeyError:` clause of the lookup",
+            vec![save(
+                "pkg/guard_conn.py",
+                &GUARD_CONN
+                    .replace("        self._sock = None", "        self._socks = {}")
+                    .replace(
+                        "        self._sock = urlopen(\"https://example.com\")",
+                        "        try:\n            return self._socks[\"main\"]\n        except KeyError:\n            self._socks[\"main\"] = urlopen(\"https://example.com\")",
+                    ),
+            )],
+        )
+        .absent(&[
+            ("pkg/guard_conn_use.py", "EFF102"),
+            ("pkg/guard_conn_use.py", "EFF102 [heuristic]"),
+        ]),
+        Step::new(
+            "the `try` also reads an item the dict never gets",
+            vec![save(
+                "pkg/guard_conn.py",
+                &GUARD_CONN
+                    .replace("        self._sock = None", "        self._socks = {}")
+                    .replace(
+                        "        self._sock = urlopen(\"https://example.com\")",
+                        "        try:\n            self._socks[\"other\"]\n            return self._socks[\"main\"]\n        except KeyError:\n            self._socks[\"main\"] = urlopen(\"https://example.com\")",
+                    ),
+            )],
+        )
+        .present(&[("pkg/guard_conn_use.py", "EFF102 [heuristic]")]),
+        Step::new(
+            "the connection class fills the dict by `setdefault` after `not in`",
+            vec![save(
+                "pkg/guard_conn.py",
+                &GUARD_CONN
+                    .replace("        self._sock = None", "        self._socks = {}")
+                    .replace(
+                        "        self._sock = urlopen(\"https://example.com\")",
+                        "        if \"main\" not in self._socks:\n            self._socks.setdefault(\"main\", urlopen(\"https://example.com\"))",
+                    ),
+            )],
+        )
+        .absent(&[
+            ("pkg/guard_conn_use.py", "EFF102"),
+            ("pkg/guard_conn_use.py", "EFF102 [heuristic]"),
+        ]),
+        Step::new(
             "a `functools` cache keeps the connection",
             vec![save(
                 "pkg/guard_conn.py",

@@ -740,15 +740,19 @@ fn cached_methods_key_on_their_receiver() {
 
 /// A client made only where a lookup of a key in a dict that outlives the call misses, which
 /// every way on from there stores under that key, is kept once per object holding the dict and
-/// per key: after `key in c` or `key not in c`, or a `None` test of `c.get(key)` that stores an
-/// instance, in a dict an attribute or a module global holds, also one the function sets lazily
+/// per key: after `key in c` or `key not in c`, which `c.setdefault(key, v)` also fills, a
+/// `None` test of `c.get(key)` that stores an instance, or in the `except KeyError:` (or
+/// `LookupError`) clause of a `try` whose body can raise one only from `c[key]`, in a dict an
+/// attribute or a module global holds, also one the function sets lazily
 /// before the lookup, as `if c is None: c = {}` over a dict heki infers anyway, which drops
 /// nothing. An attribute `__init__` sets to `None` and only the memo's method sets to `{}` is
 /// such a dict: every store that binds a value binds a dict, so the lookup reads the dict the
 /// first call stores. Reported: a lookup heki cannot show to be a dict's (a list's `in` tests
-/// its elements, `c[0] = v` sets an index), a falsy test of `c.get(key)`, the `except KeyError:`
-/// clause around `c[key]`, a scan of the elements, `c.setdefault(key, Session())`, whose
-/// argument is made on every call, a dict held where heki infers no dict (a module global set
+/// its elements, `c[0] = v` sets an index), a falsy test of `c.get(key)`, a `setdefault` after
+/// a `None` test of `c.get(key)` (it keeps an item `None`), an `except KeyError:` clause whose
+/// `try` also reads another item, calls something or raises, a scan of the elements,
+/// `c.setdefault(key, Session())` alone, whose argument is made on every call, a dict held
+/// where heki infers no dict (a module global set
 /// to `{}` lazily from `None`), a memo that never stores, stores on some paths only or under
 /// another key, one the function empties, rebinds, evicts from, or pops or deletes the item
 /// from before it returns, a wrapper that empties the memo before the call, and a loop that
@@ -795,6 +799,20 @@ def shared(host):
     if host not in _SESSIONS:
         _SESSIONS[host] = requests.Session()
     return _SESSIONS[host]
+
+
+def shared_by_setdefault(host):
+    if host not in _SESSIONS:
+        _SESSIONS.setdefault(host, requests.Session())
+    return _SESSIONS[host]
+
+
+def shared_by_lookup_error(host):
+    try:
+        return _SESSIONS[host]
+    except LookupError:
+        _SESSIONS[host] = requests.Session()
+        return _SESSIONS[host]
 
 
 def lazy_shared(host):
@@ -863,6 +881,31 @@ class Pool:
 
     def by_key_error(self, key):
         try:
+            return self._sessions[key]
+        except KeyError:
+            session = self._sessions[key] = requests.Session()
+            return session
+
+    def by_key_error_other_first(self, key):
+        try:
+            self._renewed["main"]
+            return self._sessions[key]
+        except KeyError:
+            session = self._sessions[key] = requests.Session()
+            return session
+
+    def by_key_error_after_call(self, key):
+        try:
+            self.check(key)
+            return self._sessions[key]
+        except KeyError:
+            session = self._sessions[key] = requests.Session()
+            return session
+
+    def by_key_error_raised(self, key, stale):
+        try:
+            if stale:
+                raise KeyError
             return self._sessions[key]
         except KeyError:
             session = self._sessions[key] = requests.Session()
@@ -941,6 +984,17 @@ class Pool:
 
     def by_setdefault(self, key):
         return self._sessions.setdefault(key, requests.Session())
+
+    def by_in_setdefault(self, key):
+        if key not in self._sessions:
+            self._sessions.setdefault(key, requests.Session())
+        return self._sessions[key]
+
+    def by_get_setdefault(self, key):
+        session = self._sessions.get(key)
+        if session is None:
+            session = self._sessions.setdefault(key, requests.Session())
+        return session
 
     def never_stores(self, key):
         if key in self._sessions:
@@ -1064,6 +1118,10 @@ def kept(pool: Pool, pools: list[Pool], urls):
         pool.by_in("api").get(url)
         pool.by_not_in("api").get(url)
         pool.by_get("api").get(url)
+        pool.by_key_error("api").get(url)
+        pool.by_in_setdefault("api").get(url)
+        shared_by_setdefault("api").get(url)
+        shared_by_lookup_error("api").get(url)
         pool.by_in(url).get(url)
         pool.by_literal().get(url)
         pool.both()
@@ -1076,6 +1134,7 @@ def kept(pool: Pool, pools: list[Pool], urls):
 def made_again(pool: Pool, urls):
     for url in urls:
         pool.by_setdefault("api").get(url)  # EFF102
+        pool.by_get_setdefault("api").get(url)  # EFF102
         pool.by_get_falsy("api").get(url)  # EFF102
         pool.pop_on_return("api").get(url)  # EFF102
         pool.del_on_return("api").get(url)  # EFF102
@@ -1085,7 +1144,9 @@ def made_again(pool: Pool, urls):
         pool.evicting("api").get(url)  # EFF102
         pool.warm("api")  # EFF102
         pool.by_scan(region="eu").get(url)  # EFF102
-        pool.by_key_error("api").get(url)  # EFF102
+        pool.by_key_error_other_first("api").get(url)  # EFF102
+        pool.by_key_error_after_call("api").get(url)  # EFF102
+        pool.by_key_error_raised("api", True).get(url)  # EFF102
         pool.never_stores("api").get(url)  # EFF102
         pool.stores_sometimes("api", True).get(url)  # EFF102
         pool.other_key("api").get(url)  # EFF102
