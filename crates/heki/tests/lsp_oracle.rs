@@ -9952,10 +9952,7 @@ fn steps_guarded_effects() -> Vec<Step> {
                     ),
             )],
         )
-        .absent(&[
-            ("pkg/guard_conn_use.py", "EFF102"),
-            ("pkg/guard_conn_use.py", "EFF102 [heuristic]"),
-        ]),
+        .absent(&[("pkg/guard_conn_use.py", "EFF102")]),
         Step::new(
             "the `try` also reads an item the dict never gets",
             vec![save(
@@ -9968,7 +9965,7 @@ fn steps_guarded_effects() -> Vec<Step> {
                     ),
             )],
         )
-        .present(&[("pkg/guard_conn_use.py", "EFF102 [heuristic]")]),
+        .present(&[("pkg/guard_conn_use.py", "EFF102")]),
         Step::new(
             "the connection class fills the dict by `setdefault` after `not in`",
             vec![save(
@@ -9981,10 +9978,7 @@ fn steps_guarded_effects() -> Vec<Step> {
                     ),
             )],
         )
-        .absent(&[
-            ("pkg/guard_conn_use.py", "EFF102"),
-            ("pkg/guard_conn_use.py", "EFF102 [heuristic]"),
-        ]),
+        .absent(&[("pkg/guard_conn_use.py", "EFF102")]),
         Step::new(
             "a `functools` cache keeps the connection",
             vec![save(
