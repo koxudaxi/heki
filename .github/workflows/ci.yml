@@ -678,7 +678,8 @@ jobs:
       # Generated shapes at the largest size heki models, in a function, a method, and a module
       # body: fails when one costs more than 1 s (scaled to the runner by fixed linear shapes
       # timed on a released heki from PyPI) or 1 GiB of heap beyond an empty module, or when an
-      # owner's walk steps grow faster than linearly.
+      # owner's walk steps or the bytes the counting build's heap is asked for grow faster than
+      # linearly.
       - name: Analysis cost of generated shapes
         env:
           SHARD: ${{ matrix.shard }}/2
