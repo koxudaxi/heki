@@ -1017,6 +1017,13 @@ const EXACT_TABLE_TEST_USE: &str = "from pkg import exact_table\n\n\nasync def t
 const EXACT_TABLE_CHANGED: &str = "from pkg import exact_table\n\n\ndef fake(url):\n    return url\n\n\ndef test_swap():\n    exact_table.HANDLERS[\"run\"] = fake\n";
 const EXACT_TABLE_KEPT: &str =
     "from pkg import exact_table\n\n\ndef test_swap():\n    assert exact_table.HANDLERS\n";
+// A function whose return gives the class its module global names, called by production code
+// and by a test, while another test may patch the global.
+const EXACT_RETURNED: &str = "import time\n\n\nclass Client:\n    def run(self):\n        time.sleep(1)\n\n\ndef make():\n    return Client()\n\n\nasync def serve():\n    make().run()\n";
+const EXACT_RETURNED_TEST_USE: &str = "from pkg import exact_returned\n\n\nasync def test_serve():\n    exact_returned.make().run()\n";
+const EXACT_RETURNED_PATCHED: &str = "from pkg import exact_returned\n\n\nclass Quiet:\n    def run(self):\n        pass\n\n\ndef test_quiet(monkeypatch):\n    monkeypatch.setattr(exact_returned, \"Client\", Quiet)\n";
+const EXACT_RETURNED_KEPT: &str =
+    "from pkg import exact_returned\n\n\ndef test_quiet():\n    assert exact_returned.Client\n";
 // A class whose module star-imports another module after it: the import binds the class's name
 // again once that module defines it, and may bind it to anything while the project has no such
 // module; an instance made through the name is then of either class, or of none heki knows.
@@ -2089,6 +2096,37 @@ fn steps_exact_effects() -> Vec<Step> {
             vec![save("tests/test_exact_table.py", EXACT_TABLE_KEPT)],
         )
         .present(&[("tests/test_exact_table_use.py", "EFF101")]),
+        // What a function returns by a global a test patches is unknown for test code alone
+        // (`FunctionDecl::inferred_return` asks for the reader).
+        Step::new(
+            "a test calls what a function returns, which no test patches",
+            vec![
+                Action::Create("pkg/exact_returned.py", EXACT_RETURNED.to_owned()),
+                Action::Create(
+                    "tests/test_exact_returned_use.py",
+                    EXACT_RETURNED_TEST_USE.to_owned(),
+                ),
+                Action::Create(
+                    "tests/test_exact_returned.py",
+                    EXACT_RETURNED_KEPT.to_owned(),
+                ),
+            ],
+        )
+        .present(&[
+            ("pkg/exact_returned.py", "EFF101"),
+            ("tests/test_exact_returned_use.py", "EFF101"),
+        ]),
+        Step::new(
+            "another test patches the class it returns",
+            vec![save("tests/test_exact_returned.py", EXACT_RETURNED_PATCHED)],
+        )
+        .present(&[("pkg/exact_returned.py", "EFF101")])
+        .absent(&[("tests/test_exact_returned_use.py", "EFF101")]),
+        Step::new(
+            "the other test stops patching it",
+            vec![save("tests/test_exact_returned.py", EXACT_RETURNED_KEPT)],
+        )
+        .present(&[("tests/test_exact_returned_use.py", "EFF101")]),
         Step::new(
             "the test's call is removed",
             vec![
@@ -2096,6 +2134,9 @@ fn steps_exact_effects() -> Vec<Step> {
                 Action::Delete("tests/test_exact_table_use.py"),
                 Action::Delete("tests/test_exact_table.py"),
                 Action::Delete("pkg/exact_table.py"),
+                Action::Delete("tests/test_exact_returned_use.py"),
+                Action::Delete("tests/test_exact_returned.py"),
+                Action::Delete("pkg/exact_returned.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),

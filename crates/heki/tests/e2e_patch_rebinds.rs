@@ -884,8 +884,9 @@ fn a_test_store_under_an_unreadable_name_opens_every_global_for_test_code_alone(
 /// One read of each kind past a call of the name: a module alias (`run`), a class body alias
 /// read as a value (`Holder.run`), a `Final` constant (`QUIET`, a sleep of zero seconds), a
 /// table (`HANDLERS`), the special methods of iteration and item access (`Rows`), and what a
-/// method returns (`Pool.first`). `handler` reads each in production code (lines 45-53), and
-/// `test_call` in `tests/test_api.py` reads each through the module (lines 15-23). `other`,
+/// method returns (`Pool.first`), and what a function returns by its `return` alone (`make`, a
+/// `Client` the module global names). `handler` reads each in production code (lines 45-54), and
+/// `test_call` in `tests/test_api.py` reads each through the module (lines 15-24). `other`,
 /// `Holder.other`, `LOUD`, `OTHERS`, `Rows.__len__` and `Pool.second` are names no read reads.
 const READS: &str = r#"import time
 from collections.abc import Iterator
@@ -940,6 +941,16 @@ async def handler():
         c.fetch()
     Rows()[0].fetch()
     Pool().first().fetch()
+    make().run()
+
+
+class Client:
+    def run(self):
+        time.sleep(1)
+
+
+def make():
+    return Client()
 "#;
 
 /// `tests/test_api.py`: `test_patch` runs `{patch}`, then `test_call` reads every name.
@@ -966,14 +977,15 @@ async def test_call():
         c.fetch()
     api.Rows()[0].fetch()
     api.Pool().first().fetch()
+    api.make().run()
 "#;
 
 /// The reports of `handler` (line 45 on) and of `test_call` (line 15 on) with the reads of the
 /// lines `gone` (either file) unreported and the sleep of `test_call` (line 18) reported once a
 /// test may have changed `QUIET`.
 fn reads_found(gone: &[u64], test_sleep: bool) -> Vec<(String, u64, String, String)> {
-    let production = [45, 47, 49, 51, 52, 53].map(|l| ("pkg/api.py", l));
-    let tests = [15, 17, 19, 21, 22, 23].map(|l| ("tests/test_api.py", l));
+    let production = [45, 47, 49, 51, 52, 53, 54].map(|l| ("pkg/api.py", l));
+    let tests = [15, 17, 19, 21, 22, 23, 24].map(|l| ("tests/test_api.py", l));
     let sleep = test_sleep.then_some(("tests/test_api.py", 18));
     let lines: Vec<_> = (production.into_iter().chain(tests).chain(sleep))
         .filter(|(file, l)| !(gone.contains(l) && (*l < 40) == file.starts_with("tests/")))
@@ -1000,8 +1012,8 @@ fn rebound_reads_project(name: &str, patch: &str, more: &[(&str, &str)]) -> Proj
 
 /// A test's store or patch reaches the reads of test code past a call of the name: what a
 /// module alias or a class body alias holds, a `Final` constant, the items of a table, what a
-/// special method or a method gives. Production code keeps every report, and a patch of a name
-/// no read reads changes nothing.
+/// special method or a method gives, what a function returns by the global it returns. Production
+/// code keeps every report, and a patch of a name no read reads changes nothing.
 #[test]
 fn a_test_rebinding_reaches_every_read_of_test_code_alone() {
     assert_eq!(
@@ -1082,6 +1094,13 @@ fn a_test_rebinding_reaches_every_read_of_test_code_alone() {
             &[],
             false,
         ),
+        (
+            "returned_patch",
+            "monkeypatch.setattr(api, \"Client\", fake)",
+            &[24],
+            false,
+        ),
+        ("returned_store", "api.Client = fake", &[24], false),
     ];
     for (name, patch, gone, test_sleep) in cases {
         let p = rebound_reads_project(&format!("reads_{name}"), patch, &[]);
