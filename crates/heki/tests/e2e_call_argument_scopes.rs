@@ -1,8 +1,9 @@
 //! The functions a call passes to one parameter of a callable as effect-boundary scopes end to
 //! end through the real binary (`MODULE:CALLABLE(PARAM)`): functions and methods named
 //! directly, bound methods, `functools.partial` objects, the argument of an identity-typed
-//! wrapper, and lambdas, by keyword or by position, the rows a filter keeps
-//! (`MODULE:CALLABLE(PARAM, KEY="GLOB")`), and the entries that select nothing.
+//! wrapper, lambdas and the functions a lambda's one call runs, by keyword or by position, the
+//! rows a filter keeps (`MODULE:CALLABLE(PARAM, KEY="GLOB")`), and the entries that select
+//! nothing.
 
 mod common;
 
@@ -22,6 +23,9 @@ R = TypeVar(\"R\")
 class Parser:
     config: int = 0
     results: list[int] = []
+
+    def run(self) -> None:
+        print(self.results)
 
 
 @dataclass(frozen=True)
@@ -101,6 +105,28 @@ class Steps:
 class Loud(Steps):
     def bound(self, parser: Parser) -> None:
         print(len(parser.results))
+
+
+def forwarded(parser: Parser) -> None:
+    print(parser.results)
+
+
+def other(parser: Parser) -> None:
+    print(parser.results)
+
+
+def helper(parser: Parser) -> Parser:
+    print(parser.results)
+    return parser
+
+
+def takes(results: list[int]) -> None:
+    print(len(results))
+
+
+class Runner:
+    def __init__(self, parser: Parser) -> None:
+        print(parser.results)
 
 ";
 
@@ -231,6 +257,239 @@ fn the_functions_a_call_passes_are_scopes() {
     expected.sort();
     assert_eq!(found, expected, "{warnings:?}");
     assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+const FORWARDS: &str = "\
+import functools
+
+from pkg import steps
+from pkg.model import PassSpec, late
+from pkg.steps import Runner, forwarded, helper, other, takes, through_partial
+
+FLAG = 1
+RUNNERS = {}
+";
+
+/// The `EFF201` reports and warnings of a project whose `pkg/forwards.py` ends with `rows`,
+/// selected by `scopes`, with the lambdas' parameters typed by `lambda_parameters` (none when
+/// it is empty).
+fn forwarding(
+    name: &str,
+    rows: &str,
+    lambda_parameters: &str,
+    scopes: &str,
+) -> (Vec<(String, String)>, Vec<String>) {
+    let p = project(name, scopes);
+    let typed = if lambda_parameters.is_empty() {
+        String::new()
+    } else {
+        format!("lambda-parameters = {lambda_parameters}\n")
+    };
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = {scopes}\n{typed}read-universe = [\"pkg.model.Parser.*\"]\nallow-reads = [\"pkg.model.Parser.config\"]\n"
+        ),
+    )
+    .write("pkg/forwards.py", &format!("{FORWARDS}\n{rows}"));
+    reports(&p)
+}
+
+/// `pkg/forwards.py` passing `lambda` to `run`.
+fn row(lambda: &str) -> String {
+    format!("PASSES = (PassSpec(\"a\", run={lambda}),)\n")
+}
+
+const FORWARDS_SCOPE: &str = "[\"pkg.forwards:PassSpec(run)\"]";
+const PARSER: &str = "[\"pkg.model.Parser\"]";
+const STEPS_AND_PARSER: &str = "[\"pkg.steps.Steps\", \"pkg.model.Parser\"]";
+const LAMBDA: (&str, &str) = ("pkg/forwards.py", "<module>.<locals>.<lambda>");
+
+fn lambda_report() -> (String, String) {
+    report(LAMBDA.0, LAMBDA.1)
+}
+
+/// A lambda whose result is one call of project functions selects them besides itself: each
+/// callee reports its effects where it is defined, under its own name, as an entry naming it
+/// would, and the lambda reports nothing it does not run itself. The callee is named directly or
+/// through its module, a method of a parameter `lambda-parameters` types (every
+/// implementation), a `functools.partial` object or an identity-typed wrapper made in the
+/// lambda, given unpacked arguments or a parameter's default. Two lambdas calling one function
+/// report it once.
+#[test]
+fn a_forwarding_lambda_selects_the_function_it_calls() {
+    let forwarded = || vec![report("pkg/steps.py", "forwarded")];
+    let bound = || {
+        vec![
+            report("pkg/steps.py", "Loud.bound"),
+            report("pkg/steps.py", "Steps.bound"),
+        ]
+    };
+    let cases = [
+        (row("lambda parser: forwarded(parser)"), PARSER, forwarded()),
+        (row("lambda parser: steps.forwarded(parser)"), PARSER, forwarded()),
+        (row("lambda _, s: steps.forwarded(s)"), STEPS_AND_PARSER, forwarded()),
+        (
+            row("lambda self, s: through_partial(self, s.config)"),
+            STEPS_AND_PARSER,
+            vec![report("pkg/steps.py", "through_partial")],
+        ),
+        (row("lambda chosen, parser: chosen.bound(parser)"), STEPS_AND_PARSER, bound()),
+        (row("lambda self, parser: self.bound(parser)"), STEPS_AND_PARSER, bound()),
+        (
+            row("lambda parser: parser.run()"),
+            PARSER,
+            vec![report("pkg/model.py", "Parser.run")],
+        ),
+        (row("lambda parser: functools.partial(forwarded)(parser)"), PARSER, forwarded()),
+        (row("lambda parser: late(forwarded)(parser)"), PARSER, forwarded()),
+        (row("lambda *args, **kwargs: forwarded(*args, **kwargs)"), PARSER, forwarded()),
+        (
+            row("lambda parser, flag=FLAG: through_partial(flag, parser)"),
+            PARSER,
+            vec![report("pkg/steps.py", "through_partial")],
+        ),
+        (
+            "PASSES = (\n    PassSpec(\"a\", run=lambda parser: forwarded(parser)),\n    PassSpec(\"b\", run=lambda p: forwarded(p)),\n)\n".to_owned(),
+            PARSER,
+            forwarded(),
+        ),
+        (
+            "from pkg.steps import Steps\n\nPASSES = (\n    PassSpec(\"a\", run=lambda parser: forwarded(parser)),\n    PassSpec(\"b\", run=Steps),\n)\n".to_owned(),
+            PARSER,
+            forwarded(),
+        ),
+    ];
+    for (index, (rows, typed, expected)) in cases.into_iter().enumerate() {
+        let name = format!("call_argument_scopes_forwarding_{index}");
+        let (found, warnings) = forwarding(&name, &rows, typed, FORWARDS_SCOPE);
+        assert_eq!(found, expected, "{rows}{warnings:?}");
+        assert!(warnings.is_empty(), "{rows}{warnings:?}");
+    }
+}
+
+/// A forwarding lambda stays a scope: what evaluating its arguments runs is its own, a read of
+/// its parameter or a function called inside the arguments.
+#[test]
+fn a_forwarding_lambda_keeps_the_reports_of_its_own_body() {
+    let cases = [
+        (
+            row("lambda parser: takes(parser.results)"),
+            vec![lambda_report()],
+        ),
+        (
+            row("lambda parser: forwarded(helper(parser))"),
+            vec![lambda_report(), report("pkg/steps.py", "forwarded")],
+        ),
+    ];
+    for (index, (rows, expected)) in cases.into_iter().enumerate() {
+        let name = format!("call_argument_scopes_own_body_{index}");
+        let (found, warnings) = forwarding(&name, &rows, PARSER, FORWARDS_SCOPE);
+        assert_eq!(found, expected, "{rows}{warnings:?}");
+        assert!(warnings.is_empty(), "{rows}{warnings:?}");
+    }
+}
+
+/// A lambda whose result is not one call heki ties to project functions selects only itself:
+/// an unresolved callee, a builtin, another lambda (whose key every lambda of the module
+/// shares), a `functools.partial` object bound elsewhere, a parameter, a conditional, a class
+/// constructed by name or through its module, `or`, an attribute of a call's result, or a
+/// method of a parameter `lambda-parameters` does not type.
+#[test]
+fn lambdas_that_do_not_forward_stay_as_written() {
+    let cases = [
+        (row("lambda parser: RUNNERS[\"x\"](parser)"), PARSER, vec![]),
+        (
+            row("lambda parser: print(parser.results)"),
+            PARSER,
+            vec![lambda_report()],
+        ),
+        (
+            format!(
+                "RUN = lambda parser: forwarded(parser)\n{}",
+                row("lambda parser: RUN(parser)")
+            ),
+            PARSER,
+            vec![],
+        ),
+        (
+            format!(
+                "P = functools.partial(forwarded)\n{}",
+                row("lambda parser: P(parser)")
+            ),
+            PARSER,
+            vec![lambda_report()],
+        ),
+        (row("lambda parser, f=forwarded: f(parser)"), PARSER, vec![]),
+        (
+            row("lambda parser: forwarded(parser) if parser.config else other(parser)"),
+            PARSER,
+            vec![lambda_report()],
+        ),
+        (
+            row("lambda parser: Runner(parser)"),
+            PARSER,
+            vec![lambda_report()],
+        ),
+        (
+            row("lambda parser: steps.Runner(parser)"),
+            PARSER,
+            vec![lambda_report()],
+        ),
+        (
+            row("lambda parser: forwarded(parser) or None"),
+            PARSER,
+            vec![lambda_report()],
+        ),
+        (
+            row("lambda parser: helper(parser).results"),
+            PARSER,
+            vec![lambda_report()],
+        ),
+        (
+            row("lambda chosen, parser: chosen.bound(parser)"),
+            PARSER,
+            vec![],
+        ),
+        (row("lambda parser: parser.run()"), "", vec![]),
+    ];
+    for (index, (rows, typed, expected)) in cases.into_iter().enumerate() {
+        let name = format!("call_argument_scopes_not_forwarding_{index}");
+        let (found, warnings) = forwarding(&name, &rows, typed, FORWARDS_SCOPE);
+        assert_eq!(found, expected, "{rows}{warnings:?}");
+        assert!(warnings.is_empty(), "{rows}{warnings:?}");
+    }
+}
+
+/// `<lambda>` keeps a forwarding lambda as written: its callee's effects are reported at the
+/// lambda. With the plain entry too, the callee is in scope and reports them itself. A row
+/// filter keeps the callees of the rows it keeps.
+#[test]
+fn the_lambda_suffix_keeps_forwarding_lambdas() {
+    let rows = "PASSES = (\n    PassSpec(\"a\", run=lambda parser: forwarded(parser)),\n    PassSpec(\"b\", run=lambda p: other(p)),\n)\n";
+    let cases = [
+        (
+            "[\"pkg.forwards:PassSpec(run)<lambda>\"]",
+            vec![lambda_report()],
+        ),
+        (
+            "[\"pkg.forwards:PassSpec(run)\", \"pkg.forwards:PassSpec(run)<lambda>\"]",
+            vec![
+                report("pkg/steps.py", "forwarded"),
+                report("pkg/steps.py", "other"),
+            ],
+        ),
+        (
+            r#"['pkg.forwards:PassSpec(run, name="a")']"#,
+            vec![report("pkg/steps.py", "forwarded")],
+        ),
+    ];
+    for (index, (scopes, expected)) in cases.into_iter().enumerate() {
+        let name = format!("call_argument_scopes_forwarding_suffix_{index}");
+        let (found, warnings) = forwarding(&name, rows, PARSER, scopes);
+        assert_eq!(found, expected, "{scopes}{warnings:?}");
+        assert!(warnings.is_empty(), "{scopes}{warnings:?}");
+    }
 }
 
 const QUALIFIED: &str = "\

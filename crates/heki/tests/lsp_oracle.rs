@@ -4394,10 +4394,18 @@ fn run_spec(returns: &str) -> String {
     )
 }
 
+/// A file of the class `name` whose initializer reads what the steps' functions read.
+fn step_class(name: &str) -> String {
+    format!(
+        "from pkg.gate_model import Parser\n\n\nclass {name}:\n    def __init__(self, parser: Parser) -> None:\n        print(parser.results)\n"
+    )
+}
+
 /// A boundary over the functions passed to one parameter of a dataclass, each defined in another
 /// file than the table: a row passing another function moves the report to that function's
 /// file, and a wrapper in the dataclass's file selects its argument only while its signature
-/// returns its parameter's type.
+/// returns its parameter's type. A lambda calling a function selects it, and stops selecting it
+/// when its file makes it a class.
 fn steps_call_argument_scopes() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"run\"\nscopes = [\"pkg.runs:RunSpec(run)\"]\nread-universe = [\"pkg.gate_model.Parser.*\"]\nallow-reads = [\"pkg.gate_model.Parser.config\"]\n"
@@ -4446,6 +4454,30 @@ fn steps_call_argument_scopes() -> Vec<Step> {
             ("pkg/run_steps.py", "EFF201"),
             ("pkg/run_more.py", "EFF201"),
         ]),
+        Step::new(
+            "the row passes a lambda calling the first function",
+            vec![save("pkg/runs.py", &runs("lambda parser: first(parser)"))],
+        )
+        .present(&[("pkg/run_steps.py", "EFF201")])
+        .absent(&[("pkg/runs.py", "EFF201"), ("pkg/run_more.py", "EFF201")]),
+        Step::new(
+            "the lambda calls the second function",
+            vec![save("pkg/runs.py", &runs("lambda parser: second(parser)"))],
+        )
+        .present(&[("pkg/run_more.py", "EFF201")])
+        .absent(&[("pkg/runs.py", "EFF201"), ("pkg/run_steps.py", "EFF201")]),
+        Step::new(
+            "the second function becomes a class in its file",
+            vec![save("pkg/run_more.py", &step_class("second"))],
+        )
+        .present(&[("pkg/runs.py", "EFF201")])
+        .absent(&[("pkg/run_more.py", "EFF201")]),
+        Step::new(
+            "the class becomes the function again",
+            vec![save("pkg/run_more.py", &step("second"))],
+        )
+        .present(&[("pkg/run_more.py", "EFF201")])
+        .absent(&[("pkg/runs.py", "EFF201")]),
     ]
 }
 

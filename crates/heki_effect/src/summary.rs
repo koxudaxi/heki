@@ -226,10 +226,11 @@ pub(crate) fn summarize_module_seeded(
 }
 
 #[allow(clippy::too_many_arguments)]
-/// The arguments of the module's calls other than lambdas when a scope of an effect boundary
-/// selects the functions calls of the module pass ([`heki_env::PassedTo`] without
-/// `lambdas_only`): what each holds is resolved where the function making the call is
-/// summarized ([`Extractor::passed_function`]).
+/// The arguments of the module's calls when a scope of an effect boundary selects the functions
+/// calls of the module pass ([`heki_env::PassedTo`] without `lambdas_only`): what a value holds
+/// is resolved where the function making the call is summarized
+/// ([`Extractor::passed_function`]), and what a lambda forwards to where the lambda is
+/// ([`Extractor::forwarded_callees`]).
 fn passed_function_arguments(
     input: &ModuleInput<'_>,
     cx: &TypeCtx<'_>,
@@ -242,9 +243,7 @@ fn passed_function_arguments(
     if !selects {
         return Vec::new();
     }
-    let mut arguments = crate::lambdas::passed_arguments(cx, true);
-    arguments.retain(|a| a.lambda.is_none());
-    arguments
+    crate::lambdas::passed_arguments(cx, true)
 }
 
 fn extract_module(
@@ -303,9 +302,18 @@ fn extract_module(
     }
     let mut arguments: FxHashMap<FunctionId, Vec<crate::lambdas::PassedArgument>> =
         FxHashMap::default();
+    // A lambda value would resolve to the key every lambda of its function shares: the
+    // functions it forwards to are found where the lambda is summarized.
+    let mut lambda_arguments = Vec::new();
     for argument in passed_function_arguments(input, &cx, lambda_scopes) {
-        arguments.entry(argument.caller).or_default().push(argument);
+        match argument.lambda {
+            Some(_) => lambda_arguments.push(argument),
+            None => arguments.entry(argument.caller).or_default().push(argument),
+        }
     }
+    let passed_lambdas: FxHashSet<FunctionId> =
+        lambda_arguments.iter().filter_map(|a| a.lambda).collect();
+    let mut forwards: FxHashMap<FunctionId, Vec<FuncKey>> = FxHashMap::default();
     let passed_values = |id: FunctionId| -> Vec<VarId> {
         (arguments.get(&id).into_iter().flatten())
             .map(|a| a.value)
@@ -380,6 +388,7 @@ fn extract_module(
             loads_dynamically: function_loads_dynamically,
             mut unawaited,
             passed_functions,
+            forwards_to,
             fresh_return,
             mut class_runs,
         } = Extractor::new(
@@ -393,8 +402,12 @@ fn extract_module(
         )
         .with_decorated_roles(decorated)
         .with_passed_values(passed_values(f.id))
+        .with_forwarding(passed_lambdas.contains(&f.id))
         .run();
         record_passed(f.id, passed_functions);
+        if let Some(callees) = forwards_to {
+            forwards.insert(f.id, callees);
+        }
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
         loads_dynamically |= function_loads_dynamically;
@@ -545,6 +558,14 @@ fn extract_module(
                 file.local_functions.insert(key, Arc::new(summary));
             }
         }
+    }
+    for argument in &lambda_arguments {
+        let Some(callees) = argument.lambda.and_then(|lambda| forwards.get(&lambda)) else {
+            continue;
+        };
+        let entry = crate::lambdas::passed_entry(&argument.callee, &argument.param);
+        let passed = (passed_functions.entry((entry, filtered(&argument.constants)))).or_default();
+        passed.functions.extend(callees.iter().cloned());
     }
     for ((entry, constants), passed) in passed_functions {
         let calls = (file.opt_in_tables_mut().passed_functions)
@@ -798,6 +819,14 @@ fn rebased(after: guarded::After, offset: u32) -> guarded::After {
             guarded::After::Calls(calls.iter().map(|i| i.saturating_add(offset)).collect())
         }
         guarded::After::Start => guarded::After::Start,
+    }
+}
+
+/// The project functions a call resolved to `callee` runs, when there are any.
+fn project_functions(callee: Callee) -> Option<Vec<FuncKey>> {
+    match callee {
+        Callee::Project(keys, _) if !keys.is_empty() => Some(keys),
+        _ => None,
     }
 }
 
@@ -1185,6 +1214,8 @@ struct Extracted {
     unawaited: Vec<UnawaitedHandoff>,
     /// What calling each of [`Extractor::passed_values`] runs ([`Extractor::passed_function`]).
     passed_functions: Vec<Option<Vec<FuncKey>>>,
+    /// [`Extractor::forwarded_callees`].
+    forwards_to: Option<Vec<FuncKey>>,
     /// The local fact of [`crate::OptInTables::fresh_returns`].
     fresh_return: Option<fresh::FreshReturn>,
     /// [`Extractor::class_runs`].
@@ -1471,6 +1502,9 @@ struct Extractor<'a> {
     /// The arguments of the function's calls whose functions a scope of an effect boundary
     /// selects ([`Extracted::passed_functions`]).
     passed_values: Vec<VarId>,
+    /// Whether the function is a lambda passed to a parameter whose functions a scope of an
+    /// effect boundary selects ([`Extracted::forwards_to`]).
+    forwarding: bool,
 }
 
 /// A key of a container as [`Extractor::key_present`] compares keys: the same variable through
@@ -1755,6 +1789,13 @@ impl<'a> Extractor<'a> {
         self
     }
 
+    /// The extractor, finding the functions the lambda it summarizes forwards to
+    /// ([`Extracted::forwards_to`]) when `forwarding` is set.
+    fn with_forwarding(mut self, forwarding: bool) -> Self {
+        self.forwarding = forwarding;
+        self
+    }
+
     fn new(
         shape: &'a FnShape<'a>,
         key: &'a FuncKey,
@@ -1934,6 +1975,7 @@ impl<'a> Extractor<'a> {
             import_handlers: OnceCell::new(),
             unawaited: Vec::new(),
             passed_values: Vec::new(),
+            forwarding: false,
         };
         ex.ownership = contracts.is_some_and(|c| c.ownership());
         let handed = contracts.is_some_and(|c| c.judges_handed_objects()) && !f.params.is_empty();
@@ -3990,6 +4032,7 @@ impl<'a> Extractor<'a> {
         let passed_functions = (self.passed_values.iter())
             .map(|v| self.passed_function(*v))
             .collect();
+        let forwards_to = self.forwarding.then(|| self.forwarded_callees()).flatten();
         Extracted {
             summary: self.summary,
             sites: self.sites,
@@ -4005,6 +4048,7 @@ impl<'a> Extractor<'a> {
             loads_dynamically: self.loads_dynamically,
             unawaited: self.unawaited,
             passed_functions,
+            forwards_to,
             fresh_return,
             class_runs: self.class_runs,
         }
@@ -4022,10 +4066,34 @@ impl<'a> Extractor<'a> {
         if self.class_called(target).is_some() {
             return None;
         }
-        match self.callable_callee(target).0 {
-            Callee::Project(keys, _) if !keys.is_empty() => Some(keys),
+        project_functions(self.callable_callee(target).0)
+    }
+
+    /// The project functions the lambda this extractor summarizes forwards to: its result is the
+    /// value of one call, through copies, whose callee [`Self::passed_function`] ties to
+    /// functions (or, for a method call, [`Self::callee_of`] resolves to project functions and
+    /// no class is constructed), none of them a lambda. A lambda's key is the key every lambda
+    /// of its defining function shares, so selecting it would select all of them. What the
+    /// arguments run stays the lambda's own: the lambda remains selected.
+    fn forwarded_callees(&self) -> Option<Vec<FuncKey>> {
+        // A lambda's body is one expression: its function has one return.
+        let returned = self.f.blocks.iter().find_map(|b| match b.terminator {
+            Terminator::Return(Some(v)) => Some(v),
             _ => None,
-        }
+        })?;
+        let kind = &self.defs.get(&self.shape.copy_root(returned))?.kind;
+        let callees = match kind {
+            InstKind::Call {
+                callee_var: Some(callee),
+                ..
+            } => self.passed_function(*callee)?,
+            InstKind::MethodCall { .. } if self.construction(kind).is_none() => {
+                project_functions(self.callee_of(kind))?
+            }
+            _ => return None,
+        };
+        let lambda = |key: &FuncKey| key.qualname.rsplit('.').next() == Some("<lambda>");
+        (!callees.iter().any(lambda)).then_some(callees)
     }
 
     /// The argument of the call making `v` when its callee is one identity-typed project function
