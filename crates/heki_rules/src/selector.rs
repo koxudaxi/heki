@@ -432,11 +432,10 @@ fn name_parts(texts: &[String], context: &'static str) -> Result<Vec<NamePart>, 
 
 /// Whether a class of `lineage` (a project class and its project bases) is one of `bases`
 /// (full dotted names as configured).
-fn derives_from(project: &ProjectDecls, lineage: &[String], bases: &[String]) -> bool {
-    bases.iter().any(|base| {
-        let base = project.canonical(base);
-        lineage.contains(&base)
-    })
+/// Whether the project class `fqn` is or derives from one of `bases`, a base outside the project
+/// included ([`ProjectDecls::derives_from`]).
+fn derives_from(project: &ProjectDecls, fqn: &str, bases: &[String]) -> bool {
+    bases.iter().any(|base| project.derives_from(fqn, base))
 }
 
 /// The project class `fqn` and its project bases.
@@ -485,8 +484,7 @@ impl ClassKeys {
         };
         globs(&self.modules, module(&class))
             && globs(&self.names, qualname(&class))
-            && (self.subclasses_of.is_empty()
-                || derives_from(project, &lineage_of(project, fqn), &self.subclasses_of))
+            && (self.subclasses_of.is_empty() || derives_from(project, fqn, &self.subclasses_of))
             && (self.decorated_with.is_empty() || self.decorates(project, &class))
     }
 
@@ -590,7 +588,7 @@ impl FunctionKeys {
             let values = shown(&mut self.subclasses_of.iter().map(String::as_str));
             let bases = &self.subclasses_of;
             let test = move |p: &ProjectDecls, k: &FuncKey| {
-                owner_class(p, k).is_some_and(|c| derives_from(p, &lineage_of(p, &c), bases))
+                owner_class(p, k).is_some_and(|c| derives_from(p, &c, bases))
             };
             out.push(("subclasses-of", values, Box::new(test)));
         }

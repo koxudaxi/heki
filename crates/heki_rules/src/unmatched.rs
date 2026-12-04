@@ -1147,7 +1147,7 @@ pub(crate) fn unmatched_entries(
                             unmatched_classes(cx, &names.classes, key.context, (table, subclasses))?
                         }
                         Some(TableOf::Function(table)) => {
-                            unmatched_functions(cx, &names.functions, key.context, table)?
+                            unmatched_functions(cx, &names, key.shape, key.context, table)?
                         }
                         None => {
                             unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?
@@ -1304,20 +1304,32 @@ fn unmatched_classes(
 /// `exclude` entries removes nothing.
 fn unmatched_functions(
     cx: &CheckContext<'_>,
-    functions: &[&FuncKey],
+    names: &ProjectNames<'_>,
+    shape: Shape,
     context: &'static str,
     table: &FunctionTable,
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
-    let why = FunctionSelector::new(table, context)?.unmatched(cx.decls, functions);
-    Ok((why.into_iter())
-        .map(|why| {
-            let missing = Missing {
-                selection: Some(why),
-                ..Missing::new(Definition::Function.names_no().to_owned(), Vec::new())
-            };
-            (None, missing)
-        })
-        .collect())
+    let selector = FunctionSelector::new(table, context)?;
+    if let Some(why) = selector.unmatched(cx.decls, &names.functions) {
+        let missing = Missing {
+            selection: Some(why),
+            ..Missing::new(Definition::Function.names_no().to_owned(), Vec::new())
+        };
+        return Ok(vec![(None, missing)]);
+    }
+    // A contract that restricts its writers to marked functions: as for a string entry
+    // ([`names_marked_function`]), a table must select one of them.
+    if let Shape::Definition(Definition::Marked(contract)) = shape {
+        let marked = &names.marked[&contract];
+        let selected = selector.selected(cx.decls, &names.functions);
+        if !selected.iter().any(|k| marked.marks(k)) {
+            return Ok(vec![(
+                None,
+                Missing::new(MARKED_NAMES_NO.to_owned(), Vec::new()),
+            )]);
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// What an entry that matches nothing names none of ([`UnmatchedEntry`]).
@@ -1408,9 +1420,7 @@ fn judge<'a>(
         && let Definition::Marked(contract) = definition
         && !names_marked_function(cx, names, contract, name, context)?
     {
-        let names_no = "function or method marked by `allowed-writers-marked-by` or \
-                        `allowed-writers-decorated-by`";
-        return Ok(Some(Missing::new(names_no.to_owned(), Vec::new())));
+        return Ok(Some(Missing::new(MARKED_NAMES_NO.to_owned(), Vec::new())));
     }
     if matched {
         // A position is bound to whatever parameter the callee has there.
@@ -1584,6 +1594,10 @@ fn names_definition<'a>(
 /// Whether an `allowed-writers` entry `name`, which names some function or class of the project,
 /// names a function the contract at `contract` marks. An entry naming a class, or a function
 /// the project does not define, is not judged.
+/// What an `allowed-writers` entry of a contract that restricts its writers names none of.
+const MARKED_NAMES_NO: &str =
+    "function or method marked by `allowed-writers-marked-by` or `allowed-writers-decorated-by`";
+
 fn names_marked_function(
     cx: &CheckContext<'_>,
     names: &ProjectNames<'_>,

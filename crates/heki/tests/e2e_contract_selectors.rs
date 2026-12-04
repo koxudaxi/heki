@@ -611,6 +611,30 @@ fn a_class_table_in_classes_selects_by_decorator() {
     }
 }
 
+/// `subclasses-of` takes a base outside the project: a project class deriving from `abc.ABC`
+/// derives from it, in a function table and in a class table in `classes`.
+#[test]
+fn subclasses_of_takes_a_base_outside_the_project() {
+    let cases = [
+        r#"[{ subclasses-of = ["abc.ABC"], methods = "bump" }]"#,
+        r#"[{ classes = { subclasses-of = ["abc.ABC"] }, methods = "bump" }]"#,
+    ];
+    for (i, writers) in cases.into_iter().enumerate() {
+        let p = writers_project(&format!("selectors_functions_external_{i}"), writers, "");
+        p.write(
+            "pkg/ext.py",
+            "import abc\n\nfrom pkg.store import Store\n\n\nclass Ext(Store, abc.ABC):\n    def bump(self) -> None:\n        self.count = 7\n",
+        );
+        let expected = [
+            "pkg/store.py:6",
+            "pkg/store.py:11",
+            "pkg/users.py:5",
+            "pkg/users.py:9",
+        ];
+        assert_eq!(writes(&p), expected, "{writers}");
+    }
+}
+
 #[test]
 fn groups_hold_function_tables() {
     let p = writers_project(
