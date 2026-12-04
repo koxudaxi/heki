@@ -913,6 +913,13 @@ class Pool:
             session = self._sessions[key] = requests.Session()
             return session
 
+    def by_key_error_literal(self):
+        try:
+            return self._sessions["main"]
+        except KeyError:
+            session = self._sessions["main"] = requests.Session()
+            return session
+
     def by_key_error_other_first(self, key):
         try:
             self._renewed["main"]
@@ -1146,6 +1153,7 @@ def kept(pool: Pool, pools: list[Pool], urls):
         pool.by_not_in("api").get(url)
         pool.by_get("api").get(url)
         pool.by_key_error("api").get(url)
+        pool.by_key_error_literal().get(url)
         pool.by_in_setdefault("api").get(url)
         shared_by_setdefault("api").get(url)
         shared_by_lookup_error("api").get(url)
