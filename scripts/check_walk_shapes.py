@@ -34,6 +34,14 @@ noise), and no budget may be spent on a family shaped like real code.
 `KNOWN_STEPS` lists, the same way, the shapes whose steps are known to grow faster than linearly
 or to spend a budget.
 
+The same two runs give the bytes the heap was asked for in all (the counting build's "heki heap"
+line), which must grow at most `MAX_HEAP_GROWTH` times past an empty module's. This sees the loops
+no step counter meters, such as a copy of a table made per argument or per class, which nothing
+else in the gate notices at the sizes it models: the time stays under the limit and the peak is
+short-lived. It does not see a loop that only reads (a scan of a local table per node allocates
+nothing), which stays with review (docs/development.md, "Analysis cost"). `KNOWN_HEAP` lists the
+shapes known to ask for more.
+
 `KNOWN_OVER` lists the shapes known to cost more than the limits; the list only shrinks: a shape
 listed there that costs less than a quarter of the limits fails the gate until it is removed. The
 band between keeps a shape near the limit from failing on one machine and passing on another
@@ -100,6 +108,16 @@ REFERENCES = (
 TIMEOUT_SECONDS = 10.0
 # The steps of an owner may grow this much from n / 2 to n.
 MAX_STEP_GROWTH = 2.5
+# The bytes the heap is asked for in all, past an empty module's, may grow this much from n / 2 to
+# n. The counting build asks for the same bytes on every run, so the margin holds on any machine.
+# Linear shapes measure 2.0 to 2.3 (a fixed part lowers the growth, never raises it), a quadratic
+# loop 4 (a copy of a table per argument: 3.95), and a quadratic loop next to a linear body less
+# (a lookup per class that reads the MRO of every class of a name: 2.6, though it spends 1.8 GiB
+# for 2,000 classes). A margin under 2.6 sees that loop, and 2.5 is that of the steps.
+MAX_HEAP_GROWTH = 2.5
+# A shape whose heap past an empty module is under this at n is not compared: a few allocations
+# that grow in steps (a table doubling) move such a heap by more than its growth.
+MIN_GROWN_HEAP_MIB = 8.0
 FIRST_N = 64
 # Sizes past this are not tried: the source would pass megabytes before the IR budget.
 MAX_N = 1 << 15
@@ -142,6 +160,20 @@ KNOWN_STEPS: dict[tuple[str, str], str] = {
         "their budget"
         for p in PLACED
     },
+}
+
+# Shapes known to ask the heap for more than linearly many bytes, with the walk: (family,
+# placement). The list only shrinks: a listed shape whose heap grows linearly fails the gate.
+KNOWN_HEAP: dict[tuple[str, str], str] = {
+    **{
+        ("merged_flag_loop", p): "the heap grows about 2.8 times per doubling (2.6 in a module "
+        "body), cause not found"
+        for p in PLACED
+    },
+    ("initialization_steps", "project"): "n methods each run a helper of n statements, so the "
+    "initializer's callees hold n^2 facts (3.3 times per doubling)",
+    ("container_subclass_chain", "project"): "3.2 times per doubling, cause not found",
+    ("namespace_reads_on_subclasses", "project"): "3.1 times per doubling, cause not found",
 }
 
 HELPERS = '''import requests
@@ -879,6 +911,96 @@ def container_subclass_chain(n: int) -> str:
     return "\n".join(lines)
 
 
+def ring_closed_by_overrides(n: int) -> str:
+    """A ring of n base classes, each with a subclass whose override of the method the base method
+    calls on `self` goes on to the next base method, and a handler calling each base method on its
+    subclass: every member of the call cycle is on it only through the overrides."""
+    lines: list[str] = []
+    for k in range(n):
+        lines += [
+            f"class B{k}:",
+            "    def run(self, key):",
+            "        return self.step(key)",
+            "",
+            "    def step(self, key):",
+            "        return key",
+            "",
+            "",
+            f"class S{k}(B{k}):",
+            "    def step(self, key):",
+            f"        return nxt{k}(self.peer, key)",
+            "",
+            "",
+            f"def nxt{k}(x: B{(k + 1) % n}, key):",
+            "    return x.run(key)",
+            "",
+            "",
+            f"def call{k}(s: S{k}, key):",
+            "    try:",
+            "        return s.run(key)",
+            "    except RecursionError:",
+            "        return None",
+            "",
+            "",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def unrelated_classes_guarding_one_attribute(n: int) -> str:
+    """n classes with nothing in common, each building `self.items`, writing it on a thread
+    holding its own lock, and writing it again with no lock."""
+    lines = ["import threading"]
+    for i in range(n):
+        lines += [
+            "",
+            "",
+            f"class C{i}:",
+            "    def __init__(self):",
+            "        self._lock = threading.Lock()",
+            "        self.items = []",
+            "",
+            "    def start(self):",
+            "        threading.Thread(target=self._tick).start()",
+            "",
+            "    def _tick(self):",
+            "        with self._lock:",
+            "            self.items = self.items + [1]",
+            "",
+            "    def reset(self):",
+            "        self.items = []",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def one_call_with_many_string_arguments(n: int) -> str:
+    """One call passing a function and n string keyword arguments."""
+    lines = [
+        "import time",
+        "from collections.abc import Callable",
+        "",
+        "",
+        "class Spec:",
+        "    def __init__(self, run: Callable[[int], None], **fields: str) -> None:",
+        "        self.run = run",
+        "",
+        "",
+        "def step(value: int) -> None:",
+        "    time.sleep(1)",
+        "",
+        "",
+        "ROW = Spec(",
+        "    run=step,",
+    ]
+    lines += [f'    field{i}="value-{i}",' for i in range(n)]
+    return "\n".join([*lines, ")"]) + "\n"
+
+
+def sleep_in_spec_runs(n: int) -> str:
+    """An `effect-boundaries` contract on the function `one_call_with_many_string_arguments` hands
+    to `Spec`."""
+    return '\n[[effect-boundaries]]\nname = "run"\nscopes = [\'m:Spec(run)\']\nforbid = ["sleep"]\n'
+
+
 @dataclass(frozen=True)
 class Family:
     name: str
@@ -1053,6 +1175,28 @@ FAMILIES = [
         size=2000,
         facts=True,
     ),
+    # The three loops the bounds tests of #1246, #1253 and #1264 hold (each at its test's size):
+    # a scan of a local table per member (no allocation: the heap does not see it), a lookup per
+    # state of what a class's MRO holds, and a copy of the call's constants per argument.
+    Family(
+        "ring_closed_by_overrides",
+        project=ring_closed_by_overrides,
+        placements=("project",),
+        size=2000,
+    ),
+    Family(
+        "unrelated_classes_guarding_one_attribute",
+        project=unrelated_classes_guarding_one_attribute,
+        placements=("project",),
+        size=2000,
+    ),
+    Family(
+        "one_call_with_many_string_arguments",
+        project=one_call_with_many_string_arguments,
+        placements=("project",),
+        size=6000,
+        contracts=sleep_in_spec_runs,
+    ),
 ]
 
 
@@ -1120,6 +1264,15 @@ def peak_mib(stderr: str, usage: os.struct_rusage) -> float:
             return int(found.group(1)) / MIB
     # `ru_maxrss` is in KiB on Linux; macOS runs report their footprint above.
     return usage.ru_maxrss / 1024 if sys.platform != "darwin" else 0.0
+
+
+@dataclass(frozen=True)
+class Walks:
+    """What one `heki check` run counted: the steps of each owner and function (and whether a
+    budget was spent), and the bytes the heap was asked for in all."""
+
+    steps: dict[tuple[str, str], tuple[int, bool]]
+    heap: int
 
 
 class Runner:
@@ -1198,13 +1351,21 @@ class Runner:
                 high = mid
         return low, None
 
-    def check(
-        self, text: str, watch: bool, steps: Path | None = None, timeout: float = TIMEOUT_SECONDS
-    ) -> tuple[float, float, int]:
+    def check_args(
+        self, watch: bool, steps: Path | None = None
+    ) -> tuple[list[str], dict[str, str]]:
+        """The arguments and environment of a `heki check` run of the shapes' project, which
+        writes the steps of its walks to `steps`."""
         args = ["--select", self.select, "--config", "shapes.toml"]
         args, env = check_command([*args, "--output-format", "json"], watch)
         if steps is not None:
             args[1:1] = ["--walk-steps", str(steps)]
+        return args, env
+
+    def check(
+        self, text: str, watch: bool, timeout: float = TIMEOUT_SECONDS
+    ) -> tuple[float, float, int]:
+        args, env = self.check_args(watch)
         return self.measure(text, args, env, timeout)
 
     def run(self, text: str, mode: str, timeout: float = TIMEOUT_SECONDS) -> tuple[float, float, int]:
@@ -1224,21 +1385,24 @@ class Runner:
         seconds, code, stderr, usage = execute(self.heki, args, self.root, env, darwin, timeout)
         return seconds, peak_mib(stderr, usage), code
 
-    def steps(self, text: str) -> dict[tuple[str, str], tuple[int, bool]] | None:
-        """The steps of each owner and function, `None` when the run failed: only a run that
-        ends cleanly (exit code 0 or 1) writes records to trust."""
+    def walks(self, text: str) -> Walks | None:
+        """What a `heki check` run of `text` counted, `None` when the run failed: only a run that
+        ends cleanly (exit code 0 or 1) writes records to trust. The counting build asks for the
+        same bytes on every run, so one run measures the heap."""
         path = self.root / "steps.json"
         path.unlink(missing_ok=True)
-        _, _, code = self.check(text, watch=False, steps=path)
-        if code not in (0, 1) or not path.exists():
+        self.write(text)
+        args, env = self.check_args(watch=False, steps=path)
+        _, code, stderr, _ = execute(self.heki, args, self.root, env, False, TIMEOUT_SECONDS)
+        heap = HEAP_LINE.search(stderr)
+        if code not in (0, 1) or not path.exists() or heap is None:
             return None
-        records = json.loads(path.read_text())
-        out: dict[tuple[str, str], tuple[int, bool]] = {}
-        for r in records:
+        steps: dict[tuple[str, str], tuple[int, bool]] = {}
+        for r in json.loads(path.read_text()):
             key = (r["owner"], r["function"] or "")
-            taken, spent = out.get(key, (0, False))
-            out[key] = (taken + r["taken"], spent or r["spent"])
-        return out
+            taken, spent = steps.get(key, (0, False))
+            steps[key] = (taken + r["taken"], spent or r["spent"])
+        return Walks(steps, int(heap.group(2)))
 
 
 def check_command(args: list[str], watch: bool) -> tuple[list[str], dict[str, str]]:
@@ -1331,6 +1495,18 @@ def main() -> int:
             base[mode] = min(run[0] for run in empty), min(run[1] for run in empty)
             print(f"empty module ({mode}): {base[mode][0]:.2f} s, {base[mode][1]:.0f} MiB",
                   flush=True)
+        # The heap is asked for the same bytes on every run of a counting build: one run is the
+        # baseline of the growth the shapes are held to.
+        empty_walks = runner.walks(HELPERS)
+        if empty_walks is None:
+            print(
+                "calibration failed: no heap count of the empty module (the gate needs a counting "
+                "build: cargo build --release -p heki --features count-alloc)",
+                file=sys.stderr,
+            )
+            return 1
+        base_heap = empty_walks.heap
+        print(f"empty module heap: {base_heap / MIB:.1f} MiB asked in all", flush=True)
         limits = time_limits(Path(tmp) / "reference")
         if limits is None:
             return 1
@@ -1395,34 +1571,69 @@ def main() -> int:
             if listed and well_under:
                 problems.append(f"{family.name}/{placement} costs less than a quarter of the limits: "
                                 "remove it from KNOWN_OVER")
-            if family.project is None and not over:
-                steps = step_growth(runner, family, placement, n, text)
+            # A shape listed in `KNOWN_OVER` is known to cost more than linearly: its heap is not
+            # compared. One over its limits and not listed still gets its heap growth, which shows
+            # which walk costs.
+            steps_wanted = family.project is None and not over
+            if failed is not None or (listed and not steps_wanted):
+                continue
+            full = runner.walks(text)
+            half = runner.walks(source(family, placement, n // 2))
+            if full is None or half is None:
+                problems.append(f"{family.name}/{placement}: the walks could not be counted (a run "
+                                "failed)")
+                continue
+            if steps_wanted:
+                steps = step_growth(family, placement, n, full, half)
                 if shape not in KNOWN_STEPS:
                     problems += steps
                 elif not steps:
                     problems.append(f"{family.name}/{placement} takes linear steps and spends no "
                                     "budget: remove it from KNOWN_STEPS")
+            if listed:
+                continue
+            heap = heap_growth(family, placement, n, base_heap, full, half)
+            if shape not in KNOWN_HEAP:
+                problems += heap
+            elif not heap:
+                problems.append(f"{family.name}/{placement} asks the heap for linearly many "
+                                "bytes: remove it from KNOWN_HEAP")
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems and not args.report else 0
 
 
-def step_growth(runner: Runner, family: Family, placement: str, n: int, text: str) -> list[str]:
+def step_growth(family: Family, placement: str, n: int, full: Walks, half: Walks) -> list[str]:
     """The owners whose steps grow more than `MAX_STEP_GROWTH` times from n / 2 to n, and the
     budgets spent on a family shaped like real code."""
-    full = runner.steps(text)
-    half = runner.steps(source(family, placement, n // 2))
-    if full is None or half is None:
-        return [f"{family.name}/{placement}: the steps could not be counted (a run failed)"]
     out = []
-    for key, (taken, spent) in sorted(full.items()):
-        before = half.get(key, (0, False))[0]
+    for key, (taken, spent) in sorted(full.steps.items()):
+        before = half.steps.get(key, (0, False))[0]
         if before and taken / before > MAX_STEP_GROWTH:
             out.append(f"{family.name}/{placement}: {key[0]} {key[1]} takes {before} steps at "
                        f"n={n // 2} and {taken} at n={n}")
         if spent and family.real_code:
             out.append(f"{family.name}/{placement}: {key[0]} spends its budget on {key[1]}")
     return out
+
+
+def heap_growth(
+    family: Family, placement: str, n: int, base_heap: int, full: Walks, half: Walks
+) -> list[str]:
+    """The shape when the bytes its heap was asked for in all, past an empty module's, grow more
+    than `MAX_HEAP_GROWTH` times from n / 2 to n."""
+    before, grown = half.heap - base_heap, full.heap - base_heap
+    if grown < MIN_GROWN_HEAP_MIB * MIB or before <= 0:
+        print(f"{family.name}/{placement} n={n} heap: {grown / MIB:.1f} MiB past an empty module "
+              "(too little to compare)", flush=True)
+        return []
+    growth = grown / before
+    print(f"{family.name}/{placement} n={n} heap: {before / MIB:.1f} MiB at n={n // 2}, "
+          f"{grown / MIB:.1f} MiB at n={n} ({growth:.2f}x)", flush=True)
+    if growth <= MAX_HEAP_GROWTH:
+        return []
+    return [f"{family.name}/{placement}: the heap asked for {before / MIB:.1f} MiB past an empty "
+            f"module at n={n // 2} and {grown / MIB:.1f} MiB at n={n} ({growth:.1f}x)"]
 
 
 if __name__ == "__main__":
