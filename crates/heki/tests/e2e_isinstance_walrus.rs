@@ -619,6 +619,13 @@ async def custom_instancecheck(s: Guarded) -> None:
     if isinstance(s, Guarded):
         return
     s.fetch()
+
+
+async def annotated_copy_of_unknown(x) -> None:
+    a: Svc = x
+    if isinstance(a, Svc):
+        return
+    a.fetch()
 "#;
 
 /// The false branch of a test of every class a value is declared with (one class, a tuple, a
@@ -629,7 +636,8 @@ async def custom_instancecheck(s: Guarded) -> None:
 /// leaves a subclass that inherits the method. Where a path that does not rule the class out
 /// joins, the declared class is back. Where only such branches join, the class stays unknown.
 /// A metaclass's `__instancecheck__` may reject a subclass, so a failed test of a class with one
-/// rules nothing out.
+/// rules nothing out. A copy declared with a class (`a: Svc = x`) of a value of unknown class has
+/// no class where the test fails, though its declaration names one.
 #[test]
 fn the_false_branch_of_a_test_of_every_declared_class_leaves_the_class_unknown() {
     let p = Project::new("isinstance_false_branch");

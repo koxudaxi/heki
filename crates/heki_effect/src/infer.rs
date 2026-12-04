@@ -2097,7 +2097,11 @@ impl<'e, 'a> Engine<'e, 'a> {
         if let Some(n) = self.narrowing.take() {
             for (b, entry) in (0u32..).zip(&n.entry) {
                 for (v, t) in entry.iter().flatten() {
-                    if facts[v.0 as usize] != t.clone().map_or(Fact::Unknown, Fact::Known) {
+                    // An unknown class is kept even where the fact is already unknown: a copy
+                    // declared with a class gets it back from its declaration without the entry.
+                    if t.is_none()
+                        || facts[v.0 as usize] != t.clone().map_or(Fact::Unknown, Fact::Known)
+                    {
                         narrowed.insert((BlockId(b), *v), t.clone());
                     }
                 }
