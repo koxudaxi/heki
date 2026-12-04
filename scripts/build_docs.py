@@ -863,20 +863,30 @@ HISTORY = re.compile(
 RUST_COMMENT = re.compile(r'^(?:[^"/]|"(?:\\.|[^"\\])*"|/(?!/))*//(.*)$')
 
 
+# The tokens after which a string starts a statement, as a docstring does.
+STATEMENT_STARTS = (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
+
+
 def python_comments(text: str) -> list[tuple[int, str]]:
-    """`(line, text)` of each comment and docstring of a Python file."""
+    """`(line, text)` of each comment and of each line of a string that is a statement of its own.
+
+    Read with the tokenizer, not the parser: the fixtures use syntax newer than the Python that runs
+    this check, which the tokenizer reads and the parser refuses.
+    """
     found = []
+    after = tokenize.NEWLINE
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
         if token.type == tokenize.COMMENT:
             found.append((token.start[0], token.string))
-    for node in ast.walk(ast.parse(text)):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            body = node.body
-            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
-                doc = body[0].value.value
-                if isinstance(doc, str):
-                    lines = doc.splitlines()
-                    found += [(body[0].lineno + i, line) for i, line in enumerate(lines)]
+        elif token.type == tokenize.STRING and after in STATEMENT_STARTS:
+            try:
+                doc = ast.literal_eval(token.string)
+            except (ValueError, SyntaxError):
+                doc = token.string
+            if isinstance(doc, str):
+                found += [(token.start[0] + i, line) for i, line in enumerate(doc.splitlines())]
+        if token.type not in (tokenize.COMMENT, tokenize.NL):
+            after = token.type
     return found
 
 

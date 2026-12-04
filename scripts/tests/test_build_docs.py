@@ -295,8 +295,13 @@ def test_a_rust_comment_starts_outside_a_string(line: str, comment: str | None) 
 def test_python_comments_are_comments_and_docstrings() -> None:
     source = '"""Module."""\n\nx = "# not a comment"  # a comment\n\n\ndef f():\n    """Two\n    lines."""\n'
     assert build_docs.python_comments(source) == [
-        (3, "# a comment"),
         (1, "Module."),
+        (3, "# a comment"),
         (7, "Two"),
         (8, "    lines."),
     ]
+
+
+def test_python_comments_read_syntax_newer_than_the_running_python() -> None:
+    source = 'lazy import json  # one\n\n\ndef g():\n    """Two."""\n    return [*x for x in y]\n'
+    assert build_docs.python_comments(source) == [(1, "# one"), (5, "Two.")]
