@@ -4514,6 +4514,10 @@ impl ProjectDecls {
     /// another module whose store `asker` sees does ([`Elsewhere::on_instances`]). Reading the
     /// name on that instance finds its own binding before the class's. A special method is
     /// looked up on the class when Python runs it (`Service()` runs the class's `__init__`).
+    /// Only a name the class's MRO finds a project method under counts, and no property getter:
+    /// a store of a data attribute on an instance is a write of the attribute, which the stores
+    /// already give, a property's store runs its setter, and a cached property's store is the
+    /// value it keeps.
     pub(super) fn bound_on_instances(
         &self,
         class: &str,
@@ -4521,7 +4525,8 @@ impl ProjectDecls {
         name: &str,
         asker: Asker,
     ) -> bool {
-        if is_special_name(name) {
+        let method = (self.mro_method(class, name)).and_then(|k| self.function_decl(&k));
+        if is_special_name(name) || !method.is_some_and(|f| !f.reads_as_property()) {
             return false;
         }
         self.read(|k| note(&mut k.class_facts, class));
