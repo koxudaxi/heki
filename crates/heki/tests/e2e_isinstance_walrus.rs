@@ -671,6 +671,164 @@ fn the_false_branch_of_a_test_of_every_declared_class_leaves_the_class_unknown()
     );
 }
 
+const SELF_ATTRIBUTES: &str = r#"import asyncio
+
+from pkg.services import Guarded, Other, Svc
+
+
+def make() -> Svc:
+    return Svc()
+
+
+class Holder:
+    svc: Svc
+    guarded: Guarded
+    either: Svc | Other
+
+    def __init__(self, svc: Svc, guarded: Guarded, either: Svc | Other) -> None:
+        self.svc = svc
+        self.guarded = guarded
+        self.either = either
+
+    def reset(self) -> None:
+        self.svc = make()
+
+    async def false_branch(self) -> None:
+        if isinstance(self.svc, Svc):
+            return
+        self.svc.fetch()
+
+    async def negated(self) -> None:
+        if not isinstance(self.svc, Svc):
+            self.svc.fetch()
+
+    async def true_branch(self) -> None:
+        if isinstance(self.svc, Svc):
+            self.svc.fetch()
+
+    async def stored_between(self) -> None:
+        if isinstance(self.svc, Svc):
+            return
+        self.svc = make()
+        self.svc.fetch()
+
+    async def call_between(self) -> None:
+        if isinstance(self.svc, Svc):
+            return
+        self.reset()
+        self.svc.fetch()
+
+    async def awaited_between(self) -> None:
+        if isinstance(self.svc, Svc):
+            return
+        await asyncio.sleep(0)
+        self.svc.fetch()
+
+    async def custom_instancecheck(self) -> None:
+        if isinstance(self.guarded, Guarded):
+            return
+        self.guarded.fetch()
+
+    async def one_member_left(self) -> None:
+        if isinstance(self.either, Svc):
+            return
+        self.either.fetch()
+
+    async def none_tested(self) -> None:
+        if self.svc is None or isinstance(self.svc, Svc):
+            return
+        self.svc.fetch()
+
+
+class Lazy:
+    def __init__(self, svc: Svc) -> None:
+        self._svc = svc
+
+    @property
+    def svc(self) -> Svc:
+        return self._svc
+
+    async def property_read(self) -> None:
+        if isinstance(self.svc, Svc):
+            return
+        self.svc.fetch()
+
+
+class Mixed:
+    svc: Svc
+
+    def __init__(self, svc: Svc) -> None:
+        self.svc = svc
+
+    @property
+    def label(self) -> str:
+        return "x"
+
+    async def property_between(self) -> None:
+        if isinstance(self.svc, Svc):
+            return
+        self.label
+        self.svc.fetch()
+
+    async def in_a_loop(self) -> None:
+        for _ in range(3):
+            if isinstance(self.svc, Svc):
+                return
+            self.svc.fetch()
+
+    async def in_a_handler(self) -> None:
+        try:
+            if isinstance(self.svc, Svc):
+                return
+            self.svc.fetch()
+        except ValueError:
+            self.svc.fetch()
+"#;
+
+/// A test of a plain attribute of `self` narrows the next load of it, on both branches, as a
+/// test of a local name does: the false branch of a test of every declared class leaves it of
+/// unknown class (also past an `is None` test of it), and a test leaving a member of a union
+/// keeps that member. Only up to what
+/// may change the attribute: a store, a call (which may store it), an `await`, a read of a
+/// property (which may run code), and an exception handler's entry. A loop body narrows within
+/// one iteration. A property may give a new value on each read, so a test of it narrows nothing,
+/// and a failed test of a class with a custom `__instancecheck__` rules nothing out.
+#[test]
+fn a_test_of_an_attribute_of_self_narrows_the_next_load_until_it_may_change() {
+    let p = Project::new("isinstance_self_attributes");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/services.py", FALSE_BRANCH_SERVICES)
+        .write("pkg/holders.py", SELF_ATTRIBUTES);
+    let mut found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["path"] == "pkg/holders.py" && d["rule_code"] == "EFF101")
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            let callees: Vec<_> = ["Svc", "Other", "Guarded"]
+                .into_iter()
+                .filter(|c| message.contains(&format!("`pkg.services.{c}.fetch`")))
+                .collect();
+            (d["line"].as_u64().unwrap(), callees)
+        })
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (34, vec!["Svc"]),
+            (40, vec!["Svc"]),
+            (46, vec!["Svc"]),
+            (52, vec!["Svc"]),
+            (57, vec!["Guarded"]),
+            (62, vec!["Other"]),
+            (81, vec!["Svc"]),
+            (98, vec!["Svc"]),
+            (112, vec!["Svc"]),
+        ]
+    );
+}
+
 const OWN_CLASS_MODELS: &str = r#"class A:
     _keys = 1
 

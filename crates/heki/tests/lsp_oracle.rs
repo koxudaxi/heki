@@ -180,6 +180,10 @@ const STDOUT_TEE: &str = "import sys\n\n\nclass Tee:\n    def write(self, text: 
 // that class: the call cannot run the method.
 const TESTED_SVC: &str = "import requests\n\n\nclass Svc:\n    def fetch(self) -> None:\n        requests.get(\"https://example.com\")\n";
 const TESTED_USE: &str = "from pkg.tested_svc import Svc\n\n\nasync def handle(s: Svc) -> None:\n    if isinstance(s, Svc):\n        return\n    s.fetch()\n";
+// The same test of an attribute of `self`, while a subclass in another file binds the attribute
+// to a property, whose read may give a new value.
+const TESTED_HOLDER: &str = "from pkg.tested_svc import Svc\n\n\nclass Holder:\n    svc: Svc\n\n    def __init__(self, svc: Svc) -> None:\n        self.svc = svc\n\n    async def run(self) -> None:\n        if isinstance(self.svc, Svc):\n            return\n        self.svc.fetch()\n";
+const TESTED_LAZY: &str = "from pkg.tested_holder import Holder\nfrom pkg.tested_svc import Svc\n\n\nclass Lazy(Holder):\n    @property\n    def svc(self) -> Svc:\n        return Svc()\n";
 const LOW: &str = "import requests\n\n\ndef fetch(url):\n    return url\n";
 const LOW_BLOCKING: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
 const MID: &str = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
@@ -2473,6 +2477,7 @@ fn steps_declared_types() -> Vec<Step> {
     const MADE: &[(&str, &str)] = &[("pkg/made_use.py", "EFF101")];
     const WRITTEN: &[(&str, &str)] = &[("pkg/stdout_use.py", "EFF101")];
     const TESTED: &[(&str, &str)] = &[("pkg/tested_use.py", "EFF101")];
+    const TESTED_ATTRIBUTE: &[(&str, &str)] = &[("pkg/tested_holder.py", "EFF101")];
     vec![
         Step::new(
             "a coroutine writes to the standard output the stub declares a text stream",
@@ -2505,6 +2510,16 @@ fn steps_declared_types() -> Vec<Step> {
             )],
         )
         .present(TESTED),
+        Step::new(
+            "a coroutine calls its attribute's method past an `isinstance` test of the class",
+            vec![Action::Create("pkg/tested_holder.py", TESTED_HOLDER.to_owned())],
+        )
+        .absent(TESTED_ATTRIBUTE),
+        Step::new(
+            "a subclass in another file binds the attribute to a property",
+            vec![Action::Create("pkg/tested_lazy.py", TESTED_LAZY.to_owned())],
+        )
+        .present(TESTED_ATTRIBUTE),
         Step::new(
             "an attribute typed by the class's type parameter holds the waiting class",
             vec![
