@@ -152,6 +152,9 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   functions it exempts, also a scope function it exempts. A function searched that way is
   judged without the arguments the scope passes it, so an entry can count as used for an
   effect the scope's own calls never cause.
+- A [function table](index.md#function-tables) is an entry as well. In a run over some paths it
+  is judged only when its `modules` bound it to modules the paths cover, because a table without
+  `modules` may select a function in a module the run left out.
 - Each contract is judged by itself: a group several contracts use is judged in each that
   opts in, and its entry is reported for each contract it allowed nothing in.
 - The report names the entry's place, its group and reason, and the contract's table, as for
@@ -353,6 +356,9 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   whether the decorator marks classes outside the keys before it, decorates nothing, or names
   nothing in its project module. It also warns when an `exclude` entry removes nothing of the
   table's selection, and when `exclude` removes all of it (selects nothing after `exclude`).
+- A [function table](index.md#function-tables) is judged as a whole in the same way: it warns
+  when the table selects no function, naming the first key that leaves none, when an `exclude`
+  entry removes nothing of the selection, and when `exclude` removes all of it.
 - The `read-targets`, `call-targets`, and `allowed-callees` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides

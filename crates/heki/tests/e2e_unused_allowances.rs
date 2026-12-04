@@ -771,6 +771,39 @@ fn invalidation_judges_its_exempt_writers() {
     assert!(!stdout.contains("MUT208"), "{stdout}");
 }
 
+/// A function table in `invalidators` names the announcing method, and one in `exempt-writers` is
+/// an entry as well: a table whose functions allowed something is not reported, one whose
+/// functions allowed nothing is.
+#[test]
+fn invalidation_judges_its_function_tables() {
+    let p = Project::new("unused_allowances_invalidation_tables");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n\
+         [[tool.heki.invalidation]]\nname = \"index\"\ntargets = [\"pkg.model.Model.items\"]\n\
+         invalidators = [{ classes = \"pkg.model.Store\", methods = \"changed\" }]\n\
+         exempt-writers = [{ modules = [\"pkg.ops\"], names = [\"bulk_load\", \"migrate\"] }, { modules = [\"pkg.ops\"], names = [\"reader\"] }]\n\
+         unused-allowances = \"warning\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "class Model:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n\n\
+         class Store:\n    def changed(self) -> None:\n        pass\n",
+    )
+    .write("pkg/ops.py", OPS);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "warning: `exempt-writers` entry `{ modules = [\"pkg.ops\"], names = [\"reader\"] }` of invalidation `index` allowed no access",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.contains("MUT208"), "{stdout}");
+}
+
 /// With `include-overrides`, an `exempt-writers` method entry also names the overrides in the
 /// project subclasses, which may lie in a module a partial run leaves out, so such a run does
 /// not judge it: `Sub.edit` in `ext` writes through the entry `pkg.base:Base.edit`. While `ext`

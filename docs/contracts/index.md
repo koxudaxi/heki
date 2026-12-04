@@ -176,6 +176,36 @@ excludes its subclasses there.
 | `decorated-with` | `lint.flake8-type-checking.runtime-evaluated-decorators` | |
 | `exclude` | `exclude` | `exclude` |
 
+## Function tables
+
+The lists of functions, `allowed-writers`, `allowed-readers`, `allowed-callers`, the
+`forbidden-*` lists, `exempt-methods`, `allowed-writers-marked-by`, and the `invalidators` and
+`exempt-writers` of `invalidation`, take an inline table beside a function pattern:
+
+```toml
+allowed-writers = [
+  { classes = "pkg.store.Store", methods = "bump" },
+  { modules = ["pkg.users"], names = ["reset_*"], exclude = ["pkg.users:poke"] },
+]
+```
+
+- `modules`: module globs, the functions defined in one of these modules (`*` spans dots).
+- `names`: globs of the qualified name inside the module (`reset_*`, `Store.*`).
+- `subclasses-of`: classes by their full name, the methods of the project classes with one of
+  them in their MRO, the named class included.
+- `classes`: the methods of these classes, their subclasses included.
+- `methods`: a glob of the member name, so `bump` selects every method called `bump`.
+- `exclude`: function patterns or tables whose functions the table leaves out.
+
+The keys of one table must all hold (AND), the entries of a list add up (OR), and `exclude`
+removes from its own table only. A group may hold function tables, and `@name` stands for a
+group's entries inside `modules` and `exclude`. `decorated-with` is a configuration error in a
+function table for now: use `exempt-decorators` for the plain case. An unknown key, a key a
+function table does not take, an empty table, `exclude` alone, and a bad `classes` or `methods`
+value are configuration errors at the line of the table.
+[`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
+selects no function, and `unused-allowances` judges one like an entry.
+
 ## Defaults for the tables of a kind
 
 A configuration with many tables of one kind repeats the same values in each. A defaults table
