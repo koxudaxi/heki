@@ -2430,7 +2430,7 @@ fn the_withheld_count_is_what_the_heuristic_run_prints() {
     let (code, _, stderr) = p.plain(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.contains("and 1 heuristic report(s) are not shown;"),
+        stderr.contains("and 1 heuristic report(s) of the rules that ran are not shown;"),
         "{stderr}"
     );
     let (_, stdout, stderr) = p.heki(&[]);

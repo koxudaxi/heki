@@ -240,8 +240,11 @@ fn a_text_run_says_how_many_heuristic_rules_and_reports_it_left_off() {
         format!("note: {what}; enable them with `--heuristic` or `lint.heuristic = true`\n")
     };
     // The heuristic `EFF101` report is withheld.
-    let rules_and_report =
-        |n: usize| format!("{n} heuristic rule(s) are off and 1 heuristic report(s) are not shown");
+    let rules_and_report = |n: usize| {
+        format!(
+            "{n} heuristic rule(s) are off, and 1 heuristic report(s) of the rules that ran are not shown"
+        )
+    };
     // The full output then names the pages of the reported rules.
     for (format, after) in [
         (

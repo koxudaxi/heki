@@ -525,7 +525,8 @@ impl RuleSelection {
 
 /// The note a text output ends with when a run leaves out what `lint.heuristic` would add:
 /// `rules_off` rules that did not run, and `reports_withheld` heuristic reports of exact rules
-/// that did (as Ruff says how to apply the fixes it holds back).
+/// that did (as Ruff says how to apply the fixes it holds back). With rules off, the count says
+/// it covers the rules that ran: `--heuristic` adds the reports of the others too.
 pub fn heuristic_hint(rules_off: usize, reports_withheld: usize) -> Option<String> {
     let what = match (rules_off, reports_withheld) {
         (0, 0) => return None,
@@ -533,7 +534,7 @@ pub fn heuristic_hint(rules_off: usize, reports_withheld: usize) -> Option<Strin
         (0, reports) => format!("{reports} heuristic report(s) are not shown"),
         (rules, reports) => {
             format!(
-                "{rules} heuristic rule(s) are off and {reports} heuristic report(s) are not shown"
+                "{rules} heuristic rule(s) are off, and {reports} heuristic report(s) of the rules that ran are not shown"
             )
         }
     };
@@ -732,7 +733,7 @@ mod tests {
             (
                 3,
                 2,
-                "3 heuristic rule(s) are off and 2 heuristic report(s) are not shown",
+                "3 heuristic rule(s) are off, and 2 heuristic report(s) of the rules that ran are not shown",
             ),
         ] {
             assert_eq!(
