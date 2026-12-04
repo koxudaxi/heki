@@ -242,8 +242,9 @@ A table needs both `classes` and `attributes`. `@name` stands for a group's entr
 `modules` and `exclude` of the `classes` table too. `decorated-with` is a configuration error in
 an attribute table: the declarations do not record the decorators of every member. With
 `unresolved = "report"`, an access on an object of unknown class is matched by the `attributes`
-glob alone: heki does not know which classes such an object may be of, so neither `classes` nor
-an `exclude` by class can apply to it. A report and a baseline name the table by its inline form.
+glob when a class the table selects has a member of that name from project code, as for a
+[glob target](ownership.md#globs-on-objects-of-unknown-class). heki does not know which classes
+such an object may be of, so `exclude` cannot apply to it. A report and a baseline name the table by its inline form.
 An unknown key, a key an attribute table does not take, a table without `classes` or
 `attributes`, and a bad value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that

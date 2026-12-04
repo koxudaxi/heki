@@ -355,7 +355,7 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   glob names (selects no attribute: `classes` names 3 classes, `attributes = _cache*` none of
   their members), when an `exclude` entry removes none of those members, and when `exclude`
   removes all of them. The members are those the code declares or writes on the classes and
-  their bases. When one of the classes may be given names computed at run time, which heki
+  their bases, and for `read-owners`, also the `__dict__` keys the code reads on them. When one of the classes may be given names computed at run time, which heki
   cannot list, it claims no absence unless `unmatched-contract-entries = "error"`.
 - The `read-targets`, `call-targets`, and `allowed-callees` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,

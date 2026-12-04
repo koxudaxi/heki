@@ -507,6 +507,7 @@ pub struct AttributeTable {
     pub classes: Option<ClassEntry>,
     /// A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
     pub attributes: Option<String>,
     /// The key of the entry the attribute holds, as `Class.attr["key"]` names it: the table
     /// names that entry only.

@@ -17,6 +17,7 @@
       "properties": {
         "attributes": {
           "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
+          "minLength": 1,
           "type": "string"
         },
         "classes": {
@@ -2634,6 +2635,7 @@
                   "properties": {
                     "attributes": {
                       "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "classes": {
@@ -2995,6 +2997,7 @@
                       "properties": {
                         "attributes": {
                           "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
+                          "minLength": 1,
                           "type": "string"
                         },
                         "classes": {
@@ -5439,6 +5442,7 @@
                   "properties": {
                     "attributes": {
                       "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "classes": {
@@ -7330,6 +7334,7 @@
                   "properties": {
                     "attributes": {
                       "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "classes": {
