@@ -512,11 +512,21 @@ class Sub(Base):
 class Other:
     def fetch(self) -> None:
         requests.get("https://example.com")
+
+
+class Meta(type):
+    def __instancecheck__(cls, instance: object) -> bool:
+        return type(instance) is cls
+
+
+class Guarded(metaclass=Meta):
+    def fetch(self) -> None:
+        requests.get("https://example.com")
 "#;
 
 const FALSE_BRANCH: &str = r#"import requests
 
-from pkg.services import Base, Other, Sub, Svc
+from pkg.services import Base, Guarded, Other, Sub, Svc
 
 
 async def single(s: Svc) -> None:
@@ -603,6 +613,12 @@ async def unknown_on_both_paths(s: Svc, flag: bool) -> None:
     if flag:
         print("flagged")
     s.fetch()
+
+
+async def custom_instancecheck(s: Guarded) -> None:
+    if isinstance(s, Guarded):
+        return
+    s.fetch()
 "#;
 
 /// The false branch of a test of every class a value is declared with (one class, a tuple, a
@@ -611,7 +627,9 @@ async def unknown_on_both_paths(s: Svc, flag: bool) -> None:
 /// value runs none of those classes' methods, and every other call there is reported. A test
 /// leaving a member of a union keeps it, a test of the value again narrows it, and `type(x) is C`
 /// leaves a subclass that inherits the method. Where a path that does not rule the class out
-/// joins, the declared class is back; where only such branches join, the class stays unknown.
+/// joins, the declared class is back. Where only such branches join, the class stays unknown.
+/// A metaclass's `__instancecheck__` may reject a subclass, so a failed test of a class with one
+/// rules nothing out.
 #[test]
 fn the_false_branch_of_a_test_of_every_declared_class_leaves_the_class_unknown() {
     let p = Project::new("isinstance_false_branch");
@@ -624,7 +642,7 @@ fn the_false_branch_of_a_test_of_every_declared_class_leaves_the_class_unknown()
         .filter(|d| d["path"] == "pkg/false_branch.py" && d["rule_code"] == "EFF101")
         .map(|d| {
             let message = d["message"].as_str().unwrap();
-            let callee = ["Svc", "Other"]
+            let callee = ["Svc", "Other", "Guarded"]
                 .into_iter()
                 .find(|c| message.contains(&format!("`pkg.services.{c}.fetch`")));
             (d["line"].as_u64().unwrap(), callee)
@@ -640,6 +658,7 @@ fn the_false_branch_of_a_test_of_every_declared_class_leaves_the_class_unknown()
             (69, Some("Svc")),
             (75, Some("Other")),
             (81, None),
+            (95, Some("Guarded")),
         ]
     );
 }

@@ -2432,8 +2432,8 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`, `None` when
     /// the test narrows nothing: true keeps the instances of those classes among what it may be
-    /// (or is an instance of them); false drops them, and a value that was only instances of
-    /// them is of unknown class ([`Narrowed`]).
+    /// (or is an instance of them); false drops them unless a class has a custom metaclass, and
+    /// a value that was only instances of them is of unknown class ([`Narrowed`]).
     fn narrow(&self, t: Option<&Ty>, classes: &[String], truth: bool) -> Option<Option<Ty>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let is_a = |c: &str| {
@@ -2455,6 +2455,11 @@ impl<'e, 'a> Engine<'e, 'a> {
             };
             t.map(Some)
         } else {
+            // A metaclass's `__instancecheck__` may reject an instance of its class or of a
+            // subclass, so a false test rules out only classes `type` or `abc.ABCMeta` made.
+            if classes.iter().any(|k| project.has_custom_metaclass(k)) {
+                return None;
+            }
             let kept: Vec<Obj> = members
                 .iter()
                 .filter(|o| !is_a(&o.class))
