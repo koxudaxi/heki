@@ -1165,13 +1165,12 @@ def slice_stop_of_constants(conn: sqlite3.Connection, rows):
 #[test]
 fn a_min_with_a_constant_caps_a_range_and_a_slice_that_cannot_be_negative() {
     // Not reported: a `range` stop `min` caps with a constant (a negative stop gives no items),
-    // and a slice stop that is `min` of constants of 0 or more. Reported: a slice stop that is
-    // `min` of a constant and a value the code does not fix (`rows[:min(n, 3)]` keeps all but
-    // the last item for `n = -1`), `min` of values the code does not fix, a capped start, a key
-    // function, a `range` cap past 16 (heuristic), a stop read from an attribute, and class
-    // constants read through `self` (heuristic): the class declarations see only the stores the
-    // class's own methods make through `self`, so a list another module assigns would count as
-    // fixed.
+    // a slice stop that is `min` of constants of 0 or more, and a class tuple no code stores read
+    // through `self` (`Store.TABLES`). Reported: a slice stop that is `min` of a constant and a
+    // value the code does not fix (`rows[:min(n, 3)]` keeps all but the last item for `n = -1`),
+    // `min` of values the code does not fix, a capped start, a key function, a `range` cap past
+    // 16 (heuristic), a stop read from an attribute, and a class list the class grows
+    // (`Feeds.SOURCES`, heuristic).
     let p = Project::new("sizes_capped");
     p.write("capped.py", CAPPED);
     let c = |line: u32| format!("capped.py:{line}");
@@ -1181,7 +1180,6 @@ fn a_min_with_a_constant_caps_a_range_and_a_slice_that_cannot_be_negative() {
         (c(24), "EFF103"),
         (c(29), "EFF103 [heuristic]"),
         (c(34), "EFF103"),
-        (c(42), "EFF103 [heuristic]"),
         (c(53), "EFF103 [heuristic]"),
         (c(58), "EFF103"),
     ];
