@@ -591,7 +591,12 @@ impl Ty {
     /// an `isinstance` test keeps of it, or its members mapped): a part of a declared union is
     /// bounded by it, as large as it may be.
     pub(crate) fn of_part(objs: impl IntoIterator<Item = Obj>, whole: &[Obj]) -> Option<Ty> {
-        Ty::of_members_up_to(objs, MAX_UNION.max(whole.len()))
+        Ty::of_members_up_to(objs, Ty::part_limit(whole))
+    }
+
+    /// The most classes [`Self::of_part`] holds of a part of the union `whole`.
+    pub(crate) fn part_limit(whole: &[Obj]) -> usize {
+        MAX_UNION.max(whole.len())
     }
 
     /// The type of a value that is one of `objs` (joined by class): an instance, a union of at

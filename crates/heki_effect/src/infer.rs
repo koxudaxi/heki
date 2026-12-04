@@ -1559,6 +1559,16 @@ fn item_ty(e: Elem) -> Step {
     }
 }
 
+/// An instance of `class`, which may be a subclass, without tracked arguments.
+fn instance_of(class: &str) -> Obj {
+    Obj {
+        class: class.to_owned(),
+        args: Args::None,
+        unlocked: false,
+        excluded: Excluded::EMPTY,
+    }
+}
+
 /// The narrowed types both maps give (joined). A value the paths narrow apart (no join covers
 /// both, or one leaves its class unknown and the other does not) has its own class where they
 /// join: a call through it reaches that class on a path that does not rule it out.
@@ -2584,10 +2594,13 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`, `None` when
-    /// the test narrows nothing: true keeps the instances of those classes among what it may be
-    /// (or is an instance of them); false drops them unless a class has a custom metaclass, and
-    /// a value that was only instances of them is of unknown class ([`Narrowed`]). An instance
-    /// false keeps excludes the tested project subclasses of its class ([`Obj::excluded`]).
+    /// the test narrows nothing: true keeps the instances of those classes among what it may be,
+    /// and meets each other instance with each tested class ([`Self::also_instance_of`]); a value
+    /// of no known type is an instance of them. When the instances met are more classes than
+    /// one type holds, the tested classes stand for them whole. False drops them unless a class
+    /// has a custom metaclass. A value left with no instance is of unknown class ([`Narrowed`]).
+    /// An instance false keeps excludes the tested project subclasses of its class
+    /// ([`Obj::excluded`]).
     fn narrow(&self, t: Option<&Ty>, classes: &[String], truth: bool) -> Option<Option<Ty>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let is_a = |c: &str| {
@@ -2597,18 +2610,49 @@ impl<'e, 'a> Engine<'e, 'a> {
         };
         let members = t.map_or(&[][..], Ty::members);
         if truth {
-            let kept: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
-            let t = if kept.is_empty() {
-                Ty::of_members(classes.iter().map(|c| Obj {
-                    class: c.clone(),
-                    args: Args::None,
-                    unlocked: false,
-                    excluded: Default::default(),
-                }))
+            if members.is_empty() {
+                return Ty::of_members(classes.iter().map(|k| instance_of(k))).map(Some);
+            }
+            let passed: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
+            let none_passed = passed.is_empty();
+            let mut kept = passed.clone();
+            let mut open: Vec<&String> = Vec::new();
+            for o in members.iter().filter(|o| !is_a(&o.class)) {
+                for k in classes {
+                    match self.also_instance_of(o, k, Ty::part_limit(members)) {
+                        Some(both) => kept.extend(both),
+                        None => open.push(k),
+                    }
+                }
+            }
+            // A tested class heki cannot meet with an instance the value may be counts whole,
+            // unless an instance it may be is one of the tested classes.
+            if none_passed {
+                kept.extend(open.into_iter().map(|k| instance_of(k)));
+            }
+            if kept.is_empty() {
+                Some(None)
             } else {
-                Ty::of_part(kept, members)
-            };
-            t.map(Some)
+                // The instances met make no type past `Ty::part_limit` classes, and a union
+                // holding a protocol would lose its implementers (a call on a union dispatches on
+                // the classes alone): the value is then what the instances passing the test make,
+                // or the tested classes whole when none passes.
+                let coarse = || {
+                    if none_passed {
+                        Ty::of_members(classes.iter().map(|k| instance_of(k)))
+                    } else {
+                        Ty::of_part(passed, members)
+                    }
+                };
+                let holds_protocol = |t: &Ty| match t {
+                    Ty::Union(objs) => objs.iter().any(|o| project.is_protocol(&o.class)),
+                    _ => false,
+                };
+                (Ty::of_part(kept, members))
+                    .filter(|t| !holds_protocol(t))
+                    .or_else(coarse)
+                    .map(Some)
+            }
         } else {
             // A metaclass's `__instancecheck__` may reject an instance of its class or of a
             // subclass, so a false test rules out only classes `type` or `abc.ABCMeta` made.
@@ -2628,6 +2672,86 @@ impl<'e, 'a> Engine<'e, 'a> {
                 Ty::of_part(kept, members).map(Some)
             }
         }
+    }
+
+    /// The instances an instance `o` that is no instance of the class `k` may be once
+    /// `isinstance(o, k)` holds, `None` when heki cannot list them. A subclass of `o`'s class
+    /// is what the test takes. Of a project protocol `k`, `o` keeps the classes implementing it
+    /// that its class or a project subclass of it derives from, and rules out the others
+    /// ([`Obj::excluded`]): a call on it runs every implementation of those, and is never
+    /// complete, since a class may pass the test through `__getattr__` or a library base. A
+    /// class kept is one a subclass may derive from below the first class implementing the
+    /// protocol too (`class Child(Mixin, Both)`), whose method then runs first. Of
+    /// another project class `k`, an instance of a project class (or `None`) keeps the project
+    /// subclasses of its class deriving from `k`, and `None` when there is none: a class outside
+    /// the project may be both, and the annotation may be wrong, so `k` counts whole. No class
+    /// listed for a protocol: nothing implementing it is of `o`'s class, and the value is of
+    /// unknown class. Past `most` subclasses no type holds them ([`Self::narrow`] then falls
+    /// back, and a protocol counts whole), so one more is all a test needs to see.
+    fn also_instance_of(&self, o: &Obj, k: &str, most: usize) -> Option<Vec<Obj>> {
+        let (project, kb) = (self.cx.project, self.cx.kb);
+        let asker = self.cx.asker();
+        if project.specializes(k, &o.class, kb) {
+            return Some(vec![instance_of(k)]);
+        }
+        let none = o.class == "builtins.NoneType";
+        if !project.is_project_class(k)
+            || project.has_custom_metaclass(k)
+            || resolver::of_any_class(&o.class)
+            || project.is_protocol(&o.class)
+        {
+            return None;
+        }
+        let class = project.canonical(&o.class);
+        if project.is_protocol(k) {
+            let roots = project.protocol_implementers(k, asker)?;
+            let both = project.first_subclasses_of_both(&class, k, asker)?;
+            let first = self.not_ruled_out(o, &both, most);
+            if first.is_empty() {
+                return Some(Vec::new());
+            }
+            // Every instance of `o`'s class implements the protocol: the value keeps its class.
+            if first == [&class] {
+                return Some(vec![o.clone()]);
+            }
+            // Past `most` classes the protocol counts whole, as a tested class does in
+            // [`Self::narrow`].
+            if first.len() > most {
+                return Some(vec![instance_of(k)]);
+            }
+            // A class implementing it is ruled out when no class the value may be derives from
+            // it, below the classes kept too: the answers are kept per class, as `both` is.
+            let may_be = |r: &String| {
+                (project.first_subclasses_of_both(&class, r, asker))
+                    .is_none_or(|below| !self.not_ruled_out(o, &below, most).is_empty())
+            };
+            let excluded = Excluded::EMPTY.adding(roots.iter().filter(|r| !may_be(r)).cloned());
+            return Some(vec![Obj {
+                excluded,
+                ..instance_of(k)
+            }]);
+        }
+        if !none && !project.is_project_class(&class) {
+            return None;
+        }
+        let both = project.first_subclasses_of_both(&class, k, asker)?;
+        let first: Vec<Obj> = (self.not_ruled_out(o, &both, most).into_iter())
+            .map(|c| instance_of(c))
+            .collect();
+        (!first.is_empty()).then_some(first)
+    }
+
+    /// The classes of `both` the instance `o` does not rule out ([`Obj::excluded`]). Past
+    /// `most + 1` classes they are the first `most + 1` whatever `o` rules out: no type holds
+    /// more than `most` ([`Self::also_instance_of`]), and reading which ones `o` rules out would
+    /// take every class of `both` per test.
+    fn not_ruled_out<'b>(&self, o: &Obj, both: &'b [String], most: usize) -> Vec<&'b String> {
+        if both.len() > most + 1 {
+            return both.iter().take(most + 1).collect();
+        }
+        (both.iter())
+            .filter(|c| !self.cx.project.rules_out(&o.excluded, c))
+            .collect()
     }
 
     /// The instance `o` once it is known to be an instance of none of `classes`: it excludes the

@@ -842,6 +842,537 @@ fn the_false_branch_of_a_test_of_a_subclass_rules_out_its_overrides() {
     );
 }
 
+// `Storage` declares no `get_stats`: of the classes implementing `StatsProvider`, only
+// `MemoryStorage` derives from it, as `Job` is the one implementing `Runner`. `Buffered` is the
+// one class deriving from both `Storage` and `Flushing`.
+const INTERSECTION_STORES: &str = r#"import time
+from typing import Protocol, runtime_checkable
+
+import requests
+
+
+@runtime_checkable
+class StatsProvider(Protocol):
+    def get_stats(self) -> dict: ...
+
+
+class Storage:
+    def get(self, key: str) -> bytes:
+        return b""
+
+
+class MemoryStorage(Storage):
+    def get_stats(self) -> dict:
+        requests.get("https://example.com")
+        return {}
+
+
+class Sessions:
+    def get_stats(self) -> dict:
+        time.sleep(1)
+        return {}
+
+
+class Pool:
+    def get_stats(self) -> dict:
+        requests.get("https://example.com")
+        return {}
+
+
+class Plain:
+    pass
+
+
+class Flushing:
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+class Logger(Flushing):
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+class Buffered(Storage, Flushing):
+    def flush(self) -> None:
+        requests.get("https://example.com")
+
+
+@runtime_checkable
+class Runner(Protocol):
+    def __call__(self) -> None: ...
+
+
+class Job(Storage):
+    def __call__(self) -> None:
+        requests.get("https://example.com")
+
+
+class Task:
+    def __call__(self) -> None:
+        time.sleep(1)
+"#;
+
+const INTERSECTION_TESTED: &str = r#"from pkg.stores import (
+    Flushing,
+    MemoryStorage,
+    Plain,
+    Pool,
+    Runner,
+    Sessions,
+    StatsProvider,
+    Storage,
+)
+
+
+async def protocol(s: Storage) -> None:
+    if isinstance(s, StatsProvider):
+        s.get_stats()
+
+
+async def implementing_class(m: MemoryStorage) -> None:
+    if isinstance(m, StatsProvider):
+        m.get_stats()
+
+
+async def no_implementation(p: Plain) -> None:
+    if isinstance(p, StatsProvider):
+        p.get_stats()
+
+
+async def unrelated_class(s: Storage) -> None:
+    if isinstance(s, Sessions):
+        s.get_stats()
+
+
+async def class_both_derive_from(s: Storage) -> None:
+    if isinstance(s, Flushing):
+        s.flush()
+
+
+async def subclass(s: Storage) -> None:
+    if isinstance(s, MemoryStorage):
+        s.get_stats()
+
+
+async def subclass_or_protocol(s: Storage) -> None:
+    if isinstance(s, (MemoryStorage, StatsProvider)):
+        s.get_stats()
+
+
+async def union_declared(s: Storage | Pool) -> None:
+    if isinstance(s, StatsProvider):
+        s.get_stats()
+
+
+async def optional_declared(s: Storage | None) -> None:
+    if isinstance(s, StatsProvider):
+        s.get_stats()
+
+
+async def class_pattern(s: Storage) -> None:
+    match s:
+        case StatsProvider():
+            s.get_stats()
+
+
+async def undeclared(s) -> None:
+    if isinstance(s, StatsProvider):
+        s.get_stats()
+
+
+async def outside_declared(e: ValueError) -> None:
+    if isinstance(e, MemoryStorage):
+        e.get_stats()
+
+
+async def ruled_out_first(s: Storage) -> None:
+    if isinstance(s, MemoryStorage):
+        return
+    if isinstance(s, StatsProvider):
+        s.get_stats()
+
+
+async def called(s: Storage) -> None:
+    if isinstance(s, Runner):
+        s()
+
+
+class Cache:
+    def __init__(self, storage: Storage) -> None:
+        self.storage = storage
+
+    async def attribute(self) -> None:
+        if isinstance(self.storage, StatsProvider):
+            self.storage.get_stats()
+"#;
+
+#[test]
+fn the_true_branch_of_a_test_of_a_class_that_is_no_subclass_keeps_the_declared_class() {
+    let p = Project::new("isinstance_intersection");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/stores.py", INTERSECTION_STORES)
+        .write("pkg/tested.py", INTERSECTION_TESTED);
+    let mut found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["path"] == "pkg/tested.py" && d["rule_code"] == "EFF101")
+        .flat_map(|d| {
+            let message = d["message"].as_str().unwrap().to_owned();
+            let at = (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            );
+            ["requests.get", "time.sleep"]
+                .into_iter()
+                .filter(move |c| message.contains(&format!("`{c}`")))
+                .map(move |c| (at.0, c, at.1.clone()))
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    let expected: Vec<_> = [
+        (15, "requests.get", "heuristic"),
+        (20, "requests.get", "exact"),
+        (30, "time.sleep", "exact"),
+        (35, "requests.get", "exact"),
+        (40, "requests.get", "exact"),
+        (45, "requests.get", "heuristic"),
+        (50, "requests.get", "heuristic"),
+        // `Storage | Pool` keeps the protocol whole: a call on a union holding it would reach
+        // none of its implementers.
+        (50, "time.sleep", "heuristic"),
+        (55, "requests.get", "heuristic"),
+        (61, "requests.get", "heuristic"),
+        (66, "requests.get", "heuristic"),
+        (66, "time.sleep", "heuristic"),
+        (71, "requests.get", "exact"),
+        (83, "requests.get", "heuristic"),
+        (92, "requests.get", "heuristic"),
+    ]
+    .into_iter()
+    .map(|(line, call, certainty)| (line, call, certainty.to_owned()))
+    .collect();
+    assert_eq!(found, expected);
+}
+
+// Four classes derive from both `Storage` and `Flushing`, more than one type holds: the test
+// narrows to `Flushing` itself, whose `flush` the four inherit.
+const MANY_BOTH: &str = r#"import time
+
+
+class Storage:
+    def get(self, key: str) -> bytes:
+        return b""
+
+
+class Flushing:
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+class Both1(Storage, Flushing):
+    pass
+
+
+class Both2(Storage, Flushing):
+    pass
+
+
+class Both3(Storage, Flushing):
+    pass
+
+
+class Both4(Storage, Flushing):
+    pass
+
+
+async def flush(s: Storage) -> None:
+    if isinstance(s, Flushing):
+        s.flush()
+"#;
+
+#[test]
+fn a_test_met_by_more_classes_than_one_type_holds_narrows_to_the_tested_class() {
+    let p = Project::new("isinstance_intersection_many");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/stores.py", MANY_BOTH);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(32, "exact".to_owned())]);
+}
+
+const MANY_BOTH_IN_A_CHAIN: &str = r#"import time
+
+
+class Storage:
+    pass
+
+
+class Local(Storage):
+    pass
+
+
+class Cached(Local):
+    pass
+
+
+class Fast(Cached):
+    pass
+
+
+class Flushing:
+    def flush(self) -> None:
+        pass
+
+
+class Both1(Fast, Flushing):
+    pass
+
+
+class Both2(Fast, Flushing):
+    pass
+
+
+class Both3(Fast, Flushing):
+    pass
+
+
+class Both4(Fast, Flushing):
+    pass
+
+
+class Both5(Fast, Flushing):
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+async def flush(s: Storage | Local | Cached | Fast) -> None:
+    if isinstance(s, Flushing):
+        s.flush()
+"#;
+
+// Each member of `Storage | Local | Cached | Fast` meets `Flushing` in the same five classes: a
+// union holds four, so the test narrows to `Flushing` whole and the call reaches `Both5`.
+#[test]
+fn a_test_met_by_more_classes_than_a_declared_union_holds_narrows_to_the_tested_class() {
+    let p = Project::new("isinstance_intersection_chain");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/stores.py", MANY_BOTH_IN_A_CHAIN);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(48, "heuristic".to_owned())]);
+}
+
+const MANY_BOTH_THROUGH_A_PROTOCOL: &str = r#"import time
+from typing import Protocol, runtime_checkable
+
+
+class Storage:
+    pass
+
+
+@runtime_checkable
+class Flusher(Protocol):
+    def flush(self) -> None: ...
+
+
+class Provider:
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+class Both1(Storage, Provider):
+    pass
+
+
+class Both2(Storage, Provider):
+    pass
+
+
+class Both3(Storage, Provider):
+    pass
+
+
+class Both4(Storage, Provider):
+    pass
+
+
+async def flush(s: Storage) -> None:
+    if isinstance(s, Flusher):
+        s.flush()
+"#;
+
+// Four classes derive from `Storage` and from `Provider`, which implements `Flusher`: more than
+// a part of the declared type holds, so the protocol counts whole and the call reaches
+// `Provider.flush`.
+#[test]
+fn a_protocol_test_met_by_more_classes_than_one_type_holds_counts_the_protocol_whole() {
+    let p = Project::new("isinstance_intersection_protocol_many");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/stores.py", MANY_BOTH_THROUGH_A_PROTOCOL);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(37, "heuristic".to_owned())]);
+}
+
+// `Timed` implements `StatsProvider` without naming it, below `Local`, and `Remote` implements
+// it whole: the true branch is `StatsProvider`, whose implementers a call reaches, not a union
+// holding the protocol. `Named` names the protocol: the true branch keeps it alone.
+const PROTOCOL_IN_UNION: &str = r#"import time
+from typing import Protocol, runtime_checkable
+
+
+@runtime_checkable
+class StatsProvider(Protocol):
+    def get_stats(self) -> dict: ...
+
+
+class Local:
+    pass
+
+
+class Timed(Local):
+    def get_stats(self) -> dict:
+        time.sleep(1)
+        return {}
+
+
+class Remote:
+    def get_stats(self) -> dict:
+        return {}
+
+
+class Named(StatsProvider):
+    def get_stats(self) -> dict:
+        time.sleep(1)
+        return {}
+
+
+async def stats(v: Local | Remote) -> None:
+    if isinstance(v, StatsProvider):
+        v.get_stats()
+
+
+async def named(v: Named | Local) -> None:
+    if isinstance(v, StatsProvider):
+        v.get_stats()
+"#;
+
+#[test]
+fn a_protocol_test_of_a_union_reaches_the_implementers_below_each_member() {
+    let p = Project::new("isinstance_protocol_in_union");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/m.py", PROTOCOL_IN_UNION);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(33, "heuristic".to_owned()), (38, "exact".to_owned())]
+    );
+}
+
+// `Both` takes `flush` from `Provider`, and `Child` below it from `Mixin`, which comes first in
+// its bases: a `Storage` passing the test may be a `Child`, so the call reaches `Mixin.flush`.
+// Once the value is no `Child`, no class it may be derives from `Mixin`.
+const MIXIN_BELOW_THE_FIRST_IMPLEMENTER: &str = r#"import time
+from typing import Protocol, runtime_checkable
+
+
+@runtime_checkable
+class Flusher(Protocol):
+    def flush(self) -> None: ...
+
+
+class Storage:
+    pass
+
+
+class Provider:
+    def flush(self) -> None:
+        return None
+
+
+class Mixin:
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+class Both(Storage, Provider):
+    pass
+
+
+class Child(Mixin, Both):
+    pass
+
+
+async def flush(s: Storage) -> None:
+    if isinstance(s, Flusher):
+        s.flush()
+
+
+async def flush_unless_child(s: Storage) -> None:
+    if isinstance(s, Child):
+        return
+    if isinstance(s, Flusher):
+        s.flush()
+"#;
+
+#[test]
+fn a_protocol_test_keeps_the_implementers_a_subclass_derives_from_below_the_first() {
+    let p = Project::new("isinstance_protocol_mixin_below");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/m.py", MIXIN_BELOW_THE_FIRST_IMPLEMENTER);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(34, "heuristic".to_owned())]);
+}
+
 const SELF_ATTRIBUTES: &str = r#"import asyncio
 
 from pkg.services import Guarded, Other, Svc

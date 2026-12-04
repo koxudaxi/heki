@@ -869,6 +869,158 @@ fn calls_ruling_out_different_subclasses_share_one_walk() {
     check_linear(SCALE, shape);
 }
 
+/// Many classes deriving from both a declared class and a tested one, and as many functions that
+/// each test a value of the declared class with the tested one: the subclasses are walked once
+/// per declared and tested class (`ProjectDecls::first_subclasses_of_both`), instead of a walk
+/// per test.
+#[test]
+fn tests_of_one_class_on_one_declared_class_share_one_walk() {
+    let shape = |k: usize| {
+        let n = 125 * k;
+        let mut lines = vec![
+            "import time".to_owned(),
+            String::new(),
+            String::new(),
+            "class Storage:".to_owned(),
+            "    pass".to_owned(),
+            String::new(),
+            String::new(),
+            "class Flushing:".to_owned(),
+            "    def flush(self) -> None:".to_owned(),
+            "        time.sleep(1)".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Both{i}(Storage, Flushing):"),
+                "    pass".to_owned(),
+            ]);
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("async def use{i}(s: Storage) -> None:"),
+                "    if isinstance(s, Flushing):".to_owned(),
+                "        s.flush()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_intersection_subclasses_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(SCALE, shape);
+}
+
+/// [`tests_of_one_class_on_one_declared_class_share_one_walk`] through a protocol that one class
+/// implements: the shared subclasses are walked once, and each test reads only as many of them
+/// as one type holds before the protocol counts whole.
+#[test]
+fn protocol_tests_on_one_declared_class_share_one_walk() {
+    let shape = |k: usize| {
+        let n = 125 * k;
+        let mut lines: Vec<String> = [
+            "import time",
+            "from typing import Protocol, runtime_checkable",
+            "",
+            "",
+            "class Storage:",
+            "    pass",
+            "",
+            "",
+            "@runtime_checkable",
+            "class Flusher(Protocol):",
+            "    def flush(self) -> None: ...",
+            "",
+            "",
+            "class Provider:",
+            "    def flush(self) -> None:",
+            "        time.sleep(1)",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Both{i}(Storage, Provider):"),
+                "    pass".to_owned(),
+            ]);
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("async def use{i}(s: Storage) -> None:"),
+                "    if isinstance(s, Flusher):".to_owned(),
+                "        s.flush()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_intersection_protocol_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(SCALE, shape);
+}
+
+/// [`protocol_tests_on_one_declared_class_share_one_walk`] after a test that rules out the class
+/// every shared subclass derives from, for a protocol and for a class: each test reads no more
+/// of the shared subclasses than one type holds, whatever the value rules out.
+#[test]
+fn tests_after_a_ruled_out_common_base_read_a_bounded_part() {
+    let shape = |k: usize| {
+        let n = 125 * k;
+        let mut lines: Vec<String> = [
+            "import time",
+            "from typing import Protocol, runtime_checkable",
+            "",
+            "",
+            "class Storage:",
+            "    pass",
+            "",
+            "",
+            "class Group(Storage):",
+            "    pass",
+            "",
+            "",
+            "@runtime_checkable",
+            "class Flusher(Protocol):",
+            "    def flush(self) -> None: ...",
+            "",
+            "",
+            "class Provider:",
+            "    def flush(self) -> None:",
+            "        time.sleep(1)",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Both{i}(Group, Provider):"),
+                "    pass".to_owned(),
+            ]);
+        }
+        for (i, tested) in (0..n).flat_map(|i| [(i, "Flusher"), (i, "Provider")]) {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("async def use_{tested}_{i}(s: Storage) -> None:"),
+                "    if isinstance(s, Group):".to_owned(),
+                "        return".to_owned(),
+                format!("    if isinstance(s, {tested}):"),
+                "        s.flush()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_intersection_ruled_out_base_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(SCALE, shape);
+}
+
 /// A getter returning an attribute of `self` that `__init__` binds after a long chain of
 /// branches, on a class with a few dozen subclasses and called from a thousand functions, and the
 /// same getter on a class with two thousand subclasses: the classes whose code may store into
