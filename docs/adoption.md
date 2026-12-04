@@ -293,9 +293,11 @@ The recorded reports are in group `heki-0.14.2`: review them, and fix or keep th
 ```
 
 The command reads the baseline named by `baseline` (or `--baseline`), takes the analysis options
-of `heki check`, and covers the whole project: paths that leave out files are an error, because a
-run over part of the project would stamp the new release on entries it never saw. For the same
-reason, an entry that holds reports of a file that does not parse or decode is an error: an entry
+of `heki check`, and the paths of `heki check` (the whole project by default). A project that
+checks part of its tree, such as `heki check src`, upgrades with the same paths
+(`heki baseline upgrade src`). Paths that leave out the file of an entry, or a module of a group
+entry, are an error, because the upgrade would stamp the new release on entries it never saw.
+For the same reason, an entry that holds reports of a file that does not parse or decode is an error: an entry
 of that file other than the one of its `invalid-syntax` report, or a group with its module.
 Repair the file, then run the upgrade. It does three things:
 
