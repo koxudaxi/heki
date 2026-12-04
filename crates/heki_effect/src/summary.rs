@@ -4037,8 +4037,10 @@ impl<'a> Extractor<'a> {
             self.summary.returns_self_attrs = returned;
             self.summary.self_attrs_held_by_constructions = constructions;
         }
+        // A decorator that may replace the method runs other code at construction.
         if f.owner_class_qualname.is_some()
             && self.key.qualname.rsplit('.').next() == Some("__init__")
+            && !self.summary.decorator_may_replace
         {
             self.summary.holds_params = self.params_held_as_self_attrs();
         }

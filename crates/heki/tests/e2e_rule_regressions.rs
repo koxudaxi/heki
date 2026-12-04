@@ -561,6 +561,35 @@ class DescribedView:
 
     def items(self):
         return self._d.items()
+
+
+def copying_init(init):
+    def wrapped(self, d):
+        init(self, dict(d))
+
+    return wrapped
+
+
+class DecoratedView:
+    @copying_init
+    def __init__(self, d):
+        self._d = d
+
+    def items(self):
+        return self._d.items()
+
+
+class CopyingMeta(type):
+    def __call__(cls, d):
+        return super().__call__(dict(d))
+
+
+class MetaView(metaclass=CopyingMeta):
+    def __init__(self, d):
+        self._d = d
+
+    def items(self):
+        return self._d.items()
 "#;
 
 fn view_getter(class: &str, getter: &str, writer: &str) -> String {
@@ -574,7 +603,7 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
     let p = Project::new("regr_mut101_constructed");
     let in_place = "        self._adj[n] = {}";
     let mut graph = String::from(
-        "from functools import cached_property\nfrom types import MappingProxyType\n\nfrom pkg.views import AdjView, AllocatedView, CopyView, DescribedView, ReplacedView, SizedView, SubView\n",
+        "from functools import cached_property\nfrom types import MappingProxyType\n\nfrom pkg.views import AdjView, AllocatedView, CopyView, DecoratedView, DescribedView, MetaView, ReplacedView, SizedView, SubView\n",
     );
     for (class, getter, writer) in [
         ("Held", "        return AdjView(self._adj)", in_place),
@@ -601,6 +630,12 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
             "        return DescribedView(self._adj)",
             in_place,
         ),
+        (
+            "Decorated",
+            "        return DecoratedView(self._adj)",
+            in_place,
+        ),
+        ("Meta", "        return MetaView(self._adj)", in_place),
         ("Keyword", "        return AdjView(d=self._adj)", in_place),
         (
             "Used",
@@ -628,7 +663,9 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
     // (`dict(d)`, `len(d)`), a library class, a subclass running its base's `__init__`, a
     // keyword argument (a parameter heki does not bind here), a getter using the instance
     // itself, a rebinding, an `__init__` that binds the attribute again to a copy, a `__new__`
-    // that reads the argument, and a descriptor whose `__set__` stores a copy.
+    // that reads the argument, a descriptor whose `__set__` stores a copy, and an `__init__`
+    // whose decorator replaces it with a function handing it a copy, and a metaclass whose
+    // `__call__` does so.
     let writers: Vec<(u64, String)> =
         [lines(&p, "MUT101"), lines(&p, "MUT101 [heuristic]")].concat();
     let mut writers: Vec<String> = writers.into_iter().map(|(_, q)| q).collect();
@@ -638,10 +675,12 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
         vec![
             "Allocated.add_node",
             "Copied.add_node",
+            "Decorated.add_node",
             "Described.add_node",
             "Inherited.add_node",
             "Keyword.add_node",
             "Library.add_node",
+            "Meta.add_node",
             "Rebound.add_node",
             "Replaced.add_node",
             "Sized.add_node",

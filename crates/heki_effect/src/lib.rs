@@ -1491,8 +1491,8 @@ pub struct EffectSummary {
     /// holds, and carries no entry.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub self_attrs_held_by_constructions: BTreeMap<String, BTreeSet<String>>,
-    /// `__init__` methods only: the parameters (bit `i`: parameter `i`) whose object the method
-    /// stores, as itself, into attributes of `self` that store no code runs for, and uses for
+    /// `__init__` methods that no decorator may replace only: the parameters (bit `i`: parameter
+    /// `i`) whose object the method stores, as itself, into attributes of `self` that store no code runs for, and uses for
     /// nothing else. The instance then holds the object itself and takes nothing from it at
     /// construction.
     #[serde(default, skip_serializing_if = "no_params")]
