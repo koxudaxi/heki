@@ -1068,6 +1068,20 @@ const EXACT_STORED_TEST_USE: &str =
     "from pkg import exact_stored\n\n\nasync def test_serve():\n    exact_stored.fetch()\n";
 const EXACT_STORED_STORE: &str = "from pkg import exact_stored\n\n\ndef get_module():\n    return exact_stored\n\n\ndef test_swap():\n    get_module().fetch = lambda: None\n";
 const EXACT_STORED_KEPT: &str = "from pkg import exact_stored\n\n\ndef get_module():\n    return exact_stored\n\n\ndef test_swap():\n    assert get_module().fetch\n";
+// A method of the instance another module's global holds, which a third module binds on that
+// instance (`ProjectDecls::file_stores_through_globals`): every call of the method on the class's
+// instances may run what the store binds, while the global holds one.
+const EXACT_INST: &str = "import time\n\n\nclass Service:\n    def fetch(self):\n        time.sleep(1)\n\n\nservice = Service()\n\n\nasync def handler():\n    service.fetch()\n";
+const EXACT_INST_NONE: &str = "import time\n\n\nclass Service:\n    def fetch(self):\n        time.sleep(1)\n\n\nservice = None\n";
+const EXACT_INST_USE: &str =
+    "from pkg import exact_inst\n\n\nasync def view():\n    exact_inst.Service().fetch()\n";
+const EXACT_INST_STORE: &str =
+    "from pkg import exact_inst\n\n\ndef install():\n    exact_inst.service.fetch = lambda: None\n";
+// A store of the name through a receiver of no known class, which binds no method: the store
+// through the global is then all that changes when it comes and goes.
+const EXACT_INST_TAG: &str = "def tag(obj):\n    obj.fetch = None\n";
+const EXACT_INST_KEPT: &str =
+    "from pkg import exact_inst\n\n\ndef install():\n    assert exact_inst.service.fetch\n";
 // A class whose module star-imports another module after it: the import binds the class's name
 // again once that module defines it, and may bind it to anything while the project has no such
 // module; an instance made through the name is then of either class, or of none heki knows.
@@ -2235,8 +2249,49 @@ fn steps_exact_effects() -> Vec<Step> {
         )
         .present(&[("tests/test_exact_stored_use.py", "EFF101")]),
         Step::new(
+            "two modules call a method of the instance a global holds",
+            vec![
+                Action::Create("pkg/exact_inst.py", EXACT_INST.to_owned()),
+                Action::Create("pkg/exact_inst_use.py", EXACT_INST_USE.to_owned()),
+                Action::Create("pkg/exact_inst_patch.py", EXACT_INST_KEPT.to_owned()),
+                Action::Create("pkg/exact_inst_tag.py", EXACT_INST_TAG.to_owned()),
+            ],
+        )
+        .present(&[
+            ("pkg/exact_inst.py", "EFF101"),
+            ("pkg/exact_inst_use.py", "EFF101"),
+        ]),
+        Step::new(
+            "a third module binds the method on that instance",
+            vec![save("pkg/exact_inst_patch.py", EXACT_INST_STORE)],
+        )
+        .absent(&[
+            ("pkg/exact_inst.py", "EFF101"),
+            ("pkg/exact_inst_use.py", "EFF101"),
+        ]),
+        Step::new(
+            "the global stops holding an instance of the class",
+            vec![save("pkg/exact_inst.py", EXACT_INST_NONE)],
+        )
+        .present(&[("pkg/exact_inst_use.py", "EFF101")]),
+        Step::new(
+            "the global holds one again, and the third module stops binding the method",
+            vec![
+                save("pkg/exact_inst.py", EXACT_INST),
+                save("pkg/exact_inst_patch.py", EXACT_INST_KEPT),
+            ],
+        )
+        .present(&[
+            ("pkg/exact_inst.py", "EFF101"),
+            ("pkg/exact_inst_use.py", "EFF101"),
+        ]),
+        Step::new(
             "the test's call is removed",
             vec![
+                Action::Delete("pkg/exact_inst_tag.py"),
+                Action::Delete("pkg/exact_inst_patch.py"),
+                Action::Delete("pkg/exact_inst_use.py"),
+                Action::Delete("pkg/exact_inst.py"),
                 Action::Delete("tests/test_exact_fetch_use.py"),
                 Action::Delete("tests/test_exact_table_use.py"),
                 Action::Delete("tests/test_exact_table.py"),

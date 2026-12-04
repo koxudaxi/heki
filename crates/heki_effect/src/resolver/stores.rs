@@ -738,6 +738,7 @@ struct Foreign {
     attrs: BTreeMap<String, BTreeMap<String, ForeignStore>>,
     unnamed: BTreeSet<String>,
     untyped: BTreeSet<String>,
+    through_globals: BTreeMap<String, BTreeSet<String>>,
     untyped_past_guard: BTreeSet<String>,
     untyped_unnamed: bool,
     untyped_unnamed_past_guard: bool,
@@ -814,6 +815,7 @@ impl Foreign {
                 .collect(),
             unnamed: self.unnamed,
             untyped_attrs: self.untyped,
+            through_globals: self.through_globals,
             untyped_past_guard: self.untyped_past_guard,
             untyped_unnamed: self.untyped_unnamed,
             untyped_unnamed_past_guard: self.untyped_unnamed_past_guard,
@@ -825,6 +827,7 @@ impl Foreign {
             && out.attrs.is_empty()
             && out.unnamed.is_empty()
             && out.untyped_attrs.is_empty()
+            && out.through_globals.is_empty()
             && !out.untyped_unnamed
             && out.untyped_deleted.is_empty()
             && out.on_classes.is_empty()
@@ -3243,14 +3246,20 @@ impl<'c, 'f> Classifier<'c, 'f> {
         }
     }
 
-    /// The holder of an instance of the class `class`: a project class that is no protocol,
-    /// whose implementations need not be its subclasses.
+    /// The fqn of the global of a project module the receiver `obj` reads, which inference
+    /// types as no value: what the global holds is not known before every module's stores are
+    /// ([`StoresElsewhere::through_globals`]).
+    fn global_receiver(&self, obj: VarId) -> Option<String> {
+        let Some(Ty::Ref(fqn)) = self.types.ty(obj) else {
+            return None;
+        };
+        self.cx.project.split_module(fqn).map(|_| fqn.clone())
+    }
+
+    /// The holder of an instance of the class `class` ([`ProjectDecls::instance_store_class`]).
     fn instance(&self, class: &str) -> Option<Holder<'c>> {
         let project = self.cx.project;
-        if !project.is_project_class(class) || project.protocol(class).is_some() {
-            return None;
-        }
-        let class = project.canonical(class);
+        let class = project.instance_store_class(class)?;
         let own = class
             .strip_prefix(self.cx.module_name())
             .and_then(|rest| rest.strip_prefix('.'))
@@ -3307,7 +3316,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// what it binds when `obj` is the module itself. A receiver of no class heki knows may be
     /// an instance of any class ([`StoresElsewhere::untyped_attrs`]), also of one whose
     /// `__setattr__` rejects stores when the store gets past it
-    /// ([`StoresElsewhere::untyped_past_guard`]).
+    /// ([`StoresElsewhere::untyped_past_guard`]). One reading a global of a project module is
+    /// noted by the global too, for the classes it holds to be found later
+    /// ([`StoresElsewhere::through_globals`]).
     fn store_through(
         &self,
         out: &mut Sink<'_>,
@@ -3323,6 +3334,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
             out.foreign.untyped.insert(attr.to_owned());
             if guarded == Guard::Skipped {
                 out.foreign.untyped_past_guard.insert(attr.to_owned());
+            }
+            if let Some(global) = self.global_receiver(obj) {
+                let attrs = out.foreign.through_globals.entry(global).or_default();
+                attrs.insert(attr.to_owned());
             }
         }
         let StoredValue {
@@ -3932,6 +3947,13 @@ fn filled_by_self(shape: &FnShape<'_>, dict: VarId, own_value: &dyn Fn(VarId) ->
 pub(super) struct Elsewhere {
     globals: FxHashMap<String, StoredElsewhere>,
     attrs: FxHashMap<String, FxHashMap<String, StoredElsewhere>>,
+    /// The attributes a module binds on the instances of a class of another module, by canonical
+    /// class, with the code that sees the store ([`seen_by`]): through a receiver the module
+    /// types with the class (`client = api.Service()`, `client.fetch = fake`), or through a
+    /// global holding an instance of it (`api.service.fetch = fake`,
+    /// [`ProjectDecls::file_stores_through_globals`]). A deletion or a change in place of the
+    /// object leaves what the class binds ([`ProjectDecls::bound_on_instances`]).
+    on_instances: FxHashMap<String, FxHashMap<String, Asker>>,
     unnamed: FxHashSet<String>,
     /// The globals of other modules a test module stores into by name, or whose object it
     /// changes in place (`cfg.HANDLERS["run"] = f`), joined as [`Self::globals`] are: a store for
@@ -4068,6 +4090,11 @@ impl Elsewhere {
                 out.insert(class.clone());
             }
         }
+        out.extend(
+            changed_keys(&self.on_instances, &after.on_instances)
+                .into_iter()
+                .cloned(),
+        );
         out.extend(self.unnamed.symmetric_difference(&after.unnamed).cloned());
         out.extend(
             (self.unnamed_in_tests)
@@ -4207,6 +4234,10 @@ impl ProjectDecls {
                     let joins = out.attrs.entry(class.clone()).or_default();
                     for (attr, t) in attrs {
                         joins.entry(attr.clone()).or_default().join(t);
+                    }
+                    let on_instances = out.on_instances.entry(class.clone()).or_default();
+                    for (attr, _) in attrs.iter().filter(|(_, t)| t.binds()) {
+                        seen_by(on_instances, attr.clone(), by);
                     }
                 }
             }
@@ -4433,6 +4464,70 @@ impl ProjectDecls {
         let elsewhere = (self.recording() || self.rebound_owners.contains(class))
             && self.rebound_elsewhere_canonical(&format!("{class}.{name}"), asker);
         own || elsewhere || (!is_special_name(name) && self.unnamed_on_class(class, asker))
+    }
+
+    /// The project class, canonical, a store through an instance of the class `class` stores
+    /// into: a project class that is no protocol, whose implementations need not be its
+    /// subclasses.
+    fn instance_store_class(&self, class: &str) -> Option<String> {
+        let stores_into = self.is_project_class(class) && self.protocol(class).is_none();
+        stores_into.then(|| self.canonical(class))
+    }
+
+    /// Files the attributes modules bind through the globals of project modules
+    /// ([`StoresElsewhere::through_globals`]) under the classes of the instances the globals
+    /// hold ([`Self::global_type`]), with the code that sees each store, as a store through a
+    /// receiver typed with the class is filed ([`Elsewhere::on_instances`]). The globals' types
+    /// read the other joins of [`Self::elsewhere`], so this runs once they are in.
+    pub(super) fn file_stores_through_globals(&mut self) {
+        let mut filed: Vec<(String, String, Asker)> = Vec::new();
+        for m in self.modules.values() {
+            let Some(stores) = m.stores_elsewhere.as_deref() else {
+                continue;
+            };
+            let by = Asker::of(m.test_module);
+            for (fqn, attrs) in &stores.through_globals {
+                let fqn = self.canonical(fqn);
+                let Some(t) = (self.split_module(&fqn))
+                    .and_then(|(owner, name)| self.global_type(owner, name))
+                else {
+                    continue;
+                };
+                let instances = t.members().iter();
+                for class in instances.filter_map(|o| self.instance_store_class(&o.class)) {
+                    filed.extend(attrs.iter().map(|attr| (class.clone(), attr.clone(), by)));
+                }
+            }
+        }
+        for (class, attr, by) in filed {
+            seen_by(
+                self.elsewhere.on_instances.entry(class).or_default(),
+                attr,
+                by,
+            );
+        }
+    }
+
+    /// Whether code heki reads may bind `name` on an instance of the project class `class`
+    /// (canonical, `decl`) through a receiver of the class, for a read in the code `asker` names:
+    /// its module stores it (`self.fetch = f`, `service.fetch = f`, [`Self::attr_store`]), or
+    /// another module whose store `asker` sees does ([`Elsewhere::on_instances`]). Reading the
+    /// name on that instance finds its own binding before the class's. A special method is
+    /// looked up on the class when Python runs it (`Service()` runs the class's `__init__`).
+    pub(super) fn bound_on_instances(
+        &self,
+        class: &str,
+        decl: &ClassDecl,
+        name: &str,
+        asker: Asker,
+    ) -> bool {
+        if is_special_name(name) {
+            return false;
+        }
+        self.read(|k| note(&mut k.class_facts, class));
+        self.read(|k| note(&mut k.grown_globals, class));
+        let elsewhere = (self.elsewhere.on_instances.get(class)).and_then(|attrs| attrs.get(name));
+        self.attr_store(class, decl, name).is_some() || elsewhere.is_some_and(|by| sees(*by, asker))
     }
 
     /// Whether a module whose store the code `asker` names sees stores into the class object of

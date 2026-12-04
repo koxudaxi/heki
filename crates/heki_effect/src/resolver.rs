@@ -731,6 +731,13 @@ pub struct StoresElsewhere {
     /// instance of any class ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
+    /// Those of them it stores through a global of a project module, by the global's fqn
+    /// (`api.service.fetch = fake`, `setattr(service, "fetch", fake)` after
+    /// `from api import service`): what a global holds is decided after the stores, so the
+    /// classes of the instances it holds are found once every module's types are known
+    /// ([`ProjectDecls::file_stores_through_globals`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub through_globals: BTreeMap<String, BTreeSet<String>>,
     /// Those of them it stores past the `__setattr__` of the instance's class
     /// (`object.__setattr__(obj, "db", v)`, `vars(obj)["db"] = v`), which a frozen dataclass
     /// does not reject ([`ProjectDecls::field_holds_given`]).
@@ -4529,6 +4536,7 @@ impl ProjectDecls {
         self.forget_class_reads();
         self.setstate_called = self.modules.values().any(|m| m.calls_setstate);
         self.elsewhere = self.stores_elsewhere();
+        self.file_stores_through_globals();
         let named = (self.rebound_elsewhere.iter().chain(&self.rebound_in_tests))
             .flat_map(|fqn| fqn.match_indices('.').map(|(dot, _)| &fqn[..dot]));
         self.rebound_owners = (named.chain(self.rebound_by_store_owners()))
@@ -4801,7 +4809,9 @@ impl ProjectDecls {
     /// binds the name, or that one, binds it again: its module stores it on the class object or
     /// on `self` outside the body (`ClassDecl::rebound_attrs`), its class body binds it again
     /// or replaces the method's code ([`ModuleDecls::rebound_definitions`]), or another module
-    /// stores into it, deletes it, or replaces its code ([`Self::rebound_elsewhere`]); or the
+    /// stores into it, deletes it, or replaces its code ([`Self::rebound_elsewhere`]); or code
+    /// binds the name on an instance through a receiver typed with any class of `mro`, which
+    /// may hold the instance ([`Self::bound_on_instances`]); or the
     /// project gives a project class of `mro` other bases (`__bases__`), or its instances
     /// another class (`__class__`); or the lookup reaches a base that names only the class a
     /// type checker reads ([`Self::declared_only_base`]) before a class binding the name. For a
@@ -4831,7 +4841,11 @@ impl ProjectDecls {
                     || (elsewhere
                         && self.rebound_elsewhere_canonical(&format!("{c}.{name}.__code__"), asker))
             };
-            if (!found && rebinds_name()) || stored("__bases__") || stored("__class__") {
+            if (!found && rebinds_name())
+                || self.bound_on_instances(c, decl, name, asker)
+                || stored("__bases__")
+                || stored("__class__")
+            {
                 return true;
             }
             found |= decl.members.contains(name);

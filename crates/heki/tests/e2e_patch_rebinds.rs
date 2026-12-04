@@ -1142,6 +1142,129 @@ fn a_store_through_what_a_call_returns_binds_the_global_again() {
     }
 }
 
+/// A store binding a method's name on an instance (`api.service.fetch = fake`) makes calls of
+/// the method on the class's instances open: in the class's module or another production module
+/// for every caller, in a test for test code alone. A store through a global of another module
+/// is filed by the class of what the global holds, through the module, the name an import binds,
+/// or `setattr`. A store on the class object keeps opening the calls. A deletion, a store of
+/// another name, and a special method, which Python looks up on the class (`Slow()` runs
+/// `Slow.__init__`), leave the calls exact.
+#[test]
+fn a_store_on_an_instance_binds_the_method_again() {
+    let api = "import time\n\n\nclass Service:\n    def fetch(self):\n        time.sleep(1)\n\n\nclass Slow:\n    def __init__(self):\n        time.sleep(1)\n\n\nservice = Service()\nslow = Slow()\n\n\nasync def handler():\n    service.fetch()\n\n\nasync def build():\n    Slow()\n";
+    let views = "from pkg import api\n\n\nasync def view():\n    api.service.fetch()\n";
+    let test = "from pkg import api\n\n\nasync def test_call():\n    api.Service().fetch()\n";
+    let store = |body: &str| format!("from pkg import api\n\n\ndef install():\n    {body}\n");
+    let calls = |handler: &'static str, in_tests: &'static str| {
+        eff101(&[
+            ("pkg/api.py", 19, handler),
+            ("pkg/api.py", 23, "exact"),
+            ("pkg/views.py", 5, handler),
+            ("tests/test_api.py", 5, in_tests),
+        ])
+    };
+    let same_module = format!("{api}\n\ndef install():\n    service.fetch = lambda: None\n");
+    let same_body = format!("{api}\n\nservice.fetch = lambda: None\n");
+    let by_name =
+        "from pkg.api import service\n\n\ndef install():\n    service.fetch = lambda: None\n";
+    let cases = [
+        (
+            "instance_kept",
+            "pkg/patching.py",
+            store("pass"),
+            calls("exact", "exact"),
+        ),
+        (
+            "instance_store_production",
+            "pkg/patching.py",
+            store("api.service.fetch = lambda: None"),
+            calls("heuristic", "heuristic"),
+        ),
+        (
+            "instance_store_by_name",
+            "pkg/patching.py",
+            by_name.to_owned(),
+            calls("heuristic", "heuristic"),
+        ),
+        (
+            "instance_setattr",
+            "pkg/patching.py",
+            store("setattr(api.service, \"fetch\", lambda: None)"),
+            calls("heuristic", "heuristic"),
+        ),
+        (
+            "instance_store_local",
+            "pkg/patching.py",
+            store("s = api.Service()\n    s.fetch = lambda: None"),
+            calls("heuristic", "heuristic"),
+        ),
+        (
+            "instance_store_own_module",
+            "pkg/api.py",
+            same_module,
+            calls("heuristic", "heuristic"),
+        ),
+        (
+            "instance_store_own_body",
+            "pkg/api.py",
+            same_body,
+            calls("heuristic", "heuristic"),
+        ),
+        (
+            "instance_store_test",
+            "tests/test_store.py",
+            store("api.service.fetch = lambda: None").replace("install", "test_store"),
+            calls("exact", "heuristic"),
+        ),
+        (
+            "instance_store_test_by_name",
+            "tests/test_store.py",
+            by_name.replace("install", "test_store"),
+            calls("exact", "heuristic"),
+        ),
+        (
+            "class_object_store",
+            "pkg/patching.py",
+            store("api.Service.fetch = lambda self: None"),
+            calls("heuristic", "heuristic"),
+        ),
+        (
+            "instance_delete",
+            "pkg/patching.py",
+            store("del api.service.fetch"),
+            calls("exact", "exact"),
+        ),
+        (
+            "instance_store_other_name",
+            "pkg/patching.py",
+            store("api.service.timeout = 1"),
+            calls("exact", "exact"),
+        ),
+        (
+            "instance_store_special_method",
+            "pkg/patching.py",
+            store("api.slow.__init__ = lambda: None"),
+            calls("exact", "exact"),
+        ),
+        (
+            "instance_store_special_method_local",
+            "pkg/patching.py",
+            store("s = api.Slow()\n    s.__init__ = lambda: None"),
+            calls("exact", "exact"),
+        ),
+    ];
+    for (name, file, text, expected) in cases {
+        let mut files = vec![
+            ("pkg/api.py", api),
+            ("pkg/views.py", views),
+            ("tests/test_api.py", test),
+        ];
+        files.retain(|(f, _)| *f != file);
+        files.push((file, &text));
+        assert_eq!(found(&tests_project(name, &files)), expected, "{name}");
+    }
+}
+
 /// A project of test modules alone, whose tests report `EFF101` too.
 fn tests_project(name: &str, files: &[(&str, &str)]) -> Project {
     let p = Project::new(name);
