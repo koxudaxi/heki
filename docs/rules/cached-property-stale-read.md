@@ -25,7 +25,8 @@ on a parameter, attribute, or value whose class heki knows (as for `MUT203`),
 namespace methods that return the entry (`pop`, `setdefault`, `__getitem__`) when the function
 uses it, also on `vars(obj)`: `obj.__dict__.pop("prop", None)` alone invalidates and reads
 nothing. The object may be an instance of the read's class or of any project subclass of
-it. The read is reported when
+it whose instances the reader's code may hold: code outside test modules holds none of a test
+module's class, and test code holds any. The read is reported when
 an instance of one of those classes runs both the cached property and the method that leaves it
 stale: the first definition of each along its MRO, or one that the definitions before it call
 through `super()` without invalidating the property themselves. A method of a sibling class, or

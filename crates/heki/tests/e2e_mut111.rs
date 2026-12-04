@@ -260,6 +260,119 @@ fn mut111_follows_the_writers_an_instance_runs() {
     );
 }
 
+/// Production classes: `Model`'s writers run on a test subclass with a cached property and on a
+/// production one, `Keyed.bump` on a test subclass whose `__hash__` reads `key`.
+const PRODUCTION_FAMILY: &str = r#"from functools import cached_property
+
+
+class Model:
+    def __init__(self):
+        self.items = []
+
+    def add(self, x):
+        self.items.append(x)
+
+    def reset(self):
+        self.items = []
+
+
+class Totals(Model):
+    @cached_property
+    def total(self):
+        return sum(self.items)
+
+
+class Keyed:
+    def __init__(self):
+        self.key = 0
+
+    def bump(self):
+        self.key += 1
+"#;
+
+/// Test classes deriving from the production ones: `Counted` caches `count`, `PlainTotals`
+/// replaces `total` with a plain attribute and writes `items` itself.
+const TEST_FAMILY: &str = r#"from functools import cached_property
+
+from pkg.model import Keyed, Model, Totals
+
+
+class Counted(Model):
+    @cached_property
+    def count(self):
+        return len(self.items)
+
+
+class HashedKey(Keyed):
+    def __hash__(self):
+        return hash(self.key)
+
+
+class PlainTotals(Totals):
+    total = 0
+
+    def grow(self, x):
+        self.items.append(x)
+"#;
+
+const TEST_READS: &str = r#"from tests.fakes import Counted
+
+
+def test_count():
+    c = Counted()
+    assert c.count == 0
+    c.add(1)
+    assert c.count == 0
+"#;
+
+/// Production code holds no instance of a test module's class: a production writer is reported
+/// only for what production classes read, and its tier only from them. Test code holds both, so
+/// its writers and its reads after a production writer keep the test classes.
+#[test]
+fn production_writers_leave_out_what_test_classes_read() {
+    let p = Project::new("mut111_test_classes");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/model.py", PRODUCTION_FAMILY)
+        .write("tests/fakes.py", TEST_FAMILY)
+        .write("tests/test_counted.py", TEST_READS);
+    let diags = diagnostics(&p, &["--extend-select", "MUT101,MUT107,MUT111"]);
+    let rows: Vec<(String, u64, String, String, bool)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["rule_code"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+                d["qualname"].as_str().unwrap().to_owned(),
+                d["target"].as_str().unwrap().to_owned(),
+                d["certainty"] == "exact",
+            )
+        })
+        .collect();
+    let row = |rule: &str, line: u64, qualname: &str, target: &str, exact: bool| {
+        (rule.into(), line, qualname.into(), target.into(), exact)
+    };
+    // `Model`'s writers are reported for `Totals.total` alone, exact although `PlainTotals` reads no
+    // cached value: no production code builds a `PlainTotals`. Neither `Counted.count` nor
+    // `HashedKey.__hash__` turns a production writer into a report. `PlainTotals.grow` and the
+    // test's read of `count` after `Model.add` keep theirs.
+    assert_eq!(
+        rows,
+        vec![
+            row("MUT101", 9, "Model.add", "Totals.items->total", true),
+            row("MUT101", 12, "Model.reset", "Totals.items->total", true),
+            row(
+                "MUT101",
+                21,
+                "PlainTotals.grow",
+                "Totals.items->total",
+                false
+            ),
+            row("MUT111", 6, "test_count", "Counted.count", true),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// A subclass in another module reads the property of its base, whose writer is in the base's
 /// module, and so does a reader typed with the base.
 const BASE: &str = r#"from functools import cached_property

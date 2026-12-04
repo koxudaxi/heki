@@ -15,7 +15,8 @@ Checks methods that rebind or mutate an attribute that the `__hash__` of their i
 (directly, through a `self.helper()` call, or through the getter of a property it reads, such as
 `hash(self.key)` where the `@property` `key` reads `self.name`), when the class, one of its
 subclasses, or a base-class method it inherits without overriding changes the attribute after
-initialization. Each `self` call in the hash runs the definition the writer's class finds along
+initialization. A method of a module that is no test module is not reported for the `__hash__`
+of a subclass in a test module, which production code never builds. Each `self` call in the hash runs the definition the writer's class finds along
 its MRO, not an override in another subclass. A property that also defines a setter or deleter
 is not followed. The rule is opt-in: it runs when `select` or `extend-select` names it.
 

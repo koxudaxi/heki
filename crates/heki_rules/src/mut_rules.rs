@@ -190,6 +190,19 @@ impl<'a> ClassMethods<'a> {
     }
 }
 
+/// Whether the code `writer` is in may hold an instance of `class` (in `module`) or of a
+/// project subclass of it: the instances on which `writer`, a member of the family of `class`
+/// ([`ClassMethods::family`]), runs with what `class` defines. Production code holds no instance
+/// of a test module's class, so a report at a production writer about what a test class reads
+/// does not depend on that test class. Test code may hold any, so reports at its writers and
+/// the reads of test code after a production writer keep them.
+fn writer_holds(decls: &ProjectDecls, class: &str, module: &str, writer: &Method<'_>) -> bool {
+    let asker = kept_values::asker_of(decls, &writer.key);
+    asker == Asker::Tests
+        || decls.module(module).is_some_and(|m| !m.test_module)
+        || !decls.subclasses_of(class, asker).is_empty()
+}
+
 /// Visit every project class whose family has checked methods with its own methods, its
 /// family ([`ClassMethods::family`]), and the private methods its family's `__init__`s call on
 /// `self`.
@@ -236,8 +249,23 @@ struct StaleWrite<'m, 'a> {
     writer: &'m Method<'a>,
     attr: &'a str,
     span: Span,
-    /// The write establishes every premise of `MUT101`'s exact claim ([`kept_values`]).
+    /// The write establishes every premise of `MUT101`'s exact claim ([`kept_values`]) for the
+    /// instances the writer's code may hold.
     exact: bool,
+    /// The same for the instances test code may hold, which may be of test classes too: the
+    /// tier of a read in test code after a production writer.
+    exact_in_tests: bool,
+}
+
+impl StaleWrite<'_, '_> {
+    /// Whether the write establishes the exact claim for the instances the code `asker` names
+    /// may hold. Production code reaches no write of a test module's method.
+    fn exact_for(&self, asker: Asker) -> bool {
+        match asker {
+            Asker::Tests => self.exact_in_tests,
+            Asker::Production => self.exact,
+        }
+    }
 }
 
 /// The writes of `family` that leave a `@cached_property` of the class (`methods`) stale, in
@@ -363,14 +391,24 @@ fn stale_writes<'m, 'a>(
                     let calls = calls.get_or_init(|| kept_values::calls_by_span(index, m));
                     kept_values::KeptAfterWrites::of(index, calls, &flows[fi], p_name)
                 });
-                let exact =
-                    kept_values::established(index, decls, kb, &m.key, p_name, attr, write, kept);
+                let established = |asker| {
+                    kept_values::established(
+                        index, decls, kb, &m.key, p_name, attr, write, kept, asker,
+                    )
+                };
+                let asker = kept_values::asker_of(decls, &m.key);
+                let exact = established(asker);
+                let exact_in_tests = match asker {
+                    Asker::Tests => exact,
+                    Asker::Production => established(Asker::Tests),
+                };
                 found(StaleWrite {
                     prop: p,
                     writer: m,
                     attr,
                     span: write.span,
                     exact,
+                    exact_in_tests,
                 });
             }
         }
@@ -416,6 +454,7 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 // per property name.
                 if let Some(Checked { unit, .. }) = w.writer.checked
                     && reported
+                    && writer_holds(cx.decls, class, &w.prop.key.module, w.writer)
                     && seen.insert((w.writer.key.clone(), w.attr, w.prop.name().to_owned()))
                 {
                     let p_name = w.prop.name();
@@ -466,6 +505,9 @@ pub struct StaleWriteKey {
     pub running: BTreeSet<String>,
     /// The write's `MUT101` report is exact (a reader's `MUT111` tier reads it).
     pub exact: bool,
+    /// The write is exact for the instances test code may hold (the tier of a reader in test
+    /// code).
+    pub exact_in_tests: bool,
 }
 
 /// The writes `MUT101` finds in the methods of the files `wanted` admits, by file, whatever is
@@ -507,8 +549,10 @@ pub fn stale_writes_by_file(
                             decls,
                             &w.writer.key,
                             w.prop.name(),
+                            Asker::Tests,
                         ),
                         exact: w.exact,
+                        exact_in_tests: w.exact_in_tests,
                     });
             },
         );
@@ -6147,11 +6191,15 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
             // `__init_subclass__` / `__class_getitem__` are implicit class methods: they set
             // class attributes, not those of an instance.
             // Only checked methods are reported.
+            let class = (h.key.qualname.rsplit_once('.'))
+                .map(|(owner, _)| format!("{}.{owner}", h.key.module))
+                .unwrap_or_default();
             let writers = family
                 .iter()
                 .filter_map(|m| Some((m, m.checked?)))
                 .filter(|(m, _)| {
-                    !IMPLICIT_CLASS_METHODS.contains(&m.name())
+                    writer_holds(cx.decls, &class, &h.key.module, m)
+                        && !IMPLICIT_CLASS_METHODS.contains(&m.name())
                         && m.name() != "__hash__"
                         && !filter1_init(m, init_called)
                         && !init_helpers.contains(&m.key)

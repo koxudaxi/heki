@@ -1247,6 +1247,9 @@ const KEPT_HOLDER: &str = "from functools import cached_property\n\nfrom pkg.kep
 const KEPT_HOLDER_SIZE: &str = "from functools import cached_property\n\nfrom pkg.kept_base import Base\nfrom pkg.kept_drop import cleanup\n\n\nclass Holder(Base):\n    def __init__(self, raw: dict[str, str], flag: bool) -> None:\n        self.raw = raw\n        self.flag = flag\n\n    @cached_property\n    def features(self) -> str:\n        return self._key()\n\n    @cached_property\n    def size(self) -> int:\n        return len(self.raw)\n\n    def replace(self, raw: dict[str, str]) -> None:\n        self.raw = raw\n        self.after()\n        cleanup(self)\n";
 const KEPT_SUB: &str = "from pkg.kept_holder import Holder\n\n\nclass Sub(Holder):\n    def extra(self) -> int:\n        return 1\n";
 const KEPT_SUB_PLAIN: &str = "from pkg.kept_holder import Holder\n\n\nclass Sub(Holder):\n    @property\n    def features(self) -> str:\n        return \"plain\"\n";
+const KEPT_FAKES: &str = "from pkg.kept_holder import Holder\n\n\nclass FakeHolder(Holder):\n    def extra(self) -> int:\n        return 1\n";
+const KEPT_FAKES_PLAIN: &str = "from pkg.kept_holder import Holder\n\n\nclass FakeHolder(Holder):\n    @property\n    def features(self) -> str:\n        return \"plain\"\n";
+const KEPT_FAKES_SIZE: &str = "from functools import cached_property\n\nfrom pkg.kept_holder import Holder\n\n\nclass FakeHolder(Holder):\n    @cached_property\n    def size(self) -> int:\n        return len(self.raw)\n";
 const KEPT_LAZY: &str = "import functools\n\n\nclass Lazy:\n    def __init__(self, raw: dict[str, str]) -> None:\n        self.raw = raw\n\n    @functools.cached_property\n    def loaded(self) -> bool:\n        self.raw = {\"k\": \"v\"}\n        return True\n\n    @functools.cached_property\n    def features(self) -> str:\n        if self.loaded:\n            return self.raw.get(\"k\", \"\")\n        return self.raw.get(\"k\", \"\")\n";
 const KEPT_FORGET: &str = "def forget(obj) -> None:\n    return None\n";
 const KEPT_FORGET_DELETING: &str = "def forget(obj) -> None:\n    del obj.loaded\n";
@@ -1852,7 +1855,8 @@ impl Step {
 /// starts invalidating, a function of another file called after the write that starts removing
 /// the kept value (`KeptFacts::removes_kept`), a subclass that defines the name as a plain
 /// property (the cached property is no longer the first definition along its MRO), a function
-/// of another file called after the write that stores the property's name on its argument, or a
+/// of another file called after the write that stores the property's name on its argument (a
+/// subclass in a test module counts for neither: production code builds none), or a
 /// name that a property defined later in another file comes to have (the stores a summary keeps
 /// are those of names of property getters: `DeclKeys::property_names`), and a function anywhere
 /// in the project that removes the value of a lazy setup's cached property by name
@@ -1914,6 +1918,23 @@ fn steps_kept_values() -> Vec<Step> {
         Step::new(
             "the subclass is as before",
             vec![save("pkg/kept_sub.py", KEPT_SUB)],
+        )
+        .present(BOTH),
+        Step::new(
+            "a test module's subclass defines the name as a plain property: production code \
+             builds no test class, so the holder's report keeps its tier",
+            vec![save("tests/kept_fakes.py", KEPT_FAKES_PLAIN)],
+        )
+        .present(BOTH),
+        Step::new(
+            "the test module's subclass caches another property that reads the written \
+             attribute instead: the production writer is not reported for it",
+            vec![save("tests/kept_fakes.py", KEPT_FAKES_SIZE)],
+        )
+        .present(BOTH),
+        Step::new(
+            "the test module's subclass defines neither",
+            vec![save("tests/kept_fakes.py", KEPT_FAKES)],
         )
         .present(BOTH),
         Step::new(

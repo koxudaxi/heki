@@ -3,7 +3,8 @@
 //!
 //! A read is a typed read site in the function's own body (`self.prop`, `obj.prop`,
 //! `getattr(obj, "prop")`, `obj.__dict__["prop"]`). The object may be an instance of the read's
-//! class or of any project subclass of it. A stale write reaches the read when an instance of one
+//! class or of any project subclass of it whose instances the reader's code may hold (production
+//! code holds none of a test module's class). A stale write reaches the read when an instance of one
 //! such class runs both the cached property and the writing method: the first definition of each
 //! along its MRO, or one that the definitions before it reach through `super()` without
 //! invalidating the property themselves. A property getter or a helper that reads the property is
@@ -26,6 +27,9 @@ struct CachedRead<'a> {
     unit: &'a ModuleUnit<'a>,
     reader: &'a FuncKey,
     site: &'a TypedFieldReadSite,
+    /// The code the reader is in: the subclasses whose instances it may hold, and the tier of
+    /// the writes it reads after ([`StaleWrite::exact_for`]).
+    asker: Asker,
     /// `(class, getter)`: the read's class and its project subclasses whose instances run a
     /// `@cached_property` getter for the attribute.
     props: Vec<(String, FuncKey)>,
@@ -87,14 +91,15 @@ impl Lineage {
     }
 }
 
-/// The project classes (the writer's own and its project subclasses) an instance of which runs
-/// `writer` and can have the cached property `prop` left stale by it (see
-/// [`Lineage::runs_stale`]).
+/// The project classes (the writer's own and its project subclasses whose instances the code
+/// `asker` names may hold) an instance of which runs `writer` and can have the cached property
+/// `prop` left stale by it (see [`Lineage::runs_stale`]).
 pub(super) fn classes_running(
     index: &ProjectIndex,
     decls: &ProjectDecls,
     writer: &FuncKey,
     prop: &str,
+    asker: Asker,
 ) -> BTreeSet<String> {
     let class = writer
         .qualname
@@ -102,9 +107,7 @@ pub(super) fn classes_running(
         .map(|(owner, _)| format!("{}.{owner}", writer.module));
     class
         .into_iter()
-        .flat_map(|class| {
-            std::iter::once(class.clone()).chain(decls.subclasses_of(&class, Asker::Tests))
-        })
+        .flat_map(|class| std::iter::once(class.clone()).chain(decls.subclasses_of(&class, asker)))
         .filter(|c| Lineage::of(decls, c).runs_stale(index, writer, prop))
         .collect()
 }
@@ -139,12 +142,14 @@ impl<'a> CachedReads<'a> {
                     })
             });
         for (unit, reader, site) in sites {
-            let props = out.cached_properties(cx, &site.class_qualname, &site.attr);
+            let asker = Asker::of(unit.input.test_module);
+            let props = out.cached_properties(cx, &site.class_qualname, &site.attr, asker);
             if !props.is_empty() {
                 out.reads.push(CachedRead {
                     unit,
                     reader,
                     site,
+                    asker,
                     props,
                 });
             }
@@ -152,18 +157,17 @@ impl<'a> CachedReads<'a> {
         out
     }
 
-    /// The `@cached_property` getters an instance of `class` or of a project subclass of it runs
-    /// for the attribute `attr`, with that class.
+    /// The `@cached_property` getters an instance of `class` or of a project subclass of it whose
+    /// instances the code `asker` names may hold runs for the attribute `attr`, with that class.
     fn cached_properties(
         &mut self,
         cx: &CheckContext<'_>,
         class: &str,
         attr: &str,
+        asker: Asker,
     ) -> Vec<(String, FuncKey)> {
         let mut out = Vec::new();
-        for c in
-            std::iter::once(class.to_owned()).chain(cx.decls.subclasses_of(class, Asker::Tests))
-        {
+        for c in std::iter::once(class.to_owned()).chain(cx.decls.subclasses_of(class, asker)) {
             let lineage = self
                 .lineages
                 .entry(c.clone())
@@ -181,7 +185,7 @@ impl<'a> CachedReads<'a> {
     }
 
     /// `MUT111`'s exact claim about `read`: every class the read object may be (the read's
-    /// class and each project subclass, R2) gets the property from a `@cached_property` getter
+    /// class and each project subclass the reader's code may hold, R2) gets the property from a `@cached_property` getter
     /// and runs a write of it whose `MUT101` report is exact.
     fn exact_read(
         &self,
@@ -191,14 +195,15 @@ impl<'a> CachedReads<'a> {
     ) -> bool {
         let class = &read.site.class_qualname;
         std::iter::once(class.clone())
-            .chain(cx.decls.subclasses_of(class, Asker::Tests))
+            .chain(cx.decls.subclasses_of(class, read.asker))
             .all(|c| {
                 let Some((_, getter)) = read.props.iter().find(|(pc, _)| *pc == c) else {
                     return false;
                 };
                 let lineage = &self.lineages[&c];
                 stale.get(getter).into_iter().flatten().any(|w| {
-                    w.exact && lineage.runs_stale(cx.index, &w.writer.key, &read.site.attr)
+                    w.exact_for(read.asker)
+                        && lineage.runs_stale(cx.index, &w.writer.key, &read.site.attr)
                 })
             })
     }
@@ -267,11 +272,12 @@ impl<'a> CachedReads<'a> {
         for ((reader, attr), (span, unit, writes)) in found {
             // The write named is one on the read's own class when there is one, an exact one
             // first among those.
+            let asker = Asker::of(unit.input.test_module);
             let &(_, named) = writes
                 .values()
-                .min_by_key(|(foreign, w)| (*foreign, !w.exact))
+                .min_by_key(|(foreign, w)| (*foreign, !w.exact_for(asker)))
                 .expect("a read is recorded only with a stale write");
-            let exact = named.exact && exact_reads.contains(&(reader, attr, span));
+            let exact = named.exact_for(asker) && exact_reads.contains(&(reader, attr, span));
             let writer = &named.writer.key.qualname;
             let class_qualname = cx
                 .index
