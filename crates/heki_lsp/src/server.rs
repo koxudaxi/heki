@@ -43,14 +43,14 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tower_lsp::jsonrpc::{Request, Result as RpcResult};
 use tower_lsp::lsp_types::{
-    CodeActionKind, CodeActionOptions, CodeActionOrCommand, CodeActionParams,
-    CodeActionProviderCapability, CodeActionResponse, DidChangeTextDocumentParams,
-    DidChangeWatchedFilesParams, DidChangeWatchedFilesRegistrationOptions,
-    DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    DidSaveTextDocumentParams, FileChangeType, FileEvent, FileSystemWatcher, GlobPattern,
-    InitializeParams, InitializeResult, InitializedParams, MessageType, OneOf, Registration,
-    SaveOptions, ServerCapabilities, ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, Unregistration, Url, WorkspaceFolder,
+    CodeActionOptions, CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability,
+    CodeActionResponse, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
+    DidChangeWatchedFilesRegistrationOptions, DidChangeWorkspaceFoldersParams,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
+    FileChangeType, FileEvent, FileSystemWatcher, GlobPattern, InitializeParams, InitializeResult,
+    InitializedParams, MessageType, OneOf, Registration, SaveOptions, ServerCapabilities,
+    ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, Unregistration, Url, WorkspaceFolder,
     WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
 use tower_lsp::{Client, LanguageServer, LspService, Server};
@@ -1099,10 +1099,7 @@ impl LanguageServer for Backend {
                 }),
                 code_action_provider: Some(CodeActionProviderCapability::Options(
                     CodeActionOptions {
-                        code_action_kinds: Some(vec![
-                            CodeActionKind::QUICKFIX,
-                            CodeActionKind::new(convert::REWRITE_KIND),
-                        ]),
+                        code_action_kinds: Some(convert::OFFERED_KINDS.to_vec()),
                         ..Default::default()
                     },
                 )),
@@ -1273,6 +1270,10 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return Ok(None);
         };
+        let only = params.context.only;
+        if !convert::RequestedKinds(only.as_deref()).any_offered() {
+            return Ok(Some(Vec::new()));
+        }
         let (text, uri, version, hits, texts, lint) = {
             let st = lock(&self.state);
             let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
@@ -1329,13 +1330,11 @@ impl LanguageServer for Backend {
                 lines: LineIndex::from_source(&text),
                 text,
             };
-            let lsp: Vec<_> = hits
-                .iter()
-                .map(|d| convert::diagnostic(d, &own, &run))
-                .collect();
+            let lsp = |d: &Diagnostic| convert::diagnostic(d, &own, &run);
             let target = convert::EditTarget { uri: &uri, version };
             let refs: Vec<_> = hits.iter().collect();
-            convert::code_actions(&target, &own.text, &own.lines, &refs, &lsp, &lint)
+            let kinds = convert::RequestedKinds(only.as_deref());
+            convert::code_actions(&target, &own.text, &own.lines, &refs, &lsp, &lint, &kinds)
         })
         .await
         .unwrap_or_default();
