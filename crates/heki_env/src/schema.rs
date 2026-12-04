@@ -97,11 +97,12 @@ pub(crate) fn tables() -> &'static [Table] {
 /// The schema of a group written as a table, whatever its name.
 const GROUP_TABLE: &str = "groups.*";
 
-/// The table at `path`: `groups.<name>` is a group's table ([`GROUP_TABLE`]).
+/// The table at `path`: `groups.<name>` is a group's table ([`GROUP_TABLE`]). The selector
+/// tables of a list are read with the list.
 fn table(path: &str) -> Option<&'static Table> {
     let find = |path: &str| tables().iter().find(|t| t.path == path);
     find(path).or_else(|| match path.split_once('.') {
-        Some(("groups", _)) => find(GROUP_TABLE),
+        Some(("groups", name)) if !name.contains('.') => find(GROUP_TABLE),
         _ => None,
     })
 }
@@ -453,6 +454,10 @@ fn unknown_key(path: &str, t: &dyn TableLike) -> Option<UnknownKey> {
                     .flat_map(|inner| inner.iter().map(|(k, _)| k.to_owned()))
                     .collect(),
             });
+        }
+        // A group written as a list holds entries, its tables selector tables.
+        if path == "groups" && item.is_array() {
+            continue;
         }
         let below = child(path, k);
         if let Some(found) = table_items(item)

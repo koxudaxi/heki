@@ -176,6 +176,10 @@ write-universe = ["Ticket.flag", "Part.flag", "Holder.flag"]
 const STDOUT_USE: &str =
     "import sys\n\n\nasync def emit(text: str) -> None:\n    sys.stdout.write(text)\n";
 const STDOUT_TEE: &str = "import sys\n\n\nclass Tee:\n    def write(self, text: str) -> int:\n        return 0\n\n\nsys.stdout = Tee()\n";
+// A coroutine calls a method of its declared parameter's class only past an `isinstance` test of
+// that class: the call cannot run the method.
+const TESTED_SVC: &str = "import requests\n\n\nclass Svc:\n    def fetch(self) -> None:\n        requests.get(\"https://example.com\")\n";
+const TESTED_USE: &str = "from pkg.tested_svc import Svc\n\n\nasync def handle(s: Svc) -> None:\n    if isinstance(s, Svc):\n        return\n    s.fetch()\n";
 const LOW: &str = "import requests\n\n\ndef fetch(url):\n    return url\n";
 const LOW_BLOCKING: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
 const MID: &str = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
@@ -547,6 +551,9 @@ const ENDS_LONGER: &str =
     "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}, {}\n";
 const ENDS_USER: &str =
     "from pkg.ends import ends\n\n\ndef last_but_one(key):\n    ends(key)[-2].pop(key)\n";
+// `MUT114` through a constant slice: a wrapper returns the first item of the last two elements of
+// that tuple, the cached value while the tuple has two elements.
+const ENDS_SLICED: &str = "from pkg.ends import ends\n\n\ndef last_two_first(key):\n    return ends(key)[-2:][0]\n\n\ndef use(key):\n    last_two_first(key).pop(key)\n";
 // `MUT114`: a method in another module that fills a memo of its own hands out what the memo
 // keeps (`EffectSummary::result_cache`), then a copy of it.
 const MEMO_STORE: &str = "class Store:\n    def __init__(self):\n        self._cache = {}\n\n    def entry(self, key) -> dict:\n        if key not in self._cache:\n            self._cache[key] = {\"key\": key}\n        return self._cache[key]\n";
@@ -1494,6 +1501,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/pair_user.py", PAIR_USER),
         ("pkg/ends.py", ENDS_LONGER),
         ("pkg/ends_user.py", ENDS_USER),
+        ("pkg/ends_sliced.py", ENDS_SLICED),
         ("pkg/fields.py", FIELDS),
         ("pkg/fields_user.py", FIELDS_USER),
         ("pkg/memo_store.py", MEMO_STORE),
@@ -2472,6 +2480,7 @@ fn steps_declared_types() -> Vec<Step> {
     const SERVED_HEURISTIC: &[(&str, &str)] = &[("pkg/served_use.py", "EFF101 [heuristic]")];
     const MADE: &[(&str, &str)] = &[("pkg/made_use.py", "EFF101")];
     const WRITTEN: &[(&str, &str)] = &[("pkg/stdout_use.py", "EFF101")];
+    const TESTED: &[(&str, &str)] = &[("pkg/tested_use.py", "EFF101")];
     vec![
         Step::new(
             "a coroutine writes to the standard output the stub declares a text stream",
@@ -2488,6 +2497,22 @@ fn steps_declared_types() -> Vec<Step> {
             vec![Action::Delete("pkg/stdout_tee.py")],
         )
         .present(WRITTEN),
+        Step::new(
+            "a coroutine calls its declared parameter's method past an `isinstance` test of the class",
+            vec![
+                Action::Create("pkg/tested_svc.py", TESTED_SVC.to_owned()),
+                Action::Create("pkg/tested_use.py", TESTED_USE.to_owned()),
+            ],
+        )
+        .absent(TESTED),
+        Step::new(
+            "the test is negated, so the call runs on the declared class",
+            vec![save(
+                "pkg/tested_use.py",
+                &TESTED_USE.replace("if isinstance", "if not isinstance"),
+            )],
+        )
+        .present(TESTED),
         Step::new(
             "an attribute typed by the class's type parameter holds the waiting class",
             vec![
@@ -4213,6 +4238,89 @@ fn steps_exempt_decorators_boundaries() -> Vec<Step> {
                 Action::Delete("pkg/xb_use.py"),
                 Action::Delete("pkg/xb_nap.py"),
                 Action::Delete("pkg/xb_ops.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
+const SEL_BASE: &str = "class SelBase:\n    def __init__(self) -> None:\n        self.kept = 0\n";
+const SEL_SUB: &str = "from pkg.sel_base import SelBase\n\n\nclass SelSub(SelBase):\n    def __init__(self) -> None:\n        super().__init__()\n        self.extra = 0\n";
+const SEL_DEC: &str = "from functools import cached_property\n\nfrom pkg.sel_reg import register\n\n\n@register\nclass Decorated:\n    @cached_property\n    def size(self) -> int:\n        return 0\n";
+
+/// The selector tables of a contract's class lists follow the project: a subclass in a new file
+/// joins a `subclasses-of` table, a class in the module of an `exclude` table stays out, a class
+/// decorator a `decorated-with` table names counts while the class carries it, and a class
+/// whose base stops being `typing.Protocol` leaves a `subclasses-of = ["typing.Protocol"]`
+/// table.
+fn steps_selector_tables() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"selected\"\ntargets = [\"SelBase.kept\"]\nunlisted-attributes = \"inventory\"\nuniverse = [{{ modules = [\"pkg.sel_*\"], subclasses-of = [\"pkg.sel_base.SelBase\"], exclude = [{{ modules = [\"pkg.sel_skip\"] }}] }}, {{ modules = [\"pkg.sel_proto\"], subclasses-of = [\"typing.Protocol\"] }}]\nforbid-cached-property-on = [{{ decorated-with = [\"pkg.sel_reg.register\"] }}]\n"
+    );
+    let protocol = |base: &str| {
+        format!("from typing import Protocol\n\n\nclass Shape{base}:\n    slot: int\n")
+    };
+    vec![
+        Step::new(
+            "the contract selects the classes of a base by tables",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/sel_base.py", SEL_BASE.to_owned()),
+                Action::Create(
+                    "pkg/sel_reg.py",
+                    "def register(cls):\n    return cls\n".to_owned(),
+                ),
+            ],
+        )
+        .absent(&[("pkg/sel_base.py", "MUT201")]),
+        Step::new(
+            "a subclass in a new file joins the universe",
+            vec![Action::Create("pkg/sel_sub.py", SEL_SUB.to_owned())],
+        )
+        .present(&[("pkg/sel_sub.py", "MUT201")]),
+        Step::new(
+            "a subclass in the excluded module stays out",
+            vec![Action::Create(
+                "pkg/sel_skip.py",
+                SEL_SUB.replace("SelSub", "SelSkip"),
+            )],
+        )
+        .present(&[("pkg/sel_sub.py", "MUT201")])
+        .absent(&[("pkg/sel_skip.py", "MUT201")]),
+        Step::new(
+            "a class carrying the decorator gains a cached property",
+            vec![Action::Create("pkg/sel_dec.py", SEL_DEC.to_owned())],
+        )
+        .present(&[("pkg/sel_dec.py", "MUT201")]),
+        Step::new(
+            "the class loses the decorator",
+            vec![save("pkg/sel_dec.py", &SEL_DEC.replace("@register\n", ""))],
+        )
+        .absent(&[("pkg/sel_dec.py", "MUT201")]),
+        Step::new(
+            "the class carries the decorator again",
+            vec![save("pkg/sel_dec.py", SEL_DEC)],
+        )
+        .present(&[("pkg/sel_dec.py", "MUT201")]),
+        Step::new(
+            "a protocol declares an attribute",
+            vec![Action::Create("pkg/sel_proto.py", protocol("(Protocol)"))],
+        )
+        .present(&[("pkg/sel_proto.py", "MUT201")]),
+        Step::new(
+            "its base stops being `typing.Protocol`",
+            vec![save("pkg/sel_proto.py", &protocol(""))],
+        )
+        .absent(&[("pkg/sel_proto.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/sel_proto.py"),
+                Action::Delete("pkg/sel_dec.py"),
+                Action::Delete("pkg/sel_skip.py"),
+                Action::Delete("pkg/sel_sub.py"),
+                Action::Delete("pkg/sel_reg.py"),
+                Action::Delete("pkg/sel_base.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),
@@ -7714,12 +7822,12 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             "a tuple in another module loses its last element, so `[-2]` reads the cached value",
             vec![save("pkg/ends.py", ENDS)],
         )
-        .present(&[("pkg/ends_user.py", "MUT114")]),
+        .present(&[("pkg/ends_user.py", "MUT114"), ("pkg/ends_sliced.py", "MUT114")]),
         Step::new(
             "the tuple gets its last element back",
             vec![save("pkg/ends.py", ENDS_LONGER)],
         )
-        .absent(&[("pkg/ends_user.py", "MUT114")]),
+        .absent(&[("pkg/ends_user.py", "MUT114"), ("pkg/ends_sliced.py", "MUT114")]),
         Step::new(
             "a helper in another module stops calling the invalidator",
             vec![save("pkg/announce.py", ANNOUNCE_SILENT)],
@@ -12074,6 +12182,7 @@ sessions!(editing, Session::start, {
     private_names: steps_private_names,
     exempt_decorators: steps_exempt_decorators,
     exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
+    selector_tables: steps_selector_tables,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_extensions: steps_contract_extensions,

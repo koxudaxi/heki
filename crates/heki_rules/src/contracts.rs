@@ -24,7 +24,7 @@ use heki_effect::{
     BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
-use heki_env::{HekiConfig, LambdaScope, flags};
+use heki_env::{ClassEntry, HekiConfig, LambdaScope, flags};
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1028,11 +1028,12 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         out: &mut Vec<ConfiguredName<'c>>,
         kind: &'static str,
         contract: &'c str,
-        lists: &[(&'static str, &'c [String])],
+        lists: &[(&'static str, Vec<&'c str>)],
     ) {
-        for &(key, texts) in lists {
-            for text in texts {
-                let base = split_item(text).map_or(text.as_str(), |(base, _)| base);
+        for (key, texts) in lists {
+            let key = *key;
+            for &text in texts {
+                let base = split_item(text).map_or(text, |(base, _)| base);
                 let base = base.strip_suffix(ITEMS_ATTR).unwrap_or(base);
                 let base = split_arguments(base, key).map_or(base, |(name, _)| name);
                 let holder = split_last_dot(base).map(|(holder, _)| holder);
@@ -1050,53 +1051,63 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             }
         }
     }
+    fn texts(entries: &[String]) -> Vec<&str> {
+        entries.iter().map(String::as_str).collect()
+    }
+    // A selector table gives no single name.
+    fn patterns(entries: &[ClassEntry]) -> Vec<&str> {
+        (entries.iter())
+            .filter(|e| matches!(e, ClassEntry::Pattern(_)))
+            .map(ClassEntry::text)
+            .collect()
+    }
     let mut out = Vec::new();
     for r in &config.write_owners {
         let lists = [
-            ("targets", &r.targets[..]),
-            ("allowed-writers", &r.allowed_writers[..]),
-            ("forbidden-writers", &r.forbidden_writers[..]),
+            ("targets", texts(&r.targets)),
+            ("allowed-writers", texts(&r.allowed_writers)),
+            ("forbidden-writers", texts(&r.forbidden_writers)),
             (
                 "forbid-cached-property-on",
-                &r.forbid_cached_property_on[..],
+                patterns(&r.forbid_cached_property_on),
             ),
-            ("exempt-methods", &r.exempt_methods[..]),
-            ("allowed-protocols", &r.allowed_protocols[..]),
-            ("universe", &r.universe[..]),
+            ("exempt-methods", texts(&r.exempt_methods)),
+            ("allowed-protocols", patterns(&r.allowed_protocols)),
+            ("universe", patterns(&r.universe)),
         ];
         add(&mut out, "write-owners", &r.name, &lists);
     }
     for r in &config.read_owners {
         let lists = [
-            ("targets", &r.targets[..]),
-            ("allowed-readers", &r.allowed_readers[..]),
-            ("forbidden-readers", &r.forbidden_readers[..]),
-            ("exempt-methods", &r.exempt_methods[..]),
-            ("allowed-protocols", &r.allowed_protocols[..]),
+            ("targets", texts(&r.targets)),
+            ("allowed-readers", texts(&r.allowed_readers)),
+            ("forbidden-readers", texts(&r.forbidden_readers)),
+            ("exempt-methods", texts(&r.exempt_methods)),
+            ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "read-owners", &r.name, &lists);
     }
     for r in &config.call_owners {
         let lists = [
-            ("targets", &r.targets[..]),
-            ("allowed-callers", &r.allowed_callers[..]),
-            ("forbidden-callers", &r.forbidden_callers[..]),
-            ("exempt-methods", &r.exempt_methods[..]),
-            ("allowed-protocols", &r.allowed_protocols[..]),
+            ("targets", texts(&r.targets)),
+            ("allowed-callers", texts(&r.allowed_callers)),
+            ("forbidden-callers", texts(&r.forbidden_callers)),
+            ("exempt-methods", texts(&r.exempt_methods)),
+            ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "call-owners", &r.name, &lists);
     }
     for r in &config.effect_boundaries {
         let lists = [
-            ("scopes", &r.scopes[..]),
-            ("write-targets", &r.write_targets[..]),
-            ("read-targets", &r.read_targets[..]),
-            ("call-targets", &r.call_targets[..]),
-            ("allow-writes", &r.allow_writes[..]),
-            ("write-universe", &r.write_universe[..]),
-            ("allow-reads", &r.allow_reads[..]),
-            ("read-universe", &r.read_universe[..]),
-            ("allowed-callees", &r.allowed_callees[..]),
+            ("scopes", texts(&r.scopes)),
+            ("write-targets", texts(&r.write_targets)),
+            ("read-targets", texts(&r.read_targets)),
+            ("call-targets", texts(&r.call_targets)),
+            ("allow-writes", texts(&r.allow_writes)),
+            ("write-universe", texts(&r.write_universe)),
+            ("allow-reads", texts(&r.allow_reads)),
+            ("read-universe", texts(&r.read_universe)),
+            ("allowed-callees", texts(&r.allowed_callees)),
         ];
         add(&mut out, "effect-boundaries", &r.name, &lists);
     }
@@ -1105,14 +1116,14 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             &mut out,
             "readonly-returns",
             &r.name,
-            &[("producers", &r.producers[..])],
+            &[("producers", texts(&r.producers))],
         );
     }
     for r in &config.invalidation {
         let lists = [
-            ("targets", &r.targets[..]),
-            ("invalidators", &r.invalidators[..]),
-            ("exempt-writers", &r.exempt_writers[..]),
+            ("targets", texts(&r.targets)),
+            ("invalidators", texts(&r.invalidators)),
+            ("exempt-writers", texts(&r.exempt_writers)),
         ];
         add(&mut out, "invalidation", &r.name, &lists);
     }

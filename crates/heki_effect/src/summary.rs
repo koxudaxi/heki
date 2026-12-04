@@ -2451,12 +2451,14 @@ impl<'a> Extractor<'a> {
     /// [`Self::val`] in block `bb`.
     ///
     /// A check narrows the value, so a variable whose own class is already within the narrowed
-    /// ones keeps it (a copy of the value typed `a: A = x`), as `Engine::need` does.
+    /// ones keeps it (a copy of the value typed `a: A = x`), and one the checks leave of unknown
+    /// class has none, as `Engine::need` does.
     fn val_in(&self, bb: BlockId, var: VarId) -> Option<&Val> {
         let own = self.types.get(&var);
         match (self.narrowed.get(bb, var), own) {
-            (Some(narrowed), Some(own)) if own.within(narrowed) => Some(own),
-            (Some(narrowed), _) => Some(narrowed),
+            (Some(None), _) => None,
+            (Some(Some(narrowed)), Some(own)) if own.within(narrowed) => Some(own),
+            (Some(Some(narrowed)), _) => Some(narrowed),
             (None, own) => own,
         }
     }

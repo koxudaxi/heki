@@ -10,7 +10,7 @@
 
 use crate::{Callee, ModuleDecls, SharedChain};
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
-use heki_ir::{DictEntry, Inst, InstKind, IrFunction, PhiNode, Terminator, VarId};
+use heki_ir::{ConstLiteral, DictEntry, Inst, InstKind, IrFunction, PhiNode, Terminator, VarId};
 use heki_kb::{CopyDepth, EffectiveEcosystemKb};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -1586,8 +1586,9 @@ impl ItemPath {
 
 /// The positions a value is read at, outermost first (`pair[1][0]` and `_, (x, _) = pair` read
 /// `pair` at `[1][0]`), with how each level reads: target unpacking or a constant subscript,
-/// whether the index counts from the end (`pair[-1]`, the targets after a starred one), and
-/// whether it is computed at run time (`pair[i]`, an iteration, an item of a slice).
+/// whether the index counts from the end (`pair[-1]`, the targets after a starred one), whether
+/// it is computed at run time (`pair[i]`, an iteration, an item of a slice whose bounds are not
+/// constants), and the constant slice it reads an item of (`pair[1:][0]`).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -1605,6 +1606,77 @@ pub struct Projection {
     /// return: [`Projection::cut_at_computed`] ends a read there before it is kept.
     #[serde(default)]
     computed: u8,
+    /// Per level: the constant slice whose item the level reads; its index is then a position
+    /// of the slice, which the tuple's length turns into one of the tuple.
+    #[serde(default)]
+    slices: [Option<ConstSlice>; MAX_ITEM_DEPTH],
+}
+
+/// A slice whose bounds and step are integer constants or left out (`t[1:]`, `t[-2:]`,
+/// `t[::-1]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ConstSlice {
+    start: Option<i32>,
+    stop: Option<i32>,
+    step: i32,
+}
+
+impl ConstSlice {
+    /// The slice the index of a `SubscriptLoad` with `is_slice` is, when each of its bounds and
+    /// its step is an integer constant or left out (a step of zero raises).
+    pub fn of(shape: &FnShape<'_>, index: VarId) -> Option<Self> {
+        // A slice passes the tuple of its three bounds (`None` where one is left out).
+        let parts: [VarId; 3] = shape.inst(index)?.kind.operands().try_into().ok()?;
+        let bound = |v: VarId| -> Option<Option<i32>> {
+            let v = shape.copy_root(v);
+            if let Some(InstKind::Const {
+                literal: ConstLiteral::None,
+                ..
+            }) = shape.inst(v).map(|i| &i.kind)
+            {
+                return Some(None);
+            }
+            i32::try_from(shape.int_const(v)?).ok().map(Some)
+        };
+        let [start, stop, step] = parts.map(bound);
+        let step = step?.unwrap_or(1);
+        (step != 0).then_some(Self {
+            start: start?,
+            stop: stop?,
+            step,
+        })
+    }
+
+    /// The positions of a tuple of `len` elements the slice holds, in its order (Python's
+    /// `range(*slice.indices(len))`).
+    pub fn positions(self, len: usize) -> impl Iterator<Item = usize> {
+        let len = i64::try_from(len).unwrap_or(i64::MAX);
+        let step = i64::from(self.step);
+        let (lower, upper) = if step > 0 { (0, len) } else { (-1, len - 1) };
+        let clamp = |bound: Option<i32>, left_out: i64| match bound.map(i64::from) {
+            None => left_out,
+            Some(b) if b < 0 => (b + len).max(lower),
+            Some(b) => b.min(upper),
+        };
+        let (first, last) = if step > 0 {
+            (lower, upper)
+        } else {
+            (upper, lower)
+        };
+        let start = clamp(self.start, first);
+        let stop = clamp(self.stop, last);
+        std::iter::successors(Some(start), move |i| Some(i + step))
+            .take_while(move |i| if step > 0 { *i < stop } else { *i > stop })
+            .filter_map(|i| usize::try_from(i).ok())
+    }
+
+    /// The position of a tuple of `len` elements (`None`: unknown) that the item `index`
+    /// (negative: counted from the end) of this slice of it is; none when the length is unknown
+    /// or the index is past the slice's bounds.
+    fn position(self, index: i64, len: Option<usize>) -> Option<usize> {
+        let held: Vec<usize> = self.positions(len?).collect();
+        held.get(resolve_index(index, Some(held.len()))?).copied()
+    }
 }
 
 /// The position `index` (negative: counted from the end) reads of a tuple of `len` elements
@@ -1623,6 +1695,7 @@ impl Projection {
         unpacked: 0,
         from_end: 0,
         computed: 0,
+        slices: [None; MAX_ITEM_DEPTH],
     };
 
     fn level_step(self, level: usize) -> ReturnStep {
@@ -1642,13 +1715,14 @@ impl Projection {
         }
     }
 
-    /// Each level: its index (negative: counted from the end) and its step, outermost first.
-    /// None of them is computed ([`Projection::cut_at_computed`]).
-    pub fn levels(self) -> impl Iterator<Item = (i64, ReturnStep)> {
+    /// Each level: its index (negative: counted from the end), the constant slice it reads an
+    /// item of, and its step, outermost first. None of them is computed
+    /// ([`Projection::cut_at_computed`]).
+    pub fn levels(self) -> impl Iterator<Item = (i64, Option<ConstSlice>, ReturnStep)> {
         debug_assert_eq!(self.computed, 0);
         (self.path.indices().to_vec().into_iter().enumerate()).map(move |(level, index)| {
             let index = self.level_index(level, usize::from(index));
-            (index, self.level_step(level))
+            (index, self.slices[level], self.level_step(level))
         })
     }
 
@@ -1662,35 +1736,49 @@ impl Projection {
         let unpacked = self.unpacked << 1 | u8::from(step == ReturnStep::TARGET_ITEM);
         let from_end = self.from_end << 1 | u8::from(index.is_some_and(|i| i < 0));
         let computed = self.computed << 1 | u8::from(index.is_none());
+        let mut slices = [None; MAX_ITEM_DEPTH];
+        slices[1..].copy_from_slice(&self.slices[..MAX_ITEM_DEPTH - 1]);
         Some(Self {
             path,
             unpacked,
             from_end,
             computed,
+            slices,
         })
     }
 
-    /// What this reads of a value holding another value's items at positions the walk does not
-    /// follow (a slice, `[*xs]`; `copy`: the step from the other value to it), read of the other
-    /// value: the outermost level at an index computed at run time; none when this reads the
-    /// holding value itself.
-    fn through_copy(self, copy: ReturnStep) -> Option<Self> {
+    /// What this reads of a value holding another value's items (`copy`: the step from the other
+    /// value to it), read of the other value: of a constant slice (`slice`), the outermost index
+    /// becomes the same index of the slice; of a slice of other bounds or a display unpacking
+    /// others (`[*xs]`), whose positions the walk does not follow, an index computed at run time.
+    /// None when this reads the holding value itself.
+    fn through_copy(self, copy: ReturnStep, slice: Option<ConstSlice>) -> Option<Self> {
         let outer = self.level_step(0).after(copy);
-        let (_, rest) = self.split_first()?;
-        rest.after_read(None, outer)
+        let (index, _, rest) = self.split_first()?;
+        // A slice of a slice is read as a slice of other bounds.
+        let slice = slice.filter(|_| self.slices[0].is_none());
+        let index = index.filter(|_| slice.is_some());
+        let mut read = rest.after_read(index, outer)?;
+        read.slices[0] = slice;
+        Some(read)
     }
 
-    /// The outermost read (none: computed at run time), and the reads after it.
-    fn split_first(self) -> Option<(Option<i64>, Self)> {
+    /// The outermost read (none: computed at run time), the constant slice it reads an item of,
+    /// and the reads after it.
+    fn split_first(self) -> Option<(Option<i64>, Option<ConstSlice>, Self)> {
         let (index, path) = self.path.split_first()?;
         let index = (self.computed & 1 == 0).then(|| self.level_index(0, index));
+        let mut slices = [None; MAX_ITEM_DEPTH];
+        slices[..MAX_ITEM_DEPTH - 1].copy_from_slice(&self.slices[1..]);
         Some((
             index,
+            self.slices[0],
             Self {
                 path,
                 unpacked: self.unpacked >> 1,
                 from_end: self.from_end >> 1,
                 computed: self.computed >> 1,
+                slices,
             },
         ))
     }
@@ -1717,6 +1805,8 @@ impl Projection {
         let mask = (1u8 << cut) - 1;
         let mut at = self.path.at;
         at[cut..].fill(0);
+        let mut slices = self.slices;
+        slices[cut..].fill(None);
         let kept = Self {
             path: ItemPath {
                 len: u8::try_from(cut).unwrap_or(0),
@@ -1725,6 +1815,7 @@ impl Projection {
             unpacked: self.unpacked & mask,
             from_end: self.from_end & mask,
             computed: 0,
+            slices,
         };
         let rest = (self.level_steps().skip(cut)).fold(ReturnStep::ITSELF, |acc, s| s.after(acc));
         (kept, rest)
@@ -1776,10 +1867,25 @@ impl ReturnedItems {
     /// The position `index` (negative: counted from the end, [`resolve_index`]) of the tuple at
     /// `at`; none past the bounds.
     pub fn position(&self, at: ItemPath, index: i64) -> Option<ItemPath> {
+        self.sliced_position(at, None, index)
+    }
+
+    /// The position `index` of the constant slice `slice` (none: of the tuple itself) of the
+    /// tuple at `at`; none past the bounds, and for a slice of a tuple of no one known length.
+    pub fn sliced_position(
+        &self,
+        at: ItemPath,
+        slice: Option<ConstSlice>,
+        index: i64,
+    ) -> Option<ItemPath> {
         let len = (self.lengths.binary_search_by_key(&at, |(p, _)| *p).ok())
-            .map(|i| self.lengths[i].1)
-            .filter(|len| *len != SEVERAL_LENGTHS);
-        at.child(resolve_index(index, len.map(usize::from))?)
+            .map(|i| usize::from(self.lengths[i].1))
+            .filter(|len| *len != usize::from(SEVERAL_LENGTHS));
+        let index = match slice {
+            Some(slice) => slice.position(index, len)?,
+            None => resolve_index(index, len)?,
+        };
+        at.child(index)
     }
 
     /// What the value at `at` shares, unless a tuple display is there on every exit.
@@ -1917,7 +2023,7 @@ pub fn returned_into(
 ) {
     let mut value = produced.cloned();
     let mut tuple = produced_items.map(|t| (t, ItemPath::ROOT));
-    for (index, step) in flow.read.levels() {
+    for (index, slice, step) in flow.read.levels() {
         let Some((t, at)) = tuple.filter(|(t, at)| t.is_tuple(*at)) else {
             value = value.and_then(|v| v.derived(step));
             tuple = None;
@@ -1926,7 +2032,7 @@ pub fn returned_into(
         let other = (value.take())
             .filter(|_| position_reads_other_values(step))
             .and_then(|v| v.derived(step));
-        tuple = (t.position(at, index))
+        tuple = (t.sliced_position(at, slice, index))
             .filter(|_| !t.open)
             .map(|below| (t, below));
         let Some((_, below)) = tuple else {
@@ -2051,15 +2157,18 @@ pub(crate) fn returned_values<'t>(
                 elems,
                 ..
             } if !elems.iter().any(|v| f.is_unpacked(*v)) => {
-                if let Some((index, rest)) = read.split_first() {
-                    // An index computed at run time may be any element, and what is read below
-                    // it is read of each.
-                    let at = index.map(|i| resolve_index(i, Some(elems.len())));
-                    let chosen = elems
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| at.is_none_or(|a| a == Some(*i)));
-                    work.extend(chosen.map(|(_, elem)| ((*elem, rest, into), step)));
+                if let Some((index, slice, rest)) = read.split_first() {
+                    // An index computed at run time may be any element (of the slice read), and
+                    // what is read below it is read of each.
+                    let held: Vec<usize> = match slice {
+                        Some(slice) => slice.positions(elems.len()).collect(),
+                        None => (0..elems.len()).collect(),
+                    };
+                    let at = index.map(|i| resolve_index(i, Some(held.len())));
+                    let chosen = (held.iter().enumerate())
+                        .filter(|(i, _)| at.is_none_or(|a| a == Some(*i)))
+                        .filter_map(|(_, position)| elems.get(*position));
+                    work.extend(chosen.map(|elem| ((*elem, rest, into), step)));
                 } else {
                     // The value at `into` may be the tuple itself (`step.from_object`), or an
                     // element of it or a value below one (`step.from_elements`: `t[i]`, an
@@ -2095,15 +2204,17 @@ pub(crate) fn returned_values<'t>(
                 read.map(|read| work.push(((*obj, read, into), step)))
                     .is_some()
             }
-            // A slice and a display that only unpacks others (`[*xs]`, `_, *rest = xs`) hold
-            // the items of another value at positions this walk does not follow.
+            // A slice holds the items of another value, at the positions its bounds give when
+            // they are constants; a display that only unpacks others (`[*xs]`, `_, *rest = xs`)
+            // at positions this walk does not follow.
             InstKind::SubscriptLoad {
                 obj,
+                index,
                 is_slice: true,
                 ..
             } => {
-                let slice = subscript_step(shape, inst, type_of(*obj));
-                let read = read.through_copy(slice);
+                let copy = subscript_step(shape, inst, type_of(*obj));
+                let read = read.through_copy(copy, ConstSlice::of(shape, *index));
                 read.map(|read| work.push(((*obj, read, into), step)))
                     .is_some()
             }
@@ -2112,7 +2223,7 @@ pub(crate) fn returned_values<'t>(
                     heki_ir::BuiltinKind::List | heki_ir::BuiltinKind::Tuple | heki_ir::BuiltinKind::Set,
                 ..
             } if !display_copies(f, &inst.kind).is_empty() => {
-                let read = read.through_copy(ReturnStep::SHALLOW_COPY);
+                let read = read.through_copy(ReturnStep::SHALLOW_COPY, None);
                 for &copied in display_copies(f, &inst.kind) {
                     work.extend(read.map(|read| ((copied, read, into), step)));
                 }
@@ -2282,5 +2393,38 @@ mod tests {
             ContractSharing(vec![(0, shared(true, false)), (1, shared(true, true))])
         );
         assert_eq!(long.contracts.places(|s| !s.elements), [0]);
+    }
+
+    /// `list(range(len))[start:stop:step]` in CPython.
+    #[test]
+    fn constant_slices_hold_the_positions_python_gives() {
+        type Case = (Option<i32>, Option<i32>, i32, usize, &'static [usize]);
+        let cases: [Case; 12] = [
+            (Some(1), None, 1, 2, &[1]),
+            (None, Some(1), 1, 2, &[0]),
+            (Some(-2), None, 1, 3, &[1, 2]),
+            (Some(5), None, 1, 3, &[]),
+            (None, Some(-5), 1, 3, &[]),
+            (Some(1), None, 2, 4, &[1, 3]),
+            (None, None, -1, 3, &[2, 1, 0]),
+            (Some(10), None, -1, 3, &[2, 1, 0]),
+            (Some(-5), None, -1, 3, &[]),
+            (None, Some(-2), -1, 4, &[3]),
+            (Some(1), Some(-10), -1, 3, &[1, 0]),
+            (None, None, -1, 0, &[]),
+        ];
+        for (start, stop, step, len, held) in cases {
+            let slice = ConstSlice { start, stop, step };
+            let positions: Vec<usize> = slice.positions(len).collect();
+            assert_eq!(positions, held, "{slice:?} of {len}");
+        }
+        let tail = ConstSlice {
+            start: Some(-2),
+            stop: None,
+            step: 1,
+        };
+        assert_eq!(tail.position(-1, Some(3)), Some(2));
+        assert_eq!(tail.position(2, Some(3)), None);
+        assert_eq!(tail.position(0, None), None);
     }
 }

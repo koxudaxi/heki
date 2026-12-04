@@ -2608,7 +2608,7 @@ app/settings.py:12:5: MUT114 (cached-result-mutation) [error] `debug_settings` c
 
 Such a report is exact when every return of the memo function hands out what a builtin `dict` holds under one key when it returns, and its return annotation names `list`, `dict`, or `set`. It is heuristic when some return hands out a value the memo may not hold (a new object returned without storing it, a default of `.get`), removes or changes the entry before it returns, or keeps the memo in a class attribute. A memo that clears or drops the key before every read keeps nothing and gives no report. The name decides because the code does not: a get-or-create registry of the same shape whose dict is named otherwise (`_sessions`, `_BY_NAME`) is not taken for a cache.
 
-An exact `MUT114` report is an error, so it fails the run. A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a memo. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule.
+An exact `MUT114` report is an error, so it fails the run. A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a memo. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length.
 
 ### A shared return value changed
 
@@ -2799,6 +2799,8 @@ A function or class that another module binds again holds what that binding may 
 A class a test file defines is a candidate of a call only for code in test files, as a test's patch is. A call through a project `Protocol` may run any class that implements it structurally: a class with every member the protocol defines, each of whose methods can take every call the protocol's method is declared to take and returns only what it is declared to return. The method takes as many positions, requires no more of them, takes each keyword-only argument under its name, takes any keyword where the protocol's method takes `**kwargs`, and requires no keyword-only argument the protocol's method does not require. Where both annotate a parameter a call binds to the other's, by position or by keyword, it takes every class the protocol's annotation names, so a `dict` parameter takes neither a `Sequence` nor an `object`. Where both annotate the return, each class it returns is one the protocol's method returns or derives from one, so a method returning a `list` implements no protocol method returning a `dict`. A class whose method heki cannot compare stays an implementer: a method a decorator may replace, an overloaded, static or class method, a property, a method defined on two paths, and an annotation naming no class heki knows completely (`Any`, `None`, a class outside the project). A class that names the protocol as a base implements it whatever its methods take. Code outside test files sees the implementers in files that are no test files, since production code runs without the tests, so a fake connection under `tests/` does not make a production `Store.save_all` wait. A call in a test file sees every implementer. A protocol that only test files implement leaves a call in production code unresolved, as it is without the tests. A production class whose base a test file defines implements the protocol on its own for production code. A test's call of a production function that itself calls through the protocol follows the production implementers only, as that function is summarized once, for production code. The limit of eight implementers a call follows counts the classes the code sees, so test fakes can take the calls in test files past it while the calls in production code keep following theirs. Tier: unchanged. A call through a protocol is never exact, so these reports stay heuristic (with `--heuristic`) and only which of them exist changes. `EFF101` in a test file needs `relax-async-in-tests = false`.
 
 The same holds for the subclasses of a project class. A call through a class may run a method a subclass overrides, and code outside test files sees the subclasses in files that are no test files. So a `SlowConnection(Connection)` under `tests/` does not make a production call through `Connection` wait, also when another test class derives from it, and a property such a class overrides is not read by production code. A call in a test file sees every subclass. The limit of eight overrides a call follows counts the classes the code sees. Tier: an exact report in production code needs every implementation in a production subclass to wait, so a test class that overrides the method without waiting no longer turns the report heuristic, while the call in the test file keeps the heuristic report.
+
+An `isinstance` test narrows the value it tests. Past a failed test of every class the value is declared with (`if isinstance(service, AssistantService): return`, a tuple of classes, a union with every member tested, a base of the declared class, a class pattern), the value is of unknown class, so no report names a method of those classes as what a call through it runs. Every other call on that branch is reported as before. A metaclass other than `type` or `abc.ABCMeta` may reject an instance of its class in `__instancecheck__`, so a failed test of such a class rules nothing out.
 
 A call cycle (`EFF114`) that a method has only through a subclass override counts for a caller only when the receiver of the caller can be that subclass. A call through `self` in a base class method reaches the override of a subclass that can be the receiver, and a call through `super()` reaches the base method. An override in a sibling subclass does not count.
 
@@ -3467,6 +3469,53 @@ table](https://heki.koxudaxi.dev/contracts/#defaults-for-the-tables-of-a-kind) s
 - An attribute named through a string (`setattr`, `getattr`, `__dict__`, `vars`) is followed
   when the string is a constant: see [Dynamic names](https://heki.koxudaxi.dev/scope/#dynamic-names).
 
+## Selector tables
+
+The keys that list classes, `universe`, `allowed-protocols` and `forbid-cached-property-on`,
+take an inline table beside a class pattern:
+
+```toml
+[[tool.heki.write-owners]]
+name = "parser-state"
+targets = ["pkg.parser.base.Parser._items"]
+unlisted-attributes = "report"
+universe = [
+  { modules = ["pkg.parser", "pkg.parser._*"], exclude = [{ names = ["*Host"] }] },
+  { subclasses-of = ["pkg.model.Base"], decorated-with = ["pkg.store.register"] },
+]
+```
+
+- `modules`: module globs, the classes defined in one of these modules (`*` spans dots).
+- `names`: globs of the qualified name inside the module (`Outer.Inner`, `*Host`,
+  `*.<locals>.*`).
+- `subclasses-of`: classes by their full name (`typing.Protocol`, `pkg.model.Base`), the project
+  classes with one of them in their MRO, the named class included, as `issubclass` tells.
+- `decorated-with`: decorators by the object they are bound to, as `exempt-decorators` names
+  them (`@r` after `from pkg.store import register as r` is `pkg.store.register`).
+- `exclude`: patterns or tables whose classes the table leaves out.
+
+The keys of one table must all hold, the entries of a list add up, and `exclude` removes from
+its own table only, so the order of entries does not matter. A group may hold tables
+(`[groups] hosts = [{ names = ["*Host"] }]`), and `@name` stands for a group's entries inside
+`modules` and `exclude`. A report and a baseline
+name a table by its inline form. An unknown key, a key a class table does not take, an empty
+table, and a table with `exclude` alone are configuration errors at the line of the table, and
+[`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names a table that
+selects no class.
+
+A key means the same for both forms: where its class patterns take in subclasses (`universe`,
+`forbid-cached-property-on`, and `allowed-protocols` unless `protocol-subclasses = false`), the
+classes a table selects take in theirs too, and `exclude` applies after, so excluding a class
+excludes its subclasses there.
+
+| table key | Ruff | mypy |
+|---|---|---|
+| `modules` | | `[[tool.mypy.overrides]] module = ["pkg.*"]` |
+| `names` | `lint.pep8-naming.ignore-names` | |
+| `subclasses-of` | `lint.flake8-type-checking.runtime-evaluated-base-classes` | |
+| `decorated-with` | `lint.flake8-type-checking.runtime-evaluated-decorators` | |
+| `exclude` | `exclude` | `exclude` |
+
 ## Defaults for the tables of a kind
 
 A configuration with many tables of one kind repeats the same values in each. A defaults table
@@ -3612,7 +3661,7 @@ unresolved = "report"
 | `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](https://heki.koxudaxi.dev/contracts/ownership/#restricting-the-allowed-writers). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). |
 | `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name. A name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
-| `forbid-cached-property-on` | `[]` | Classes on which defining a `@cached_property` is itself reported. |
+| `forbid-cached-property-on` | `[]` | [Selector tables](https://heki.koxudaxi.dev/contracts/#selector-tables) or class patterns (subclasses included): classes on which defining a `@cached_property` is itself reported. |
 | `message` | none | The help of every report of the contract: where to write instead. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
@@ -3623,12 +3672,12 @@ unresolved = "report"
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`: which function a write is judged in. See [How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report). |
 | `own-receiver` | `"report"` | `"report"` or `"allow"`: whether a write through the receiver of the method it is judged in (`self`, `cls`, `super()`) is allowed. See [How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report). |
-| `allowed-protocols` | `[]` | Project protocols (class patterns, their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report). |
+| `allowed-protocols` | `[]` | Project protocols, as [selector tables](https://heki.koxudaxi.dev/contracts/#selector-tables) (`{ subclasses-of = ["typing.Protocol"], names = ["*Host"] }`) or class patterns (their subclasses included): a write through a value typed with one that declares the attribute, itself or through its protocol bases, is allowed. See [How contracts report](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report). |
 | `protocol-subclasses` | `true` | `false`: an `allowed-protocols` pattern names the protocols it matches, not their subprotocols (a protocol deriving from an allowed one stays judged). |
 | `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module:Class.method`) in `allowed-writers`, `forbidden-writers`, and the `exempt-methods` patterns also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). |
 | `unlisted-dict-keys` | `"ignore"` | `"ignore"` or `"report"`: whether a `__dict__` key of a target's class that no `write-owners` target names is reported when it is written, and with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
 | `unlisted-attributes` | `"ignore"` | `"ignore"`, `"report"`, or `"inventory"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s), and with `unresolved = "report"`, also on an object of unknown class (`MUT205`). `"inventory"` also reports the attributes the class body declares and the class's own initializers set. A class variable (a name annotated `ClassVar`, on the class or a base) is never an unlisted attribute. |
-| `universe` | `[]` | Class patterns (subclasses included, so no `+` suffix): with `unlisted-attributes = "report"` or `"inventory"`, each attribute one of these classes declares itself that no `write-owners` target names is reported (`MUT201`), and unlisted attributes are judged on these classes only, whoever writes them. See [Unlisted attributes of a universe](https://heki.koxudaxi.dev/contracts/ownership/#unlisted-attributes-of-a-universe). |
+| `universe` | `[]` | [Selector tables](https://heki.koxudaxi.dev/contracts/#selector-tables) (`{ modules = ["pkg.parser.*"], exclude = ["pkg.parser.Host"] }`) or class patterns (subclasses included, so no `+` suffix): with `unlisted-attributes = "report"` or `"inventory"`, each attribute one of these classes declares itself that no `write-owners` target names is reported (`MUT201`), and unlisted attributes are judged on these classes only, whoever writes them. See [Unlisted attributes of a universe](https://heki.koxudaxi.dev/contracts/ownership/#unlisted-attributes-of-a-universe). |
 
 A container entry (`Class.attr["key"]`):
 
@@ -5546,6 +5595,12 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `read-owners`, and `call-owners`. The `scopes`, `write-targets`, `write-universe`, and
   `allow-writes` of `effect-boundaries`. The `targets`, `invalidators`, and
   `exempt-writers` of `invalidation`.
+- A [selector table](https://heki.koxudaxi.dev/contracts/#selector-tables) is judged as a whole. It warns when the table
+  selects no class, naming the first key that leaves none (selects no class: `modules` names
+  12 classes, `subclasses-of = typing.Protocol` none of them). For `decorated-with` it says
+  whether the decorator marks classes outside the keys before it, decorates nothing, or names
+  nothing in its project module. It also warns when an `exclude` entry removes nothing of the
+  table's selection, and when `exclude` removes all of it (selects nothing after `exclude`).
 - The `read-targets`, `call-targets`, and `allowed-callees` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides

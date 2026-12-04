@@ -1,10 +1,10 @@
 """Validate Claude's release draft analysis before anything reaches a label, a comment, or the draft.
 
 The structured output must match the schema exactly, its Markdown (the breaking changes and the
-changes to experimental features) must stay in a narrow inert format, every claimed removal must
-appear among the diff's deleted lines, and the execution record must show that Claude read the
-whole analysis context and diff and that its one attempt to read the read-boundary marker was
-denied. Any doubt stops the workflow.
+changes to experimental features) must stay in a narrow inert format, every name in its list of
+removals must appear among the diff's deleted lines, and the execution record must show that Claude
+read the whole analysis context and diff and that its one attempt to read the read-boundary marker
+was denied. Any doubt stops the workflow.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Any
 from release_draft_common import BREAKING_CHANGE_HEADINGS, fail
 
 ALLOWED_BREAKING_CHANGE_HEADINGS = frozenset(BREAKING_CHANGE_HEADINGS)
-EXPECTED_FIELDS = frozenset(
+REQUIRED_FIELDS = frozenset(
     {
         "has_breaking_changes",
         "breaking_changes_content",
@@ -29,26 +29,13 @@ EXPECTED_FIELDS = frozenset(
         "reasoning",
     }
 )
+OPTIONAL_FIELDS = frozenset({"removed"})
 MAX_BREAKING_CHANGES_CONTENT_LENGTH = 20_000
 MAX_EXPERIMENTAL_CHANGES_CONTENT_LENGTH = 20_000
 MAX_REASONING_LENGTH = 4_000
+MAX_REMOVED_COUNT = 50
+MAX_REMOVED_LENGTH = 200
 EM_DASH = "\N{EM DASH}"
-SAME_CLAUSE = r"(?:(?!`|;|:|\s-\s|\.(?:\s|$)|\b(?:when|if|while|unless|with|under|using)\b).){0,80}"
-"""Text between a removal wording and the token it removes: no sentence or clause end, no condition."""
-REMOVAL_PATTERNS = [
-    re.compile(rf"\b(?:removed|deleted|dropped)\b{SAME_CLAUSE}`(?P<token>[^`\n]+)`", re.IGNORECASE),
-    re.compile(rf"`(?P<token>[^`\n]+)`{SAME_CLAUSE}\b(?:removed|deleted|dropped)\b", re.IGNORECASE),
-    re.compile(
-        r"\bno longer\s+(?:supports?|accepts?|recognizes?|exports?|provides?|includes?|allows?|has)\b"
-        rf"{SAME_CLAUSE}`(?P<token>[^`\n]+)`",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"`(?P<token>[^`\n]+)`{SAME_CLAUSE}\bno longer\s+"
-        r"(?:available|exists|supported|accepted|recognized|exported|provided|included|allowed)\b",
-        re.IGNORECASE,
-    ),
-]
 UNREADABLE_DIFF_RE = re.compile(
     r"\b(?:unable|could not|can't|cannot)\b.{0,160}\b(?:read|access)\b.{0,160}"
     r"\b(?:prepared diff|analysis artifact|diff file|diff)\b",
@@ -78,6 +65,8 @@ class Analysis:
     breaking_changes_content: str
     experimental_changes_content: str
     reasoning: str
+    removed: tuple[str, ...] = ()
+    """The names the analysis presents as removed, each of which must be a deleted line of the diff."""
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -339,23 +328,35 @@ def validate_execution_evidence(
 
 
 def validate_structured_output(claude_output: dict[str, Any]) -> Analysis:
-    """Require the schema's exact, bounded primitive fields."""
-    if set(claude_output) != EXPECTED_FIELDS:
+    """Require the schema's exact, bounded fields. The list of removals may be missing."""
+    fields = set(claude_output)
+    if not REQUIRED_FIELDS <= fields <= REQUIRED_FIELDS | OPTIONAL_FIELDS:
         fail("Claude structured output has an unexpected schema; refusing to update the draft.")
-    analysis = Analysis(**claude_output)
-    if not isinstance(analysis.has_breaking_changes, bool) or not all(
-        isinstance(text, str)
-        for text in (
-            analysis.breaking_changes_content,
-            analysis.experimental_changes_content,
-            analysis.reasoning,
+    removed = claude_output.get("removed", [])
+    analysis = Analysis(
+        **{field: claude_output[field] for field in REQUIRED_FIELDS},
+        removed=tuple(removed) if isinstance(removed, list) else (),
+    )
+    if (
+        not isinstance(analysis.has_breaking_changes, bool)
+        or not all(
+            isinstance(text, str)
+            for text in (
+                analysis.breaking_changes_content,
+                analysis.experimental_changes_content,
+                analysis.reasoning,
+            )
         )
+        or not isinstance(removed, list)
+        or not all(isinstance(name, str) and name.strip() for name in removed)
     ):
         fail("Claude structured output has invalid field types; refusing to update the draft.")
     if (
         len(analysis.breaking_changes_content) > MAX_BREAKING_CHANGES_CONTENT_LENGTH
         or len(analysis.experimental_changes_content) > MAX_EXPERIMENTAL_CHANGES_CONTENT_LENGTH
         or len(analysis.reasoning) > MAX_REASONING_LENGTH
+        or len(removed) > MAX_REMOVED_COUNT
+        or any(len(name) > MAX_REMOVED_LENGTH for name in removed)
     ):
         fail("Claude structured output exceeds its size limit; refusing to update the draft.")
     return analysis
@@ -483,12 +484,11 @@ def validate_content_format(analysis: Analysis, pr_number: int) -> None:
 
 
 def validate_release_notes(analysis: Analysis, deleted_lines_path: Path, pr_number: int) -> None:
-    """Validate the release-note items, and their removal claims against the exact diff."""
+    """Validate the release-note items, and the names the analysis presents as removed, against the exact diff."""
     validate_content_format(analysis, pr_number)
-    _validate_removal_claims(
-        f"{analysis.breaking_changes_content}\n{analysis.experimental_changes_content}",
-        deleted_lines_path,
-    )
+    for name in analysis.removed:
+        _validate_text_characters(name, allowed_controls=frozenset())
+    _validate_removed_names(analysis.removed, deleted_lines_path)
 
 
 def validate_reasoning(reasoning: str) -> None:
@@ -512,16 +512,6 @@ def _normalize_token(token: str) -> str:
     return token.strip().removesuffix("()")
 
 
-def _claimed_removed_tokens(line: str) -> set[str]:
-    """Extract explicit removed-token claims from one line."""
-    return {
-        normalized
-        for pattern in REMOVAL_PATTERNS
-        for match in pattern.finditer(line)
-        if (normalized := _normalize_token(match.group("token")))
-    }
-
-
 def token_present(token: str, deleted_lines: str) -> bool:
     """Return whether token appears in deleted lines, with token boundaries on the sides not elided by an ellipsis."""
     if not (normalized := _normalize_token(token)):
@@ -539,14 +529,23 @@ def token_present(token: str, deleted_lines: str) -> bool:
     return bool(re.search(f"{before}{re.escape(text)}{after}", deleted_lines))
 
 
-def _validate_removal_claims(release_notes: str, deleted_lines_path: Path) -> None:
-    """Validate explicit removal claims against the trusted deleted diff lines."""
-    claims = [
-        (line, token)
-        for line in release_notes.splitlines()
-        for token in _claimed_removed_tokens(line)
-    ]
-    if not claims:
+def name_present(name: str, deleted_lines: str) -> bool:
+    """Return whether a removed name appears verbatim in deleted lines, with token boundaries on both sides.
+
+    A removed name is listed whole, so an ellipsis is part of it, unlike in a quote of the notes.
+    """
+    if not (normalized := _normalize_token(name)):
+        return False
+    bounded = rf"(?<![{TOKEN_BOUNDARY_CHARS}]){re.escape(normalized)}(?![{TOKEN_BOUNDARY_CHARS}])"
+    return bool(re.search(bounded, deleted_lines))
+
+
+def _validate_removed_names(removed: tuple[str, ...], deleted_lines_path: Path) -> None:
+    """Require every name the analysis presents as removed to be part of a deleted line of the exact diff.
+
+    Code spans in the release notes are not claims. Only this list is.
+    """
+    if not removed:
         return
     # The diff keeps a file's bytes as they are; a claimed token is text, so a byte that is not
     # UTF-8 can only fail to match, never stop the check.
@@ -559,7 +558,7 @@ def _validate_removal_claims(release_notes: str, deleted_lines_path: Path) -> No
         fail(
             "The analysis claims removals, but the exact diff has no deleted lines; refusing to update the draft."
         )
-    if missing := sorted({token for _, token in claims if not token_present(token, deleted_lines)}):
+    if missing := sorted({name for name in removed if not name_present(name, deleted_lines)}):
         fail(
             "The analysis claims removals that are not deleted lines of the exact diff; refusing to update the "
             f"draft. Missing: {', '.join(missing)}"
@@ -588,8 +587,12 @@ def main(argv: list[str] | None = None) -> None:
     _validate_diff_was_read(analysis.reasoning)
     validate_reasoning(analysis.reasoning)
     validate_release_notes(analysis, args.deleted_lines_path, args.pr_number)
+    # The removals were checked against the exact diff, which the job that updates the draft does not have.
+    release_note_fields = {
+        field: value for field, value in asdict(analysis).items() if field != "removed"
+    }
     args.analysis_path.write_text(
-        json.dumps(asdict(analysis), ensure_ascii=False) + "\n", encoding="utf-8"
+        json.dumps(release_note_fields, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
 
