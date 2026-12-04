@@ -913,6 +913,57 @@ fn tests_of_one_class_on_one_declared_class_share_one_walk() {
     check_linear(SCALE, shape);
 }
 
+/// [`tests_of_one_class_on_one_declared_class_share_one_walk`] through a protocol that one class
+/// implements: the shared subclasses are walked once, and each test reads only as many of them
+/// as one type holds before the protocol counts whole.
+#[test]
+fn protocol_tests_on_one_declared_class_share_one_walk() {
+    let shape = |k: usize| {
+        let n = 125 * k;
+        let mut lines: Vec<String> = [
+            "import time",
+            "from typing import Protocol, runtime_checkable",
+            "",
+            "",
+            "class Storage:",
+            "    pass",
+            "",
+            "",
+            "@runtime_checkable",
+            "class Flusher(Protocol):",
+            "    def flush(self) -> None: ...",
+            "",
+            "",
+            "class Provider:",
+            "    def flush(self) -> None:",
+            "        time.sleep(1)",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Both{i}(Storage, Provider):"),
+                "    pass".to_owned(),
+            ]);
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("async def use{i}(s: Storage) -> None:"),
+                "    if isinstance(s, Flusher):".to_owned(),
+                "        s.flush()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_intersection_protocol_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(SCALE, shape);
+}
+
 /// A getter returning an attribute of `self` that `__init__` binds after a long chain of
 /// branches, on a class with a few dozen subclasses and called from a thousand functions, and the
 /// same getter on a class with two thousand subclasses: the classes whose code may store into

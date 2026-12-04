@@ -2685,7 +2685,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// the project may be both, and the annotation may be wrong, so `k` counts whole. No class
     /// listed for a protocol: nothing implementing it is of `o`'s class, and the value is of
     /// unknown class. Past `most` subclasses no type holds them ([`Self::narrow`] then falls
-    /// back), so one more is all a test needs to see.
+    /// back, and a protocol counts whole), so one more is all a test needs to see.
     fn also_instance_of(&self, o: &Obj, k: &str, most: usize) -> Option<Vec<Obj>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let asker = self.cx.asker();
@@ -2706,6 +2706,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             let both = project.first_subclasses_of_both(&class, k, asker)?;
             let first: Vec<&String> = (both.iter())
                 .filter(|c| !project.rules_out(&o.excluded, c))
+                .take(most + 1)
                 .collect();
             if first.is_empty() {
                 return Some(Vec::new());
@@ -2713,6 +2714,12 @@ impl<'e, 'a> Engine<'e, 'a> {
             // Every instance of `o`'s class implements the protocol: the value keeps its class.
             if first == [&class] {
                 return Some(vec![o.clone()]);
+            }
+            // Past `most` classes the protocol counts whole, as a tested class does in
+            // [`Self::narrow`]: the roots none of them derives from would take a scan of every
+            // one of them per test.
+            if first.len() > most {
+                return Some(vec![instance_of(k)]);
             }
             let ruled_out =
                 (roots.iter()).filter(|r| !first.iter().any(|c| project.derives_from(c, r)));

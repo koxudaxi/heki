@@ -1182,6 +1182,67 @@ fn a_test_met_by_more_classes_than_a_declared_union_holds_narrows_to_the_tested_
     assert_eq!(found, [(48, "heuristic".to_owned())]);
 }
 
+const MANY_BOTH_THROUGH_A_PROTOCOL: &str = r#"import time
+from typing import Protocol, runtime_checkable
+
+
+class Storage:
+    pass
+
+
+@runtime_checkable
+class Flusher(Protocol):
+    def flush(self) -> None: ...
+
+
+class Provider:
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+class Both1(Storage, Provider):
+    pass
+
+
+class Both2(Storage, Provider):
+    pass
+
+
+class Both3(Storage, Provider):
+    pass
+
+
+class Both4(Storage, Provider):
+    pass
+
+
+async def flush(s: Storage) -> None:
+    if isinstance(s, Flusher):
+        s.flush()
+"#;
+
+// Four classes derive from `Storage` and from `Provider`, which implements `Flusher`: more than
+// a part of the declared type holds, so the protocol counts whole and the call reaches
+// `Provider.flush`.
+#[test]
+fn a_protocol_test_met_by_more_classes_than_one_type_holds_counts_the_protocol_whole() {
+    let p = Project::new("isinstance_intersection_protocol_many");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/stores.py", MANY_BOTH_THROUGH_A_PROTOCOL);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(37, "heuristic".to_owned())]);
+}
+
 // `Timed` implements `StatsProvider` without naming it, below `Local`, and `Remote` implements
 // it whole: the true branch is `StatsProvider`, whose implementers a call reaches, not a union
 // holding the protocol. `Named` names the protocol: the true branch keeps it alone.
