@@ -1053,6 +1053,61 @@ fn the_true_branch_of_a_test_of_a_class_that_is_no_subclass_keeps_the_declared_c
     assert_eq!(found, expected);
 }
 
+// Four classes derive from both `Storage` and `Flushing`, more than one type holds: the test
+// narrows to `Flushing` itself, whose `flush` the four inherit.
+const MANY_BOTH: &str = r#"import time
+
+
+class Storage:
+    def get(self, key: str) -> bytes:
+        return b""
+
+
+class Flushing:
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+class Both1(Storage, Flushing):
+    pass
+
+
+class Both2(Storage, Flushing):
+    pass
+
+
+class Both3(Storage, Flushing):
+    pass
+
+
+class Both4(Storage, Flushing):
+    pass
+
+
+async def flush(s: Storage) -> None:
+    if isinstance(s, Flushing):
+        s.flush()
+"#;
+
+#[test]
+fn a_test_met_by_more_classes_than_one_type_holds_narrows_to_the_tested_class() {
+    let p = Project::new("isinstance_intersection_many");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/stores.py", MANY_BOTH);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(32, "exact".to_owned())]);
+}
+
 const SELF_ATTRIBUTES: &str = r#"import asyncio
 
 from pkg.services import Guarded, Other, Svc

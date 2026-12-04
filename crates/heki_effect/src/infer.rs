@@ -2596,9 +2596,11 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`, `None` when
     /// the test narrows nothing: true keeps the instances of those classes among what it may be,
     /// and meets each other instance with each tested class ([`Self::also_instance_of`]); a value
-    /// of no known type is an instance of them. False drops them unless a class has a custom
-    /// metaclass. A value left with no instance is of unknown class ([`Narrowed`]). An instance
-    /// false keeps excludes the tested project subclasses of its class ([`Obj::excluded`]).
+    /// of no known type is an instance of them. When the instances met are more classes than
+    /// one type holds, the tested classes stand for them whole. False drops them unless a class
+    /// has a custom metaclass. A value left with no instance is of unknown class ([`Narrowed`]).
+    /// An instance false keeps excludes the tested project subclasses of its class
+    /// ([`Obj::excluded`]).
     fn narrow(&self, t: Option<&Ty>, classes: &[String], truth: bool) -> Option<Option<Ty>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let is_a = |c: &str| {
@@ -2611,8 +2613,9 @@ impl<'e, 'a> Engine<'e, 'a> {
             if members.is_empty() {
                 return Ty::of_members(classes.iter().map(|k| instance_of(k))).map(Some);
             }
-            let mut kept: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
-            let none_passed = kept.is_empty();
+            let passed: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
+            let none_passed = passed.is_empty();
+            let mut kept = passed.clone();
             let mut open: Vec<&String> = Vec::new();
             for o in members.iter().filter(|o| !is_a(&o.class)) {
                 for k in classes {
@@ -2630,7 +2633,14 @@ impl<'e, 'a> Engine<'e, 'a> {
             if kept.is_empty() {
                 Some(None)
             } else {
-                Ty::of_part(kept, members).map(Some)
+                let whole = || {
+                    passed
+                        .into_iter()
+                        .chain(classes.iter().map(|k| instance_of(k)))
+                };
+                (Ty::of_part(kept, members))
+                    .or_else(|| Ty::of_part(whole(), members))
+                    .map(Some)
             }
         } else {
             // A metaclass's `__instancecheck__` may reject an instance of its class or of a
