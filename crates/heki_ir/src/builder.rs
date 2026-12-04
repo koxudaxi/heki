@@ -2435,6 +2435,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             bound: finished.bound,
             depth: finished.depth,
             len_caps: Vec::new(),
+            none_retries: Vec::new(),
         });
         self.finished_hints.push(finished.hint);
     }

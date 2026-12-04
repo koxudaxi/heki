@@ -719,7 +719,18 @@ impl<'p, 'a> Paths<'p, 'a> {
         points: &[(BlockId, usize)],
         progress: Progress,
     ) -> Answer<bool> {
-        self.passes_one_of(Region::Function, points, progress)
+        self.passes_one_of(Region::Function, None, points, progress)
+    }
+
+    /// Whether every path from the entry to the end of one of the blocks `ends` (blocks ending
+    /// in a `return`) passes one of `points`, to `progress` (also when no path reaches them).
+    pub fn on_every_path_to_passes_one_of(
+        &self,
+        ends: &[BlockId],
+        points: &[(BlockId, usize)],
+        progress: Progress,
+    ) -> Answer<bool> {
+        self.passes_one_of(Region::Function, Some(ends), points, progress)
     }
 
     /// Whether every iteration of `f.loops[li]` (an index the function has) that completes passes
@@ -733,14 +744,16 @@ impl<'p, 'a> Paths<'p, 'a> {
         progress: Progress,
     ) -> Answer<bool> {
         let lp = &self.ix.f.loops[li];
-        self.passes_one_of(Region::Loop(li, lp), points, progress)
+        self.passes_one_of(Region::Loop(li, lp), None, points, progress)
     }
 
-    /// Whether every path that completes `region` passes one of `points`, to `progress`: a walk
-    /// back from the region's end that never enters a passed node does not reach its root.
+    /// Whether every path that completes `region`, or reaches the end of one of the blocks
+    /// `ends`, passes one of `points`, to `progress`: a walk back from the region's end (the
+    /// tails of `ends`) that never enters a passed node does not reach its root.
     fn passes_one_of(
         &self,
         region: Region<'_>,
+        ends: Option<&[BlockId]>,
         points: &[(BlockId, usize)],
         progress: Progress,
     ) -> Answer<bool> {
@@ -755,9 +768,14 @@ impl<'p, 'a> Paths<'p, 'a> {
                 .collect();
             // Back from the end of the region, never through a passed node: reaching the
             // root is a path through the region that passes none.
+            let tail = |b: &BlockId| graph.local.get(b).map(|k| 2 * k + 1);
+            let starts: Vec<u32> = match ends {
+                None => vec![graph.sink],
+                Some(ends) => ends.iter().filter_map(tail).collect(),
+            };
             reach(
                 self.budget,
-                [graph.sink],
+                starts,
                 |node, next| next.extend(graph.preds[node as usize].iter().copied()),
                 |node| {
                     if passed.contains(&node) {

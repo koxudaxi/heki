@@ -5498,6 +5498,89 @@ fn dump_facts(p: &Project) -> Value {
     heki_json(p, &["dump-facts", "m.py"])
 }
 
+/// The `None` arms of retry loops are read a bounded number of times per loop, and the `None`
+/// returns of a function are decided in one walk: thousands of loops with as many `None` tests
+/// as one loop reads and with one more, thousands of retry loops one after another in one
+/// function, thousands of functions returning a copy or a join of `None` from their `except`,
+/// and one function of a thousand handlers each returning `None`. The loops and functions stay small because a loop of hundreds of `continue` arms
+/// already costs the path facts more than linear time on main.
+#[test]
+fn none_retries_decide_each_loop_and_return_a_few_times() {
+    // 248 loops of 8 arms and 248 of 9, 1,000 retry loops, 248 functions, and one function of
+    // 1,000 handlers each returning `None`, at the full size.
+    let shape = |k: usize| {
+        let (capped, loops, returning, handlers) = (31 * k, 125 * k, 31 * k, 125 * k);
+        let mut lines: Vec<String> = [
+            "def attempt(db, i):",
+            "    try:",
+            "        return db.open(i)",
+            "    except OSError:",
+            "        return None",
+            "",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for j in 0..capped {
+            for (name, arms) in [("at_cap", 8), ("past_cap", 9)] {
+                lines.push(format!("def {name}_{j}(db):"));
+                lines.push("    while True:".to_owned());
+                for i in 0..arms {
+                    lines.push(format!("        if (a := attempt(db, {i})) is None:"));
+                    lines.push("            continue".to_owned());
+                }
+                lines.push("        return db.fetch()".to_owned());
+                lines.push(String::new());
+            }
+        }
+        lines.push("def many_loops(db):".to_owned());
+        for i in 0..loops {
+            lines.push("    while True:".to_owned());
+            lines.push(format!("        if (c := attempt(db, {i})) is None:"));
+            lines.push("            continue".to_owned());
+            lines.push("        db.use(c)".to_owned());
+            lines.push("        break".to_owned());
+        }
+        lines.push(String::new());
+        for j in 0..returning {
+            lines.push(format!("def returns_{j}(db, flags):"));
+            lines.extend(
+                [
+                    "    try:",
+                    "        db.open()",
+                    "    except OSError:",
+                    "        x = None",
+                    "        y = x if flags[0] else None",
+                ]
+                .map(str::to_owned),
+            );
+            for i in 0..8 {
+                lines.push(format!("        if flags[{i}]:"));
+                lines.push(format!(
+                    "            return {}",
+                    if i % 2 == 0 { "x" } else { "y" }
+                ));
+            }
+            lines.push("        return None".to_owned());
+            lines.push("    return db".to_owned());
+            lines.push(String::new());
+        }
+        lines.push("def many_handlers(db, flags):".to_owned());
+        for i in 0..handlers {
+            lines.push("    try:".to_owned());
+            lines.push(format!("        db.op({i})"));
+            lines.push("    except OSError:".to_owned());
+            lines.push(format!("        if flags[{i}]:"));
+            lines.push("            return None".to_owned());
+        }
+        lines.push("    return db".to_owned());
+        lines.push(String::new());
+        let p = Project::new(&format!("bounds_none_retries_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(SCALE, shape);
+}
+
 /// The path facts of a function decide dominance once per region, over two nodes per block: a
 /// `try` body of thousands of calls whose handler returns (thousands of exception edges into one
 /// block), loops nested twenty deep with a call at each depth (each asked for every loop around

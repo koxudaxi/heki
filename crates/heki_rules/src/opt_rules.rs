@@ -282,9 +282,13 @@ impl<'a, 'c> Sizes<'a, 'c> {
     /// does not iterate a small display of another module or an attribute (or a builtin
     /// wrapper of one: `enumerate(PREFIXES)`), here or where the function creating this one
     /// evaluates the iterable it passes (a generator expression's, asked through `creators`).
+    ///
+    /// A loop that goes round otherwise only on the `None` of calls whose every function returns
+    /// `None` only after a catch of its own ([`NaturalLoop::none_retries`],
+    /// `TypeCtx::none_only_after_a_catch`) retries, as one whose body catches does.
     pub(crate) fn data_sized(&self, lp: &NaturalLoop, creators: &Creators<'_, '_>) -> bool {
         let decided_again = match lp.bound {
-            LoopBound::Unbounded => true,
+            LoopBound::Unbounded => !self.retries_on_none(lp),
             LoopBound::ConstSmall(_) => self.withheld,
             LoopBound::RetryPattern | LoopBound::DaemonPolling => false,
         };
@@ -294,6 +298,22 @@ impl<'a, 'c> Sizes<'a, 'c> {
                 .fixed_trip(lp, &mut |inst| self.leaf_len(inst), SMALL_MAX)
                 .is_none()
             && self.passed_trip(lp, creators).is_none()
+    }
+
+    /// Whether `lp` goes round only after a statement raised, here or in a function returning
+    /// the `None` it tests ([`NaturalLoop::none_retries`]).
+    fn retries_on_none(&self, lp: &NaturalLoop) -> bool {
+        !lp.none_retries.is_empty()
+            && lp.none_retries.iter().all(|&call| {
+                self.ix
+                    .shape
+                    .inst(call)
+                    .and_then(|inst| CallInst::of(&inst.kind))
+                    .is_some_and(|call| {
+                        let callee = call.callee(self.tcx, self.types());
+                        self.tcx.none_only_after_a_catch(&callee)
+                    })
+            })
     }
 
     /// How many items a load of a global or an attribute gives, when the declarations fix it
