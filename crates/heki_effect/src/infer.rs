@@ -2660,8 +2660,10 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// ([`Obj::excluded`]): a call on it runs every implementation of those, and is never
     /// complete, since a class may pass the test through `__getattr__` or a library base. Of
     /// another project class `k`, an instance of a project class (or `None`) keeps the project
-    /// subclasses of its class deriving from `k`. No class listed: nothing in the project is
-    /// both, and the value is of unknown class.
+    /// subclasses of its class deriving from `k`, and `None` when there is none: a class outside
+    /// the project may be both, and the annotation may be wrong, so `k` counts whole. No class
+    /// listed for a protocol: nothing implementing it is of `o`'s class, and the value is of
+    /// unknown class.
     fn also_instance_of(&self, o: &Obj, k: &str) -> Option<Vec<Obj>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let asker = self.cx.asker();
@@ -2701,7 +2703,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
         let derives = |c: &str| project.derives_from(c, k);
         let first = project.first_subclasses_where(&class, &o.excluded, asker, derives);
-        Some(first.iter().map(|c| instance_of(c)).collect())
+        (!first.is_empty()).then(|| first.iter().map(|c| instance_of(c)).collect())
     }
 
     /// The instance `o` once it is known to be an instance of none of `classes`: it excludes the

@@ -255,10 +255,6 @@ def element_read_after_a_later_store(slots: list[Slot], other) -> list[bool]:  #
         if (m := slot.model) is not None
         if slot.other or slot.model
     ]
-
-
-class ModelSlot(Slot, DataModel):
-    pass
 "#;
 
 /// Reads the tests leave unknown, or narrow to more than one class.
@@ -424,11 +420,11 @@ fn isinstance_narrows_a_walrus_target_and_a_comprehension_keeps_its_class() {
     }
 }
 
-/// The walrus target of a value of a known class that is no subclass of the tested one (a project
-/// class derives from both), a copy of a narrowed target, the enclosing function's reads after a
-/// generator expression or a list comprehension stored the variable (two of them here), and the
-/// reads in their elements, narrowed by `isinstance` too, and seeing the last of the
-/// comprehension's stores on every path (also through an `or`).
+/// The walrus target of a value of a known class unrelated to the tested one, a copy of a
+/// narrowed target, the enclosing function's reads after a generator expression or a list
+/// comprehension stored the variable (two of them here), and the reads in their elements,
+/// narrowed by `isinstance` too, and seeing the last of the comprehension's stores on every path
+/// (also through an `or`).
 #[test]
 fn every_name_of_a_narrowed_or_stored_value_has_its_class() {
     let p = project("isinstance_walrus_shapes");
@@ -1038,6 +1034,7 @@ fn the_true_branch_of_a_test_of_a_class_that_is_no_subclass_keeps_the_declared_c
     let expected: Vec<_> = [
         (15, "requests.get", "heuristic"),
         (20, "requests.get", "exact"),
+        (30, "time.sleep", "exact"),
         (35, "requests.get", "exact"),
         (40, "requests.get", "exact"),
         (45, "requests.get", "heuristic"),
