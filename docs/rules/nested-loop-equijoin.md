@@ -29,7 +29,9 @@ its first matching comparison. It does not report:
 - joins where the code fixes the size of either loop, so that the cost grows with one side
   only: a display of at most 16 items (`for b in ("x", "y")`, also through a name or a module
   constant of this or another module (`NAME`, `module.NAME`, also read in a module body) when
-  nothing grows it, a comprehension over one (`[r for r in ("a", "b") if r in seen]`), and
+  nothing grows it, a tuple a class body binds without an annotation that no code of the
+  project stores, read through `self` or the class (`self.TABLES`), a comprehension over one
+  (`[r for r in ("a", "b") if r in seen]`), and
   through `enumerate` / `zip` / `sorted` / `.items()` ...), `range` of integer constants with
   at most 16 steps (`range(10)`, `range(LIMIT)`), and an iterable a length test on every path
   caps (`if len(groups) > 8: raise ...`).

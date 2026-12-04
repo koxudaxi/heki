@@ -30,7 +30,7 @@ use heki_soundness::{
     AnalysisOptions, OptCandidate, ProfitabilityTier, SafetyTier, analyze_module,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
@@ -207,18 +207,24 @@ impl<'a, 'c> TripCounts<'a, 'c> {
 
 /// The Advisory lane's view of loop and container sizes: the shared IR facts
 /// (`heki_ir::FnIndex`: displays of this function, this module's constants, loop trip counts),
-/// extended to the small displays of other modules' globals and of instance attributes, which
-/// only the declarations know (`ProjectDecls::small_global` / `small_attr`, read through the
-/// recorded declarations so that the language server re-checks a reader when they change).
+/// extended to the small displays of other modules' globals and of attributes, which only the
+/// declarations know (`ProjectDecls::small_global`, `class_constant_display` and `small_attr`,
+/// read through the recorded declarations so that the language server re-checks a reader when
+/// they change).
 pub(crate) struct Sizes<'a, 'c> {
     cx: &'c CheckContext<'a>,
     tcx: &'c TypeCtx<'a>,
-    /// Receiver types for attribute loads (empty: attributes are not resolved).
-    types: &'c FxHashMap<VarId, Val>,
+    /// Receiver types for attribute loads and calls, as the caller inferred them. Empty: the
+    /// function's own, inferred when a load or a call first asks ([`Self::types`]), so that
+    /// every rule reading the sizes resolves `self.TABLES` or a call's result alike.
+    given: &'c FxHashMap<VarId, Val>,
+    inferred: OnceCell<FxHashMap<VarId, Val>>,
     pub ix: FnIndex<'c>,
     /// Some display the module's own code fixes may grow in another module
     /// (`CheckContext::fixed_constants`): the IR's fixed trip counts are decided again.
     withheld: bool,
+    /// Which attributes fix a trip count ([`Self::stored_attr_trips`]).
+    attr_trips: AttrDisplays,
 }
 
 impl<'a, 'c> Sizes<'a, 'c> {
@@ -247,10 +253,28 @@ impl<'a, 'c> Sizes<'a, 'c> {
         Self {
             cx,
             tcx,
-            types,
+            given: types,
+            inferred: OnceCell::new(),
             ix: if withheld { ix.redeciding_trips() } else { ix },
             withheld,
+            attr_trips: AttrDisplays::Constant,
         }
+    }
+
+    /// These sizes for `OPT112`, a heuristic rule: a loop over an attribute is fixed also by
+    /// the small displays its class family only ever stores ([`AttrDisplays::Stored`]), as its
+    /// containers are (a class-level list each subclass binds again).
+    pub(crate) fn stored_attr_trips(mut self) -> Self {
+        self.attr_trips = AttrDisplays::Stored;
+        self
+    }
+
+    /// The receiver types of the function's values ([`Self::given`]).
+    fn types(&self) -> &FxHashMap<VarId, Val> {
+        if !self.given.is_empty() {
+            return self.given;
+        }
+        self.inferred.get_or_init(|| self.tcx.infer(self.ix.f))
     }
 
     /// A data-sized loop: its trip count is not fixed by the code (`LoopBound::Unbounded`, the
@@ -279,9 +303,9 @@ impl<'a, 'c> Sizes<'a, 'c> {
         if let InstKind::Call { .. } | InstKind::MethodCall { .. } = inst.kind {
             return self
                 .tcx
-                .fixed_call_items(self.types, &|v| self.ix.shape.inst(v), inst);
+                .fixed_call_items(self.types(), &|v| self.ix.shape.inst(v), inst);
         }
-        let d = self.leaf_display(inst)?;
+        let d = self.leaf_display(inst, self.attr_trips)?;
         self.ix.load_unchanged(inst.kind.dst()?).then_some(d.len)
     }
 
@@ -334,7 +358,7 @@ impl<'a, 'c> Sizes<'a, 'c> {
         self.ix
             .shape
             .inst(v)
-            .and_then(|inst| self.leaf_display(inst))
+            .and_then(|inst| self.leaf_display(inst, AttrDisplays::Stored))
             .is_some_and(|d| d.is_of(kinds) && self.ix.load_unchanged(v))
     }
 
@@ -359,10 +383,9 @@ impl<'a, 'c> Sizes<'a, 'c> {
     }
 
     /// The small display a load of a global or an attribute gives, by the declarations: a
-    /// module global (`NAME`, an imported `NAME`, `module.NAME`) or an instance attribute its
-    /// class family only ever stores such displays into (`self.preferred = [",", ";"]`, a
-    /// class attribute).
-    fn leaf_display(&self, inst: &Inst) -> Option<SmallDisplay> {
+    /// module global (`NAME`, an imported `NAME`, `module.NAME`) or an attribute of a class or
+    /// its instances, as `attrs` reads it.
+    fn leaf_display(&self, inst: &Inst, attrs: AttrDisplays) -> Option<SmallDisplay> {
         let decls = self.cx.decls;
         match &inst.kind {
             InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
@@ -376,22 +399,45 @@ impl<'a, 'c> Sizes<'a, 'c> {
                 (decls.small_global(self.import_of(inst)?, self.tcx.asker())).cloned()
             }
             InstKind::AttrLoad { obj, attr, .. } => {
-                match self.types.get(obj).cloned().or_else(|| self.imported(*obj)) {
+                let of_class = |class: &str| match attrs {
+                    AttrDisplays::Constant => {
+                        decls.class_constant_display(class, attr, self.tcx.asker())
+                    }
+                    AttrDisplays::Stored => decls.small_attr(class, attr),
+                };
+                match self
+                    .types()
+                    .get(obj)
+                    .cloned()
+                    .or_else(|| self.imported(*obj))
+                {
                     // A class attribute read through the class (`cls.order`).
                     Some(Val::Ref(class) | Val::Class(class)) if decls.is_project_class(&class) => {
-                        decls.small_attr(&class, attr)
+                        of_class(&class)
                     }
                     Some(Val::Ref(module)) => {
                         let fqn = format!("{module}.{attr}");
                         decls.small_global(&fqn, self.tcx.asker()).cloned()
                     }
-                    Some(Val::Inst(class, _)) => decls.small_attr(&class, attr),
+                    Some(Val::Inst(class, _)) => of_class(&class),
                     _ => None,
                 }
             }
             _ => None,
         }
     }
+}
+
+/// Which displays [`Sizes::leaf_display`] reads in an attribute.
+#[derive(Clone, Copy)]
+enum AttrDisplays {
+    /// A tuple or a string a class body binds and no code stores
+    /// (`ProjectDecls::class_constant_display`): it fixes a trip count of the exact rules.
+    Constant,
+    /// What the class family only ever stores, small displays none of its methods grows
+    /// (`ProjectDecls::small_attr`, `self.preferred = [",", ";"]`): a container `OPT112` takes
+    /// for small, and a loop it takes for fixed.
+    Stored,
 }
 
 /// `constants` (`CheckContext::fixed_constants`) lack a display of the module's own constants,
@@ -406,10 +452,12 @@ fn withholds(unit: &ModuleUnit<'_>, constants: &ModuleConstants) -> bool {
 pub(crate) struct Creators<'a, 'c> {
     cx: &'c CheckContext<'a>,
     tcx: &'c TypeCtx<'a>,
-    /// The creators' attribute loads are not resolved.
+    /// An empty map: each creator's view infers its own types when it first asks.
     untyped: &'c FxHashMap<VarId, Val>,
     constants: &'c ModuleConstants,
     withheld: bool,
+    /// Which attributes fix a trip count in each view ([`Sizes::stored_attr_trips`]).
+    attr_trips: AttrDisplays,
     views: RefCell<FxHashMap<FunctionId, Sizes<'a, 'c>>>,
     trips: RefCell<FxHashMap<(FunctionId, VarId), Option<u32>>>,
 }
@@ -430,9 +478,18 @@ impl<'a, 'c> Creators<'a, 'c> {
             untyped,
             constants,
             withheld: withholds(unit, constants),
+            attr_trips: AttrDisplays::Constant,
             views: RefCell::default(),
             trips: RefCell::default(),
         }
+    }
+
+    /// These creators for `OPT112`, whose views read the attributes as its own sizes do
+    /// ([`Sizes::stored_attr_trips`]): a generator over a class-level list is as fixed as a
+    /// `for` loop over it.
+    pub(crate) fn stored_attr_trips(mut self) -> Self {
+        self.attr_trips = AttrDisplays::Stored;
+        self
     }
 
     /// The trip count of a loop over `iterable`, a value of the function `creator`, as a view of
@@ -442,8 +499,9 @@ impl<'a, 'c> Creators<'a, 'c> {
             return *known;
         }
         let mut views = self.views.borrow_mut();
-        let outer: &Sizes<'a, 'c> = views.entry(creator).or_insert_with(|| {
-            Sizes::of(
+        let outer: &Sizes<'a, 'c> = views.entry(creator).or_insert_with(|| Sizes {
+            attr_trips: self.attr_trips,
+            ..Sizes::of(
                 self.cx,
                 self.tcx,
                 self.untyped,
@@ -478,7 +536,7 @@ pub(crate) fn opt112(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
     let no_types = FxHashMap::default();
     let constants = cx.fixed_constants(unit);
     let sites = std::cell::OnceCell::new();
-    let creators = Creators::new(cx, &tcx, &no_types, unit, &constants);
+    let creators = Creators::new(cx, &tcx, &no_types, unit, &constants).stored_attr_trips();
     for f in &unit.input.ir.functions {
         let shape = FnShape::new(f);
         // `index(x, start)` scans from a position, usually one that advances (a linear walk).
@@ -501,7 +559,7 @@ pub(crate) fn opt112(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
             continue;
         }
         let types = tcx.infer(f);
-        let sizes = Sizes::new(cx, &tcx, &types, shape, unit, &constants);
+        let sizes = Sizes::new(cx, &tcx, &types, shape, unit, &constants).stored_attr_trips();
         let defs = Defs::new(&sizes.ix.shape);
         for (bb, span, recv, method) in calls {
             // Only a receiver that is certainly a builtin `list` (`set.remove`, `str.index`, a
