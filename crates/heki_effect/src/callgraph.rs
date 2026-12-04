@@ -1471,14 +1471,20 @@ fn keep_attrs_constructions_hold(
                 })
             })
     };
+    // The constructions of each class, gathered once: a generated getter may construct many.
+    let mut made: FxHashMap<&String, Vec<&CallSite>> = FxHashMap::default();
+    for site in sites
+        .iter()
+        .map(|(path, i)| &index.files[path].call_sites[*i])
+    {
+        if let Some(class) = &site.constructs {
+            made.entry(class).or_default().push(site);
+        }
+    }
     for (attr, classes) in &local.self_attrs_held_by_constructions {
         let holds = classes.iter().all(|class| {
-            let mut made = sites
-                .iter()
-                .map(|(path, i)| &index.files[path].call_sites[*i])
-                .filter(|site| site.constructs.as_ref() == Some(class))
-                .peekable();
-            made.peek().is_some() && made.all(|site| held_by(attr, class, site))
+            (made.get(class))
+                .is_some_and(|sites| sites.iter().all(|site| held_by(attr, class, site)))
         });
         if !holds {
             s.returns_self_attrs.remove(attr);
