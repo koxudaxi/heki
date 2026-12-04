@@ -496,6 +496,200 @@ fn mut101_getters_calling_self_methods_for_their_effects() {
     );
 }
 
+/// A getter returning an instance of a project class it constructs with the attribute
+/// (`AdjView(self._adj)`): the instance holds the attribute's object itself when the class's own
+/// `__init__` stores that parameter into an attribute and uses it for nothing else, so an
+/// in-place change is seen through the cached value. The classes are in another module.
+const VIEWS: &str = r#"class AdjView:
+    def __init__(self, d):
+        self._d = d
+
+    def items(self):
+        return self._d.items()
+
+
+class CopyView:
+    def __init__(self, d):
+        self._d = dict(d)
+
+
+class SizedView:
+    def __init__(self, d):
+        self._n = len(d)
+        self._d = d
+
+
+class SubView(AdjView):
+    pass
+
+
+class ReplacedView:
+    def __init__(self, d):
+        self._d = d
+        self._d = dict(self._d)
+
+
+class AllocatedView:
+    def __new__(cls, d):
+        obj = super().__new__(cls)
+        obj.n = len(d)
+        return obj
+
+    def __init__(self, d):
+        self._d = d
+
+    def items(self):
+        return self._d.items()
+
+
+class Copying:
+    def __set_name__(self, owner, name):
+        self.name = "_" + name
+
+    def __get__(self, obj, owner=None):
+        return getattr(obj, self.name)
+
+    def __set__(self, obj, value):
+        setattr(obj, self.name, dict(value))
+
+
+class DescribedView:
+    _d = Copying()
+
+    def __init__(self, d):
+        self._d = d
+
+    def items(self):
+        return self._d.items()
+
+
+def copying_init(init):
+    def wrapped(self, d):
+        init(self, dict(d))
+
+    return wrapped
+
+
+class DecoratedView:
+    @copying_init
+    def __init__(self, d):
+        self._d = d
+
+    def items(self):
+        return self._d.items()
+
+
+class CopyingMeta(type):
+    def __call__(cls, d):
+        return super().__call__(dict(d))
+
+
+class MetaView(metaclass=CopyingMeta):
+    def __init__(self, d):
+        self._d = d
+
+    def items(self):
+        return self._d.items()
+"#;
+
+fn view_getter(class: &str, getter: &str, writer: &str) -> String {
+    format!(
+        "\n\nclass {class}:\n    def __init__(self):\n        self._adj = {{}}\n\n    @cached_property\n    def adj(self):\n{getter}\n\n    def add_node(self, n):\n{writer}\n\n    def edges(self):\n        return list(self.adj.items())\n"
+    )
+}
+
+#[test]
+fn mut101_cached_values_constructed_with_the_attribute_itself() {
+    let p = Project::new("regr_mut101_constructed");
+    let in_place = "        self._adj[n] = {}";
+    let mut graph = String::from(
+        "from functools import cached_property\nfrom types import MappingProxyType\n\nfrom pkg.views import AdjView, AllocatedView, CopyView, DecoratedView, DescribedView, MetaView, ReplacedView, SizedView, SubView\n",
+    );
+    for (class, getter, writer) in [
+        ("Held", "        return AdjView(self._adj)", in_place),
+        ("Copied", "        return CopyView(self._adj)", in_place),
+        ("Sized", "        return SizedView(self._adj)", in_place),
+        (
+            "Library",
+            "        return MappingProxyType(self._adj)",
+            in_place,
+        ),
+        ("Inherited", "        return SubView(self._adj)", in_place),
+        (
+            "Replaced",
+            "        return ReplacedView(self._adj)",
+            in_place,
+        ),
+        (
+            "Allocated",
+            "        return AllocatedView(self._adj)",
+            in_place,
+        ),
+        (
+            "Described",
+            "        return DescribedView(self._adj)",
+            in_place,
+        ),
+        (
+            "Decorated",
+            "        return DecoratedView(self._adj)",
+            in_place,
+        ),
+        ("Meta", "        return MetaView(self._adj)", in_place),
+        ("Keyword", "        return AdjView(d=self._adj)", in_place),
+        (
+            "Used",
+            "        view = AdjView(self._adj)\n        view.items()\n        return view",
+            in_place,
+        ),
+        (
+            "Rebound",
+            "        return AdjView(self._adj)",
+            "        self._adj = {}",
+        ),
+    ] {
+        graph.push_str(&view_getter(class, getter, writer));
+    }
+    // Two definitions of one getter: the attribute is held only where both hold it.
+    graph.push_str("\n\nclass Twice:\n    def __init__(self):\n        self._adj = {}\n\n    if FLAG:\n\n        @cached_property\n        def adj(self):\n            return AdjView(self._adj)\n\n    else:\n\n        @cached_property\n        def adj(self):\n            return CopyView(self._adj)\n\n    def add_node(self, n):\n        self._adj[n] = {}\n");
+    graph = graph.replace(
+        "from types import MappingProxyType\n",
+        "from types import MappingProxyType\n\nimport os\n\nFLAG = os.name == \"nt\"\n",
+    );
+    p.write("pkg/__init__.py", "")
+        .write("pkg/views.py", VIEWS)
+        .write("pkg/graph.py", &graph);
+    // Not reported: `Held`. Reported: a constructor that copies the object or reads it
+    // (`dict(d)`, `len(d)`), a library class, a subclass running its base's `__init__`, a
+    // keyword argument (a parameter heki does not bind here), a getter using the instance
+    // itself, a rebinding, an `__init__` that binds the attribute again to a copy, a `__new__`
+    // that reads the argument, a descriptor whose `__set__` stores a copy, and an `__init__`
+    // whose decorator replaces it with a function handing it a copy, and a metaclass whose
+    // `__call__` does so.
+    let writers: Vec<(u64, String)> =
+        [lines(&p, "MUT101"), lines(&p, "MUT101 [heuristic]")].concat();
+    let mut writers: Vec<String> = writers.into_iter().map(|(_, q)| q).collect();
+    writers.sort();
+    assert_eq!(
+        writers,
+        vec![
+            "Allocated.add_node",
+            "Copied.add_node",
+            "Decorated.add_node",
+            "Described.add_node",
+            "Inherited.add_node",
+            "Keyword.add_node",
+            "Library.add_node",
+            "Meta.add_node",
+            "Rebound.add_node",
+            "Replaced.add_node",
+            "Sized.add_node",
+            "Twice.add_node",
+            "Used.add_node",
+        ],
+    );
+}
+
 // ========================================================== MUT101 / MUT107: custom metaclasses
 
 /// A metaclass other than `type` / `abc.ABCMeta` may replace attributes with descriptors when it

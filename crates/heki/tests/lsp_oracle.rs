@@ -465,6 +465,13 @@ const PREP_MIXIN_WRITING: &str =
     "class PrepMixin:\n    def _prepare(self):\n        self.count = len(self.items)\n";
 const PREPARED: &str = "from functools import cached_property\n\nfrom pkg.prep_mixin import PrepMixin\n\n\nclass Prepared(PrepMixin):\n    def __init__(self):\n        self.items = []\n        self.count = 0\n\n    @cached_property\n    def view(self):\n        self._prepare()\n        return (self.items, self.count)\n";
 const PREP_SUB: &str = "from pkg.prepared import Prepared\n\n\nclass Grown(Prepared):\n    def push(self, x):\n        self.items.append(x)\n";
+// A cached property returns an instance of a class in another module constructed with
+// `self._adj`, which a method changes in place. The cache is stale once that class's
+// `__init__` copies the dict.
+const ADJ_VIEW: &str = "class AdjView:\n    def __init__(self, d):\n        self._d = d\n";
+const ADJ_VIEW_COPYING: &str =
+    "class AdjView:\n    def __init__(self, d):\n        self._d = dict(d)\n";
+const ADJ_GRAPH: &str = "from functools import cached_property\n\nfrom pkg.adj_view import AdjView\n\n\nclass Graph:\n    def __init__(self):\n        self._adj = {}\n\n    @cached_property\n    def adj(self):\n        return AdjView(self._adj)\n\n    def add_node(self, n):\n        self._adj[n] = {}\n";
 const SHAPE: &str = "class Shape:\n    def area(self):\n        return 0\n";
 const SQUARE: &str = "import time\n\nfrom pkg.shape import Shape\n\n\nclass Square(Shape):\n    def side(self):\n        time.sleep(1)\n";
 const DRAW: &str =
@@ -1402,6 +1409,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/prep_mixin.py", PREP_MIXIN),
         ("pkg/prepared.py", PREPARED),
         ("pkg/prep_sub.py", PREP_SUB),
+        ("pkg/adj_view.py", ADJ_VIEW),
+        ("pkg/adj_graph.py", ADJ_GRAPH),
         ("pkg/shape.py", SHAPE),
         ("pkg/square.py", SQUARE),
         ("pkg/draw.py", DRAW),
@@ -11269,6 +11278,16 @@ fn steps_declarations() -> Vec<Step> {
             vec![save("pkg/prep_mixin.py", PREP_MIXIN)],
         )
         .absent(&[("pkg/prep_sub.py", "MUT101"), ("pkg/prep_mixin.py", "MUT101")]),
+        Step::new(
+            "the class a cached property constructs with an attribute starts copying it",
+            vec![save("pkg/adj_view.py", ADJ_VIEW_COPYING)],
+        )
+        .present(&[("pkg/adj_graph.py", "MUT101")]),
+        Step::new(
+            "its `__init__` holds the attribute's object again",
+            vec![save("pkg/adj_view.py", ADJ_VIEW)],
+        )
+        .absent(&[("pkg/adj_graph.py", "MUT101")]),
         Step::new(
             "a subclass module starts overriding the method an async def calls",
             vec![save(

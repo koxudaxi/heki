@@ -218,7 +218,8 @@ impl<'a> CachedReads<'a> {
     /// One report per reading function and property name, at its first read a stale write
     /// reaches. The message names the first such write that runs on an instance of the read's
     /// own class when there is one, else the first; every write reaching one of its reads is a
-    /// related location.
+    /// related location. Output folds the readers after the same writes
+    /// ([`crate::fold_root_causes`]).
     pub(super) fn report(
         &self,
         cx: &CheckContext<'_>,
@@ -277,6 +278,14 @@ impl<'a> CachedReads<'a> {
                 .summary(&named.prop.key)
                 .and_then(|ps| ps.owner_class_qualname.as_deref())
                 .unwrap_or_default();
+            // Readers of the same property after the same writes share a fix at those writes.
+            let fold_key = std::iter::once(format!("{class_qualname}.{attr}"))
+                .chain(
+                    (writes.keys())
+                        .map(|(path, span, _)| format!("{}:{}", path.display(), span.start)),
+                )
+                .collect::<Vec<_>>()
+                .join("|");
             let related = writes
                 .values()
                 .map(|(_, w)| {
@@ -308,6 +317,7 @@ impl<'a> CachedReads<'a> {
             ) {
                 d.related = related;
                 d.certainty = crate::premises::tier("MUT111", exact).at_most(d.certainty);
+                d.fold_key = Some(fold_key);
             }
         }
     }

@@ -874,6 +874,25 @@ fn rebase_origin_nodes(summary: &mut EffectSummary, sites: &mut [CallSite], offs
     }
 }
 
+/// The values a phi of `f` merges or a terminator tests, raises, or returns.
+fn merged_or_tested(f: &IrFunction) -> FxHashSet<VarId> {
+    let mut values: FxHashSet<VarId> = FxHashSet::default();
+    for bb in &f.blocks {
+        values.extend(
+            bb.phis
+                .iter()
+                .flat_map(|p| p.incoming.iter().map(|(_, v)| *v)),
+        );
+        if let Terminator::Return(Some(v))
+        | Terminator::Branch { cond: v, .. }
+        | Terminator::Raise(Some(v)) = bb.terminator
+        {
+            values.insert(v);
+        }
+    }
+    values
+}
+
 fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKey) {
     // A name defined twice is not followed by the registration contexts.
     into.dispatch = None;
@@ -903,6 +922,14 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         into.cached_result = None;
     }
     into.add_self_reads(&other);
+    for (attr, classes) in other.self_attrs_held_by_constructions {
+        (into
+            .self_attrs_held_by_constructions
+            .entry(attr)
+            .or_default())
+        .extend(classes);
+    }
+    into.holds_params &= other.holds_params;
     into.returns_self_attrs.extend(other.returns_self_attrs);
     into.returns_self_attrs
         .retain(|a| !read.iter().any(|r| r.contains(a)));
@@ -4023,7 +4050,16 @@ impl<'a> Extractor<'a> {
         }
         self.apply_declaration();
         if self.summary.is_cached_property && f.kind == FunctionKind::Sync {
-            self.summary.returns_self_attrs = self.returned_self_attrs();
+            let (returned, constructions) = self.returned_self_attrs();
+            self.summary.returns_self_attrs = returned;
+            self.summary.self_attrs_held_by_constructions = constructions;
+        }
+        // A decorator that may replace the method runs other code at construction.
+        if f.owner_class_qualname.is_some()
+            && self.key.qualname.rsplit('.').next() == Some("__init__")
+            && !self.summary.decorator_may_replace
+        {
+            self.summary.holds_params = self.params_held_as_self_attrs();
         }
         if f.owner_class_qualname.is_some()
             && self.key.qualname.rsplit('.').next() == Some("__hash__")
@@ -5613,11 +5649,12 @@ impl<'a> Extractor<'a> {
 
     /// [`EffectSummary::returns_self_attrs`] of a `@cached_property` getter, from its own body
     /// (the reads of the `self` methods and properties it calls are taken away when its final
-    /// summary is computed, `callgraph::apply_edge`).
-    fn returned_self_attrs(&self) -> BTreeSet<String> {
+    /// summary is computed, `callgraph::apply_edge`), with
+    /// [`EffectSummary::self_attrs_held_by_constructions`].
+    fn returned_self_attrs(&self) -> (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>) {
         let f = self.f;
         let Some(loads) = self.self_attr_loads().filter(|l| !l.is_empty()) else {
-            return BTreeSet::new();
+            return Default::default();
         };
         let mut phi_uses: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
         let mut tested: FxHashSet<VarId> = FxHashSet::default();
@@ -5641,6 +5678,7 @@ impl<'a> Extractor<'a> {
             work.push(v);
         }
         let mut read: BTreeSet<&str> = BTreeSet::new();
+        let mut constructions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         while let Some(v) = work.pop() {
             let attrs = held[&v].clone();
             // The value `v` is put into `dst`.
@@ -5695,6 +5733,19 @@ impl<'a> Extractor<'a> {
                             _ => read_here = true,
                         }
                     }
+                    InstKind::Call {
+                        dst,
+                        callee_var: Some(c),
+                        args,
+                        kwargs,
+                        star_from,
+                        ..
+                    } if let Some((attr, class)) =
+                        self.construction_holding(*c, args, kwargs, *star_from, v) =>
+                    {
+                        constructions.entry(attr).or_default().insert(class);
+                        into.push(*dst);
+                    }
                     _ => read_here = true,
                 }
             }
@@ -5710,12 +5761,94 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
-        loads
+        let returned: BTreeSet<String> = loads
             .iter()
             .map(|(_, attr)| *attr)
             .filter(|attr| !read.contains(attr))
             .map(str::to_owned)
-            .collect()
+            .collect();
+        constructions.retain(|attr, _| returned.contains(attr));
+        (returned, constructions)
+    }
+
+    /// The attribute and the class of a call constructing a project class named directly
+    /// (`AdjView(self._adj)`) that is handed `v`, the object of exactly one `self` attribute,
+    /// once and by position, whose `__new__` is `object.__new__`: the call site the final summary
+    /// checks the class's `__init__` at
+    /// ([`EffectSummary::self_attrs_held_by_constructions`]) names that attribute.
+    fn construction_holding(
+        &self,
+        c: VarId,
+        args: &[VarId],
+        kwargs: &[(Option<String>, VarId)],
+        star_from: Option<u8>,
+        v: VarId,
+    ) -> Option<(String, String)> {
+        // A class named directly: a class object value may be a subclass.
+        let named = matches!(self.val(c), Some(Val::Ref(_)));
+        let class = named.then(|| self.class_called(c)).flatten()?;
+        // `__new__` gets the arguments too, and may read them or hand back another object.
+        let project = &self.cx.project;
+        if !project.new_is_object_new(&class, false, self.cx.kb)
+            || project.may_reuse_instances(&class, self.cx.asker())
+        {
+            return None;
+        }
+        let by_position = args.iter().position(|a| *a == v)?;
+        let once = c != v
+            && args.iter().filter(|a| **a == v).count() == 1
+            && !kwargs.iter().any(|(_, k)| *k == v)
+            && star_from.is_none_or(|s| by_position < usize::from(s));
+        let attr = self.self_attr_alias.get(&v)?;
+        once.then(|| (attr.clone(), class))
+    }
+
+    /// [`EffectSummary::holds_params`] of an `__init__` method, from its own body.
+    fn params_held_as_self_attrs(&self) -> u64 {
+        let f = self.f;
+        let owner = f.owner_class_qualname.as_deref().unwrap_or_default();
+        let class = format!("{}.{owner}", self.key.module);
+        let merged_or_tested = merged_or_tested(f);
+        // The attribute keeps the parameter's object only when no other store or delete of the
+        // body binds it again (`self._d = dict(self._d)` after `self._d = d` holds a copy): the
+        // stores and deletes of each attribute of `self`, counted in one pass.
+        let mut binds: FxHashMap<&str, usize> = FxHashMap::default();
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            if let InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr, .. } =
+                &inst.kind
+                && self.self_vars.contains(obj)
+            {
+                *binds.entry(attr.as_str()).or_default() += 1;
+            }
+        }
+        let mut held = 0u64;
+        for (i, p) in f.params.iter().enumerate().skip(1).take(63) {
+            if p.is_vararg || p.is_kwarg || merged_or_tested.contains(&p.var) {
+                continue;
+            }
+            // Each use of the parameter stores it into an attribute of `self`. A copy counts as
+            // another use.
+            let mut uses = self.uses.get(&p.var).into_iter().flatten().peekable();
+            let stored = uses.peek().is_some()
+                && uses.all(|kind| {
+                    matches!(kind, InstKind::AttrStore { obj, attr, value }
+                    if *value == p.var
+                        && *obj != p.var
+                        && self.self_vars.contains(obj)
+                        && binds.get(attr.as_str()) == Some(&1)
+                        // The store binds the object itself: no hook, property or other
+                        // descriptor (`__set__` may store a copy) takes it.
+                        && (self.cx.project).attr_write_stores_value(
+                            &class,
+                            &[attr.as_str()],
+                            |base| self.catalog_stores(base),
+                        ))
+                });
+            if stored {
+                held |= 1 << i;
+            }
+        }
+        held
     }
 
     /// The reads `self.<attr>` of a method that hands `self` to no other code, each with the
@@ -5785,21 +5918,7 @@ impl<'a> Extractor<'a> {
         let Some(loads) = self.self_attr_loads() else {
             return BTreeSet::new();
         };
-        // Values a phi merges or a terminator tests, raises, or returns.
-        let mut escaping: FxHashSet<VarId> = FxHashSet::default();
-        for bb in &f.blocks {
-            escaping.extend(
-                bb.phis
-                    .iter()
-                    .flat_map(|p| p.incoming.iter().map(|(_, v)| *v)),
-            );
-            if let Terminator::Return(Some(v))
-            | Terminator::Branch { cond: v, .. }
-            | Terminator::Raise(Some(v)) = bb.terminator
-            {
-                escaping.insert(v);
-            }
-        }
+        let escaping = merged_or_tested(f);
         let uses = |v: VarId| self.uses.get(&v).into_iter().flatten().copied();
         let hashes = |kind: &InstKind, v: VarId| match kind {
             InstKind::Call {
