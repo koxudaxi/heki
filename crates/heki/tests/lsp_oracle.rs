@@ -6355,6 +6355,91 @@ fn steps_small_displays() -> Vec<Step> {
     ]
 }
 
+/// `(file, code, reported, fixed)` of the rules whose reports come from one function's body.
+const ONE_FUNCTION_RULES: [(&str, &str, &str, &str); 8] = [
+    (
+        "pkg/one_frames.py",
+        "DATA101",
+        "import pandas as pd\n\n\ndef load(chunks: list[pd.DataFrame]) -> pd.DataFrame:\n    df = pd.DataFrame()\n    for chunk in chunks:\n        df = pd.concat([df, chunk])\n    return df\n",
+        "import pandas as pd\n\n\ndef load(chunks: list[pd.DataFrame]) -> pd.DataFrame:\n    return pd.concat(chunks)\n",
+    ),
+    (
+        "pkg/one_open.py",
+        "EFF105",
+        "async def read_config(path: str) -> str:\n    with open(path) as f:\n        return f.read()\n",
+        "def read_config(path: str) -> str:\n    with open(path) as f:\n        return f.read()\n",
+    ),
+    (
+        "pkg/one_lock.py",
+        "EFF106",
+        "import threading\n\n\nasync def fetch(key: str) -> bytes:\n    return b\"\"\n\n\nclass Cache:\n    def __init__(self) -> None:\n        self._lock = threading.Lock()\n        self._data: dict[str, bytes] = {}\n\n    async def refresh(self, key: str) -> None:\n        with self._lock:\n            self._data[key] = await fetch(key)\n",
+        "import threading\n\n\nasync def fetch(key: str) -> bytes:\n    return b\"\"\n\n\nclass Cache:\n    def __init__(self) -> None:\n        self._lock = threading.Lock()\n        self._data: dict[str, bytes] = {}\n\n    async def refresh(self, key: str) -> None:\n        value = await fetch(key)\n        with self._lock:\n            self._data[key] = value\n",
+    ),
+    (
+        "pkg/one_rows.py",
+        "MUT106",
+        "def summarize(lines: list[str]) -> tuple[int, list[str]]:\n    rows = (line.strip() for line in lines)\n    count = sum(1 for _ in rows)\n    kept = [r for r in rows if r]\n    return count, kept\n",
+        "def summarize(lines: list[str]) -> tuple[int, list[str]]:\n    rows = [line.strip() for line in lines]\n    count = sum(1 for _ in rows)\n    kept = [r for r in rows if r]\n    return count, kept\n",
+    ),
+    (
+        "pkg/one_squares.py",
+        "OPT101",
+        "def squares(n: int) -> list[int]:\n    out = []\n    for i in range(n):\n        out = out + [i * i]\n    return out\n",
+        "def squares(n: int) -> list[int]:\n    out = []\n    for i in range(n):\n        out.append(i * i)\n    return out\n",
+    ),
+    (
+        "pkg/one_table.py",
+        "OPT102",
+        "def squares(n: int) -> dict[int, int]:\n    d = {}\n    for i in range(n):\n        d = {**d, i: i * i}\n    return d\n",
+        "def squares(n: int) -> dict[int, int]:\n    d = {}\n    for i in range(n):\n        d[i] = i * i\n    return d\n",
+    ),
+    (
+        "pkg/one_unique.py",
+        "OPT111",
+        "def unique(values: list[int]) -> list[int]:\n    seen = []\n    for v in values:\n        if v not in seen:\n            seen.append(v)\n    return seen\n",
+        "def unique(values: list[int]) -> list[int]:\n    return list(dict.fromkeys(values))\n",
+    ),
+    (
+        "pkg/one_reverse.py",
+        "OPT121",
+        "def reverse(items: list[int]) -> list[int]:\n    out = []\n    for i in items:\n        out.insert(0, i)\n    return list(out)\n",
+        "def reverse(items: list[int]) -> list[int]:\n    return items[::-1]\n",
+    ),
+];
+
+/// The rules whose reports come from one function's body (`ONE_FUNCTION_RULES`): each file is
+/// created with a report and then fixed, and the server follows the CLI both times.
+fn steps_one_function_rules() -> Vec<Step> {
+    let selected = CONFIG.replacen(
+        "extend-select = [",
+        "extend-select = [\"EFF105\", \"EFF106\", \"MUT106\", ",
+        1,
+    );
+    let mut created = vec![Action::Configure(selected)];
+    created.extend(
+        ONE_FUNCTION_RULES.map(|(file, _, reported, _)| Action::Create(file, reported.to_owned())),
+    );
+    let present: &'static [(&str, &str)] = Vec::leak(
+        ONE_FUNCTION_RULES
+            .map(|(file, code, ..)| (file, code))
+            .to_vec(),
+    );
+    let mut steps = vec![Step::new("each rule's file is created", created).present(present)];
+    for (file, code, _, fixed) in ONE_FUNCTION_RULES {
+        let absent: &'static [(&str, &str)] = Vec::leak(vec![(file, code)]);
+        steps.push(Step::new(code, vec![save(file, fixed)]).absent(absent));
+    }
+    let mut restored: Vec<Action> = ONE_FUNCTION_RULES
+        .map(|(file, ..)| Action::Delete(file))
+        .into();
+    restored.push(Action::Configure(CONFIG.to_owned()));
+    steps.push(Step::new(
+        "the files and the selection are restored",
+        restored,
+    ));
+    steps
+}
+
 /// Constant keys of modules. A key constant is a declaration another module's summary resolves
 /// names through: one without `Final` stops being one when a third module rebinds it, and a
 /// `Final` one while another module calls a `__getattr__` of its module that may rebind it;
@@ -11759,6 +11844,26 @@ fn steps_baseline_code_families() -> Vec<Step> {
     ]
 }
 
+/// The rules no step names yet. `OPT130` reports its shape in a project of its own, but not in
+/// the oracle's project, for a reason not found yet. The list only shrinks.
+const RULES_WITHOUT_A_STEP: [&str; 1] = ["OPT130"];
+
+/// Every rule of the catalog has a step that names its code in what the CLI must, or must not,
+/// report (AGENTS.md, "Adding or changing rules"). A code is named by its string literal outside
+/// the lines that select rules and the list of rules without a step.
+#[test]
+fn every_rule_has_a_step() {
+    let steps: String = (include_str!("lsp_oracle.rs").lines())
+        .filter(|l| !l.contains("select = [") && !l.contains("RULES_WITHOUT_A_STEP:"))
+        .collect();
+    let missing: Vec<&str> = (heki_rules::CORE_RULES.iter().map(|r| r.code))
+        .filter(|code| {
+            !steps.contains(&format!("\"{code}\"")) && !steps.contains(&format!("\"{code} ["))
+        })
+        .collect();
+    assert_eq!(missing, RULES_WITHOUT_A_STEP, "the rules no step names");
+}
+
 sessions!(editing, Session::start, {
     baseline_code_families: steps_baseline_code_families,
     initial_index: steps_initial_index,
@@ -11777,6 +11882,7 @@ sessions!(editing, Session::start, {
     body_runs: steps_body_runs,
     task_arguments: steps_task_arguments,
     small_displays: steps_small_displays,
+    one_function_rules: steps_one_function_rules,
     queue_capacity: steps_queue_capacity,
     mut114_mut202_mut208: steps_mut114_mut202_mut208,
     readonly_contracts: steps_readonly_contracts,

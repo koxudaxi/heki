@@ -1,4 +1,4 @@
-"""Semantic regression fixtures derived from a measurement corpus (18.1M LOC) and `dcg` (196k LOC).
+"""Semantic regression fixtures.
 
 Each fixture documents expected `heki` diagnostics (TP) and mandatory non-diagnostics (TN)
 for Milestones M4-M6.
@@ -50,7 +50,7 @@ class DisjointKeysAndTwoPhaseInitTN:
 
 
 # ==============================================================================
-# MUT201: Declarative Write Ownership (generalized from dcg GenerationStore)
+# MUT201: Declarative Write Ownership
 # Targets: Model.fields | Allowed writers: Store.*
 # ==============================================================================
 class Model:

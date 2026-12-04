@@ -41,7 +41,7 @@ fn d(path: &str, line: u64, qualname: &str, target: &str) -> (String, u64, Strin
     (path.into(), line, qualname.into(), target.into())
 }
 
-/// The flows of the dcg repro: a set returned by a helper, iterated into a dict another function
+/// The flows of a set: a set returned by a helper, iterated into a dict another function
 /// writes; a set operator with a module constant, formatted through two returns; a pick from an
 /// intersection. The shapes left silent: a dict handed on as `**kwargs`, a comparison, a pick
 /// bounded to one element, a loop returning a constant, a sorted iteration.

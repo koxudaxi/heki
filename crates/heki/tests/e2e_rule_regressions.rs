@@ -59,8 +59,7 @@ fn at(line: u64, qualname: &str) -> (u64, String) {
 
 // ======================================================================= OPT113: all pairs
 
-/// R02 (pydantic `tests/test_main.py:2833`, seaborn `tests/test_axisgrid.py:973`) and R03
-/// (pydantic `tests/test_main.py:2909`): loops that need every pair are no joins. The pairs
+/// R02 and R03: loops that need every pair are no joins. The pairs
 /// whose keys differ do work of their own (an `else`, an `assert` that raises, statements a
 /// matching pair skips with `break`); an index of the inner collection would skip them.
 const ALL_PAIRS: &str = r#"def check_pairs(models: list) -> None:
@@ -175,7 +174,7 @@ fn opt113_does_not_take_all_pairs_loops_for_joins() {
     );
 }
 
-/// The redis-py review item (`tests/test_search.py:5180`): a `set` of `dict`s cannot be built.
+/// A `set` of `dict`s cannot be built.
 /// When the keys are known to be unhashable, the advice indexes a hashable form of them; when
 /// nothing is known about them (unannotated parameters), the plain advice stays.
 const KEYS: &str = r#"def dict_rows(A):
@@ -241,7 +240,7 @@ fn opt113_does_not_advise_an_index_of_unhashable_keys() {
 
 // ================================================================ MUT101: held by reference
 
-/// R13 (datamodel-code-generator `parser/jsonschema.py:9270` / `:9286`): a cached value that
+/// R13: a cached value that
 /// holds an attribute's object itself sees the changes made to it in place; only rebinding the
 /// attribute leaves the cache behind. A copy of the attribute, a value computed from it, a
 /// `self` method or property that reads it, and `self` handed to other code all can go stale.
@@ -1223,7 +1222,7 @@ fn eff101_sees_a_query_iterated_on_the_event_loop() {
 
 // ====================================================== OPT112: advice the loop lets you follow
 
-/// The pytest review item (`src/_pytest/raises.py:1279`, greedy matching): the loop iterates the
+/// Greedy matching: the loop iterates the
 /// list it removes from, so the removals cannot wait for a rebuild after the loop. The advice
 /// follows what the loop does with the list: deferred removals only when it reads the list
 /// nowhere else (a membership test guarding the removal aside), an index or a count built once

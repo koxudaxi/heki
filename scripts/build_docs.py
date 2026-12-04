@@ -37,12 +37,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
+import io
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import tokenize
+import tomllib
 from pathlib import Path
 
 import ansi_svg
@@ -785,6 +789,126 @@ def landing_pages_over_budget() -> list[str]:
     return over
 
 
+def pages_outside_the_nav() -> list[str]:
+    """The pages under `docs/` that the `zensical.toml` navigation does not list. A rule's page
+    is reached from the rule catalog instead, and the site leaves `exclude_docs` out."""
+    project = tomllib.loads((ROOT / "zensical.toml").read_text(encoding="utf-8"))["project"]
+    listed: set[str] = set()
+
+    def collect(entries: list) -> None:
+        for entry in entries:
+            for value in entry.values() if isinstance(entry, dict) else [entry]:
+                if isinstance(value, str):
+                    listed.add(value)
+                else:
+                    collect(value)
+
+    collect(project["nav"])
+    rule_pages = RULES_DIR.relative_to(DOCS).as_posix() + "/"
+    excluded = (project.get("exclude_docs", "overrides/"), rule_pages)
+    return sorted(
+        shown(page)
+        for page in DOCS.rglob("*.md")
+        if (rel := page.relative_to(DOCS).as_posix()) not in listed and not rel.startswith(excluded)
+    )
+
+
+def repository_files(suffixes: tuple[str, ...]) -> list[Path]:
+    """The files with one of `suffixes` outside `docs/`, build outputs, and hidden directories
+    other than `.github`."""
+    skipped = {"docs", "target", "dist", "sdist-tree", "site", "node_modules", "__pycache__"}
+    found = []
+    for directory, subdirectories, files in os.walk(ROOT):
+        subdirectories[:] = sorted(
+            d
+            for d in subdirectories
+            if d not in skipped and (not d.startswith(".") or d == ".github")
+        )
+        found += [Path(directory, f) for f in sorted(files) if f.endswith(suffixes)]
+    return found
+
+
+# Text in a script other than Latin: Cyrillic, kana, CJK ideographs, and Hangul.
+NOT_ENGLISH = re.compile("[\u0400-\u04ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+# The text each file may hold in another script: the name's kanji, and the wide characters of a
+# test of the terminal image.
+NOT_ENGLISH_ALLOWED = {
+    "README.md": "\u58c1",
+    "crates/heki/src/main.rs": "\u58c1",
+    "scripts/tests/test_ansi_svg.py": "\u6f22\u5b57",
+}
+TEXT_SUFFIXES = (".rs", ".py", ".pyi", ".toml", ".md", ".txt", ".json", ".yml", ".yaml", ".tsv", ".sh")
+
+
+def text_not_in_english() -> list[str]:
+    """`file:line` of text in another script outside `docs/` (AGENTS.md, invariant 7)."""
+    found = []
+    for path in repository_files(TEXT_SUFFIXES):
+        allowed = NOT_ENGLISH_ALLOWED.get(shown(path))
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for number, line in enumerate(text.splitlines(), 1):
+            if NOT_ENGLISH.search(line.replace(allowed, "") if allowed else line):
+                found.append(f"{shown(path)}:{number}")
+    return found
+
+
+# Development history in a comment (AGENTS.md, "Names, structure, and comments"): issue and pull
+# request numbers, lanes, review items, a file and line of another project, and the projects heki
+# was measured on. The ids of the counterexample suites (`S22`) name tests, not history.
+HISTORY = re.compile(
+    r"(?<![\w&#\[])#\d{2,5}\b|\bPR ?#?\d+\b|\bpull request #?\d+\b|\blane [A-Z]?\d+\b"
+    r"|\breview item\b|\bdcg\b|\b\d+(?:\.\d+)?[kM] LOC\b|\b[\w/.-]+\.py:\d+\b"
+)
+# A Rust comment: from `//` to the end of the line, after an even number of quotes.
+RUST_COMMENT = re.compile(r'^(?:[^"/]|"(?:\\.|[^"\\])*"|/(?!/))*//(.*)$')
+
+
+# The tokens after which a string starts a statement, as a docstring does.
+STATEMENT_STARTS = (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
+
+
+def python_comments(text: str) -> list[tuple[int, str]]:
+    """`(line, text)` of each comment and of each line of a string that is a statement of its own.
+
+    Read with the tokenizer, not the parser: the fixtures use syntax newer than the Python that runs
+    this check, which the tokenizer reads and the parser refuses.
+    """
+    found = []
+    after = tokenize.NEWLINE
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        if token.type == tokenize.COMMENT:
+            found.append((token.start[0], token.string))
+        elif token.type == tokenize.STRING and after in STATEMENT_STARTS:
+            try:
+                doc = ast.literal_eval(token.string)
+            except (ValueError, SyntaxError):
+                doc = token.string
+            if isinstance(doc, str):
+                found += [(token.start[0] + i, line) for i, line in enumerate(doc.splitlines())]
+        if token.type not in (tokenize.COMMENT, tokenize.NL):
+            after = token.type
+    return found
+
+
+def history_in_comments() -> list[str]:
+    """`file:line` of development history in the comments of the Rust and Python files."""
+    found = []
+    for path in repository_files((".rs", ".py")):
+        if path.suffix == ".py":
+            # In the encoding the file declares: a fixture may be in another one.
+            with tokenize.open(path) as source:
+                comments = python_comments(source.read())
+        else:
+            text = path.read_text(encoding="utf-8")
+            comments = [
+                (number, m.group(1))
+                for number, line in enumerate(text.splitlines(), 1)
+                if (m := RUST_COMMENT.match(line))
+            ]
+        found += [f"{shown(path)}:{n}" for n, comment in comments if HISTORY.search(comment)]
+    return found
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # Resolved: `subprocess` looks a bare `heki` (what `Path("./heki")` prints) up on `PATH`.
@@ -817,6 +941,9 @@ def main() -> int:
         "Rule pages and the premise table list different premises": premises_disagreeing(rules),
         "Pages pin another release than the workspace version": stale_release_pins(),
         "Landing pages are longer than their budget": landing_pages_over_budget(),
+        "Pages are missing from the zensical.toml navigation": pages_outside_the_nav(),
+        "Text outside docs/ is not in English": text_not_in_english(),
+        "Comments hold development history (say why, or delete them)": history_in_comments(),
     }
     if any(disagreements.values()):
         for heading, entries in disagreements.items():

@@ -22,21 +22,19 @@ user documentation (`docs/`) and the rule pages (`crates/heki_rules/rule-docs/`)
    - The on-demand analysis of unregistered dependencies (Layer 3) never enters the standard
      library or packages registered in Layer 2 (`opaque_packages`).
 4. Safety and profitability are decided apart.
-   - The default `heki check --fix` applies only fixes that are `safe` and `unconditional`
-     (`OPT101`, and `OPT102` for `{**d, ...}` with the accumulator leading, `d = d | other` on
-     exact operands, and `s = s | t` on exact sets whose iteration order nothing observes).
+   - Default fixes are `safe` and `unconditional` (test `default_fix_is_safe_and_unconditional`).
    - Framework knowledge enters as catalog data, never as a rule of its own.
 5. Incremental index.
-   - `heki_effect::ProjectIndex` never keeps IR. It keeps the light `FileSummary`, the reverse
-     call graph, and Early Cutoff. Facts a rule needs across functions go into `EffectSummary` /
-     `FileSummary` and take part in the Early Cutoff comparison.
+   - `ProjectIndex`, `FileSummary`, and `EffectSummary` keep no IR (`resident_state_holds_no_ir`).
+     Facts a rule needs across functions go into `EffectSummary` / `FileSummary` and take part
+     in the Early Cutoff comparison.
    - Import facts go into `FileSummary`; which module an import loads is decided only in
      `heki_effect::imports` and `ProjectDecls`, never in a rule. Contracts read from other
      tools' files become ordinary heki contracts in `heki_env::import_contracts`.
 6. One interface with Ruff and `t-linter`.
    - Configuration lives under `[tool.heki]` in kebab-case; suppression comments are
      `# heki: ignore[...]` (primary) and `# noqa:` (compatible); exit codes are `0 / 1 / 2`.
-7. English only, in code, comments, documentation, tests, and commit messages.
+7. English only in code, comments, docs, tests, and commit messages (`build_docs.py --check`).
 8. Bounded walks (`heki_ir::walk`).
    - Walks over IR ids, the call graph, or the class hierarchy go through `heki_ir::walk`. Its
      engines keep each answer per value, join facts with a pass limit, end on cycles, and spend
@@ -71,7 +69,7 @@ python3.15 scripts/build_llms_txt.py --check
   `tests/difftest/` where they apply.
 - A rule reads other files only through the index or the declarations (never another checked
   unit's IR), so that the language server's single-file check equals `heki check`. Every new
-  rule, cross-file fact, and suggestion kind gets a step in `crates/heki/tests/lsp_oracle.rs`.
+  rule (`every_rule_has_a_step`), cross-file fact, and suggestion kind has an `lsp_oracle.rs` step.
 - A new walk, fixpoint, or per-function state follows "Analysis cost" in `docs/development.md`,
   with a shape in `crates/heki/tests/e2e_analysis_bounds.rs` for each bound, and is run over a
   large corpus under a memory cap and a timeout before it is merged.
@@ -84,8 +82,8 @@ python3.15 scripts/build_llms_txt.py --check
   `docs/rules/` and the llms files with `scripts/build_docs.py` and `scripts/build_llms_txt.py`.
 - `README.md` stays within 135 lines and `docs/index.md` within 90
   (`scripts/build_docs.py --check` fails past them). A new detail goes into the page that covers
-  it, never onto the landing pages. A new page is added to `zensical.toml` and opens with the
-  sentence that becomes its line in `llms.txt`.
+  it, never onto the landing pages. A new page is in `zensical.toml` (`build_docs.py --check`) and
+  opens with the sentence that becomes its line in `llms.txt`.
 
 ## 6. Names, structure, and comments
 - Say what the code does through names and structure: name functions, types, and variables
@@ -96,8 +94,7 @@ python3.15 scripts/build_llms_txt.py --check
   cannot show.
 - A `///` comment on an item adds what its name and signature do not say. It does not restate
   the name, and a call site does not repeat its callee's documentation.
-- No development history in code or tests: no review, lane, branch, or snapshot identifiers, and
-  no measurements of particular projects. They belong in commit messages and documents.
+- No development history in code or tests (`build_docs.py --check` for comments).
 
 ## 7. Pull requests that overlap
 - Before opening a pull request while others are open, merge the open ones and yours onto

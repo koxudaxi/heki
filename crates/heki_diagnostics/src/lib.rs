@@ -1075,7 +1075,7 @@ pub fn sarif(
 
 // ------------------------------------------------------------------------------ ratchet
 
-/// Line-number-independent Ratchet baseline key (generalized from `dcg`'s `generation_store_allowlist.toml`).
+/// Line-number-independent Ratchet baseline key.
 /// The key of a group report ([`Diagnostic::group`]) names no file or function (both are
 /// empty): its `target` lists the modules of the group.
 #[derive(

@@ -84,7 +84,7 @@ fn api_project(name: &str, contracts: &str) -> Project {
     p
 }
 
-/// Every read form of #740 is a read of `pkg.api:LIMIT`, through the module object, an alias
+/// Every read form of a name is a read of `pkg.api:LIMIT`, through the module object, an alias
 /// of it, its namespace, or an import of the name and its uses; an instance's attribute of the
 /// same name, a call of a name, and the module's own code are none.
 #[test]
@@ -189,7 +189,7 @@ class Falls:
     assert!(!warnings.contains("pkg.api:"), "{warnings}");
 }
 
-/// Every write form of #740 writes `pkg.api:run`, also through `import pkg.api as a`; a store
+/// Every write form of a name writes `pkg.api:run`, also through `import pkg.api as a`; a store
 /// under `global` in a function of the module writes it, unless the contract allows the
 /// function; the module body rebinding its own name defines it.
 #[test]
@@ -248,7 +248,7 @@ def test_through_helper(f):
     );
 }
 
-/// #737: writes of names outside the project by full name: a module attribute, the entries of
+/// Writes of names outside the project by full name: a module attribute, the entries of
 /// `sys.modules` under a key glob, and a class attribute outside the project; another key, an
 /// instance of the class, and a name no target names are none.
 #[test]

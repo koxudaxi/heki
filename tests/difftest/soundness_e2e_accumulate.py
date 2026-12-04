@@ -300,7 +300,7 @@ def int_or(n):
 
 
 def merge_other_first(items):
-    """dcg `{**other, **d}`: `Disproved`."""
+    """`{**other, **d}`: `Disproved`."""
     found = {}
     for site in items:
         found = {**site, **found}

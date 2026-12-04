@@ -128,7 +128,7 @@ fn counterexamples_py_yields_no_safe_candidate() {
         && is_blocked(status(c, K::ZeroTripExceptionSafe))));
 }
 
-/// The seven counterexamples (S23, S24, S26, dcg `{**other, **d}`, S27, S9b, S22) in the shape
+/// The seven counterexamples (S23, S24, S26, `{**other, **d}`, S27, S9b, S22) in the shape
 /// of the rule they attack.
 fn rule_shaped() -> [(&'static str, OptRule, SafetyTier, ObligationKind); 7] {
     [

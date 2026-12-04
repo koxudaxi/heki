@@ -4,7 +4,7 @@
 - `pos_*`: rewrites heki must prove safe; `OPT101` / `OPT102` are applied by the default `--fix`.
 - `sd_*`: proven-safe size-dependent rewrites (`OPT110`, `OPT111`, `OPT120`, `OPT121`,
   `OPT130`), applied only with `--fix --include-size-dependent`.
-- `cx_*`: the seven counterexamples of `counterexamples.py` (S23, S24, S26, dcg
+- `cx_*`: the seven counterexamples of `counterexamples.py` (S23, S24, S26,
   `{**other, **d}`, S27, S9b, S22) written in the exact shape the rules match, and `neg_*`
   further unsafe shapes. heki must judge every one `Blocked` or `Disproved` and never
   rewrite it; `naive_*` are the rewrites a naive tool would produce, and `main()` asserts that
@@ -256,7 +256,7 @@ def naive_s26():
 
 
 def cx_dcg(items):
-    """dcg `_target_binding.py:465`: `{**site, **found}` keeps the earlier key."""
+    """`{**site, **found}` keeps the earlier key."""
     found = {}
     for i in range(len(items)):
         site = {"k": i}
