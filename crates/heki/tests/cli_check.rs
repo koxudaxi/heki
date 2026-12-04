@@ -323,8 +323,16 @@ fn ratchet_baseline_update_and_compare() {
         "{text}"
     );
 
-    // Same violations: no regression.
-    assert_eq!(p.heki(&["--baseline", "heki-baseline.toml"]).0, 0);
+    // Same violations: no regression. The run names the reports the baseline holds back, so that
+    // it does not read as clean.
+    let (code, _, stderr) = p.heki(&["--baseline", "heki-baseline.toml"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(
+            "All checks passed (1 file(s)); 1 report(s) recorded in heki-baseline.toml are not shown.\n"
+        ),
+        "{stderr}"
+    );
     // Moving code around does not matter (no line numbers in keys).
     p.write("a.py", &format!("# moved\n\n{BLOCKING}"));
     assert_eq!(p.heki(&["--baseline", "heki-baseline.toml"]).0, 0);
@@ -347,10 +355,25 @@ fn ratchet_baseline_update_and_compare() {
     let (code, _, stderr) = p.heki(&["--baseline", "heki-baseline.toml"]);
     assert_eq!(code, 0);
     assert!(stderr.contains("can shrink 1 -> 0"), "{stderr}");
+    // The baseline holds nothing back.
+    assert!(
+        stderr.contains("All checks passed (1 file(s)).\n"),
+        "{stderr}"
+    );
 
     assert_eq!(p.heki(&["--update-baseline"]).0, 2);
     p.write("bad-baseline.toml", "[[entries]]\npath = 3\n");
     assert_eq!(p.heki(&["--baseline", "bad-baseline.toml"]).0, 2);
+
+    // A baseline the configuration names is shown by its path from the working directory.
+    p.write("a.py", BLOCKING)
+        .write("heki.toml", "baseline = \"heki-baseline.toml\"\n");
+    let (code, _, stderr) = p.heki(&[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("; 1 report(s) recorded in heki-baseline.toml are not shown.\n"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -2246,13 +2269,23 @@ fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
         ),
         "{sarif}"
     );
-    // `--diff` has no fix for them: it tells of them, and fails no preview.
-    let (code, diff, stderr) = p.heki(&["--diff"]);
-    assert_eq!((code, diff.as_str()), (0, ""), "{stderr}");
-    assert!(
-        stderr.contains("error: tests/data/bad1.py:1:7: syntax error"),
-        "{stderr}"
-    );
+    // `--diff` has no fix for them: it shows their reports as `heki check` does, and fails no
+    // preview, as in Ruff. Its exit code says whether fixes are pending.
+    for args in [&["--diff"][..], &["--fix", "--diff"]] {
+        let (code, diff, stderr) = p.heki(args);
+        assert_eq!((code, diff.as_str()), (0, ""), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("\ntests/data/bad1.py:1:7: invalid-syntax [error] syntax error")
+                && stderr.contains(
+                    "\ntests/data/bad2.py:1:1: invalid-syntax [error] the file is not text"
+                ),
+            "{args:?}: {stderr}"
+        );
+        assert!(
+            !stderr.lines().any(|l| l.starts_with("error:")),
+            "{args:?}: {stderr}"
+        );
+    }
     // A per-file ignore of every rule leaves them: no rule reports them.
     p.write(
         "heki.toml",

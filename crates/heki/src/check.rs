@@ -1057,13 +1057,10 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
             &run.last.project.errors,
             args.output_format,
         );
-        // A file that does not parse has no fix: it is told of, but fails no preview.
-        let (reports, failed): (Vec<&FileError>, Vec<&FileError>) =
-            shown.into_iter().partition(|e| e.kind.is_report());
-        for problem in failure::of_files(reports) {
-            failure::print(args.output_format, &problem);
-        }
-        let mut errors = failure::of_files(failed);
+        // A file that does not parse has no fix: its report is shown, as `heki check` shows it,
+        // and fails no preview, as in Ruff, where the exit code of `--diff` says whether fixes
+        // are pending.
+        let mut errors = failure::of_unanalyzed(shown);
         errors.extend(run.refused.iter().map(Problem::new));
         return finish(args.output_format, &errors, code);
     }
@@ -1510,18 +1507,21 @@ impl RunBaseline {
     /// Keep the reports of `diags` the run shows, the one set its output, `--diff` and `--fix`
     /// work from: against a baseline, those of the keys past their entries and those a baseline
     /// never holds, wherever they are; without one, in a `--touched` run, those that touch a
-    /// touched file. Returns the comparison with the baseline; legacy entries compare in their
-    /// own unit, before `--update-baseline` rewrites them.
+    /// touched file. Returns the comparison with the baseline, with the number of reports its
+    /// entries hold back; legacy entries compare in their own unit, before `--update-baseline`
+    /// rewrites them.
     pub(crate) fn keep_shown(
         &self,
         diags: &mut Vec<Diagnostic>,
         key_path: &dyn Fn(&Path) -> String,
         touched: Option<&Touched>,
-    ) -> Result<Option<RatchetComparison>> {
+    ) -> Result<Option<(RatchetComparison, usize)>> {
         let compared = match (&self.path, &self.recorded) {
             (Some(bp), Some(baseline)) => {
                 never_entries_refused(bp, baseline, diags, key_path)?;
-                Some(baseline.keep_regressions(diags, key_path))
+                let found = diags.len();
+                let cmp = baseline.keep_regressions(diags, key_path);
+                Some((cmp, found - diags.len()))
             }
             _ => None,
         };
@@ -1628,7 +1628,8 @@ fn report(
     // entries as they are.
     let covered = project.covers_entry();
     let compared = baseline.keep_shown(&mut diags, &key_path, touched)?;
-    if let (Some(bp), Some(baseline), Some(cmp)) = (baseline_path, recorded, compared) {
+    let held = compared.as_ref().map_or(0, |(_, held)| *held);
+    if let (Some(bp), Some(baseline), Some((cmp, _))) = (baseline_path, recorded, compared) {
         // An entry counts every report of its key, so the baseline compares all of them; a
         // `--touched` run judges only the stale entries in view. Every report is on a file the run
         // covers. An entry is judged by a run covering its file: one of a group, of no one
@@ -1865,7 +1866,7 @@ fn report(
                 project.files.len(),
                 project.errors.iter().filter(|e| e.kind.is_report()).count(),
             ),
-            baseline_path.is_some(),
+            baseline_path.as_deref().map(|bp| (bp, held)),
             touched.map(Touched::file_count),
         );
     }
@@ -2233,29 +2234,36 @@ pub(crate) fn not_written(what: &str, path: &Path, failed: usize) -> Problem {
 /// over touched files says what it looked at, every regression with a baseline, and the reports
 /// that touch the files without one.
 /// `files`: the files analyzed, and those that do not parse or decode, which a run over the
-/// whole of them checked too (each has its report).
+/// whole of them checked too (each has its report). `baseline`: its path and the reports its
+/// entries hold back, which a run that passes names, so that it does not read as clean.
 fn summary(
     diags: &[Diagnostic],
     errors: usize,
     failed: bool,
     (files, unparsed): (usize, usize),
-    baseline: bool,
+    baseline: Option<(&Path, usize)>,
     touched: Option<usize>,
 ) {
-    let what = if baseline {
+    let what = if baseline.is_some() {
         "Ratchet regression(s)"
     } else {
         "diagnostic(s)"
     };
     let found = diags.len();
     let checked = files + unparsed;
-    let scope = match touched.filter(|_| !baseline) {
+    let scope = match touched.filter(|_| baseline.is_none()) {
         None => format!("in {checked} file(s)"),
         Some(touched) => format!("for {touched} touched file(s) ({files} file(s) analyzed)"),
     };
     let line = match (found, errors, failed, touched) {
-        (0, 0, false, None) => format!("All checks passed ({checked} file(s))."),
-        (0, 0, false, Some(_)) if baseline => format!("No Ratchet regressions {scope}."),
+        (0, 0, false, None) => match baseline {
+            Some((path, held)) if held > 0 => format!(
+                "All checks passed ({checked} file(s)); {held} report(s) recorded in {} are not shown.",
+                shown_path(path).display()
+            ),
+            _ => format!("All checks passed ({checked} file(s))."),
+        },
+        (0, 0, false, Some(_)) if baseline.is_some() => format!("No Ratchet regressions {scope}."),
         (0, 0, false, Some(touched)) => format!(
             "No reports in or through {touched} touched file(s) ({files} file(s) analyzed)."
         ),
