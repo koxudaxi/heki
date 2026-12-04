@@ -548,6 +548,11 @@ fn function_tables_select_by_every_key_and_exclude_within_their_table() {
             r#"[{ classes = { names = ["Store"] }, methods = "bump" }]"#,
             vec!["pkg/users.py:5", "pkg/users.py:9"],
         ),
+        // A class table in `classes` takes `subclasses-of` too.
+        (
+            r#"[{ classes = { subclasses-of = ["pkg.store.Store"] }, methods = "bump" }]"#,
+            vec!["pkg/users.py:5", "pkg/users.py:9"],
+        ),
         // `subclasses-of` selects the methods of the classes deriving from it, itself included.
         (
             r#"[{ subclasses-of = ["pkg.store.Store"], methods = "b*" }]"#,

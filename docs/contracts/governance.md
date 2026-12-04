@@ -162,8 +162,8 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   entry allows, or change what the analyzed code reaches (a subclass, a protocol
   implementation, a store into a module's global). A run over some paths that cannot tell (the
   count of the files below the root stops at 10,000 entries, or at one it cannot read) does not
-  judge. A run that does not judge says so in a note that names some of the files it leaves
-  out. `--touched` analyzes the whole project, so an entry used outside the touched files
+  judge. A run that does not judge says so in a note, which names some of the files it leaves
+  out when it found them (a run whose count stops early names none). `--touched` analyzes the whole project, so an entry used outside the touched files
   counts as used.
 - The files `exclude` and `extend-exclude` remove are not part of the project. To judge in a
   run over `src` only, exclude the files no contract is about, such as tests and scripts:
