@@ -20,7 +20,7 @@ pub(crate) const NOT_DEFAULTED: [&str; 4] = ["name", "targets", "source", "entry
 pub(crate) const SUFFIX: &str = "-defaults";
 
 /// The key of an effect boundary typing what its lambda and call-argument scopes select.
-const LAMBDA_PARAMETERS: &str = "lambda-parameters";
+pub(crate) const LAMBDA_PARAMETERS: &str = "lambda-parameters";
 
 /// Whether a table whose effective `scopes` are `scopes` takes the default of `key`: every key
 /// but `lambda-parameters`, which only a table with a lambda or call-argument scope

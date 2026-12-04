@@ -53,20 +53,15 @@ pub enum Timing {
 impl Timing {
     pub const ALL: [Self; 4] = [Self::Body, Self::Lazy, Self::Function, Self::TypeChecking];
 
-    /// [`Self::as_str`] of each of [`Self::ALL`]: how the configuration names the classes.
-    pub const NAMES: [&'static str; 4] = [
-        Self::ALL[0].as_str(),
-        Self::ALL[1].as_str(),
-        Self::ALL[2].as_str(),
-        Self::ALL[3].as_str(),
-    ];
+    /// How the configuration names the classes, each at the place of [`Self::ALL`].
+    pub const NAMES: [&'static str; 4] = heki_env::modes::TIMING;
 
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Body => "body",
-            Self::Lazy => "lazy",
-            Self::Function => "function",
-            Self::TypeChecking => "type-checking",
+            Self::Body => Self::NAMES[0],
+            Self::Lazy => Self::NAMES[1],
+            Self::Function => Self::NAMES[2],
+            Self::TypeChecking => Self::NAMES[3],
         }
     }
 }

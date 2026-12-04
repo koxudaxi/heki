@@ -69,6 +69,7 @@ use heki_effect::{
     Asker, CallHop, CallSite, ContractClass, DeclKeys, EffectSummary, FileSummary, FuncKey,
     ModuleInput, ProjectDecls, ProjectIndex,
 };
+use heki_env::flags;
 use heki_env::glob::AnyGlob;
 use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting, Severity};
 use heki_ir::walk::ReadLog;
@@ -2073,7 +2074,7 @@ impl<'a> CheckContext<'a> {
     /// The project's test files when `relax-async-in-tests` (on by default) leaves test code alone.
     pub fn relax_tests(&self) -> Option<&'a heki_env::TestFiles> {
         (self.config.lint.relax_async_in_tests)
-            .unwrap_or(true)
+            .unwrap_or(flags::RELAX_ASYNC_IN_TESTS)
             .then_some(&self.config.test_files)
     }
 
@@ -2081,7 +2082,7 @@ impl<'a> CheckContext<'a> {
     /// that report slower code out of test code.
     fn relax_slowdown_tests(&self) -> Option<&'a heki_env::TestFiles> {
         (self.config.lint.relax_slowdown_in_tests)
-            .unwrap_or(true)
+            .unwrap_or(flags::RELAX_SLOWDOWN_IN_TESTS)
             .then_some(&self.config.test_files)
     }
 

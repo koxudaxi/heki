@@ -43,6 +43,7 @@ JSON_SCHEMAS = (
     "rule-1",
     "assumptions-1",
     "error-1",
+    "config-1",
 )
 PRECISION_PAGE = "docs/precision.md"
 RECOMMEND_PAGE = "docs/recommend.md"

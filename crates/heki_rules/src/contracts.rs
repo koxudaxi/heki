@@ -24,7 +24,7 @@ use heki_effect::{
     BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
-use heki_env::{HekiConfig, LambdaScope};
+use heki_env::{HekiConfig, LambdaScope, flags};
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -364,7 +364,7 @@ impl ConfigContracts {
                 )
             })
             .collect::<Result<_, _>>()?;
-        let includes = |include: Option<bool>| include == Some(true);
+        let includes = |include: Option<bool>| include.unwrap_or(flags::INCLUDE_OVERRIDES);
         let include_overrides = config
             .invalidation
             .iter()

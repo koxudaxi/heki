@@ -146,6 +146,10 @@ $ heki init --config pyproject.toml --no-recommend --no-baseline
 When the standard input is not a terminal, as in CI, a question no option answers stops the run
 at once with exit code 2. The [CLI reference](cli-reference.md#heki-init) lists the options.
 
+For completion and checking of `heki.toml` in an editor that reads JSON Schema, put
+`#:schema https://heki.koxudaxi.dev/schemas/config-1.json` on the first line of the file (Taplo and
+Even Better TOML read it). The schema lists every key with its default.
+
 ## Read a diagnostic
 
 ```console

@@ -321,6 +321,10 @@ $ heki init --config pyproject.toml --no-recommend --no-baseline
 When the standard input is not a terminal, as in CI, a question no option answers stops the run
 at once with exit code 2. The [CLI reference](https://heki.koxudaxi.dev/cli-reference/#heki-init) lists the options.
 
+For completion and checking of `heki.toml` in an editor that reads JSON Schema, put
+`#:schema https://heki.koxudaxi.dev/schemas/config-1.json` on the first line of the file (Taplo and
+Even Better TOML read it). The schema lists every key with its default.
+
 ## Read a diagnostic
 
 ```console
@@ -6477,6 +6481,22 @@ fail-on = "warning"                 # warnings and heuristic reports fail heki c
 OPT103 = "warning"
 ```
 
+## Editor completion and defaults
+
+[config-1](https://heki.koxudaxi.dev/schemas/config-1.json) is the JSON Schema of `heki.toml`: every key with its type, the
+words it takes, and its default, also for the keys of the `<contract>-defaults` tables and of
+`[lint]`. For completion and checking of `heki.toml` in Taplo or Even Better TOML, put this on the
+first line of the file:
+
+```toml
+#:schema https://heki.koxudaxi.dev/schemas/config-1.json
+```
+
+`heki check --output-format-json-schema config-1` prints the schema of the heki you run. A key
+without a `default` has no schema default. heki derives the value from the project
+(`target-version`, `src`), applies built-in behavior when the key is omitted (`exclude` keeps the
+built-in exclusions), or the key does nothing until it is set (`message`).
+
 ## Where heki finds the configuration
 
 1. The project root is the nearest directory at or above the first path given (the current
@@ -7492,6 +7512,7 @@ Options:
           - rule-1:              The output of `heki rule --output-format json`
           - assumptions-1:       The output of `heki assumptions --json`
           - error-1:             What a failed command writes to stdout with `--output-format json`
+          - config-1:            The configuration, `heki.toml` or `[tool.heki]`: its keys, and the default of each key that has a fixed one
 
   -h, --help
           Print help (see a summary with '-h')
@@ -8237,6 +8258,7 @@ and coding agents can check what they read. The schemas are in
 | Rule metadata | `heki rule [CODE] --output-format json` | [rule-1](https://heki.koxudaxi.dev/schemas/rule-1.json) |
 | Assumption A1 hazards | `heki assumptions --json` | [assumptions-1](https://heki.koxudaxi.dev/schemas/assumptions-1.json) |
 | Failure of a command | any command, with `--output-format json` | [error-1](https://heki.koxudaxi.dev/schemas/error-1.json) |
+| Configuration | `heki.toml` and `[tool.heki]` | [config-1](https://heki.koxudaxi.dev/schemas/config-1.json) |
 | Configuration advice | `heki recommend --output-format json` | [recommend-3](https://heki.koxudaxi.dev/schemas/recommend-3.json), and [version 1](https://heki.koxudaxi.dev/schemas/recommend-1.json) and [2](https://heki.koxudaxi.dev/schemas/recommend-2.json) |
 | Prompt for a language model | `heki check --generate-prompt --output-format json` | `heki check --output-format-json-schema generate-prompt` |
 

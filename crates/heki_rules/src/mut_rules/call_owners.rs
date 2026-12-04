@@ -26,6 +26,7 @@ use heki_effect::{
     AccessKind, ArgValue, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey, ProjectDecls,
     SiteRole, UnboundCall,
 };
+use heki_env::flags;
 use heki_env::glob::AnyGlob;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -634,12 +635,12 @@ pub(crate) enum Subclasses {
 }
 
 impl Subclasses {
-    /// The value of a `subclasses`-style key (`true` when unset).
-    pub(crate) fn of(value: Option<bool>) -> Self {
-        if value == Some(false) {
-            Self::Excluded
-        } else {
+    /// The value of a `subclasses`-style key, `default` when it is unset.
+    pub(crate) fn of(value: Option<bool>, default: bool) -> Self {
+        if value.unwrap_or(default) {
             Self::Covered
+        } else {
+            Self::Excluded
         }
     }
 }
@@ -1189,7 +1190,7 @@ pub(crate) fn mut204<'c>(
         let report_unresolved =
             reports_unresolved(rule.unresolved.as_deref(), "call-owners", &rule.name)?;
         let context = "call-owners.targets";
-        let subclasses = Subclasses::of(rule.subclasses);
+        let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
         let targets = parse_call_targets(cx, &all_classes, &rule.targets, context, subclasses)?;
         // The targets may call each other: a call of the guarded operation is checked where it
         // is made, so what the operation does inside is part of it.

@@ -22,6 +22,11 @@ use heki_effect::{
     container_mutator, initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::HekiConfig;
+use heki_env::flags;
+use heki_env::modes::{
+    ATTRIBUTION, FRESH_OBJECTS, IMPORT_PROBES, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
+    UNLISTED_ATTRIBUTES, UNLISTED_DICT_KEYS, UNRESOLVED,
+};
 use heki_ir::walk::{
     self, Answer, Budget, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
 };
@@ -1713,7 +1718,7 @@ impl<'a, 'c> Overrides<'a, 'c> {
         cx: &'a CheckContext<'c>,
         all: &'a [ContractClass],
     ) -> Self {
-        if include == Some(true) {
+        if include.unwrap_or(flags::INCLUDE_OVERRIDES) {
             Self::Listed(cx, all)
         } else {
             Self::Off
@@ -1722,7 +1727,7 @@ impl<'a, 'c> Overrides<'a, 'c> {
 
     /// [`Self::ByBases`] when `include-overrides` is `true`.
     pub(crate) fn by_bases(include: Option<bool>) -> Self {
-        if include == Some(true) {
+        if include.unwrap_or(flags::INCLUDE_OVERRIDES) {
             Self::ByBases
         } else {
             Self::Off
@@ -3313,22 +3318,6 @@ pub(crate) fn contract_places(places: impl IntoIterator<Item = usize>) -> Vec<u3
         .collect()
 }
 
-/// `unresolved` values; the first is the default (writes heki cannot tie to a class are not
-/// reported).
-const UNRESOLVED: &[&str] = &["ignore", "report"];
-
-/// `fresh-objects` values; the first is the default (writes that construct an object are no
-/// violation).
-const FRESH_OBJECTS: &[&str] = &["allow", "report"];
-/// `unlisted-dict-keys` and `unlisted-attributes` values; the first is the default (a
-/// `__dict__` key or an attribute no target names is no target's write).
-const UNLISTED: &[&str] = &["ignore", "report"];
-/// `unlisted-attributes` values: `inventory` also counts the declarations of the class body and
-/// the class's own initializers.
-const UNLISTED_ATTRIBUTES: &[&str] = &["ignore", "report", "inventory"];
-/// The values of `import-probes`, the default first.
-const IMPORT_PROBES: &[&str] = &["allow", "report"];
-
 /// The functions some code hands on as values ([`CheckContext::escaping_functions`]), for a
 /// contract reporting what it cannot tie (`strict`), computed at most once per check
 /// (`known`).
@@ -3386,9 +3375,6 @@ pub(crate) fn allows_fresh(
     )? == "allow")
 }
 
-/// `references` values; the first is the default (a reference handing a target on is no call).
-const REFERENCES: &[&str] = &["ignore", "calls", "calls-and-bases", "reads"];
-
 /// What a call contract counts as a call of a target besides calling it (`references`), each
 /// value counting more than the one before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -3444,10 +3430,6 @@ pub(crate) fn counts_references(
     Ok(References::named(value))
 }
 
-/// `attribution` values; the first is the default (the call graph decides which function an
-/// access is judged in).
-const ATTRIBUTION: &[&str] = &["call-graph", "lexical"];
-
 /// Which function an owner contract judges an access in (`attribution`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Attribution {
@@ -3497,7 +3479,7 @@ pub(crate) fn named_protocols(
     (patterns, subclasses): (&[String], Option<bool>),
     context: &'static str,
 ) -> Result<Vec<FxHashSet<String>>, RuleConfigError> {
-    let subclasses = Subclasses::of(subclasses);
+    let subclasses = Subclasses::of(subclasses, flags::PROTOCOL_SUBCLASSES);
     (patterns.iter())
         .map(|p| {
             let pattern = DottedPattern::new(p, context)?;
@@ -3505,9 +3487,6 @@ pub(crate) fn named_protocols(
         })
         .collect()
 }
-
-/// `targets-call-each-other` values; the first is the default.
-const TARGETS_CALL_EACH_OTHER: &[&str] = &["allow", "report"];
 
 /// Whether the targets of a `call-owners` contract may call each other
 /// (`targets-call-each-other = "allow"`, the default): or each is judged like the one target of
@@ -3526,9 +3505,6 @@ pub(crate) fn targets_call_each_other(
         "targets-call-each-other",
     )? == "allow")
 }
-
-/// `own-receiver` values; the first is the default.
-const OWN_RECEIVER: &[&str] = &["report", "allow"];
 
 /// Whether an owner contract allows the accesses through the receiver of the method judging
 /// them (`own-receiver = "allow"`).
@@ -4215,7 +4191,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             report_unresolved,
             report_unlisted_keys: mode(
                 rule.unlisted_dict_keys.as_deref(),
-                UNLISTED,
+                UNLISTED_DICT_KEYS,
                 "`ignore` or `report`",
                 "write-owners",
                 &rule.name,

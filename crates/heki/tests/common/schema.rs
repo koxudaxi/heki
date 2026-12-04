@@ -24,7 +24,7 @@ fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec
     let rules = schema.as_object().unwrap();
     for (keyword, rule) in rules {
         match keyword.as_str() {
-            "$schema" | "$id" | "$defs" | "title" | "description" | "format" => {}
+            "$schema" | "$id" | "$defs" | "title" | "description" | "format" | "default" => {}
             "$ref" => {
                 let name = rule.as_str().unwrap().strip_prefix("#/$defs/").unwrap();
                 check(root, &root["$defs"][name], value, at, errors);
@@ -75,14 +75,35 @@ fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec
                     errors.push(format!("{here}: {value} is above {rule}"));
                 }
             }
-            // The one pattern the schemas use: a string that is not blank.
+            // The patterns the schemas use: a string that is not blank, and one of a few
+            // spellings, `^(py312|3\.12)$`.
             "pattern" => {
-                assert_eq!(
-                    rule, r"\S",
-                    "the schema uses a pattern the test does not check"
-                );
-                if value.as_str().is_some_and(|v| v.trim().is_empty()) {
-                    errors.push(format!("{here}: {value} is blank"));
+                let pattern = rule.as_str().unwrap();
+                if pattern == r"\S" {
+                    if value.as_str().is_some_and(|v| v.trim().is_empty()) {
+                        errors.push(format!("{here}: {value} is blank"));
+                    }
+                } else {
+                    let spellings = pattern
+                        .strip_prefix("^(")
+                        .and_then(|rest| rest.strip_suffix(")$"))
+                        .expect("the schema uses a pattern the test does not check");
+                    let spellings: Vec<_> = spellings
+                        .split('|')
+                        .map(|word| word.replace("\\.", "."))
+                        .collect();
+                    assert!(
+                        spellings.iter().all(|word| word
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '.')),
+                        "the schema uses a pattern the test does not check: {pattern}"
+                    );
+                    if value
+                        .as_str()
+                        .is_some_and(|v| !spellings.iter().any(|word| word == v))
+                    {
+                        errors.push(format!("{here}: {value} is none of {spellings:?}"));
+                    }
                 }
             }
             "minItems" | "maxItems" => {

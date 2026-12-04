@@ -6,7 +6,7 @@
 use crate::{CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
-use heki_env::HekiConfig;
+use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
 use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
@@ -22,10 +22,6 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
-
-/// The cache folder of a project unless `cache-dir`, `--cache-dir`, or `HEKI_CACHE_DIR` names
-/// another.
-pub(crate) const CACHE_DIR_NAME: &str = ".heki_cache";
 
 /// The version of the pack format, and the name of the folder that holds its packs: raised
 /// whenever the header, [`Pack`], [`Findings`], or [`Printed`] change.

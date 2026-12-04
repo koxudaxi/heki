@@ -29,21 +29,13 @@ use heki_effect::imports::{
     Target, Timing, path_cuts,
 };
 use heki_effect::{AccessKind, DeclKeys, FuncKey};
+use heki_env::modes::{MODULE_READS, REACH, TYPE_CHECKING};
 use heki_env::{HekiConfig, ImportBoundaryRule};
 use heki_ir::walk::{Answer, Budget, ReadLog, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 const SECTION: &str = "import-boundaries";
-
-/// `reach` values; the first is the default.
-const REACH: &[&str] = &["statement", "import-time", "all"];
-
-/// `type-checking` values; the first is the default (imports under `TYPE_CHECKING` never run).
-const TYPE_CHECKING: &[&str] = &["ignore", "report"];
-
-/// `module-reads` values; the first is the default (a read of a loaded module imports nothing).
-const MODULE_READS: &[&str] = &["ignore", "report"];
 
 /// The groups a module pattern can name instead of modules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

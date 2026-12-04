@@ -11,13 +11,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// `[tool.heki.library-types]`: without `python` and `discover-python`, no environment is read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct LibraryTypesConfig {
     /// A virtual environment or prefix directory, or a Python executable inside one, relative to
     /// the project root.
     pub python: Option<PathBuf>,
-    /// Without `python`, take the first environment of [`DISCOVERY`].
+    /// Without `python`, take the first virtual environment found in the usual places.
     pub discover_python: bool,
 }
 
