@@ -315,11 +315,13 @@ mod tests {
                     class: "builtins.int".into(),
                     args: Args::None,
                     unlocked: false,
+                    excluded: Default::default(),
                 },
                 Obj {
                     class: "builtins.str".into(),
                     args: Args::None,
                     unlocked: false,
+                    excluded: Default::default(),
                 },
             ])
         );
@@ -341,6 +343,7 @@ mod tests {
             class: "typing.ItemsView".into(),
             args: Args::items(inst("builtins.str")),
             unlocked: false,
+            excluded: Default::default(),
         };
         assert!(params(&odd_pairs).is_empty());
         let counter = unbound()

@@ -183,6 +183,13 @@ const TESTED_USE: &str = "from pkg.tested_svc import Svc\n\n\nasync def handle(s
 // The same test of an attribute of `self`, while a subclass in another file binds the attribute
 // to a property, whose read may give a new value.
 const TESTED_HOLDER: &str = "from pkg.tested_svc import Svc\n\n\nclass Holder:\n    svc: Svc\n\n    def __init__(self, svc: Svc) -> None:\n        self.svc = svc\n\n    async def run(self) -> None:\n        if isinstance(self.svc, Svc):\n            return\n        self.svc.fetch()\n";
+// A coroutine calls a method of its declared parameter's class past a failed `isinstance` test of
+// a subclass in another file, which overrides it with a waiting call.
+const EXCLUDING_BASE: &str = "class Base:\n    def fetch(self) -> None:\n        pass\n";
+const EXCLUDING_SUB: &str = "import requests\n\nfrom pkg.excluding_base import Base\n\n\nclass Sub(Base):\n    def fetch(self) -> None:\n        requests.get(\"https://example.com\")\n";
+const EXCLUDING_USE: &str = "from pkg.excluding_base import Base\nfrom pkg.excluding_sub import Sub\n\n\nasync def handle(b: Base) -> None:\n    if isinstance(b, Sub):\n        return\n    b.fetch()\n";
+// A sibling of the subclass in a third file overrides the method with a waiting call too.
+const EXCLUDING_SIBLING: &str = "import requests\n\nfrom pkg.excluding_base import Base\n\n\nclass Sibling(Base):\n    def fetch(self) -> None:\n        requests.get(\"https://example.com\")\n";
 const TESTED_LAZY: &str = "from pkg.tested_holder import Holder\nfrom pkg.tested_svc import Svc\n\n\nclass Lazy(Holder):\n    @property\n    def svc(self) -> Svc:\n        return Svc()\n";
 const LOW: &str = "import requests\n\n\ndef fetch(url):\n    return url\n";
 const LOW_BLOCKING: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
@@ -2492,6 +2499,7 @@ fn steps_declared_types() -> Vec<Step> {
     const WRITTEN: &[(&str, &str)] = &[("pkg/stdout_use.py", "EFF101")];
     const TESTED: &[(&str, &str)] = &[("pkg/tested_use.py", "EFF101")];
     const TESTED_ATTRIBUTE: &[(&str, &str)] = &[("pkg/tested_holder.py", "EFF101")];
+    const EXCLUDING: &[(&str, &str)] = &[("pkg/excluding_use.py", "EFF101 [heuristic]")];
     vec![
         Step::new(
             "a coroutine writes to the standard output the stub declares a text stream",
@@ -2534,6 +2542,33 @@ fn steps_declared_types() -> Vec<Step> {
             vec![Action::Create("pkg/tested_lazy.py", TESTED_LAZY.to_owned())],
         )
         .present(TESTED_ATTRIBUTE),
+        Step::new(
+            "a coroutine calls its declared parameter's method past a failed test of the overriding subclass",
+            vec![
+                Action::Create("pkg/excluding_base.py", EXCLUDING_BASE.to_owned()),
+                Action::Create("pkg/excluding_sub.py", EXCLUDING_SUB.to_owned()),
+                Action::Create("pkg/excluding_use.py", EXCLUDING_USE.to_owned()),
+            ],
+        )
+        .absent(EXCLUDING),
+        Step::new(
+            "a sibling of the subclass in another file overrides the method",
+            vec![Action::Create(
+                "pkg/excluding_sibling.py",
+                EXCLUDING_SIBLING.to_owned(),
+            )],
+        )
+        .present(EXCLUDING),
+        Step::new(
+            "the sibling derives from the subclass instead",
+            vec![save(
+                "pkg/excluding_sibling.py",
+                &EXCLUDING_SIBLING
+                    .replace("import Base", "import Base\nfrom pkg.excluding_sub import Sub")
+                    .replace("Sibling(Base)", "Sibling(Sub)"),
+            )],
+        )
+        .absent(EXCLUDING),
         Step::new(
             "an attribute typed by the class's type parameter holds the waiting class",
             vec![

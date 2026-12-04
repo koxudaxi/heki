@@ -3545,7 +3545,10 @@ impl<'a> Extractor<'a> {
             return (None, false);
         }
         match self.val(var) {
-            Some(Val::Inst(class, exact)) => (Some(self.cx.project.lineage(class, false)), *exact),
+            Some(Val::Inst(class, reach)) => (
+                Some(self.cx.project.lineage(class, false)),
+                reach.is_exact(),
+            ),
             _ => (None, false),
         }
     }

@@ -827,6 +827,48 @@ fn the_classes_storing_into_a_deep_subclass_chain_are_walked_once() {
     assert_eq!(blocking(check_linear(SCALE, shape)), 1);
 }
 
+/// A base whose method many subclasses override, and as many functions that each rule out a
+/// different subclass with a failed `isinstance` test before calling the method: the subclasses
+/// are walked once per method (`ProjectDecls::overriding_definitions`), and each call filters
+/// that answer by the classes it rules out, instead of a walk per set of classes ruled out.
+#[test]
+fn calls_ruling_out_different_subclasses_share_one_walk() {
+    let shape = |k: usize| {
+        let n = 125 * k;
+        let mut lines = vec![
+            "import time".to_owned(),
+            String::new(),
+            String::new(),
+            "class Base:".to_owned(),
+            "    def fetch(self) -> None:".to_owned(),
+            "        pass".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{i}(Base):"),
+                "    def fetch(self) -> None:".to_owned(),
+                "        time.sleep(1)".to_owned(),
+            ]);
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("async def use{i}(b: Base) -> None:"),
+                format!("    if isinstance(b, Sub{i}):"),
+                "        return".to_owned(),
+                "    b.fetch()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_ruled_out_subclasses_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(SCALE, shape);
+}
+
 /// A getter returning an attribute of `self` that `__init__` binds after a long chain of
 /// branches, on a class with a few dozen subclasses and called from a thousand functions, and the
 /// same getter on a class with two thousand subclasses: the classes whose code may store into
