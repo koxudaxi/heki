@@ -209,6 +209,7 @@
         },
         "methods": {
           "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+          "minLength": 1,
           "type": "string"
         },
         "modules": {
@@ -392,6 +393,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -694,6 +696,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -859,6 +862,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -1130,6 +1134,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -1424,6 +1429,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -1589,6 +1595,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -2476,6 +2483,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -2724,6 +2732,7 @@
                         },
                         "methods": {
                           "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                          "minLength": 1,
                           "type": "string"
                         },
                         "modules": {
@@ -3372,6 +3381,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -3542,6 +3552,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -3804,6 +3815,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -3974,6 +3986,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -4620,6 +4633,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -4840,6 +4854,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -5005,6 +5020,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -5332,6 +5348,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -5544,6 +5561,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -5709,6 +5727,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -6135,6 +6154,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -6303,6 +6323,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -6523,6 +6544,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -6770,6 +6792,7 @@
                     },
                     "methods": {
                       "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                      "minLength": 1,
                       "type": "string"
                     },
                     "modules": {
@@ -7207,6 +7230,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -7375,6 +7399,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -7587,6 +7612,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {
@@ -7834,6 +7860,7 @@
                   },
                   "methods": {
                     "description": "A glob of the method names (`run`, `_[!_]*`): the methods so named.",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "modules": {

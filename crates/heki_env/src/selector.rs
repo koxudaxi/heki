@@ -340,6 +340,7 @@ pub struct FunctionTable {
     pub subclasses_of: Vec<String>,
     /// A glob of the method names (`run`, `_[!_]*`): the methods so named.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
     pub methods: Option<String>,
     /// Entries of the list (patterns or tables) whose functions the table leaves out. An
     /// `@name` entry stands for the entries of a group.
