@@ -7,6 +7,7 @@
 
 use crate::defaults::{SUFFIX, takes_default};
 use crate::problem::{LineStarts, line_column, settings_root, tables_at};
+use crate::selector;
 use crate::{
     ALLOWING_KEYS, ConfigError, ConfigLayout, Docs, HekiConfig, Problem, Reasons, Setting,
 };
@@ -189,6 +190,10 @@ pub enum FoldProblem {
     UnknownEntrySource(String),
     #[error("the group `{0}` has an empty reason")]
     EmptyReason(String),
+    #[error("`modules` names the group `{group}`, which holds a table")]
+    TableInModules { group: String },
+    #[error("`{key}` takes no selector tables, and the group `{group}` holds one")]
+    TableNotTaken { key: String, group: String },
     #[error("`{key}` entry `{entry}` of {contract} comes from no group with a reason")]
     UnreasonedEntry {
         key: &'static str,
@@ -254,6 +259,14 @@ impl FoldProblem {
             Self::UnknownEntrySource(_) => (
                 "name an entry as the contract's lists write it out, or remove it from `entry-sources`".to_owned(),
                 Docs::DefinedAt,
+            ),
+            Self::TableInModules { .. } => (
+                "`modules` takes module globs: name a group of module globs, or move the table into the list".to_owned(),
+                Docs::Groups,
+            ),
+            Self::TableNotTaken { .. } => (
+                "only the keys that list classes take selector tables: use the group in one of them, or list patterns in it".to_owned(),
+                Docs::Groups,
             ),
             Self::EmptyReason(_) => (
                 "say why the group's entries are listed, or remove `reason`".to_owned(),
@@ -333,10 +346,11 @@ fn include_entries(text: &str, layout: ConfigLayout) -> Vec<(String, Option<usiz
     let root = doc
         .as_ref()
         .and_then(|d| settings_root(d.as_table(), layout));
-    let listed = root.and_then(|r| entries(0, r.get(INCLUDE)?));
+    let listed = root.and_then(|r| r.get(INCLUDE)?.as_array());
     (listed.into_iter().flatten())
-        .map(|e| (e.text, e.offset))
-        .collect()
+        .map(|v| Some((v.as_str()?.to_owned(), v.span().map(|s| s.start))))
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 
 /// The files the `include` of the configuration file `path` lists, resolved as the loader
@@ -427,7 +441,10 @@ fn check_included(file: &File, root: &Path) -> Result<(), ConfigError> {
 /// A list entry of a contract, a defaults table, or a group, and where it is written.
 #[derive(Debug, Clone)]
 struct Entry {
+    /// The entry as written, a selector table in its inline form ([`selector::written`]).
     text: String,
+    /// The selector table the entry is.
+    table: Option<toml::Table>,
     /// The file ([`File`], by its position) and the byte offset of the entry in it.
     file: usize,
     offset: Option<usize>,
@@ -451,8 +468,17 @@ impl Entry {
     /// the entry, as in the item key of `'Model.fields["user@example.com"]'`.
     fn meaning(&self) -> Meaning<'_> {
         match self.text.strip_prefix('@') {
-            Some(name) => Meaning::Group(name),
-            None => Meaning::Text,
+            Some(name) if self.table.is_none() => Meaning::Group(name),
+            _ => Meaning::Text,
+        }
+    }
+
+    /// The groups the entry names: itself, or the `@name` entries inside its table.
+    fn references(&self) -> Vec<&str> {
+        match (&self.table, self.meaning()) {
+            (Some(table), _) => selector::group_references(table),
+            (None, Meaning::Group(name)) => vec![name],
+            (None, Meaning::Text) => Vec::new(),
         }
     }
 }
@@ -548,12 +574,18 @@ fn settings_mut(layout: ConfigLayout, table: &mut toml::Table) -> Option<&mut to
 }
 
 /// The entries of `item`, of the file at `file`, with their places, when it is an array of
-/// strings.
-fn entries(file: usize, item: &toml_edit::Item) -> Option<Vec<Entry>> {
-    (item.as_array()?.iter())
-        .map(|v| {
+/// strings and selector tables; `value` is the same array as `toml` reads it.
+fn entries(file: usize, item: &toml_edit::Item, value: &toml::Value) -> Option<Vec<Entry>> {
+    (item.as_array()?.iter().zip(value.as_array()?))
+        .map(|(v, read)| {
+            let table = read.as_table().cloned();
+            let text = match &table {
+                Some(table) => selector::written(table),
+                None => read.as_str()?.to_owned(),
+            };
             Some(Entry {
-                text: v.as_str()?.to_owned(),
+                text,
+                table,
                 file,
                 offset: v.span().map(|s| s.start),
                 group: None,
@@ -565,13 +597,17 @@ fn entries(file: usize, item: &toml_edit::Item) -> Option<Vec<Entry>> {
 
 /// The entries of the group `item`, of the file at `file`, with their places, and its reason
 /// with the place of its value: a list, or a table of `entries` and `reason` (a table without
-/// `entries` is an empty group).
-fn group_of(file: usize, item: &toml_edit::Item) -> Option<(Vec<Entry>, Option<Placed>)> {
+/// `entries` is an empty group). `value` is the group as `toml` reads it.
+fn group_of(
+    file: usize,
+    item: &toml_edit::Item,
+    value: &toml::Value,
+) -> Option<(Vec<Entry>, Option<Placed>)> {
     let Some(table) = item.as_table_like() else {
-        return Some((entries(file, item)?, None));
+        return Some((entries(file, item, value)?, None));
     };
     let listed = match table.get(GROUP_ENTRIES) {
-        Some(listed) => entries(file, listed)?,
+        Some(listed) => entries(file, listed, value.get(GROUP_ENTRIES)?)?,
         None => Vec::new(),
     };
     let reason = table.get(GROUP_REASON).and_then(|item| {
@@ -587,7 +623,13 @@ fn table_of(file: usize, value: &toml::Table, edit: Option<&dyn TableLike>) -> T
     value
         .iter()
         .map(|(key, v)| {
-            let listed = edit.and_then(|t| entries(file, t.get(key)?));
+            // A list of tables in a key that takes no selector table (`exempt-decorators`) is a
+            // value of its own.
+            let listed = edit
+                .and_then(|t| entries(file, t.get(key)?, v))
+                .filter(|listed| {
+                    selector::takes_tables(key) || listed.iter().all(|e| e.table.is_none())
+                });
             let field = listed.map_or_else(|| Field::Value(v.clone()), Field::List);
             (key.clone(), field)
         })
@@ -636,10 +678,15 @@ fn settings_of(index: usize, file: &File) -> Settings {
         })
         .collect();
     let groups = edit.and_then(|e| e.get(GROUPS)?.as_table_like());
+    let read_groups = value.and_then(|v| v.get(GROUPS));
     let groups = (groups.into_iter().flat_map(|t| {
         t.iter().filter_map(|(name, item)| {
             let offset = t.get_key_value(name)?.0.span().map(|s| s.start);
-            Some((name, offset, group_of(index, item)?))
+            Some((
+                name,
+                offset,
+                group_of(index, item, read_groups?.get(name)?)?,
+            ))
         })
     }))
     .map(|(name, offset, (listed, reason))| Group {
@@ -737,25 +784,28 @@ impl<'s> Groups<'s> {
         let mut size = 0u64;
         for entry in &self.defs[g].entries {
             let at = |problem| files[entry.file].error(entry.offset, problem);
-            let Meaning::Group(name) = entry.meaning() else {
+            let references = entry.references();
+            // A table is one entry, into which the groups it names are written out.
+            if entry.table.is_some() || references.is_empty() {
                 size = size.saturating_add(1);
-                continue;
-            };
+            }
             let names = |groups: &[usize]| -> Vec<String> {
                 (groups.iter())
                     .map(|c| self.defs[*c].name.clone())
                     .collect()
             };
-            let Some(&inner) = self.by_name.get(name) else {
-                let mut chain = names(chain);
-                chain.push(name.to_owned());
-                return Err(at(FoldProblem::UnknownGroup { chain }));
-            };
-            if let Some(start) = chain.iter().position(|c| *c == inner) {
-                let chain = names(&[&chain[start..], &[inner]].concat());
-                return Err(at(FoldProblem::GroupCycle { chain }));
+            for name in references {
+                let Some(&inner) = self.by_name.get(name) else {
+                    let mut chain = names(chain);
+                    chain.push(name.to_owned());
+                    return Err(at(FoldProblem::UnknownGroup { chain }));
+                };
+                if let Some(start) = chain.iter().position(|c| *c == inner) {
+                    let chain = names(&[&chain[start..], &[inner]].concat());
+                    return Err(at(FoldProblem::GroupCycle { chain }));
+                }
+                size = size.saturating_add(self.size_of(files, inner, chain, sizes)?);
             }
-            size = size.saturating_add(self.size_of(files, inner, chain, sizes)?);
         }
         chain.pop();
         sizes[g] = Some(size);
@@ -775,7 +825,7 @@ impl<'s> Groups<'s> {
         // Sized before anything is written out, so a list past the limit costs nothing.
         let mut from_groups = 0u64;
         for entry in entries {
-            if let Meaning::Group(name) = entry.meaning() {
+            for name in entry.references() {
                 let at = |problem| files[entry.file].error(entry.offset, problem);
                 let Some(&g) = self.by_name.get(name) else {
                     let chain = vec![name.to_owned()];
@@ -790,37 +840,98 @@ impl<'s> Groups<'s> {
         }
         let mut out = Vec::new();
         for entry in entries {
-            self.write_out(entry, None, &mut out, used);
+            self.write_out(files, entry, None, &mut out, used)?;
         }
         Ok(Field::List(out))
     }
 
     /// `entry`, or the entries of the group it names, onto `out`, each with its reason: that of
     /// the innermost group with one on its way, `reason` being the one of the groups around
-    /// `entry`. The groups it reaches join `used`. Every reference is known and acyclic
-    /// ([`Groups::new`]).
+    /// `entry`; a table with the groups it names written out into it. The groups it reaches
+    /// join `used`. Every reference is known and acyclic ([`Groups::new`]).
     fn write_out(
         &self,
+        files: &[File],
         entry: &Entry,
         reason: Option<&str>,
         out: &mut Vec<Entry>,
         used: &mut BTreeSet<usize>,
-    ) {
-        match entry.meaning() {
-            Meaning::Text => out.push(Entry {
+    ) -> Result<(), ConfigError> {
+        match (&entry.table, entry.meaning()) {
+            (Some(table), _) => {
+                let table = self.expand_table(files, entry, table, used)?;
+                out.push(Entry {
+                    text: selector::written(&table),
+                    table: Some(table),
+                    reason: reason.map(str::to_owned),
+                    ..entry.clone()
+                });
+            }
+            (None, Meaning::Text) => out.push(Entry {
                 reason: reason.map(str::to_owned),
                 ..entry.clone()
             }),
-            Meaning::Group(name) => {
+            (None, Meaning::Group(name)) => {
                 let g = self.by_name[name];
                 used.insert(g);
                 let group = self.defs[g];
                 let reason = (group.reason.as_ref()).map_or(reason, |(r, _)| Some(r.as_str()));
                 for inner in &group.entries {
-                    self.write_out(inner, reason, out, used);
+                    self.write_out(files, inner, reason, out, used)?;
                 }
             }
         }
+        Ok(())
+    }
+
+    /// `table`, a selector table of `entry`, with each `@name` entry of its
+    /// [`selector::GROUP_KEYS`] lists replaced by the group's entries, and so the tables of
+    /// its `exclude`. A group written into `modules` holds module globs only.
+    fn expand_table(
+        &self,
+        files: &[File],
+        entry: &Entry,
+        table: &toml::Table,
+        used: &mut BTreeSet<usize>,
+    ) -> Result<toml::Table, ConfigError> {
+        let mut out = table.clone();
+        for key in selector::GROUP_KEYS {
+            let Some(items) = table.get(key).and_then(toml::Value::as_array) else {
+                continue;
+            };
+            let mut written = Vec::new();
+            for item in items {
+                if let toml::Value::Table(inner) = item {
+                    let inner = self.expand_table(files, entry, inner, used)?;
+                    written.push(toml::Value::Table(inner));
+                    continue;
+                }
+                let text = item.as_str().unwrap_or_default();
+                let named = Entry {
+                    text: text.to_owned(),
+                    table: None,
+                    ..entry.clone()
+                };
+                let mut entries = Vec::new();
+                self.write_out(files, &named, None, &mut entries, used)?;
+                for e in entries {
+                    match e.table {
+                        None => written.push(toml::Value::String(e.text)),
+                        Some(inner) if key == selector::EXCLUDE => {
+                            written.push(toml::Value::Table(inner));
+                        }
+                        Some(_) => {
+                            let problem = FoldProblem::TableInModules {
+                                group: text.trim_start_matches('@').to_owned(),
+                            };
+                            return Err(files[entry.file].error(entry.offset, problem));
+                        }
+                    }
+                }
+            }
+            out.insert(key.to_owned(), toml::Value::Array(written));
+        }
+        Ok(out)
     }
 }
 
@@ -879,6 +990,15 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
                 let Field::List(entries) = field else {
                     continue;
                 };
+                if let Some(entry) = entries.iter().find(|e| e.table.is_some())
+                    && selector::kind_of(kinds[k], key).is_none()
+                {
+                    let problem = FoldProblem::TableNotTaken {
+                        key: key.clone(),
+                        group: entry.group.clone().unwrap_or_default(),
+                    };
+                    return Err(files[entry.file].error(entry.offset, problem));
+                }
                 let places: Vec<Option<EntryPlace>> = entries
                     .iter()
                     .map(|e| (e.file != 0 || e.group.is_some()).then(|| defined.entry(e).place))
@@ -1205,9 +1325,11 @@ fn value_of(table: &Table) -> toml::Table {
         .map(|(key, field)| {
             let value = match field {
                 Field::List(entries) => toml::Value::Array(
-                    entries
-                        .iter()
-                        .map(|e| toml::Value::String(e.text.clone()))
+                    (entries.iter())
+                        .map(|e| match &e.table {
+                            Some(table) => toml::Value::Table(table.clone()),
+                            None => toml::Value::String(e.text.clone()),
+                        })
                         .collect(),
                 ),
                 Field::Value(v) => v.clone(),

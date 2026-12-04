@@ -3,6 +3,7 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
+use crate::selector::selected_by_entry;
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
     def_spellings, has_glob_syntax, last_name, split_last_dot,
@@ -21,12 +22,12 @@ use heki_effect::{
     TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteKind, attr_writes,
     container_mutator, initializes_own_self, is_initializer, self_attr_writes,
 };
-use heki_env::HekiConfig;
 use heki_env::flags;
 use heki_env::modes::{
     ATTRIBUTION, FRESH_OBJECTS, IMPORT_PROBES, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
     UNLISTED_ATTRIBUTES, UNLISTED_DICT_KEYS, UNRESOLVED,
 };
+use heki_env::{ClassEntry, HekiConfig};
 use heki_ir::walk::{
     self, Answer, Budget, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
 };
@@ -1432,11 +1433,22 @@ pub(crate) fn class_set(
     all: &[ContractClass],
     subclasses: Subclasses,
 ) -> FxHashSet<String> {
+    let named = all.iter().filter(|c| pattern.matches_class(c));
+    with_subclasses(cx, named.map(|c| c.fqn.as_str()), subclasses)
+}
+
+/// The project classes `classes` (fqns), plus all their subclasses when `subclasses` covers
+/// them.
+pub(crate) fn with_subclasses<'c>(
+    cx: &CheckContext<'_>,
+    classes: impl IntoIterator<Item = &'c str>,
+    subclasses: Subclasses,
+) -> FxHashSet<String> {
     let mut out = FxHashSet::default();
-    for c in all.iter().filter(|c| pattern.matches_class(c)) {
-        out.insert(c.fqn.clone());
+    for class in classes {
+        out.insert(class.to_owned());
         if subclasses == Subclasses::Covered {
-            out.extend(cx.decls.subclasses_of(&c.fqn, Asker::Tests));
+            out.extend(cx.decls.subclasses_of(class, Asker::Tests));
         }
     }
     out
@@ -3476,16 +3488,11 @@ fn protocols_written_through<'s>(
 pub(crate) fn named_protocols(
     cx: &CheckContext<'_>,
     all: &[ContractClass],
-    (patterns, subclasses): (&[String], Option<bool>),
+    (entries, subclasses): (&[ClassEntry], Option<bool>),
     context: &'static str,
 ) -> Result<Vec<FxHashSet<String>>, RuleConfigError> {
     let subclasses = Subclasses::of(subclasses, flags::PROTOCOL_SUBCLASSES);
-    (patterns.iter())
-        .map(|p| {
-            let pattern = DottedPattern::new(p, context)?;
-            Ok(class_set(cx, &pattern, all, subclasses))
-        })
-        .collect()
+    selected_by_entry(cx, all, (entries, context), subclasses)
 }
 
 /// Whether the targets of a `call-owners` contract may call each other
@@ -4209,18 +4216,15 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
     Ok(rules)
 }
 
-/// The project classes the class patterns of a contract key name, their subclasses included.
+/// The project classes the entries of a contract key select, the subclasses of the classes a
+/// pattern names included.
 fn class_patterns(
     cx: &CheckContext<'_>,
-    (patterns, context): (&[String], &'static str),
+    (entries, context): (&[ClassEntry], &'static str),
     all: &[ContractClass],
 ) -> Result<FxHashSet<String>, RuleConfigError> {
-    let mut out = FxHashSet::default();
-    for p in patterns {
-        let p = DottedPattern::new(p, context)?;
-        out.extend(class_set(cx, &p, all, Subclasses::Covered));
-    }
-    Ok(out)
+    let selected = selected_by_entry(cx, all, (entries, context), Subclasses::Covered)?;
+    Ok(selected.into_iter().flatten().collect())
 }
 
 /// `MUT205`: the writes of a `write-owners` contract with `unresolved = "report"` that heki

@@ -4232,6 +4232,89 @@ fn steps_exempt_decorators_boundaries() -> Vec<Step> {
     ]
 }
 
+const SEL_BASE: &str = "class SelBase:\n    def __init__(self) -> None:\n        self.kept = 0\n";
+const SEL_SUB: &str = "from pkg.sel_base import SelBase\n\n\nclass SelSub(SelBase):\n    def __init__(self) -> None:\n        super().__init__()\n        self.extra = 0\n";
+const SEL_DEC: &str = "from functools import cached_property\n\nfrom pkg.sel_reg import register\n\n\n@register\nclass Decorated:\n    @cached_property\n    def size(self) -> int:\n        return 0\n";
+
+/// The selector tables of a contract's class lists follow the project: a subclass in a new file
+/// joins a `subclasses-of` table, a class in the module of an `exclude` table stays out, a class
+/// decorator a `decorated-with` table names counts while the class carries it, and a class
+/// whose base stops being `typing.Protocol` leaves a `subclasses-of = ["typing.Protocol"]`
+/// table.
+fn steps_selector_tables() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"selected\"\ntargets = [\"SelBase.kept\"]\nunlisted-attributes = \"inventory\"\nuniverse = [{{ modules = [\"pkg.sel_*\"], subclasses-of = [\"pkg.sel_base.SelBase\"], exclude = [{{ modules = [\"pkg.sel_skip\"] }}] }}, {{ modules = [\"pkg.sel_proto\"], subclasses-of = [\"typing.Protocol\"] }}]\nforbid-cached-property-on = [{{ decorated-with = [\"pkg.sel_reg.register\"] }}]\n"
+    );
+    let protocol = |base: &str| {
+        format!("from typing import Protocol\n\n\nclass Shape{base}:\n    slot: int\n")
+    };
+    vec![
+        Step::new(
+            "the contract selects the classes of a base by tables",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/sel_base.py", SEL_BASE.to_owned()),
+                Action::Create(
+                    "pkg/sel_reg.py",
+                    "def register(cls):\n    return cls\n".to_owned(),
+                ),
+            ],
+        )
+        .absent(&[("pkg/sel_base.py", "MUT201")]),
+        Step::new(
+            "a subclass in a new file joins the universe",
+            vec![Action::Create("pkg/sel_sub.py", SEL_SUB.to_owned())],
+        )
+        .present(&[("pkg/sel_sub.py", "MUT201")]),
+        Step::new(
+            "a subclass in the excluded module stays out",
+            vec![Action::Create(
+                "pkg/sel_skip.py",
+                SEL_SUB.replace("SelSub", "SelSkip"),
+            )],
+        )
+        .present(&[("pkg/sel_sub.py", "MUT201")])
+        .absent(&[("pkg/sel_skip.py", "MUT201")]),
+        Step::new(
+            "a class carrying the decorator gains a cached property",
+            vec![Action::Create("pkg/sel_dec.py", SEL_DEC.to_owned())],
+        )
+        .present(&[("pkg/sel_dec.py", "MUT201")]),
+        Step::new(
+            "the class loses the decorator",
+            vec![save("pkg/sel_dec.py", &SEL_DEC.replace("@register\n", ""))],
+        )
+        .absent(&[("pkg/sel_dec.py", "MUT201")]),
+        Step::new(
+            "the class carries the decorator again",
+            vec![save("pkg/sel_dec.py", SEL_DEC)],
+        )
+        .present(&[("pkg/sel_dec.py", "MUT201")]),
+        Step::new(
+            "a protocol declares an attribute",
+            vec![Action::Create("pkg/sel_proto.py", protocol("(Protocol)"))],
+        )
+        .present(&[("pkg/sel_proto.py", "MUT201")]),
+        Step::new(
+            "its base stops being `typing.Protocol`",
+            vec![save("pkg/sel_proto.py", &protocol(""))],
+        )
+        .absent(&[("pkg/sel_proto.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/sel_proto.py"),
+                Action::Delete("pkg/sel_dec.py"),
+                Action::Delete("pkg/sel_skip.py"),
+                Action::Delete("pkg/sel_sub.py"),
+                Action::Delete("pkg/sel_reg.py"),
+                Action::Delete("pkg/sel_base.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A helper over a dispatch keeps every implementation's wait (`MustExec::alternatives`, compared
 /// by Early Cutoff): the report through it names and relates each, and follows an edit of the
 /// wait that is not on the helper's shortest chain.
@@ -12036,6 +12119,7 @@ sessions!(editing, Session::start, {
     private_names: steps_private_names,
     exempt_decorators: steps_exempt_decorators,
     exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
+    selector_tables: steps_selector_tables,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_extensions: steps_contract_extensions,
