@@ -291,8 +291,9 @@ With `unresolved = "report"`, `MUT205` reports:
 - an attribute named like a target, written on an object of unknown class.
 - a computed attribute name (`setattr(obj, name, v)`, `obj.__dict__[name] = v`,
   `obj.__dict__.update(...)`, `vars(obj) |= other`) written on a target class, or on an object
-  of unknown class, where it may be any target naming an attribute (writing an attribute stores
-  no item, so no `Class[*]` target).
+  of unknown class, where it may be any target naming an attribute of some class (writing an
+  attribute stores no item, so no `Class[*]` target, and a target whose classes match no class
+  is no object's).
 - with `unlisted-dict-keys = "report"`, a constant `__dict__` key that no target names for some
   class the contract's targets cover, written on an object of unknown class, where it may be a
   new key of that class. A helper whose callers hand it only objects of classes no target covers

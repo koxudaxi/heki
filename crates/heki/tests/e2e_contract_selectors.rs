@@ -1023,6 +1023,14 @@ def by_slot(f: Field) -> None:
 
 def loose(x) -> int:
     return x._cache + x._other
+
+
+def dotted(f: Field) -> None:
+    setattr(f, "prefix._cache", 8)
+
+
+def computed(obj, name: str) -> None:
+    setattr(obj, name, 9)
 "#;
 
 /// A project whose keys live in `pkg.keys` (re-exported by `pkg.api`) and whose `pkg.pokes`
@@ -1119,14 +1127,19 @@ targets = [
   { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.Keys.PLAIN" } },
 ]
 allowed-writers = ["pkg.model:Field.__init__"]
+unresolved = "report"
 
 [tool.heki.lint]
 unmatched-contract-entries = "warning"
 "#,
     );
-    let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
-    // No entry selects anything: no write is reported.
+    let (_, stdout, stderr) = p.check(&["--select", "MUT201,MUT205"]);
+    // No entry selects a write. A name computed on an object of unknown class (`computed`) may
+    // be the `_gone` of a `Field` that `GONE` names, and none of the constants heki cannot read.
     assert!(!stdout.contains("MUT201"), "{stdout}");
+    let unresolved: Vec<&str> = (stdout.lines()).filter(|l| l.contains("MUT205")).collect();
+    assert_eq!(unresolved.len(), 1, "{stdout}");
+    assert!(unresolved[0].contains("pkg.keys.GONE"), "{stdout}");
     let warned: Vec<&str> = (stderr.lines())
         .filter(|l| l.starts_with("warning: `targets` entry"))
         .map(|l| l.split_once(") ").unwrap().1)

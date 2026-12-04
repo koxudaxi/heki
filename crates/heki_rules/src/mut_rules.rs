@@ -1105,7 +1105,13 @@ impl ContractTarget {
             Unresolved::Name(class) | Unresolved::Existing(class) => {
                 !self.names_items() && self.classes.contains(class)
             }
-            Unresolved::Anything => !self.names_items(),
+            // A write of a computed name on an object of unknown class is one of the target only
+            // when some class may hold it: a namespace target names any object's, and a target
+            // whose classes are none (a table naming its member through a constant heki cannot
+            // read, or a class pattern matching no class) is no project object's.
+            Unresolved::Anything => {
+                !self.names_items() && (self.namespace.is_some() || !self.classes.is_empty())
+            }
             Unresolved::Items(key) => {
                 self.names_items()
                     && match (&self.key, key) {
@@ -1248,6 +1254,9 @@ pub(crate) fn implemented_within(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MemberPattern {
     pattern: DottedPattern,
+    /// The text of a string constant, compared with the whole name: a pattern otherwise also
+    /// matches a dot-separated suffix of it.
+    whole: bool,
     /// The names of the classes the target names, without their leading underscores; `None`
     /// when it names no class.
     holders: Option<FxHashSet<String>>,
@@ -1264,6 +1273,7 @@ impl MemberPattern {
         let holders = holder.map(|holder| holder_names(holder, all));
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
+            whole: false,
             holders,
         })
     }
@@ -1277,6 +1287,7 @@ impl MemberPattern {
     ) -> Result<Self, RuleConfigError> {
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
+            whole: false,
             holders: Some(written_names(classes, all)),
         })
     }
@@ -1290,15 +1301,19 @@ impl MemberPattern {
         };
         Self {
             pattern: DottedPattern { module: None, name },
+            whole: true,
             holders: Some(written_names(classes, all)),
         }
     }
 
     pub(crate) fn matches(&self, attr: &str) -> bool {
-        self.pattern.matches(attr)
+        let named = |name: &str| match self.whole {
+            true => name == self.pattern.name().text(),
+            false => self.pattern.matches(name),
+        };
+        named(attr)
             || mangling::unmangled(attr).any(|(class, written)| {
-                self.holders.as_ref().is_none_or(|h| h.contains(class))
-                    && self.pattern.matches(written)
+                self.holders.as_ref().is_none_or(|h| h.contains(class)) && named(written)
             })
     }
 
@@ -1679,6 +1694,7 @@ pub(crate) fn parse_targets(
             text: t.clone(),
             attr: Some(MemberPattern {
                 pattern: DottedPattern::new(attr, context)?,
+                whole: false,
                 holders: Some(holders.clone()),
             }),
             key,
