@@ -1,8 +1,9 @@
 //! Selector tables in the lists of classes of the owner contracts (`universe`,
 //! `allowed-protocols`, `forbid-cached-property-on`), end to end through the real binary: the
 //! keys of one table must all hold, the entries of a list add up, and `exclude` removes from
-//! its own table. A table takes exactly the classes it describes. The reader rejects a table it
-//! cannot read at its file and line, and `unmatched-contract-entries` names a table that selects
+//! its own table. Where a key's patterns take in subclasses, the classes a table selects take
+//! in theirs too, before `exclude` applies. The reader rejects a table it cannot read at its
+//! file and line, and `unmatched-contract-entries` names a table that selects
 //! nothing.
 
 mod common;
@@ -84,7 +85,7 @@ fn declared(p: &Project) -> Vec<String> {
 }
 
 #[test]
-fn a_universe_table_takes_exactly_the_classes_its_keys_select() {
+fn a_universe_table_takes_in_subclasses_as_its_patterns_do() {
     // A pattern takes in subclasses, also those of other modules.
     let p = universe_project("selectors_universe_pattern", r#"["pkg.model.Base"]"#);
     assert_eq!(
@@ -95,7 +96,7 @@ fn a_universe_table_takes_exactly_the_classes_its_keys_select() {
             "pkg/other.py:pkg.other.Far.far",
         ]
     );
-    // `modules` alone: every class of the module, none of another.
+    // `modules` alone: every class of the module, and their subclasses in another module.
     let p = universe_project(
         "selectors_universe_modules",
         r#"[{ modules = ["pkg.model"] }]"#,
@@ -105,6 +106,20 @@ fn a_universe_table_takes_exactly_the_classes_its_keys_select() {
         [
             "pkg/model.py:pkg.model.Base.extra",
             "pkg/model.py:pkg.model.Child.own",
+            "pkg/model.py:pkg.model.Host.slot",
+            "pkg/model.py:pkg.model.Plain.loose",
+            "pkg/other.py:pkg.other.Far.far",
+        ]
+    );
+    // `exclude` applies after the subclasses join: the subclasses of an excluded class stay
+    // out, in its module and in another.
+    let p = universe_project(
+        "selectors_universe_excluded_family",
+        r#"[{ modules = ["pkg.*"], exclude = [{ names = ["Base"] }] }]"#,
+    );
+    assert_eq!(
+        declared(&p),
+        [
             "pkg/model.py:pkg.model.Host.slot",
             "pkg/model.py:pkg.model.Plain.loose",
         ]
@@ -133,6 +148,7 @@ fn a_universe_table_takes_exactly_the_classes_its_keys_select() {
             "pkg/model.py:pkg.model.Base.extra",
             "pkg/model.py:pkg.model.Child.own",
             "pkg/model.py:pkg.model.Host.slot",
+            "pkg/other.py:pkg.other.Far.far",
         ]
     );
 }
@@ -154,12 +170,13 @@ family = [{ modules = ["@concerns"], exclude = ["@outside", "pkg.model.Child"] }
         [
             "pkg/model.py:pkg.model.Base.extra",
             "pkg/model.py:pkg.model.Host.slot",
+            "pkg/other.py:pkg.other.Far.far",
         ]
     );
 }
 
 #[test]
-fn allowed_protocols_take_a_table_of_protocol_subclasses() {
+fn allowed_protocols_tables_take_in_subprotocols_as_the_key_says() {
     let config = |allowed: &str| {
         format!(
             "[project]\nname = \"t\"\n\n[[tool.heki.read-owners]]\nname = \"r\"\ntargets = [\"Concrete._m\"]\nforbidden-readers = [\"pkg.use.*\"]\nallowed-protocols = {allowed}\n"
@@ -176,11 +193,15 @@ class Other(Protocol):
     _m: int
 
 
+class SubHost(Host, Protocol):
+    _m: int
+
+
 class Concrete:
     def __init__(self) -> None:
         self._m = 1
 "#;
-    let use_ = r#"from pkg.host import Host, Other
+    let use_ = r#"from pkg.host import Host, Other, SubHost
 
 
 def through_host(h: Host) -> int:
@@ -189,6 +210,10 @@ def through_host(h: Host) -> int:
 
 def through_other(o: Other) -> int:
     return o._m
+
+
+def through_sub(s: SubHost) -> int:
+    return s._m
 "#;
     let project = |name: &str, allowed: &str| {
         let p = Project::new(name);
@@ -204,18 +229,23 @@ def through_other(o: Other) -> int:
             .collect()
     };
     // `typing.Protocol` is a base outside the project: its project subclasses are selected.
-    let p = project(
-        "selectors_protocols_table",
-        r#"[{ subclasses-of = ["typing.Protocol"], names = ["Host"] }]"#,
-    );
+    // The key's patterns take in subprotocols, so `Host` takes in `SubHost`.
+    let host_table = r#"[{ subclasses-of = ["typing.Protocol"], names = ["Host"] }]"#;
+    let p = project("selectors_protocols_table", host_table);
     assert_eq!(lines(&p), [9]);
+    // With `protocol-subclasses = false` the key's patterns name the protocols they match only,
+    // and so does a table.
+    let named_only = format!("{host_table}\nprotocol-subclasses = false");
+    let p = project("selectors_protocols_named_only", &named_only);
+    assert_eq!(lines(&p), [9, 13]);
+    // Excluding `Host` excludes `SubHost` with it.
     let p = project(
         "selectors_protocols_excluded",
         r#"[{ subclasses-of = ["typing.Protocol"], exclude = [{ names = ["Host"] }] }]"#,
     );
-    assert_eq!(lines(&p), [5]);
+    assert_eq!(lines(&p), [5, 13]);
     let p = project("selectors_protocols_none", "[]");
-    assert_eq!(lines(&p), [5, 9]);
+    assert_eq!(lines(&p), [5, 9, 13]);
 }
 
 #[test]
@@ -344,7 +374,7 @@ fn unmatched_contract_entries_names_a_table_that_selects_nothing() {
   { modules = ["pkg.model"], decorated-with = ["pkg.reg.unused"] },
   { modules = ["pkg.model"], decorated-with = ["pkg.reg.missing"] },
   { modules = ["pkg.model"], decorated-with = ["functools.total_ordering"] },
-  { modules = ["pkg.model"], exclude = ["pkg.other.Far"] },
+  { modules = ["pkg.model"], exclude = ["pkg.reg.Kept"] },
   { modules = ["pkg.other"], exclude = [{ modules = ["pkg.*"] }] },
   { modules = ["pkg.reg"], decorated-with = ["pkg.reg.register"] },
 ]
@@ -370,7 +400,7 @@ unmatched-contract-entries = "warning""#,
             "selects no class: no class carries `pkg.reg.unused`, it decorates nothing",
             "selects no class: no class carries `pkg.reg.missing`, no decorator resolves to that name",
             "selects no class: no class carries `functools.total_ordering`, it decorates nothing",
-            "has an `exclude` entry, `pkg.other.Far`, that excludes nothing of this table's selection",
+            "has an `exclude` entry, `pkg.reg.Kept`, that excludes nothing of this table's selection",
             "selects nothing after `exclude`",
         ],
         "{stderr}"

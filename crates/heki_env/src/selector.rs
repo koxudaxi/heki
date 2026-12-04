@@ -116,8 +116,8 @@ impl<'de> Deserialize<'de> for ClassEntry {
 }
 
 /// A selector table of a list of classes: the project classes every key of it selects, apart
-/// from those its `exclude` entries select. A table selects exactly these: a pattern of the
-/// list may take in subclasses, a table takes them through `subclasses-of`.
+/// from those its `exclude` entries select. In a key whose patterns take in subclasses, so do
+/// the classes a table selects, before `exclude` applies.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(default, rename_all = "kebab-case")]
 #[schemars(

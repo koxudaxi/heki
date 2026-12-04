@@ -1433,11 +1433,22 @@ pub(crate) fn class_set(
     all: &[ContractClass],
     subclasses: Subclasses,
 ) -> FxHashSet<String> {
+    let named = all.iter().filter(|c| pattern.matches_class(c));
+    with_subclasses(cx, named.map(|c| c.fqn.as_str()), subclasses)
+}
+
+/// The project classes `classes` (fqns), plus all their subclasses when `subclasses` covers
+/// them.
+pub(crate) fn with_subclasses<'c>(
+    cx: &CheckContext<'_>,
+    classes: impl IntoIterator<Item = &'c str>,
+    subclasses: Subclasses,
+) -> FxHashSet<String> {
     let mut out = FxHashSet::default();
-    for c in all.iter().filter(|c| pattern.matches_class(c)) {
-        out.insert(c.fqn.clone());
+    for class in classes {
+        out.insert(class.to_owned());
         if subclasses == Subclasses::Covered {
-            out.extend(cx.decls.subclasses_of(&c.fqn, Asker::Tests));
+            out.extend(cx.decls.subclasses_of(class, Asker::Tests));
         }
     }
     out

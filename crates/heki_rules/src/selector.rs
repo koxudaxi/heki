@@ -2,7 +2,7 @@
 //! class pattern, or a selector table. A table is judged against the project's classes once
 //! per contract parse, each key one test per class.
 
-use crate::mut_rules::{Subclasses, class_set};
+use crate::mut_rules::{Subclasses, class_set, with_subclasses};
 use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
 use heki_effect::{Asker, ContractClass};
 use heki_env::{ClassEntry, ClassTable};
@@ -74,9 +74,9 @@ fn excluded(
         .collect()
 }
 
-/// The classes of `all` each of `nodes` selects, in order: a pattern those it names, with
-/// their subclasses as `subclasses` says, a table exactly those its keys describe, either less
-/// the classes of its `exclude` entries.
+/// The classes of `all` each of `nodes` selects, in order: those a pattern names or a table's
+/// keys describe, with their subclasses as `subclasses` says for the key's patterns, less the
+/// classes of its `exclude` entries.
 fn selections(
     nodes: &[Node],
     cx: &CheckContext<'_>,
@@ -87,7 +87,10 @@ fn selections(
     for node in nodes {
         let mut set = match &node.selects {
             Selects::Pattern(pattern) => class_set(cx, pattern, all, subclasses),
-            Selects::Table(keys) => keys.selected_classes(cx, all),
+            Selects::Table(keys) => {
+                let selected = keys.selected_classes(cx, all);
+                with_subclasses(cx, selected.iter().map(String::as_str), subclasses)
+            }
         };
         for (_, e) in &node.exclude {
             set.retain(|fqn| !sets[*e].contains(fqn));
@@ -166,18 +169,18 @@ impl TableSelector {
         subclasses: Subclasses,
     ) -> Option<String> {
         let selected = match self.keys.narrowed(cx, all) {
-            Ok(selected) => selected,
+            Ok(named) => with_subclasses(cx, named, subclasses),
             Err(why) => return Some(format!("selects no class: {why}")),
         };
         let removed = selections(&self.nodes, cx, all, subclasses);
         let mut left = selected.clone();
         for (text, e) in &self.exclude {
-            if !selected.iter().any(|fqn| removed[*e].contains(*fqn)) {
+            if !selected.iter().any(|fqn| removed[*e].contains(fqn)) {
                 return Some(format!(
                     "has an `exclude` entry, `{text}`, that excludes nothing of this table's selection"
                 ));
             }
-            left.retain(|fqn| !removed[*e].contains(*fqn));
+            left.retain(|fqn| !removed[*e].contains(fqn));
         }
         left.is_empty()
             .then(|| "selects nothing after `exclude`".to_owned())
