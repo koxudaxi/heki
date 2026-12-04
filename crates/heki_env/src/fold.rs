@@ -906,11 +906,7 @@ impl<'s> Groups<'s> {
                     written.push(toml::Value::Table(inner));
                     continue;
                 }
-                let Some(text) = item.as_str() else {
-                    // Left as written, so the selector's own check rejects a value that is not text.
-                    written.push(item.clone());
-                    continue;
-                };
+                let text = item.as_str().unwrap_or_default();
                 let named = Entry {
                     text: text.to_owned(),
                     table: None,
