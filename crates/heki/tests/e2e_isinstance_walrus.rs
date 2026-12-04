@@ -491,6 +491,159 @@ fn narrowing_keeps_every_class_and_only_where_the_test_holds() {
     }
 }
 
+const FALSE_BRANCH_SERVICES: &str = r#"import requests
+
+
+class Svc:
+    def fetch(self) -> None:
+        requests.get("https://example.com")
+
+
+class Base:
+    def fetch(self) -> None:
+        requests.get("https://example.com")
+
+
+class Sub(Base):
+    def fetch(self) -> None:
+        requests.get("https://example.com")
+
+
+class Other:
+    def fetch(self) -> None:
+        requests.get("https://example.com")
+"#;
+
+const FALSE_BRANCH: &str = r#"import requests
+
+from pkg.services import Base, Other, Sub, Svc
+
+
+async def single(s: Svc) -> None:
+    if isinstance(s, Svc):
+        return
+    s.fetch()
+
+
+async def single_raise(s: Svc) -> None:
+    if isinstance(s, Svc):
+        raise ValueError
+    s.fetch()
+
+
+async def negated(s: Svc) -> None:
+    if not isinstance(s, Svc):
+        s.fetch()
+
+
+async def tuple_of_classes(s: Svc) -> None:
+    if isinstance(s, (Svc, Other)):
+        return
+    s.fetch()
+
+
+async def union_all_removed(s: Svc | Other) -> None:
+    if isinstance(s, (Svc, Other)):
+        return
+    s.fetch()
+
+
+async def subclass_tested_with_base(s: Sub) -> None:
+    if isinstance(s, Base):
+        return
+    s.fetch()
+
+
+async def class_pattern(s: Svc) -> None:
+    match s:
+        case Svc():
+            return
+        case _:
+            s.fetch()
+
+
+async def union_one_left(s: Svc | Other) -> None:
+    if isinstance(s, Svc):
+        return
+    s.fetch()
+
+
+async def type_is(s: Svc) -> None:
+    if type(s) is Svc:
+        return
+    s.fetch()
+
+
+async def joined_after(s: Svc) -> None:
+    if not isinstance(s, Svc):
+        print("not a service")
+    s.fetch()
+
+
+async def true_branch(s: Svc) -> None:
+    if isinstance(s, Svc):
+        s.fetch()
+
+
+async def tested_again(s: Svc) -> None:
+    if not isinstance(s, Svc):
+        if isinstance(s, Other):
+            s.fetch()
+
+
+async def other_calls_stay(s: Svc) -> None:
+    if isinstance(s, Svc):
+        return
+    requests.get("https://example.com")
+
+
+async def unknown_on_both_paths(s: Svc, flag: bool) -> None:
+    if isinstance(s, Svc):
+        return
+    if flag:
+        print("flagged")
+    s.fetch()
+"#;
+
+/// The false branch of a test of every class a value is declared with (one class, a tuple, a
+/// union, a base of the declared class, a class pattern, `not`, a `raise`) leaves the value of
+/// unknown class: the branch runs for a caller passing something else, so a call through the
+/// value runs none of those classes' methods, and every other call there is reported. A test
+/// leaving a member of a union keeps it, a test of the value again narrows it, and `type(x) is C`
+/// leaves a subclass that inherits the method. Where a path that does not rule the class out
+/// joins, the declared class is back; where only such branches join, the class stays unknown.
+#[test]
+fn the_false_branch_of_a_test_of_every_declared_class_leaves_the_class_unknown() {
+    let p = Project::new("isinstance_false_branch");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/services.py", FALSE_BRANCH_SERVICES)
+        .write("pkg/false_branch.py", FALSE_BRANCH);
+    let mut found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["path"] == "pkg/false_branch.py" && d["rule_code"] == "EFF101")
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            let callee = ["Svc", "Other"]
+                .into_iter()
+                .find(|c| message.contains(&format!("`pkg.services.{c}.fetch`")));
+            (d["line"].as_u64().unwrap(), callee)
+        })
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (52, Some("Other")),
+            (58, Some("Svc")),
+            (64, Some("Svc")),
+            (69, Some("Svc")),
+            (75, Some("Other")),
+            (81, None),
+        ]
+    );
+}
+
 const OWN_CLASS_MODELS: &str = r#"class A:
     _keys = 1
 

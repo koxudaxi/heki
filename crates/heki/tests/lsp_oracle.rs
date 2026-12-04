@@ -176,6 +176,10 @@ write-universe = ["Ticket.flag", "Part.flag", "Holder.flag"]
 const STDOUT_USE: &str =
     "import sys\n\n\nasync def emit(text: str) -> None:\n    sys.stdout.write(text)\n";
 const STDOUT_TEE: &str = "import sys\n\n\nclass Tee:\n    def write(self, text: str) -> int:\n        return 0\n\n\nsys.stdout = Tee()\n";
+// A coroutine calls a method of its declared parameter's class only past an `isinstance` test of
+// that class: the call cannot run the method.
+const TESTED_SVC: &str = "import requests\n\n\nclass Svc:\n    def fetch(self) -> None:\n        requests.get(\"https://example.com\")\n";
+const TESTED_USE: &str = "from pkg.tested_svc import Svc\n\n\nasync def handle(s: Svc) -> None:\n    if isinstance(s, Svc):\n        return\n    s.fetch()\n";
 const LOW: &str = "import requests\n\n\ndef fetch(url):\n    return url\n";
 const LOW_BLOCKING: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
 const MID: &str = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
@@ -2423,6 +2427,7 @@ fn steps_declared_types() -> Vec<Step> {
     const SERVED_HEURISTIC: &[(&str, &str)] = &[("pkg/served_use.py", "EFF101 [heuristic]")];
     const MADE: &[(&str, &str)] = &[("pkg/made_use.py", "EFF101")];
     const WRITTEN: &[(&str, &str)] = &[("pkg/stdout_use.py", "EFF101")];
+    const TESTED: &[(&str, &str)] = &[("pkg/tested_use.py", "EFF101")];
     vec![
         Step::new(
             "a coroutine writes to the standard output the stub declares a text stream",
@@ -2439,6 +2444,22 @@ fn steps_declared_types() -> Vec<Step> {
             vec![Action::Delete("pkg/stdout_tee.py")],
         )
         .present(WRITTEN),
+        Step::new(
+            "a coroutine calls its declared parameter's method past an `isinstance` test of the class",
+            vec![
+                Action::Create("pkg/tested_svc.py", TESTED_SVC.to_owned()),
+                Action::Create("pkg/tested_use.py", TESTED_USE.to_owned()),
+            ],
+        )
+        .absent(TESTED),
+        Step::new(
+            "the test is negated, so the call runs on the declared class",
+            vec![save(
+                "pkg/tested_use.py",
+                &TESTED_USE.replace("if isinstance", "if not isinstance"),
+            )],
+        )
+        .present(TESTED),
         Step::new(
             "an attribute typed by the class's type parameter holds the waiting class",
             vec![
