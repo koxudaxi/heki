@@ -765,3 +765,249 @@ fn unused_allowances_judge_a_function_table_as_a_whole() {
         "{stderr}"
     );
 }
+
+const FIELD: &str = r#"class Field:
+    def __init__(self) -> None:
+        self._cache = 0
+        self._other = 0
+        self.name = ""
+
+    def reset(self) -> None:
+        self._cache = 0
+"#;
+
+const PARSER: &str = r#"from typing import Protocol
+
+from pkg.model import Field
+
+
+class FieldHost(Protocol):
+    _slot: int
+
+
+class Helper(Protocol):
+    _hidden: int
+
+
+def parse(f: Field, h: FieldHost, p: Helper) -> int:
+    return f._cache + len(f.name) + h._slot + p._hidden
+"#;
+
+const WALK: &str = r#"from pkg.model import Field
+
+
+class Walker:
+    def __init__(self) -> None:
+        self._seen = 0
+
+    def step(self) -> int:
+        return self._seen
+
+
+def loose(x) -> int:
+    return x._cache + len(x.name)
+
+
+def walk(f: Field) -> int:
+    return f._other
+"#;
+
+/// A project shaped like a code generator split into concern modules (`pkg.parser`,
+/// `pkg.parser._*`) that must not read the private members of the classes outside them, nor
+/// those of their own protocols that are not hosts, with the contract `rest` adds.
+fn hosts_project(name: &str, rest: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            r#"[project]
+name = "t"
+
+[tool.heki.groups]
+host-concerns = ["pkg.parser", "pkg.parser._*"]
+host-private = [
+  {{ classes = {{ modules = ["pkg.*"], exclude = [{{ modules = ["@host-concerns"] }}, {{ names = ["*.<locals>.*"] }}] }},
+    attributes = "_[!_]*" }},
+  {{ classes = {{ modules = ["@host-concerns"], subclasses-of = ["typing.Protocol"], exclude = [{{ names = ["*Host"] }}] }},
+    attributes = "_[!_]*" }},
+]
+{rest}"#
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", FIELD)
+    .write("pkg/parser/__init__.py", PARSER)
+    .write("pkg/parser/_walk.py", WALK)
+    .write("pkg/other.py", "from pkg.model import Field\n\n\ndef peek(f: Field) -> int:\n    return f._cache\n");
+    p
+}
+
+#[test]
+fn attribute_tables_select_the_members_of_the_classes_they_name() {
+    let p = hosts_project(
+        "selectors_attribute_hosts",
+        r#"
+[[tool.heki.read-owners]]
+name = "host-private-read"
+targets = ["@host-private"]
+forbidden-readers = [{ modules = ["@host-concerns"] }]
+own-receiver = "allow"
+allowed-protocols = ["*Host"]
+protocol-subclasses = false
+unresolved = "report"
+attribution = "lexical"
+"#,
+    );
+    // `Field` lies outside the concern modules and `Helper` is a protocol of theirs that is no
+    // host: their private members are targets. `FieldHost` is excluded, `Walker` is in a
+    // concern module, `name` is public, and `pkg.other` is no forbidden reader.
+    assert_eq!(
+        reports(&p, "MUT203"),
+        [
+            (
+                "pkg/parser/__init__.py".to_owned(),
+                15,
+                "pkg.model.Field._cache".to_owned()
+            ),
+            (
+                "pkg/parser/__init__.py".to_owned(),
+                15,
+                "pkg.parser.Helper._hidden".to_owned()
+            ),
+            (
+                "pkg/parser/_walk.py".to_owned(),
+                17,
+                "pkg.model.Field._other".to_owned()
+            ),
+        ]
+    );
+    // On an object of unknown class only the `attributes` glob can apply.
+    assert_eq!(
+        reports_lines(&p, "MUT206"),
+        [("pkg/parser/_walk.py".to_owned(), 13)]
+    );
+}
+
+#[test]
+fn an_attribute_table_excludes_within_itself_and_writes_follow_it() {
+    let p = hosts_project(
+        "selectors_attribute_writes",
+        r#"
+[[tool.heki.write-owners]]
+name = "field"
+targets = [{ classes = "pkg.model.Field", attributes = "_*", exclude = ["pkg.model.Field._cache"] }]
+allowed-writers = ["pkg.model:Field.__init__"]
+"#,
+    );
+    p.write(
+        "pkg/other.py",
+        "from pkg.model import Field\n\n\ndef poke(f: Field) -> None:\n    f._cache = 1\n    f._other = 2\n",
+    );
+    let (code, stdout, stderr) = p.check(&["--select", "MUT201", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let found: Vec<(&str, u64)> = (diags.iter())
+        .map(|d| (d["path"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    // `Field.reset` writes the excluded `_cache` only, `poke` both.
+    assert_eq!(found, [("pkg/other.py", 6)], "{stdout}");
+    // The report and its baseline key name the table by its inline form.
+    assert_eq!(
+        diags[0]["target"].as_str().unwrap(),
+        r#"{ classes = "pkg.model.Field", attributes = "_*", exclude = ["pkg.model.Field._cache"] }"#
+    );
+}
+
+#[test]
+fn an_attribute_table_the_reader_cannot_read_is_an_error() {
+    let cases = [
+        (
+            r#"[{ classes = "pkg.model.Field" }]"#,
+            "an attribute table names the classes with `classes` and their members with `attributes`; give it both",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = "_x", decorated-with = ["functools.cached_property"] }]"#,
+            "an attribute table does not take `decorated-with`, a key of class tables",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = "_x", methods = "y" }]"#,
+            "an attribute table does not take `methods`, a key of function tables",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = 1 }]"#,
+            "`attributes` takes a glob of attribute names",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = "_x", key = 1 }]"#,
+            "`key` takes the key of an entry, a string",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = "_x", exclude = [1] }]"#,
+            "an `exclude` entry is an attribute target or a table selecting attributes",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = "_cache", key = "k" }]"#,
+            "a read target is `Class.attr`",
+        ),
+        (
+            "[1]",
+            "expected an attribute target, or a table selecting attributes",
+        ),
+    ];
+    for (i, (targets, said)) in cases.iter().enumerate() {
+        let p = hosts_project(
+            &format!("selectors_attribute_error_{i}"),
+            &format!("\n[[tool.heki.read-owners]]\nname = \"r\"\ntargets = {targets}\n"),
+        );
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{targets}: {stdout}{stderr}");
+        assert!(stderr.contains(said), "{targets}: {stderr}");
+    }
+}
+
+#[test]
+fn unmatched_contract_entries_names_an_attribute_table_that_selects_nothing() {
+    let p = hosts_project(
+        "selectors_attribute_unmatched",
+        r#"
+[[tool.heki.write-owners]]
+name = "w"
+targets = [
+  { classes = "pkg.model.Field", attributes = "_missing_*" },
+  { classes = { modules = ["pkg.nowhere"] }, attributes = "_*" },
+  { classes = "pkg.nowhere.Gone", attributes = "_*" },
+  { classes = "pkg.model.Field", attributes = "_*", exclude = ["pkg.model.Field.name"] },
+  { classes = "pkg.model.Field", attributes = "_cache", exclude = ["pkg.model.Field._cache"] },
+  { classes = "pkg.model.Field", attributes = "_*", exclude = [{ classes = "pkg.model.Field", attributes = "_gone" }] },
+  { classes = "pkg.loose.Loose", attributes = "_missing" },
+  "@host-private",
+]
+
+[tool.heki.lint]
+unmatched-contract-entries = "warning"
+"#,
+    );
+    // A class the code gives attributes named at run time may have any member.
+    p.write(
+        "pkg/loose.py",
+        "class Loose:\n    def __init__(self, **kw) -> None:\n        for k, v in kw.items():\n            setattr(self, k, v)\n",
+    );
+    let (_, _, stderr) = p.check(&["--select", "MUT201"]);
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.starts_with("warning: `targets` entry"))
+        .map(|l| l.split(") ").nth(1).unwrap())
+        .collect();
+    assert_eq!(
+        warned,
+        [
+            "selects no attribute: `classes` names 1 class, `attributes = _missing_*` none of their members",
+            "its `classes` table selects no class: `modules = pkg.nowhere` names none",
+            "selects no class: `classes = pkg.nowhere.Gone` names none",
+            "has an `exclude` entry, `pkg.model.Field.name`, that excludes nothing of this table's selection",
+            "selects nothing after `exclude`",
+            r#"has an `exclude` entry, `{ classes = "pkg.model.Field", attributes = "_gone" }`, that excludes nothing of this table's selection"#,
+            r#"its `classes` table has an `exclude` entry, `{ names = ["*.<locals>.*"] }`, that excludes nothing of this table's selection"#,
+        ],
+        "{stderr}"
+    );
+}

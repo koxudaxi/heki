@@ -3,7 +3,7 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
-use crate::selector::{FunctionSelector, selected_by_entry};
+use crate::selector::{FunctionSelector, attribute_target, selected_by_entry};
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
     def_spellings, has_glob_syntax, last_name, split_last_dot,
@@ -27,7 +27,7 @@ use heki_env::modes::{
     ATTRIBUTION, FRESH_OBJECTS, IMPORT_PROBES, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
     UNLISTED_ATTRIBUTES, UNLISTED_DICT_KEYS, UNRESOLVED,
 };
-use heki_env::{ClassEntry, FunctionEntry, HekiConfig};
+use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig};
 use heki_ir::walk::{
     self, Answer, Budget, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
 };
@@ -914,6 +914,8 @@ pub(crate) struct ContractTarget {
     /// The whole pattern of a namespace target, which names the name of the modules its
     /// module part names, as a definition there is named.
     namespace: Option<DottedPattern>,
+    /// The `exclude` entries of a selector table: the members they name are not the target's.
+    pub(crate) exclude: Vec<ContractTarget>,
 }
 
 /// Whether the target text names a name of a module's namespace: a module part and a name
@@ -975,17 +977,40 @@ pub(crate) fn module_name_entry<'t>(
 fn holder_names(holder: &DottedPattern, all: &[ContractClass]) -> FxHashSet<String> {
     all.iter()
         .filter(|c| holder.matches_class(c))
-        .map(|c| {
-            let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
-            let name = qualname.rsplit('.').next().unwrap_or(qualname);
-            name.trim_start_matches('_').to_owned()
-        })
+        .map(|c| written_name(c).to_owned())
         .collect()
 }
 
+/// The name class `c` is written with in its class statement, without its leading underscores.
+fn written_name(c: &ContractClass) -> &str {
+    let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
+    let name = qualname.rsplit('.').next().unwrap_or(qualname);
+    name.trim_start_matches('_')
+}
+
 impl ContractTarget {
+    /// A target naming the members `attr` of the classes `classes` (fqns), apart from those
+    /// `exclude` names: a selector table's.
+    pub(crate) fn members(
+        text: String,
+        (classes, attr): (FxHashSet<String>, MemberPattern),
+        key: Option<String>,
+        exclude: Vec<ContractTarget>,
+    ) -> Self {
+        Self {
+            text,
+            attr: Some(attr),
+            key,
+            classes,
+            namespace: None,
+            exclude,
+        }
+    }
+
     pub fn matches(&self, class: &str, attr: &str) -> bool {
-        self.classes.contains(class) && self.matches_attr(attr)
+        self.classes.contains(class)
+            && self.matches_attr(attr)
+            && !self.exclude.iter().any(|e| e.matches(class, attr))
     }
 
     /// Whether a namespace target names `access`, the `module:name` of an access of a name of a
@@ -1032,6 +1057,7 @@ impl ContractTarget {
             || (!read.class_object || read.implementer_class)
                 && decls.protocol_declares(class, attr)
                 && self.matches_attr(attr)
+                && !self.exclude.iter().any(|e| e.matches_attr(attr))
                 && implemented_within(decls, class, &self.classes)
     }
 
@@ -1055,10 +1081,12 @@ impl ContractTarget {
     /// computed at run time, which only a bare `*` names) as a whole, not one of its entries.
     pub(crate) fn allows_member(&self, class: &str, attr: Option<&str>) -> bool {
         self.key.is_none()
-            && self.classes.contains(class)
             && match attr {
-                Some(attr) => self.matches_attr(attr),
-                None => (self.attr.as_ref()).is_some_and(MemberPattern::names_every_member),
+                Some(attr) => self.matches(class, attr),
+                None => {
+                    self.classes.contains(class)
+                        && (self.attr.as_ref()).is_some_and(MemberPattern::names_every_member)
+                }
             }
     }
 
@@ -1167,6 +1195,20 @@ impl MemberPattern {
         })
     }
 
+    /// `text` held by the classes `classes` (fqns) of `all`.
+    pub(crate) fn held_by(
+        text: &str,
+        classes: &FxHashSet<String>,
+        all: &[ContractClass],
+        context: &'static str,
+    ) -> Result<Self, RuleConfigError> {
+        let held = all.iter().filter(|c| classes.contains(&c.fqn));
+        Ok(Self {
+            pattern: DottedPattern::new(text, context)?,
+            holders: Some(held.map(|c| written_name(c).to_owned()).collect()),
+        })
+    }
+
     pub(crate) fn matches(&self, attr: &str) -> bool {
         self.pattern.matches(attr)
             || mangling::unmangled(attr).any(|(class, written)| {
@@ -1266,11 +1308,20 @@ pub fn class_member_names(index: &ProjectIndex) -> BTreeSet<MemberName<&str>> {
 /// (`unresolved = "report"`) and has a glob target: its matches on objects of unknown class read
 /// [`ClassMembers`].
 pub fn reads_class_members(config: &HekiConfig) -> bool {
-    let strict_glob = |unresolved: Option<&str>, targets: &[String]| {
-        unresolved == Some("report") && targets.iter().any(|t| has_glob_syntax(t))
+    fn strict_glob<'t>(unresolved: Option<&str>, mut texts: impl Iterator<Item = &'t str>) -> bool {
+        unresolved == Some("report") && texts.any(has_glob_syntax)
+    }
+    let reads = |r: &'_ heki_env::ReadOwnerRule| {
+        let texts = r.targets.iter().map(AttributeEntry::member_text);
+        strict_glob(r.unresolved.as_deref(), texts)
     };
-    (config.read_owners.iter()).any(|r| strict_glob(r.unresolved.as_deref(), &r.targets))
-        || (config.call_owners.iter()).any(|r| strict_glob(r.unresolved.as_deref(), &r.targets))
+    let calls = |r: &'_ heki_env::CallOwnerRule| {
+        strict_glob(
+            r.unresolved.as_deref(),
+            r.targets.iter().map(String::as_str),
+        )
+    };
+    config.read_owners.iter().any(reads) || config.call_owners.iter().any(calls)
 }
 
 /// The member names project code gives the instances of project classes, which a glob target
@@ -1454,12 +1505,13 @@ pub(crate) fn with_subclasses<'c>(
     out
 }
 
-/// Parse `Class.attr` (and `Class.attr["key"]`, `Class[*]`, `Class["key"]`) targets: an
-/// attribute target without a dot is `InvalidTarget { section }`, a bad glob `Glob { context }`.
+/// Parse `Class.attr` (and `Class.attr["key"]`, `Class[*]`, `Class["key"]`) targets and
+/// selector tables: an attribute target without a dot is `InvalidTarget { section }`, a bad glob
+/// `Glob { context }`.
 pub(crate) fn parse_targets(
     cx: &CheckContext<'_>,
     all: &[ContractClass],
-    targets: &[String],
+    targets: &[AttributeEntry],
     section: &'static str,
     context: &'static str,
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
@@ -1470,7 +1522,15 @@ pub(crate) fn parse_targets(
     let mut classes_named: FxHashMap<&str, (FxHashSet<String>, FxHashSet<String>)> =
         FxHashMap::default();
     let mut names_a_class: FxHashMap<String, bool> = FxHashMap::default();
-    for t in targets {
+    for entry in targets {
+        let t = match entry {
+            AttributeEntry::Pattern(t) => t,
+            AttributeEntry::Table(table) => {
+                let target = attribute_target(cx, all, (entry.text(), table), (section, context));
+                out.push(target?);
+                continue;
+            }
+        };
         // A key is any text: only the name holding it may name a receiver.
         if !matches!(any_receiver_member(named_part(t), context), Ok(None)) {
             return Err(RuleConfigError::AnyReceiver {
@@ -1498,6 +1558,7 @@ pub(crate) fn parse_targets(
                 key: key.map(str::to_owned),
                 classes: class_set(cx, &class, all, Subclasses::Covered),
                 namespace: None,
+                exclude: Vec::new(),
             });
             continue;
         }
@@ -1509,6 +1570,7 @@ pub(crate) fn parse_targets(
                 key: None,
                 classes: FxHashSet::default(),
                 namespace: Some(pattern),
+                exclude: Vec::new(),
             });
             continue;
         }
@@ -1537,6 +1599,7 @@ pub(crate) fn parse_targets(
             key,
             classes: classes.clone(),
             namespace: None,
+            exclude: Vec::new(),
         });
     }
     Ok(out)
@@ -1547,7 +1610,7 @@ pub(crate) fn parse_targets(
 pub(crate) fn parse_read_targets(
     cx: &CheckContext<'_>,
     all: &[ContractClass],
-    targets: &[String],
+    targets: &[AttributeEntry],
     section: &'static str,
     context: &'static str,
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
@@ -1725,6 +1788,12 @@ struct MethodFamily<C> {
 
 /// What the matcher of a selector table holds as its whole text: a name no definition has.
 const TABLE_TEXT: &str = "<selector-table>";
+
+/// The name outside the project a write target names, by its name without its item key; a
+/// selector table names members of project classes only ([`TABLE_TEXT`]).
+fn external_name(target: &AttributeEntry) -> &str {
+    target.pattern().map_or(TABLE_TEXT, named_part)
+}
 
 /// The suffix of an entry that also names the scopes nested in what it names (`m:f{,.*}`).
 const NESTED_SCOPES: &str = "{,.*}";
@@ -4202,7 +4271,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             "write-owners.targets",
         )?;
         let external = (rule.targets.iter())
-            .map(|t| FunctionMatcher::named(named_part(t), "write-owners.targets"))
+            .map(|t| FunctionMatcher::named(external_name(t), "write-owners.targets"))
             .collect::<Result<_, _>>()?;
         let keys = AllowanceKeys {
             allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
@@ -6582,7 +6651,7 @@ pub(crate) fn mut203<'c>(
         // wrong.
         let targets = parse_read_targets(cx, &all_classes, &rule.targets, "read-owners", context)?;
         let external = (rule.targets.iter())
-            .map(|t| FunctionMatcher::named(t, context))
+            .map(|t| FunctionMatcher::named(t.pattern().unwrap_or(TABLE_TEXT), context))
             .collect::<Result<_, _>>()?;
         rules.push(ReadOwnerRule {
             label: heki_env::contract_label("read-owners", index, &rule.name),

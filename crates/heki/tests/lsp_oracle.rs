@@ -4440,6 +4440,51 @@ fn steps_function_tables() -> Vec<Step> {
     ]
 }
 
+const AT_BASE: &str = "class AtBase:\n    pass\n";
+
+/// The attribute tables of a contract's `targets` follow the project: a class that becomes a
+/// subclass of the base joins the table's `classes`, and an attribute renamed out of the
+/// `attributes` glob stops being a target.
+fn steps_attribute_tables() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"at-tables\"\ntargets = [{{ classes = {{ subclasses-of = [\"pkg.at_base.AtBase\"] }}, attributes = \"_[!_]*\" }}]\nallowed-writers = [\"pkg.at_base:*\"]\n"
+    );
+    let late = |base: &str, attr: &str| {
+        format!(
+            "from pkg.at_base import AtBase\n\n\nclass Late{base}:\n    pass\n\n\ndef poke(x: Late) -> None:\n    x.{attr} = 1\n"
+        )
+    };
+    vec![
+        Step::new(
+            "a class outside the table is written",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/at_base.py", AT_BASE.to_owned()),
+                Action::Create("pkg/at_late.py", late("", "_slot")),
+            ],
+        )
+        .absent(&[("pkg/at_late.py", "MUT201")]),
+        Step::new(
+            "the class becomes a subclass of the base",
+            vec![save("pkg/at_late.py", &late("(AtBase)", "_slot"))],
+        )
+        .present(&[("pkg/at_late.py", "MUT201")]),
+        Step::new(
+            "the attribute leaves the `attributes` glob",
+            vec![save("pkg/at_late.py", &late("(AtBase)", "slot"))],
+        )
+        .absent(&[("pkg/at_late.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/at_late.py"),
+                Action::Delete("pkg/at_base.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A helper over a dispatch keeps every implementation's wait (`MustExec::alternatives`, compared
 /// by Early Cutoff): the report through it names and relates each, and follows an edit of the
 /// wait that is not on the helper's shortest chain.
@@ -12333,6 +12378,7 @@ sessions!(editing, Session::start, {
     exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
+    attribute_tables: steps_attribute_tables,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_extensions: steps_contract_extensions,

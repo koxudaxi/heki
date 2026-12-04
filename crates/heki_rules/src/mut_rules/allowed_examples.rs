@@ -13,7 +13,7 @@ use super::{Allowance, AllowanceKeys, Named, Overrides, items_target, patterns};
 use crate::{CheckContext, DottedPattern, last_name};
 use heki_diagnostics::AllowedExample;
 use heki_effect::{EffectSummary, FileSummary, FuncKey, ProjectIndex, SiteRole};
-use heki_env::HekiConfig;
+use heki_env::{AttributeEntry, HekiConfig};
 use heki_semantic::mangling::unmangled;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -227,7 +227,7 @@ struct OwnedNames {
 impl OwnedNames {
     /// `None` for a pattern that does not compile.
     fn new<'c>(
-        contracts: impl Iterator<Item = (AllowanceKeys<'c>, &'c [String], Option<bool>)>,
+        contracts: impl Iterator<Item = (AllowanceKeys<'c>, Vec<&'c str>, Option<bool>)>,
         context: &'static str,
         name: impl Fn(&'c str) -> &'c str,
     ) -> Option<Self> {
@@ -274,13 +274,17 @@ impl ExampleOwners {
     /// `None` without an owner or `invalidation` contract, and for patterns that do not compile
     /// (a configuration error every check reports).
     pub fn new(config: &HekiConfig) -> Option<Self> {
+        // A selector table's members are named by its `attributes` glob.
+        fn members(targets: &[AttributeEntry]) -> Vec<&str> {
+            targets.iter().map(AttributeEntry::member_text).collect()
+        }
         let writers = config.write_owners.iter().map(|r| {
             let keys = AllowanceKeys {
                 allowed: (&r.allowed_writers, "write-owners.allowed-writers"),
                 forbidden: (&r.forbidden_writers, "write-owners.forbidden-writers"),
                 exempt: (&r.exempt_methods, "write-owners.exempt-methods"),
             };
-            (keys, r.targets.as_slice(), r.include_overrides)
+            (keys, members(&r.targets), r.include_overrides)
         });
         let readers = config.read_owners.iter().map(|r| {
             let keys = AllowanceKeys {
@@ -288,7 +292,7 @@ impl ExampleOwners {
                 forbidden: (&r.forbidden_readers, "read-owners.forbidden-readers"),
                 exempt: (&r.exempt_methods, "read-owners.exempt-methods"),
             };
-            (keys, r.targets.as_slice(), r.include_overrides)
+            (keys, members(&r.targets), r.include_overrides)
         });
         let callers = config.call_owners.iter().map(|r| {
             let keys = AllowanceKeys {
@@ -296,7 +300,8 @@ impl ExampleOwners {
                 forbidden: (&r.forbidden_callers, "call-owners.forbidden-callers"),
                 exempt: (&r.exempt_methods, "call-owners.exempt-methods"),
             };
-            (keys, r.targets.as_slice(), r.include_overrides)
+            let targets = r.targets.iter().map(String::as_str).collect();
+            (keys, targets, r.include_overrides)
         });
         let calls = "call-owners.targets";
         let exempt = config.invalidation.iter().flat_map(|r| &r.exempt_writers);

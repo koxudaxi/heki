@@ -206,6 +206,46 @@ value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
 selects no function, and `unused-allowances` judges one like an entry.
 
+## Attribute tables
+
+The `targets` of `write-owners` and `read-owners` take an inline table beside a `Class.attr`
+target. It names the members of the classes it selects:
+
+```toml
+[tool.heki.groups]
+concerns = ["pkg.parser", "pkg.parser._*"]
+private = [
+  { classes = { modules = ["pkg.*"], exclude = [{ modules = ["@concerns"] }] },
+    attributes = "_[!_]*" },
+  { classes = { modules = ["@concerns"], subclasses-of = ["typing.Protocol"],
+                exclude = [{ names = ["*Host"] }] }, attributes = "_[!_]*" },
+]
+
+[[tool.heki.read-owners]]
+name = "private-reads"
+targets = ["@private"]
+forbidden-readers = [{ modules = ["@concerns"] }]
+```
+
+- `classes`: a class pattern or a [class table](#selector-tables), the classes holding the
+  members. Their subclasses are included, as for a `Class.attr` target, and the class table's
+  `exclude` applies after.
+- `attributes`: a glob of the member names (`_cache`, `_[!_]*`).
+- `key`: the key of the entry the attribute holds, as `Class.attr["key"]` names it
+  (`write-owners` only).
+- `exclude`: targets or attribute tables whose members the table leaves out.
+
+A table needs both `classes` and `attributes`. `@name` stands for a group's entries inside the
+`modules` and `exclude` of the `classes` table too. `decorated-with` is a configuration error in
+an attribute table: the declarations do not record the decorators of every member. With
+`unresolved = "report"`, an access on an object of unknown class is matched by the `attributes`
+glob alone: heki does not know which classes such an object may be of, so neither `classes` nor
+an `exclude` by class can apply to it. A report and a baseline name the table by its inline form.
+An unknown key, a key an attribute table does not take, a table without `classes` or
+`attributes`, and a bad value are configuration errors at the line of the table.
+[`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
+selects no attribute. The targets of `call-owners` and `invalidation` take no table yet.
+
 ## Defaults for the tables of a kind
 
 A configuration with many tables of one kind repeats the same values in each. A defaults table

@@ -23,7 +23,10 @@ pub use fold::{ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, i
 pub use problem::{Docs, Explain, Problem, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
-pub use selector::{ClassEntry, ClassTable, FunctionEntry, FunctionTable, GroupEntry};
+pub use selector::{
+    AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
+    GroupEntry,
+};
 pub use stdlib::is_stdlib_module;
 
 use serde::{Deserialize, Serialize};
@@ -448,7 +451,9 @@ impl<'de> Deserialize<'de> for GroupSetting {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct WriteOwnerRule {
     pub name: String,
-    pub targets: Vec<String>,
+    /// `Class.attr` targets (subclasses included), or selector tables naming members of classes
+    /// (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`).
+    pub targets: Vec<AttributeEntry>,
     pub allowed_writers: Vec<FunctionEntry>,
     /// With this or `allowed-writers-decorated-by`: every function an `allowed-writers` entry
     /// names must be one of these (function patterns, as `allowed-writers` takes them) or carry
@@ -562,7 +567,9 @@ impl WriteOwnerRule {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ReadOwnerRule {
     pub name: String,
-    pub targets: Vec<String>,
+    /// `Class.attr` targets (subclasses included), or selector tables naming members of
+    /// classes, as for `WriteOwnerRule`.
+    pub targets: Vec<AttributeEntry>,
     pub allowed_readers: Vec<FunctionEntry>,
     /// When set, only reads by these functions are reported (see `WriteOwnerRule`).
     pub forbidden_readers: Vec<FunctionEntry>,

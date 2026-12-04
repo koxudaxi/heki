@@ -24,7 +24,7 @@ use heki_effect::{
     BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
-use heki_env::{ClassEntry, FunctionEntry, HekiConfig, LambdaScope, flags};
+use heki_env::{AttributeEntry, ClassEntry, FunctionEntry, HekiConfig, LambdaScope, flags};
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -235,9 +235,13 @@ impl ExternalNames {
             FxHashMap::default()
         };
         let call_owners = config.call_owners.iter().flat_map(|r| &r.targets);
-        let read_owners = config.read_owners.iter().flat_map(|r| &r.targets);
+        // A selector table names members of project classes only, no name outside the project.
+        let read_owners: Vec<String> = (config.read_owners.iter())
+            .flat_map(|r| r.targets.iter().filter_map(AttributeEntry::pattern))
+            .map(str::to_owned)
+            .collect();
         let write_owners: Vec<String> = (config.write_owners.iter())
-            .flat_map(|r| &r.targets)
+            .flat_map(|r| r.targets.iter().filter_map(AttributeEntry::pattern))
             .map(|t| named_part(t).to_owned())
             .collect();
         Self {
@@ -249,7 +253,7 @@ impl ExternalNames {
             ),
             reads: matchers(
                 (forbidding("reads-targets").flat_map(|b| &b.read_targets))
-                    .chain(read_owners)
+                    .chain(&read_owners)
                     .collect(),
                 "effect-boundaries.read-targets",
             ),
@@ -390,6 +394,10 @@ impl ConfigContracts {
             .filter_map(|t| last_names(std::iter::once(t), "effect-boundaries.read-universe").ok())
             .flatten()
             .collect();
+        let read_names = last_names(
+            reads.flat_map(|r| r.targets.iter().map(AttributeEntry::member_text)),
+            "read-owners.targets",
+        );
         let producers = ReadOnlyProducers::new(config)?;
         let class_modules = producers.names_modules()
             || invalidations
@@ -409,10 +417,7 @@ impl ConfigContracts {
                 .collect(),
             include_overrides,
             computed_reads: !boundary_reads.is_empty(),
-            unresolved_reads: (last_names(reads.flat_map(|r| &r.targets), "read-owners.targets")?)
-                .into_iter()
-                .chain(boundary_reads)
-                .collect(),
+            unresolved_reads: (read_names?.into_iter()).chain(boundary_reads).collect(),
             unresolved_calls: call_last_names(calls.flat_map(|r| &r.targets))?,
             references: counts_references(config),
             marked_params: marked_params(config),
@@ -432,6 +437,7 @@ impl ConfigContracts {
             }),
             namespaces: (config.read_owners.iter().flat_map(|r| &r.targets))
                 .chain(config.write_owners.iter().flat_map(|r| &r.targets))
+                .filter_map(AttributeEntry::pattern)
                 .filter(|t| names_namespace(t))
                 .filter_map(|t| DottedPattern::new(t, "write-owners.targets").ok())
                 .collect(),
@@ -1057,6 +1063,9 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     fn texts(entries: &[String]) -> Vec<&str> {
         entries.iter().map(String::as_str).collect()
     }
+    fn targets(entries: &[AttributeEntry]) -> Vec<&str> {
+        entries.iter().filter_map(AttributeEntry::pattern).collect()
+    }
     fn functions(entries: &[FunctionEntry]) -> Vec<&str> {
         entries.iter().filter_map(FunctionEntry::pattern).collect()
     }
@@ -1070,7 +1079,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     let mut out = Vec::new();
     for r in &config.write_owners {
         let lists = [
-            ("targets", texts(&r.targets)),
+            ("targets", targets(&r.targets)),
             ("allowed-writers", functions(&r.allowed_writers)),
             ("forbidden-writers", functions(&r.forbidden_writers)),
             (
@@ -1085,7 +1094,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     }
     for r in &config.read_owners {
         let lists = [
-            ("targets", texts(&r.targets)),
+            ("targets", targets(&r.targets)),
             ("allowed-readers", functions(&r.allowed_readers)),
             ("forbidden-readers", functions(&r.forbidden_readers)),
             ("exempt-methods", functions(&r.exempt_methods)),

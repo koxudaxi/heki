@@ -29,7 +29,9 @@ use crate::selection::RuleSelection;
 use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
-use heki_env::{EffectBoundaryRule, HekiConfig, ReadOwnerRule, WriteOwnerRule, with_defaults};
+use heki_env::{
+    AttributeEntry, EffectBoundaryRule, HekiConfig, ReadOwnerRule, WriteOwnerRule, with_defaults,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -412,18 +414,22 @@ impl Entry {
     }
 
     /// What the entry is about: an ownership entry's `targets`, a boundary's `scopes`.
-    fn subjects(&self) -> &[String] {
+    fn subjects(&self) -> Vec<String> {
+        let texts =
+            |targets: &[AttributeEntry]| targets.iter().map(|t| t.text().to_owned()).collect();
         match self {
-            Self::Write(e) => &e.targets,
-            Self::Read(e) => &e.targets,
-            Self::Boundary(e) => &e.scopes,
+            Self::Write(e) => texts(&e.targets),
+            Self::Read(e) => texts(&e.targets),
+            Self::Boundary(e) => e.scopes.clone(),
         }
     }
 
     fn set_subjects(&mut self, subjects: Vec<String>) {
+        let targets =
+            |subjects: Vec<String>| subjects.into_iter().map(AttributeEntry::from).collect();
         match self {
-            Self::Write(e) => e.targets = subjects,
-            Self::Read(e) => e.targets = subjects,
+            Self::Write(e) => e.targets = targets(subjects),
+            Self::Read(e) => e.targets = targets(subjects),
             Self::Boundary(e) => e.scopes = subjects,
         }
     }
@@ -983,7 +989,7 @@ fn write_owner(
     }
     Some(Candidate {
         entry: Entry::Write(WriteOwnerRule {
-            targets: vec![target.clone()],
+            targets: vec![target.clone().into()],
             allowed_writers: owners.allowed(decls).into_iter().map(Into::into).collect(),
             own_receiver: owners.own_receiver(),
             ..WriteOwnerRule::default()
@@ -1032,7 +1038,7 @@ fn read_owner(
     let target = format!("{module}:{qualname}.{attr}");
     Some(Candidate {
         entry: Entry::Read(ReadOwnerRule {
-            targets: vec![target.clone()],
+            targets: vec![target.clone().into()],
             allowed_readers: owners.allowed(decls).into_iter().map(Into::into).collect(),
             own_receiver: owners.own_receiver(),
             ..ReadOwnerRule::default()
@@ -1717,8 +1723,8 @@ impl Block {
         for member in members {
             let candidate = &member.candidate;
             for subject in candidate.entry.subjects() {
-                if !subjects.contains(subject) {
-                    subjects.push(subject.clone());
+                if !subjects.contains(&subject) {
+                    subjects.push(subject);
                 }
             }
             seen.add(&candidate.seen);
@@ -1782,8 +1788,8 @@ impl Block {
             (format!("{local} {what}"), format!("{subject} {what}"))
         };
         let merged = match &self.entry {
-            Entry::Write(e) if e.targets.len() == 1 => return one(&e.targets[0], "writers"),
-            Entry::Read(e) if e.targets.len() == 1 => return one(&e.targets[0], "readers"),
+            Entry::Write(e) if e.targets.len() == 1 => return one(e.targets[0].text(), "writers"),
+            Entry::Read(e) if e.targets.len() == 1 => return one(e.targets[0].text(), "readers"),
             Entry::Boundary(_) if self.shown.len() == 1 => {
                 let name = format!("{} without blocking calls", self.shown[0]);
                 return (name.clone(), name);
@@ -1844,7 +1850,7 @@ impl Block {
     fn targets(&self) -> Vec<String> {
         match self.entry.kind() {
             ContractKind::EffectBoundaries => self.shown.clone(),
-            _ => self.entry.subjects().to_vec(),
+            _ => self.entry.subjects(),
         }
     }
 }
