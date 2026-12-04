@@ -4926,7 +4926,12 @@ Without `<lambda>`, `pkg.passes:PassSpec(run)` names every function the calls of
 the module `pkg.passes` pass to its parameter `run`, found as for the lambda form (by keyword or
 by position, in a display, through `PassSpec[...]`):
 
-- a lambda, as `PassSpec(run)<lambda>` selects it;
+- a lambda, as `PassSpec(run)<lambda>` selects it, and, when its body is one call of project
+  functions (`lambda self, s: run_pass(self, s.models)`), those functions: the callee reports its
+  effects where it is defined and the lambda what its own body runs (the reads of its parameters,
+  the calls inside the arguments). A lambda whose result is anything else (a conditional
+  expression, `and` / `or`, a call of a value heki cannot tie, a class constructed, another
+  lambda) stays as written and reports what it calls;
 - a project function or method named directly (`run_pass`, `steps.run_pass`, `Steps.build`);
 - a bound method (`steps.build`): every implementation the class heki gives the receiver may run;
 - a `functools.partial` object of one of these;
