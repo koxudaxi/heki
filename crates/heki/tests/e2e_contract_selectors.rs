@@ -918,6 +918,66 @@ allowed-writers = ["pkg.model:Field.__init__"]
     );
 }
 
+/// An `exclude` entry with a key removes the writes of that entry only: the other entries and
+/// the attribute itself stay targets.
+#[test]
+fn a_keyed_exclusion_leaves_the_other_entries_and_the_attribute() {
+    let p = hosts_project(
+        "selectors_attribute_keyed_exclusion",
+        r#"
+[[tool.heki.write-owners]]
+name = "field"
+targets = [{ classes = "pkg.model.Field", attributes = "_cache", exclude = ['pkg.model.Field._cache["allowed"]'] }]
+allowed-writers = ["pkg.model:Field.__init__"]
+"#,
+    );
+    p.write(
+        "pkg/other.py",
+        "from pkg.model import Field\n\n\ndef poke(f: Field) -> None:\n    f._cache[\"allowed\"] = 1\n    f._cache[\"protected\"] = 2\n    f._cache = {}\n",
+    );
+    assert_eq!(
+        reports_lines(&p, "MUT201"),
+        [
+            ("pkg/model.py".to_owned(), 8),
+            ("pkg/other.py".to_owned(), 6),
+            ("pkg/other.py".to_owned(), 7),
+        ]
+    );
+}
+
+/// A read through a protocol counts the exclusions of the classes implementing it only: an
+/// excluded member of a class that does not implement the protocol leaves the read a target.
+#[test]
+fn a_protocol_read_keeps_exclusions_to_their_classes() {
+    let p = Project::new("selectors_attribute_protocol_exclusion");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.read-owners]]
+name = "x"
+targets = [{ classes = { modules = ["pkg.prot"], exclude = [{ names = ["P"] }] }, attributes = "x", exclude = ["pkg.prot.B.x"] }]
+allowed-readers = ["pkg.prot:*"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/prot.py",
+        "from typing import Protocol\n\n\nclass P(Protocol):\n    x: int\n    y: int\n\n\nclass A:\n    def __init__(self) -> None:\n        self.x = 0\n        self.y = 0\n\n\nclass B:\n    def __init__(self) -> None:\n        self.x = 0\n",
+    )
+    .write(
+        "pkg/use.py",
+        "from pkg.prot import A, B, P\n\n\ndef read(p: P, a: A, b: B) -> int:\n    return p.x + a.x + b.x\n",
+    );
+    assert_eq!(
+        reports(&p, "MUT203").len(),
+        2,
+        "{:?}",
+        reports(&p, "MUT203")
+    );
+}
+
 #[test]
 fn an_attribute_table_the_reader_cannot_read_is_an_error() {
     let cases = [

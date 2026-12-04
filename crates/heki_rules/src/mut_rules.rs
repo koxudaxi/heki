@@ -1008,9 +1008,13 @@ impl ContractTarget {
     }
 
     pub fn matches(&self, class: &str, attr: &str) -> bool {
-        self.classes.contains(class)
-            && self.matches_attr(attr)
-            && !self.exclude.iter().any(|e| e.matches(class, attr))
+        self.classes.contains(class) && self.matches_attr(attr) && !self.excludes(class, attr)
+    }
+
+    /// Whether an `exclude` entry without a key removes `attr` of `class`. One with a key removes
+    /// the writes of that entry only ([`Self::matches_write`]).
+    fn excludes(&self, class: &str, attr: &str) -> bool {
+        (self.exclude.iter()).any(|e| e.key.is_none() && e.matches(class, attr))
     }
 
     /// Whether a namespace target names `access`, the `module:name` of an access of a name of a
@@ -1049,7 +1053,8 @@ impl ContractTarget {
     /// Whether `read` reads the target: its class and attribute, or, through a value typed with
     /// a project protocol declaring the attribute (an instance of it, or a class object typed
     /// `type[P]`; not the protocol class itself), the attribute of the classes implementing the
-    /// protocol when all of them are of the target's class family ([`implemented_within`]).
+    /// protocol when all of them are of the target's class family ([`implemented_within`]) and
+    /// the exclusions leave the attribute of one of them.
     pub(crate) fn matches_read(&self, decls: &ProjectDecls, read: &TypedFieldReadSite) -> bool {
         let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
         // The protocol test first: it is a lookup, and the attribute pattern a glob.
@@ -1057,8 +1062,9 @@ impl ContractTarget {
             || (!read.class_object || read.implementer_class)
                 && decls.protocol_declares(class, attr)
                 && self.matches_attr(attr)
-                && !self.exclude.iter().any(|e| e.matches_attr(attr))
                 && implemented_within(decls, class, &self.classes)
+                && (decls.protocol_implementers(class, Asker::Tests))
+                    .is_some_and(|found| found.iter().any(|c| !self.excludes(c, attr)))
     }
 
     /// Whether the attribute pattern matches `attr`, whatever the class: an attribute pattern
@@ -1099,6 +1105,7 @@ impl ContractTarget {
                 .key
                 .as_ref()
                 .is_none_or(|k| site.key.as_ref() == Some(k))
+            && !(self.exclude.iter()).any(|e| e.key.is_some() && e.matches_write(site))
     }
 }
 

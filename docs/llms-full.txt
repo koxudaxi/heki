@@ -3573,7 +3573,10 @@ forbidden-readers = [{ modules = ["@concerns"] }]
 - `attributes`: a glob of the member names (`_cache`, `_[!_]*`).
 - `key`: the key of the entry the attribute holds, as `Class.attr["key"]` names it
   (`write-owners` only).
-- `exclude`: targets or attribute tables whose members the table leaves out.
+- `exclude`: targets or attribute tables whose members the table leaves out. An entry with a key
+  (`Class.attr["key"]`) leaves out the writes of that entry only: the attribute's other entries
+  and a store of the attribute itself stay targets. A read through a protocol is left out only
+  when the exclusions remove the member of every class implementing the protocol.
 
 A table needs both `classes` and `attributes`. `@name` stands for a group's entries inside the
 `modules` and `exclude` of the `classes` table too. `decorated-with` is a configuration error in
