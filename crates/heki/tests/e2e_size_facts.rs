@@ -830,6 +830,32 @@ fn class_constants_under_an_annotation_stay_data_sized() {
     );
 }
 
+const CLASS_LISTS_IN_GENERATORS: &str = r#"class Store:
+    ROWS = ["x", "y"]
+
+    def rank(self, results: list[str]):
+        s = []
+        for r in self.ROWS:
+            s.append(results.count(r))
+        return s
+
+    def total(self, results: list[str]):
+        return sum(results.count(r) for r in self.ROWS)
+
+    def total_of(self, results: list[str], rows):
+        return sum(results.count(r) for r in rows)
+"#;
+
+#[test]
+fn opt112_takes_a_generator_over_a_class_list_for_fixed_as_a_loop() {
+    // Not reported: a loop and a generator over a class-level list the class family only
+    // stores small displays into. Reported: a generator over a parameter.
+    let p = Project::new("sizes_class_lists_in_generators");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_LISTS_IN_GENERATORS);
+    assert_both_versions(&p, "OPT112", &[("pkg/store.py:14", "OPT112")]);
+}
+
 const SHARED_ITERABLES: &str = r#"import sqlite3
 
 from pkg.defs import STATUS_ORDER

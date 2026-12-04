@@ -456,6 +456,8 @@ pub(crate) struct Creators<'a, 'c> {
     untyped: &'c FxHashMap<VarId, Val>,
     constants: &'c ModuleConstants,
     withheld: bool,
+    /// Which attributes fix a trip count in each view ([`Sizes::stored_attr_trips`]).
+    attr_trips: AttrDisplays,
     views: RefCell<FxHashMap<FunctionId, Sizes<'a, 'c>>>,
     trips: RefCell<FxHashMap<(FunctionId, VarId), Option<u32>>>,
 }
@@ -476,9 +478,18 @@ impl<'a, 'c> Creators<'a, 'c> {
             untyped,
             constants,
             withheld: withholds(unit, constants),
+            attr_trips: AttrDisplays::Constant,
             views: RefCell::default(),
             trips: RefCell::default(),
         }
+    }
+
+    /// These creators for `OPT112`, whose views read the attributes as its own sizes do
+    /// ([`Sizes::stored_attr_trips`]): a generator over a class-level list is as fixed as a
+    /// `for` loop over it.
+    pub(crate) fn stored_attr_trips(mut self) -> Self {
+        self.attr_trips = AttrDisplays::Stored;
+        self
     }
 
     /// The trip count of a loop over `iterable`, a value of the function `creator`, as a view of
@@ -488,8 +499,9 @@ impl<'a, 'c> Creators<'a, 'c> {
             return *known;
         }
         let mut views = self.views.borrow_mut();
-        let outer: &Sizes<'a, 'c> = views.entry(creator).or_insert_with(|| {
-            Sizes::of(
+        let outer: &Sizes<'a, 'c> = views.entry(creator).or_insert_with(|| Sizes {
+            attr_trips: self.attr_trips,
+            ..Sizes::of(
                 self.cx,
                 self.tcx,
                 self.untyped,
@@ -524,7 +536,7 @@ pub(crate) fn opt112(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
     let no_types = FxHashMap::default();
     let constants = cx.fixed_constants(unit);
     let sites = std::cell::OnceCell::new();
-    let creators = Creators::new(cx, &tcx, &no_types, unit, &constants);
+    let creators = Creators::new(cx, &tcx, &no_types, unit, &constants).stored_attr_trips();
     for f in &unit.input.ir.functions {
         let shape = FnShape::new(f);
         // `index(x, start)` scans from a position, usually one that advances (a linear walk).
