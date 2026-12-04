@@ -3014,7 +3014,7 @@
           },
           "allowed-protocols": {
             "default": [],
-            "description": "Project protocols (class patterns, their subclasses included): a write through a value\ntyped with one that declares the attribute is allowed.",
+            "description": "Project protocols, as selector tables (`{ subclasses-of = [\"typing.Protocol\"] }`) or\nclass patterns (their subclasses included): a write through a value typed with one that\ndeclares the attribute is allowed.",
             "items": {
               "anyOf": [
                 {
@@ -3192,6 +3192,7 @@
           },
           "forbid-cached-property-on": {
             "default": [],
+            "description": "Selector tables or class patterns (subclasses included): the classes on which defining a\n`@cached_property` is itself reported.",
             "items": {
               "anyOf": [
                 {
@@ -3328,7 +3329,7 @@
           },
           "universe": {
             "default": [],
-            "description": "Class patterns, their subclasses included, as `forbid-cached-property-on` takes them:\nwith `unlisted-attributes` set to `\"report\"` or `\"inventory\"`, each attribute one of\nthese classes declares itself (in its class body, or on `self` in its own initializer)\nthat no target of any `write-owners` contract names is reported (`MUT201`). Empty by\ndefault.",
+            "description": "Selector tables or class patterns, as `forbid-cached-property-on` takes them:\nwith `unlisted-attributes` set to `\"report\"` or `\"inventory\"`, each attribute one of\nthese classes declares itself (in its class body, or on `self` in its own initializer)\nthat no target of any `write-owners` contract names is reported (`MUT201`). Empty by\ndefault.",
             "items": {
               "anyOf": [
                 {
@@ -3477,7 +3478,7 @@
         },
         "allowed-protocols": {
           "default": [],
-          "description": "Project protocols (class patterns, their subclasses included): a write through a value\ntyped with one that declares the attribute is allowed.",
+          "description": "Project protocols, as selector tables (`{ subclasses-of = [\"typing.Protocol\"] }`) or\nclass patterns (their subclasses included): a write through a value typed with one that\ndeclares the attribute is allowed.",
           "items": {
             "anyOf": [
               {
@@ -3647,6 +3648,7 @@
         },
         "forbid-cached-property-on": {
           "default": [],
+          "description": "Selector tables or class patterns (subclasses included): the classes on which defining a\n`@cached_property` is itself reported.",
           "items": {
             "anyOf": [
               {
@@ -3768,7 +3770,7 @@
         },
         "universe": {
           "default": [],
-          "description": "Class patterns, their subclasses included, as `forbid-cached-property-on` takes them:\nwith `unlisted-attributes` set to `\"report\"` or `\"inventory\"`, each attribute one of\nthese classes declares itself (in its class body, or on `self` in its own initializer)\nthat no target of any `write-owners` contract names is reported (`MUT201`). Empty by\ndefault.",
+          "description": "Selector tables or class patterns, as `forbid-cached-property-on` takes them:\nwith `unlisted-attributes` set to `\"report\"` or `\"inventory\"`, each attribute one of\nthese classes declares itself (in its class body, or on `self` in its own initializer)\nthat no target of any `write-owners` contract names is reported (`MUT201`). Empty by\ndefault.",
           "items": {
             "anyOf": [
               {

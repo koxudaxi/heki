@@ -462,6 +462,8 @@ pub struct WriteOwnerRule {
     /// When set, only writes by these functions (dotted patterns) are reported; `allowed-writers`
     /// and `exempt-methods` stay exceptions inside them.
     pub forbidden_writers: Vec<String>,
+    /// Selector tables or class patterns (subclasses included): the classes on which defining a
+    /// `@cached_property` is itself reported.
     pub forbid_cached_property_on: Vec<ClassEntry>,
     /// Construction / copy methods allowed to write the targets (`__deepcopy__`,
     /// `Model.copy_deep`): a method name or a dotted pattern.
@@ -486,8 +488,9 @@ pub struct WriteOwnerRule {
     /// `super()`) is allowed; `"report"` (default) judges it like any other.
     #[schemars(extend("enum" = modes::OWN_RECEIVER))]
     pub own_receiver: Option<String>,
-    /// Project protocols (class patterns, their subclasses included): a write through a value
-    /// typed with one that declares the attribute is allowed.
+    /// Project protocols, as selector tables (`{ subclasses-of = ["typing.Protocol"] }`) or
+    /// class patterns (their subclasses included): a write through a value typed with one that
+    /// declares the attribute is allowed.
     pub allowed_protocols: Vec<ClassEntry>,
     /// `false`: an `allowed-protocols` pattern names the protocols it matches only, not their
     /// subprotocols; `true` (default) covers them.
@@ -505,7 +508,7 @@ pub struct WriteOwnerRule {
     /// `"ignore"` (default) reports none.
     #[schemars(extend("enum" = modes::UNLISTED_ATTRIBUTES))]
     pub unlisted_attributes: Option<String>,
-    /// Class patterns, their subclasses included, as `forbid-cached-property-on` takes them:
+    /// Selector tables or class patterns, as `forbid-cached-property-on` takes them:
     /// with `unlisted-attributes` set to `"report"` or `"inventory"`, each attribute one of
     /// these classes declares itself (in its class body, or on `self` in its own initializer)
     /// that no target of any `write-owners` contract names is reported (`MUT201`). Empty by

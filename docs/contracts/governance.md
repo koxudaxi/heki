@@ -331,6 +331,12 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `read-owners`, and `call-owners`. The `scopes`, `write-targets`, `write-universe`, and
   `allow-writes` of `effect-boundaries`. The `targets`, `invalidators`, and
   `exempt-writers` of `invalidation`.
+- A [selector table](index.md#selector-tables) is judged as a whole. It warns when the table
+  selects no class, naming the first key that leaves none (selects no class: `modules` names
+  12 classes, `subclasses-of = typing.Protocol` none of them). For `decorated-with` it says
+  whether the decorator marks classes outside the keys before it, decorates nothing, or names
+  nothing in its project module. It also warns when an `exclude` entry removes nothing of the
+  table's selection, and when `exclude` removes all of it (selects nothing after `exclude`).
 - The `read-targets`, `call-targets`, and `allowed-callees` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides

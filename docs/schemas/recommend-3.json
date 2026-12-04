@@ -2278,6 +2278,13 @@
           },
           "type": "array"
         },
+        "selection": {
+          "description": "For a selector table: why it selects nothing, or why an `exclude` entry of it removes\nnothing, in the words of the message.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "written_at": {
           "description": "Where the entry is written when no contract table of the main configuration file holds\nit: in a file `include` lists, or in a group (`@name`); each place once.",
           "items": {
