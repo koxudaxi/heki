@@ -333,6 +333,11 @@ pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
                 "{} (+{more} more async call sites that always run `{}`)",
                 d.message, d.target
             )
+        } else if d.rule_code == "MUT111" {
+            format!(
+                "{} (+{more} more functions reading it after the same writes)",
+                d.message
+            )
         } else {
             format!(
                 "{} (+{more} more async call sites reaching the same blocking root cause)",

@@ -328,6 +328,58 @@ fn mut111_reports_readers_in_other_modules_than_the_writer() {
     );
 }
 
+/// `count` readers of `total` (written by `add`) and `seen` readers of `size` (written by
+/// `grow`), each a function of its own.
+fn cart(total: usize, size: usize) -> String {
+    let mut code = String::from(
+        "from functools import cached_property\n\n\nclass Cart:\n    def __init__(self):\n        self.items = []\n        self.n = 0\n\n    @cached_property\n    def total(self):\n        return sum(self.items)\n\n    @cached_property\n    def size(self):\n        return self.n * 2\n\n    def add(self, x):\n        self.items.append(x)\n\n    def grow(self):\n        self.n += 1\n",
+    );
+    for i in 0..total {
+        code.push_str(&format!(
+            "\n\ndef total_{i:02}(c: Cart):\n    return c.total\n"
+        ));
+    }
+    for i in 0..size {
+        code.push_str(&format!(
+            "\n\ndef size_{i:02}(c: Cart):\n    return c.size\n"
+        ));
+    }
+    code
+}
+
+#[test]
+fn mut111_folds_readers_of_one_property_after_the_same_writes() {
+    let p = Project::new("mut111_fold");
+    // Eleven readers of `total` fold into the first; ten readers of `size`, whose writes differ,
+    // stay one report each.
+    p.write("cart.py", &cart(11, 10));
+    let diags = diagnostics(&p, &["--select", "MUT111"]);
+    let found = reads(&diags);
+    assert_eq!(found.len(), 11, "{diags:#?}");
+    assert_eq!(found[0].2, "total_00");
+    assert!(found[1..].iter().all(|r| r.3 == "Cart.size"), "{found:#?}");
+    let first = diags.iter().find(|d| d["qualname"] == "total_00").unwrap();
+    assert_eq!(
+        first["message"],
+        "`total_00` reads `total`, which `Cart.add` can leave stale (+10 more functions reading it after the same writes)"
+    );
+    // A suppression sees every reader: ten are left, which are not folded.
+    let suppressed = cart(11, 0).replacen(
+        "    return c.total\n",
+        "    return c.total  # heki: ignore[MUT111]\n",
+        1,
+    );
+    p.write("cart.py", &suppressed);
+    let diags = diagnostics(&p, &["--select", "MUT111"]);
+    assert_eq!(reads(&diags).len(), 10, "{diags:#?}");
+    assert!(
+        diags
+            .iter()
+            .all(|d| !d["message"].as_str().unwrap().contains("more")),
+        "{diags:#?}"
+    );
+}
+
 #[test]
 fn mut111_is_opt_in_and_counts_suppressed_writes() {
     let p = Project::new("mut111_selection");
