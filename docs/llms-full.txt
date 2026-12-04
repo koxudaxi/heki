@@ -3572,9 +3572,10 @@ forbidden-readers = [{ modules = ["@concerns"] }]
 - `classes`: a class pattern or a [class table](https://heki.koxudaxi.dev/contracts/#selector-tables), the classes holding the
   members. Their subclasses are included, as for a `Class.attr` target, and the class table's
   `exclude` applies after.
-- `attributes`: a glob of the member names (`_cache`, `_[!_]*`).
+- `attributes`: a glob of the member names (`_cache`, `_[!_]*`), or a
+  [string constant of the code](https://heki.koxudaxi.dev/contracts/#keys-named-through-a-constant).
 - `key`: the key of the entry the attribute holds, as `Class.attr["key"]` names it
-  (`write-owners` only).
+  (`write-owners` only), or a [string constant of the code](https://heki.koxudaxi.dev/contracts/#keys-named-through-a-constant).
 - `exclude`: targets or attribute tables whose members the table leaves out. An entry with a key
   (`Class.attr["key"]`) leaves out the writes of that entry only: the attribute's other entries
   and a store of the attribute itself stay targets. A read through a protocol is left out only
@@ -3591,6 +3592,35 @@ An unknown key, a key an attribute table does not take, a table without `classes
 `attributes`, and a bad value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names a table that
 selects no attribute. The targets of `call-owners` and `invalidation` take no table yet.
+
+### Keys named through a constant
+
+When the code names a member or a key through a string constant, `attributes` and `key` can
+name that constant instead of repeating its text, as setuptools' `attr` reads a literal from a
+module without running it:
+
+```toml
+[[tool.heki.write-owners]]
+name = "field-cache"
+targets = [
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.CACHE_KEY" } },          # obj.__dict__[CACHE_KEY]
+  { classes = "pkg.model.Field", attributes = "extras", key = { attr = "pkg.keys.INIT" } }, # field.extras[INIT]
+]
+allowed-writers = ["pkg.model:Field.*"]
+```
+
+`{ attr = "MODULE.NAME" }` stands for the text of the constant, matched literally, not as a
+glob: `obj.__dict__[CACHE_KEY]`, `setattr(obj, CACHE_KEY, v)` and `obj._cache` all match when
+`CACHE_KEY = "_cache"`. heki reads the constant as it reads the code's own uses of it: a
+module-level name bound once to a string literal (or declared `Final`), a class-level name
+declared `ClassVar` or `Final` (`pkg.keys.Keys.SLOT`), or a re-export of one, which no other
+module binds again. A name heki cannot read that way (bound more than once, bound to an
+f-string or a call, or missing) makes the entry select nothing, and
+[`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names it with the
+reason and the constants of its module with names like it. It is not a configuration error.
+With `unresolved = "report"`, an access on an object of unknown class is matched by the
+constant's text. An edit that changes the constant's value changes what the entry names, in
+`heki check` and in the language server alike.
 
 ## Defaults for the tables of a kind
 
@@ -5696,7 +5726,11 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   their members), when an `exclude` entry removes none of those members, and when `exclude`
   removes all of them. The members are those the code declares or writes on the classes and
   their bases, and for `read-owners`, also the `__dict__` keys the code reads on them. When one of the classes may be given names computed at run time, which heki
-  cannot list, it claims no absence unless `unmatched-contract-entries = "error"`.
+  cannot list, it claims no absence unless `unmatched-contract-entries = "error"`. A table
+  naming its member or key through a [string constant](https://heki.koxudaxi.dev/contracts/#keys-named-through-a-constant)
+  heki cannot read warns with the reason and the constants with names like it (selects
+  nothing: `pkg.keys.CACHE_KEYS` is no string constant (its module binds no such name);
+  `pkg.keys.CACHE_KEY` exists).
 - The `read-targets`, `call-targets`, and `allowed-callees` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides

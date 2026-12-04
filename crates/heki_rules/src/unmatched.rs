@@ -21,7 +21,7 @@ use crate::mut_rules::{
     names_namespace, parse_targets, project_classes, split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
-use crate::selector::{FunctionSelector, TableSelector};
+use crate::selector::{FunctionSelector, TableSelector, constant_text, no_constant};
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
     has_glob_syntax, last_name, split_last_dot,
@@ -148,17 +148,18 @@ impl UnmatchedEntry {
         if self.named_at_run_time {
             let _ = write!(out, ", unless {they} the code names at run time");
         }
-        let quoted: Vec<String> = self.nearest.iter().map(|n| format!("`{n}`")).collect();
-        match quoted.as_slice() {
-            [] => {}
-            [one] => {
-                let _ = write!(out, "; {one} exists");
-            }
-            [first @ .., last] => {
-                let _ = write!(out, "; {} or {last} exist", first.join(", "));
-            }
-        }
+        out.push_str(&existing(&self.nearest));
         out
+    }
+}
+
+/// The end of a message naming the existing names like an entry, or nothing without one.
+fn existing(nearest: &[String]) -> String {
+    let quoted: Vec<String> = nearest.iter().map(|n| format!("`{n}`")).collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [one] => format!("; {one} exists"),
+        [first @ .., last] => format!("; {} or {last} exist", first.join(", ")),
     }
 }
 
@@ -1321,7 +1322,8 @@ fn unmatched_classes(
 }
 
 /// Why a selector table of attributes (`entry`) selects no attribute of the analyzed files:
-/// its `classes` entry selects no class, or (for a table there) one of its `exclude` entries
+/// it names its member or key through a string constant heki cannot read, or its `classes`
+/// entry selects no class, or (for a table there) one of its `exclude` entries
 /// removes nothing, or no class it selects has a member its `attributes` glob names; or one of
 /// its `exclude` entries removes nothing, or they remove every member. A member is one the code
 /// declares or writes on a class of the family, or one of its bases ([`ProjectNames::names_of`]);
@@ -1350,6 +1352,16 @@ fn unmatched_attributes<'a>(
         context,
     );
     let target = (targets?.pop()).expect("one target per entry");
+    let constants = [table.attributes_constant(), table.key_constant()];
+    for fqn in constants.into_iter().flatten() {
+        if constant_text(cx.decls, fqn).is_none() {
+            let (why, nearest) = no_constant(cx.decls, fqn);
+            let nearest = existing(&nearest);
+            return Ok(found(format!(
+                "selects nothing: `{fqn}` is no string constant ({why}){nearest}"
+            )));
+        }
+    }
     if let Some(ClassEntry::Table(classes)) = &table.classes
         && let Some(why) =
             TableSelector::new(classes, context)?.unmatched(cx, &names.classes, Subclasses::Covered)
@@ -1379,12 +1391,19 @@ fn unmatched_attributes<'a>(
     if named_at_run_time && !names.strict {
         return Ok(Vec::new());
     }
-    let attributes = table.attributes.as_deref().unwrap_or_default();
+    let attributes = match (table.attributes_glob(), table.attributes_constant()) {
+        (Some(glob), _) => format!("`attributes = {glob}`"),
+        (None, constant) => {
+            let fqn = constant.unwrap_or_default();
+            let name = constant_text(cx.decls, fqn).unwrap_or_default();
+            format!("`attributes = {fqn}` (`{name}`)")
+        }
+    };
     if selected.is_empty() {
         let count = target.classes.len();
         let classes = if count == 1 { "class" } else { "classes" };
         return Ok(found(format!(
-            "selects no attribute: `classes` names {count} {classes}, `attributes = {attributes}` none of their members"
+            "selects no attribute: `classes` names {count} {classes}, {attributes} none of their members"
         )));
     }
     for (e, written) in target.exclude.iter().zip(&table.exclude) {

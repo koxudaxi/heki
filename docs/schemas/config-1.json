@@ -16,9 +16,28 @@
       "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
       "properties": {
         "attributes": {
-          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
-          "minLength": 1,
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+              "properties": {
+                "attr": {
+                  "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                  "pattern": "^[^.]+(\\.[^.]+)+$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "attr"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally.",
+          "minLength": 1
         },
         "classes": {
           "anyOf": [
@@ -106,8 +125,27 @@
           "type": "array"
         },
         "key": {
-          "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+              "properties": {
+                "attr": {
+                  "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                  "pattern": "^[^.]+(\\.[^.]+)+$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "attr"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only. Or `{ attr = \"MODULE.NAME\" }`: the key that string constant of\nthe code holds."
         }
       },
       "required": [
@@ -2634,9 +2672,28 @@
                   "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
                   "properties": {
                     "attributes": {
-                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
-                      "minLength": 1,
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                          "properties": {
+                            "attr": {
+                              "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                              "pattern": "^[^.]+(\\.[^.]+)+$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "attr"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally.",
+                      "minLength": 1
                     },
                     "classes": {
                       "anyOf": [
@@ -2732,8 +2789,27 @@
                       "type": "array"
                     },
                     "key": {
-                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                          "properties": {
+                            "attr": {
+                              "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                              "pattern": "^[^.]+(\\.[^.]+)+$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "attr"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only. Or `{ attr = \"MODULE.NAME\" }`: the key that string constant of\nthe code holds."
                     }
                   },
                   "required": [
@@ -2996,9 +3072,28 @@
                       "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
                       "properties": {
                         "attributes": {
-                          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
-                          "minLength": 1,
-                          "type": "string"
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                              "properties": {
+                                "attr": {
+                                  "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                                  "pattern": "^[^.]+(\\.[^.]+)+$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "attr"
+                              ],
+                              "type": "object"
+                            }
+                          ],
+                          "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally.",
+                          "minLength": 1
                         },
                         "classes": {
                           "anyOf": [
@@ -3094,8 +3189,27 @@
                           "type": "array"
                         },
                         "key": {
-                          "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
-                          "type": "string"
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                              "properties": {
+                                "attr": {
+                                  "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                                  "pattern": "^[^.]+(\\.[^.]+)+$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "attr"
+                              ],
+                              "type": "object"
+                            }
+                          ],
+                          "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only. Or `{ attr = \"MODULE.NAME\" }`: the key that string constant of\nthe code holds."
                         }
                       },
                       "required": [
@@ -5441,9 +5555,28 @@
                   "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
                   "properties": {
                     "attributes": {
-                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
-                      "minLength": 1,
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                          "properties": {
+                            "attr": {
+                              "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                              "pattern": "^[^.]+(\\.[^.]+)+$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "attr"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally.",
+                      "minLength": 1
                     },
                     "classes": {
                       "anyOf": [
@@ -5531,8 +5664,27 @@
                       "type": "array"
                     },
                     "key": {
-                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                          "properties": {
+                            "attr": {
+                              "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                              "pattern": "^[^.]+(\\.[^.]+)+$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "attr"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only. Or `{ attr = \"MODULE.NAME\" }`: the key that string constant of\nthe code holds."
                     }
                   },
                   "required": [
@@ -7333,9 +7485,28 @@
                   "description": "A selector table of a list of attributes: the members named by `attributes` of the classes\n`classes` selects (their subclasses included, as a `Class.attr` target takes them), apart\nfrom those its `exclude` entries select.",
                   "properties": {
                     "attributes": {
-                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.",
-                      "minLength": 1,
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                          "properties": {
+                            "attr": {
+                              "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                              "pattern": "^[^.]+(\\.[^.]+)+$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "attr"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "description": "A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or\n`{ attr = \"MODULE.NAME\" }`: the member named by the text of that string constant of the\ncode, matched literally.",
+                      "minLength": 1
                     },
                     "classes": {
                       "anyOf": [
@@ -7423,8 +7594,27 @@
                       "type": "array"
                     },
                     "key": {
-                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only.",
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "`{ attr = \"MODULE.NAME\" }`: a string constant of the code, by its module and name\n(`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).",
+                          "properties": {
+                            "attr": {
+                              "description": "The module and name of the constant: a name bound once to a string literal (or\ndeclared `Final`), at module level or as a class's `ClassVar` or `Final`, or a\nre-export of one.",
+                              "pattern": "^[^.]+(\\.[^.]+)+$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "attr"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "description": "The key of the entry the attribute holds, as `Class.attr[\"key\"]` names it: the table\nnames that entry only. Or `{ attr = \"MODULE.NAME\" }`: the key that string constant of\nthe code holds."
                     }
                   },
                   "required": [

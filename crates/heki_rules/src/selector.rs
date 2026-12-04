@@ -377,6 +377,8 @@ pub(crate) fn selected_by_entry(
 /// The target a selector table of a list of attributes (`text`, as written) names: the
 /// members its `attributes` glob names of the classes its `classes` entry selects, with their
 /// subclasses as a `Class.attr` target takes them, apart from what its `exclude` entries name.
+/// A member or key named through a string constant is its text, compared as a whole: a
+/// constant heki cannot read ([`constant_text`]) makes the table select nothing.
 pub(crate) fn attribute_target(
     cx: &CheckContext<'_>,
     all: &[ContractClass],
@@ -388,19 +390,81 @@ pub(crate) fn attribute_target(
         .classes
         .as_ref()
         .expect("an attribute table names classes");
-    let attributes = table
-        .attributes
-        .as_deref()
-        .expect("an attribute table names members");
-    let classes = ClassSelector::new(held_by, context)?.select(cx, all, Subclasses::Covered);
-    let attr = MemberPattern::held_by(attributes, &classes, all, context)?;
     let exclude = parse_targets(cx, all, &table.exclude, section, context)?;
+    let classes = ClassSelector::new(held_by, context)?.select(cx, all, Subclasses::Covered);
+    let keyed = table.key_text().is_some() || table.key_constant().is_some();
+    let nothing = || Ok(ContractTarget::selecting_nothing(text.to_owned(), keyed));
+    let attr = match (table.attributes_glob(), table.attributes_constant()) {
+        (Some(glob), _) => MemberPattern::held_by(glob, &classes, all, context)?,
+        (None, constant) => {
+            let constant = constant.expect("an attribute table names members");
+            match constant_text(cx.decls, constant) {
+                Some(name) => MemberPattern::literal(name, &classes, all),
+                None => return nothing(),
+            }
+        }
+    };
+    let key = match (table.key_text(), table.key_constant()) {
+        (None, Some(constant)) => match constant_text(cx.decls, constant) {
+            Some(key) => Some(key.to_owned()),
+            None => return nothing(),
+        },
+        (key, _) => key.map(str::to_owned),
+    };
     Ok(ContractTarget::members(
         text.to_owned(),
         (classes, attr),
-        table.key.clone(),
+        key,
         exclude,
     ))
+}
+
+/// The text of the string constant `fqn` (`pkg.keys.KEY`, `pkg.model.Model.KEY`), read as the
+/// code's own reads of it are, through re-exports ([`ProjectDecls::str_constant`]): `None`
+/// when heki cannot read it as one ([`no_constant`] says why).
+pub(crate) fn constant_text<'d>(decls: &'d ProjectDecls, fqn: &str) -> Option<&'d str> {
+    decls.str_constant(fqn, Asker::Production)
+}
+
+/// Why `fqn` names no string constant [`constant_text`] reads, in the words of a message, and
+/// the string constants of its module whose names look like its own.
+pub(crate) fn no_constant(decls: &ProjectDecls, fqn: &str) -> (&'static str, Vec<String>) {
+    let fqn = decls.canonical_value(fqn).unwrap_or_else(|| fqn.to_owned());
+    // The module holding the name: the longest dotted prefix the project has a module of.
+    let mut holder = fqn.as_str();
+    let found = loop {
+        let Some((head, _)) = holder.rsplit_once('.') else {
+            break None;
+        };
+        holder = head;
+        if let Some(module) = decls.module(head) {
+            break Some((head, module, &fqn[head.len() + 1..]));
+        }
+    };
+    let nowhere = "no module or class of the analyzed files holds it";
+    let Some((module_name, module, name)) = found else {
+        return (nowhere, Vec::new());
+    };
+    let (head, member) = name.split_once('.').unwrap_or((name, ""));
+    let why = match module.str_constants.get(name) {
+        Some(constant) if decls.constant_rebound(&fqn, constant.rebindable, Asker::Production) => {
+            "another module may bind it again"
+        }
+        Some(_) => "bound to a value that is no string literal",
+        None if !module.binds(head) && member.is_empty() => "its module binds no such name",
+        None if !module.classes.contains_key(head) && !member.is_empty() => nowhere,
+        None if !member.is_empty() => {
+            "no `ClassVar` or `Final` of its class bound once to a string literal"
+        }
+        None => "bound more than once, or to a value that is no string literal",
+    };
+    // The constants of the same holder: the module's own, or those of the same class.
+    let holder = |n: &str| n.rsplit_once('.').map(|(holder, _)| holder.to_owned());
+    let names = (module.str_constants.keys().map(String::as_str))
+        .filter(|&n| n != name && holder(n) == holder(name));
+    let nearest = heki_env::problem::nearest(name, names);
+    let nearest = nearest.into_iter().map(|n| format!("{module_name}.{n}"));
+    (why, nearest.collect())
 }
 
 /// A selector table of functions, compiled: its keys, and the tables and patterns of its

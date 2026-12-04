@@ -4523,6 +4523,53 @@ fn steps_attribute_tables() -> Vec<Step> {
     ]
 }
 
+/// A target named through a string constant follows the constant: an edit changing its value
+/// moves the target, and one binding it twice makes the table select nothing.
+fn steps_constant_keys() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ck-keys\"\ntargets = [{{ classes = \"pkg.ck_model.CkField\", attributes = {{ attr = \"pkg.ck_keys.CK_KEY\" }} }}]\nallowed-writers = [\"pkg.ck_model:*\"]\n"
+    );
+    let keys = |value: &str| format!("CK_KEY = \"{value}\"\n");
+    vec![
+        Step::new(
+            "the constant names another member",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/ck_keys.py", keys("_cache")),
+                Action::Create("pkg/ck_model.py", "class CkField:\n    pass\n".to_owned()),
+                Action::Create(
+                    "pkg/ck_poke.py",
+                    "from pkg.ck_model import CkField\n\n\ndef poke(f: CkField) -> None:\n    f._other = 1\n"
+                        .to_owned(),
+                ),
+            ],
+        )
+        .absent(&[("pkg/ck_poke.py", "MUT201")]),
+        Step::new(
+            "the constant's value changes to the written member",
+            vec![save("pkg/ck_keys.py", &keys("_other"))],
+        )
+        .present(&[("pkg/ck_poke.py", "MUT201")]),
+        Step::new(
+            "the constant is bound twice",
+            vec![save(
+                "pkg/ck_keys.py",
+                &format!("{}CK_KEY = \"_other\"\n", keys("_other")),
+            )],
+        )
+        .absent(&[("pkg/ck_poke.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/ck_poke.py"),
+                Action::Delete("pkg/ck_model.py"),
+                Action::Delete("pkg/ck_keys.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A helper over a dispatch keeps every implementation's wait (`MustExec::alternatives`, compared
 /// by Early Cutoff): the report through it names and relates each, and follows an edit of the
 /// wait that is not on the helper's shortest chain.
@@ -12427,6 +12474,7 @@ sessions!(editing, Session::start, {
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
     attribute_tables: steps_attribute_tables,
+    constant_keys: steps_constant_keys,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_extensions: steps_contract_extensions,
