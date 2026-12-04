@@ -8,7 +8,7 @@
 
 use crate::fresh::FreshReturn;
 use crate::guards;
-use crate::guards::given_at_call;
+use crate::guards::{given_at_call, returned_given};
 use crate::iterations;
 use crate::scc::tarjan_scc;
 use crate::witness;
@@ -1635,23 +1635,30 @@ fn return_flow_edge(
     if produced.is_none() && items.is_none() {
         return;
     }
-    let relabel = |r: &ProtectedReturn| {
-        let mut r = r.clone();
+    // What the callee returns under tests of its parameters is returned here under the tests
+    // they come to at the call and the tests of the exits returning it.
+    let at = CallTests::of_call(&bc.params, &site.guards);
+    let exit_tests = s.exit_tests.take();
+    let relabel = |r: &ProtectedReturn, exits: u64| {
+        let mut r = r.at_call(|when| returned_given(when, &at, exit_tests.as_deref(), exits))?;
         for origin in r.origins_mut() {
             origin.chain.insert(0, hop.clone());
         }
-        r
+        Some(r)
     };
     let whole = (site.returned).map(|step| readonly::ItemFlow {
         read: readonly::Projection::NONE,
         into: readonly::ItemPath::ROOT,
         step,
+        exits: 0,
     });
     let flows = (site.returned_flows.as_deref()).map_or(whole.as_slice(), Vec::as_slice);
     for flow in flows {
         let (root, into) = (&mut s.returns_protected, &mut s.returned_items);
+        let relabel = |r: &ProtectedReturn| relabel(r, flow.exits);
         readonly::returned_into(root, into, produced.as_ref(), items, *flow, &relabel);
     }
+    s.exit_tests = exit_tests;
 }
 
 /// `MUT112` return flow: what the project calls whose results the function may return

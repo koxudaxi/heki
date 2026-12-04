@@ -8,7 +8,7 @@
 //! producer itself. Its summary carries a [`ProtectedReturn`], propagated bottom-up over the call
 //! graph, so a wrapper needs no configuration of its own.
 
-use crate::{Callee, ModuleDecls, SharedChain};
+use crate::{Callee, MayGiven, ModuleDecls, SharedChain};
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
 use heki_ir::{ConstLiteral, DictEntry, Inst, InstKind, IrFunction, PhiNode, Terminator, VarId};
 use heki_kb::{CopyDepth, EffectiveEcosystemKb};
@@ -1341,18 +1341,33 @@ pub struct ReturnOrigin {
     /// paths that return such a value (empty for a cached function's result).
     #[serde(default, skip_serializing_if = "ContractSharing::is_empty")]
     pub contracts: ContractSharing,
+    /// The tests of the function's inputs under which it returns the value, one alternative per
+    /// way to it (the tests holding at the exits that return it, and the ones the calls below
+    /// leave to the function's inputs): a call whose arguments decide every alternative against
+    /// it does not get the value ([`ProtectedReturn::at_call`]). None: whatever is passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<MayGiven>,
 }
 
 impl ReturnOrigin {
-    /// Join the value another path returns: what either shares, named by the shorter chain.
+    /// Join the value another path returns: what either shares, named by the shorter chain,
+    /// returned where either is.
     fn join(&mut self, other: Self) {
         let shared = self.shared.join(other.shared);
         let contracts = self.contracts.join(&other.contracts);
+        let when = match (self.when.take(), &other.when) {
+            (Some(mut when), Some(other)) => {
+                when.join(other);
+                Some(when).filter(|w| !w.always())
+            }
+            _ => None,
+        };
         if other.chain.len() < self.chain.len() {
             *self = other;
         }
         self.shared = shared;
         self.contracts = contracts;
+        self.when = when;
     }
 
     fn join_some(&mut self, other: Option<Self>) {
@@ -1395,6 +1410,7 @@ impl ProtectedReturn {
             shared,
             chain,
             contracts,
+            when: None,
         };
         Self {
             cached: Some(origin),
@@ -1409,6 +1425,7 @@ impl ProtectedReturn {
             shared: contracts.shared(),
             chain,
             contracts,
+            when: None,
         };
         Self {
             cached: None,
@@ -1451,6 +1468,35 @@ impl ProtectedReturn {
             Some(r) => r.join(found),
             None => *slot = Some(Box::new(found)),
         }
+    }
+
+    /// The value as a call gets it: each origin returned under the tests `at` gives in the
+    /// caller's terms for the origin's [`ReturnOrigin::when`], without the origins the call rules
+    /// out (none when it rules out every one).
+    pub(crate) fn at_call(&self, at: impl Fn(Option<&MayGiven>) -> MayGiven) -> Option<Self> {
+        let keep = |o: &Option<ReturnOrigin>| {
+            let o = o.as_ref()?;
+            let when = at(o.when.as_ref());
+            (!when.never()).then(|| ReturnOrigin {
+                when: Some(when).filter(|w| !w.always()),
+                ..o.clone()
+            })
+        };
+        let out = Self {
+            cached: keep(&self.cached),
+            declared: keep(&self.declared),
+        };
+        (out.cached.is_some() || out.declared.is_some()).then_some(out)
+    }
+
+    /// The value a call gets from its callee, at the call site that binds the callee as the
+    /// [`crate::BoundCallee`] says: without the origins that its constant arguments, or the tests
+    /// holding where it runs, rule out. A call whose site is not known keeps every origin.
+    pub fn at_site(&self, bound: Option<(&crate::CallSite, &crate::BoundCallee)>) -> Option<Self> {
+        let at = bound.map_or_else(crate::CallTests::default, |(site, bc)| {
+            crate::CallTests::of_call(&bc.params, &site.guards)
+        });
+        self.at_call(|when| crate::guards::returned_given(when, &at, None, 0))
     }
 
     /// The value derived from this one by `step` (none when the step shares nothing of it).
@@ -1830,6 +1876,10 @@ pub struct ItemFlow {
     pub read: Projection,
     pub into: ItemPath,
     pub step: ReturnStep,
+    /// The function's exits the value reaches the returned value through ([`crate::ExitTests`]
+    /// bits; none set: not known).
+    #[serde(default)]
+    pub exits: u64,
 }
 
 /// What the fixed-length tuples a function returns hold at each position (`MUT114` / `MUT202`
@@ -1961,13 +2011,13 @@ impl ReturnedItems {
     }
 
     /// Put what `other` holds below its position `from` at the position `into`, each value named as
-    /// `relabel` gives it (a caller prefixes its call to the chain).
+    /// `relabel` gives it (a caller prefixes its call to the chain), or left out.
     fn place(
         &mut self,
         other: &Self,
         from: ItemPath,
         into: ItemPath,
-        relabel: &dyn Fn(&ProtectedReturn) -> ProtectedReturn,
+        relabel: &dyn Fn(&ProtectedReturn) -> Option<ProtectedReturn>,
     ) {
         if other.open {
             self.give_up();
@@ -1985,15 +2035,17 @@ impl ReturnedItems {
         }
         for (p, shared) in &other.shared {
             let rest = p.below(from).filter(|rest| !rest.is_root());
-            if let Some(at) = rest.and_then(|rest| into.then(rest)) {
-                self.add(at, &relabel(shared), ReturnStep::ITSELF);
+            if let Some(at) = rest.and_then(|rest| into.then(rest))
+                && let Some(shared) = relabel(shared)
+            {
+                self.add(at, &shared, ReturnStep::ITSELF);
             }
         }
     }
 
     /// A value that may be either: the positions of both, what either shares at each.
     pub fn join(&mut self, other: &Self) {
-        self.place(other, ItemPath::ROOT, ItemPath::ROOT, &Clone::clone);
+        self.place(other, ItemPath::ROOT, ItemPath::ROOT, &|r| Some(r.clone()));
     }
 
     /// Zero the spans of the chains (`EffectSummary::without_locations`).
@@ -2012,14 +2064,14 @@ impl ReturnedItems {
 /// says, with the value of the exits returning something else derived by the read's step; one where
 /// no tuple is derives the value by the step. A position past the bounds is unknown: nothing is
 /// read of the tuple there, and a returned value read through it has unknown positions. Each value
-/// moved is named as `relabel` gives it.
+/// moved is named as `relabel` gives it, which leaves out what the flow's exits do not return.
 pub fn returned_into(
     root: &mut Option<Box<ProtectedReturn>>,
     items: &mut Option<Box<ReturnedItems>>,
     produced: Option<&ProtectedReturn>,
     produced_items: Option<&ReturnedItems>,
     flow: ItemFlow,
-    relabel: &dyn Fn(&ProtectedReturn) -> ProtectedReturn,
+    relabel: &dyn Fn(&ProtectedReturn) -> Option<ProtectedReturn>,
 ) {
     let mut value = produced.cloned();
     let mut tuple = produced_items.map(|t| (t, ItemPath::ROOT));
@@ -2050,8 +2102,7 @@ pub fn returned_into(
             (v, other) => v.or(other),
         };
     }
-    if let Some(v) = value {
-        let v = relabel(&v);
+    if let Some(v) = value.and_then(|v| relabel(&v)) {
         if flow.into.is_root() {
             ProtectedReturn::add(root, v, flow.step);
         } else {
@@ -2075,6 +2126,13 @@ pub(crate) struct Returned {
     /// returned value, joined over the paths that return it, a read at a position that meets no
     /// tuple display taken as the item or element it is.
     pub steps: FxHashMap<VarId, ReturnStep>,
+    /// For each value of `steps`, the exits whose returned value it is ([`crate::ExitTests`] bits).
+    pub step_exits: FxHashMap<VarId, u64>,
+    /// The block of each exit returning a value, by its bit (at most
+    /// [`crate::ExitTests::MAX_EXITS`]).
+    pub exits: Vec<heki_ir::BlockId>,
+    /// The bits of every exit returning a value.
+    pub all_exits: u64,
     /// Every flow of each value that the returned value holds at a position or reads at one.
     pub flows: FxHashMap<VarId, Vec<ItemFlow>>,
     /// The positions where the function returns tuple displays.
@@ -2106,26 +2164,30 @@ pub(crate) fn returned_values<'t>(
     if !matches!(f.kind, heki_ir::FunctionKind::Sync) {
         return out;
     }
-    let mut seen: FxHashMap<State, ReturnStep> = FxHashMap::default();
-    let mut work: Vec<(State, ReturnStep)> = f
-        .blocks
-        .iter()
-        .filter(|b| live.block(b.id))
-        .filter_map(|b| match b.terminator {
-            Terminator::Return(Some(v)) => {
-                Some(((v, Projection::NONE, ItemPath::ROOT), ReturnStep::ITSELF))
+    // Each value with the step to the returned value and the exits it reaches it through.
+    let mut seen: FxHashMap<State, (ReturnStep, u64)> = FxHashMap::default();
+    let mut work: Vec<(State, ReturnStep, u64)> = Vec::new();
+    for b in f.blocks.iter().filter(|b| live.block(b.id)) {
+        if let Terminator::Return(Some(v)) = b.terminator {
+            let exit = out.exits.len().min(crate::ExitTests::MAX_EXITS);
+            if exit < crate::ExitTests::MAX_EXITS {
+                out.exits.push(b.id);
             }
-            _ => None,
-        })
-        .collect();
+            let state = (v, Projection::NONE, ItemPath::ROOT);
+            out.all_exits |= 1 << exit;
+            work.push((state, ReturnStep::ITSELF, 1 << exit));
+        }
+    }
     let mut phis: Option<FxHashMap<VarId, (heki_ir::BlockId, &PhiNode)>> = None;
-    while let Some((state, step)) = work.pop() {
-        let step = match seen.get(&state) {
-            Some(old) if old.join(step) == *old => continue,
-            Some(old) => old.join(step),
-            None => step,
+    while let Some((state, step, exits)) = work.pop() {
+        let (step, exits) = match seen.get(&state) {
+            Some(&(old, old_exits)) if old.join(step) == old && old_exits | exits == old_exits => {
+                continue;
+            }
+            Some(&(old, old_exits)) => (old.join(step), old_exits | exits),
+            None => (step, exits),
         };
-        seen.insert(state, step);
+        seen.insert(state, (step, exits));
         let (var, read, into) = state;
         let Some(inst) = defs.get(&var) else {
             let phis = phis.get_or_insert_with(|| {
@@ -2139,7 +2201,7 @@ pub(crate) fn returned_values<'t>(
                     phi.incoming
                         .iter()
                         .filter(|(from, v)| *v != var && live.edge(*from, *block))
-                        .map(|(_, v)| ((*v, read, into), step)),
+                        .map(|(_, v)| ((*v, read, into), step, exits)),
                 );
             }
             continue;
@@ -2149,7 +2211,7 @@ pub(crate) fn returned_values<'t>(
         // computed at run time.
         let positional = match &inst.kind {
             InstKind::Copy { src, .. } => {
-                work.push(((*src, read, into), step));
+                work.push(((*src, read, into), step, exits));
                 true
             }
             InstKind::AllocBuiltin {
@@ -2168,7 +2230,7 @@ pub(crate) fn returned_values<'t>(
                     let chosen = (held.iter().enumerate())
                         .filter(|(i, _)| at.is_none_or(|a| a == Some(*i)))
                         .filter_map(|(_, position)| elems.get(*position));
-                    work.extend(chosen.map(|elem| ((*elem, rest, into), step)));
+                    work.extend(chosen.map(|elem| ((*elem, rest, into), step, exits)));
                 } else {
                     // The value at `into` may be the tuple itself (`step.from_object`), or an
                     // element of it or a value below one (`step.from_elements`: `t[i]`, an
@@ -2180,14 +2242,14 @@ pub(crate) fn returned_values<'t>(
                         for (index, elem) in elems.iter().enumerate().filter(|_| followed) {
                             if let Some(at) = into.child(index) {
                                 let state = (*elem, Projection::NONE, at);
-                                work.push((state, ReturnStep::ITSELF));
+                                work.push((state, ReturnStep::ITSELF, exits));
                             }
                         }
                     }
                     if step.from_elements {
                         for elem in elems {
                             let state = (*elem, Projection::NONE, into);
-                            work.push((state, ReturnStep::TARGET_ITEM));
+                            work.push((state, ReturnStep::TARGET_ITEM, exits));
                         }
                     }
                 }
@@ -2201,7 +2263,7 @@ pub(crate) fn returned_values<'t>(
             } => {
                 let derived = subscript_step(shape, inst, type_of(*obj));
                 let read = read.after_read(shape.int_const(*index), derived);
-                read.map(|read| work.push(((*obj, read, into), step)))
+                read.map(|read| work.push(((*obj, read, into), step, exits)))
                     .is_some()
             }
             // A slice holds the items of another value, at the positions its bounds give when
@@ -2215,7 +2277,7 @@ pub(crate) fn returned_values<'t>(
             } => {
                 let copy = subscript_step(shape, inst, type_of(*obj));
                 let read = read.through_copy(copy, ConstSlice::of(shape, *index));
-                read.map(|read| work.push(((*obj, read, into), step)))
+                read.map(|read| work.push(((*obj, read, into), step, exits)))
                     .is_some()
             }
             InstKind::AllocBuiltin {
@@ -2225,18 +2287,18 @@ pub(crate) fn returned_values<'t>(
             } if !display_copies(f, &inst.kind).is_empty() => {
                 let read = read.through_copy(ReturnStep::SHALLOW_COPY, None);
                 for &copied in display_copies(f, &inst.kind) {
-                    work.extend(read.map(|read| ((copied, read, into), step)));
+                    work.extend(read.map(|read| ((copied, read, into), step, exits)));
                 }
                 read.is_some()
             }
             // An element of an iteration is at an index computed at run time.
             InstKind::IterNext { iter, .. } => {
                 let read = read.after_read(None, ReturnStep::ELEMENT);
-                read.map(|read| work.push(((*iter, read, into), step)))
+                read.map(|read| work.push(((*iter, read, into), step, exits)))
                     .is_some()
             }
             InstKind::MakeIter { iterable, .. } => {
-                work.push(((*iterable, read, into), step));
+                work.push(((*iterable, read, into), step, exits));
                 true
             }
             _ => false,
@@ -2247,7 +2309,7 @@ pub(crate) fn returned_values<'t>(
         // No tuple display answers the read here: the value read is an item or an element.
         let step = step.after(read.collapsed());
         let mut push = |operand: VarId, s: ReturnStep| {
-            work.push(((operand, Projection::NONE, into), step.after(s)));
+            work.push(((operand, Projection::NONE, into), step.after(s), exits));
         };
         match &inst.kind {
             InstKind::IterNext { iter, .. } => push(*iter, ReturnStep::ELEMENT),
@@ -2272,19 +2334,23 @@ pub(crate) fn returned_values<'t>(
         }
     }
     let mut flows: FxHashMap<VarId, Vec<ItemFlow>> = FxHashMap::default();
-    for (&(var, read, into), &step) in &seen {
+    for (&(var, read, into), &(step, exits)) in &seen {
         if into.is_root() {
             let whole = step.after(read.collapsed());
             (out.steps.entry(var))
                 .and_modify(|s| *s = s.join(whole))
                 .or_insert(whole);
+            *out.step_exits.entry(var).or_default() |= exits;
         }
         let (read, rest) = read.cut_at_computed();
         let step = step.after(rest);
-        flows
-            .entry(var)
-            .or_default()
-            .push(ItemFlow { read, into, step });
+        let flow = ItemFlow {
+            read,
+            into,
+            step,
+            exits,
+        };
+        flows.entry(var).or_default().push(flow);
     }
     flows.retain(|_, fs| {
         fs.iter()

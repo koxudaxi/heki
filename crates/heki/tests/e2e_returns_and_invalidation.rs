@@ -146,8 +146,8 @@ def maybe_copy(parser: Parser, raw: object, fresh: bool) -> Schema:
     return parser.graph.schema(raw)
 
 
-def copy_on_one_path(parser: Parser, raw: object) -> None:
-    maybe_copy(parser, raw, True).items.clear()
+def copy_on_one_path(parser: Parser, raw: object, fresh: bool) -> None:
+    maybe_copy(parser, raw, fresh).items.clear()
 
 
 def always_copy(parser: Parser, raw: object) -> Schema:
@@ -509,8 +509,7 @@ struct Bundle {
     /// shared).
     reached: Option<u64>,
     /// The line of the cached call whose value the subscript of `use_subscript` reaches: the
-    /// position, and also the items of what the `return up` exit returns, as heki does not rule
-    /// out an exit by a constant argument (`return_down=True`).
+    /// position only, as `return_down=True` rules out the `return up` exit.
     subscripted: Option<u64>,
 }
 
@@ -523,7 +522,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
-        subscripted: Some(14),
+        subscripted: None,
     },
     Bundle {
         module: "dict_copy",
@@ -533,7 +532,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
-        subscripted: Some(14),
+        subscripted: None,
     },
     Bundle {
         module: "method_copy",
@@ -543,7 +542,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
-        subscripted: Some(14),
+        subscripted: None,
     },
     Bundle {
         module: "no_copy",
@@ -563,7 +562,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
-        subscripted: Some(14),
+        subscripted: None,
     },
     Bundle {
         module: "tuples_copy",
@@ -779,7 +778,8 @@ fn mut114_reads_each_position_of_a_returned_tuple() {
     // What unpacking reaches is decided by the position it reads: the cached value of the
     // `down=True` call (line 18) or of the `down=False` call (line 14), never the value another
     // exit returns, and nothing through a copy of the value at that position. A subscript reads
-    // the position and the items of the other exit's value too.
+    // the position too, and not the items of the `return up` exit, which `return_down=True` rules
+    // out.
     let mut expected = Vec::new();
     for b in BUNDLES {
         let path = format!("pkg/{}.py", b.module);
@@ -792,12 +792,8 @@ fn mut114_reads_each_position_of_a_returned_tuple() {
     }
     expected.push(d("pkg/bundle_users.py", 7, "MUT114", "change_shared"));
     expected.push(d("pkg/forwarded.py", 18, "MUT114", "change_forwarded"));
-    // A subscript of the copied wrapper's tuple also reads the items of its `return up` exit.
-    expected.push(d("pkg/forwarded.py", 19, "MUT114", "change_forwarded"));
     expected.push(d("pkg/forwarded.py", 25, "MUT114", "change_nested"));
     expected.push(d("pkg/forwarded.py", 41, "MUT114", "change_variant"));
-    // `second` is the copied wrapper's value: its subscript also reads the `return up` exit's items.
-    expected.push(d("pkg/forwarded.py", 43, "MUT114", "change_variant"));
     expected.push(d("pkg/forwarded.py", 54, "MUT114", "change_property"));
     expected.push(d("pkg/forwarded.py", 60, "MUT114", "change_either"));
     expected.push(d("pkg/shallow_positions.py", 37, "MUT114", "change_either"));
@@ -973,6 +969,91 @@ fn mut114_a_wrapper_reading_a_position_of_either_value_keeps_both() {
         ],
         "{diags:#?}"
     );
+}
+
+/// A wrapper whose exits are behind tests of its parameters: a call whose constant arguments
+/// (by keyword, by position, or through a wrapper that hands its own parameter on) decide those
+/// tests does not read what the exits it rules out return. A default, a constant that takes the
+/// cached exit, and an argument heki cannot evaluate keep every exit it may take.
+const CONSTANT_EXITS: &str = r#"from functools import lru_cache
+
+
+@lru_cache
+def configs(key, *, down):
+    return {1: [key]}
+
+
+def bundle(key, *, return_down=False):
+    up = configs(key, down=False)
+    down = dict(configs(key, down=True))
+    if return_down:
+        return (up, (down, None))
+    return up
+
+
+def bundle_pos(key, return_down=False):
+    up = configs(key, down=False)
+    down = dict(configs(key, down=True))
+    if return_down:
+        return (up, (down, None))
+    return up
+
+
+def bundle_given(key, given=None):
+    up = configs(key, down=False)
+    if given is None:
+        return up
+    return (up, (dict(given), None))
+
+
+def forward(key, flag=False):
+    return bundle(key, return_down=flag)
+
+
+def cached_or_new(key, fresh=False):
+    if fresh:
+        return {}
+    return configs(key, down=False)
+
+
+def ruled_out(key):
+    bundle(key, return_down=True)[1][0].pop()
+    bundle_pos(key, True)[1][0].pop()
+    forward(key, True)[1][0].pop()
+    forward(key, flag=True)[1][0].pop()
+    bundle_given(key, ())[1][0].pop()
+    cached_or_new(key, True).clear()
+
+
+def kept(key, flag):
+    bundle(key)[1][0].pop()  # MUT114
+    bundle(key, return_down=False)[1][0].pop()  # MUT114
+    forward(key)[1][0].pop()  # MUT114
+    bundle_given(key)[1][0].pop()  # MUT114
+    bundle(key, return_down=flag)[1][0].pop()  # MUT114
+    bundle(key, return_down=True)[0].pop(1)  # MUT114
+    cached_or_new(key).clear()  # MUT114
+"#;
+
+#[test]
+fn mut114_a_constant_argument_rules_out_the_exits_it_does_not_take() {
+    let p = Project::new("mut114_constant_exits");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/exits.py", CONSTANT_EXITS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    let lines: Vec<u64> = (CONSTANT_EXITS.lines().zip(1..))
+        .filter(|(line, _)| line.ends_with("# MUT114"))
+        .map(|(_, n)| n)
+        .collect();
+    let mut reported: Vec<u64> = (diags.iter())
+        .map(|x| x["line"].as_u64().unwrap())
+        .collect();
+    reported.sort_unstable();
+    assert_eq!(reported, lines, "{diags:#?}");
+    for diag in &diags {
+        assert_eq!(diag["target"], "pkg.exits.configs", "{diag:#?}");
+    }
 }
 
 /// A value that two returned tuples may be: when each has positions, a read at a position reaches
@@ -2677,6 +2758,76 @@ fn mut202_a_constant_slice_reads_the_positions_it_holds() {
             "uses_called_from_end",
             "uses_computed_bound",
             "uses_slice_of_slice"
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A function returning a declared producer's value on one exit only: a call whose constant
+/// argument takes another exit gets no shared value; a default, a constant taking that exit, or
+/// an argument heki cannot evaluate does.
+const FLAT_EXITS: &str = r#"from lib import flat
+
+
+def pick(fresh=False):
+    if fresh:
+        return []
+    return flat()
+
+
+def pick_pair(fresh):
+    shared = flat()
+    if fresh:
+        return ([], None)
+    return (shared, None)
+
+
+def pick_given(given=None):
+    if given is None:
+        return flat()
+    return list(given)
+
+
+def uses_fresh():
+    pick(True).append(1)
+    pick_pair(True)[0].append(1)
+    pick_given(()).append(1)
+
+
+def uses_default():
+    pick().append(1)
+
+
+def uses_pair_false():
+    pick_pair(False)[0].append(1)
+
+
+def uses_given_default():
+    pick_given().append(1)
+
+
+def uses_unknown(fresh):
+    pick(fresh).append(1)
+"#;
+
+#[test]
+fn mut202_a_constant_argument_rules_out_the_exits_it_does_not_take() {
+    let p = Project::new("mut202_constant_exits");
+    p.write("pyproject.toml", FLAT_CONFIG)
+        .write("lib.py", FLAT_LIB)
+        .write("exits.py", FLAT_EXITS);
+    let diags = diagnostics(&p, &["--select", "MUT202"]);
+    let reported: Vec<&str> = diags
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            "uses_default",
+            "uses_pair_false",
+            "uses_given_default",
+            "uses_unknown"
         ],
         "{diags:#?}"
     );

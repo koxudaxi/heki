@@ -547,6 +547,11 @@ const FIELDS_USER: &str = "from pkg.fields import fields\n\n\ndef extended(name)
 const PAIR: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, dict(**configs(-key))\n    return up\n";
 const PAIR_SHARED: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if both:\n        return up, configs(-key)\n    return up\n";
 const PAIR_USER: &str = "from pkg.pair import bundle\n\n\ndef use(key):\n    _, down = bundle(key, True)\n    down.pop(key)\n";
+// `MUT114` by the exit a constant argument takes: the wrapper's tuple exit, then its cached exit,
+// is behind the test the call's `True` passes.
+const PAIR_FLIPPED: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef configs(key):\n    return {key: {\"flag\": 1}}\n\n\ndef bundle(key, both):\n    up = configs(key)\n    if not both:\n        return up, dict(**configs(-key))\n    return up\n";
+const PAIR_PICKED: &str =
+    "from pkg.pair import bundle\n\n\ndef pick(key):\n    bundle(key, True)[1].pop(key)\n";
 // `MUT114` at a position counted from the end: the tuple a function in another module returns
 // grows by one element, so the caller's `[-2]` reads a fresh value instead of the cached one.
 const ENDS: &str =
@@ -563,7 +568,7 @@ const ENDS_SLICED: &str = "from pkg.ends import ends\n\n\ndef last_two_first(key
 const MEMO_STORE: &str = "class Store:\n    def __init__(self):\n        self._cache = {}\n\n    def entry(self, key) -> dict:\n        if key not in self._cache:\n            self._cache[key] = {\"key\": key}\n        return self._cache[key]\n";
 const MEMO_STORE_COPYING: &str = "import copy\n\n\nclass Store:\n    def __init__(self):\n        self._cache = {}\n\n    def entry(self, key) -> dict:\n        if key not in self._cache:\n            self._cache[key] = {\"key\": key}\n        return copy.deepcopy(self._cache[key])\n";
 const MEMO_USER: &str = "from pkg.memo_store import Store\n\n\ndef label(s: Store, key):\n    s.entry(key)[\"label\"] = 1\n";
-const TAGGER: &str = "from pkg.catalog import Catalog\nfrom pkg.lookup import find\n\n\ndef tag(c: Catalog):\n    find(c, \"k\")[\"tag\"] = 1\n";
+const TAGGER: &str = "from pkg.catalog import Catalog\nfrom pkg.lookup import find\n\n\ndef tag(c: Catalog, key):\n    find(c, key)[\"tag\"] = 1\n";
 const NODES: &str = "class Node:\n    def __init__(self):\n        self.kids = []\n\n\nclass Index:\n    def refresh(self):\n        self.stale = False\n\n\ndef attach(node: Node, kid):\n    node.kids.append(kid)\n";
 // A class an `invalidation` target names by its module (`pkg.dials:*.level`): written in
 // another module directly and through an untyped helper of a third.
@@ -1503,6 +1508,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/tagger.py", TAGGER),
         ("pkg/pair.py", PAIR),
         ("pkg/pair_user.py", PAIR_USER),
+        ("pkg/pair_picked.py", PAIR_PICKED),
         ("pkg/ends.py", ENDS_LONGER),
         ("pkg/ends_user.py", ENDS_USER),
         ("pkg/ends_sliced.py", ENDS_SLICED),
@@ -7833,6 +7839,16 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             vec![save("pkg/pair.py", PAIR)],
         )
         .absent(&[("pkg/pair_user.py", "MUT114")]),
+        Step::new(
+            "the wrapper's cached exit moves behind the test a constant argument passes",
+            vec![save("pkg/pair.py", PAIR_FLIPPED)],
+        )
+        .present(&[("pkg/pair_picked.py", "MUT114")]),
+        Step::new(
+            "the cached exit moves back behind the test the argument fails",
+            vec![save("pkg/pair.py", PAIR)],
+        )
+        .absent(&[("pkg/pair_picked.py", "MUT114")]),
         Step::new(
             "a tuple in another module loses its last element, so `[-2]` reads the cached value",
             vec![save("pkg/ends.py", ENDS)],

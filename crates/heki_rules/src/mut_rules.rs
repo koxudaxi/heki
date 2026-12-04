@@ -5018,6 +5018,9 @@ struct TupleOrigin<'a> {
     items: &'a ReturnedItems,
     at: ItemPath,
     call: std::rc::Rc<CallHop>,
+    /// The call site and how it binds the callee: what the callee returns only under tests its
+    /// arguments decide against is not read ([`ProtectedReturn::at_site`]).
+    bound: Option<(&'a CallSite, &'a BoundCallee)>,
 }
 
 impl PartialEq for TupleOrigin<'_> {
@@ -5460,12 +5463,24 @@ impl<'a> Mut202Fn<'a> {
                 let declared = || self.returns.producers.protecting(&fqn, &k.qualname);
                 let summary = self.cx.index.summary(k);
                 let (r, _) = readonly::call_result(summary, &fqn, declared);
-                Ro::returned(&self.call_hop(k, span), &r?)
+                let r = r?.at_site(self.bound_at(k, span))?;
+                Ro::returned(&self.call_hop(k, span), &r)
             }),
             Callee::External(sym) => (self.returns.producers.protecting(sym, sym))
                 .and_then(|c| Ro::produced(sym.clone(), c, vec![])),
             Callee::TooMany(_) | Callee::Unresolved => None,
         }
+    }
+
+    /// The call site at `span` and how it binds the project function `callee`, when the
+    /// summaries resolved the call to it.
+    fn bound_at(&self, callee: &FuncKey, span: Span) -> Option<(&'a CallSite, &'a BoundCallee)> {
+        (self.sites.at(span).iter())
+            .filter(|s| s.role == SiteRole::Call && s.runner == heki_effect::Runner::Caller)
+            .find_map(|&s| {
+                let bc = s.project_callees().iter().find(|bc| &bc.callee == callee)?;
+                Some((s, bc))
+            })
     }
 
     fn call_hop(&self, callee: &FuncKey, span: Span) -> CallHop {
@@ -5494,6 +5509,7 @@ impl<'a> Mut202Fn<'a> {
                     items,
                     at: ItemPath::ROOT,
                     call,
+                    bound: self.bound_at(k, span),
                 });
             }
         }
@@ -5615,7 +5631,7 @@ impl<'a> Mut202Fn<'a> {
         (tuples.of.iter())
             .filter_map(|o| {
                 let fact = o.items.at(o.items.position(o.at, index)?)?;
-                Ro::returned(&o.call, fact)
+                Ro::returned(&o.call, &fact.at_site(o.bound)?)
             })
             .reduce(|a, b| a.join(&b))
     }

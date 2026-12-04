@@ -42,7 +42,7 @@ use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, ArgValue, AttrKeyPath, BoundCallee, CallHop,
     CallSite, CallTarget, CallTests, CellChange, ComputedRead, Construction, ContainerParams,
-    ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, FileSummary, FuncKey,
+    ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests, FileSummary, FuncKey,
     GuardSubject, HandedBy, HandedOn, HandedState, HeldClasses, Implementers, InputGuard, Items,
     KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec, NewArg, NewCond, NewFrom, NewKind,
     OnEveryReturn, OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls, ReadKind,
@@ -982,6 +982,8 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     if let Some(o) = other.returned_items {
         into.returned_items.get_or_insert_default().join(&o);
     }
+    // The call sites of both definitions count their exits apart: no exit's tests are known.
+    into.exit_tests = None;
     // A must-fact: a new object only when both definitions return one.
     into.returns_new = match (std::mem::take(&mut into.returns_new), other.returns_new) {
         (
@@ -1359,6 +1361,12 @@ struct Extractor<'a> {
     /// Call results and attribute reads the function may return, with the step from each to the
     /// returned value (`MUT202` return flow).
     returned: FxHashMap<VarId, ReturnStep>,
+    /// The exits through which each value of `returned` is returned ([`readonly::Returned::step_exits`]).
+    returned_exits: FxHashMap<VarId, u64>,
+    /// The block of each exit returning a value, by its bit ([`readonly::Returned::exits`]).
+    exit_blocks: Vec<BlockId>,
+    /// The bits of every exit returning a value.
+    all_exits: u64,
     /// The flows of the values the returned value holds or reads at a position
     /// ([`readonly::Returned::flows`]).
     returned_flows: FxHashMap<VarId, Vec<ItemFlow>>,
@@ -1923,6 +1931,9 @@ impl<'a> Extractor<'a> {
             lambdas: OnceCell::new(),
             contracts,
             returned: FxHashMap::default(),
+            returned_exits: FxHashMap::default(),
+            exit_blocks: Vec::new(),
+            all_exits: 0,
             returned_flows: FxHashMap::default(),
             returned_tuples: ReturnedItems::default(),
             pos: (BlockId(0), 0),
@@ -2007,6 +2018,9 @@ impl<'a> Extractor<'a> {
             class_of,
         );
         ex.returned = returned.steps;
+        ex.returned_exits = returned.step_exits;
+        ex.exit_blocks = returned.exits;
+        ex.all_exits = returned.all_exits;
         ex.returned_flows = returned.flows;
         ex.returned_tuples = returned.tuples;
         ex.find_hand_memo();
@@ -4015,6 +4029,7 @@ impl<'a> Extractor<'a> {
             self.summary.hashed_whole_self_attrs = (!hashed.is_empty()).then(|| Box::new(hashed));
         }
         self.keep_returned_tuples();
+        self.keep_exit_tests();
         self.summary.refresh_typed_field_writes(self.key);
         if let Some(state) = &mut self.summary.shared_state {
             Arc::make_mut(state).normalize();
@@ -9843,8 +9858,7 @@ impl<'a> Extractor<'a> {
                     returned_flows: if constructor || call.per_item.is_some() {
                         None
                     } else {
-                        (call.dst.and_then(|d| self.returned_flows.get(&d)))
-                            .map(|flows| Box::new(flows.clone()))
+                        (call.dst.and_then(|d| self.returned_result_flows(d))).map(Box::new)
                     },
                     // The instruction's completeness is its own call's (`Self::targets_complete`):
                     // the getters a call of a property's value runs, as a read of the property,
@@ -12201,14 +12215,65 @@ impl<'a> Extractor<'a> {
     ) {
         let chain = vec![Arc::new(self.hop(producer.clone(), span))];
         let produced = ProtectedReturn::declared(producer, produced, chain);
+        let exit_tests = self.exit_tests();
+        let at_exits = |r: &ProtectedReturn, exits: u64| {
+            let at = CallTests::default();
+            r.at_call(|when| guards::returned_given(when, &at, exit_tests.as_ref(), exits))
+        };
         let s = &mut self.summary;
         if let Some(flows) = self.returned_flows.get(&var) {
             for flow in flows {
                 let (root, items) = (&mut s.returns_protected, &mut s.returned_items);
-                readonly::returned_into(root, items, Some(&produced), None, *flow, &Clone::clone);
+                let at_exits = |r: &ProtectedReturn| at_exits(r, flow.exits);
+                readonly::returned_into(root, items, Some(&produced), None, *flow, &at_exits);
             }
-        } else if let Some(step) = self.returned.get(&var) {
-            ProtectedReturn::add(&mut s.returns_protected, produced, *step);
+        } else {
+            // The callers ask only about a value the function may return (`may_return`). No
+            // argument is known here, so no exit is ruled out: `at_exits` keeps the value.
+            let exits = self.returned_exits.get(&var).copied().unwrap_or(0);
+            let kept = (self.returned.get(&var)).zip(at_exits(&produced, exits));
+            (kept.into_iter())
+                .for_each(|(step, p)| ProtectedReturn::add(&mut s.returns_protected, p, *step));
+        }
+    }
+
+    /// [`CallSite::returned_flows`] of a call whose result is `var`: its flows at positions, else
+    /// the whole value through the exits it reaches when it reaches only some, so that a caller
+    /// joins what the callee returns under the tests of those exits.
+    fn returned_result_flows(&self, var: VarId) -> Option<Vec<ItemFlow>> {
+        if let Some(flows) = self.returned_flows.get(&var) {
+            return Some(flows.clone());
+        }
+        let step = *self.returned.get(&var)?;
+        let exits = self.returned_exits.get(&var).copied()?;
+        (exits != self.all_exits).then_some(vec![ItemFlow {
+            read: readonly::Projection::NONE,
+            into: readonly::ItemPath::ROOT,
+            step,
+            exits,
+        }])
+    }
+
+    /// The tests of the function's inputs holding at each exit returning a value, when one is
+    /// behind any ([`EffectSummary::exit_tests`]).
+    fn exit_tests(&self) -> Option<ExitTests> {
+        let cx = self.guard_inputs();
+        let tests: Vec<Vec<InputGuard>> = (self.exit_blocks.iter())
+            .map(|b| self.guards.facts_at(&cx, *b))
+            .collect();
+        tests
+            .iter()
+            .any(|t| !t.is_empty())
+            .then_some(ExitTests(tests))
+    }
+
+    /// Keep [`Self::exit_tests`] when the function may return a call's result, for its summary
+    /// to join what the callee returns under the tests of the exits returning it.
+    fn keep_exit_tests(&mut self) {
+        let returns_results =
+            (self.sites.iter()).any(|s| s.returned.is_some() || s.returned_flows.is_some());
+        if returns_results {
+            self.summary.exit_tests = self.exit_tests().map(Box::new);
         }
     }
 

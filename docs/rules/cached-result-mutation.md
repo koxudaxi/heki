@@ -82,8 +82,11 @@ returns hold at `[1][0]`, while `bundle(k)[1][0]` also reads an item of what `bu
 where it hands out no such tuple, such as a cached dict. `bundle(k)[-1]` counts from the end of
 tuples of one length, an item of a constant slice (`bundle(k)[-2:][0]`) is the element at a
 position the slice holds for that length, and `pair[i]` with an index computed at run time may be
-any element of a tuple the function builds), a change made by a helper the value is
-passed to, a function that returns its cached value on some paths only, a memo function that
+any element of a tuple the function builds, and a call whose constant arguments decide the tests
+of parameters that a return is behind, such as `bundle(k, return_down=True)` past
+`if return_down: return (up, (down, None))`, reads nothing of the returns they rule out), a change
+made by a helper the value is passed to, a function that returns its cached value on some paths
+only, a memo function that
 returns on some path a value the memo may not hold or changes the container between its store
 or read and the return, a memo that is not known to be a builtin `dict` or whose function has no
 return annotation naming the kind, and a call that may run a function heki does not see, such as

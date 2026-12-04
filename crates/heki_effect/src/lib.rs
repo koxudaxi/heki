@@ -886,6 +886,30 @@ impl MayGiven {
     }
 }
 
+/// The tests of a function's inputs holding at each exit that returns a value, by exit: the exits
+/// a returned value reaches are the bits of [`readonly::ItemFlow::exits`], the last bit standing
+/// for every exit past the others, whose tests are not kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ExitTests(pub Vec<Vec<InputGuard>>);
+
+impl ExitTests {
+    /// The exits [`ExitTests`] keeps tests of, at most: the bit after them stands for the rest.
+    pub const MAX_EXITS: usize = 63;
+
+    /// The tests holding at each exit of `exits` (bits; none set: an exit not known), one empty
+    /// list for an exit whose tests are not kept.
+    pub fn of(&self, exits: u64) -> Vec<&[InputGuard]> {
+        if exits == 0 {
+            return vec![&[]];
+        }
+        (0..64)
+            .filter(|i| exits & 1 << i != 0)
+            .map(|i| self.0.get(i).map_or(&[][..], Vec::as_slice))
+            .collect()
+    }
+}
+
 /// A project function whose result an object is, at one call of it ([`CondParts::returns`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct NewFrom {
@@ -1542,6 +1566,12 @@ pub struct EffectSummary {
     /// other exits). Boxed: few functions have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returned_items: Option<Box<readonly::ReturnedItems>>,
+    /// The tests of the function's inputs holding at each of its exits, when one is behind such a
+    /// test and the function may return a producer's value or a call's result: it returns them
+    /// only under the tests of the exits they reach ([`readonly::ReturnOrigin::when`], `MUT114` /
+    /// `MUT202` return flow). Never propagated. Boxed: few functions have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_tests: Option<Box<ExitTests>>,
     /// `invalidation` contracts (bits) whose invalidators every normal path of the function
     /// reaches, directly or through calls (`MUT208`; propagated).
     pub must_invalidate: u64,
