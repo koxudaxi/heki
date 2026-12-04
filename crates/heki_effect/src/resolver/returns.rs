@@ -15,7 +15,7 @@ use super::{
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
-use crate::types::{Args, Elem};
+use crate::types::{Args, Elem, Excluded};
 use crate::{ConstClass, FuncKey, ModuleInput};
 use heki_ir::walk::{Answer, Budget, FnShape};
 use heki_ir::{
@@ -422,7 +422,8 @@ impl TypeCtx<'_> {
             return None;
         }
         let project = self.project;
-        let callee = project.method_targets(class, method, false, self.kb, self.asker());
+        let callee =
+            project.method_targets(class, method, false, Excluded::NONE, self.kb, self.asker());
         let Callee::Project(keys, _) = &callee else {
             return None;
         };
@@ -430,7 +431,14 @@ impl TypeCtx<'_> {
             .map(|k| project.function_decl(k))
             .collect::<Option<_>>()?;
         // Built once for every reader of the declarations: asks as production code.
-        if !project.instance_targets_complete(class, method, &callee, self.kb, Asker::Production) {
+        if !project.instance_targets_complete(
+            class,
+            method,
+            Excluded::NONE,
+            &callee,
+            self.kb,
+            Asker::Production,
+        ) {
             return None;
         }
         let mut each: Vec<Ty> = Vec::with_capacity(decls.len());

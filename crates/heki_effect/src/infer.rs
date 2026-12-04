@@ -33,11 +33,13 @@ use crate::ownership::CASTS;
 use crate::partial::Partial;
 use crate::resolver::stores::Read;
 use crate::resolver::{
-    self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, LocalNames, ProjectDecls, TypeCtx,
-    Val,
+    self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames,
+    ProjectDecls, TypeCtx, Val,
 };
 use crate::stub_types::{self, Index, Overloads};
-use crate::types::{Added, Args, Change, Container, Elem, Held, HeldKeywords, Obj, Operands, Ty};
+use crate::types::{
+    Added, Args, Change, Container, Elem, Excluded, Held, HeldKeywords, Obj, Operands, Ty,
+};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
 use heki_ir::{
@@ -439,7 +441,7 @@ impl Inferred {
                     let v = VarId(i);
                     match t.val()? {
                         Val::Inst(class, _) if self.exact.contains(&v) => {
-                            Some((v, Val::Inst(class, true)))
+                            Some((v, Val::Inst(class, InstReach::Exact)))
                         }
                         val => Some((v, val)),
                     }
@@ -2584,7 +2586,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`, `None` when
     /// the test narrows nothing: true keeps the instances of those classes among what it may be
     /// (or is an instance of them); false drops them unless a class has a custom metaclass, and
-    /// a value that was only instances of them is of unknown class ([`Narrowed`]).
+    /// a value that was only instances of them is of unknown class ([`Narrowed`]). An instance
+    /// false keeps excludes the tested project subclasses of its class ([`Obj::excluded`]).
     fn narrow(&self, t: Option<&Ty>, classes: &[String], truth: bool) -> Option<Option<Ty>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let is_a = |c: &str| {
@@ -2600,6 +2603,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     class: c.clone(),
                     args: Args::None,
                     unlocked: false,
+                    excluded: Default::default(),
                 }))
             } else {
                 Ty::of_part(kept, members)
@@ -2614,15 +2618,26 @@ impl<'e, 'a> Engine<'e, 'a> {
             let kept: Vec<Obj> = members
                 .iter()
                 .filter(|o| !is_a(&o.class))
-                .cloned()
+                .map(|o| self.excluding(o, classes))
                 .collect();
-            if members.is_empty() || kept.len() == members.len() {
+            if members.is_empty() || kept.as_slice() == members {
                 None
             } else if kept.is_empty() {
                 Some(None)
             } else {
                 Ty::of_part(kept, members).map(Some)
             }
+        }
+    }
+
+    /// The instance `o` once it is known to be an instance of none of `classes`: it excludes the
+    /// project subclasses of its class among them.
+    fn excluding(&self, o: &Obj, classes: &[String]) -> Obj {
+        let project = self.cx.project;
+        let subclasses = classes.iter().filter(|k| project.is_subclass(k, &o.class));
+        Obj {
+            excluded: o.excluded.adding(subclasses.cloned()),
+            ..o.clone()
         }
     }
 
@@ -2665,9 +2680,8 @@ impl<'e, 'a> Engine<'e, 'a> {
         if cx.project.member_rebound(&o.class, name, false, cx.asker()) {
             return None;
         }
-        let targets = cx
-            .project
-            .method_targets(&o.class, name, false, cx.kb, cx.asker());
+        let targets =
+            (cx.project).method_targets(&o.class, name, false, &o.excluded, cx.kb, cx.asker());
         cx.callee_result(&targets, |_, _| None).or_else(|| {
             let Callee::External(symbol) = &targets else {
                 return None;
@@ -3353,6 +3367,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         class: o.class.clone(),
                         args: Args::None,
                         unlocked: o.unlocked,
+                        excluded: Default::default(),
                     })
                 });
                 Some(Elem::Of(classes?))
@@ -3909,9 +3924,9 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `o`'s class.
     fn defines_in_place(&self, o: &Obj, op: BinOpKind) -> bool {
         let cx = self.cx;
+        let method = op.in_place_method();
         let targets =
-            cx.project
-                .method_targets(&o.class, op.in_place_method(), false, cx.kb, cx.asker());
+            (cx.project).method_targets(&o.class, method, false, &o.excluded, cx.kb, cx.asker());
         matches!(targets, Callee::Project(..) | Callee::TooMany(_))
     }
 
@@ -3934,6 +3949,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             &o.class,
             method,
             false,
+            &o.excluded,
             cx.kb,
             cx.asker(),
         ) {
@@ -4076,9 +4092,12 @@ impl<'e, 'a> Engine<'e, 'a> {
         {
             return Some(result);
         }
-        let callee = cx
-            .project
-            .method_targets(class, method, skip_self, cx.kb, cx.asker());
+        let excluded = match recv {
+            Ty::Inst(o) => &o.excluded,
+            _ => Excluded::NONE,
+        };
+        let callee =
+            (cx.project).method_targets(class, method, skip_self, excluded, cx.kb, cx.asker());
         let entry = match &callee {
             Callee::External(symbol) => cx.catalog(symbol),
             _ => None,

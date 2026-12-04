@@ -671,6 +671,177 @@ fn the_false_branch_of_a_test_of_every_declared_class_leaves_the_class_unknown()
     );
 }
 
+const SUBCLASS_SERVICES: &str = r#"import time
+
+import requests
+
+
+class Base:
+    def fetch(self) -> None:
+        pass
+
+
+class Sub(Base):
+    def fetch(self) -> None:
+        requests.get("https://example.com")
+
+
+class SubSub(Sub):
+    def fetch(self) -> None:
+        requests.get("https://example.com")
+
+
+class Sibling(Base):
+    def fetch(self) -> None:
+        time.sleep(1)
+
+
+class Both(Sibling, Sub):
+    def fetch(self) -> None:
+        requests.get("https://example.com")
+
+
+class Unrelated:
+    def fetch(self) -> None:
+        pass
+
+
+class Meta(type):
+    def __instancecheck__(cls, instance: object) -> bool:
+        return type(instance) is cls
+
+
+class Plain:
+    def fetch(self) -> None:
+        pass
+
+
+class Guarded(Plain, metaclass=Meta):
+    def fetch(self) -> None:
+        requests.get("https://example.com")
+"#;
+
+const SUBCLASS_TESTED: &str = r#"from pkg.services import Base, Guarded, Plain, Sibling, Sub, Unrelated
+
+
+async def excluded(b: Base) -> None:
+    if isinstance(b, Sub):
+        return
+    b.fetch()
+
+
+async def negated(b: Base) -> None:
+    if not isinstance(b, Sub):
+        b.fetch()
+
+
+async def every_override_tested(b: Base) -> None:
+    if isinstance(b, (Sub, Sibling)):
+        return
+    b.fetch()
+
+
+async def true_branch(b: Base) -> None:
+    if isinstance(b, Sub):
+        b.fetch()
+
+
+async def joined(b: Base) -> None:
+    if not isinstance(b, Sub):
+        print("not a Sub")
+    b.fetch()
+
+
+async def excluded_on_both_paths(b: Base, flag: bool) -> None:
+    if isinstance(b, Sub):
+        return
+    if flag:
+        print("flagged")
+    b.fetch()
+
+
+async def stored_after(b: Base, other: Base) -> None:
+    if isinstance(b, Sub):
+        return
+    b = other
+    b.fetch()
+
+
+async def exact_instance() -> None:
+    b = Base()
+    if isinstance(b, Sub):
+        return
+    b.fetch()
+
+
+async def custom_instancecheck(p: Plain) -> None:
+    if isinstance(p, Guarded):
+        return
+    p.fetch()
+
+
+async def union_member(b: Base | Unrelated) -> None:
+    if isinstance(b, Sub):
+        return
+    b.fetch()
+
+
+class Holder:
+    def __init__(self, svc: Base) -> None:
+        self.svc = svc
+
+    async def attribute(self) -> None:
+        if isinstance(self.svc, Sub):
+            return
+        self.svc.fetch()
+"#;
+
+/// The false branch of a test of a subclass of the declared class rules out that subclass and
+/// every class deriving from it (`SubSub`, and `Both` through its second base): a call through
+/// the value runs none of their overrides, and a sibling's override still runs. Where a path
+/// that does not rule the subclass out joins, its override is back, and so after a store. A
+/// metaclass's `__instancecheck__` may reject a subclass, so a failed test of a class with one
+/// rules nothing out. A union keeps its members' overrides.
+#[test]
+fn the_false_branch_of_a_test_of_a_subclass_rules_out_its_overrides() {
+    let p = Project::new("isinstance_subclass_false_branch");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/services.py", SUBCLASS_SERVICES)
+        .write("pkg/tested.py", SUBCLASS_TESTED);
+    let mut found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["path"] == "pkg/tested.py" && d["rule_code"] == "EFF101")
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            let calls: Vec<_> = ["requests.get", "time.sleep"]
+                .into_iter()
+                .filter(|c| message.contains(&format!("`{c}`")))
+                .collect();
+            (d["line"].as_u64().unwrap(), calls)
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    assert_eq!(
+        found,
+        [
+            (7, vec!["time.sleep"]),
+            (12, vec!["time.sleep"]),
+            (23, vec!["requests.get"]),
+            (29, vec!["requests.get"]),
+            (29, vec!["time.sleep"]),
+            (37, vec!["time.sleep"]),
+            (44, vec!["requests.get"]),
+            (44, vec!["time.sleep"]),
+            (57, vec!["requests.get"]),
+            (63, vec!["requests.get"]),
+            (63, vec!["time.sleep"]),
+            (73, vec!["time.sleep"]),
+        ]
+    );
+}
+
 const SELF_ATTRIBUTES: &str = r#"import asyncio
 
 from pkg.services import Guarded, Other, Svc

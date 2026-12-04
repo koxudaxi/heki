@@ -212,6 +212,61 @@ pub struct Obj {
     /// holds another version of the package.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unlocked: bool,
+    /// Project subclasses of the class the instance is known not to be an instance of.
+    #[serde(default, skip_serializing_if = "Excluded::is_empty")]
+    pub excluded: Excluded,
+}
+
+/// Most classes an [`Excluded`] keeps: as many as a call follows through a class hierarchy
+/// (`resolver::CHA_CANDIDATE_LIMIT`). A test ruling out more keeps the ones it has, so a call
+/// on the value follows the overrides of the rest.
+pub(crate) const MAX_EXCLUDED: usize = crate::resolver::CHA_CANDIDATE_LIMIT;
+
+/// The project subclasses of an instance's class that a failed `isinstance` test ruled out
+/// (sorted, one entry per class): a call on the instance runs no override they or their
+/// subclasses define. One pointer wide, since nearly every instance excludes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Excluded(Option<Arc<Box<[String]>>>);
+
+impl Excluded {
+    /// Excludes no class.
+    pub(crate) const EMPTY: Excluded = Excluded(None);
+    pub(crate) const NONE: &'static Excluded = &Excluded::EMPTY;
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// The classes ruled out.
+    pub(crate) fn ruled_out(&self) -> &[String] {
+        self.0.as_deref().map_or(&[], |classes| classes)
+    }
+
+    /// These classes and `more`, up to [`MAX_EXCLUDED`].
+    pub(crate) fn adding(&self, more: impl IntoIterator<Item = String>) -> Excluded {
+        let mut classes: Vec<String> = self.ruled_out().to_vec();
+        for class in more {
+            if classes.len() < MAX_EXCLUDED && !classes.contains(&class) {
+                classes.push(class);
+            }
+        }
+        Excluded::from_classes(classes)
+    }
+
+    /// The classes both rule out: what a value of either is known not to be.
+    pub(crate) fn shared_with(&self, other: &Excluded) -> Excluded {
+        if self == other {
+            return self.clone();
+        }
+        let both = (self.ruled_out().iter()).filter(|c| other.ruled_out().contains(c));
+        Excluded::from_classes(both.cloned().collect())
+    }
+
+    fn from_classes(mut classes: Vec<String>) -> Excluded {
+        classes.sort();
+        classes.dedup();
+        Excluded((!classes.is_empty()).then(|| Arc::new(classes.into_boxed_slice())))
+    }
 }
 
 /// The tracked type arguments of an instance.
@@ -445,6 +500,7 @@ impl Ty {
             class: class.into(),
             args: Args::None,
             unlocked: false,
+            excluded: Excluded::default(),
         })
     }
 
@@ -454,6 +510,7 @@ impl Ty {
             class: class.to_owned(),
             args: args.within_depth(),
             unlocked: false,
+            excluded: Excluded::default(),
         })
     }
 
@@ -506,6 +563,7 @@ impl Ty {
                 class: o.class.clone(),
                 args: o.args.map_elems(|t| Some(t.unlocked())),
                 unlocked: true,
+                excluded: o.excluded.clone(),
             })
         })
         .unwrap_or_else(|| self.clone())
@@ -545,6 +603,7 @@ impl Ty {
                 Ok(i) => {
                     out[i].args = out[i].args.join(&o.args);
                     out[i].unlocked |= o.unlocked;
+                    out[i].excluded = out[i].excluded.shared_with(&o.excluded);
                 }
                 Err(i) => out.insert(i, o),
             }
@@ -583,6 +642,7 @@ impl Ty {
                     other => other.clone(),
                 },
                 unlocked: o.unlocked,
+                excluded: Excluded::default(),
             })
         })
         .unwrap_or_else(|| self.clone())
@@ -612,6 +672,7 @@ impl Ty {
                 class: o.class.clone(),
                 args: Args::None,
                 unlocked: o.unlocked,
+                excluded: o.excluded.clone(),
             })
         })
         .unwrap_or_else(|| self.clone())
@@ -635,6 +696,7 @@ impl Ty {
                 class: o.class.clone(),
                 args: args.within_depth(),
                 unlocked: o.unlocked,
+                excluded: o.excluded.clone(),
             })
         })
         .unwrap_or_else(|| self.clone())
@@ -650,6 +712,7 @@ impl Ty {
                     class: o.class.clone(),
                     args: o.args.map_elems(|t| t.bind_self(recv)),
                     unlocked: o.unlocked,
+                    excluded: Excluded::default(),
                 })
             }),
         }
@@ -668,6 +731,7 @@ impl Ty {
                 class: a.class.clone(),
                 args: a.args.join(&b.args),
                 unlocked: a.unlocked || b.unlocked,
+                excluded: a.excluded.shared_with(&b.excluded),
             })),
             (Ty::Ref(_) | Ty::OneOf(_), Ty::Ref(_) | Ty::OneOf(_)) => {
                 Ty::one_of(self.named().iter().chain(other.named()).cloned())
@@ -1352,6 +1416,7 @@ mod tests {
                 class: "builtins.tuple".into(),
                 args: Args::Tuple(Vec::new()),
                 unlocked: false,
+                excluded: Excluded::default(),
             })
         );
         assert_eq!(Ty::Super("m.C".into()).obj(), None);

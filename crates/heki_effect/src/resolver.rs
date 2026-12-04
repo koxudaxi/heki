@@ -20,7 +20,7 @@ use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
 use crate::patches;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
-use crate::types::{Added, Args, Elem, Held, HeldKeywords, Ty, generic, typing_generic};
+use crate::types::{Added, Args, Elem, Excluded, Held, HeldKeywords, Ty, generic, typing_generic};
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
 use heki_env::HekiConfig;
@@ -3860,7 +3860,7 @@ pub struct ProjectDecls {
     constructed_values: KeptAnswers<(String, String), Option<fields::ConstructedValue>>,
     /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
     /// with the indexes.
-    overriding: KeptAnswers<(String, String, Asker), Arc<[FuncKey]>>,
+    overriding: KeptAnswers<(String, String, Asker, Excluded), Arc<[FuncKey]>>,
     /// The answers of [`Self::first_definition`] so far, by how the MRO chases bases, class,
     /// name, and whether the class itself is skipped; cleared with the indexes they read
     /// ([`Self::forget_class_reads`]).
@@ -7954,6 +7954,7 @@ impl ProjectDecls {
             class: format!("builtins.{}", k.name()),
             args: Args::None,
             unlocked: false,
+            excluded: Default::default(),
         };
         keeps_bound_values
             .then(|| Ty::of_members(kinds.iter().map(instance)))
@@ -8283,6 +8284,7 @@ impl ProjectDecls {
                 class,
                 args,
                 unlocked: o.unlocked,
+                excluded: Default::default(),
             })
         };
         let members = ty.members();
@@ -8452,6 +8454,7 @@ impl ProjectDecls {
         overrides: Option<Asker>,
         keep: impl Fn(&FuncKey) -> bool,
     ) -> Vec<FuncKey> {
+        let overrides = overrides.map(|asker| (asker, Excluded::NONE));
         self.definitions_along(Chase::Reexports, class, name, skip_self, overrides, keep)
     }
 
@@ -8462,7 +8465,7 @@ impl ProjectDecls {
         class: &str,
         name: &str,
         skip_self: bool,
-        overrides: Option<Asker>,
+        overrides: Option<(Asker, &Excluded)>,
         keep: impl Fn(&FuncKey) -> bool,
     ) -> Vec<FuncKey> {
         let mut found = Vec::new();
@@ -8471,8 +8474,8 @@ impl ProjectDecls {
         {
             found.push(k);
         }
-        if let Some(asker) = overrides {
-            let overriding = self.overriding_definitions(class, name, asker);
+        if let Some((asker, excluded)) = overrides {
+            let overriding = self.overriding_definitions(class, name, asker, excluded);
             found.extend(overriding.iter().filter(|k| keep(k)).cloned());
         }
         found.sort();
@@ -8481,11 +8484,18 @@ impl ProjectDecls {
     }
 
     /// The definitions of `name` in the project subclasses of the canonical class `class` that
-    /// the code `asker` names may hold ([`Self::direct_subclasses`]), each once. The answer is
-    /// kept for the life of the indexes, as [`Self::class_str_constant`]'s: the call sites of a
-    /// method of a class with many subclasses walk them once.
-    fn overriding_definitions(&self, class: &str, name: &str, asker: Asker) -> Arc<[FuncKey]> {
-        let key = (class.to_owned(), name.to_owned(), asker);
+    /// the code `asker` names may hold ([`Self::direct_subclasses`]), each once, past the classes
+    /// `excluded` rules out ([`Self::rules_out`]). The answer is kept for the life of the indexes,
+    /// as [`Self::class_str_constant`]'s: the call sites of a method of a class with many
+    /// subclasses walk them once.
+    fn overriding_definitions(
+        &self,
+        class: &str,
+        name: &str,
+        asker: Asker,
+        excluded: &Excluded,
+    ) -> Arc<[FuncKey]> {
+        let key = (class.to_owned(), name.to_owned(), asker, excluded.clone());
         self.kept(&self.overriding, key, || {
             let budget = Budget::unmetered(DEFINITIONS_OWNER);
             let mut found = Vec::new();
@@ -8495,16 +8505,25 @@ impl ProjectDecls {
                 [class],
                 |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
                 |c| {
+                    // A subclass of a class ruled out is ruled out too.
+                    if self.rules_out(excluded, c) {
+                        return Visit::<()>::Prune;
+                    }
                     if c != class
                         && let Some(k) = self.own_method(c, name)
                     {
                         found.push(k);
                     }
-                    Visit::<()>::Expand
+                    Visit::Expand
                 },
             );
             found.into()
         })
+    }
+
+    /// Whether the project class `class` is one `excluded` rules out, or derives from one.
+    pub(crate) fn rules_out(&self, excluded: &Excluded, class: &str) -> bool {
+        (excluded.ruled_out().iter()).any(|x| class == x || self.is_subclass(class, x))
     }
 
     /// Where a project class with the MRO `mro` takes `name` from, past the class itself with
@@ -9137,12 +9156,14 @@ impl ProjectDecls {
     /// Resolve `instance_of(class).method(...)`: MRO definition plus overriding project
     /// subclasses (Priority 4 CHA). A method no project class defines is the symbol of the
     /// base outside the project that defines it ([`Self::inherited_external`]), or unresolved.
-    /// The MRO is the one a type checker reads ([`Self::declared_mro`]).
+    /// The MRO is the one a type checker reads ([`Self::declared_mro`]). No override a class
+    /// `excluded` rules out counts ([`Self::rules_out`]).
     pub(crate) fn method_targets(
         &self,
         class: &str,
         method: &str,
         skip_self: bool,
+        excluded: &Excluded,
         kb: &EffectiveEcosystemKb,
         asker: Asker,
     ) -> Callee {
@@ -9151,7 +9172,7 @@ impl ProjectDecls {
             return self.outside(format!("{class}.{method}"));
         }
         // `super()` runs the definition after the class, never a subclass's override.
-        let overrides = (!skip_self).then_some(asker);
+        let overrides = (!skip_self).then_some((asker, excluded));
         let how = Chase::Bases;
         let found = self.definitions_along(how, &class, method, skip_self, overrides, |_| true);
         if found.len() > CHA_CANDIDATE_LIMIT {
@@ -9170,11 +9191,13 @@ impl ProjectDecls {
     /// its project subclasses runs the definition its MRO finds, which must be a target (a
     /// library one only as the call's single target). A protocol is implemented by classes
     /// that do not name it, so its implementations are never complete; neither are more than
-    /// [`DISPATCH_CLASS_LIMIT`] classes. `asker` is the code of the call ([`Asker`]).
+    /// [`DISPATCH_CLASS_LIMIT`] classes. A class `excluded` rules out runs nothing
+    /// ([`Self::rules_out`]). `asker` is the code of the call ([`Asker`]).
     pub(crate) fn instance_targets_complete(
         &self,
         class: &str,
         method: &str,
+        excluded: &Excluded,
         callee: &Callee,
         kb: &EffectiveEcosystemKb,
         asker: Asker,
@@ -9188,6 +9211,9 @@ impl ProjectDecls {
             [class.as_str()],
             |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
             |c| {
+                if self.rules_out(excluded, c) {
+                    return Visit::Prune;
+                }
                 visited += 1;
                 if visited > DISPATCH_CLASS_LIMIT
                     || !self.runs_a_target(c, method, callee, kb, asker)
@@ -13884,9 +13910,8 @@ fn set_flags<'i>(
 pub enum Val {
     /// A named object: module, class, function, or external symbol (by fqn).
     Ref(String),
-    /// An instance of the class `fqn`; `true` when it is exactly that class, never a subclass:
-    /// the function constructs it by calling the class by name (`Inferred::exact`).
-    Inst(String, bool),
+    /// An instance of the class `fqn`, and which classes it may be.
+    Inst(String, InstReach),
     /// A class object that is `fqn` or one of its subclasses ([`Ty::Class`]).
     Class(String),
     /// `super()` inside a method of class `fqn`.
@@ -13897,11 +13922,31 @@ pub enum Val {
     OneOf(Arc<[String]>),
 }
 
+/// The classes an instance ([`Val::Inst`]) may be an instance of.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum InstReach {
+    /// Its class or a project subclass, but none the classes ruled out are or derive from.
+    Subclasses(Excluded),
+    /// Exactly its class, never a subclass: the function constructs it by calling the class by
+    /// name (`Inferred::exact`).
+    Exact,
+}
+
+impl InstReach {
+    /// May be its class or any project subclass.
+    pub(crate) const ANY_SUBCLASS: &'static InstReach = &InstReach::Subclasses(Excluded::EMPTY);
+
+    pub(crate) fn is_exact(&self) -> bool {
+        matches!(self, InstReach::Exact)
+    }
+}
+
 /// A receiver or callee as call resolution sees it, borrowed from a [`Val`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Recv<'v> {
     Ref(&'v str),
-    Inst(&'v str),
+    /// An instance of the class or of a project subclass the classes ruled out do not cover.
+    Inst(&'v str, &'v Excluded),
     /// An instance of exactly the class: a call on it runs what the class's MRO finds, and no
     /// subclass's override.
     Exact(&'v str),
@@ -13919,7 +13964,7 @@ impl Recv<'_> {
     /// heki does not know.
     fn says_nothing(self) -> bool {
         match self {
-            Recv::Inst(class) | Recv::Exact(class) | Recv::Class(class) => {
+            Recv::Inst(class, _) | Recv::Exact(class) | Recv::Class(class) => {
                 of_any_class(class) || is_any_callable(class) || is_any_module(class)
             }
             Recv::Ref(fqn) => is_unbound_name(fqn),
@@ -13967,10 +14012,22 @@ impl Val {
     }
 
     /// Whether the value is an instance of one of the classes of `other`, which is an instance
-    /// too: `other` covers it.
+    /// too, and of none of the subclasses `other` rules out: `other` covers it.
     pub(crate) fn within(&self, other: &Val) -> bool {
         let (own, all) = (Val::instance_classes(self), Val::instance_classes(other));
-        !own.is_empty() && own.iter().all(|c| all.contains(c))
+        // An exact instance is of no subclass.
+        let rules_out = |c: &String| !matches!(self, Val::Inst(_, InstReach::Subclasses(ours)) if !ours.ruled_out().contains(c));
+        !own.is_empty()
+            && own.iter().all(|c| all.contains(c))
+            && other.excluded().iter().all(rules_out)
+    }
+
+    /// The subclasses an instance is known not to be an instance of ([`Excluded`]).
+    fn excluded(&self) -> &[String] {
+        match self {
+            Val::Inst(_, InstReach::Subclasses(excluded)) => excluded.ruled_out(),
+            _ => &[],
+        }
     }
 
     /// The project class the value is the class object of: a class named exactly, or one that
@@ -13986,8 +14043,8 @@ impl Val {
     pub(crate) fn recv(&self) -> Option<Recv<'_>> {
         match self {
             Val::Ref(f) => Some(Recv::Ref(f)),
-            Val::Inst(c, false) => Some(Recv::Inst(c)),
-            Val::Inst(c, true) => Some(Recv::Exact(c)),
+            Val::Inst(c, InstReach::Subclasses(excluded)) => Some(Recv::Inst(c, excluded)),
+            Val::Inst(c, InstReach::Exact) => Some(Recv::Exact(c)),
             Val::Class(c) => Some(Recv::Class(c)),
             Val::Super(c) => Some(Recv::Super(c)),
             Val::Union(_) | Val::OneOf(_) => None,
@@ -14125,7 +14182,10 @@ impl Ty {
         match self {
             Ty::Ref(f) => Some(Val::Ref(f.clone())),
             Ty::Class(c) => Some(Val::Class(c.clone())),
-            Ty::Inst(o) => Some(Val::Inst(o.class.clone(), false)),
+            Ty::Inst(o) => Some(Val::Inst(
+                o.class.clone(),
+                InstReach::Subclasses(o.excluded.clone()),
+            )),
             Ty::Super(c) => Some(Val::Super(c.clone())),
             Ty::Union(os) => Some(Val::Union(os.iter().map(|o| o.class.clone()).collect())),
             Ty::OneOf(fqns) => Some(Val::OneOf(fqns.clone())),
@@ -14729,7 +14789,7 @@ impl<'a> TypeCtx<'a> {
         match self.dispatch_classes(callee) {
             Some(classes) => union_targets(
                 classes,
-                |c| self.call_targets(Some(Recv::Inst(c))),
+                |c| self.call_targets(Some(Recv::Inst(c, Excluded::NONE))),
                 |c| self.project.lacks_member(c, "__call__", self.kb),
             ),
             None => self.call_targets(callee.and_then(Val::recv)),
@@ -14864,13 +14924,23 @@ impl<'a> TypeCtx<'a> {
             Some(Recv::Class(class)) => constructor(
                 self.project,
                 class,
-                self.project
-                    .method_targets(class, "__init__", false, self.kb, self.asker()),
+                self.project.method_targets(
+                    class,
+                    "__init__",
+                    false,
+                    Excluded::NONE,
+                    self.kb,
+                    self.asker(),
+                ),
             ),
-            Some(Recv::Inst(class)) => {
-                self.project
-                    .method_targets(class, "__call__", false, self.kb, self.asker())
-            }
+            Some(Recv::Inst(class, excluded)) => (self.project).method_targets(
+                class,
+                "__call__",
+                false,
+                excluded,
+                self.kb,
+                self.asker(),
+            ),
             Some(Recv::Exact(class)) => self.project.class_targets(class, "__call__", self.kb),
             Some(Recv::Super(_)) | None => Callee::Unresolved,
         }
@@ -14890,9 +14960,10 @@ impl<'a> TypeCtx<'a> {
     ) -> bool {
         match recv {
             Some(Val::Union(classes)) => classes.iter().all(|c| {
-                let own = self.method_call_targets(Some(Recv::Inst(c)), method);
+                let recv = Recv::Inst(c, Excluded::NONE);
+                let own = self.method_call_targets(Some(recv), method);
                 matches!(own, Callee::Project(..) | Callee::External(_))
-                    && self.targets_complete_on(Recv::Inst(c), method, &own)
+                    && self.targets_complete_on(recv, method, &own)
             }),
             _ => recv
                 .and_then(Val::recv)
@@ -14923,7 +14994,7 @@ impl<'a> TypeCtx<'a> {
             // A read on a class or module object runs no getter (`resolve_attr_load` resolves
             // none).
             _ => {
-                matches!(recv, Some(Val::Inst(class, exact)) if self.project.getters_complete(class, attr, keys, *exact, self.asker()))
+                matches!(recv, Some(Val::Inst(class, reach)) if self.project.getters_complete(class, attr, keys, reach.is_exact(), self.asker()))
             }
         }
     }
@@ -14943,10 +15014,14 @@ impl<'a> TypeCtx<'a> {
             return false;
         }
         match recv {
-            Recv::Inst(class) => {
-                self.project
-                    .instance_targets_complete(class, method, callee, self.kb, self.asker())
-            }
+            Recv::Inst(class, excluded) => (self.project).instance_targets_complete(
+                class,
+                method,
+                excluded,
+                callee,
+                self.kb,
+                self.asker(),
+            ),
             Recv::Exact(class) => {
                 self.project
                     .exact_targets_complete(class, method, callee, self.kb, self.asker())
@@ -14956,6 +15031,7 @@ impl<'a> TypeCtx<'a> {
                     && self.project.instance_targets_complete(
                         class,
                         method,
+                        Excluded::NONE,
                         callee,
                         self.kb,
                         self.asker(),
@@ -14969,6 +15045,7 @@ impl<'a> TypeCtx<'a> {
                 Some(declared) => (self.project).instance_targets_complete(
                     &declared,
                     method,
+                    Excluded::NONE,
                     callee,
                     self.kb,
                     self.asker(),
@@ -15068,14 +15145,17 @@ impl<'a> TypeCtx<'a> {
     pub fn call_targets_complete(&self, value: Option<&Val>, callee: &Callee) -> bool {
         match value {
             Some(Val::Ref(fqn)) => self.name_targets_complete(fqn),
-            Some(Val::Inst(class, false)) => self.project.instance_targets_complete(
-                class,
-                "__call__",
-                callee,
-                self.kb,
-                self.asker(),
-            ),
-            Some(Val::Inst(class, true)) => self.project.exact_targets_complete(
+            Some(Val::Inst(class, InstReach::Subclasses(excluded))) => {
+                self.project.instance_targets_complete(
+                    class,
+                    "__call__",
+                    excluded,
+                    callee,
+                    self.kb,
+                    self.asker(),
+                )
+            }
+            Some(Val::Inst(class, InstReach::Exact)) => self.project.exact_targets_complete(
                 class,
                 "__call__",
                 callee,
@@ -15153,7 +15233,7 @@ impl<'a> TypeCtx<'a> {
         match self.dispatch_classes(recv) {
             Some(classes) => union_targets(
                 classes,
-                |c| self.method_call_targets(Some(Recv::Inst(c)), method),
+                |c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method),
                 |c| self.project.lacks_member(c, method, self.kb),
             ),
             None => self.method_call_targets(recv.and_then(Val::recv), method),
@@ -15173,27 +15253,29 @@ impl<'a> TypeCtx<'a> {
     /// the receiver and methods that do not (a `staticmethod` assigned in the class body) are
     /// separate calls, so that each binds its arguments as its callees take them.
     pub(crate) fn special_method_targets(&self, recv: &Val, chain: &[&str]) -> Vec<Callee> {
-        let classes: Vec<(&str, bool)> = match (self.dispatch_classes(Some(recv)), recv) {
-            (Some(classes), _) => classes.iter().map(|c| (c.as_str(), false)).collect(),
-            (None, Val::Inst(class, exact)) => vec![(class.as_str(), *exact)],
+        let classes: Vec<(&str, &InstReach)> = match (self.dispatch_classes(Some(recv)), recv) {
+            (Some(classes), _) => (classes.iter())
+                .map(|c| (c.as_str(), InstReach::ANY_SUBCLASS))
+                .collect(),
+            (None, Val::Inst(class, reach)) => vec![(class.as_str(), reach)],
             (None, _) => Vec::new(),
         };
         let mut out: Vec<Callee> = Vec::new();
-        for (class, exact) in classes {
-            let recv = if exact {
-                Recv::Exact(class)
-            } else {
-                Recv::Inst(class)
+        for (class, reach) in classes {
+            let recv = match reach {
+                InstReach::Exact => Recv::Exact(class),
+                InstReach::Subclasses(excluded) => Recv::Inst(class, excluded),
             };
             for &method in chain {
                 let callee = self
                     .alias_call_targets(recv, method)
-                    .unwrap_or_else(|| match recv {
-                        Recv::Exact(class) => self.project.class_targets(class, method, self.kb),
-                        _ => (self.project).method_targets(
+                    .unwrap_or_else(|| match reach {
+                        InstReach::Exact => self.project.class_targets(class, method, self.kb),
+                        InstReach::Subclasses(excluded) => (self.project).method_targets(
                             class,
                             method,
                             false,
+                            excluded,
                             self.kb,
                             self.asker(),
                         ),
@@ -15226,7 +15308,9 @@ impl<'a> TypeCtx<'a> {
             Some(Recv::Ref(fqn)) => self.followed_class(fqn, method),
             _ => None,
         };
-        let recv = declared.as_deref().map(Recv::Inst).or(recv);
+        let recv = (declared.as_deref())
+            .map(|class| Recv::Inst(class, Excluded::NONE))
+            .or(recv);
         if let Some(callee) = recv.and_then(|r| self.alias_call_targets(r, method)) {
             return callee;
         }
@@ -15251,21 +15335,37 @@ impl<'a> TypeCtx<'a> {
                 self.call_targets(Some(Recv::Ref(&target)))
             }
             Some(Recv::Class(class)) => {
-                let targets =
-                    (self.project).method_targets(class, method, false, self.kb, self.asker());
+                let targets = (self.project).method_targets(
+                    class,
+                    method,
+                    false,
+                    Excluded::NONE,
+                    self.kb,
+                    self.asker(),
+                );
                 self.through_class(targets)
             }
-            Some(recv @ (Recv::Inst(class) | Recv::Exact(class) | Recv::Super(class))) => {
+            Some(recv @ (Recv::Inst(class, _) | Recv::Exact(class) | Recv::Super(class))) => {
                 // `obj.prop(...)` runs the getter as a read of `obj.prop` does (where the summary
                 // records it), then calls the value it gives; `obj.kind(...)` calls the value
                 // the attribute holds.
                 match (self.called_member(recv, method), recv) {
                     (Some(value), _) => self.resolve_call(value.as_ref()),
                     (None, Recv::Exact(_)) => self.project.class_targets(class, method, self.kb),
+                    (None, Recv::Inst(_, excluded)) => self.project.method_targets(
+                        class,
+                        method,
+                        false,
+                        excluded,
+                        self.kb,
+                        self.asker(),
+                    ),
+                    // `super()`
                     (None, _) => self.project.method_targets(
                         class,
                         method,
-                        matches!(recv, Recv::Super(_)),
+                        true,
+                        Excluded::NONE,
                         self.kb,
                         self.asker(),
                     ),
@@ -15342,11 +15442,13 @@ impl<'a> TypeCtx<'a> {
     /// subclass. `None` when no class body binds the name to a name, or `recv` is no class or
     /// instance of one.
     fn alias_classes(&self, recv: Recv<'_>, method: &str) -> Option<(Vec<String>, bool)> {
-        let (class, on_instance, family) = match recv {
-            Recv::Ref(class) if self.project.is_project_class(class) => (class, false, false),
-            Recv::Class(class) => (class, false, true),
-            Recv::Inst(class) => (class, true, true),
-            Recv::Exact(class) => (class, true, false),
+        let (class, on_instance, family, excluded) = match recv {
+            Recv::Ref(class) if self.project.is_project_class(class) => {
+                (class, false, false, Excluded::NONE)
+            }
+            Recv::Class(class) => (class, false, true, Excluded::NONE),
+            Recv::Inst(class, excluded) => (class, true, true, excluded),
+            Recv::Exact(class) => (class, true, false, Excluded::NONE),
             Recv::Ref(_) | Recv::Super(_) => return None,
         };
         // Every method call asks, and the receiver's class may have thousands of subclasses:
@@ -15356,7 +15458,9 @@ impl<'a> TypeCtx<'a> {
         }
         let mut classes = vec![self.project.canonical(class)];
         if family {
-            classes.extend(self.project.subclasses_of(class, self.asker()));
+            let subclasses = self.project.subclasses_of(class, self.asker());
+            classes
+                .extend((subclasses.into_iter()).filter(|c| !self.project.rules_out(excluded, c)));
         }
         Some((classes, on_instance))
     }
@@ -15401,7 +15505,8 @@ impl<'a> TypeCtx<'a> {
                 .unwrap_or_default()
         };
         match self.dispatch_classes(recv) {
-            Some(classes) => (classes.iter().map(|c| of_classes(Recv::Inst(c))))
+            Some(classes) => (classes.iter())
+                .map(|c| of_classes(Recv::Inst(c, Excluded::NONE)))
                 .reduce(|a, b| a.join(&b))
                 .unwrap_or_default(),
             None => match recv {
@@ -15474,9 +15579,10 @@ impl<'a> TypeCtx<'a> {
     /// class `recv` dispatches on.
     pub(crate) fn calls_property(&self, recv: Option<&Val>, attr: &str) -> bool {
         match self.dispatch_classes(recv) {
-            Some(classes) => classes
-                .iter()
-                .any(|c| self.property_value(Recv::Inst(c), attr).is_some()),
+            Some(classes) => classes.iter().any(|c| {
+                self.property_value(Recv::Inst(c, Excluded::NONE), attr)
+                    .is_some()
+            }),
             None => recv
                 .and_then(Val::recv)
                 .is_some_and(|r| self.property_value(r, attr).is_some()),
@@ -15488,7 +15594,7 @@ impl<'a> TypeCtx<'a> {
     /// instance; `Some(None)` when it is not declared.
     pub(crate) fn property_value(&self, recv: Recv<'_>, attr: &str) -> Option<Option<Val>> {
         let (class, skip_self) = match recv {
-            Recv::Inst(class) | Recv::Exact(class) => (class, false),
+            Recv::Inst(class, _) | Recv::Exact(class) => (class, false),
             Recv::Super(class) => (class, true),
             Recv::Ref(_) | Recv::Class(_) => return None,
         };
@@ -15509,7 +15615,7 @@ impl<'a> TypeCtx<'a> {
     /// type[Model]` constructs a `Model` (R2: or a subclass).
     fn attribute_value(&self, recv: Recv<'_>, attr: &str) -> Option<Val> {
         let (class, skip_self) = match recv {
-            Recv::Inst(class) | Recv::Exact(class) => (class, false),
+            Recv::Inst(class, _) | Recv::Exact(class) => (class, false),
             Recv::Super(class) => (class, true),
             Recv::Ref(_) | Recv::Class(_) => return None,
         };
@@ -15612,8 +15718,8 @@ impl<'a> TypeCtx<'a> {
             };
         }
         match recv? {
-            Val::Inst(class, exact) => {
-                (self.project).property_targets(class, attr, false, *exact, self.asker())
+            Val::Inst(class, reach) => {
+                (self.project).property_targets(class, attr, false, reach.is_exact(), self.asker())
             }
             Val::Super(class) => {
                 (self.project).property_targets(class, attr, true, false, self.asker())

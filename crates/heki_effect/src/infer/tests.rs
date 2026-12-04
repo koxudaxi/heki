@@ -1,7 +1,7 @@
 //! Receiver typing by variable: what `TypeCtx::infer` gives the named variables of a function.
 
 use crate::ModuleInput;
-use crate::resolver::{Callee, TypeCtx, Val, project_decls_for};
+use crate::resolver::{Callee, InstReach, TypeCtx, Val, project_decls_for};
 use heki_ast::parse_module;
 use heki_env::{PythonVersion, RuntimeProfile};
 use heki_ir::{ModuleIr, build_module_ir};
@@ -1213,11 +1213,17 @@ fn calls_on_unions_and_protocols_resolve_class_by_class() {
         // A protocol dispatches to the classes implementing it; one without members to none,
         // and `typing.Protocol` is not known to define the method.
         assert_eq!(
-            method(&Val::Inst("m.Runner".into(), false), "run"),
+            method(
+                &Val::Inst("m.Runner".into(), InstReach::ANY_SUBCLASS.clone()),
+                "run"
+            ),
             "project true A.run,B.run"
         );
         assert_eq!(
-            method(&Val::Inst("m.Marker".into(), false), "run"),
+            method(
+                &Val::Inst("m.Marker".into(), InstReach::ANY_SUBCLASS.clone()),
+                "run"
+            ),
             "unresolved"
         );
         // Calling a union value, reading a property on one.

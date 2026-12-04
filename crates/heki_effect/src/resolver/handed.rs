@@ -14,6 +14,7 @@ use super::forwarded::{self, ForwardingCall};
 use super::{Asker, Callee};
 use super::{CapturedParams, FunctionDecl, FunctionItems, ModuleDecls, ProjectDecls};
 use super::{func_qualname, is_any_module, is_summarized_function};
+use crate::types::Excluded;
 use crate::{FuncKey, ModuleInput};
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, KeySet, Or, Sparse, Visit, fixpoint, reach};
 use heki_ir::{InstKind, IrFunction, ModuleIr, VarId};
@@ -700,11 +701,12 @@ fn run_callees<'d>(
         decl.map(|decl| (key, decl)).into_iter().collect()
     } else if h.on_receiver {
         let (class, method) = h.call.callee.rsplit_once('.').unwrap_or_default();
-        let keys = match project.method_targets(class, method, false, kb, Asker::Tests) {
-            Callee::Project(keys, _) => keys,
-            // A method of a library base, or past the candidate limit: no project body runs.
-            _ => Vec::new(),
-        };
+        let keys =
+            match project.method_targets(class, method, false, Excluded::NONE, kb, Asker::Tests) {
+                Callee::Project(keys, _) => keys,
+                // A method of a library base, or past the candidate limit: no project body runs.
+                _ => Vec::new(),
+            };
         (keys.into_iter())
             .filter_map(|key| {
                 let decl = forwarded::decl_of(decls, project, &key)?;
