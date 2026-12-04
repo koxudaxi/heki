@@ -190,6 +190,14 @@ const EXCLUDING_SUB: &str = "import requests\n\nfrom pkg.excluding_base import B
 const EXCLUDING_USE: &str = "from pkg.excluding_base import Base\nfrom pkg.excluding_sub import Sub\n\n\nasync def handle(b: Base) -> None:\n    if isinstance(b, Sub):\n        return\n    b.fetch()\n";
 // A sibling of the subclass in a third file overrides the method with a waiting call too.
 const EXCLUDING_SIBLING: &str = "import requests\n\nfrom pkg.excluding_base import Base\n\n\nclass Sibling(Base):\n    def fetch(self) -> None:\n        requests.get(\"https://example.com\")\n";
+// A coroutine calls a protocol's method on its declared parameter past an `isinstance` test of
+// the protocol, which only a class in another file implements, one that does not derive from the
+// declared class.
+const MEETING_BASE: &str = "from typing import Protocol, runtime_checkable\n\n\n@runtime_checkable\nclass StatsProvider(Protocol):\n    def get_stats(self) -> dict: ...\n\n\nclass Storage:\n    pass\n";
+const MEETING_SESSIONS: &str = "import requests\n\n\nclass Sessions:\n    def get_stats(self) -> dict:\n        requests.get(\"https://example.com\")\n        return {}\n";
+const MEETING_USE: &str = "from pkg.meeting_base import StatsProvider, Storage\n\n\nasync def handle(s: Storage) -> None:\n    if isinstance(s, StatsProvider):\n        s.get_stats()\n";
+// A subclass of the declared class in a third file implements the protocol with a waiting call.
+const MEETING_MEMORY: &str = "import requests\n\nfrom pkg.meeting_base import Storage\n\n\nclass MemoryStorage(Storage):\n    def get_stats(self) -> dict:\n        requests.get(\"https://example.com\")\n        return {}\n";
 const TESTED_LAZY: &str = "from pkg.tested_holder import Holder\nfrom pkg.tested_svc import Svc\n\n\nclass Lazy(Holder):\n    @property\n    def svc(self) -> Svc:\n        return Svc()\n";
 const LOW: &str = "import requests\n\n\ndef fetch(url):\n    return url\n";
 const LOW_BLOCKING: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
@@ -2500,6 +2508,7 @@ fn steps_declared_types() -> Vec<Step> {
     const TESTED: &[(&str, &str)] = &[("pkg/tested_use.py", "EFF101")];
     const TESTED_ATTRIBUTE: &[(&str, &str)] = &[("pkg/tested_holder.py", "EFF101")];
     const EXCLUDING: &[(&str, &str)] = &[("pkg/excluding_use.py", "EFF101 [heuristic]")];
+    const MEETING: &[(&str, &str)] = &[("pkg/meeting_use.py", "EFF101 [heuristic]")];
     vec![
         Step::new(
             "a coroutine writes to the standard output the stub declares a text stream",
@@ -2569,6 +2578,31 @@ fn steps_declared_types() -> Vec<Step> {
             )],
         )
         .absent(EXCLUDING),
+        Step::new(
+            "a coroutine calls a protocol's method past a test of the protocol no subclass of the declared class implements",
+            vec![
+                Action::Create("pkg/meeting_base.py", MEETING_BASE.to_owned()),
+                Action::Create("pkg/meeting_sessions.py", MEETING_SESSIONS.to_owned()),
+                Action::Create("pkg/meeting_use.py", MEETING_USE.to_owned()),
+            ],
+        )
+        .absent(MEETING),
+        Step::new(
+            "a subclass of the declared class in another file implements the protocol",
+            vec![Action::Create(
+                "pkg/meeting_memory.py",
+                MEETING_MEMORY.to_owned(),
+            )],
+        )
+        .present(MEETING),
+        Step::new(
+            "the subclass renames its method",
+            vec![save(
+                "pkg/meeting_memory.py",
+                &MEETING_MEMORY.replace("get_stats", "get_totals"),
+            )],
+        )
+        .absent(MEETING),
         Step::new(
             "an attribute typed by the class's type parameter holds the waiting class",
             vec![

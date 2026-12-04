@@ -8524,6 +8524,46 @@ impl ProjectDecls {
         (excluded.ruled_out().iter()).any(|x| class == x || self.is_subclass(class, x))
     }
 
+    /// The canonical project class `class` and its project subclasses whose instances the code
+    /// `asker` names may hold, none `excluded` rules out, that `accepts` takes, each without a
+    /// base of them it takes: the walk down a path ends at the first class taken, whose
+    /// subclasses a call on its instances reaches (R2).
+    pub(crate) fn first_subclasses_where(
+        &self,
+        class: &str,
+        excluded: &Excluded,
+        asker: Asker,
+        accepts: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let budget = Budget::unmetered(INTERSECTION_OWNER);
+        let mut found: Vec<String> = Vec::new();
+        // Unmetered: the walk ends, visiting every subclass once.
+        let _ = reach(
+            &budget,
+            [class],
+            |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
+            |c| {
+                if self.rules_out(excluded, c) {
+                    Visit::<()>::Prune
+                } else if accepts(c) {
+                    found.push(c.to_owned());
+                    Visit::Prune
+                } else {
+                    Visit::Expand
+                }
+            },
+        );
+        // A class with two project bases is reached on two paths: one may pass a class taken.
+        let under_another = |c: &String| found.iter().any(|b| self.is_subclass(c, b));
+        let mut first: Vec<String> = found
+            .iter()
+            .filter(|c| !under_another(c))
+            .cloned()
+            .collect();
+        first.sort();
+        first
+    }
+
     /// Where a project class with the MRO `mro` takes `name` from, past the class itself with
     /// `skip_self`, when no project class of the MRO defines it: the first base outside the
     /// project that heki knows defines it ([`external_defines`]), else a base heki knows
@@ -11637,6 +11677,10 @@ const AFTER_READS_OWNER: &str = "heki_effect::resolver::rebinds_after_reads";
 /// The owner of the budget of the walks to a method's overrides
 /// ([`ProjectDecls::overriding_definitions`]).
 const DEFINITIONS_OWNER: &str = "heki_effect::resolver::ProjectDecls::overriding_definitions";
+
+/// The owner of the budget of the walks to the subclasses an instance of two classes may be
+/// ([`ProjectDecls::first_subclasses_where`]).
+const INTERSECTION_OWNER: &str = "heki_effect::resolver::ProjectDecls::first_subclasses_where";
 
 /// The owner of the budget of the walks along an MRO to a name's first definition
 /// ([`ProjectDecls::first_definition`]).
@@ -14786,7 +14830,7 @@ impl<'a> TypeCtx<'a> {
         }
         match self.dispatch_classes(callee) {
             Some(classes) => union_targets(
-                classes,
+                &classes,
                 |c| self.call_targets(Some(Recv::Inst(c, Excluded::NONE))),
                 |c| self.project.lacks_member(c, "__call__", self.kb),
             ),
@@ -14815,12 +14859,24 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the
-    /// members of a union, the structural implementations of a protocol; `None` for a value of
-    /// one class (or none) resolved as such.
-    fn dispatch_classes<'v>(&'v self, value: Option<&'v Val>) -> Option<&'v [String]> {
+    /// members of a union, the structural implementations of a protocol but those the instance
+    /// rules out ([`InstReach::Subclasses`]); `None` for a value of one class (or none) resolved
+    /// as such.
+    fn dispatch_classes<'v>(&'v self, value: Option<&'v Val>) -> Option<Cow<'v, [String]>> {
         match value? {
-            Val::Union(classes) => Some(classes),
-            Val::Inst(class, _) => self.project.protocol_implementers(class, self.asker()),
+            Val::Union(classes) => Some(Cow::Borrowed(classes)),
+            Val::Inst(class, reach) => {
+                let implementers = self.project.protocol_implementers(class, self.asker())?;
+                Some(match reach {
+                    InstReach::Subclasses(excluded) if !excluded.is_empty() => {
+                        let kept = implementers
+                            .iter()
+                            .filter(|c| !self.project.rules_out(excluded, c));
+                        Cow::Owned(kept.cloned().collect())
+                    }
+                    _ => Cow::Borrowed(implementers),
+                })
+            }
             Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) => None,
         }
     }
@@ -15230,7 +15286,7 @@ impl<'a> TypeCtx<'a> {
         }
         match self.dispatch_classes(recv) {
             Some(classes) => union_targets(
-                classes,
+                &classes,
                 |c| self.method_call_targets(Some(Recv::Inst(c, Excluded::NONE)), method),
                 |c| self.project.lacks_member(c, method, self.kb),
             ),
@@ -15251,7 +15307,8 @@ impl<'a> TypeCtx<'a> {
     /// the receiver and methods that do not (a `staticmethod` assigned in the class body) are
     /// separate calls, so that each binds its arguments as its callees take them.
     pub(crate) fn special_method_targets(&self, recv: &Val, chain: &[&str]) -> Vec<Callee> {
-        let classes: Vec<(&str, &InstReach)> = match (self.dispatch_classes(Some(recv)), recv) {
+        let dispatched = self.dispatch_classes(Some(recv));
+        let classes: Vec<(&str, &InstReach)> = match (&dispatched, recv) {
             (Some(classes), _) => (classes.iter())
                 .map(|c| (c.as_str(), InstReach::ANY_SUBCLASS))
                 .collect(),
@@ -15710,7 +15767,7 @@ impl<'a> TypeCtx<'a> {
                     .property_targets(c, attr, false, false, self.asker())
                     .unwrap_or(Callee::Unresolved)
             };
-            return match union_targets(classes, getters, |_| true) {
+            return match union_targets(&classes, getters, |_| true) {
                 Callee::Unresolved => None,
                 callee => Some(callee),
             };

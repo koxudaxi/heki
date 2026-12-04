@@ -255,6 +255,10 @@ def element_read_after_a_later_store(slots: list[Slot], other) -> list[bool]:  #
         if (m := slot.model) is not None
         if slot.other or slot.model
     ]
+
+
+class ModelSlot(Slot, DataModel):
+    pass
 "#;
 
 /// Reads the tests leave unknown, or narrow to more than one class.
@@ -420,11 +424,11 @@ fn isinstance_narrows_a_walrus_target_and_a_comprehension_keeps_its_class() {
     }
 }
 
-/// The walrus target of a value of a known class unrelated to the tested one, a copy of a
-/// narrowed target, the enclosing function's reads after a generator expression or a list
-/// comprehension stored the variable (two of them here), and the reads in their elements,
-/// narrowed by `isinstance` too, and seeing the last of the comprehension's stores on every path
-/// (also through an `or`).
+/// The walrus target of a value of a known class that is no subclass of the tested one (a project
+/// class derives from both), a copy of a narrowed target, the enclosing function's reads after a
+/// generator expression or a list comprehension stored the variable (two of them here), and the
+/// reads in their elements, narrowed by `isinstance` too, and seeing the last of the
+/// comprehension's stores on every path (also through an `or`).
 #[test]
 fn every_name_of_a_narrowed_or_stored_value_has_its_class() {
     let p = project("isinstance_walrus_shapes");
@@ -840,6 +844,187 @@ fn the_false_branch_of_a_test_of_a_subclass_rules_out_its_overrides() {
             (73, vec!["time.sleep"]),
         ]
     );
+}
+
+// `Storage` declares no `get_stats`: of the classes implementing `StatsProvider`, only
+// `MemoryStorage` derives from it. `Buffered` is the one class deriving from both `Storage` and
+// `Flushing`.
+const INTERSECTION_STORES: &str = r#"import time
+from typing import Protocol, runtime_checkable
+
+import requests
+
+
+@runtime_checkable
+class StatsProvider(Protocol):
+    def get_stats(self) -> dict: ...
+
+
+class Storage:
+    def get(self, key: str) -> bytes:
+        return b""
+
+
+class MemoryStorage(Storage):
+    def get_stats(self) -> dict:
+        requests.get("https://example.com")
+        return {}
+
+
+class Sessions:
+    def get_stats(self) -> dict:
+        time.sleep(1)
+        return {}
+
+
+class Pool:
+    def get_stats(self) -> dict:
+        requests.get("https://example.com")
+        return {}
+
+
+class Plain:
+    pass
+
+
+class Flushing:
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+class Logger(Flushing):
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+class Buffered(Storage, Flushing):
+    def flush(self) -> None:
+        requests.get("https://example.com")
+"#;
+
+const INTERSECTION_TESTED: &str = r#"from pkg.stores import (
+    Flushing,
+    MemoryStorage,
+    Plain,
+    Pool,
+    Sessions,
+    StatsProvider,
+    Storage,
+)
+
+
+async def protocol(s: Storage) -> None:
+    if isinstance(s, StatsProvider):
+        s.get_stats()
+
+
+async def implementing_class(m: MemoryStorage) -> None:
+    if isinstance(m, StatsProvider):
+        m.get_stats()
+
+
+async def no_implementation(p: Plain) -> None:
+    if isinstance(p, StatsProvider):
+        p.get_stats()
+
+
+async def unrelated_class(s: Storage) -> None:
+    if isinstance(s, Sessions):
+        s.get_stats()
+
+
+async def class_both_derive_from(s: Storage) -> None:
+    if isinstance(s, Flushing):
+        s.flush()
+
+
+async def subclass(s: Storage) -> None:
+    if isinstance(s, MemoryStorage):
+        s.get_stats()
+
+
+async def subclass_or_protocol(s: Storage) -> None:
+    if isinstance(s, (MemoryStorage, StatsProvider)):
+        s.get_stats()
+
+
+async def union_declared(s: Storage | Pool) -> None:
+    if isinstance(s, StatsProvider):
+        s.get_stats()
+
+
+async def optional_declared(s: Storage | None) -> None:
+    if isinstance(s, StatsProvider):
+        s.get_stats()
+
+
+async def class_pattern(s: Storage) -> None:
+    match s:
+        case StatsProvider():
+            s.get_stats()
+
+
+async def undeclared(s) -> None:
+    if isinstance(s, StatsProvider):
+        s.get_stats()
+
+
+async def outside_declared(e: ValueError) -> None:
+    if isinstance(e, MemoryStorage):
+        e.get_stats()
+
+
+class Cache:
+    def __init__(self, storage: Storage) -> None:
+        self.storage = storage
+
+    async def attribute(self) -> None:
+        if isinstance(self.storage, StatsProvider):
+            self.storage.get_stats()
+"#;
+
+#[test]
+fn the_true_branch_of_a_test_of_a_class_that_is_no_subclass_keeps_the_declared_class() {
+    let p = Project::new("isinstance_intersection");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/stores.py", INTERSECTION_STORES)
+        .write("pkg/tested.py", INTERSECTION_TESTED);
+    let mut found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["path"] == "pkg/tested.py" && d["rule_code"] == "EFF101")
+        .flat_map(|d| {
+            let message = d["message"].as_str().unwrap().to_owned();
+            let at = (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            );
+            ["requests.get", "time.sleep"]
+                .into_iter()
+                .filter(move |c| message.contains(&format!("`{c}`")))
+                .map(move |c| (at.0, c, at.1.clone()))
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    let expected: Vec<_> = [
+        (14, "requests.get", "heuristic"),
+        (19, "requests.get", "exact"),
+        (34, "requests.get", "exact"),
+        (39, "requests.get", "exact"),
+        (44, "requests.get", "heuristic"),
+        (49, "requests.get", "heuristic"),
+        (54, "requests.get", "heuristic"),
+        (60, "requests.get", "heuristic"),
+        (65, "requests.get", "heuristic"),
+        (65, "time.sleep", "heuristic"),
+        (70, "requests.get", "exact"),
+        (79, "requests.get", "heuristic"),
+    ]
+    .into_iter()
+    .map(|(line, call, certainty)| (line, call, certainty.to_owned()))
+    .collect();
+    assert_eq!(found, expected);
 }
 
 const SELF_ATTRIBUTES: &str = r#"import asyncio
