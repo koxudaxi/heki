@@ -367,6 +367,21 @@ fn a_table_the_reader_cannot_read_is_an_error_at_its_line() {
 }
 
 #[test]
+fn a_value_that_is_not_text_stays_an_error_when_groups_fold_the_configuration() {
+    // Any group turns folding on, which expands `modules` and `exclude` before the table is read.
+    let p = universe_project(
+        "selectors_error_folded",
+        "[{ modules = [\"pkg.*\"], exclude = [1] }]\n\n[tool.heki.groups]\nunrelated = [\"pkg.other\"]",
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("an `exclude` entry is a class pattern or a table selecting classes"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn a_group_table_lands_only_where_tables_are_taken() {
     let cases = [
         (
