@@ -882,6 +882,33 @@ fn class_constants_behind_a_hook_bound_after_the_body_stay_data_sized() {
     );
 }
 
+const CLASS_CONSTANTS_GETATTR: &str = r#"import httpx
+
+ENABLED = True
+
+
+class Store:
+    if ENABLED:
+        TABLES = ("x", "y")
+
+    def __getattr__(self, name):
+        return list(range(1000))
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+"#;
+
+#[test]
+fn class_constants_of_a_class_with_getattr_stay_data_sized() {
+    // Reported: a body may bind the name on some paths only, and then the read runs
+    // `__getattr__`, which may return anything.
+    let p = Project::new("sizes_class_constants_getattr");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_CONSTANTS_GETATTR);
+    assert_both_versions(&p, "EFF102", &[("pkg/store.py:15", "EFF102")]);
+}
+
 const CLASS_CONSTANTS_ANNOTATED: &str = r#"import httpx
 
 
