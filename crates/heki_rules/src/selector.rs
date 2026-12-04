@@ -8,31 +8,101 @@ use heki_effect::{Asker, ContractClass};
 use heki_env::{ClassEntry, ClassTable};
 use rustc_hash::FxHashSet;
 
-/// An entry of a list of classes, compiled.
-pub(crate) enum ClassSelector {
-    Pattern(DottedPattern),
-    Table(TableSelector),
+/// An entry of a list of classes, compiled: the patterns and tables it is made of in
+/// post-order, each `exclude` entry before the table holding it and the entry itself last, so
+/// one pass in order selects them all.
+pub(crate) struct ClassSelector {
+    nodes: Vec<Node>,
 }
 
-/// A selector table of classes, compiled.
+/// A selector table of classes, compiled: its keys, and its `exclude` entries.
 pub(crate) struct TableSelector {
+    keys: TableKeys,
+    /// Each `exclude` entry as written, with its last node in `nodes`.
+    exclude: Vec<(String, usize)>,
+    nodes: Vec<Node>,
+}
+
+/// A pattern or a table of an entry, with the nodes of its `exclude` entries.
+struct Node {
+    selects: Selects,
+    exclude: Vec<(String, usize)>,
+}
+
+enum Selects {
+    Pattern(DottedPattern),
+    Table(TableKeys),
+}
+
+/// The keys of a selector table that narrow its selection.
+struct TableKeys {
     modules: Vec<NamePart>,
     names: Vec<NamePart>,
     subclasses_of: Vec<String>,
     decorated_with: Vec<String>,
-    /// Each `exclude` entry, as written.
-    exclude: Vec<(String, ClassSelector)>,
+}
+
+/// `entry` of the key `context` onto `nodes` after the entries of its `exclude`; its position.
+/// A bad glob is its configuration error.
+fn push(
+    entry: &ClassEntry,
+    context: &'static str,
+    nodes: &mut Vec<Node>,
+) -> Result<usize, RuleConfigError> {
+    let node = match entry {
+        ClassEntry::Pattern(pattern) => Node {
+            selects: Selects::Pattern(DottedPattern::new(pattern, context)?),
+            exclude: Vec::new(),
+        },
+        ClassEntry::Table(table) => Node {
+            exclude: excluded(table, context, nodes)?,
+            selects: Selects::Table(TableKeys::new(table, context)?),
+        },
+    };
+    nodes.push(node);
+    Ok(nodes.len() - 1)
+}
+
+/// The `exclude` entries of `table` onto `nodes`, each as written with its position.
+fn excluded(
+    table: &ClassTable,
+    context: &'static str,
+    nodes: &mut Vec<Node>,
+) -> Result<Vec<(String, usize)>, RuleConfigError> {
+    (table.exclude.iter())
+        .map(|e| Ok((e.text().to_owned(), push(e, context, nodes)?)))
+        .collect()
+}
+
+/// The classes of `all` each of `nodes` selects, in order: a pattern those it names, with
+/// their subclasses as `subclasses` says, a table exactly those its keys describe, either less
+/// the classes of its `exclude` entries.
+fn selections(
+    nodes: &[Node],
+    cx: &CheckContext<'_>,
+    all: &[ContractClass],
+    subclasses: Subclasses,
+) -> Vec<FxHashSet<String>> {
+    let mut sets: Vec<FxHashSet<String>> = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let mut set = match &node.selects {
+            Selects::Pattern(pattern) => class_set(cx, pattern, all, subclasses),
+            Selects::Table(keys) => keys.select(cx, all),
+        };
+        for (_, e) in &node.exclude {
+            set.retain(|fqn| !sets[*e].contains(fqn));
+        }
+        sets.push(set);
+    }
+    sets
 }
 
 impl ClassSelector {
     /// `entry` of the key `context`; a bad glob is its configuration error.
     pub(crate) fn new(entry: &ClassEntry, context: &'static str) -> Result<Self, RuleConfigError> {
-        match entry {
-            ClassEntry::Pattern(pattern) => {
-                Ok(Self::Pattern(DottedPattern::new(pattern, context)?))
-            }
-            ClassEntry::Table(table) => Ok(Self::Table(TableSelector::new(table, context)?)),
-        }
+        let mut nodes = Vec::new();
+        push(entry, context, &mut nodes)?;
+        Ok(Self { nodes })
     }
 
     /// The project classes of `all` the entry selects: those a pattern names, with their
@@ -43,10 +113,8 @@ impl ClassSelector {
         all: &[ContractClass],
         subclasses: Subclasses,
     ) -> FxHashSet<String> {
-        match self {
-            Self::Pattern(pattern) => class_set(cx, pattern, all, subclasses),
-            Self::Table(table) => table.select(cx, all, subclasses),
-        }
+        let mut sets = selections(&self.nodes, cx, all, subclasses);
+        sets.pop().expect("an entry is its last node")
     }
 }
 
@@ -80,6 +148,44 @@ fn qualname(class: &ContractClass) -> Option<&str> {
 
 impl TableSelector {
     pub(crate) fn new(table: &ClassTable, context: &'static str) -> Result<Self, RuleConfigError> {
+        let mut nodes = Vec::new();
+        let exclude = excluded(table, context, &mut nodes)?;
+        Ok(Self {
+            keys: TableKeys::new(table, context)?,
+            exclude,
+            nodes,
+        })
+    }
+
+    /// Why the table selects nothing, or one of its `exclude` entries removes nothing, in the
+    /// words of `unmatched-contract-entries`; `None` when neither holds.
+    pub(crate) fn unmatched(
+        &self,
+        cx: &CheckContext<'_>,
+        all: &[ContractClass],
+        subclasses: Subclasses,
+    ) -> Option<String> {
+        let selected = match self.keys.narrowed(cx, all) {
+            Ok(selected) => selected,
+            Err(why) => return Some(format!("selects no class: {why}")),
+        };
+        let removed = selections(&self.nodes, cx, all, subclasses);
+        let mut left = selected.clone();
+        for (text, e) in &self.exclude {
+            if !selected.iter().any(|fqn| removed[*e].contains(*fqn)) {
+                return Some(format!(
+                    "has an `exclude` entry, `{text}`, that excludes nothing of this table's selection"
+                ));
+            }
+            left.retain(|fqn| !removed[*e].contains(*fqn));
+        }
+        left.is_empty()
+            .then(|| "selects nothing after `exclude`".to_owned())
+    }
+}
+
+impl TableKeys {
+    fn new(table: &ClassTable, context: &'static str) -> Result<Self, RuleConfigError> {
         let globs = |texts: &[String]| -> Result<Vec<NamePart>, RuleConfigError> {
             (texts.iter())
                 .map(|t| NamePart::new(t, t, context))
@@ -90,9 +196,6 @@ impl TableSelector {
             names: globs(&table.names)?,
             subclasses_of: table.subclasses_of.clone(),
             decorated_with: table.decorated_with.clone(),
-            exclude: (table.exclude.iter())
-                .map(|e| Ok((e.text().to_owned(), ClassSelector::new(e, context)?)))
-                .collect::<Result<_, RuleConfigError>>()?,
         })
     }
 
@@ -151,33 +254,22 @@ impl TableSelector {
         .collect()
     }
 
-    fn select(
-        &self,
-        cx: &CheckContext<'_>,
-        all: &[ContractClass],
-        subclasses: Subclasses,
-    ) -> FxHashSet<String> {
+    /// The classes of `all` every key selects.
+    fn select(&self, cx: &CheckContext<'_>, all: &[ContractClass]) -> FxHashSet<String> {
         let conditions = self.conditions(cx);
-        let mut out: FxHashSet<String> = (all.iter())
+        (all.iter())
             .filter(|c| conditions.iter().all(|(_, _, k)| k.holds(c)))
             .map(|c| c.fqn.clone())
-            .collect();
-        for (_, excluded) in &self.exclude {
-            for fqn in excluded.select(cx, all, subclasses) {
-                out.remove(&fqn);
-            }
-        }
-        out
+            .collect()
     }
 
-    /// Why the table selects nothing, or one of its `exclude` entries removes nothing, in the
-    /// words of `unmatched-contract-entries`; `None` when neither holds.
-    pub(crate) fn unmatched(
+    /// The classes of `all` every key selects, or why none is left: the count each key keeps,
+    /// up to the first that keeps none.
+    fn narrowed<'a>(
         &self,
         cx: &CheckContext<'_>,
-        all: &[ContractClass],
-        subclasses: Subclasses,
-    ) -> Option<String> {
+        all: &'a [ContractClass],
+    ) -> Result<FxHashSet<&'a str>, String> {
         let mut kept: Vec<&ContractClass> = all.iter().collect();
         let mut said: Vec<String> = Vec::new();
         let mut keys: Vec<String> = Vec::new();
@@ -189,12 +281,11 @@ impl TableSelector {
                 .collect();
             let count = narrowed.len();
             if count == 0 {
-                let why = match key {
+                return Err(match key {
                     "decorated-with" => self.carried_by_none(cx, all, &keys),
                     _ if said.is_empty() => format!("`{key} = {values}` names none"),
                     _ => format!("{}, `{key} = {values}` none of them", said.join(", ")),
-                };
-                return Some(format!("selects no class: {why}"));
+                });
             }
             said.push(if said.is_empty() {
                 format!(
@@ -207,19 +298,7 @@ impl TableSelector {
             keys.push(format!("`{key}`"));
             kept = narrowed;
         }
-        let selected: FxHashSet<&str> = kept.iter().map(|c| c.fqn.as_str()).collect();
-        let mut left = selected.clone();
-        for (text, excluded) in &self.exclude {
-            let removed = excluded.select(cx, all, subclasses);
-            if !selected.iter().any(|fqn| removed.contains(*fqn)) {
-                return Some(format!(
-                    "has an `exclude` entry, `{text}`, that excludes nothing of this table's selection"
-                ));
-            }
-            left.retain(|fqn| !removed.contains(*fqn));
-        }
-        left.is_empty()
-            .then(|| "selects nothing after `exclude`".to_owned())
+        Ok(kept.iter().map(|c| c.fqn.as_str()).collect())
     }
 
     /// Why no class left by the keys before `decorated-with` (`before`) carries one of its

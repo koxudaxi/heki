@@ -623,7 +623,13 @@ fn table_of(file: usize, value: &toml::Table, edit: Option<&dyn TableLike>) -> T
     value
         .iter()
         .map(|(key, v)| {
-            let listed = edit.and_then(|t| entries(file, t.get(key)?, v));
+            // A list of tables in a key that takes no selector table (`exempt-decorators`) is a
+            // value of its own.
+            let listed = edit
+                .and_then(|t| entries(file, t.get(key)?, v))
+                .filter(|listed| {
+                    selector::takes_tables(key) || listed.iter().all(|e| e.table.is_none())
+                });
             let field = listed.map_or_else(|| Field::Value(v.clone()), Field::List);
             (key.clone(), field)
         })

@@ -49,6 +49,11 @@ const CLASS_LISTS: [(&str, &str); 5] = [
     ("call-owners", "allowed-protocols"),
 ];
 
+/// Whether the key `key` of a contract of some kind takes selector tables.
+pub(crate) fn takes_tables(key: &str) -> bool {
+    CLASS_LISTS.iter().any(|&(_, k)| k == key)
+}
+
 /// What the entries of the key `key` of a `contract` table (or its defaults table) select,
 /// when it takes selector tables.
 pub(crate) fn kind_of(contract: &str, key: &str) -> Option<Kind> {
