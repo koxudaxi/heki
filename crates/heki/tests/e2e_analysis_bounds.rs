@@ -14,7 +14,7 @@
 //! `EFF117` follows, the shields and re-delivered cancellations `EFF118` follows, the values class statements pass as bases, the bindings the deque rewrite's
 //! candidates check, the star imports a name is bound through, many or nested deep, the sizes of a
 //! thousand lists each extending the next or of one list extending many deep chains, the walks over
-//! the import graph (`heki inspect --imports`), the ends of the handler bodies around imports, the
+//! the import graph (`heki inspect --imports`), the import cycle groups a baseline matches, the ends of the handler bodies around imports, the
 //! tests of their arguments that helpers hand on to their callers, through a long chain of helpers,
 //! for many parameters, or from many implementations of one call, and the type expressions aliases
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
@@ -8800,6 +8800,86 @@ fn a_clique_of_modules_importing_each_other_is_one_report() {
         (reports[0]["message"].as_str().unwrap())
             .ends_with("one of the cycles of 300 modules that import each other"),
         "{reports:#?}"
+    );
+}
+
+/// `pairs` import cycle groups of two modules each, half in package `c` and half in `d`, with
+/// `IMP101` selected and the baseline `base.toml`.
+fn import_cycle_pairs(pairs: usize) -> Project {
+    let p = Project::new(&format!("bounds_import_cycle_pairs_{pairs}"));
+    p.write("c/__init__.py", "");
+    p.write("d/__init__.py", "");
+    for i in 0..pairs {
+        let package = if i % 2 == 0 { "c" } else { "d" };
+        p.write(
+            &format!("{package}/a{i}.py"),
+            &format!("import {package}.b{i}\n"),
+        );
+        p.write(
+            &format!("{package}/b{i}.py"),
+            &format!("import {package}.a{i}\n"),
+        );
+    }
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+         [tool.heki.lint]\nselect = [\"IMP101\"]\n",
+    );
+    p
+}
+
+/// The time to record the baseline of [`import_cycle_pairs`], check against it, record it again
+/// over `d` (keeping the entries of `c`), and upgrade it, with the number of entries upgraded.
+fn baseline_round(pairs: usize) -> (usize, std::time::Duration) {
+    let p = import_cycle_pairs(pairs);
+    let started = std::time::Instant::now();
+    run(&p, &["check", "--no-cache", "--update-baseline", "."], &[0]);
+    run(&p, &["check", "--no-cache", "."], &[0]);
+    run(&p, &["check", "--no-cache", "--update-baseline", "d"], &[0]);
+    let older: String = (p.read("base.toml").lines())
+        .map(|line| {
+            if line.starts_with("written-by = ") {
+                "written-by = \"0.0.1\"\n".to_owned()
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    p.write("base.toml", &older);
+    let upgraded = run(
+        &p,
+        &[
+            "baseline",
+            "upgrade",
+            "--no-cache",
+            "--output-format",
+            "json",
+        ],
+        &[0],
+    );
+    let elapsed = started.elapsed();
+    let upgraded: Value = serde_json::from_slice(&upgraded).unwrap();
+    assert_eq!(upgraded["changes"], json!([]), "{upgraded:#}");
+    let entries = p
+        .read("base.toml")
+        .matches("rule_code = \"IMP101\"")
+        .count();
+    (entries, elapsed)
+}
+
+/// Thousands of import cycle groups against as many baseline entries: each group looks up the
+/// entries that list its modules, never compares itself with every entry, so recording,
+/// checking, recording over part of the project, and upgrading take time linear in the groups,
+/// within a linear bound of the shape `SCALE` times smaller.
+#[test]
+fn many_import_cycle_groups_match_the_baseline_in_linear_time() {
+    let pairs = 16_384;
+    let (small_entries, small) = baseline_round(pairs / SCALE);
+    let (entries, large) = baseline_round(pairs);
+    assert_eq!((small_entries, entries), (pairs / SCALE, pairs));
+    assert!(
+        large < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {large:?}"
     );
 }
 

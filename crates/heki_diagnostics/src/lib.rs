@@ -1114,25 +1114,76 @@ impl BaselineKey {
             .filter(|m| !listed.contains(m))
             .collect()
     }
+}
 
-    /// The group keys of `counts` of this group key's rule that share a module with it.
-    fn meeting<'c>(
-        &self,
-        counts: &'c BTreeMap<BaselineKey, Tally>,
-    ) -> impl Iterator<Item = &'c BaselineKey> {
-        let members = self.members();
-        (counts.keys())
-            .filter(move |k| k.is_group() && k.rule_code == self.rule_code)
-            .filter(move |k| !k.members().is_disjoint(&members))
+/// The group keys among some keys, by rule and module: the groups a group key shares a module
+/// with, or that hold it, are looked up from its modules, never found by a scan of every key. A
+/// module is in one import cycle group of a run, so each lookup finds about one candidate.
+pub struct Groups<'k> {
+    /// The groups listing each module, per rule.
+    of_module: BTreeMap<&'k str, BTreeMap<&'k str, Vec<&'k BaselineKey>>>,
+}
+
+impl<'k> Groups<'k> {
+    pub fn of(keys: impl IntoIterator<Item = &'k BaselineKey>) -> Self {
+        let mut of_module: BTreeMap<&str, BTreeMap<&str, Vec<&BaselineKey>>> = BTreeMap::new();
+        for key in keys.into_iter().filter(|k| k.is_group()) {
+            let of_rule = of_module.entry(key.rule_code.as_str()).or_default();
+            for member in key.members() {
+                of_rule.entry(member).or_default().push(key);
+            }
+        }
+        Self { of_module }
     }
 
-    /// The reports of `counts` that this entry matched: those of its key, or for a group entry,
-    /// the groups that share a module with it.
-    pub fn found_in(&self, counts: &BTreeMap<BaselineKey, Tally>) -> Tally {
-        if self.is_group() {
-            self.meeting(counts).map(|k| counts[k]).sum()
+    /// The groups of `key`'s rule that list `module`.
+    fn listing(&self, key: &BaselineKey, module: &str) -> &[&'k BaselineKey] {
+        (self.of_module.get(key.rule_code.as_str()))
+            .and_then(|of_rule| of_rule.get(module))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The groups of the group key `key`'s rule that share a module with it, in key order.
+    pub fn meeting(&self, key: &BaselineKey) -> BTreeSet<&'k BaselineKey> {
+        (key.members().into_iter())
+            .flat_map(|module| self.listing(key, module).iter().copied())
+            .collect()
+    }
+
+    /// The groups that hold the group key `key` ([`BaselineKey::holds`]): each lists its first
+    /// module.
+    pub fn holding<'a>(
+        &'a self,
+        key: &'a BaselineKey,
+    ) -> impl Iterator<Item = &'k BaselineKey> + 'a {
+        let first = key.members().into_iter().next().unwrap_or_default();
+        (self.listing(key, first).iter().copied()).filter(move |group| group.holds(key))
+    }
+}
+
+/// Counts by baseline key, with their [`Groups`].
+pub struct KeyCounts<'c> {
+    counts: &'c BTreeMap<BaselineKey, Tally>,
+    groups: Groups<'c>,
+}
+
+impl<'c> KeyCounts<'c> {
+    pub fn of(counts: &'c BTreeMap<BaselineKey, Tally>) -> Self {
+        Self {
+            counts,
+            groups: Groups::of(counts.keys()),
+        }
+    }
+
+    /// The reports that the entry `key` matched: those of its key, or for a group entry, the
+    /// groups that share a module with it.
+    pub fn found(&self, key: &BaselineKey) -> Tally {
+        if key.is_group() {
+            (self.groups.meeting(key).into_iter())
+                .map(|k| self.counts[k])
+                .sum()
         } else {
-            counts.get(self).copied().unwrap_or_default()
+            self.counts.get(key).copied().unwrap_or_default()
         }
     }
 }
@@ -1475,7 +1526,7 @@ pub struct Regression {
 pub struct StaleEntry {
     pub key: BaselineKey,
     pub allowed: Tally,
-    /// [`BaselineKey::found_in`] the current reports.
+    /// What the entry matched of the current reports ([`KeyCounts::found`]).
     pub found: Tally,
     /// The groups made of a group entry's modules only, which the entry can shrink to.
     pub within: Vec<BaselineKey>,
@@ -1856,8 +1907,12 @@ impl RatchetBaseline {
                 Some((key.clone(), contracts.get(key).or_else(from_entry)?.clone()))
             })
             .collect();
+        let holders = Groups::of(self.counts.keys());
         out.groups.of = (out.counts.keys())
-            .filter_map(|key| Some((key.clone(), self.group_passed_to(key, entries)?.clone())))
+            .filter_map(|key| {
+                let group = self.group_passed_to(key, entries, &holders)?;
+                Some((key.clone(), group.clone()))
+            })
             .collect();
         let used: BTreeSet<&String> = out.groups.of.values().collect();
         out.groups.reasons = (self.groups.reasons.iter())
@@ -1876,18 +1931,18 @@ impl RatchetBaseline {
 
     /// The group a rewrite puts the entry `key` in: the group of the entry its reports were
     /// counted under (`entries`, else its own); for an import cycle group, the one named by every
-    /// entry holding it (the entry it shrank or split from).
+    /// entry holding it (the entry it shrank or split from), which `holders`, the groups of this
+    /// baseline's entries, look up.
     fn group_passed_to(
         &self,
         key: &BaselineKey,
         entries: &BTreeMap<BaselineKey, BaselineKey>,
+        holders: &Groups<'_>,
     ) -> Option<&String> {
         if !key.is_group() {
             return self.groups.of.get(entries.get(key).unwrap_or(key));
         }
-        let mut holders = (self.counts.keys())
-            .filter(|entry| entry.holds(key))
-            .map(|entry| self.groups.of.get(entry));
+        let mut holders = (holders.holding(key)).map(|entry| self.groups.of.get(entry));
         let first = holders.next()??;
         holders.all(|group| group == Some(first)).then_some(first)
     }
@@ -1916,12 +1971,12 @@ impl RatchetBaseline {
             let held_by_entry = held.entry(entry).or_default();
             *held_by_entry = *held_by_entry + moved;
         }
-        let current = &held;
+        let current = KeyCounts::of(&held);
         for (key, &allowed) in &self.counts {
-            let found = key.found_in(current);
+            let found = current.found(key);
             let (stale, within) = if key.is_group() {
                 let members = key.members();
-                let within: Vec<BaselineKey> = (key.meeting(current))
+                let within: Vec<BaselineKey> = (current.groups.meeting(key).into_iter())
                     .filter(|g| g.members().is_subset(&members))
                     .cloned()
                     .collect();
@@ -1972,13 +2027,14 @@ impl RatchetBaseline {
             let tally = lent.entry(report).or_default();
             *tally = *tally + moved;
         }
+        let entries = Groups::of(self.counts.keys());
         let mut out = Vec::new();
         for (key, &cur) in current {
             // A group is held by its modules: its rule has one tier (`IMP101` is heuristic), so
             // its heuristic sites are recorded and never compared.
             if key.is_group() {
                 let members = key.members();
-                let joins: Vec<&BaselineKey> = key.meeting(&self.counts).collect();
+                let joins: Vec<&BaselineKey> = entries.meeting(key).into_iter().collect();
                 if !joins.iter().any(|e| members.is_subset(&e.members())) {
                     out.push(Regression {
                         key: key.clone(),
@@ -2216,12 +2272,16 @@ impl RatchetBaseline {
                 .collect()
         };
         let (never, ordinary) = (keys_of(true), keys_of(false));
+        let (never_groups, ordinary_groups) = (Groups::of(&never), Groups::of(&ordinary));
         // An entry holds a key as its own, or, a group entry, by listing its modules.
-        let holds = |entry: &BaselineKey, keys: &BTreeSet<BaselineKey>| {
-            keys.contains(entry) || (entry.is_group() && keys.iter().any(|k| entry.holds(k)))
+        let holds = |entry: &BaselineKey, keys: &BTreeSet<BaselineKey>, groups: &Groups<'_>| {
+            keys.contains(entry)
+                || (entry.is_group() && groups.meeting(entry).iter().any(|k| entry.holds(k)))
         };
         (self.counts.keys())
-            .filter(|entry| holds(entry, &never) && !holds(entry, &ordinary))
+            .filter(|entry| {
+                holds(entry, &never, &never_groups) && !holds(entry, &ordinary, &ordinary_groups)
+            })
             .cloned()
             .collect()
     }
@@ -2535,11 +2595,9 @@ impl RatchetBaseline {
     ) -> Vec<UpgradeChange> {
         let renamed = (entries.iter()).map(|(written, entry)| (entry, written));
         // A group entry passes to the smaller groups of its modules it holds.
-        let split = (out.counts.keys().filter(|key| key.is_group())).flat_map(|group| {
-            (self.counts.keys())
-                .filter(|entry| entry.holds(group))
-                .map(move |entry| (entry, group))
-        });
+        let holders = Groups::of(self.counts.keys());
+        let split = (out.counts.keys().filter(|key| key.is_group()))
+            .flat_map(|group| (holders.holding(group)).map(move |entry| (entry, group)));
         let mut keys_of: BTreeMap<&BaselineKey, Vec<&BaselineKey>> = BTreeMap::new();
         for (entry, key) in renamed.chain(split) {
             let moved = !self.counts.contains_key(key) && !added.contains_key(key);

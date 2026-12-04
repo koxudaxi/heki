@@ -11,10 +11,10 @@ use crate::{AnalysisArgs, CheckArgs, ColorChoice, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BaselineKey, BaselineUpgrade, BaselineVersion, CountUnit, Diagnostic, NoticeKind,
-    RatchetBaseline, RatchetComparison, Regression, Release, RunNotice, StaleEntry, Stylesheet,
-    Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts, fix_python_source,
-    github_escape, path_bytes, path_text, render, unified_diff,
+    BaselineKey, BaselineUpgrade, BaselineVersion, CountUnit, Diagnostic, Groups, KeyCounts,
+    NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release, RunNotice, StaleEntry,
+    Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts,
+    fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::problem::INVALID_SYNTAX;
@@ -1284,9 +1284,11 @@ impl Unparsed {
 }
 
 /// Whether `heki baseline upgrade` may rewrite `baseline`, recorded at `path`, from the run over
-/// `project`: an older heki wrote it, or it does not say, the run covers the whole project, and
-/// no entry waits for a file that does not parse (`unparsed`). The upgraded file names this heki
-/// as the writer of every entry, so it holds no entry the run did not see.
+/// `project`: an older heki wrote it, or it does not say, the paths of the run cover every
+/// entry ([`Project::covers_entry`]), and no entry waits for a file that does not parse
+/// (`unparsed`). The upgraded file names this heki as the writer of every entry, so it holds no
+/// entry the run did not see. A project that checks part of its tree upgrades its baseline over
+/// that part.
 fn upgradable<T, C>(
     path: &Path,
     baseline: &RatchetBaseline,
@@ -1303,11 +1305,22 @@ fn upgradable<T, C>(
         .docs(Docs::Baselines)
         .into());
     }
-    if !analyzes_whole_project(project)? {
-        return Err(Problem::new(
-            "`heki baseline upgrade` covers the whole project, and the paths of this run leave files out",
-        )
-        .help("run it from the project root without paths")
+    let covered = project.covers_entry();
+    let left_out: Vec<&BaselineKey> = (baseline.counts.keys()).filter(|k| !covered(k)).collect();
+    if !left_out.is_empty() {
+        let mut entries: Vec<String> = (left_out.iter().take(recommend::MAX_EXAMPLES))
+            .map(|key| key.to_string())
+            .collect();
+        if left_out.len() > recommend::MAX_EXAMPLES {
+            entries.push("...".to_owned());
+        }
+        return Err(Problem::new(format!(
+            "baseline `{}` has {} entry(ies) the paths of this run leave out: {}",
+            shown_text(path),
+            left_out.len(),
+            entries.join("; ")
+        ))
+        .help("`heki baseline upgrade` rewrites every entry: give it the paths the baseline was recorded over, or none for the whole project")
         .docs(Docs::Baselines)
         .into());
     }
@@ -1576,6 +1589,7 @@ fn report(
             let run = analyzed.rules_run();
             let checked = project.files.iter().map(|f| f.rel.as_str()).collect();
             let withheld = baseline.counts_of(&analyzed.found.withheld, &key_path);
+            let withheld = KeyCounts::of(&withheld);
             // A report withheld because `lint.heuristic` is off still matches its entry. An entry
             // that waits for a file that does not parse is judged by a run that reads the file,
             // as `--update-baseline` keeps it.
@@ -1589,7 +1603,7 @@ fn report(
                     within,
                 } = entry;
                 let (files, _) = project.entry_files(key);
-                let matched = *found + key.found_in(&withheld);
+                let matched = *found + withheld.found(key);
                 if run.unused_entry(key, matched.count, &files, &checked) {
                     notices.baseline_entry(
                         "report-unused-suppressions",
@@ -1697,10 +1711,11 @@ fn report(
             return finish(fmt, &[], ExitCode::SUCCESS);
         } else {
             let mut counts = current;
+            let kept_groups = Groups::of(kept.iter().map(|(entry, _)| *entry));
             // A run records every group it reports, and the entries of the files it covers.
             counts.retain(|key, _| {
                 if key.is_group() {
-                    return !kept.iter().any(|(entry, _)| entry.holds(key));
+                    return kept_groups.holding(key).next().is_none();
                 }
                 covered(key)
             });

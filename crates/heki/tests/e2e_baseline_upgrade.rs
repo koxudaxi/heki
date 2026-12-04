@@ -495,7 +495,7 @@ fn an_upgrade_is_refused_where_it_cannot_tell() {
             "up_part",
             Some(header("version = 5")),
             &["pkg/sub"],
-            "`heki baseline upgrade` covers the whole project, and the paths of this run leave files out".to_owned(),
+            "baseline `base.toml` has 1 entry(ies) the paths of this run leave out: pkg/use.py::run MUT204 `pkg.store.Store.save`".to_owned(),
         ),
         (
             "up_file",
@@ -521,6 +521,58 @@ fn an_upgrade_is_refused_where_it_cannot_tell() {
         stderr.contains("`heki baseline upgrade` needs a baseline file"),
         "{stderr}"
     );
+}
+
+/// A project that checks part of its tree upgrades its baseline over that part: the paths cover
+/// the file of every entry and every module of a group entry, and the reports of the files they
+/// leave out are not recorded. Paths that leave out one module of a group entry are refused.
+#[test]
+fn an_upgrade_over_paths_that_cover_every_entry_runs() {
+    let p = project("up_partial", USE, "");
+    p.write(
+        "tests/test_use.py",
+        "import time\n\n\nasync def test_run():\n    time.sleep(1)\n",
+    )
+    .write("lib/__init__.py", "")
+    .write("lib/b.py", "from pkg import a\n")
+    .write("pkg/a.py", "from lib import b\n");
+    let entries = [
+        call("run", "save", 1, LEGACY),
+        call("walk", "load", 1, LEGACY),
+    ];
+    p.write("base.toml", &baseline("version = 5", &entries));
+    let (code, stdout, stderr) = upgrade(&p, &["pkg"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "Upgraded Ratchet baseline base.toml to {RUNNING} (2 entries)."
+        )),
+        "{stderr}"
+    );
+    let written = p.read("base.toml");
+    assert!(
+        written.contains(&recorded_call("run", "save", 1, LEGACY))
+            && !written.contains("EFF101")
+            && !written.contains("IMP101"),
+        "{written}"
+    );
+
+    let group = "  { rule_code = \"IMP101\", target = \"lib.b, pkg.a\", heuristic = 1 },\n";
+    p.write(
+        "base.toml",
+        &baseline("version = 5", &[entries.concat(), group.to_owned()]),
+    );
+    let (code, stdout, stderr) = upgrade(&p, &["pkg", "--heuristic"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "baseline `base.toml` has 1 entry(ies) the paths of this run leave out: IMP101 `lib.b, pkg.a`"
+        ),
+        "{stderr}"
+    );
+    let (code, stdout, stderr) = upgrade(&p, &["pkg", "lib", "--heuristic"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!p.read("base.toml").contains("EFF101"));
 }
 
 #[test]

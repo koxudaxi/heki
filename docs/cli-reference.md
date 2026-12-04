@@ -749,12 +749,12 @@ Examples:
 ## `heki baseline upgrade`
 
 ```text
-Right after upgrading heki, on unchanged code: give each entry the key the new release gives its reports, record the release's other new reports in a group `heki-<version>`, and remove the entries that match nothing. Runs only on a baseline an older heki wrote (or one that does not say), over the whole project
+Right after upgrading heki, on unchanged code: give each entry the key the new release gives its reports, record the release's other new reports in a group `heki-<version>`, and remove the entries that match nothing. Runs only on a baseline an older heki wrote (or one that does not say), over paths that cover every entry
 
 Usage: heki baseline upgrade [OPTIONS] [PATHS]...
 
 Arguments:
-  [PATHS]...  The directories of the project, which the upgrade covers whole [default: .]
+  [PATHS]...  The directories the baseline was recorded over: they cover the file of every entry and every module of a group entry [default: .]
 
 Options:
       --select <SELECT>
