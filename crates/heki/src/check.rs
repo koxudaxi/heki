@@ -2092,11 +2092,8 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
                 OutputFormat::Full,
                 &not_written("summary snapshot", &path, project.errors.len()),
             );
-            return finish(
-                OutputFormat::Full,
-                &failure::of_files(&project.errors),
-                ExitCode::SUCCESS,
-            );
+            let problems = failure::of_unanalyzed(&project.errors);
+            return finish(OutputFormat::Full, &problems, ExitCode::from(2));
         }
         let imports = project.import_candidates();
         let (left_out, complete) =
@@ -2148,7 +2145,7 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
     }
     finish(
         OutputFormat::Full,
-        &failure::of_files(&project.errors),
+        &failure::of_unanalyzed(&project.errors),
         ExitCode::SUCCESS,
     )
 }

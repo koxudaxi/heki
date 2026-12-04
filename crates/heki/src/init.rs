@@ -93,7 +93,8 @@ struct Plan {
     advice: Option<Advice>,
     /// The instruction files that keep the section they have.
     kept: Vec<PathBuf>,
-    /// The files that do not parse or decode, which the configuration excludes (`extend-exclude`).
+    /// The paths of the files that do not parse or decode, which the configuration excludes
+    /// (`extend-exclude`).
     excluded: Vec<String>,
     /// The files that do not parse or decode and stay checked, to repair.
     to_repair: Vec<String>,
@@ -136,15 +137,16 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         proposed: None,
     };
     let baseline_choice = on_off(args.baseline, args.no_baseline);
-    let analysis = if run_recommend || baseline_choice != Some(false) || args.exclude_unparseable {
-        Some(analyze(&root, &config_path, &base.text())?)
+    // The files that do not parse are found whatever the options say: without the analysis the
+    // run only loads the project.
+    let (analysis, errors) = if run_recommend || baseline_choice != Some(false) {
+        let analysis = analyze(&root, &config_path, &base.text())?;
+        let errors = analysis.project.errors.clone();
+        (Some(analysis), errors)
     } else {
-        None
+        (None, load(&root, &config_path, &base.text())?.errors)
     };
-    let unparsable = analysis
-        .as_ref()
-        .map(|analysis| unparsable(&root, &analysis.project.errors))
-        .unwrap_or_default();
+    let unparsable = unparsable(&root, &errors);
     // A module that has a syntax error today is usually one to repair, so it is excluded for good
     // only when asked for: deliberately broken data is the case `--exclude-unparseable` keeps.
     let exclude = !unparsable.is_empty()
@@ -164,14 +166,15 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     };
     // What the baseline and the advice record is what `heki check` finds with the exclusions
     // written: a file left out no longer resolves its module name.
-    let analysis = if excluded.is_empty() {
-        analysis
-    } else {
-        let config = Config {
-            excluded: &excluded,
-            ..base.clone()
-        };
-        Some(analyze(&root, &config_path, &config.text())?)
+    let analysis = match analysis {
+        Some(_) if !excluded.is_empty() => {
+            let config = Config {
+                excluded: &excluded,
+                ..base.clone()
+            };
+            Some(analyze(&root, &config_path, &config.text())?)
+        }
+        analysis => analysis,
     };
     let mut problems = Vec::new();
     let baseline = match (&analysis, baseline_choice) {
@@ -191,17 +194,14 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     if wants_section {
         sections(&root, args.force, &mut texts, &mut kept)?;
     }
-    let advice = match analysis {
-        Some(analysis) => {
-            problems.extend(failure::of_files(unread(&analysis.project.errors)));
-            if run_recommend {
-                Some(advise(&root, analysis)?)
-            } else {
-                None
-            }
-        }
-        None => None,
-    };
+    // The unreadable files of the scan the written configuration uses: the one with the
+    // exclusions, when they were taken.
+    let written_errors =
+        (analysis.as_ref()).map_or(errors.as_slice(), |a| a.project.errors.as_slice());
+    problems.extend(failure::of_files(unread(written_errors)));
+    let advice = (analysis.filter(|_| run_recommend))
+        .map(|analysis| advise(&root, analysis))
+        .transpose()?;
     let text = Config {
         baseline: baseline.is_some(),
         excluded: &excluded,
@@ -244,32 +244,33 @@ fn unread(errors: &[FileError]) -> impl Iterator<Item = &FileError> {
     errors.iter().filter(|e| !e.kind.is_report())
 }
 
-/// The project-relative paths of the files that do not parse or decode, sorted, as the glob patterns that
-/// name exactly them. The leading `./` anchors a pattern to the project root, so that `./app.py`
-/// does not also exclude `pkg/app.py`.
+/// The project-relative paths of the files that do not parse or decode, sorted.
 fn unparsable(root: &Path, errors: &[FileError]) -> Vec<String> {
     let names: std::collections::BTreeSet<String> = errors
         .iter()
         .filter(|e| e.kind.is_report())
-        .map(|e| {
-            let rel = rel_posix(&e.path, root);
-            let mut pattern = String::from("./");
-            for c in rel.chars() {
-                // A one-character class matches the character itself; unlike a backslash, it
-                // means the same on Windows, where a backslash separates path components.
-                if "*?[]{}".contains(c) {
-                    pattern.extend(['[', c, ']']);
-                } else {
-                    if c == '\\' {
-                        pattern.push('\\');
-                    }
-                    pattern.push(c);
-                }
-            }
-            pattern
-        })
+        .map(|e| rel_posix(&e.path, root))
         .collect();
     names.into_iter().collect()
+}
+
+/// The glob pattern that names exactly the project-relative path `rel`. The leading `./` anchors
+/// it to the project root, so that `./app.py` does not also exclude `pkg/app.py`.
+fn exclusion_pattern(rel: &str) -> String {
+    let mut pattern = String::from("./");
+    for c in rel.chars() {
+        // A one-character class matches the character itself; unlike a backslash, it means the
+        // same on Windows, where a backslash separates path components.
+        if "*?[]{}".contains(c) {
+            pattern.extend(['[', c, ']']);
+        } else {
+            if c == '\\' {
+                pattern.push('\\');
+            }
+            pattern.push(c);
+        }
+    }
+    pattern
 }
 
 /// The baseline of the reports of `analysis`, when it has some: as `choice` says, else the
@@ -637,7 +638,8 @@ struct Config<'a> {
     before: &'a str,
     target_version: Option<RequiresPython>,
     baseline: bool,
-    /// The files that cannot be analyzed, as glob patterns.
+    /// The paths of the files that cannot be analyzed, which `extend-exclude` names as glob
+    /// patterns ([`exclusion_pattern`]).
     excluded: &'a [String],
     /// The keys `heki recommend` proposes, written commented out.
     proposed: Option<&'a Block>,
@@ -677,7 +679,7 @@ impl Config<'_> {
         }
         if !self.excluded.is_empty() {
             let names: Vec<String> = (self.excluded.iter())
-                .map(|name| toml_edit::Value::from(name.as_str()).to_string())
+                .map(|path| toml_edit::Value::from(exclusion_pattern(path)).to_string())
                 .collect();
             let _ = writeln!(
                 out,
@@ -713,14 +715,19 @@ struct Analysis {
     diags: Vec<Diagnostic>,
 }
 
-fn analyze(root: &Path, config: &Path, text: &str) -> Result<Analysis> {
+/// The project at `root` loaded with the configuration `text` in the file `config`.
+fn load(root: &Path, config: &Path, text: &str) -> Result<Project> {
     let paths = [root.to_path_buf()];
-    let project = Project::load(&ProjectOptions {
+    Ok(Project::load(&ProjectOptions {
         paths: &paths,
         config: Some(config),
         config_text: Some(text),
         ..ProjectOptions::default()
-    })?;
+    })?)
+}
+
+fn analyze(root: &Path, config: &Path, text: &str) -> Result<Analysis> {
+    let project = load(root, config, text)?;
     let spinner = Spinner::start(format!(
         "Analyzing {}",
         counted(project.files.len(), "file")

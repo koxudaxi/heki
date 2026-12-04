@@ -87,11 +87,56 @@ fn a_snapshot_is_not_rewritten_while_a_module_cannot_be_analyzed() {
             "transitive_exec_effects:sleep".to_owned()
         )]
     );
-    // Printing the snapshot (no `--write`) still works on a project with errors.
-    p.write("b.py", "def fb(xs:\n");
-    let (code, stdout, _) = p.heki(&["snapshot"]);
-    assert_eq!(code, 2);
+}
+
+#[test]
+fn printing_a_snapshot_names_a_file_that_does_not_parse_by_its_report_and_exits_with_0() {
+    let p = Project::new("snapshot_print_invalid_syntax");
+    p.write("a.py", "def fa(xs):\n    xs.append(1)\n")
+        .write("b.py", "def fb(xs:\n");
+    let (code, stdout, stderr) = p.heki(&["snapshot"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("\"a:fa\"") && !stdout.contains("fb"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.starts_with("b.py:2:1: invalid-syntax [error] syntax error: "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("error: b.py"), "{stderr}");
+}
+
+#[test]
+fn a_refused_write_names_a_file_that_does_not_parse_by_its_report() {
+    let p = Project::new("snapshot_write_invalid_syntax");
+    p.write("a.py", "def fa(xs):\n    xs.append(1)\n")
+        .write("b.py", "def fb(xs:\n");
+    let (code, stdout, stderr) = p.heki(&["snapshot", "--write"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.contains("not written: 1 file(s) could not be analyzed")
+            && stderr.contains("b.py:2:1: invalid-syntax [error] syntax error: "),
+        "{stderr}"
+    );
+    assert!(!p.dir.join(".heki-summary-snapshot.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_still_fails_a_snapshot() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let p = Project::new("snapshot_unreadable");
+    p.write("a.py", "def fa(xs):\n    xs.append(1)\n")
+        .write("locked.py", "x = 1\n");
+    let locked = p.dir.join("locked.py");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, stdout, stderr) = p.heki(&["snapshot"]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(code, 2, "{stderr}");
     assert!(stdout.contains("\"a:fa\""), "{stdout}");
+    assert!(stderr.starts_with("error: locked.py"), "{stderr}");
 }
 
 fn recorded(p: &Project) -> Vec<String> {

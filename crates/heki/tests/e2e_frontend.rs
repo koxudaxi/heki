@@ -1839,9 +1839,10 @@ fn assumptions_lists_a1_hazards_as_text_and_json() {
         .write(".hekiignore", "pkg/ignored/\n");
     std::fs::write(p.dir.join("pkg/latin1.py"), b"x = '\xff'\n").unwrap();
 
-    // Files that cannot be read or parsed are reported after the list, with exit code 2.
+    // A file that does not parse or decode is named by its report after the list, as `heki
+    // check` prints it, and the run goes on as without it.
     let (code, stdout, stderr) = p.heki(&["assumptions", "pkg"]);
-    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(code, 0, "{stderr}");
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 18, "{stdout}");
     assert!(lines.iter().all(|l| l.starts_with("pkg/tour.py:")));
@@ -1856,10 +1857,16 @@ fn assumptions_lists_a1_hazards_as_text_and_json() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("error: pkg/broken.py:1:7: syntax error: "),
+        stderr.contains("pkg/broken.py:1:7: invalid-syntax [error] syntax error: "),
         "{stderr}"
     );
-    assert!(stderr.contains("error: pkg/latin1.py: "), "{stderr}");
+    assert!(
+        stderr.contains(
+            "pkg/latin1.py:1:1: invalid-syntax [error] the file is not text in its encoding: "
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("error: pkg/"), "{stderr}");
 
     // JSON records, sorted by position; a single file and a duplicate path. A file named
     // explicitly is read as Python whatever its extension, as `heki check` does.
@@ -1948,6 +1955,25 @@ fn assumptions_lists_a1_hazards_as_text_and_json() {
     p.write("pkg/heki.toml", "target-version = \"py311\"\n");
     let (_, _, configured) = p.heki(&["assumptions", "pkg/tour.py"]);
     assert_eq!(fn_count(&configured), fn_count(&stderr311));
+}
+
+#[cfg(unix)]
+#[test]
+fn assumptions_exits_with_2_on_a_file_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let p = Project::new("fe_assumptions_unreadable");
+    p.write("tour.py", "def f(x):\n    return eval(x)\n")
+        .write("locked.py", "x = 1\n");
+    let locked = p.dir.join("locked.py");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, stdout, stderr) = p.heki(&["assumptions"]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stdout.starts_with("tour.py:2:12 [f] A1 hazard: eval"),
+        "{stdout}"
+    );
+    assert!(stderr.contains("error: locked.py"), "{stderr}");
 }
 
 // ================================================================ `heki rule` / `heki explain`

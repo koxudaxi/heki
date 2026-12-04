@@ -108,7 +108,8 @@ names what it analyzes when that takes more than a second), and writes:
   only new reports fail. A file that does not parse or decode is listed in the summary as one to
   repair and stays checked: `heki check` reports it (`invalid-syntax`), and the baseline records
   that report. With `--exclude-unparseable` (or `y` at the question), `heki init` names these
-  files in `extend-exclude` instead, for data that is broken on purpose.
+  files in `extend-exclude` instead, for data that is broken on purpose. It finds them with
+  `--no-recommend --no-baseline` too, and lists them by their paths.
 - When you set up the coding agents, the [Agent Skill](coding-agents.md#agent-skill-experimental)
   (experimental) for Claude Code or Codex, and a short heki section in `AGENTS.md` and
   `CLAUDE.md` (a new `AGENTS.md` when there is neither) between `<!-- heki:begin -->` and `<!-- heki:end -->`, so

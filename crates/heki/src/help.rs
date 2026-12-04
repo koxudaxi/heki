@@ -31,12 +31,6 @@ const ERROR_EXIT: (u8, &str) = (
     "a configuration, path, or read error; the error says what to do and links the documentation",
 );
 
-/// The exit code 2 of a command that needs every file to parse.
-const UNPARSED_ERROR_EXIT: (u8, &str) = (
-    2,
-    "a configuration, path, read, or syntax error; the error says what to do and links the documentation",
-);
-
 const CHECK_EXITS: &[(u8, &str)] = &[
     (0, "no diagnostic fails the run"),
     (
@@ -157,7 +151,10 @@ pub(crate) const SNAPSHOT: LongHelp = LongHelp {
     reference: Some(Docs::CliSnapshot),
     exit_codes: &[
         (0, "the snapshot is printed or written"),
-        UNPARSED_ERROR_EXIT,
+        (
+            2,
+            "a configuration, path, or read error, or a write refused while a file does not parse or an imported project module is left out; the error says what to do and links the documentation",
+        ),
     ],
     examples: &[(
         "heki snapshot --write",
@@ -168,7 +165,7 @@ pub(crate) const SNAPSHOT: LongHelp = LongHelp {
 
 pub(crate) const ASSUMPTIONS: LongHelp = LongHelp {
     reference: Some(Docs::CliAssumptions),
-    exit_codes: &[(0, "the hazards are listed"), UNPARSED_ERROR_EXIT],
+    exit_codes: &[(0, "the hazards are listed"), ERROR_EXIT],
     examples: &[("heki assumptions src", "the hazards of one directory")],
     machine_output: &[("heki assumptions --json", "the hazards as a JSON array")],
 };

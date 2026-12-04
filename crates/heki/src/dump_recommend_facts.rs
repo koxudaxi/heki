@@ -250,7 +250,7 @@ pub(crate) fn run(args: &DumpRecommendFactsArgs) -> Result<ExitCode> {
     drop(out);
     finish(
         OutputFormat::Full,
-        &crate::failure::of_files(&project.errors),
+        &crate::failure::of_unanalyzed(&project.errors),
         ExitCode::SUCCESS,
     )
 }

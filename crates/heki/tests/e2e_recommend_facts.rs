@@ -404,8 +404,12 @@ fn a_file_that_does_not_parse_leaves_the_facts_of_the_others() {
     );
     p.write("app/bad.py", "def broken(:\n");
     let (code, out, err) = p.heki(&["dump-recommend-facts"]);
-    assert_eq!(code, 2, "{out}\n{err}");
-    assert!(err.contains("app/bad.py"), "{err}");
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        err.starts_with("app/bad.py:1:12: invalid-syntax [error] syntax error: "),
+        "{err}"
+    );
+    assert!(!err.contains("error: app/bad.py"), "{err}");
     let facts: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(symbols(&facts["blind_spots"]), ["stripe.pay"]);
     // The file heki could not read has no functions to count.
