@@ -45,7 +45,8 @@ pub(super) fn calls_by_span<'i>(index: &'i ProjectIndex, writer: &Method<'_>) ->
 
 /// Whether the write `w` to `self.<attr>`, which the `@cached_property` named `prop` reads,
 /// establishes every premise of `MUT101`'s exact claim when `writer` runs it on any instance
-/// that runs it; `kept` is the **Kept to the return** fact of its definition.
+/// that runs it and that the code `asker` names may hold ([`stale_reads::classes_running`]);
+/// `kept` is the **Kept to the return** fact of its definition.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn established(
     index: &ProjectIndex,
@@ -56,8 +57,9 @@ pub(super) fn established(
     attr: &str,
     w: &SelfAttrWrite,
     kept: &KeptAfterWrites,
+    asker: Asker,
 ) -> bool {
-    let classes = stale_reads::classes_running(index, decls, writer, prop);
+    let classes = stale_reads::classes_running(index, decls, writer, prop, asker);
     let read = AttrKeyPath {
         attr: attr.to_owned(),
         const_key: written_key(w).map(str::to_owned),
@@ -68,9 +70,9 @@ pub(super) fn established(
         .collect();
     !holders.is_empty()
         && kept.kept_to_return(w)
-        && !setup_step(index, decls, writer, prop, &holders)
+        && !setup_step(index, decls, writer, prop, &holders, asker)
         && holders.iter().all(|class| {
-            cached_getter_reads(index, decls, writer, class, prop, &read)
+            cached_getter_reads(index, decls, class, prop, &read, asker)
                 && plain_write(decls, kb, class, attr, w)
         })
 }
@@ -91,6 +93,7 @@ fn setup_step(
     writer: &FuncKey,
     prop: &str,
     holders: &[&String],
+    asker: Asker,
 ) -> bool {
     // The attribute the writer's class holds it under (`_C__cache` of `def __cache`).
     let name = mangling::member_name(&writer.qualname);
@@ -128,7 +131,7 @@ fn setup_step(
         && !invalidated_anywhere(index, name)
         && holders.iter().all(|class| {
             decls
-                .function_taken(class, prop, asker_of(decls, writer))
+                .function_taken(class, prop, asker)
                 .and_then(|getter| index.summary(&getter))
                 .is_some_and(|s| s.must_read_self_attrs().iter().any(|r| r.attr == name))
         })
@@ -176,15 +179,20 @@ pub fn lazy_setup_files(index: &ProjectIndex, names: &BTreeSet<&str>) -> Vec<Pat
         .collect()
 }
 
+/// The code `function` is in ([`Asker`]): a getter a writer leaves stale is read by that code,
+/// and a class's methods run on the instances that code builds.
+pub(super) fn asker_of(decls: &ProjectDecls, function: &FuncKey) -> Asker {
+    Asker::of(
+        decls
+            .module(&function.module)
+            .is_some_and(|m| m.test_module),
+    )
+}
+
 /// Whether an instance of `class` may hold a value under the property's name `prop`: a class
 /// along its MRO names it (in its body, or as an attribute its methods set), or a base heki does
 /// not know may. An instance of any other class holds no value of the property, so the claim
 /// says nothing of it; each project subclass that runs the writer is a class of its own.
-/// The code `writer` is in ([`Asker`]): the getter it leaves stale is read by that code.
-fn asker_of(decls: &ProjectDecls, writer: &FuncKey) -> Asker {
-    Asker::of(decls.module(&writer.module).is_some_and(|m| m.test_module))
-}
-
 fn may_hold(decls: &ProjectDecls, class: &str, prop: &str) -> bool {
     let read = decls.attr_read(class, prop);
     read.declared || !read.bases_known
@@ -203,13 +211,13 @@ fn may_hold(decls: &ProjectDecls, class: &str, prop: &str) -> bool {
 fn cached_getter_reads(
     index: &ProjectIndex,
     decls: &ProjectDecls,
-    writer: &FuncKey,
     class: &str,
     prop: &str,
     read: &AttrKeyPath,
+    asker: Asker,
 ) -> bool {
     let Some(s) = decls
-        .function_taken(class, prop, asker_of(decls, writer))
+        .function_taken(class, prop, asker)
         .filter(|_| decls.names_property(prop))
         .and_then(|getter| index.summary(&getter))
     else {

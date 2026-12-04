@@ -21,6 +21,9 @@ Checks for methods that rebind or mutate an attribute that a `@functools.cached_
 of the same class (or of a subclass) reads, without invalidating the cached value. A method the
 class inherits from a project base class and does not override runs on its instances too, so it
 is checked against the class's cached properties (reported in the base class).
+A method of a module that is no test module is checked only against the cached properties of
+classes production code may build, and its tier counts only those classes: a subclass in a test
+module counts for the methods of test modules and for the reads of test code (`MUT111`) alone.
 A decorator is known by what its name is bound to in the module: an import alias counts
 (`from functools import cached_property as cached`), a decorator the module defines itself does
 not (a `def cache(fn)` of its own), and a name bound by neither counts by its spelling.
