@@ -527,6 +527,19 @@ class ReplacedView:
     def __init__(self, d):
         self._d = d
         self._d = dict(self._d)
+
+
+class AllocatedView:
+    def __new__(cls, d):
+        obj = super().__new__(cls)
+        obj.n = len(d)
+        return obj
+
+    def __init__(self, d):
+        self._d = d
+
+    def items(self):
+        return self._d.items()
 "#;
 
 fn view_getter(class: &str, getter: &str, writer: &str) -> String {
@@ -540,7 +553,7 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
     let p = Project::new("regr_mut101_constructed");
     let in_place = "        self._adj[n] = {}";
     let mut graph = String::from(
-        "from functools import cached_property\nfrom types import MappingProxyType\n\nfrom pkg.views import AdjView, CopyView, ReplacedView, SizedView, SubView\n",
+        "from functools import cached_property\nfrom types import MappingProxyType\n\nfrom pkg.views import AdjView, AllocatedView, CopyView, ReplacedView, SizedView, SubView\n",
     );
     for (class, getter, writer) in [
         ("Held", "        return AdjView(self._adj)", in_place),
@@ -555,6 +568,11 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
         (
             "Replaced",
             "        return ReplacedView(self._adj)",
+            in_place,
+        ),
+        (
+            "Allocated",
+            "        return AllocatedView(self._adj)",
             in_place,
         ),
         ("Keyword", "        return AdjView(d=self._adj)", in_place),
@@ -583,7 +601,8 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
     // Not reported: `Held`. Reported: a constructor that copies the object or reads it
     // (`dict(d)`, `len(d)`), a library class, a subclass running its base's `__init__`, a
     // keyword argument (a parameter heki does not bind here), a getter using the instance
-    // itself, a rebinding, and an `__init__` that binds the attribute again to a copy.
+    // itself, a rebinding, an `__init__` that binds the attribute again to a copy, and a
+    // `__new__` that reads the argument.
     let writers: Vec<(u64, String)> =
         [lines(&p, "MUT101"), lines(&p, "MUT101 [heuristic]")].concat();
     let mut writers: Vec<String> = writers.into_iter().map(|(_, q)| q).collect();
@@ -591,6 +610,7 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
     assert_eq!(
         writers,
         vec![
+            "Allocated.add_node",
             "Copied.add_node",
             "Inherited.add_node",
             "Keyword.add_node",

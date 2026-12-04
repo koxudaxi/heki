@@ -5753,7 +5753,8 @@ impl<'a> Extractor<'a> {
 
     /// The attribute and the class of a call constructing a project class named directly
     /// (`AdjView(self._adj)`) that is handed `v`, the object of exactly one `self` attribute,
-    /// once and by position: the call site the final summary checks the class's `__init__` at
+    /// once and by position, whose `__new__` is `object.__new__`: the call site the final summary
+    /// checks the class's `__init__` at
     /// ([`EffectSummary::self_attrs_held_by_constructions`]) names that attribute.
     fn construction_holding(
         &self,
@@ -5766,6 +5767,13 @@ impl<'a> Extractor<'a> {
         // A class named directly: a class object value may be a subclass.
         let named = matches!(self.val(c), Some(Val::Ref(_)));
         let class = named.then(|| self.class_called(c)).flatten()?;
+        // `__new__` gets the arguments too, and may read them or hand back another object.
+        let project = &self.cx.project;
+        if !project.new_is_object_new(&class, false, self.cx.kb)
+            || project.may_reuse_instances(&class, self.cx.asker())
+        {
+            return None;
+        }
         let by_position = args.iter().position(|a| *a == v)?;
         let once = c != v
             && args.iter().filter(|a| **a == v).count() == 1
