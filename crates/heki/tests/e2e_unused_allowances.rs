@@ -347,6 +347,14 @@ fn a_partial_run_does_not_judge_what_a_left_out_override_may_use() {
         "from pkg.base import Base\n\n\nclass Impl:\n    def edit(self, base: Base) -> None:\n        base.guarded = 1\n",
     );
     assert_eq!(judged(&p, true), 0);
+
+    // A protocol whose `Protocol` base comes through a project module under another name.
+    p.write("pkg/compat.py", "from typing import Protocol as P\n").write(
+        "pkg/base.py",
+        "from pkg.compat import P\n\n\nclass Base:\n    def __init__(self) -> None:\n        self.guarded = 0\n\n\n\
+         class Editor(P):\n    def edit(self, base: Base) -> None: ...\n",
+    );
+    assert_eq!(judged(&p, true), 0);
 }
 
 /// How a partial run reads the bases of the classes of a left-out module importing `pkg`: a
