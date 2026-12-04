@@ -4514,10 +4514,6 @@ impl ProjectDecls {
     /// another module whose store `asker` sees does ([`Elsewhere::on_instances`]). Reading the
     /// name on that instance finds its own binding before the class's. A special method is
     /// looked up on the class when Python runs it (`Service()` runs the class's `__init__`).
-    /// Only a name the class's MRO finds a project method under counts, and no property getter:
-    /// a store of a data attribute on an instance is a write of the attribute, which the stores
-    /// already give, a property's store runs its setter, and a cached property's store is the
-    /// value it keeps.
     pub(super) fn bound_on_instances(
         &self,
         class: &str,
@@ -4525,14 +4521,24 @@ impl ProjectDecls {
         name: &str,
         asker: Asker,
     ) -> bool {
-        let method = (self.mro_method(class, name)).and_then(|k| self.function_decl(&k));
-        if is_special_name(name) || !method.is_some_and(|f| !f.reads_as_property()) {
+        if is_special_name(name) {
             return false;
         }
         self.read(|k| note(&mut k.class_facts, class));
         self.read(|k| note(&mut k.grown_globals, class));
         let elsewhere = (self.elsewhere.on_instances.get(class)).and_then(|attrs| attrs.get(name));
         self.attr_store(class, decl, name).is_some() || elsewhere.is_some_and(|by| sees(*by, asker))
+    }
+
+    /// Whether the MRO of the project class `class` finds a project method under `name` that is no
+    /// property getter: only such a name is bound again by a store on an instance
+    /// ([`Self::bound_on_instances`]). A store of a data attribute on an instance is a write of
+    /// the attribute, which the stores already give, a property's store runs its setter, and a
+    /// cached property's store is the value it keeps.
+    pub(super) fn plain_method(&self, class: &str, name: &str) -> bool {
+        (self.mro_method(class, name))
+            .and_then(|k| self.function_decl(&k))
+            .is_some_and(|f| !f.reads_as_property())
     }
 
     /// Whether a module whose store the code `asker` names sees stores into the class object of

@@ -4811,7 +4811,8 @@ impl ProjectDecls {
     /// or replaces the method's code ([`ModuleDecls::rebound_definitions`]), or another module
     /// stores into it, deletes it, or replaces its code ([`Self::rebound_elsewhere`]); or code
     /// binds the name on an instance through a receiver typed with any class of `mro`, which
-    /// may hold the instance ([`Self::bound_on_instances`]); or the
+    /// may hold the instance, when the lookup finds a plain method under it
+    /// ([`Self::bound_on_instances`], [`Self::plain_method`]); or the
     /// project gives a project class of `mro` other bases (`__bases__`), or its instances
     /// another class (`__class__`); or the lookup reaches a base that names only the class a
     /// type checker reads ([`Self::declared_only_base`]) before a class binding the name. For a
@@ -4821,6 +4822,14 @@ impl ProjectDecls {
         // call whose targets are checked asks for each class it may run on, along its MRO.
         let recording = self.recording();
         let mut found = false;
+        // Asked once per lookup, and only when an instance store binds the name: a walk of the
+        // MRO per class of it would be quadratic in its depth.
+        let plain_method = std::cell::OnceCell::new();
+        let method_on_instances = |c: &str, decl: &ClassDecl| {
+            self.bound_on_instances(c, decl, name, asker)
+                && *plain_method
+                    .get_or_init(|| mro.first().is_some_and(|m| self.plain_method(m, name)))
+        };
         for c in mro.iter() {
             let Some((m, qualname, decl)) = self
                 .split_module(c)
@@ -4842,7 +4851,7 @@ impl ProjectDecls {
                         && self.rebound_elsewhere_canonical(&format!("{c}.{name}.__code__"), asker))
             };
             if (!found && rebinds_name())
-                || self.bound_on_instances(c, decl, name, asker)
+                || method_on_instances(c, decl)
                 || stored("__bases__")
                 || stored("__class__")
             {
