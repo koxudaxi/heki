@@ -874,6 +874,25 @@ fn rebase_origin_nodes(summary: &mut EffectSummary, sites: &mut [CallSite], offs
     }
 }
 
+/// The values a phi of `f` merges or a terminator tests, raises, or returns.
+fn merged_or_tested(f: &IrFunction) -> FxHashSet<VarId> {
+    let mut values: FxHashSet<VarId> = FxHashSet::default();
+    for bb in &f.blocks {
+        values.extend(
+            bb.phis
+                .iter()
+                .flat_map(|p| p.incoming.iter().map(|(_, v)| *v)),
+        );
+        if let Terminator::Return(Some(v))
+        | Terminator::Branch { cond: v, .. }
+        | Terminator::Raise(Some(v)) = bb.terminator
+        {
+            values.insert(v);
+        }
+    }
+    values
+}
+
 fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKey) {
     // A name defined twice is not followed by the registration contexts.
     into.dispatch = None;
@@ -5694,8 +5713,15 @@ impl<'a> Extractor<'a> {
                             _ => read_here = true,
                         }
                     }
-                    InstKind::Call { dst, .. }
-                        if let Some((attr, class)) = self.construction_holding(kind, v) =>
+                    InstKind::Call {
+                        dst,
+                        callee_var: Some(c),
+                        args,
+                        kwargs,
+                        star_from,
+                        ..
+                    } if let Some((attr, class)) =
+                        self.construction_holding(*c, args, kwargs, *star_from, v) =>
                     {
                         constructions.entry(attr).or_default().insert(class);
                         into.push(*dst);
@@ -5729,24 +5755,19 @@ impl<'a> Extractor<'a> {
     /// (`AdjView(self._adj)`) that is handed `v`, the object of exactly one `self` attribute,
     /// once and by position: the call site the final summary checks the class's `__init__` at
     /// ([`EffectSummary::self_attrs_held_by_constructions`]) names that attribute.
-    fn construction_holding(&self, kind: &InstKind, v: VarId) -> Option<(String, String)> {
-        let InstKind::Call {
-            callee_var: Some(c),
-            args,
-            kwargs,
-            star_from,
-            ..
-        } = kind
-        else {
-            return None;
-        };
+    fn construction_holding(
+        &self,
+        c: VarId,
+        args: &[VarId],
+        kwargs: &[(Option<String>, VarId)],
+        star_from: Option<u8>,
+        v: VarId,
+    ) -> Option<(String, String)> {
         // A class named directly: a class object value may be a subclass.
-        let Some(Val::Ref(_)) = self.val(*c) else {
-            return None;
-        };
-        let class = self.class_called(*c)?;
+        let named = matches!(self.val(c), Some(Val::Ref(_)));
+        let class = named.then(|| self.class_called(c)).flatten()?;
         let by_position = args.iter().position(|a| *a == v)?;
-        let once = *c != v
+        let once = c != v
             && args.iter().filter(|a| **a == v).count() == 1
             && !kwargs.iter().any(|(_, k)| *k == v)
             && star_from.is_none_or(|s| by_position < usize::from(s));
@@ -5757,25 +5778,9 @@ impl<'a> Extractor<'a> {
     /// [`EffectSummary::holds_params`] of an `__init__` method, from its own body.
     fn params_held_as_self_attrs(&self) -> u64 {
         let f = self.f;
-        let Some(class) =
-            (f.owner_class_qualname.as_deref()).map(|owner| format!("{}.{owner}", self.key.module))
-        else {
-            return 0;
-        };
-        let mut merged_or_tested: FxHashSet<VarId> = FxHashSet::default();
-        for bb in &f.blocks {
-            let incoming = bb
-                .phis
-                .iter()
-                .flat_map(|p| p.incoming.iter().map(|(_, v)| *v));
-            merged_or_tested.extend(incoming);
-            if let Terminator::Return(Some(v))
-            | Terminator::Branch { cond: v, .. }
-            | Terminator::Raise(Some(v)) = bb.terminator
-            {
-                merged_or_tested.insert(v);
-            }
-        }
+        let owner = f.owner_class_qualname.as_deref().unwrap_or_default();
+        let class = format!("{}.{owner}", self.key.module);
+        let merged_or_tested = merged_or_tested(f);
         let mut held = 0u64;
         for (i, p) in f.params.iter().enumerate().skip(1).take(63) {
             if p.is_vararg || p.is_kwarg || merged_or_tested.contains(&p.var) {
@@ -5866,21 +5871,7 @@ impl<'a> Extractor<'a> {
         let Some(loads) = self.self_attr_loads() else {
             return BTreeSet::new();
         };
-        // Values a phi merges or a terminator tests, raises, or returns.
-        let mut escaping: FxHashSet<VarId> = FxHashSet::default();
-        for bb in &f.blocks {
-            escaping.extend(
-                bb.phis
-                    .iter()
-                    .flat_map(|p| p.incoming.iter().map(|(_, v)| *v)),
-            );
-            if let Terminator::Return(Some(v))
-            | Terminator::Branch { cond: v, .. }
-            | Terminator::Raise(Some(v)) = bb.terminator
-            {
-                escaping.insert(v);
-            }
-        }
+        let escaping = merged_or_tested(f);
         let uses = |v: VarId| self.uses.get(&v).into_iter().flatten().copied();
         let hashes = |kind: &InstKind, v: VarId| match kind {
             InstKind::Call {

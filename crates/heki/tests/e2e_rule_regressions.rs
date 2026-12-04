@@ -560,6 +560,12 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
     ] {
         graph.push_str(&view_getter(class, getter, writer));
     }
+    // Two definitions of one getter: the attribute is held only where both hold it.
+    graph.push_str("\n\nclass Twice:\n    def __init__(self):\n        self._adj = {}\n\n    if FLAG:\n\n        @cached_property\n        def adj(self):\n            return AdjView(self._adj)\n\n    else:\n\n        @cached_property\n        def adj(self):\n            return CopyView(self._adj)\n\n    def add_node(self, n):\n        self._adj[n] = {}\n");
+    graph = graph.replace(
+        "from types import MappingProxyType\n",
+        "from types import MappingProxyType\n\nimport os\n\nFLAG = os.name == \"nt\"\n",
+    );
     p.write("pkg/__init__.py", "")
         .write("pkg/views.py", VIEWS)
         .write("pkg/graph.py", &graph);
@@ -580,6 +586,7 @@ fn mut101_cached_values_constructed_with_the_attribute_itself() {
             "Library.add_node",
             "Rebound.add_node",
             "Sized.add_node",
+            "Twice.add_node",
             "Used.add_node",
         ],
     );

@@ -1458,18 +1458,17 @@ fn keep_attrs_constructions_hold(
         let callees = site.project_callees();
         !callees.is_empty()
             && callees.iter().all(|bc| {
-                let Some(init) = index.summary(&bc.callee) else {
-                    return false;
-                };
-                let own = (init.owner_class_qualname.as_deref())
-                    .is_some_and(|o| format!("{}.{o}", bc.callee.module) == *class);
-                let mut bound = (bc.params.iter().enumerate())
-                    .filter(|(_, arg)| arg.self_attr.as_deref() == Some(attr))
-                    .map(|(p, _)| p)
-                    .peekable();
-                own && bc.callee.qualname.ends_with(".__init__")
-                    && bound.peek().is_some()
-                    && bound.all(|p| p < 64 && init.holds_params & (1u64 << p) != 0)
+                index.summary(&bc.callee).is_some_and(|init| {
+                    let own = (init.owner_class_qualname.as_deref())
+                        .is_some_and(|o| format!("{}.{o}", bc.callee.module) == *class);
+                    let mut bound = (bc.params.iter().enumerate())
+                        .filter(|(_, arg)| arg.self_attr.as_deref() == Some(attr))
+                        .map(|(p, _)| p)
+                        .peekable();
+                    own && bc.callee.qualname.ends_with(".__init__")
+                        && bound.peek().is_some()
+                        && bound.all(|p| p < 64 && init.holds_params & (1u64 << p) != 0)
+                })
             })
     };
     for (attr, classes) in &local.self_attrs_held_by_constructions {
