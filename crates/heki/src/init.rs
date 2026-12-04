@@ -194,7 +194,11 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     if wants_section {
         sections(&root, args.force, &mut texts, &mut kept)?;
     }
-    problems.extend(failure::of_files(unread(&errors)));
+    // The unreadable files of the scan the written configuration uses: the one with the
+    // exclusions, when they were taken.
+    let written_errors =
+        (analysis.as_ref()).map_or(errors.as_slice(), |a| a.project.errors.as_slice());
+    problems.extend(failure::of_files(unread(written_errors)));
     let advice = (analysis.filter(|_| run_recommend))
         .map(|analysis| advise(&root, analysis))
         .transpose()?;
