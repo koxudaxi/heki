@@ -903,6 +903,14 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         into.cached_result = None;
     }
     into.add_self_reads(&other);
+    for (attr, classes) in other.self_attrs_held_by_constructions {
+        (into
+            .self_attrs_held_by_constructions
+            .entry(attr)
+            .or_default())
+        .extend(classes);
+    }
+    into.holds_params &= other.holds_params;
     into.returns_self_attrs.extend(other.returns_self_attrs);
     into.returns_self_attrs
         .retain(|a| !read.iter().any(|r| r.contains(a)));
@@ -4006,7 +4014,14 @@ impl<'a> Extractor<'a> {
         }
         self.apply_declaration();
         if self.summary.is_cached_property && f.kind == FunctionKind::Sync {
-            self.summary.returns_self_attrs = self.returned_self_attrs();
+            let (returned, constructions) = self.returned_self_attrs();
+            self.summary.returns_self_attrs = returned;
+            self.summary.self_attrs_held_by_constructions = constructions;
+        }
+        if f.owner_class_qualname.is_some()
+            && self.key.qualname.rsplit('.').next() == Some("__init__")
+        {
+            self.summary.holds_params = self.params_held_as_self_attrs();
         }
         if f.owner_class_qualname.is_some()
             && self.key.qualname.rsplit('.').next() == Some("__hash__")
@@ -5595,11 +5610,12 @@ impl<'a> Extractor<'a> {
 
     /// [`EffectSummary::returns_self_attrs`] of a `@cached_property` getter, from its own body
     /// (the reads of the `self` methods and properties it calls are taken away when its final
-    /// summary is computed, `callgraph::apply_edge`).
-    fn returned_self_attrs(&self) -> BTreeSet<String> {
+    /// summary is computed, `callgraph::apply_edge`), with
+    /// [`EffectSummary::self_attrs_held_by_constructions`].
+    fn returned_self_attrs(&self) -> (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>) {
         let f = self.f;
         let Some(loads) = self.self_attr_loads().filter(|l| !l.is_empty()) else {
-            return BTreeSet::new();
+            return Default::default();
         };
         let mut phi_uses: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
         let mut tested: FxHashSet<VarId> = FxHashSet::default();
@@ -5623,6 +5639,7 @@ impl<'a> Extractor<'a> {
             work.push(v);
         }
         let mut read: BTreeSet<&str> = BTreeSet::new();
+        let mut constructions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         while let Some(v) = work.pop() {
             let attrs = held[&v].clone();
             // The value `v` is put into `dst`.
@@ -5677,6 +5694,12 @@ impl<'a> Extractor<'a> {
                             _ => read_here = true,
                         }
                     }
+                    InstKind::Call { dst, .. }
+                        if let Some((attr, class)) = self.construction_holding(kind, v) =>
+                    {
+                        constructions.entry(attr).or_default().insert(class);
+                        into.push(*dst);
+                    }
                     _ => read_here = true,
                 }
             }
@@ -5692,12 +5715,88 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
-        loads
+        let returned: BTreeSet<String> = loads
             .iter()
             .map(|(_, attr)| *attr)
             .filter(|attr| !read.contains(attr))
             .map(str::to_owned)
-            .collect()
+            .collect();
+        constructions.retain(|attr, _| returned.contains(attr));
+        (returned, constructions)
+    }
+
+    /// The attribute and the class of a call constructing a project class named directly
+    /// (`AdjView(self._adj)`) that is handed `v`, the object of exactly one `self` attribute,
+    /// once and by position: the call site the final summary checks the class's `__init__` at
+    /// ([`EffectSummary::self_attrs_held_by_constructions`]) names that attribute.
+    fn construction_holding(&self, kind: &InstKind, v: VarId) -> Option<(String, String)> {
+        let InstKind::Call {
+            callee_var: Some(c),
+            args,
+            kwargs,
+            star_from,
+            ..
+        } = kind
+        else {
+            return None;
+        };
+        // A class named directly: a class object value may be a subclass.
+        let Some(Val::Ref(_)) = self.val(*c) else {
+            return None;
+        };
+        let class = self.class_called(*c)?;
+        let by_position = args.iter().position(|a| *a == v)?;
+        let once = *c != v
+            && args.iter().filter(|a| **a == v).count() == 1
+            && !kwargs.iter().any(|(_, k)| *k == v)
+            && star_from.is_none_or(|s| by_position < usize::from(s));
+        let attr = self.self_attr_alias.get(&v)?;
+        once.then(|| (attr.clone(), class))
+    }
+
+    /// [`EffectSummary::holds_params`] of an `__init__` method, from its own body.
+    fn params_held_as_self_attrs(&self) -> u64 {
+        let f = self.f;
+        let Some(class) =
+            (f.owner_class_qualname.as_deref()).map(|owner| format!("{}.{owner}", self.key.module))
+        else {
+            return 0;
+        };
+        let mut merged_or_tested: FxHashSet<VarId> = FxHashSet::default();
+        for bb in &f.blocks {
+            let incoming = bb
+                .phis
+                .iter()
+                .flat_map(|p| p.incoming.iter().map(|(_, v)| *v));
+            merged_or_tested.extend(incoming);
+            if let Terminator::Return(Some(v))
+            | Terminator::Branch { cond: v, .. }
+            | Terminator::Raise(Some(v)) = bb.terminator
+            {
+                merged_or_tested.insert(v);
+            }
+        }
+        let mut held = 0u64;
+        for (i, p) in f.params.iter().enumerate().skip(1).take(63) {
+            if p.is_vararg || p.is_kwarg || merged_or_tested.contains(&p.var) {
+                continue;
+            }
+            // Each use of the parameter stores it into an attribute of `self`. A copy counts as
+            // another use.
+            let mut uses = self.uses.get(&p.var).into_iter().flatten().peekable();
+            let stored = uses.peek().is_some()
+                && uses.all(|kind| {
+                    matches!(kind, InstKind::AttrStore { obj, attr, value }
+                        if *value == p.var
+                            && *obj != p.var
+                            && self.self_vars.contains(obj)
+                            && !self.cx.project.attr_write_runs_code(&class, attr))
+                });
+            if stored {
+                held |= 1 << i;
+            }
+        }
+        held
     }
 
     /// The reads `self.<attr>` of a method that hands `self` to no other code, each with the

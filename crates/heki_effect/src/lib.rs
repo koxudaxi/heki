@@ -1480,8 +1480,23 @@ pub struct EffectSummary {
     /// property it calls reads the attribute, except one whose result it discards that writes
     /// nothing reaching the result (`self.finalize()` before `return self.tasks`), and it hands
     /// `self` to no other code. An in-place change of such an attribute is seen through the
-    /// cached value (`MUT101`).
+    /// cached value (`MUT101`). A construction of a project class named directly that the
+    /// object is handed to, as itself and by position, holds it too when the `__init__` it runs
+    /// holds that parameter ([`Self::holds_params`], `AdjView(self._adj)`).
     pub returns_self_attrs: BTreeSet<String>,
+    /// `@cached_property` getters' local summaries only: by attribute of
+    /// [`Self::returns_self_attrs`], the project classes whose construction the getter hands
+    /// the attribute's object to. The final summary keeps the attribute only where every
+    /// construction of those classes in the body binds it to a parameter each `__init__` it runs
+    /// holds, and carries no entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub self_attrs_held_by_constructions: BTreeMap<String, BTreeSet<String>>,
+    /// `__init__` methods only: the parameters (bit `i`: parameter `i`) whose object the method
+    /// stores, as itself, into attributes of `self` that store no code runs for, and uses for
+    /// nothing else. The instance then holds the object itself and takes nothing from it at
+    /// construction.
+    #[serde(default, skip_serializing_if = "no_params")]
+    pub holds_params: u64,
     /// The `self` attributes the function reads only where they are initialized lazily: by
     /// itself (it writes `self.<attr>` where a `None` / falsy test of it found it unset:
     /// `if self._conn is None: self._conn = connect()`), or by the `self` methods and

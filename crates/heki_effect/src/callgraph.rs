@@ -627,6 +627,12 @@ fn recompute(
     if !s.returns_self_attrs.is_empty() {
         drop_attrs_read_by_discarded_calls(index, &self_calls, local, &mut s);
     }
+    keep_attrs_constructions_hold(
+        index,
+        out.get(func).map(Vec::as_slice).unwrap_or(&[]),
+        local,
+        &mut s,
+    );
     let hidden = std::mem::take(&mut s.declared_hidden);
     s.hide_exec_effects(&hidden);
     s.declared_hidden = hidden;
@@ -1433,6 +1439,52 @@ fn drop_attrs_read_by_discarded_calls<'s>(
     }
     s.returns_self_attrs
         .retain(|a| !dropped.contains(a.as_str()));
+}
+
+/// Takes from [`EffectSummary::returns_self_attrs`] of a cached property each attribute whose
+/// object it hands to constructions ([`EffectSummary::self_attrs_held_by_constructions`])
+/// unless each construction of those classes in its body runs only `__init__` methods of the
+/// class itself, each holding ([`EffectSummary::holds_params`]) every parameter the call binds
+/// the attribute's object to. A class without a project `__init__` of its own may copy or read
+/// the object.
+fn keep_attrs_constructions_hold(
+    index: &ProjectIndex,
+    sites: &[(PathBuf, usize)],
+    local: &EffectSummary,
+    s: &mut EffectSummary,
+) {
+    s.self_attrs_held_by_constructions.clear();
+    let held_by = |attr: &str, class: &String, site: &CallSite| {
+        let callees = site.project_callees();
+        !callees.is_empty()
+            && callees.iter().all(|bc| {
+                let Some(init) = index.summary(&bc.callee) else {
+                    return false;
+                };
+                let own = (init.owner_class_qualname.as_deref())
+                    .is_some_and(|o| format!("{}.{o}", bc.callee.module) == *class);
+                let mut bound = (bc.params.iter().enumerate())
+                    .filter(|(_, arg)| arg.self_attr.as_deref() == Some(attr))
+                    .map(|(p, _)| p)
+                    .peekable();
+                own && bc.callee.qualname.ends_with(".__init__")
+                    && bound.peek().is_some()
+                    && bound.all(|p| p < 64 && init.holds_params & (1u64 << p) != 0)
+            })
+    };
+    for (attr, classes) in &local.self_attrs_held_by_constructions {
+        let holds = classes.iter().all(|class| {
+            let mut made = sites
+                .iter()
+                .map(|(path, i)| &index.files[path].call_sites[*i])
+                .filter(|site| site.constructs.as_ref() == Some(class))
+                .peekable();
+            made.peek().is_some() && made.all(|site| held_by(attr, class, site))
+        });
+        if !holds {
+            s.returns_self_attrs.remove(attr);
+        }
+    }
 }
 
 /// Resolves the construction conditions of a function's local facts (`construction`) against

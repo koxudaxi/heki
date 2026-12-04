@@ -496,6 +496,95 @@ fn mut101_getters_calling_self_methods_for_their_effects() {
     );
 }
 
+/// A getter returning an instance of a project class it constructs with the attribute
+/// (`AdjView(self._adj)`): the instance holds the attribute's object itself when the class's own
+/// `__init__` stores that parameter into an attribute and uses it for nothing else, so an
+/// in-place change is seen through the cached value. The classes are in another module.
+const VIEWS: &str = r#"class AdjView:
+    def __init__(self, d):
+        self._d = d
+
+    def items(self):
+        return self._d.items()
+
+
+class CopyView:
+    def __init__(self, d):
+        self._d = dict(d)
+
+
+class SizedView:
+    def __init__(self, d):
+        self._n = len(d)
+        self._d = d
+
+
+class SubView(AdjView):
+    pass
+"#;
+
+fn view_getter(class: &str, getter: &str, writer: &str) -> String {
+    format!(
+        "\n\nclass {class}:\n    def __init__(self):\n        self._adj = {{}}\n\n    @cached_property\n    def adj(self):\n{getter}\n\n    def add_node(self, n):\n{writer}\n\n    def edges(self):\n        return list(self.adj.items())\n"
+    )
+}
+
+#[test]
+fn mut101_cached_values_constructed_with_the_attribute_itself() {
+    let p = Project::new("regr_mut101_constructed");
+    let in_place = "        self._adj[n] = {}";
+    let mut graph = String::from(
+        "from functools import cached_property\nfrom types import MappingProxyType\n\nfrom pkg.views import AdjView, CopyView, SizedView, SubView\n",
+    );
+    for (class, getter, writer) in [
+        ("Held", "        return AdjView(self._adj)", in_place),
+        ("Copied", "        return CopyView(self._adj)", in_place),
+        ("Sized", "        return SizedView(self._adj)", in_place),
+        (
+            "Library",
+            "        return MappingProxyType(self._adj)",
+            in_place,
+        ),
+        ("Inherited", "        return SubView(self._adj)", in_place),
+        ("Keyword", "        return AdjView(d=self._adj)", in_place),
+        (
+            "Used",
+            "        view = AdjView(self._adj)\n        view.items()\n        return view",
+            in_place,
+        ),
+        (
+            "Rebound",
+            "        return AdjView(self._adj)",
+            "        self._adj = {}",
+        ),
+    ] {
+        graph.push_str(&view_getter(class, getter, writer));
+    }
+    p.write("pkg/__init__.py", "")
+        .write("pkg/views.py", VIEWS)
+        .write("pkg/graph.py", &graph);
+    // Not reported: `Held`. Reported: a constructor that copies the object or reads it
+    // (`dict(d)`, `len(d)`), a library class, a subclass running its base's `__init__`, a
+    // keyword argument (a parameter heki does not bind here), a getter using the instance
+    // itself, and a rebinding.
+    let writers: Vec<(u64, String)> =
+        [lines(&p, "MUT101"), lines(&p, "MUT101 [heuristic]")].concat();
+    let mut writers: Vec<String> = writers.into_iter().map(|(_, q)| q).collect();
+    writers.sort();
+    assert_eq!(
+        writers,
+        vec![
+            "Copied.add_node",
+            "Inherited.add_node",
+            "Keyword.add_node",
+            "Library.add_node",
+            "Rebound.add_node",
+            "Sized.add_node",
+            "Used.add_node",
+        ],
+    );
+}
+
 // ========================================================== MUT101 / MUT107: custom metaclasses
 
 /// A metaclass other than `type` / `abc.ABCMeta` may replace attributes with descriptors when it
