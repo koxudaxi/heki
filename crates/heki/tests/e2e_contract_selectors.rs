@@ -649,8 +649,8 @@ fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
     assert_eq!(
         warned,
         [
-            "selects no function: `modules` names 2 functions, `names = missing_*` none of them",
-            "selects no function: `classes` names 4 functions, `methods = drop` none of them",
+            "selects no function: `modules` names 3 functions, `names = missing_*` none of them",
+            "selects no function: `classes` names 3 functions, `methods = drop` none of them",
             "has an `exclude` entry, `pkg.store:Store.bump`, that excludes nothing of this table's selection",
             "selects nothing after `exclude`",
         ],
@@ -667,6 +667,11 @@ fn unused_allowances_judge_a_function_table_where_its_modules_bound_it() {
   { subclasses-of = ["pkg.store.Store"], methods = "never" },
 ]"#;
     let p = writers_project("selectors_function_unused", writers, rest);
+    // A subclass in a module `pkg/users.py` does not load uses the `subclasses-of` table.
+    p.write(
+        "pkg/far.py",
+        "from pkg.store import Store\n\n\nclass Far(Store):\n    def never(self) -> None:\n        self.count = 3\n",
+    );
     let unused = |args: &[&str]| -> Vec<String> {
         let (_, _, stderr) = p.check(args);
         (stderr.lines())
@@ -677,13 +682,10 @@ fn unused_allowances_judge_a_function_table_where_its_modules_bound_it() {
     // The whole project decides every entry: a used table is not reported.
     assert_eq!(
         unused(&["--select", "MUT201"]),
-        [
-            r#"{ modules = ["pkg.users"], names = ["never_*"] }"#,
-            r#"{ subclasses-of = ["pkg.store.Store"], methods = "never" }"#,
-        ]
+        [r#"{ modules = ["pkg.users"], names = ["never_*"] }"#]
     );
-    // A run over `pkg/users.py` leaves out `pkg.store`: only the table its `modules` bound
-    // is judged.
+    // A run over `pkg/users.py` leaves out `pkg.far`: the `subclasses-of` table, which may
+    // select there, is not judged, and the table its `modules` bound is.
     assert_eq!(
         unused(&["--select", "MUT201", "pkg/users.py"]),
         [r#"{ modules = ["pkg.users"], names = ["never_*"] }"#]

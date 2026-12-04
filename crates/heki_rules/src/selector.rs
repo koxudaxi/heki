@@ -362,23 +362,37 @@ pub(crate) fn selected_by_entry(
         .collect()
 }
 
-/// A selector table of functions, compiled: each key one test of a project function by its
-/// key and the declarations, so the summaries judge it as the rules do.
+/// A selector table of functions, compiled: its tables and patterns in post-order, each
+/// `exclude` entry before the table holding it and the table itself last, so one pass in order
+/// judges a function ([`Self::selects`]). Each key is one test of a project function by its key
+/// and the declarations, so the summaries judge it as the rules do.
 #[derive(Debug)]
 pub(crate) struct FunctionSelector {
+    nodes: Vec<FunctionNode>,
+}
+
+/// A pattern or a table of a function selector, with the nodes of its `exclude` entries, each
+/// as written.
+#[derive(Debug)]
+struct FunctionNode {
+    selects: FunctionSelects,
+    exclude: Vec<(String, usize)>,
+}
+
+#[derive(Debug)]
+enum FunctionSelects {
+    Pattern(FunctionMatcher),
+    Table(FunctionKeys),
+}
+
+/// The keys of a function table that narrow its selection.
+#[derive(Debug)]
+struct FunctionKeys {
     modules: Vec<NamePart>,
     names: Vec<NamePart>,
     subclasses_of: Vec<String>,
     classes: Option<ClassTest>,
     methods: Option<NamePart>,
-    /// Each `exclude` entry as written, compiled.
-    exclude: Vec<(String, Excluded)>,
-}
-
-#[derive(Debug)]
-enum Excluded {
-    Pattern(FunctionMatcher),
-    Table(FunctionSelector),
 }
 
 /// The class entry of a function table's `classes`, tested on one class and its project
@@ -404,8 +418,8 @@ fn name_parts(texts: &[String], context: &'static str) -> Result<Vec<NamePart>, 
     texts.iter().map(|t| NamePart::new(t, t, context)).collect()
 }
 
-/// Whether the project class `fqn` or one of its project bases is `base` (a full dotted name
-/// as configured).
+/// Whether a class of `lineage` (a project class and its project bases) is one of `bases`
+/// (full dotted names as configured).
 fn derives_from(project: &ProjectDecls, lineage: &[String], bases: &[String]) -> bool {
     bases.iter().any(|base| {
         let base = project.canonical(base);
@@ -485,119 +499,129 @@ fn owner_class(project: &ProjectDecls, key: &FuncKey) -> Option<String> {
     project.is_project_class(&fqn).then_some(fqn)
 }
 
+/// A function table onto `nodes` after the entries of its `exclude`; its position.
+fn push_function(
+    table: &FunctionTable,
+    context: &'static str,
+    nodes: &mut Vec<FunctionNode>,
+) -> Result<usize, RuleConfigError> {
+    let mut exclude = Vec::new();
+    for e in &table.exclude {
+        let at = match e {
+            FunctionEntry::Pattern(p) => {
+                let matcher = FunctionMatcher::place(p, context, Overrides::Off, false)?;
+                nodes.push(FunctionNode {
+                    selects: FunctionSelects::Pattern(matcher),
+                    exclude: Vec::new(),
+                });
+                nodes.len() - 1
+            }
+            FunctionEntry::Table(t) => push_function(t, context, nodes)?,
+        };
+        exclude.push((e.text().to_owned(), at));
+    }
+    let keys = FunctionKeys {
+        modules: name_parts(&table.modules, context)?,
+        names: name_parts(&table.names, context)?,
+        subclasses_of: table.subclasses_of.clone(),
+        classes: (table.classes.as_ref())
+            .map(|c| ClassTest::new(c, context))
+            .transpose()?,
+        methods: (table.methods.as_ref())
+            .map(|m| NamePart::new(m, m, context))
+            .transpose()?,
+    };
+    nodes.push(FunctionNode {
+        selects: FunctionSelects::Table(keys),
+        exclude,
+    });
+    Ok(nodes.len() - 1)
+}
+
+/// A test of a project function by one key of a function table.
+type Test<'s> = Box<dyn Fn(&ProjectDecls, &FuncKey) -> bool + 's>;
+
+impl FunctionKeys {
+    /// The keys that narrow the selection, in the order the table is written out, each with
+    /// its name, its values as a message shows them (none for `classes`), and its test.
+    fn conditions(&self) -> Vec<(&'static str, String, Test<'_>)> {
+        let shown = |values: &mut dyn Iterator<Item = &str>| values.collect::<Vec<_>>().join(", ");
+        let mut out: Vec<(&'static str, String, Test<'_>)> = Vec::new();
+        if let Some(classes) = &self.classes {
+            let test = move |p: &ProjectDecls, k: &FuncKey| {
+                owner_class(p, k).is_some_and(|c| classes.holds(p, &c))
+            };
+            out.push(("classes", String::new(), Box::new(test)));
+        }
+        if !self.modules.is_empty() {
+            let values = shown(&mut self.modules.iter().map(NamePart::text));
+            let globs = &self.modules;
+            let test =
+                move |_: &ProjectDecls, k: &FuncKey| globs.iter().any(|g| g.is_match(&k.module));
+            out.push(("modules", values, Box::new(test)));
+        }
+        if !self.names.is_empty() {
+            let values = shown(&mut self.names.iter().map(NamePart::text));
+            let globs = &self.names;
+            let test =
+                move |_: &ProjectDecls, k: &FuncKey| globs.iter().any(|g| g.is_match(&k.qualname));
+            out.push(("names", values, Box::new(test)));
+        }
+        if !self.subclasses_of.is_empty() {
+            let values = shown(&mut self.subclasses_of.iter().map(String::as_str));
+            let bases = &self.subclasses_of;
+            let test = move |p: &ProjectDecls, k: &FuncKey| {
+                owner_class(p, k).is_some_and(|c| derives_from(p, &lineage_of(p, &c), bases))
+            };
+            out.push(("subclasses-of", values, Box::new(test)));
+        }
+        if let Some(methods) = &self.methods {
+            let test = move |p: &ProjectDecls, k: &FuncKey| {
+                owner_class(p, k).is_some() && methods.is_match(&mangling::member_name(&k.qualname))
+            };
+            out.push(("methods", methods.text().to_owned(), Box::new(test)));
+        }
+        out
+    }
+
+    fn hold(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
+        self.conditions()
+            .iter()
+            .all(|(_, _, test)| test(project, key))
+    }
+}
+
 impl FunctionSelector {
     pub(crate) fn new(
         table: &FunctionTable,
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
-        let exclude = (table.exclude.iter())
-            .map(|e| {
-                let compiled = match e {
-                    FunctionEntry::Pattern(p) => Excluded::Pattern(FunctionMatcher::place(
-                        p,
-                        context,
-                        Overrides::Off,
-                        false,
-                    )?),
-                    FunctionEntry::Table(t) => Excluded::Table(Self::new(t, context)?),
-                };
-                Ok((e.text().to_owned(), compiled))
-            })
-            .collect::<Result<_, RuleConfigError>>()?;
-        Ok(Self {
-            modules: name_parts(&table.modules, context)?,
-            names: name_parts(&table.names, context)?,
-            subclasses_of: table.subclasses_of.clone(),
-            classes: (table.classes.as_ref())
-                .map(|c| ClassTest::new(c, context))
-                .transpose()?,
-            methods: (table.methods.as_ref())
-                .map(|m| NamePart::new(m, m, context))
-                .transpose()?,
-            exclude,
-        })
+        let mut nodes = Vec::new();
+        push_function(table, context, &mut nodes)?;
+        Ok(Self { nodes })
     }
 
-    /// The keys that narrow the selection, in the order the table is written out, each with
-    /// its name, its values as a message shows them, and its test of a project function.
-    #[allow(clippy::type_complexity)]
-    fn conditions(
-        &self,
-    ) -> Vec<(
-        &'static str,
-        String,
-        Box<dyn Fn(&ProjectDecls, &FuncKey) -> bool + '_>,
-    )> {
-        let shown = |values: &mut dyn Iterator<Item = &str>| values.collect::<Vec<_>>().join(", ");
-        let mut out: Vec<(
-            &'static str,
-            String,
-            Box<dyn Fn(&ProjectDecls, &FuncKey) -> bool + '_>,
-        )> = Vec::new();
-        if let Some(classes) = &self.classes {
-            out.push((
-                "classes",
-                String::new(),
-                Box::new(move |p, k| owner_class(p, k).is_some_and(|c| classes.holds(p, &c))),
-            ));
-        }
-        if !self.modules.is_empty() {
-            let values = shown(&mut self.modules.iter().map(NamePart::text));
-            let globs = &self.modules;
-            out.push((
-                "modules",
-                values,
-                Box::new(move |_, k| globs.iter().any(|g| g.is_match(&k.module))),
-            ));
-        }
-        if !self.names.is_empty() {
-            let values = shown(&mut self.names.iter().map(NamePart::text));
-            let globs = &self.names;
-            out.push((
-                "names",
-                values,
-                Box::new(move |_, k| globs.iter().any(|g| g.is_match(&k.qualname))),
-            ));
-        }
-        if !self.subclasses_of.is_empty() {
-            let values = shown(&mut self.subclasses_of.iter().map(String::as_str));
-            let bases = &self.subclasses_of;
-            out.push((
-                "subclasses-of",
-                values,
-                Box::new(move |p, k| {
-                    owner_class(p, k).is_some_and(|c| derives_from(p, &lineage_of(p, &c), bases))
-                }),
-            ));
-        }
-        if let Some(methods) = &self.methods {
-            out.push((
-                "methods",
-                methods.text().to_owned(),
-                Box::new(move |p, k| {
-                    owner_class(p, k).is_some()
-                        && methods.is_match(&mangling::member_name(&k.qualname))
-                }),
-            ));
+    /// Whether each node selects the project function `key`, in order: its pattern names it
+    /// or its keys hold, and none of its `exclude` entries selects it.
+    fn judged(&self, project: &ProjectDecls, key: &FuncKey) -> Vec<bool> {
+        let mut out: Vec<bool> = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            let named = match &node.selects {
+                FunctionSelects::Pattern(m) => m.matches(key),
+                FunctionSelects::Table(keys) => keys.hold(project, key),
+            };
+            out.push(named && !node.exclude.iter().any(|(_, e)| out[*e]));
         }
         out
     }
 
-    /// Whether the table selects the project function `key`: every key holds, and no
-    /// `exclude` entry selects it.
+    /// Whether the table selects the project function `key`.
     pub(crate) fn selects(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        self.conditions()
-            .iter()
-            .all(|(_, _, holds)| holds(project, key))
-            && !self.exclude.iter().any(|(_, e)| e.selects(project, key))
+        self.judged(project, key).pop().unwrap_or(false)
     }
 
     /// The project functions of `all` the table selects.
-    pub(crate) fn selected<'k>(
-        &self,
-        project: &ProjectDecls,
-        all: &[&'k FuncKey],
-    ) -> FxHashSet<FuncKey> {
+    pub(crate) fn selected(&self, project: &ProjectDecls, all: &[&FuncKey]) -> FxHashSet<FuncKey> {
         (all.iter())
             .filter(|k| self.selects(project, k))
             .map(|k| (*k).clone())
@@ -608,11 +632,15 @@ impl FunctionSelector {
     /// the words of `unmatched-contract-entries`; `None` when neither holds. `all`: the
     /// project's functions.
     pub(crate) fn unmatched(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Option<String> {
+        let top = self.nodes.last()?;
+        let FunctionSelects::Table(keys) = &top.selects else {
+            return None;
+        };
         let mut kept: Vec<&FuncKey> = all.to_vec();
         let mut said: Vec<String> = Vec::new();
-        for (key, values, holds) in self.conditions() {
+        for (key, values, test) in keys.conditions() {
             let narrowed: Vec<&FuncKey> =
-                kept.iter().copied().filter(|k| holds(project, k)).collect();
+                kept.iter().copied().filter(|k| test(project, k)).collect();
             let count = narrowed.len();
             let named = if values.is_empty() {
                 format!("`{key}`")
@@ -639,25 +667,15 @@ impl FunctionSelector {
             });
             kept = narrowed;
         }
-        let mut left = kept.clone();
-        for (text, e) in &self.exclude {
-            if !kept.iter().any(|k| e.selects(project, k)) {
+        let judged: Vec<Vec<bool>> = kept.iter().map(|k| self.judged(project, k)).collect();
+        for (text, e) in &top.exclude {
+            if !judged.iter().any(|j| j[*e]) {
                 return Some(format!(
                     "has an `exclude` entry, `{text}`, that excludes nothing of this table's selection"
                 ));
             }
-            left.retain(|k| !e.selects(project, k));
         }
-        left.is_empty()
+        (!judged.iter().any(|j| j.last() == Some(&true)))
             .then(|| "selects nothing after `exclude`".to_owned())
-    }
-}
-
-impl Excluded {
-    fn selects(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
-        match self {
-            Self::Pattern(m) => m.matches(key),
-            Self::Table(t) => t.selects(project, key),
-        }
     }
 }
