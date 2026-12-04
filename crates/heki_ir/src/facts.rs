@@ -2223,8 +2223,10 @@ impl<'a> FnIndex<'a> {
     /// Whether the function returns `None` only after it entered one of its own `except`
     /// clauses: it is no generator, it returns `None` somewhere (`return`, `return None`, the
     /// end of its body, or a value only copies and joins make of the constant), and every path
-    /// to each such return passes a block catching an exception
-    /// ([`Self::every_path_passes`]). A call of it that gives `None` reports a failed attempt,
+    /// to such a return passes one of its `except` clauses, one walk back from those returns
+    /// over the path facts ([`paths::Paths::on_every_path_to_passes_one_of`]): a function of many
+    /// handlers and returns costs one walk, not one per pair. A call of it that gives `None`
+    /// reports a failed attempt,
     /// as a caught exception does ([`NaturalLoop::none_retries`]). A value of another kind (a
     /// call's result, an attribute) counts as not `None`: the fact is for Profitability only.
     pub fn returns_none_only_after_a_catch(&self) -> bool {
@@ -2232,15 +2234,12 @@ impl<'a> FnIndex<'a> {
         if !matches!(f.kind, FunctionKind::Sync | FunctionKind::Async) {
             return false;
         }
-        let catches: Vec<BlockId> = f
-            .blocks
-            .iter()
-            .filter(|bb| {
-                bb.insts
-                    .iter()
-                    .any(|i| matches!(i.kind, InstKind::CatchException { .. }))
+        let catches: Vec<(BlockId, usize)> = (f.blocks.iter())
+            .flat_map(|bb| {
+                (bb.insts.iter().enumerate())
+                    .filter(|(_, i)| matches!(i.kind, InstKind::CatchException { .. }))
+                    .map(move |(k, _)| (bb.id, k))
             })
-            .map(|bb| bb.id)
             .collect();
         if catches.is_empty() {
             return false;
@@ -2250,9 +2249,7 @@ impl<'a> FnIndex<'a> {
             f,
         );
         let nones = self.none_constants(&budget);
-        let mut none_returns = f
-            .blocks
-            .iter()
+        let none_returns: Vec<BlockId> = (f.blocks.iter())
             .filter(|bb| self.shape.reachable(bb.id))
             .filter(|bb| match bb.terminator {
                 Terminator::Return(None) => true,
@@ -2260,9 +2257,12 @@ impl<'a> FnIndex<'a> {
                 Terminator::Return(Some(v)) => nones.as_ref().is_none_or(|n| n.contains(&v)),
                 _ => false,
             })
-            .peekable();
-        none_returns.peek().is_some()
-            && none_returns.all(|bb| catches.iter().any(|&c| self.every_path_passes(c, bb.id)))
+            .map(|bb| bb.id)
+            .collect();
+        let paths = paths::Paths::new(self, &paths::PathReader::ir(), &budget);
+        !none_returns.is_empty()
+            && paths.on_every_path_to_passes_one_of(&none_returns, &catches, Progress::Called)
+                == Answer::Known(true)
     }
 
     /// The values that may be the constant `None`: the constants, and the copies and joins

@@ -5501,14 +5501,15 @@ fn dump_facts(p: &Project) -> Value {
 /// The `None` arms of retry loops are read a bounded number of times per loop, and the `None`
 /// returns of a function are decided in one walk: thousands of loops with as many `None` tests
 /// as one loop reads and with one more, thousands of retry loops one after another in one
-/// function, and thousands of functions returning a copy or a join of `None` from their
-/// `except`. The loops and functions stay small because a loop of hundreds of `continue` arms
+/// function, thousands of functions returning a copy or a join of `None` from their `except`,
+/// and one function of a thousand handlers each returning `None`. The loops and functions stay small because a loop of hundreds of `continue` arms
 /// already costs the path facts more than linear time on main.
 #[test]
 fn none_retries_decide_each_loop_and_return_a_few_times() {
-    // 248 loops of 8 arms and 248 of 9, 1,000 retry loops, and 248 functions at the full size.
+    // 248 loops of 8 arms and 248 of 9, 1,000 retry loops, 248 functions, and one function of
+    // 1,000 handlers each returning `None`, at the full size.
     let shape = |k: usize| {
-        let (capped, loops, returning) = (31 * k, 125 * k, 31 * k);
+        let (capped, loops, returning, handlers) = (31 * k, 125 * k, 31 * k, 125 * k);
         let mut lines: Vec<String> = [
             "def attempt(db, i):",
             "    try:",
@@ -5563,6 +5564,16 @@ fn none_retries_decide_each_loop_and_return_a_few_times() {
             lines.push("    return db".to_owned());
             lines.push(String::new());
         }
+        lines.push("def many_handlers(db, flags):".to_owned());
+        for i in 0..handlers {
+            lines.push("    try:".to_owned());
+            lines.push(format!("        db.op({i})"));
+            lines.push("    except OSError:".to_owned());
+            lines.push(format!("        if flags[{i}]:"));
+            lines.push("            return None".to_owned());
+        }
+        lines.push("    return db".to_owned());
+        lines.push(String::new());
         let p = Project::new(&format!("bounds_none_retries_{k}"));
         p.write("m.py", &(lines.join("\n") + "\n"));
         p
