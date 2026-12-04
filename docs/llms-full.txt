@@ -7437,7 +7437,7 @@ The configuration and baseline entries a setting judges (`unmatched-contract-ent
 ```text
 heki (壁, "wall") is a static checker for Python. It tracks side effects and mutations across function calls, and checks imports and the contracts you declare.
 
-Usage: heki-b2 <COMMAND>
+Usage: heki <COMMAND>
 
 Commands:
   check          Check Python files or directories for blocking calls, mutations, imports, and broken contracts
@@ -7504,7 +7504,7 @@ Output for programs:
 ```text
 Check Python files or directories for blocking calls, mutations, imports, and broken contracts
 
-Usage: heki-b2 check [OPTIONS] [PATHS]...
+Usage: heki check [OPTIONS] [PATHS]...
 
 Arguments:
   [PATHS]...
@@ -7683,7 +7683,7 @@ Output for programs:
 ```text
 Start the incremental Language Server Protocol (LSP) server
 
-Usage: heki-b2 server [OPTIONS]
+Usage: heki server [OPTIONS]
 
 Options:
       --stdio
@@ -7728,7 +7728,7 @@ Examples:
 ```text
 Explain a rule, its Proof Obligations, and counterexamples (`ruff rule` style)
 
-Usage: heki-b2 rule [OPTIONS] [RULE]
+Usage: heki rule [OPTIONS] [RULE]
 
 Arguments:
   [RULE]
@@ -7779,7 +7779,7 @@ Output for programs:
 ```text
 Manage interprocedural effect summary snapshots (`MUT103`)
 
-Usage: heki-b2 snapshot [OPTIONS] [PATHS]...
+Usage: heki snapshot [OPTIONS] [PATHS]...
 
 Arguments:
   [PATHS]...
@@ -7828,7 +7828,7 @@ Output for programs:
 ```text
 List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
 
-Usage: heki-b2 assumptions [OPTIONS] [PATHS]...
+Usage: heki assumptions [OPTIONS] [PATHS]...
 
 Arguments:
   [PATHS]...
@@ -7872,7 +7872,7 @@ Output for programs:
 ```text
 Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
 
-Usage: heki-b2 inspect [OPTIONS] <SYMBOL> [PATHS]...
+Usage: heki inspect [OPTIONS] <SYMBOL> [PATHS]...
 
 Arguments:
   <SYMBOL>
@@ -7980,7 +7980,7 @@ Output for programs:
 ```text
 Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
 
-Usage: heki-b2 recommend [OPTIONS] [PATHS]...
+Usage: heki recommend [OPTIONS] [PATHS]...
 
 Arguments:
   [PATHS]...
@@ -8104,7 +8104,7 @@ Output for programs:
 ```text
 Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
 
-Usage: heki-b2 init [OPTIONS]
+Usage: heki init [OPTIONS]
 
 Options:
   -y, --yes
@@ -8175,7 +8175,7 @@ Examples:
 ```text
 Right after upgrading heki, on unchanged code: give each entry the key the new release gives its reports, record the release's other new reports in a group `heki-<version>`, and remove the entries that match nothing. Runs only on a baseline an older heki wrote (or one that does not say), over paths that cover every entry, with the rules of every entry that the configuration runs
 
-Usage: heki-b2 baseline upgrade [OPTIONS] [PATHS]...
+Usage: heki baseline upgrade [OPTIONS] [PATHS]...
 
 Arguments:
   [PATHS]...  The directories the baseline was recorded over: they cover the file of every entry and every module of a group entry [default: .]
@@ -8224,7 +8224,7 @@ Options:
 ```text
 Count what the baseline allows per rule and per contract, exact and heuristic sites apart, from the file alone (no analysis)
 
-Usage: heki-b2 baseline summary [OPTIONS] [BASELINE]
+Usage: heki baseline summary [OPTIONS] [BASELINE]
 
 Arguments:
   [BASELINE]  The baseline file (default: `baseline` of the configuration, relative to the project root)
@@ -8240,7 +8240,7 @@ Options:
 ```text
 Print the Python environment taken and the step that chose it, the directories modules are found in (each site-packages directory, then the directories its `.pth` files name), the `.pyi` declarations they hold, and for each file among PATHS whether it takes the environment
 
-Usage: heki-b2 library-types show [OPTIONS] [PATHS]...
+Usage: heki library-types show [OPTIONS] [PATHS]...
 
 Arguments:
   [PATHS]...  The project's directory, or files of it [default: .]
@@ -8258,7 +8258,7 @@ Options:
 ```text
 Remove the cache of `heki check` and `heki recommend` that a run in the current directory uses: the files heki wrote in it, and the folder when nothing else is in it. A folder without heki's `CACHEDIR.TAG` is left as it is
 
-Usage: heki-b2 clean [OPTIONS]
+Usage: heki clean [OPTIONS]
 
 Options:
       --config <CONFIG>        Explicit configuration file whose `cache-dir` names the folder: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -8271,7 +8271,7 @@ Options:
 ```text
 Copy the Agent Skill this heki was built with into the coding agent's skills directory
 
-Usage: heki-b2 skill install [OPTIONS] --agent <AGENT>
+Usage: heki skill install [OPTIONS] --agent <AGENT>
 
 Options:
       --agent <AGENT>
@@ -8319,7 +8319,7 @@ Examples:
 ```text
 Print the version of this heki, and with `--changelog` what this release changed
 
-Usage: heki-b2 version [OPTIONS]
+Usage: heki version [OPTIONS]
 
 Options:
       --changelog
