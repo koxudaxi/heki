@@ -1413,6 +1413,30 @@ fn a_production_implementer_under_a_test_base_is_one_for_production_code() {
     );
 }
 
+/// A production file and a test file of one module name (`helpers` under both source roots)
+/// each ask as the code of their own file, whichever file the module's declarations come from:
+/// the production call never runs the test class's override, the test call may.
+#[test]
+fn files_sharing_a_module_name_ask_as_their_own_code() {
+    let helpers = "class Worker:\n    def step(self):\n        pass\n\n\nasync def run(w: Worker):\n    w.step()";
+    check_marks_in(
+        "shared_module_name",
+        "[tool.heki]\nsrc = [\"src\", \"tests\"]\n\n[tool.heki.lint]\nrelax-async-in-tests = false\n",
+        &[
+            ("src/helpers.py", &format!("{helpers}\n")),
+            (
+                "tests/helpers.py",
+                &format!("{helpers}  # EFF101 [heuristic]\n"),
+            ),
+            (
+                "tests/test_slow.py",
+                "import time\n\nfrom helpers import Worker\n\n\nclass SlowWorker(Worker):\n    def step(self):\n        time.sleep(0.01)\n",
+            ),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// Calls that keep their candidates: unpacking with `*`, or with `**` a mapping the function does
 /// not build, may pass what a candidate takes, no candidate can take the call, a candidate's
 /// parameters or the receiver it binds (a static method on one path and a plain one on the

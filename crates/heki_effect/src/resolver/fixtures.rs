@@ -1534,7 +1534,7 @@ impl TypeCtx<'_> {
             .module(module)?
             .functions
             .get(&fixture.function)?;
-        let returned = decl.declared_return(self.project)?;
+        let returned = decl.declared_return(self.project, self.asker())?;
         if !fixture.yields {
             return Some(returned).filter(|t| !matches!(t, Ty::Coroutine(_)));
         }

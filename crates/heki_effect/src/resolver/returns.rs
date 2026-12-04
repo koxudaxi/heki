@@ -439,7 +439,7 @@ impl TypeCtx<'_> {
                 return None;
             }
             let attr = d.returns.as_deref().and_then(|r| r.self_attr.as_deref());
-            let returned = match (attr, d.inferred_return(project)) {
+            let returned = match (attr, d.inferred_return(project, self.asker())) {
                 (Some(attr), _) => project.held_attr(class, attr)?,
                 (None, Some(t)) => project.declared_ty(t)?,
                 (None, None) => project.declared_ty(d.return_type.as_ref()?)?,

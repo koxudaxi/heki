@@ -3865,7 +3865,9 @@ impl<'e, 'a> Engine<'e, 'a> {
                 return value.and_then(|v| self.called(&v, call));
             }
             if decl.returned_import.is_some() {
-                return decl.declared_return(cx.project).map(|t| decl.call_type(t));
+                return decl
+                    .declared_return(cx.project, cx.asker())
+                    .map(|t| decl.call_type(t));
             }
             if !skip_self
                 && matches!(recv, Ty::Inst(_))

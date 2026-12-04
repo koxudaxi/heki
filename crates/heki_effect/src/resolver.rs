@@ -1509,10 +1509,10 @@ impl FunctionDecl {
     /// narrower than the annotation ([`ReturnFact::ty`]), else what the return annotation names
     /// (`Self` left unbound), unless every return gives an object an import binds
     /// ([`Self::returned_import`]) and that object is a project module or the annotation names
-    /// none of its own (`-> ModuleType`, none).
-    pub(crate) fn declared_return(&self, project: &ProjectDecls) -> Option<Ty> {
+    /// none of its own (`-> ModuleType`, none). For a call in the code `asker` names.
+    pub(crate) fn declared_return(&self, project: &ProjectDecls, asker: Asker) -> Option<Ty> {
         let declared = self
-            .inferred_return(project)
+            .inferred_return(project, asker)
             .or(self.return_type.as_ref())
             .and_then(|t| project.declared_ty(t))
             .and_then(|t| t.bind_self(None));
@@ -1560,14 +1560,14 @@ impl FunctionDecl {
     }
 
     /// What every return gives past the annotation ([`ReturnFact::ty`]), while no other module
-    /// rebinds a global it was inferred from ([`ReturnFact::ty_globals`]).
-    pub(crate) fn inferred_return(&self, project: &ProjectDecls) -> Option<&Ty> {
+    /// rebinds a global it was inferred from ([`ReturnFact::ty_globals`]), for a call in the code
+    /// `asker` names: a test's rebinding of one leaves the call of test code unknown.
+    pub(crate) fn inferred_return(&self, project: &ProjectDecls, asker: Asker) -> Option<&Ty> {
         let r = self.returns.as_deref()?;
-        // Built once for every reader of the declarations: asks as production code.
         let rebound = r
             .ty_globals
             .iter()
-            .any(|g| project.rebound_elsewhere(g, Asker::Production));
+            .any(|g| project.rebound_elsewhere(g, asker));
         r.ty.as_ref().filter(|_| !rebound)
     }
 
@@ -14119,6 +14119,9 @@ pub struct TypeCtx<'a> {
     /// (`EffectSummary::only_read_params`); `None` reads none as only reading.
     pub layer1: Option<&'a EffectiveSoundnessKb>,
     module_name: String,
+    /// Whether the module's own file is a test module (`ModuleInput::test_module`): `module`
+    /// may be the declarations of another file of the same module name.
+    test_module: bool,
     ir: &'a ModuleIr,
     pub(crate) semantic: &'a SemanticModel,
     /// `Import` instruction span -> bound fqn (relative imports resolved).
@@ -14225,7 +14228,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
 impl<'a> TypeCtx<'a> {
     /// The code the module's calls are in, for R1 ([`Asker`]).
     pub fn asker(&self) -> Asker {
-        Asker::of(self.module.test_module)
+        Asker::of(self.test_module)
     }
 
     /// Whether nested functions of the module's function `qualname` capture its variable
@@ -14271,6 +14274,7 @@ impl<'a> TypeCtx<'a> {
             library: LibraryTypes::of_module(kb, input.source),
             layer1: None,
             module_name: input.module_name.clone(),
+            test_module: input.test_module,
             ir: input.ir,
             semantic: input.semantic,
             import_by_span,
@@ -14610,7 +14614,7 @@ impl<'a> TypeCtx<'a> {
             Symbol::Function(_, decl) => {
                 return self
                     .declared_result(fqn, arg)
-                    .or_else(|| decl.declared_return(self.project))
+                    .or_else(|| decl.declared_return(self.project, self.asker()))
                     .map(|t| decl.call_type(t));
             }
             Symbol::Module | Symbol::Global(_) | Symbol::Unknown | Symbol::Unread => return None,
@@ -15567,7 +15571,7 @@ impl<'a> TypeCtx<'a> {
             Callee::Project(keys, _) if keys.len() == 1 => {
                 let decl = self.project.function_decl(&keys[0])?;
                 self.declared_result(&keys[0].fqn(), arg)
-                    .or_else(|| decl.declared_return(self.project))
+                    .or_else(|| decl.declared_return(self.project, self.asker()))
                     .map(|t| decl.call_type(t))
             }
             Callee::External(fqn) => self.call_result(fqn, CalledThrough::Name, arg),
