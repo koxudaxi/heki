@@ -573,6 +573,26 @@ fn an_upgrade_over_paths_that_cover_every_entry_runs() {
     let (code, stdout, stderr) = upgrade(&p, &["pkg", "lib", "--heuristic"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(!p.read("base.toml").contains("EFF101"));
+
+    // The message names the first three entries left out.
+    let tests: Vec<String> = (0..4)
+        .map(|i| {
+            format!(
+                "  {{ rule_code = \"EFF101\", path = \"tests/test_use.py\", qualname = \"f{i}\", target = \"time.sleep\" }},\n"
+            )
+        })
+        .collect();
+    p.write("base.toml", &baseline("version = 5", &tests));
+    let (code, stdout, stderr) = upgrade(&p, &["pkg"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "has 4 entry(ies) the paths of this run leave out: tests/test_use.py::f0 EFF101 \
+             `time.sleep`; tests/test_use.py::f1 EFF101 `time.sleep`; tests/test_use.py::f2 \
+             EFF101 `time.sleep`; ...\n"
+        ),
+        "{stderr}"
+    );
 }
 
 #[test]
