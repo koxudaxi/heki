@@ -173,14 +173,57 @@ fn only_a_run_over_the_whole_project_judges() {
     );
     p.write("pkg/other/__init__.py", "")
         .write("pkg/other/tool.py", "def run() -> None:\n    pass\n");
-    let (_, _, stderr) = p.heki(&["check", "pkg/other"]);
+    let (code, _, stderr) = p.heki(&["check", "pkg/other"]);
     assert!(unused(&stderr).is_empty(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "note: `unused-allowances` judged no entry: PATHS leave out project files (`pkg/__init__.py`, `pkg/config.py`, `pkg/setup.py`), and code there may use an entry."
+        ),
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
     let (code, _, stderr) = p.heki(&["check", "--touched", "pkg/other/tool.py"]);
     assert_eq!(unused(&stderr).len(), 3, "{stderr}");
     assert!(
         !stderr.contains("`pkg.setup:load`"),
         "load writes in a file outside --touched: {stderr}"
     );
+    assert_eq!(code, 1, "{stderr}");
+}
+
+/// A run over some paths judges when the configuration excludes every other file of the
+/// project, as a project that checks only `src` and keeps its tests and scripts out of heki
+/// does. A run that leaves files out notes it, naming a few, and more files show as `...`.
+#[test]
+fn a_run_over_the_paths_left_after_exclude_judges() {
+    let p = project(
+        "unused_allowances_excluded",
+        "unused-allowances = \"error\"",
+        "",
+    );
+    for i in 0..4 {
+        p.write(&format!("tools/t{i}.py"), "def run() -> None:\n    pass\n");
+    }
+    let (code, _, stderr) = p.heki(&["check", "pkg"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "PATHS leave out project files (`tools/t0.py`, `tools/t1.py`, `tools/t2.py`, ...)"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let text = p.read("pyproject.toml");
+    p.write(
+        "pyproject.toml",
+        &text.replace(
+            "[tool.heki.lint]",
+            "[tool.heki]\nextend-exclude = [\"tools\"]\n\n[tool.heki.lint]",
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["check", "pkg"]);
+    assert_eq!(unused(&stderr).len(), 3, "{stderr}");
+    assert!(!stderr.contains("judged no entry"), "{stderr}");
     assert_eq!(code, 1, "{stderr}");
 }
 
@@ -205,9 +248,14 @@ fn a_run_whose_count_of_files_stops_early_does_not_judge() {
     for i in 0..10_000 {
         p.write(&format!("aa/f{i:05}.txt"), "");
     }
-    let (_, _, stderr) = p.heki(&["check", "pkg"]);
+    let (code, _, stderr) = p.heki(&["check", "pkg"]);
     assert!(unused(&stderr).is_empty(), "{stderr}");
     assert!(!stderr.contains("`pkg.config.Config.gone`"), "{stderr}");
+    assert!(
+        stderr.contains("note: `unused-allowances` judged no entry: the count of the files below the root stopped before its end"),
+        "{stderr}"
+    );
+    assert_eq!(code, 0, "{stderr}");
     let (code, _, stderr) = p.heki(&["check"]);
     assert_eq!(unused(&stderr).len(), 3, "{stderr}");
     assert!(stderr.contains("`pkg.config.Config.gone`"), "{stderr}");

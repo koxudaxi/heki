@@ -1946,12 +1946,17 @@ fn report_unmatched_entries(analyzed: &Analyzed, notices: &mut Notices) {
 }
 
 /// The allowance entries that allowed no access (`unused-allowances`), in a run over the whole
-/// project only: a file the paths leave out may hold the access an entry allows.
+/// project only: a file the paths leave out may hold the access an entry allows, or change what
+/// the analyzed code reaches. Another run says in a note that it judged none.
 fn report_unused_allowances(analyzed: &Analyzed, notices: &mut Notices) -> Result<()> {
     let Some(unused) = &analyzed.found.unused_allowances else {
         return Ok(());
     };
-    if !analyzes_whole_project(&analyzed.project)? {
+    let project = &analyzed.project;
+    let max = recommend::MAX_CENSUS_ENTRIES;
+    let (left_out, complete) = paths_leave_out(project, recommend::MAX_EXAMPLES + 1, max)?;
+    if !left_out.is_empty() || !complete {
+        note_allowances_unjudged(project, &left_out, notices.format);
         return Ok(());
     }
     let root = analyzed.project.env.root.as_path();
@@ -1966,6 +1971,34 @@ fn report_unused_allowances(analyzed: &Analyzed, notices: &mut Notices) -> Resul
         notices.entry("unused-allowances", severity, place, entry.message());
     }
     Ok(())
+}
+
+/// Note that the run judged no allowance: it leaves out the files `left_out` names (the first
+/// [`recommend::MAX_EXAMPLES`], and one more when there are more), or its count of the files
+/// stopped before it could tell.
+fn note_allowances_unjudged<T, C>(
+    project: &Project<T, C>,
+    left_out: &[PathBuf],
+    format: OutputFormat,
+) {
+    let root = &project.env.root;
+    let why = if left_out.is_empty() {
+        "the count of the files below the root stopped before its end, so the run cannot tell whether PATHS leave a file out".to_owned()
+    } else {
+        let mut shown: Vec<String> = (left_out.iter())
+            .take(recommend::MAX_EXAMPLES)
+            .map(|path| format!("`{}`", rel_posix(path, root)))
+            .collect();
+        if left_out.len() > recommend::MAX_EXAMPLES {
+            shown.push("...".to_owned());
+        }
+        format!("PATHS leave out project files ({})", shown.join(", "))
+    };
+    log!(
+        format,
+        "note: `unused-allowances` judged no entry: {why}, and code there may use an entry. Check the project root `{}`, or exclude the files no contract is about (`extend-exclude`)",
+        shown_root(root)
+    );
 }
 
 /// The exempting decorators that hid no report (`lint.report-unused-suppressions`), in a run

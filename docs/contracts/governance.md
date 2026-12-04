@@ -157,9 +157,16 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
 - The report names the entry's place, its group and reason, and the contract's table, as for
   [entries that match nothing](#entries-that-match-nothing).
 - Only a run over the whole project judges: a file the paths leave out may hold the access an
-  entry allows. A run over some paths that cannot tell (the count of the files below the root
-  stops at 10,000 entries, or at one it cannot read) does not judge. `--touched` analyzes the whole project, so an entry used outside the touched
-  files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
+  entry allows, or change what the analyzed code reaches (a subclass, a protocol
+  implementation, a store into a module's global). A run over some paths that cannot tell (the
+  count of the files below the root stops at 10,000 entries, or at one it cannot read) does not
+  judge. A run that does not judge says so in a note that names some of the files it leaves
+  out. `--touched` analyzes the whole project, so an entry used outside the touched files
+  counts as used.
+- The files `exclude` and `extend-exclude` remove are not part of the project. To judge in a
+  run over `src` only, exclude the files no contract is about, such as tests and scripts:
+  `extend-exclude = ["tests", "scripts"]` makes `heki check src` a run over the whole project.
+  Every other check of that configuration leaves them out too. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
   `IMP201`, `MUT208`, or `EFF201` left out of the selection) is not judged. `--watch` and the
   language server do not report them.
 
