@@ -6461,6 +6461,72 @@ impl ProjectDecls {
         out
     }
 
+    /// The small tuple or string attribute `attr` of the project class `class` holds for good,
+    /// read on an instance or on the class object: the body of the first class along the MRO
+    /// defining it binds it to the display (`ClassDecl::attr_displays`), every class an
+    /// instance may be of finds that binding first, and no code of the project stores or
+    /// deletes the name through a class along their MROs or an instance of one. That is: no
+    /// store in the module, through `self`, the class object or another receiver of the class
+    /// (`ClassDecl::rebound_attrs`, [`Self::attr_store`]), none in another module through a
+    /// receiver of the class or the class object ([`Self::attr_stored_elsewhere`],
+    /// [`Self::rebound_elsewhere`]), none through a receiver of no class heki knows
+    /// ([`Self::attr_stored_untyped`]), and none under a name heki cannot read
+    /// ([`Self::stores_any_attr`]). The module's stores into an attribute the class annotates
+    /// with more than a bare container class (a field, `tuple[str, ...]`) are left to the
+    /// annotation ([`ClassDecl::attr_stores`]), so such an attribute is no constant. Reading it
+    /// runs no hook ([`Self::attr_read`]), and an instance of a protocol is one of its structural
+    /// implementations, which define the name themselves. A list or another container code may
+    /// change in place is none: it may grow through any alias (`holder.rows.append(x)`), which
+    /// the declarations do not follow.
+    pub fn class_constant_display(
+        &self,
+        class: &str,
+        attr: &str,
+        asker: Asker,
+    ) -> Option<SmallDisplay> {
+        let class = self.canonical(class);
+        if self.attr_stored_untyped(attr)
+            || self.protocol(&class).is_some()
+            || self.attr_read(&class, attr).runs_hook(false)
+        {
+            return None;
+        }
+        let defines = |c: &str| {
+            self.read(|k| note(&mut k.class_facts, c));
+            self.class(c)
+                .is_some_and(|d| d.members.contains(attr) || d.rebound_attrs.contains(attr))
+                || self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
+        };
+        let owner = self.mro(&class).iter().find(|m| defines(m))?.clone();
+        let display = (self.class(&owner)?.attr_displays.get(attr)?.clone())
+            .filter(SmallDisplay::is_immutable)?;
+        let mut family = self.subclasses_of(&class, asker);
+        family.push(class);
+        let mut along = BTreeSet::new();
+        for member in &family {
+            let mro = self.mro(member);
+            // A base outside the project before the owner may define the name.
+            let at = mro.iter().position(|m| defines(m))?;
+            if mro[at] != owner || mro[..at].iter().any(|m| !self.is_project_class(m)) {
+                return None;
+            }
+            along.extend(mro.iter().filter(|m| self.is_project_class(m)).cloned());
+        }
+        let stored = |c: &String| {
+            self.class(c).is_none_or(|d| {
+                d.rebound_attrs.contains(attr)
+                    || self.attr_store(c, d, attr).is_some()
+                    || d.attr_types
+                        .get(attr)
+                        .is_some_and(|t| !t.is_bare_container())
+                    || self.stores_any_attr(c, d)
+                    || self.attr_stored_elsewhere(c, attr)
+                    || self.rebound_elsewhere(&format!("{c}.{attr}"), asker)
+            })
+        };
+        (!along.iter().any(stored)).then_some(display)
+    }
+
     /// The module-relative qualname of the project class `fqn` (`Outer.Inner`).
     pub fn class_qualname<'f>(&self, fqn: &'f str) -> Option<&'f str> {
         let (m, rest) = self.split_module(fqn)?;

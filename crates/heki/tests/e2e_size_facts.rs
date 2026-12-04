@@ -646,6 +646,78 @@ fn module_constants_through_imports_module_bodies_and_tuples() {
     );
 }
 
+const CLASS_CONSTANTS: &str = r#"import httpx
+
+
+class Store:
+    TABLES = ("x", "y")
+    ROWS = ["x", "y"]
+    SHARED = ("x", "y")
+    LOOSE = ("x", "y")
+    MOVED = ("x", "y")
+    WIDE = ("x", "y")
+    OWN = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+        for r in self.ROWS:
+            httpx.Client()
+        for s in self.SHARED:
+            httpx.Client()
+        for s in self.LOOSE:
+            httpx.Client()
+        for m in self.MOVED:
+            httpx.Client()
+        for w in self.WIDE:
+            httpx.Client()
+        for o in self.OWN:
+            httpx.Client()
+
+    def reset(self, rows):
+        self.OWN = tuple(rows)
+
+    @classmethod
+    def each(cls):
+        for t in cls.TABLES:
+            httpx.Client()
+
+
+class Wider(Store):
+    WIDE = ("x", "y", "z")
+
+
+def move(rows):
+    Store.MOVED = tuple(rows)
+"#;
+
+#[test]
+fn class_constants_no_code_stores_fix_sizes_through_self() {
+    // Not reported: loops over a class tuple read through `self` or `cls`, which no code
+    // stores. Reported: a list (it may grow through any alias), and tuples stored through an
+    // instance in another module, through a receiver of no known class, on the class object,
+    // by a subclass body, and through `self` in a method.
+    let p = Project::new("sizes_class_constants");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_CONSTANTS)
+        .write(
+            "pkg/feed.py",
+            "from pkg.store import Store\n\n\ndef feed(s: Store, rows):\n    s.SHARED = tuple(rows)\n\n\ndef loose(s, rows):\n    s.LOOSE = tuple(rows)\n",
+        );
+    assert_both_versions(
+        &p,
+        "EFF102",
+        &[
+            ("pkg/store.py:17", "EFF102"),
+            ("pkg/store.py:19", "EFF102"),
+            ("pkg/store.py:21", "EFF102"),
+            ("pkg/store.py:23", "EFF102"),
+            ("pkg/store.py:25", "EFF102"),
+            ("pkg/store.py:27", "EFF102"),
+        ],
+    );
+}
+
 const SHARED_ITERABLES: &str = r#"import sqlite3
 
 from pkg.defs import STATUS_ORDER

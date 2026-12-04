@@ -679,6 +679,12 @@ const SNIFF: &str =
 const SNIFF_MORE: &str = "from pkg.sniff import Sniffer\n\n\nclass Wider(Sniffer):\n    pass\n";
 const SNIFF_MORE_GROWING: &str = "from pkg.sniff import Sniffer\n\n\nclass Wider(Sniffer):\n    def widen(self, d):\n        self.preferred.append(d)\n";
 const SNIFF_USER: &str = "from pkg.sniff import Sniffer\n\n\ndef guess(s: Sniffer, rows):\n    for row in rows:\n        s.preferred.index(row)\n";
+// A loop over a class tuple read through `self` (`EFF102`), fixed while no other module stores
+// the attribute through an instance.
+const STORE_TABLES: &str = "import httpx\n\n\nclass Store:\n    TABLES = (\"x\", \"y\")\n\n    def sync(self):\n        for t in self.TABLES:\n            httpx.Client()\n";
+const STORE_PEEK: &str =
+    "from pkg.store_tables import Store\n\n\ndef peek(s: Store):\n    return s.TABLES\n";
+const STORE_FEED: &str = "from pkg.store_tables import Store\n\n\ndef feed(s: Store, rows):\n    s.TABLES = tuple(rows)\n";
 
 // `MUT110` (default on): read-only parameters handed to helpers in other modules. Helpers start
 // and stop changing their parameter in place (`append`, item assignment, `sort`, `reverse`), one
@@ -1476,6 +1482,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/sniff.py", SNIFF),
         ("pkg/sniff_more.py", SNIFF_MORE),
         ("pkg/sniff_user.py", SNIFF_USER),
+        ("pkg/store_tables.py", STORE_TABLES),
+        ("pkg/store_peek.py", STORE_PEEK),
         ("pkg/catalog.py", CATALOG),
         ("pkg/item_tag.py", ITEM_TAG),
         ("pkg/item_relay.py", ITEM_RELAY),
@@ -6372,6 +6380,18 @@ fn steps_small_displays() -> Vec<Step> {
             vec![save("pkg/sniff_more.py", SNIFF_MORE)],
         )
         .absent(&[("pkg/sniff_user.py", "OPT112")]),
+        // `ProjectDecls::class_constant_display`: the module looping over a class tuple through
+        // `self` is re-checked when another module starts or stops storing it on an instance.
+        Step::new(
+            "another module stores a class tuple through an instance",
+            vec![save("pkg/store_peek.py", STORE_FEED)],
+        )
+        .present(&[("pkg/store_tables.py", "EFF102")]),
+        Step::new(
+            "it only reads the tuple again",
+            vec![save("pkg/store_peek.py", STORE_PEEK)],
+        )
+        .absent(&[("pkg/store_tables.py", "EFF102")]),
         // "Trip count open" of a rewrite (`DataOrigins::of_loop_items`): the rows of a call the
         // catalog sizes, through the class another module binds the receiver's annotation to. The
         // report stays, exact or heuristic, and the server must change its certainty with the CLI.
