@@ -146,8 +146,8 @@ def maybe_copy(parser: Parser, raw: object, fresh: bool) -> Schema:
     return parser.graph.schema(raw)
 
 
-def copy_on_one_path(parser: Parser, raw: object) -> None:
-    maybe_copy(parser, raw, True).items.clear()
+def copy_on_one_path(parser: Parser, raw: object, fresh: bool) -> None:
+    maybe_copy(parser, raw, fresh).items.clear()
 
 
 def always_copy(parser: Parser, raw: object) -> Schema:
@@ -509,8 +509,7 @@ struct Bundle {
     /// shared).
     reached: Option<u64>,
     /// The line of the cached call whose value the subscript of `use_subscript` reaches: the
-    /// position, and also the items of what the `return up` exit returns, as heki does not rule
-    /// out an exit by a constant argument (`return_down=True`).
+    /// position only, as `return_down=True` rules out the `return up` exit.
     subscripted: Option<u64>,
 }
 
@@ -523,7 +522,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
-        subscripted: Some(14),
+        subscripted: None,
     },
     Bundle {
         module: "dict_copy",
@@ -533,7 +532,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
-        subscripted: Some(14),
+        subscripted: None,
     },
     Bundle {
         module: "method_copy",
@@ -543,7 +542,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
-        subscripted: Some(14),
+        subscripted: None,
     },
     Bundle {
         module: "no_copy",
@@ -563,7 +562,7 @@ const BUNDLES: &[Bundle] = &[
         changed: "down",
         index: "1][0",
         reached: None,
-        subscripted: Some(14),
+        subscripted: None,
     },
     Bundle {
         module: "tuples_copy",
@@ -779,7 +778,8 @@ fn mut114_reads_each_position_of_a_returned_tuple() {
     // What unpacking reaches is decided by the position it reads: the cached value of the
     // `down=True` call (line 18) or of the `down=False` call (line 14), never the value another
     // exit returns, and nothing through a copy of the value at that position. A subscript reads
-    // the position and the items of the other exit's value too.
+    // the position too, and not the items of the `return up` exit, which `return_down=True` rules
+    // out.
     let mut expected = Vec::new();
     for b in BUNDLES {
         let path = format!("pkg/{}.py", b.module);
@@ -792,12 +792,8 @@ fn mut114_reads_each_position_of_a_returned_tuple() {
     }
     expected.push(d("pkg/bundle_users.py", 7, "MUT114", "change_shared"));
     expected.push(d("pkg/forwarded.py", 18, "MUT114", "change_forwarded"));
-    // A subscript of the copied wrapper's tuple also reads the items of its `return up` exit.
-    expected.push(d("pkg/forwarded.py", 19, "MUT114", "change_forwarded"));
     expected.push(d("pkg/forwarded.py", 25, "MUT114", "change_nested"));
     expected.push(d("pkg/forwarded.py", 41, "MUT114", "change_variant"));
-    // `second` is the copied wrapper's value: its subscript also reads the `return up` exit's items.
-    expected.push(d("pkg/forwarded.py", 43, "MUT114", "change_variant"));
     expected.push(d("pkg/forwarded.py", 54, "MUT114", "change_property"));
     expected.push(d("pkg/forwarded.py", 60, "MUT114", "change_either"));
     expected.push(d("pkg/shallow_positions.py", 37, "MUT114", "change_either"));
