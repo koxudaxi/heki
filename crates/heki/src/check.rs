@@ -1953,11 +1953,8 @@ fn report_unused_allowances(analyzed: &Analyzed, notices: &mut Notices) -> Resul
         return Ok(());
     };
     let project = &analyzed.project;
-    let (left_out, complete) = paths_leave_out(
-        project,
-        recommend::MAX_EXAMPLES + 1,
-        recommend::MAX_CENSUS_ENTRIES,
-    )?;
+    let max = recommend::MAX_CENSUS_ENTRIES;
+    let (left_out, complete) = paths_leave_out(project, recommend::MAX_EXAMPLES + 1, max)?;
     if !left_out.is_empty() || !complete {
         note_allowances_unjudged(project, &left_out, notices.format);
         return Ok(());
