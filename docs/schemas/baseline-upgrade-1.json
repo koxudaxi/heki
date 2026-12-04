@@ -1,7 +1,7 @@
 {
   "$defs": {
     "BaselineKey": {
-      "description": "Line-number-independent Ratchet baseline key (generalized from `dcg`'s `generation_store_allowlist.toml`).\nThe key of a group report ([`Diagnostic::group`]) names no file or function (both are\nempty): its `target` lists the modules of the group.",
+      "description": "Line-number-independent Ratchet baseline key.\nThe key of a group report ([`Diagnostic::group`]) names no file or function (both are\nempty): its `target` lists the modules of the group.",
       "properties": {
         "path": {
           "type": "string"
