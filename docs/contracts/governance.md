@@ -156,10 +156,20 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   opts in, and its entry is reported for each contract it allowed nothing in.
 - The report names the entry's place, its group and reason, and the contract's table, as for
   [entries that match nothing](#entries-that-match-nothing).
-- Only a run over the whole project judges: a file the paths leave out may hold the access an
-  entry allows. A run over some paths that cannot tell (the count of the files below the root
-  stops at 10,000 entries, or at one it cannot read) does not judge. `--touched` analyzes the whole project, so an entry used outside the touched
-  files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
+- A run over the whole project judges every entry. A run over some paths (`heki check src`)
+  judges an entry only when no file the paths leave out can hold an access it allows: an
+  `allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-writers`, or patterned
+  `exempt-methods` entry with a module part (`app.setup:load`, `app.*:load`) whose module part
+  matches no module the paths leave out, and an `exempt-importers` entry that matches no such
+  module. An entry without a module part (`app.setup.load`, `Config.reset`) names a dotted
+  suffix of a name in any module, and with `include-overrides` an entry naming a method names
+  overrides in any module, so neither is judged there. Nor are the `allowed-protocols`,
+  `exempt-decorators`, `allowed-imports`, `ignored-imports`, `allowed-callees`, `allow-writes`,
+  and `allow-reads` entries, whose accesses can lie in any module. A run over some paths whose
+  files import a module the paths leave out (a function they call may lie there), or that
+  cannot tell what it leaves out (the count of the files below the root stops at 10,000
+  entries, or at one it cannot read), judges nothing. `--touched` analyzes the whole project,
+  so an entry used outside the touched files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
   `IMP201`, `MUT208`, or `EFF201` left out of the selection) is not judged. `--watch` and the
   language server do not report them.
 

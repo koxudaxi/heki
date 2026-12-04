@@ -161,11 +161,11 @@ fn a_defaults_table_turns_it_on() {
     assert_eq!(code, 1, "{stderr}");
 }
 
-/// The judgment needs the whole project: a file the paths leave out may hold the access an
-/// entry allows. `--touched` analyzes the whole project, so an entry used outside the touched
-/// files is used.
+/// A file the paths leave out may hold the access an entry allows: a run that leaves out the
+/// module an entry names does not judge it. `--touched` analyzes the whole project, so an entry
+/// used outside the touched files is used.
 #[test]
-fn only_a_run_over_the_whole_project_judges() {
+fn a_run_that_leaves_out_an_entrys_module_does_not_judge_it() {
     let p = project(
         "unused_allowances_partial",
         "unused-allowances = \"error\"",
@@ -182,6 +182,69 @@ fn only_a_run_over_the_whole_project_judges() {
         "load writes in a file outside --touched: {stderr}"
     );
     assert_eq!(code, 1, "{stderr}");
+}
+
+/// A run over some paths judges the entries naming code only in the modules the paths hold:
+/// `tests` is left out, so a glob module part matching it (`*:audit`), an entry without
+/// a module part (`setup.audit`, a dotted suffix of a name in any module), a bare method name, and
+/// with `include-overrides` a method (its overrides may lie anywhere) stay unjudged. A run whose
+/// files import a module left out judges nothing: a function they call may lie there.
+#[test]
+fn a_partial_run_judges_the_entries_naming_code_it_analyzes() {
+    let p = project(
+        "unused_allowances_partial_decided",
+        "unused-allowances = \"error\"",
+        "",
+    );
+    let text = (p.read("pyproject.toml"))
+        .replace(
+            "\"pkg.setup:audit\"]",
+            "\"pkg.setup:audit\", \"pkg.*:audit\", \"*:audit\", \"setup.audit\"]",
+        )
+        .replace(
+            "\"__deepcopy__\"]",
+            "\"__deepcopy__\", \"pkg.config:Config.__copy__\"]",
+        );
+    p.write("pyproject.toml", &text)
+        .write("tests/__init__.py", "")
+        .write("tests/test_setup.py", "from pkg.setup import load\n");
+    let entry = |key: &str, entry: &str| {
+        format!("error: `{key}` entry `{entry}` of write-owners `config-writes` allowed no access")
+    };
+    let (code, _, stderr) = p.heki(&["check", "pkg"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            entry("allowed-writers", "pkg.setup:migrate"),
+            entry("allowed-writers", "pkg.setup:audit"),
+            entry("allowed-writers", "pkg.*:audit"),
+            entry("exempt-methods", "pkg.config:Config.__copy__"),
+        ],
+        "{stderr}"
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert_eq!(unused(&stderr).len(), 7, "{stderr}");
+
+    let overrides = text.replace(
+        "unused-allowances = \"error\"",
+        "unused-allowances = \"error\"\ninclude-overrides = true",
+    );
+    p.write("pyproject.toml", &overrides);
+    let (_, _, stderr) = p.heki(&["check", "pkg"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            entry("allowed-writers", "pkg.setup:migrate"),
+            entry("allowed-writers", "pkg.setup:audit"),
+            entry("allowed-writers", "pkg.*:audit"),
+        ],
+        "{stderr}"
+    );
+
+    p.write("pkg/tools.py", "import tests.test_setup\n");
+    let (_, _, stderr) = p.heki(&["check", "pkg"]);
+    assert!(unused(&stderr).is_empty(), "{stderr}");
 }
 
 /// A run over some paths whose count of the files below the root stops early cannot tell
@@ -431,6 +494,19 @@ fn import_boundaries_judge_their_allowing_keys() {
         stderr.contains(
             "(from group `legacy` at pyproject.toml:8, reason \"The old CLI loads the store.\""
         ),
+        "{stderr}"
+    );
+    assert_eq!(code, 1, "{stderr}");
+    // A run that leaves out `scripts` judges the exempt importers it analyzes, and not the
+    // imports and pairs, which an importer left out may hold.
+    p.write("scripts/run.py", "import pkg.db\n");
+    let (code, _, stderr) = p.heki(&["check", "pkg"]);
+    assert_eq!(
+        unused(&stderr),
+        [
+            "error: `exempt-importers` entry `pkg.cli` of import-boundaries `no-db` allowed no access",
+            "error: `exempt-importers` entry `pkg.tools` of import-boundaries `no-db` allowed no access",
+        ],
         "{stderr}"
     );
     assert_eq!(code, 1, "{stderr}");
