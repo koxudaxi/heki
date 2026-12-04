@@ -80,8 +80,9 @@ other functions that return it on some path (a function returning a tuple hands 
 position what it holds there: `up, (down, _) = bundle(k)` reads only what the tuples `bundle`
 returns hold at `[1][0]`, while `bundle(k)[1][0]` also reads an item of what `bundle` returns
 where it hands out no such tuple, such as a cached dict. `bundle(k)[-1]` counts from the end of
-tuples of one length, and `pair[i]` with an index computed at run time may be any element of a
-tuple the function builds), a change made by a helper the value is
+tuples of one length, an item of a constant slice (`bundle(k)[-2:][0]`) is the element at a
+position the slice holds for that length, and `pair[i]` with an index computed at run time may be
+any element of a tuple the function builds), a change made by a helper the value is
 passed to, a function that returns its cached value on some paths only, a memo function that
 returns on some path a value the memo may not hold or changes the container between its store
 or read and the return, a memo that is not known to be a builtin `dict` or whose function has no

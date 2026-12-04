@@ -547,6 +547,9 @@ const ENDS_LONGER: &str =
     "from pkg.pair import configs\n\n\ndef ends(key):\n    return configs(key), {}, {}\n";
 const ENDS_USER: &str =
     "from pkg.ends import ends\n\n\ndef last_but_one(key):\n    ends(key)[-2].pop(key)\n";
+// `MUT114` through a constant slice: a wrapper returns the first item of the last two elements of
+// that tuple, the cached value while the tuple has two elements.
+const ENDS_SLICED: &str = "from pkg.ends import ends\n\n\ndef last_two_first(key):\n    return ends(key)[-2:][0]\n\n\ndef use(key):\n    last_two_first(key).pop(key)\n";
 // `MUT114`: a method in another module that fills a memo of its own hands out what the memo
 // keeps (`EffectSummary::result_cache`), then a copy of it.
 const MEMO_STORE: &str = "class Store:\n    def __init__(self):\n        self._cache = {}\n\n    def entry(self, key) -> dict:\n        if key not in self._cache:\n            self._cache[key] = {\"key\": key}\n        return self._cache[key]\n";
@@ -1486,6 +1489,7 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/pair_user.py", PAIR_USER),
         ("pkg/ends.py", ENDS_LONGER),
         ("pkg/ends_user.py", ENDS_USER),
+        ("pkg/ends_sliced.py", ENDS_SLICED),
         ("pkg/fields.py", FIELDS),
         ("pkg/fields_user.py", FIELDS_USER),
         ("pkg/memo_store.py", MEMO_STORE),
@@ -7694,12 +7698,12 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             "a tuple in another module loses its last element, so `[-2]` reads the cached value",
             vec![save("pkg/ends.py", ENDS)],
         )
-        .present(&[("pkg/ends_user.py", "MUT114")]),
+        .present(&[("pkg/ends_user.py", "MUT114"), ("pkg/ends_sliced.py", "MUT114")]),
         Step::new(
             "the tuple gets its last element back",
             vec![save("pkg/ends.py", ENDS_LONGER)],
         )
-        .absent(&[("pkg/ends_user.py", "MUT114")]),
+        .absent(&[("pkg/ends_user.py", "MUT114"), ("pkg/ends_sliced.py", "MUT114")]),
         Step::new(
             "a helper in another module stops calling the invalidator",
             vec![save("pkg/announce.py", ANNOUNCE_SILENT)],

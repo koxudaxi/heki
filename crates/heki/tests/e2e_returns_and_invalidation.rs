@@ -2504,6 +2504,184 @@ fn mut202_a_computed_index_keeps_the_reads_below_the_element() {
     );
 }
 
+/// Items of constant slices of tuples: the positions the slice holds, of a display, of a tuple
+/// another function returns, and of an iteration.
+const FLAT_SLICES: &str = r#"from lib import flat
+
+
+def pair():
+    return flat(), []
+
+
+def uneven(flag):
+    if flag:
+        return flat(), []
+    return [], flat(), []
+
+
+def after_first():
+    return (flat(), [])[1:][0]
+
+
+def head():
+    return (flat(), [])[:1][0]
+
+
+def last_alone():
+    return (flat(), [])[-1:][0]
+
+
+def reversed_second():
+    return (flat(), [])[::-1][1]
+
+
+def every_other_from_second():
+    return (flat(), [], [])[1::2][0]
+
+
+def past_the_slice():
+    return (flat(), [], flat())[1:2][1]
+
+
+def last_of_slice():
+    return (flat(), [], [])[:2][-2]
+
+
+def iterated_after_first():
+    for x in (flat(), [])[1:]:
+        return x
+
+
+def iterated_head():
+    for x in (flat(), [])[:1]:
+        return x
+
+
+def unpacked_head():
+    (first,) = (flat(), [])[:1]
+    return first
+
+
+def called_after_first():
+    return pair()[1:][0]
+
+
+def called_head():
+    return pair()[:1][0]
+
+
+def called_from_end():
+    return pair()[-2:][0]
+
+
+def uneven_head(flag):
+    return uneven(flag)[-2:][0]
+
+
+def computed_bound(i):
+    return (flat(), [])[i:][0]
+
+
+def slice_of_slice():
+    return (flat(), [], [])[1:][:1][0]
+
+
+def uses_after_first():
+    after_first().append(1)
+
+
+def uses_head():
+    head().append(1)
+
+
+def uses_last_alone():
+    last_alone().append(1)
+
+
+def uses_reversed_second():
+    reversed_second().append(1)
+
+
+def uses_every_other_from_second():
+    every_other_from_second().append(1)
+
+
+def uses_past_the_slice():
+    past_the_slice().append(1)
+
+
+def uses_last_of_slice():
+    last_of_slice().append(1)
+
+
+def uses_iterated_after_first():
+    iterated_after_first().append(1)
+
+
+def uses_iterated_head():
+    iterated_head().append(1)
+
+
+def uses_unpacked_head():
+    unpacked_head().append(1)
+
+
+def uses_called_after_first():
+    called_after_first().append(1)
+
+
+def uses_called_head():
+    called_head().append(1)
+
+
+def uses_called_from_end():
+    called_from_end().append(1)
+
+
+def uses_uneven_head(flag):
+    uneven_head(flag).append(1)
+
+
+def uses_computed_bound(i):
+    computed_bound(i).append(1)
+
+
+def uses_slice_of_slice():
+    slice_of_slice().append(1)
+"#;
+
+/// A constant slice of a tuple holds the positions its bounds and step give for the tuple's
+/// length: an item of it, or each item an iteration reads, is the element at one of them. A slice
+/// of a tuple of no one known length reads no position; bounds that are not constants, or a slice
+/// of a slice, read each element.
+#[test]
+fn mut202_a_constant_slice_reads_the_positions_it_holds() {
+    let p = Project::new("mut202_constant_slices");
+    p.write("pyproject.toml", FLAT_CONFIG)
+        .write("lib.py", FLAT_LIB)
+        .write("picks.py", FLAT_SLICES);
+    let diags = diagnostics(&p, &["--select", "MUT202"]);
+    let reported: Vec<&str> = diags
+        .iter()
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            "uses_head",
+            "uses_reversed_second",
+            "uses_last_of_slice",
+            "uses_iterated_head",
+            "uses_unpacked_head",
+            "uses_called_head",
+            "uses_called_from_end",
+            "uses_computed_bound",
+            "uses_slice_of_slice"
+        ],
+        "{diags:#?}"
+    );
+}
+
 const UNEVEN: &str = r#"from functools import lru_cache
 
 
