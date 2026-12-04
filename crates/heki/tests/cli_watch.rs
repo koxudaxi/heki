@@ -791,7 +791,7 @@ fn watch_counts_withheld_reports_as_they_fold() {
         .unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains("and 1 heuristic report(s) are not shown;"),
+        stderr.contains("and 1 heuristic report(s) of the rules that ran are not shown;"),
         "{stderr}"
     );
 }

@@ -216,7 +216,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
     );
     let (_, _, note) = p.heki(&["check"]);
     assert!(
-        note.contains("4 heuristic rule(s) are off and 2 heuristic report(s) are not shown"),
+        note.contains("4 heuristic rule(s) are off, and 2 heuristic report(s) of the rules that ran are not shown"),
         "{note}"
     );
     // The same counts as `heki check` for every selection, also with `lint.heuristic`.
