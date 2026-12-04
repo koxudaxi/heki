@@ -129,6 +129,53 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
 - An attribute named through a string (`setattr`, `getattr`, `__dict__`, `vars`) is followed
   when the string is a constant: see [Dynamic names](../scope.md#dynamic-names).
 
+## Selector tables
+
+The keys that list classes, `universe`, `allowed-protocols` and `forbid-cached-property-on`,
+take an inline table beside a class pattern:
+
+```toml
+[[tool.heki.write-owners]]
+name = "parser-state"
+targets = ["pkg.parser.base.Parser._items"]
+unlisted-attributes = "report"
+universe = [
+  { modules = ["pkg.parser", "pkg.parser._*"], exclude = [{ names = ["*Host"] }] },
+  { subclasses-of = ["pkg.model.Base"], decorated-with = ["pkg.store.register"] },
+]
+```
+
+- `modules`: module globs, the classes defined in one of these modules (`*` spans dots).
+- `names`: globs of the qualified name inside the module (`Outer.Inner`, `*Host`,
+  `*.<locals>.*`).
+- `subclasses-of`: classes by their full name (`typing.Protocol`, `pkg.model.Base`), the project
+  classes with one of them in their MRO, the named class included, as `issubclass` tells.
+- `decorated-with`: decorators by the object they are bound to, as `exempt-decorators` names
+  them (`@r` after `from pkg.store import register as r` is `pkg.store.register`).
+- `exclude`: patterns or tables whose classes the table leaves out.
+
+The keys of one table must all hold, the entries of a list add up, and `exclude` removes from
+its own table only, so the order of entries does not matter. A group may hold tables
+(`[groups] hosts = [{ names = ["*Host"] }]`), and `@name` stands for a group's entries inside
+`modules` and `exclude`. A report and a baseline
+name a table by its inline form. An unknown key, a key a class table does not take, an empty
+table, and a table with `exclude` alone are configuration errors at the line of the table, and
+[`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
+selects no class.
+
+A key means the same for both forms: where its class patterns take in subclasses (`universe`,
+`forbid-cached-property-on`, and `allowed-protocols` unless `protocol-subclasses = false`), the
+classes a table selects take in theirs too, and `exclude` applies after, so excluding a class
+excludes its subclasses there.
+
+| table key | Ruff | mypy |
+|---|---|---|
+| `modules` | | `[[tool.mypy.overrides]] module = ["pkg.*"]` |
+| `names` | `lint.pep8-naming.ignore-names` | |
+| `subclasses-of` | `lint.flake8-type-checking.runtime-evaluated-base-classes` | |
+| `decorated-with` | `lint.flake8-type-checking.runtime-evaluated-decorators` | |
+| `exclude` | `exclude` | `exclude` |
+
 ## Defaults for the tables of a kind
 
 A configuration with many tables of one kind repeats the same values in each. A defaults table

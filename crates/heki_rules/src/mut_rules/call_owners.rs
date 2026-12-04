@@ -626,7 +626,7 @@ pub(crate) fn group_texts(
 
 /// Whether a class a contract names stands for its subclasses too: a class target of
 /// `call-owners` (`subclasses`), and an `allowed-protocols` pattern (`protocol-subclasses`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Subclasses {
     /// The class and its subclasses: constructing a subclass calls a class target.
     Covered,

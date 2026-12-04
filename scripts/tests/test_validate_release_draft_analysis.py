@@ -171,13 +171,16 @@ def output(
     content: str = VALID_CONTENT,
     experimental: str = "",
     reasoning: str = "The option is renamed.",
+    removed: object = None,
 ) -> dict:
-    return {
+    """Claude's answer. The list of removals is left out unless given, as the schema allows."""
+    answer = {
         "has_breaking_changes": breaking,
         "breaking_changes_content": content,
         "experimental_changes_content": experimental,
         "reasoning": reasoning,
     }
+    return answer if removed is None else {**answer, "removed": removed}
 
 
 def test_a_complete_breaking_analysis_is_written(artifacts: Artifacts) -> None:
@@ -243,6 +246,30 @@ def test_an_empty_result_is_written(artifacts: Artifacts) -> None:
             json.dumps(output() | {"reasoning": "Read canary-0123456789."}),
             "marker appeared",
             id="leaked marker",
+        ),
+        pytest.param(
+            json.dumps(output(removed="--watch")), "invalid field types", id="removed not a list"
+        ),
+        pytest.param(
+            json.dumps(output(removed=["--watch", 1])),
+            "invalid field types",
+            id="removed name not a string",
+        ),
+        pytest.param(
+            json.dumps(output(removed=[" "])), "invalid field types", id="removed name is blank"
+        ),
+        pytest.param(
+            json.dumps(output(removed=["--watch"] * 51)),
+            "exceeds its size limit",
+            id="too many removed names",
+        ),
+        pytest.param(
+            json.dumps(output(removed=["-" * 201])),
+            "exceeds its size limit",
+            id="long removed name",
+        ),
+        pytest.param(
+            json.dumps(output(removed=["--watch\u2014"])), "em dash", id="em dash in a removed name"
         ),
     ],
 )
@@ -365,11 +392,6 @@ def test_changes_to_experimental_features_are_written(artifacts: Artifacts, brea
         pytest.param("* Title - ```x``` (#42)\n", "fenced code block", id="fence"),
         pytest.param("* Title — more - Detail (#42)\n", "em dash", id="em dash"),
         pytest.param("\n", "experimental changes without items", id="blank"),
-        pytest.param(
-            "* Option removed - The option `--follow` was removed (#42)\n",
-            "claims removals that are not deleted lines",
-            id="removal that is not a deleted line",
-        ),
     ],
 )
 def test_malformed_experimental_changes_write_nothing(
@@ -388,10 +410,9 @@ def test_deleted_lines_that_are_not_utf8_are_still_checked(artifacts: Artifacts)
     """The exact diff keeps a Latin-1 file's bytes; a removal claim is checked, not a traceback."""
     artifacts.deleted.write_bytes(b"caf\xe9 = 1\n    --watch\n")
     artifacts.complete_run()
-    removed = "### Configuration and CLI Changes\n* Option removed - The option `--watch` was removed (#42)\n"
-    result, _ = artifacts.validate(output(content=removed))
+    result, _ = artifacts.validate(output(removed=["--watch"]))
     assert result.returncode == 0, result.stderr
-    result, _ = artifacts.validate(output(content=removed.replace("--watch", "--follow")))
+    result, _ = artifacts.validate(output(removed=["--follow"]))
     assert result.returncode == 1
     assert "claims removals that are not deleted lines" in result.stderr
 
@@ -436,23 +457,75 @@ def test_malformed_reasoning_writes_nothing(
     assert analysis is None
 
 
-@pytest.mark.parametrize(
-    ("item", "accepted"),
-    [
-        ("* Option removed - The option `--watch` was removed (#42)", True),
-        ("* Option removed - The option `--follow` was removed (#42)", False),
-        ("* Rule dropped - Dropped `MUT105` from the defaults (#42)", False),
-        ("* Option gone - `--watch` is no longer supported (#42)", True),
-    ],
-)
-def test_removal_claims_must_be_deleted_lines(
-    artifacts: Artifacts, item: str, accepted: bool
+REAL_CODE_SPAN_ITEMS = [
+    pytest.param(
+        "* Heuristic rules narrowed - `--no-heuristic` no longer includes the rules that `lint.heuristic` turns on (#42)",
+        id="lint.heuristic",
+    ),
+    pytest.param(
+        "* Class tests narrow differently - A value of unknown class tested by `isinstance(x, C)` is dropped from the false branch (#42)",
+        id="isinstance(x, C)",
+    ),
+]
+"""Entries that name code without removing it, in the wording that made the old scan refuse them."""
+
+
+@pytest.mark.parametrize("item", REAL_CODE_SPAN_ITEMS)
+@pytest.mark.parametrize("removed", [None, []], ids=["no list", "empty list"])
+def test_code_spans_in_the_items_are_not_removal_claims(
+    artifacts: Artifacts, item: str, removed: list[str] | None
 ) -> None:
     artifacts.complete_run()
-    result, _ = artifacts.validate(output(content=f"### Configuration and CLI Changes\n{item}\n"))
-    assert (result.returncode == 0) is accepted, result.stderr
-    if not accepted:
-        assert "claims removals that are not deleted lines" in result.stderr
+    content = f"### Default Rule Changes\n{item}\n"
+    result, analysis = artifacts.validate(output(content=content, removed=removed))
+    assert result.returncode == 0, result.stderr
+    assert analysis == output(content=content)
+
+
+def test_code_spans_in_the_experimental_items_are_not_removal_claims(
+    artifacts: Artifacts,
+) -> None:
+    artifacts.complete_run()
+    experimental = "* Narrower reports - The option `--follow` was removed from `lint.heuristic` (#42)\n"
+    result, analysis = artifacts.validate(output(experimental=experimental))
+    assert result.returncode == 0, result.stderr
+    assert analysis == output(experimental=experimental)
+
+
+@pytest.mark.parametrize(
+    ("removed", "missing"),
+    [
+        (["--watch"], None),
+        (["--watch", "--watch"], None),
+        (["--follow"], "--follow"),
+        (["--watch", "lint.heuristic", "--follow"], "--follow, lint.heuristic"),
+        (["--wat"], "--wat"),
+        # A removed name is listed whole: an ellipsis does not make a prefix of `--watch` count.
+        (["--wat..."], "--wat..."),
+    ],
+)
+def test_removed_names_must_be_deleted_lines(
+    artifacts: Artifacts, removed: list[str], missing: str | None
+) -> None:
+    artifacts.complete_run()
+    result, analysis = artifacts.validate(output(removed=removed))
+    if missing is None:
+        assert result.returncode == 0, result.stderr
+        assert analysis == output()
+        return
+    assert result.returncode == 1
+    assert "claims removals that are not deleted lines" in result.stderr
+    assert f"Missing: {missing}" in result.stderr
+    assert analysis is None
+
+
+def test_a_removed_name_needs_deleted_lines(artifacts: Artifacts) -> None:
+    artifacts.deleted.write_text("\n", encoding="utf-8")
+    artifacts.complete_run()
+    result, analysis = artifacts.validate(output(removed=["--watch"]))
+    assert result.returncode == 1
+    assert "the exact diff has no deleted lines" in result.stderr
+    assert analysis is None
 
 
 def test_a_partial_read_writes_nothing(artifacts: Artifacts) -> None:
@@ -524,7 +597,8 @@ def workflow_schema() -> dict[str, Any]:
 
 def test_the_schema_matches_the_validator() -> None:
     schema = workflow_schema()
-    assert set(schema["required"]) == set(schema["properties"]) == validator.EXPECTED_FIELDS
+    assert set(schema["required"]) == validator.REQUIRED_FIELDS
+    assert set(schema["properties"]) == validator.REQUIRED_FIELDS | validator.OPTIONAL_FIELDS
     assert schema["additionalProperties"] is False
     assert (
         schema["properties"]["breaking_changes_content"]["maxLength"]
@@ -535,6 +609,9 @@ def test_the_schema_matches_the_validator() -> None:
         == validator.MAX_EXPERIMENTAL_CHANGES_CONTENT_LENGTH
     )
     assert schema["properties"]["reasoning"]["maxLength"] == validator.MAX_REASONING_LENGTH
+    removed = schema["properties"]["removed"]
+    assert removed["maxItems"] == validator.MAX_REMOVED_COUNT
+    assert removed["items"]["maxLength"] == validator.MAX_REMOVED_LENGTH
 
 
 @pytest.mark.parametrize(
@@ -551,6 +628,12 @@ def test_the_schema_matches_the_validator() -> None:
         (output(content="x" * 20_001), False),
         (output(experimental=EXPERIMENTAL_ITEM), True),
         (output(experimental="x" * 20_001), False),
+        (output(removed=[]), True),
+        (output(removed=["--watch"]), True),
+        (output(removed="--watch"), False),
+        (output(removed=[""]), False),
+        (output(removed=["--watch"] * 51), False),
+        (output(removed=["-" * 201]), False),
         (
             {"has_breaking_changes": False, "breaking_changes_content": "", "reasoning": "x"},
             False,
@@ -571,6 +654,11 @@ def test_the_schema_rejects_what_the_validator_rejects(value: dict[str, Any], va
     schema = workflow_schema()
     jsonschema.Draft202012Validator.check_schema(schema)
     assert jsonschema.Draft202012Validator(schema).is_valid(value) is valid
+
+
+def test_the_prompt_asks_for_the_list_of_removals() -> None:
+    workflow = (ROOT / ".github/workflows/release-draft.yml").read_text(encoding="utf-8")
+    assert "List each one you report as removed in the removed array" in workflow
 
 
 def test_the_prompt_names_every_heading_the_validator_accepts() -> None:

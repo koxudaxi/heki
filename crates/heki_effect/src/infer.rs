@@ -318,8 +318,8 @@ pub(crate) struct Inferred {
     /// The closure cells the function binds, by name: every value bound to each.
     cells: FxHashMap<String, Fact>,
     /// The types `isinstance` checks give values in the blocks they guard, where they differ
-    /// from the value's own, by the variable naming the value ([`values_named`]).
-    narrowed: FxHashMap<(BlockId, VarId), Ty>,
+    /// from the value's own, by the variable naming the value ([`values_named`]) ([`Narrowed`]).
+    narrowed: FxHashMap<(BlockId, VarId), Option<Ty>>,
     /// [`Narrowing::value_of`].
     value_of: FxHashMap<VarId, VarId>,
     /// The variables holding an instance of exactly their class ([`exact_instances`]).
@@ -370,18 +370,21 @@ impl Inferred {
         let by_value: FxHashMap<_, _> = self
             .narrowed
             .iter()
-            .filter_map(|(k, t)| Some((*k, t.val()?)))
+            .filter_map(|(k, t)| match t {
+                Some(t) => Some((*k, Some(t.val()?))),
+                None => Some((*k, None)),
+            })
             .collect();
         let value_of = if by_value.is_empty() {
             FxHashMap::default()
         } else {
             self.value_of.clone()
         };
-        let mut by_block: FxHashMap<BlockId, Vec<(VarId, Val)>> = FxHashMap::default();
+        let mut by_block: FxHashMap<BlockId, Vec<(VarId, Option<Val>)>> = FxHashMap::default();
         for (&(bb, value), val) in &by_value {
             by_block.entry(bb).or_default().push((value, val.clone()));
         }
-        let mut scopes: FxHashMap<Vec<(VarId, Val)>, usize> = FxHashMap::default();
+        let mut scopes: FxHashMap<Vec<(VarId, Option<Val>)>, usize> = FxHashMap::default();
         let mut scope_of = FxHashMap::default();
         for (bb, mut vals) in by_block {
             vals.sort_unstable_by_key(|(value, _)| *value);
@@ -449,8 +452,9 @@ impl Inferred {
 
 /// What `isinstance` checks give variables in the blocks they guard, as consumers see it.
 pub(crate) struct NarrowedVals {
-    /// By block and the variable naming the value ([`values_named`]).
-    by_value: FxHashMap<(BlockId, VarId), Val>,
+    /// By block and the variable naming the value ([`values_named`]), `None` where the checks
+    /// leave its class unknown ([`Narrowed`]).
+    by_value: FxHashMap<(BlockId, VarId), Option<Val>>,
     /// [`Narrowing::value_of`].
     value_of: FxHashMap<VarId, VarId>,
     /// [`Self::scope`] of each block the checks narrow a value in.
@@ -460,11 +464,11 @@ pub(crate) struct NarrowedVals {
 }
 
 impl NarrowedVals {
-    /// What the checks guarding block `bb` give `var`: a check narrows a value, so it narrows
-    /// every copy of it as well.
-    pub(crate) fn get(&self, bb: BlockId, var: VarId) -> Option<&Val> {
+    /// What the checks guarding block `bb` give `var`, `Some(None)` when they leave its class
+    /// unknown: a check narrows a value, so it narrows every copy of it as well.
+    pub(crate) fn get(&self, bb: BlockId, var: VarId) -> Option<Option<&Val>> {
         let value = self.value_of.get(&var).copied().unwrap_or(var);
-        self.by_value.get(&(bb, value))
+        self.by_value.get(&(bb, value)).map(Option::as_ref)
     }
 
     /// The narrowing scope of block `bb`, below [`Self::scopes`]: blocks share one when the
@@ -1411,10 +1415,19 @@ fn item_ty(e: Elem) -> Step {
     }
 }
 
-/// The narrowed types both maps give (joined).
-fn intersect(a: FxHashMap<VarId, Ty>, b: &FxHashMap<VarId, Ty>) -> FxHashMap<VarId, Ty> {
+/// The narrowed types both maps give (joined). A value the paths narrow apart (no join covers
+/// both, or one leaves its class unknown and the other does not) has its own class where they
+/// join: a call through it reaches that class on a path that does not rule it out.
+fn intersect(a: Narrowed, b: &Narrowed) -> Narrowed {
     a.into_iter()
-        .filter_map(|(v, t)| Some((v, t.join(b.get(&v)?)?)))
+        .filter_map(|(v, t)| {
+            let joined = match (t, b.get(&v)?) {
+                (None, None) => None,
+                (Some(t), Some(other)) => Some(t.join(other)?),
+                _ => return None,
+            };
+            Some((v, joined))
+        })
         .collect()
 }
 
@@ -1455,8 +1468,10 @@ fn pair(a: Elem, b: Elem) -> Elem {
 }
 
 /// The types `isinstance` checks give values, by the variable naming each value
-/// ([`values_named`]).
-type Narrowed = FxHashMap<VarId, Ty>;
+/// ([`values_named`]). `None` is a value of unknown class: the false branch of a test of every
+/// class the value may have. The annotation is a hint, and the branch runs for a caller passing
+/// something else, so the branch stays reachable and only calls through the value are unknown.
+type Narrowed = FxHashMap<VarId, Option<Ty>>;
 
 /// The catalog APIs handing back what a callable returns (`asyncio.to_thread(f, x)`) that one
 /// call is followed through, each running the next (`to_thread(run_in_threadpool, f)`).
@@ -1589,7 +1604,7 @@ struct Engine<'e, 'a> {
     /// `isinstance` narrowing (only for functions that call a function named `isinstance`).
     narrowing: Option<Narrowing<'e>>,
     /// What `isinstance` checks guarding the current block give its variables.
-    cur: FxHashMap<VarId, Ty>,
+    cur: Narrowed,
     /// [`Self::implied`] of each condition, truth, block of the narrowed types it starts from,
     /// and depth, while one block is entered: a condition reaches the same phi through many
     /// paths (a loop header's phi is an input of itself on each `continue`).
@@ -1736,7 +1751,7 @@ struct Narrowing<'e> {
     value_of: FxHashMap<VarId, VarId>,
     /// Each phi with its block.
     phis: FxHashMap<VarId, (BlockId, &'e PhiNode)>,
-    entry: Vec<Option<FxHashMap<VarId, Ty>>>,
+    entry: Vec<Option<Narrowed>>,
 }
 
 impl Narrowing<'_> {
@@ -2082,7 +2097,11 @@ impl<'e, 'a> Engine<'e, 'a> {
         if let Some(n) = self.narrowing.take() {
             for (b, entry) in (0u32..).zip(&n.entry) {
                 for (v, t) in entry.iter().flatten() {
-                    if facts[v.0 as usize] != Fact::Known(t.clone()) {
+                    // An unknown class is kept even where the fact is already unknown: a copy
+                    // declared with a class gets it back from its declaration without the entry.
+                    if t.is_none()
+                        || facts[v.0 as usize] != t.clone().map_or(Fact::Unknown, Fact::Known)
+                    {
                         narrowed.insert((BlockId(b), *v), t.clone());
                     }
                 }
@@ -2126,8 +2145,11 @@ impl<'e, 'a> Engine<'e, 'a> {
         let own = self.unnarrowed(var);
         if !self.cur.is_empty()
             && let Some(n) = &self.narrowing
-            && let Some(t) = self.cur.get(&n.value(var))
+            && let Some(narrowed) = self.cur.get(&n.value(var))
         {
+            let Some(t) = narrowed else {
+                return Ok(None);
+            };
             // The checks narrow the value: a name bound where it was narrower (a copy on one of
             // the paths a block joins) keeps its own class.
             if let Ok(Some(o)) = own
@@ -2275,7 +2297,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let Some(n) = &self.narrowing else {
             return;
         };
-        let mut entry: Option<FxHashMap<VarId, Ty>> = None;
+        let mut entry: Option<Narrowed> = None;
         for &p in self.shape.preds(bb) {
             let Some(at) = &n.entry[p.0 as usize] else {
                 continue;
@@ -2306,7 +2328,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         truth: bool,
         from: BlockId,
         depth: u8,
-    ) -> FxHashMap<VarId, Ty> {
+    ) -> Narrowed {
         let key = (cond, truth, from, depth);
         if let Some(known) = self.implied_memo.borrow().get(&key) {
             return known.clone();
@@ -2323,7 +2345,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         truth: bool,
         from: BlockId,
         depth: u8,
-    ) -> FxHashMap<VarId, Ty> {
+    ) -> Narrowed {
         let mut out = FxHashMap::default();
         if depth > 8 {
             return out;
@@ -2331,7 +2353,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         if let Some(&(block, phi)) = n.phis.get(&cond) {
             // `a and b` / `a or b`: the inputs that can be `truth` here, each with the narrowed
             // types of its path.
-            let mut joined: Option<FxHashMap<VarId, Ty>> = None;
+            let mut joined: Option<Narrowed> = None;
             for (p, v) in &phi.incoming {
                 let Some(path) = &n.entry[p.0 as usize] else {
                     return out;
@@ -2394,13 +2416,13 @@ impl<'e, 'a> Engine<'e, 'a> {
         classes: VarId,
         truth: bool,
         from: BlockId,
-        out: &mut FxHashMap<VarId, Ty>,
+        out: &mut Narrowed,
     ) {
         let x = n.value(value);
-        let current = n.entry[from.0 as usize]
-            .as_ref()
-            .and_then(|at| at.get(&x))
-            .or_else(|| self.need(value).ok().flatten());
+        let current = match n.entry[from.0 as usize].as_ref().and_then(|at| at.get(&x)) {
+            Some(narrowed) => narrowed.as_ref(),
+            None => self.need(value).ok().flatten(),
+        };
         if let Some(classes) = self
             .need(classes)
             .ok()
@@ -2412,10 +2434,11 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
     }
 
-    /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`: true keeps
-    /// the instances of those classes among what it may be (or is an instance of them); false
-    /// drops them from a union.
-    fn narrow(&self, t: Option<&Ty>, classes: &[String], truth: bool) -> Option<Ty> {
+    /// The type of a value of type `t` once `isinstance(value, classes)` is `truth`, `None` when
+    /// the test narrows nothing: true keeps the instances of those classes among what it may be
+    /// (or is an instance of them); false drops them unless a class has a custom metaclass, and
+    /// a value that was only instances of them is of unknown class ([`Narrowed`]).
+    fn narrow(&self, t: Option<&Ty>, classes: &[String], truth: bool) -> Option<Option<Ty>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let is_a = |c: &str| {
             classes
@@ -2425,7 +2448,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let members = t.map_or(&[][..], Ty::members);
         if truth {
             let kept: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
-            if kept.is_empty() {
+            let t = if kept.is_empty() {
                 Ty::of_members(classes.iter().map(|c| Obj {
                     class: c.clone(),
                     args: Args::None,
@@ -2433,16 +2456,26 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }))
             } else {
                 Ty::of_part(kept, members)
-            }
+            };
+            t.map(Some)
         } else {
+            // A metaclass's `__instancecheck__` may reject an instance of its class or of a
+            // subclass, so a false test rules out only classes `type` or `abc.ABCMeta` made.
+            if classes.iter().any(|k| project.has_custom_metaclass(k)) {
+                return None;
+            }
             let kept: Vec<Obj> = members
                 .iter()
                 .filter(|o| !is_a(&o.class))
                 .cloned()
                 .collect();
-            (!kept.is_empty() && kept.len() < members.len())
-                .then(|| Ty::of_part(kept, members))
-                .flatten()
+            if members.is_empty() || kept.len() == members.len() {
+                None
+            } else if kept.is_empty() {
+                Some(None)
+            } else {
+                Ty::of_part(kept, members).map(Some)
+            }
         }
     }
 
