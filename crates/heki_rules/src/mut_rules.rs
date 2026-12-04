@@ -5463,10 +5463,7 @@ impl<'a> Mut202Fn<'a> {
                 let declared = || self.returns.producers.protecting(&fqn, &k.qualname);
                 let summary = self.cx.index.summary(k);
                 let (r, _) = readonly::call_result(summary, &fqn, declared);
-                let r = match self.bound_at(k, span) {
-                    Some((site, bc)) => r?.at_site(site, bc)?,
-                    None => r?,
-                };
+                let r = r?.at_site(self.bound_at(k, span))?;
                 Ro::returned(&self.call_hop(k, span), &r)
             }),
             Callee::External(sym) => (self.returns.producers.protecting(sym, sym))
@@ -5634,10 +5631,7 @@ impl<'a> Mut202Fn<'a> {
         (tuples.of.iter())
             .filter_map(|o| {
                 let fact = o.items.at(o.items.position(o.at, index)?)?;
-                match o.bound {
-                    Some((site, bc)) => Ro::returned(&o.call, &fact.at_site(site, bc)?),
-                    None => Ro::returned(&o.call, fact),
-                }
+                Ro::returned(&o.call, &fact.at_site(o.bound)?)
             })
             .reduce(|a, b| a.join(&b))
     }

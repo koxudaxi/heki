@@ -1489,10 +1489,13 @@ impl ProtectedReturn {
         (out.cached.is_some() || out.declared.is_some()).then_some(out)
     }
 
-    /// The value the call `site` gets from the callee it binds as `bc`: without the origins
-    /// that its constant arguments, or the tests holding where it runs, rule out.
-    pub fn at_site(&self, site: &crate::CallSite, bc: &crate::BoundCallee) -> Option<Self> {
-        let at = crate::CallTests::of_call(&bc.params, &site.guards);
+    /// The value a call gets from its callee, at the call site that binds the callee as the
+    /// [`crate::BoundCallee`] says: without the origins that its constant arguments, or the tests
+    /// holding where it runs, rule out. A call whose site is not known keeps every origin.
+    pub fn at_site(&self, bound: Option<(&crate::CallSite, &crate::BoundCallee)>) -> Option<Self> {
+        let at = bound.map_or_else(crate::CallTests::default, |(site, bc)| {
+            crate::CallTests::of_call(&bc.params, &site.guards)
+        });
         self.at_call(|when| crate::guards::returned_given(when, &at, None, 0))
     }
 
@@ -1875,12 +1878,8 @@ pub struct ItemFlow {
     pub step: ReturnStep,
     /// The function's exits the value reaches the returned value through ([`crate::ExitTests`]
     /// bits; none set: not known).
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default)]
     pub exits: u64,
-}
-
-fn is_zero(bits: &u64) -> bool {
-    *bits == 0
 }
 
 /// What the fixed-length tuples a function returns hold at each position (`MUT114` / `MUT202`
