@@ -886,7 +886,8 @@ impl<'s> Groups<'s> {
 
     /// `table`, a selector table of `entry`, with each `@name` entry of its
     /// [`selector::GROUP_KEYS`] lists replaced by the group's entries, and so the tables of
-    /// its `exclude`. A group written into `modules` holds module globs only.
+    /// its `exclude` and the class table of its `classes`. A group written into `modules` holds
+    /// module globs only.
     fn expand_table(
         &self,
         files: &[File],
@@ -895,6 +896,10 @@ impl<'s> Groups<'s> {
         used: &mut BTreeSet<usize>,
     ) -> Result<toml::Table, ConfigError> {
         let mut out = table.clone();
+        if let Some(toml::Value::Table(inner)) = table.get(selector::CLASSES) {
+            let inner = self.expand_table(files, entry, inner, used)?;
+            out.insert(selector::CLASSES.to_owned(), toml::Value::Table(inner));
+        }
         for key in selector::GROUP_KEYS {
             let Some(items) = table.get(key).and_then(toml::Value::as_array) else {
                 continue;

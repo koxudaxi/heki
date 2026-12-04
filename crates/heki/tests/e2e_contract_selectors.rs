@@ -635,14 +635,28 @@ fn subclasses_of_takes_a_base_outside_the_project() {
     }
 }
 
+/// A group holds function tables, and expands inside the class table of `classes`.
 #[test]
 fn groups_hold_function_tables() {
-    let p = writers_project(
-        "selectors_function_groups",
-        r#"["@writers"]"#,
-        "\n[tool.heki.groups]\nwriters = [{ classes = \"pkg.store.Store\", methods = \"bump\" }]\n",
-    );
-    assert_eq!(writes(&p), ["pkg/users.py:5", "pkg/users.py:9"]);
+    let cases = [
+        (
+            r#"["@writers"]"#,
+            "writers = [{ classes = \"pkg.store.Store\", methods = \"bump\" }]",
+        ),
+        (
+            r#"[{ classes = { modules = ["@stores"] }, methods = "bump" }]"#,
+            "stores = [\"pkg.store\"]",
+        ),
+    ];
+    for (i, (writers, group)) in cases.into_iter().enumerate() {
+        let groups = format!("\n[tool.heki.groups]\n{group}\n");
+        let p = writers_project(&format!("selectors_function_groups_{i}"), writers, &groups);
+        assert_eq!(
+            writes(&p),
+            ["pkg/users.py:5", "pkg/users.py:9"],
+            "{writers}"
+        );
+    }
 }
 
 #[test]

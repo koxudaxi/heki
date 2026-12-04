@@ -42,6 +42,9 @@ pub(crate) const EXCLUDE: &str = "exclude";
 /// The keys of a selector table in which an `@name` entry stands for the entries of a group.
 pub(crate) const GROUP_KEYS: [&str; 2] = ["modules", EXCLUDE];
 
+/// The key whose value may be a class table, itself with [`GROUP_KEYS`].
+pub(crate) const CLASSES: &str = "classes";
+
 /// The keys of the contracts whose entries are classes, by contract kind.
 const CLASS_LISTS: [(&str, &str); 5] = [
     ("write-owners", "universe"),
@@ -481,10 +484,13 @@ fn check_keys(kind: Kind, table: &toml::Table) -> Result<(), String> {
     Ok(())
 }
 
-/// The groups the `@name` entries of `table` name: in its [`GROUP_KEYS`] lists, and in the
-/// tables of its `exclude`.
+/// The groups the `@name` entries of `table` name: in its [`GROUP_KEYS`] lists, in the tables
+/// of its `exclude`, and in the class table of its `classes`.
 pub(crate) fn group_references(table: &toml::Table) -> Vec<&str> {
     let mut out = Vec::new();
+    if let Some(toml::Value::Table(inner)) = table.get(CLASSES) {
+        out.extend(group_references(inner));
+    }
     for key in GROUP_KEYS {
         for item in table
             .get(key)
@@ -551,8 +557,9 @@ modules = ["pkg.*"]"#,
     fn group_references_reach_the_tables_of_exclude() {
         let t = table(
             r#"modules = ["@a", "pkg"]
-exclude = ["@b", { modules = ["@c"] }]"#,
+exclude = ["@b", { modules = ["@c"] }]
+classes = { modules = ["@d"] }"#,
         );
-        assert_eq!(group_references(&t), ["a", "b", "c"]);
+        assert_eq!(group_references(&t), ["d", "a", "b", "c"]);
     }
 }

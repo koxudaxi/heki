@@ -4344,9 +4344,14 @@ fn steps_selector_tables() -> Vec<Step> {
 
 const FN_BASE: &str = "class FnBase:\n    def __init__(self) -> None:\n        self.count = 0\n";
 
+/// A method a function table allows, in a module of its own: the help of the reports names it
+/// while it writes the attribute.
+const FN_OK: &str = "from pkg.fn_base import FnBase\n\n\nclass Ok(FnBase):\n    def bump(self, b: FnBase) -> None:\n        b.count = 2\n";
+
 /// The function tables of a contract's `allowed-writers` follow the project: a class that
 /// becomes a subclass of the base joins a `subclasses-of` table, and a method that leaves the
-/// `methods` glob of the table stops being allowed.
+/// `methods` glob of the table stops being allowed. The help of a report in another module stops
+/// naming an allowed method once it no longer writes the attribute.
 fn steps_function_tables() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"fn-tables\"\ntargets = [\"FnBase.count\"]\nallowed-writers = [{{ subclasses-of = [\"pkg.fn_base.FnBase\"], methods = \"bump\" }}]\n"
@@ -4362,8 +4367,14 @@ fn steps_function_tables() -> Vec<Step> {
             vec![
                 Action::Configure(contract),
                 Action::Create("pkg/fn_base.py", FN_BASE.to_owned()),
+                Action::Create("pkg/fn_ok.py", FN_OK.to_owned()),
                 Action::Create("pkg/fn_late.py", late("", "bump")),
             ],
+        )
+        .present(&[("pkg/fn_late.py", "MUT201")]),
+        Step::new(
+            "the allowed method stops writing the attribute",
+            vec![save("pkg/fn_ok.py", &FN_OK.replace("b.count = 2", "pass"))],
         )
         .present(&[("pkg/fn_late.py", "MUT201")]),
         Step::new(
@@ -4380,6 +4391,7 @@ fn steps_function_tables() -> Vec<Step> {
             "the files and the contract are removed",
             vec![
                 Action::Delete("pkg/fn_late.py"),
+                Action::Delete("pkg/fn_ok.py"),
                 Action::Delete("pkg/fn_base.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
