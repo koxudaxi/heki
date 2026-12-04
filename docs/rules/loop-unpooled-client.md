@@ -86,9 +86,11 @@ reported for the same reason, since heki does not know which arguments raise. `@
 `lru_cache()` and `lru_cache(maxsize=32)` keep 128 or 32 results and may evict one before its key
 comes again, so a call through them stays reported, as does a size an unpacked argument may set
 (`lru_cache(**options)`). So is a client created only where a lookup of a key misses in a dict
-held by an attribute or a module global (`key in self._sessions` false, or
-`self._sessions.get(key)` `None`), when every way on stores the client under that key
-(`self._sessions[key] = session`) and the function never empties, rebinds or evicts from the dict,
+held by an attribute or a module global (`key in self._sessions` false, `self._sessions.get(key)`
+`None`, or the `except KeyError:` clause of a `try` that reads only `self._sessions[key]`), when
+every way on stores the client under that key (`self._sessions[key] = session`, or
+`self._sessions.setdefault(key, session)` after an `in` test) and the function never empties,
+rebinds or evicts from the dict,
 or pops or deletes the item before it returns. heki has to infer the container to be a `dict`: a
 list's `in` tests its elements. The call is not reported unless a data-sized loop around it
 constructs an argument or the object holding the dict in each iteration (`session(Key(url))`), or
@@ -100,9 +102,11 @@ tell its container or object apart from the kept one (a copy of it, a container 
 parameter that may be the same object), not when it empties another container
 (`engine.loaded.clear()`). A wrapper that clears the cache or empties the dict before it calls
 the factory runs it again on each call. `self._sessions.setdefault(key, requests.Session())`
-creates the client before `setdefault` runs, on every call. The `except KeyError:` clause around
-`self._sessions[key]`, a falsy test of `get`, and a `for` loop over the container that looks for
-the key are not followed: the call stays reported.
+alone creates the client before `setdefault` runs, on every call, and after a `None` test of
+`get`, `setdefault` keeps an item `None` the next lookup misses again. An `except KeyError:`
+clause whose `try` also reads another item, calls a function or raises may run on every call, a
+falsy test of `get` misses on any falsy item, and a `for` loop over the container that looks for
+the key is not followed: the call stays reported.
 
 A client created only while a local variable the loop carries is unset (`if conn is None: conn
 = connect()`, `conn = conn or connect()`), or only while a first-iteration flag holds (`if
