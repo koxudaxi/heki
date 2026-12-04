@@ -1608,12 +1608,8 @@ pub struct Projection {
     computed: u8,
     /// Per level: the constant slice whose item the level reads; its index is then a position
     /// of the slice, which the tuple's length turns into one of the tuple.
-    #[serde(default, skip_serializing_if = "no_slices")]
+    #[serde(default)]
     slices: [Option<ConstSlice>; MAX_ITEM_DEPTH],
-}
-
-fn no_slices(slices: &[Option<ConstSlice>; MAX_ITEM_DEPTH]) -> bool {
-    slices.iter().all(Option::is_none)
 }
 
 /// A slice whose bounds and step are integer constants or left out (`t[1:]`, `t[-2:]`,
