@@ -342,10 +342,15 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides
   of an `ignored-imports` pair) may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
-  module of the project (`pkg` of `pkg.store:run` or `pkg.db:Session`), and are not judged
-  otherwise (`sys.platform`, `Store.save`, `<stdlib>`, `tests.*` where `tests` is not
-  analyzed). A producer names a function, a method, or an attribute of a class. A module
-  pattern names a module of the analyzed files or a package holding one, a namespace package
+  module of the project (`pkg` of `pkg.store:run` or `pkg.db:Session`). The keys naming
+  functions, methods, or attributes (`read-targets`, `call-targets`, `allowed-callees`, and
+  `producers`) judge a short entry too when its first name is a class or a module below the
+  top level of the project (`Store.save`, `Outer.Inner.save`, `store.Store.save`), which then
+  has to name a method or attribute of a project class. Other entries are not judged
+  (`sys.platform`, `Gone.save` where the project has no `Gone`, `<stdlib>`, `tests.*` where
+  `tests` is not analyzed). Neither are entries starting with a standard library module or a
+  module the analyzed files import from outside the project. A producer names a function, a
+  method, or an attribute of a class. A module pattern names a module of the analyzed files or a package holding one, a namespace package
   without `__init__.py` included. With a name (`pkg.db:Session`) it needs the module.
 - A `call-owners` or `read-owners` target whose first name is no module of the project may name
   code outside it. It is matched when the analyzed files call or read a symbol outside the

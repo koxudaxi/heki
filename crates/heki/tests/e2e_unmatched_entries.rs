@@ -1151,7 +1151,7 @@ const PROJECT_FIRST_CONTRACTS: &str = r#"
 name = "pure"
 scopes = ["pkg.store"]
 forbid = ["reads-targets", "calls"]
-read-targets = ["pkg.store:Base.a", "sys.platform", "Base.nothing", "pkg.store:Base.gone"]
+read-targets = ["pkg.store:Base.a", "sys.platform", "Absent.nothing", "pkg.store:Base.gone"]
 call-targets = ["pkg.store:run", "os.getenv", "pkg.store:gone"]
 allowed-callees = ["pkg.store", "json.*", "pkg.gone"]
 
@@ -1161,7 +1161,7 @@ producers = [
     "pkg.store:run",
     "pkg.store:Base.a",
     "json.loads",
-    "Base.whatever",
+    "Absent.whatever",
     "pkg.store:Base.gone",
     "pkg.gone",
     "pkg.store:gone",
@@ -1189,7 +1189,7 @@ forbidden-imports = ["pkg.store", "pkg.gone_forbidden"]
 /// first name is a module of the project: an effect boundary's read and call targets and
 /// allowed callees, the producers of `readonly-returns` (a function or an attribute), and the
 /// module patterns of `import-boundaries` (each side of an `ignored-imports` pair, a namespace
-/// package naming a module). `sys.platform`, `Base.nothing`, `<stdlib>`, and `tests.*` are not
+/// package naming a module). `sys.platform`, `Absent.nothing`, `<stdlib>`, and `tests.*` are not
 /// judged. A baseline records none of them and hides none.
 #[test]
 fn entries_whose_first_name_is_a_project_module_are_judged() {
@@ -1227,6 +1227,102 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
     let (code, stdout, stderr) = p.heki(&[&["check"][..], &baseline].concat());
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert_eq!(lines(&stderr, "error: "), expected, "{stdout}{stderr}");
+}
+
+const SHORT_STORE: &str = "\
+class Base:
+    a = 1
+
+    def op(self) -> None:
+        pass
+
+
+class Outer:
+    class Inner:
+        def run(self) -> None:
+            pass
+
+
+def run(base: Base) -> None:
+    base.op()
+";
+
+const SHORT_CONTRACTS: &str = r#"
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["pkg.store"]
+forbid = ["reads-targets", "calls"]
+read-targets = ["Base.a", "Base.nothing", "Outer.Inner.nothing", "Absent.nothing"]
+call-targets = ["Base.op", "Base.gone", "Outer.Inner.run", "Outer.Inner.gone", "Absent.gone"]
+allowed-callees = ["Base.op", "Base.gone", "store.run", "store.gone", "Absent.gone"]
+
+[[tool.heki.readonly-returns]]
+name = "shared"
+producers = [
+    "Base.op",
+    "Base.a",
+    "Base.gone",
+    "Base.nope_attr",
+    "Outer.Inner.run",
+    "Outer.Inner.gone",
+    "Inner.run",
+    "Inner.gone",
+    "store.Base.op",
+    "store.Base.gone",
+    "Base.*",
+    "Base.g*",
+    "run",
+    "gone",
+    "Absent.method",
+    "*.gone",
+    "json.loads",
+]
+
+[[tool.heki.import-boundaries]]
+name = "imports"
+importers = ["store", "Base.gone"]
+"#;
+
+/// A short entry, written without its module (`Class.method`, `Outer.Inner.method`,
+/// `module.Class.method`), is judged like the full name when its first name is a class or a
+/// module below the top level of the project: it names no method or attribute of any project
+/// class, or it names one. A short name whose first name exists nowhere in the project (`gone`,
+/// `Absent.method`), a glob first name, and a standard library name (`json.loads`, also where
+/// the project has a module `json`) may name code outside the project and are not judged, nor
+/// are the module patterns of `import-boundaries`.
+#[test]
+fn short_class_entries_are_judged_like_full_names() {
+    let p = Project::new("unmatched_short_forms");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
+             select = [\"EFF201\", \"MUT202\", \"IMP201\"]\n\
+             unmatched-contract-entries = \"error\"\n\n{SHORT_CONTRACTS}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/store.py", SHORT_STORE)
+    .write("pkg/json.py", "def dumps() -> None:\n    pass\n");
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        lines(&stderr, "error: "),
+        [
+            "`read-targets` entry `Base.nothing` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `Base` in the analyzed files",
+            "`read-targets` entry `Outer.Inner.nothing` of effect-boundaries `pure` names no attribute, method, or `__dict__` key of `Outer.Inner` in the analyzed files",
+            "`call-targets` entry `Base.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
+            "`call-targets` entry `Outer.Inner.gone` of effect-boundaries `pure` names no function, method, or class in the analyzed files",
+            "`allowed-callees` entry `Base.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
+            "`allowed-callees` entry `store.gone` of effect-boundaries `pure` names no module, class, or function in the analyzed files",
+            "`producers` entry `Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+            "`producers` entry `Base.nope_attr` of readonly-returns `shared` names no function, method, or attribute in the analyzed files; `Base.op` exists",
+            "`producers` entry `Outer.Inner.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+            "`producers` entry `Inner.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+            "`producers` entry `store.Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+        ],
+        "{stdout}{stderr}"
+    );
 }
 
 /// An entry many contracts hold is one line, naming the first three contracts and counting the
