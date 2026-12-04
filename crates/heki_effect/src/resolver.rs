@@ -3860,7 +3860,7 @@ pub struct ProjectDecls {
     constructed_values: KeptAnswers<(String, String), Option<fields::ConstructedValue>>,
     /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
     /// with the indexes.
-    overriding: KeptAnswers<(String, String, Asker, Excluded), Arc<[FuncKey]>>,
+    overriding: KeptAnswers<(String, String, Asker), Overriding>,
     /// The answers of [`Self::first_definition`] so far, by how the MRO chases bases, class,
     /// name, and whether the class itself is skipped; cleared with the indexes they read
     /// ([`Self::forget_class_reads`]).
@@ -4208,6 +4208,10 @@ impl ReadLog for ProjectDecls {
         ProjectDecls::replay(self, reads);
     }
 }
+
+/// The definitions of a method in the subclasses of a class, each with the class that defines it
+/// ([`ProjectDecls::overriding_definitions`]).
+type Overriding = Arc<[(String, FuncKey)]>;
 
 impl ProjectDecls {
     pub fn new(modules: impl IntoIterator<Item = impl Into<Arc<ModuleDecls>>>) -> Self {
@@ -8475,8 +8479,12 @@ impl ProjectDecls {
             found.push(k);
         }
         if let Some((asker, excluded)) = overrides {
-            let overriding = self.overriding_definitions(class, name, asker, excluded);
-            found.extend(overriding.iter().filter(|k| keep(k)).cloned());
+            let overriding = self.overriding_definitions(class, name, asker);
+            // A subclass of a class ruled out is ruled out too ([`Self::rules_out`]). The walk
+            // is shared by every exclusion, which only filters its answer.
+            let kept = (overriding.iter())
+                .filter(|(definer, k)| !self.rules_out(excluded, definer) && keep(k));
+            found.extend(kept.map(|(_, k)| k.clone()));
         }
         found.sort();
         found.dedup();
@@ -8484,18 +8492,12 @@ impl ProjectDecls {
     }
 
     /// The definitions of `name` in the project subclasses of the canonical class `class` that
-    /// the code `asker` names may hold ([`Self::direct_subclasses`]), each once, past the classes
-    /// `excluded` rules out ([`Self::rules_out`]). The answer is kept for the life of the indexes,
-    /// as [`Self::class_str_constant`]'s: the call sites of a method of a class with many
-    /// subclasses walk them once.
-    fn overriding_definitions(
-        &self,
-        class: &str,
-        name: &str,
-        asker: Asker,
-        excluded: &Excluded,
-    ) -> Arc<[FuncKey]> {
-        let key = (class.to_owned(), name.to_owned(), asker, excluded.clone());
+    /// the code `asker` names may hold ([`Self::direct_subclasses`]), each once with the class
+    /// that defines it. The answer is kept for the life of the indexes, as
+    /// [`Self::class_str_constant`]'s: the call sites of a method of a class with many subclasses
+    /// walk them once, whatever classes each call site rules out.
+    fn overriding_definitions(&self, class: &str, name: &str, asker: Asker) -> Overriding {
+        let key = (class.to_owned(), name.to_owned(), asker);
         self.kept(&self.overriding, key, || {
             let budget = Budget::unmetered(DEFINITIONS_OWNER);
             let mut found = Vec::new();
@@ -8505,16 +8507,12 @@ impl ProjectDecls {
                 [class],
                 |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
                 |c| {
-                    // A subclass of a class ruled out is ruled out too.
-                    if self.rules_out(excluded, c) {
-                        return Visit::<()>::Prune;
-                    }
                     if c != class
                         && let Some(k) = self.own_method(c, name)
                     {
-                        found.push(k);
+                        found.push((c.to_owned(), k));
                     }
-                    Visit::Expand
+                    Visit::<()>::Expand
                 },
             );
             found.into()
