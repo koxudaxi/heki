@@ -21,7 +21,7 @@ unresolved = "report"
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api:run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). |
+| `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api:run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). [Attribute tables](index.md#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). |
 | `allowed-writers` | `[]` | Functions allowed to write the targets. |
 | `allowed-writers-marked-by` | `[]` | Function patterns, as `allowed-writers` takes them. With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](#restricting-the-allowed-writers). |
 | `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](#restricting-the-allowed-writers). |
@@ -343,7 +343,7 @@ typed with it included (see [How contracts report](#how-contracts-report)).
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api:LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). |
+| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api:LIMIT`, [below](#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](#symbols-outside-the-project)). [Attribute tables](index.md#attribute-tables) are taken as for `write-owners`, without `key`. |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
 | `exempt-methods` | `[]` | Methods allowed to read the targets, matched as in `write-owners`. |

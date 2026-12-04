@@ -1,7 +1,8 @@
 //! Selector tables: the inline tables a list of classes or functions takes beside its patterns
 //! (`{ modules = ["pkg.parser.*"], subclasses-of = ["typing.Protocol"] }`). The keys of one
 //! table must all hold, the entries of a list add up, and the entries of a table's `exclude`
-//! remove what they select from the table's selection.
+//! remove what they select from the table's selection. An attribute table names members:
+//! `{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`.
 
 use serde::de::{Error as _, value::MapAccessDeserializer};
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub enum Kind {
     Class,
     Function,
+    Attribute,
 }
 
 impl Kind {
@@ -18,6 +20,7 @@ impl Kind {
         match self {
             Self::Class => "class",
             Self::Function => "function",
+            Self::Attribute => "attribute",
         }
     }
 }
@@ -29,7 +32,7 @@ const KEYS: [(&str, &[&str]); 9] = [
     ("modules", &["class", "function", "module"]),
     ("names", &["class", "function"]),
     ("subclasses-of", &["class", "function"]),
-    ("decorated-with", &["class", "attribute"]),
+    ("decorated-with", &["class"]),
     ("methods", &["function"]),
     ("attributes", &["attribute"]),
     ("key", &["attribute"]),
@@ -70,9 +73,17 @@ const FUNCTION_LISTS: [(&str, &str); 12] = [
     ("invalidation", "exempt-writers"),
 ];
 
+/// The keys of the contracts whose entries are attributes of classes, by contract kind.
+const ATTRIBUTE_LISTS: [(&str, &str); 2] =
+    [("write-owners", "targets"), ("read-owners", "targets")];
+
 /// Whether the key `key` of a contract of some kind takes selector tables.
 pub(crate) fn takes_tables(key: &str) -> bool {
-    (CLASS_LISTS.iter().chain(&FUNCTION_LISTS)).any(|&(_, k)| k == key)
+    (CLASS_LISTS
+        .iter()
+        .chain(&FUNCTION_LISTS)
+        .chain(&ATTRIBUTE_LISTS))
+    .any(|&(_, k)| k == key)
 }
 
 /// What the entries of the key `key` of a `contract` table (or its defaults table) select,
@@ -81,8 +92,10 @@ pub(crate) fn kind_of(contract: &str, key: &str) -> Option<Kind> {
     let listed = |lists: &[(&str, &str)]| lists.iter().any(|&(c, k)| c == contract && k == key);
     if listed(&CLASS_LISTS) {
         Some(Kind::Class)
+    } else if listed(&FUNCTION_LISTS) {
+        Some(Kind::Function)
     } else {
-        listed(&FUNCTION_LISTS).then_some(Kind::Function)
+        listed(&ATTRIBUTE_LISTS).then_some(Kind::Attribute)
     }
 }
 
@@ -357,21 +370,9 @@ pub struct FunctionTable {
 /// The function table `table` writes, or why it is none.
 fn function_table(table: &toml::Table) -> Result<FunctionTable, String> {
     check_keys(Kind::Function, table)?;
-    let classes = match table.get("classes") {
-        None => None,
-        Some(toml::Value::String(pattern)) => Some(ClassEntry::Pattern(pattern.clone())),
-        Some(toml::Value::Table(inner)) => Some(ClassEntry::Table(class_table(inner)?)),
-        Some(_) => {
-            return Err("`classes` takes a class pattern or a table selecting classes".to_owned());
-        }
-    };
-    let methods = match table.get("methods") {
-        None => None,
-        Some(toml::Value::String(glob)) if !glob.is_empty() => Some(glob.clone()),
-        Some(_) => return Err("`methods` takes a glob of method names".to_owned()),
-    };
+    let methods = member_glob(table, "methods", "method")?;
     Ok(FunctionTable {
-        classes,
+        classes: holding_classes(table)?,
         modules: globs(table, "modules")?,
         names: globs(table, "names")?,
         subclasses_of: globs(table, "subclasses-of")?,
@@ -379,6 +380,25 @@ fn function_table(table: &toml::Table) -> Result<FunctionTable, String> {
         exclude: excluded(table, function_entry)?,
         text: written(table),
     })
+}
+
+/// The `classes` of a member table: a class pattern or a class table.
+fn holding_classes(table: &toml::Table) -> Result<Option<ClassEntry>, String> {
+    match table.get("classes") {
+        None => Ok(None),
+        Some(toml::Value::String(pattern)) => Ok(Some(ClassEntry::Pattern(pattern.clone()))),
+        Some(toml::Value::Table(inner)) => Ok(Some(ClassEntry::Table(class_table(inner)?))),
+        Some(_) => Err("`classes` takes a class pattern or a table selecting classes".to_owned()),
+    }
+}
+
+/// The glob of member names at `key` of a member table (`methods`, `attributes`).
+fn member_glob(table: &toml::Table, key: &str, word: &str) -> Result<Option<String>, String> {
+    match table.get(key) {
+        None => Ok(None),
+        Some(toml::Value::String(glob)) if !glob.is_empty() => Ok(Some(glob.clone())),
+        Some(_) => Err(format!("`{key}` takes a glob of {word} names")),
+    }
 }
 
 /// An entry of a function table's `exclude`.
@@ -394,6 +414,152 @@ fn function_entry(value: &toml::Value) -> Result<FunctionEntry, String> {
     }
 }
 
+/// An entry of a list of attributes (`targets`): a target pattern, as the list takes it
+/// (`Class.attr`, `Class.attr["key"]`), or a selector table naming members of classes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum AttributeEntry {
+    Pattern(String),
+    Table(Box<AttributeTable>),
+}
+
+impl AttributeEntry {
+    /// The entry as reports and baselines name it: the pattern, or the table in its inline
+    /// form.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Pattern(text) => text,
+            Self::Table(table) => &table.text,
+        }
+    }
+
+    /// The pattern, when the entry is one.
+    pub fn pattern(&self) -> Option<&str> {
+        match self {
+            Self::Pattern(text) => Some(text),
+            Self::Table(_) => None,
+        }
+    }
+}
+
+impl AttributeEntry {
+    /// The text naming the member an access on an object of unknown class is matched by: the
+    /// pattern, whose last dotted name names it, or the table's `attributes` glob (a class an
+    /// unknown receiver may be of is not known, so `classes` and `exclude` cannot apply).
+    pub fn member_text(&self) -> &str {
+        match self {
+            Self::Pattern(text) => text,
+            Self::Table(table) => table.attributes.as_deref().unwrap_or_default(),
+        }
+    }
+}
+
+impl From<&str> for AttributeEntry {
+    fn from(pattern: &str) -> Self {
+        Self::Pattern(pattern.to_owned())
+    }
+}
+
+impl From<String> for AttributeEntry {
+    fn from(pattern: String) -> Self {
+        Self::Pattern(pattern)
+    }
+}
+
+impl<'de> Deserialize<'de> for AttributeEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entry;
+        impl<'de> serde::de::Visitor<'de> for Entry {
+            type Value = AttributeEntry;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an attribute target, or a table selecting attributes")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, pattern: &str) -> Result<Self::Value, E> {
+                Ok(AttributeEntry::Pattern(pattern.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
+                attribute_table(&table)
+                    .map(|t| AttributeEntry::Table(Box::new(t)))
+                    .map_err(A::Error::custom)
+            }
+        }
+        deserializer.deserialize_any(Entry)
+    }
+}
+
+/// A selector table of a list of attributes: the members named by `attributes` of the classes
+/// `classes` selects (their subclasses included, as a `Class.attr` target takes them), apart
+/// from those its `exclude` entries select.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(default, rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields, extend("required" = ["classes", "attributes"]))]
+pub struct AttributeTable {
+    /// The classes holding the attributes: a class pattern (its subclasses included) or a
+    /// table selecting classes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classes: Option<ClassEntry>,
+    /// A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub attributes: Option<String>,
+    /// The key of the entry the attribute holds, as `Class.attr["key"]` names it: the table
+    /// names that entry only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Entries of the list (targets or tables) whose attributes the table leaves out. An
+    /// `@name` entry stands for the entries of a group.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(min = 1))]
+    pub exclude: Vec<AttributeEntry>,
+    #[serde(skip)]
+    text: String,
+}
+
+/// The attribute table `table` writes, or why it is none.
+fn attribute_table(table: &toml::Table) -> Result<AttributeTable, String> {
+    check_keys(Kind::Attribute, table)?;
+    let classes = holding_classes(table)?;
+    let attributes = member_glob(table, "attributes", "attribute")?;
+    if classes.is_none() || attributes.is_none() {
+        return Err(
+            "an attribute table names the classes with `classes` and their members with `attributes`; give it both"
+                .to_owned(),
+        );
+    }
+    let key = match table.get("key") {
+        None => None,
+        Some(toml::Value::String(key)) => Some(key.clone()),
+        Some(_) => return Err("`key` takes the key of an entry, a string".to_owned()),
+    };
+    Ok(AttributeTable {
+        classes,
+        attributes,
+        key,
+        exclude: excluded(table, attribute_entry)?,
+        text: written(table),
+    })
+}
+
+/// An entry of an attribute table's `exclude`.
+fn attribute_entry(value: &toml::Value) -> Result<AttributeEntry, String> {
+    match value {
+        toml::Value::String(pattern) => Ok(AttributeEntry::Pattern(pattern.clone())),
+        toml::Value::Table(table) => {
+            attribute_table(table).map(|t| AttributeEntry::Table(Box::new(t)))
+        }
+        _ => Err(format!(
+            "an `{EXCLUDE}` entry is an attribute target or a table selecting attributes"
+        )),
+    }
+}
+
 /// An entry of a group: a pattern, or a selector table of the kind of list the group's
 /// `@name` lands in, checked there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
@@ -402,6 +568,7 @@ pub enum GroupEntry {
     Pattern(String),
     Class(ClassTable),
     Function(FunctionTable),
+    Attribute(AttributeTable),
 }
 
 impl<'de> Deserialize<'de> for GroupEntry {
@@ -423,15 +590,21 @@ impl<'de> Deserialize<'de> for GroupEntry {
                 map: A,
             ) -> Result<Self::Value, A::Error> {
                 let table = toml::Table::deserialize(MapAccessDeserializer::new(map))?;
-                // A table only a function list takes is a function table, any other a class
-                // table: a key neither takes is reported in the words of a class table.
-                let function = |key: &String| {
+                // A table only an attribute list takes is an attribute table, one only a
+                // function list takes a function table, any other a class table: a key none
+                // takes is reported in the words of a class table.
+                let only = |kind: &str, key: &String| {
                     let kinds = KEYS.iter().find(|(known, _)| known == key);
                     kinds.is_some_and(|(_, kinds)| {
-                        !kinds.contains(&"class") && kinds.contains(&"function")
+                        !kinds.contains(&"class") && kinds.iter().all(|k| *k == kind)
                     })
                 };
-                if table.keys().any(function) {
+                if table.keys().any(|key| only("attribute", key)) {
+                    attribute_table(&table).map(GroupEntry::Attribute)
+                } else if table
+                    .keys()
+                    .any(|key| only("function", key) || key == "classes")
+                {
                     function_table(&table).map(GroupEntry::Function)
                 } else {
                     class_table(&table).map(GroupEntry::Class)
@@ -447,6 +620,7 @@ impl<'de> Deserialize<'de> for GroupEntry {
 /// table takes, and one besides `exclude` selects.
 fn check_keys(kind: Kind, table: &toml::Table) -> Result<(), String> {
     let word = kind.word();
+    let a = if kind == Kind::Attribute { "an" } else { "a" };
     let listed = |keep: &dyn Fn(&str) -> bool| -> String {
         let keys = (KEYS.iter()).filter(|(key, kinds)| kinds.contains(&word) && keep(key));
         keys.map(|(key, _)| format!("`{key}`"))
@@ -459,12 +633,12 @@ fn check_keys(kind: Kind, table: &toml::Table) -> Result<(), String> {
         match KEYS.iter().find(|(known, _)| known == key) {
             None => {
                 return Err(format!(
-                    "unknown key `{key}` in a {word} table, which takes {taken}"
+                    "unknown key `{key}` in {a} {word} table, which takes {taken}"
                 ));
             }
             Some((_, kinds)) if !kinds.contains(&word) => {
                 return Err(format!(
-                    "a {word} table does not take `{key}`, a key of {} tables; it takes {taken}",
+                    "{a} {word} table does not take `{key}`, a key of {} tables; it takes {taken}",
                     kinds.join(" and ")
                 ));
             }

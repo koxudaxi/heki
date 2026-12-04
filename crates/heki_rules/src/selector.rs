@@ -4,11 +4,14 @@
 //! ([`heki_env::FunctionTable`]) is one test of a function by its key and the declarations
 //! ([`FunctionSelector::selects`]).
 
-use crate::mut_rules::{FunctionMatcher, Overrides, Subclasses, class_set, with_subclasses};
+use crate::mut_rules::{
+    ContractTarget, FunctionMatcher, MemberPattern, Overrides, Subclasses, class_set,
+    parse_targets, with_subclasses,
+};
 use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
 use heki_effect::resolver::ClassDecl;
 use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
-use heki_env::{ClassEntry, ClassTable, FunctionEntry, FunctionTable};
+use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable};
 use heki_semantic::mangling;
 use rustc_hash::FxHashSet;
 
@@ -369,6 +372,35 @@ pub(crate) fn selected_by_entry(
     (entries.iter())
         .map(|e| Ok(ClassSelector::new(e, context)?.select(cx, all, subclasses)))
         .collect()
+}
+
+/// The target a selector table of a list of attributes (`text`, as written) names: the
+/// members its `attributes` glob names of the classes its `classes` entry selects, with their
+/// subclasses as a `Class.attr` target takes them, apart from what its `exclude` entries name.
+pub(crate) fn attribute_target(
+    cx: &CheckContext<'_>,
+    all: &[ContractClass],
+    (text, table): (&str, &AttributeTable),
+    (section, context): (&'static str, &'static str),
+) -> Result<ContractTarget, RuleConfigError> {
+    // The configuration admits an attribute table only with both keys.
+    let held_by = table
+        .classes
+        .as_ref()
+        .expect("an attribute table names classes");
+    let attributes = table
+        .attributes
+        .as_deref()
+        .expect("an attribute table names members");
+    let classes = ClassSelector::new(held_by, context)?.select(cx, all, Subclasses::Covered);
+    let attr = MemberPattern::held_by(attributes, &classes, all, context)?;
+    let exclude = parse_targets(cx, all, &table.exclude, section, context)?;
+    Ok(ContractTarget::members(
+        text.to_owned(),
+        (classes, attr),
+        table.key.clone(),
+        exclude,
+    ))
 }
 
 /// A selector table of functions, compiled: its keys, and the tables and patterns of its

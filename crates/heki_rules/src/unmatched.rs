@@ -28,8 +28,8 @@ use crate::{
 };
 use heki_effect::{AccessKind, ContractClass, FuncKey, ReadKind, Unresolved};
 use heki_env::{
-    ClassEntry, ClassTable, EntryPlace, FunctionEntry, FunctionTable, HekiConfig, LambdaScope,
-    UnmatchedEntries,
+    AttributeEntry, AttributeTable, ClassEntry, ClassTable, EntryPlace, FunctionEntry,
+    FunctionTable, HekiConfig, LambdaScope, UnmatchedEntries,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -261,6 +261,7 @@ enum Listed<'c> {
     Texts(&'c [String]),
     Classes(&'c [ClassEntry], Subclasses),
     Functions(&'c [FunctionEntry]),
+    Attributes(&'c [AttributeEntry]),
 }
 
 /// A selector table of a judged list.
@@ -269,6 +270,8 @@ enum TableOf<'c> {
     /// A class table, with how its list takes subclasses.
     Class(&'c ClassTable, Subclasses),
     Function(&'c FunctionTable),
+    /// An attribute table, with the entry holding it.
+    Attribute(&'c AttributeEntry, &'c AttributeTable),
 }
 
 /// Whether an `allowed-protocols` pattern takes in subprotocols (`protocol-subclasses`).
@@ -296,6 +299,12 @@ impl<'c> Listed<'c> {
                 .map(|e| match e {
                     FunctionEntry::Pattern(pattern) => (pattern.as_str(), None),
                     FunctionEntry::Table(table) => (e.text(), Some(TableOf::Function(table))),
+                })
+                .collect(),
+            Self::Attributes(entries) => (entries.iter())
+                .map(|e| match e {
+                    AttributeEntry::Pattern(pattern) => (pattern.as_str(), None),
+                    AttributeEntry::Table(table) => (e.text(), Some(TableOf::Attribute(e, table))),
                 })
                 .collect(),
         }
@@ -354,7 +363,11 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
     let write_owners = running(&config.write_owners, &["MUT201", "MUT205"], selection);
     for (i, r) in write_owners.iter().enumerate() {
         let lists = [
-            ("write-owners.targets", Listed::Texts(&r.targets), Attribute),
+            (
+                "write-owners.targets",
+                Listed::Attributes(&r.targets),
+                Attribute,
+            ),
             (
                 "write-owners.universe",
                 Listed::Classes(&r.universe, Subclasses::Covered),
@@ -395,7 +408,11 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
     let read_owners = running(&config.read_owners, &["MUT203", "MUT206"], selection);
     for (i, r) in read_owners.iter().enumerate() {
         let lists = [
-            ("read-owners.targets", Listed::Texts(&r.targets), Attribute),
+            (
+                "read-owners.targets",
+                Listed::Attributes(&r.targets),
+                Attribute,
+            ),
             (
                 "read-owners.allowed-readers",
                 Listed::Functions(&r.allowed_readers),
@@ -1149,6 +1166,9 @@ pub(crate) fn unmatched_entries(
                         Some(TableOf::Function(table)) => {
                             unmatched_functions(cx, &names, key.shape, key.context, table)?
                         }
+                        Some(TableOf::Attribute(entry, table)) => {
+                            unmatched_attributes(cx, &mut names, key.context, (entry, table))?
+                        }
                         None => {
                             unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?
                         }
@@ -1298,6 +1318,87 @@ fn unmatched_classes(
             (None, missing)
         })
         .collect())
+}
+
+/// Why a selector table of attributes (`entry`) selects no attribute of the analyzed files:
+/// its `classes` entry selects no class, or (for a table there) one of its `exclude` entries
+/// removes nothing, or no class it selects has a member its `attributes` glob names; or one of
+/// its `exclude` entries removes nothing, or they remove every member. A member is one the code
+/// declares or writes on a class of the family, or one of its bases ([`ProjectNames::names_of`]);
+/// when a class of the family may be given names computed at run time, which heki cannot list,
+/// no absence is claimed unless `unmatched-contract-entries = "error"` asks for it.
+fn unmatched_attributes<'a>(
+    cx: &CheckContext<'a>,
+    names: &mut ProjectNames<'a>,
+    context: &'static str,
+    (entry, table): (&AttributeEntry, &AttributeTable),
+) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
+    let found = |why: String| {
+        let names_no = "attribute, method, or `__dict__` key".to_owned();
+        let missing = Missing {
+            selection: Some(why),
+            ..Missing::new(names_no, Vec::new())
+        };
+        vec![(None, missing)]
+    };
+    let section = context.split_once('.').map_or(context, |(kind, _)| kind);
+    let targets = parse_targets(
+        cx,
+        &names.classes,
+        std::slice::from_ref(entry),
+        section,
+        context,
+    );
+    let target = (targets?.pop()).expect("one target per entry");
+    if let Some(ClassEntry::Table(classes)) = &table.classes
+        && let Some(why) =
+            TableSelector::new(classes, context)?.unmatched(cx, &names.classes, Subclasses::Covered)
+    {
+        return Ok(found(format!("its `classes` table {why}")));
+    }
+    if target.classes.is_empty() {
+        let classes = table.classes.as_ref().map_or("", ClassEntry::text);
+        return Ok(found(format!(
+            "selects no class: `classes = {classes}` names none"
+        )));
+    }
+    let mut family: Vec<&String> = target.classes.iter().collect();
+    family.sort();
+    let with_dict_reads = context == "read-owners.targets";
+    let mut selected: Vec<(&String, &str)> = Vec::new();
+    let mut named_at_run_time = false;
+    for class in family {
+        let has = names.names_of(cx, class, with_dict_reads).clone();
+        selected.extend(
+            (has.into_iter())
+                .filter(|n| target.matches_attr(n))
+                .map(|n| (class, n)),
+        );
+        named_at_run_time |= names.has_unnamed(cx, class);
+    }
+    if named_at_run_time && !names.strict {
+        return Ok(Vec::new());
+    }
+    let attributes = table.attributes.as_deref().unwrap_or_default();
+    if selected.is_empty() {
+        let count = target.classes.len();
+        let classes = if count == 1 { "class" } else { "classes" };
+        return Ok(found(format!(
+            "selects no attribute: `classes` names {count} {classes}, `attributes = {attributes}` none of their members"
+        )));
+    }
+    for (e, written) in target.exclude.iter().zip(&table.exclude) {
+        if !selected.iter().any(|(c, n)| e.matches(c, n)) {
+            return Ok(found(format!(
+                "has an `exclude` entry, `{}`, that excludes nothing of this table's selection",
+                written.text()
+            )));
+        }
+    }
+    if selected.iter().all(|(c, n)| !target.matches(c, n)) {
+        return Ok(found("selects nothing after `exclude`".to_owned()));
+    }
+    Ok(Vec::new())
 }
 
 /// Why a selector table of functions selects no function of the analyzed files, or one of its
@@ -1707,7 +1808,7 @@ fn judge_items<'a>(
 ) -> Result<Option<Missing>, RuleConfigError> {
     let item = &entry[class_part.len()..];
     let classes: Vec<ContractClass> = names.candidate_classes(class_part).cloned().collect();
-    let parsed = parse_targets(cx, &classes, &[entry.to_owned()], section, context)?;
+    let parsed = parse_targets(cx, &classes, &[entry.into()], section, context)?;
     let family = &parsed[0].classes;
     if family.iter().any(|c| cx.decls.holds_items(c))
         || family.is_empty() && glob_holder_named(names, class_part, context)? == Some(true)
@@ -1789,7 +1890,7 @@ fn judge_attribute<'a>(
     // A target without a dot is the configuration error `parse_targets` reports.
     let (class_part, attr) = split_last_dot(base).unwrap_or(("", base));
     let classes: Vec<ContractClass> = names.candidate_classes(class_part).cloned().collect();
-    let parsed = parse_targets(cx, &classes, &[entry.to_owned()], section, context)?;
+    let parsed = parse_targets(cx, &classes, &[entry.into()], section, context)?;
     let target = &parsed[0];
     let mut family: Vec<&String> = target.classes.iter().collect();
     family.sort();

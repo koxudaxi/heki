@@ -129,7 +129,7 @@ fn owners(targets: &[&str], allowed: &[&str]) -> HekiConfig {
     HekiConfig {
         write_owners: vec![WriteOwnerRule {
             name: "store".into(),
-            targets: targets.iter().map(|s| (*s).to_owned()).collect(),
+            targets: targets.iter().map(|s| (*s).into()).collect(),
             allowed_writers: allowed.iter().map(|s| (*s).into()).collect(),
             ..WriteOwnerRule::default()
         }],

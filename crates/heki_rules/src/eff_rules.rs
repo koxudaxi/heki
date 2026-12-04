@@ -28,7 +28,7 @@ use heki_effect::{
     HopGap, MustGap, PerItem, ReadKind, Runner, SiteEffect, SiteMust, TypeCtx, TypedFieldWriteSite,
     Unresolved, UnresolvedWriteSite, anchors_call_site, boundary_reports_in, initializes_own_self,
 };
-use heki_env::{EffectBoundaryRule, LambdaScope};
+use heki_env::{AttributeEntry, EffectBoundaryRule, LambdaScope};
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
@@ -1917,7 +1917,8 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let external_reads =
             FunctionMatchers::new(external_reads, "effect-boundaries.read-targets")?;
         let targets = |texts: &[String], context: &'static str| {
-            parse_targets(cx, &all_classes, texts, context, context)
+            let entries: Vec<AttributeEntry> = texts.iter().map(|t| t.as_str().into()).collect();
+            parse_targets(cx, &all_classes, &entries, context, context)
         };
         let overrides = Overrides::of(b.include_overrides, cx, &all_classes);
         let (lambda_texts, scope_texts): (Vec<String>, Vec<String>) =
@@ -1947,10 +1948,11 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         // A read entry naming a name of a module's namespace is parsed in its `module:name`
         // form and reported as configured.
         let read_targets = |texts: &[String], context: &'static str| {
-            let forms: Vec<String> = (texts.iter())
+            let forms: Vec<AttributeEntry> = (texts.iter())
                 .map(|t| {
-                    module_name_entry(cx, &all_classes, t)
-                        .map_or_else(|| t.clone(), Cow::into_owned)
+                    let form = module_name_entry(cx, &all_classes, t)
+                        .map_or_else(|| t.clone(), Cow::into_owned);
+                    AttributeEntry::Pattern(form)
                 })
                 .collect();
             let mut parsed = parse_read_targets(cx, &all_classes, &forms, context, context)?;

@@ -350,6 +350,13 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
 - A [function table](index.md#function-tables) is judged as a whole in the same way: it warns
   when the table selects no function, naming the first key that leaves none, when an `exclude`
   entry removes nothing of the selection, and when `exclude` removes all of it.
+- An [attribute table](index.md#attribute-tables) warns when its `classes` selects no class (a
+  class table there is judged as above), when no class it selects has a member its `attributes`
+  glob names (selects no attribute: `classes` names 3 classes, `attributes = _cache*` none of
+  their members), when an `exclude` entry removes none of those members, and when `exclude`
+  removes all of them. The members are those the code declares or writes on the classes and
+  their bases, and for `read-owners`, also the `__dict__` keys the code reads on them. When one of the classes may be given names computed at run time, which heki
+  cannot list, it claims no absence unless `unmatched-contract-entries = "error"`.
 - The `read-targets`, `call-targets`, and `allowed-callees` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides
