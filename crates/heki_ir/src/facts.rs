@@ -17,7 +17,9 @@
 //!   integer constants (module constants included), or `enumerate` / `zip` / `reversed` /
 //!   `sorted` / `list` / `map` / `.items()` / ... of such iterables ([`FnIndex::iter_bound`]),
 //!   or when a test every path to the loop passes caps the iterable's length
-//!   (`if len(cards) > 6: raise ...`, [`FnIndex::guarded_len`]).
+//!   (`if len(cards) > 6: raise ...`, `if tuple(ops) != NAMES: raise ...`,
+//!   [`FnIndex::guarded_len`]). A `range` or slice stop that `min` caps with a constant
+//!   (`rows[:min(n, 3)]`) only caps the count.
 //! - `while len(acc) < N` (also one `and` operand) with a constant `N` of at most
 //!   [`LEN_CAP_MAX`] caps `acc` ([`crate::NaturalLoop::len_caps`]).
 
@@ -506,7 +508,8 @@ pub struct FnIndex<'a> {
     /// size of a list asks for the size of each list extending it) as deep as chains in the code
     /// go, which this keeps to a bounded depth on the native stack.
     sizes: Recursion<SizeQuestion>,
-    /// The values `f` passes to `len()` (after copies): only their lengths can be tested.
+    /// The values whose length a test of `f` can cap (after copies): those it passes to `len()`
+    /// and the operands of its equalities ([`Self::measured_by`]).
     measured: OnceCell<FxHashSet<VarId>>,
     /// The length caps the branches of `f` establish ([`Self::guarded_len`]).
     guards: OnceCell<Vec<LenGuard>>,
@@ -1028,20 +1031,27 @@ impl<'a> FnIndex<'a> {
     }
 
     /// The most items a slice by the constant bounds `index` holds, whatever the length of
-    /// what it slices: `[:k]`, `[a:b]`, `[-k:]`, `[-a:-b]` (a positive step divides them).
+    /// what it slices: `[:k]`, `[a:b]`, `[-k:]`, `[-a:-b]` (a positive step divides them), also
+    /// with a stop the code caps (`[:min(count, k)]`, [`Self::int_cap`]).
     fn slice_len(&self, index: VarId) -> Option<u32> {
         // A slice passes the tuple of its three bounds (`None` where one is left out).
         let parts: [VarId; 3] = self.shape.inst(index)?.kind.operands().try_into().ok()?;
-        let bound = |v: VarId| -> Result<Option<i64>, ()> {
+        let bound = |v: VarId, int: &dyn Fn(VarId) -> Option<i64>| -> Result<Option<i64>, ()> {
             match &self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind) {
                 Some(InstKind::Const {
                     literal: ConstLiteral::None,
                     ..
                 }) => Ok(None),
-                _ => self.fixed_int(v).map(Some).ok_or(()),
+                _ => int(v).map(Some).ok_or(()),
             }
         };
-        let [lower, upper, step] = parts.map(bound);
+        let fixed = |v: VarId| self.fixed_int(v);
+        let [lower, upper, step] = parts;
+        let (lower, upper, step) = (
+            bound(lower, &fixed),
+            bound(upper, &|v| self.int_cap(v)),
+            bound(step, &fixed),
+        );
         let (lower, upper, step) = (lower.ok()?, upper.ok()?, step.ok()?);
         let step = match step {
             None => 1,
@@ -1638,8 +1648,9 @@ impl<'a> FnIndex<'a> {
             }
             return match step {
                 ItemStep::Range(args) => {
-                    let ints: Option<Vec<i64>> = args.iter().map(|a| self.fixed_int(*a)).collect();
-                    range_len(&ints?).and_then(|n| within(n as usize))
+                    let (n, fixed) = self.range_items(&args)?;
+                    *capped |= !fixed;
+                    within(n as usize)
                 }
                 ItemStep::Same(x) | ItemStep::Kept(x) | ItemStep::Mapped(x) => {
                     self.iter_bound_depth(x, leaf, depth + 1, cap, capped)
@@ -1883,6 +1894,54 @@ impl<'a> FnIndex<'a> {
             } => self.module.ints.get(name).copied(),
             _ => None,
         })
+    }
+
+    /// The most the integer expression `v` can be, when the code caps it: a value
+    /// [`Self::fixed_int`] fixes, or `min(...)` of the builtin with such an operand (`min(count,
+    /// MAX_PER_RUN)`). A stop capped by `min` is read as a count: a negative operand would make
+    /// a slice stop count from the end instead.
+    fn int_cap(&self, v: VarId) -> Option<i64> {
+        if let Some(n) = self.fixed_int(v) {
+            return Some(n);
+        }
+        let InstKind::Call {
+            dst,
+            callee_var,
+            callee,
+            args,
+            kwargs,
+            ..
+        } = &self.source(v)?.kind
+        else {
+            return None;
+        };
+        (args.len() >= 2
+            && kwargs.is_empty()
+            && (0..args.len()).all(|i| !self.f.is_starred(*dst, i))
+            && self.builtin(*callee_var, callee) == Some("min"))
+        .then_some(())?;
+        args.iter().filter_map(|a| self.fixed_int(*a)).min()
+    }
+
+    /// The most items `range(args)` yields, and whether the code fixes that count: every
+    /// argument a constant, or a stop the code caps ([`Self::int_cap`]) with a constant start
+    /// and a positive constant step, which only bounds it (`range(min(n, 5))`).
+    fn range_items(&self, args: &[VarId]) -> Option<(i64, bool)> {
+        let ints: Option<Vec<i64>> = args.iter().map(|a| self.fixed_int(*a)).collect();
+        if let Some(ints) = ints {
+            return Some((range_len(&ints)?, true));
+        }
+        let stop = usize::from(args.len() > 1);
+        let mut ints = Vec::with_capacity(args.len());
+        for (i, a) in args.iter().enumerate() {
+            ints.push(if i == stop {
+                self.int_cap(*a)?
+            } else {
+                self.fixed_int(*a)?
+            });
+        }
+        (ints.get(2).is_none_or(|step| *step > 0)).then_some(())?;
+        Some((range_len(&ints)?, false))
     }
 
     /// [`Self::fixed_int`] with `operand` giving the value of each operand that is no literal,
@@ -2185,7 +2244,8 @@ impl<'a> FnIndex<'a> {
                 .blocks
                 .iter()
                 .flat_map(|b| &b.insts)
-                .filter_map(|i| Some(self.shape.copy_root(self.len_argument(i.kind.dst()?)?)))
+                .flat_map(|i| self.measured_by(i).into_iter().flatten())
+                .map(|x| self.shape.copy_root(x))
                 .collect()
         });
         let path = self.access_path(v);
@@ -2557,19 +2617,73 @@ impl<'a> FnIndex<'a> {
             _ => return None,
         };
         if op == Eq {
-            let (measured, bound) = match self.len_argument(lhs) {
-                Some(x) => (x, rhs),
-                None => (self.len_argument(rhs)?, lhs),
-            };
-            let n = u32::try_from(self.fixed_int(bound)?).ok()?;
-            return Some((self.shape.copy_root(measured), n));
+            return self
+                .equal_len(lhs, rhs)
+                .or_else(|| self.equal_len(rhs, lhs));
         }
         let cap = self.len_cap(op, lhs, rhs)?;
         Some((self.shape.copy_root(cap.var), cap.limit.checked_sub(1)?))
     }
 
+    /// `(x, N)` when `measured == other` holds only with `len(x) == N`: `len(x)` equal to a
+    /// constant `N`, or `x` (also `tuple(x)`, `list(x)`, `sorted(x)`) equal to a value of at
+    /// most `N` items (`if tuple(ops) != NAMES: raise`, [`Self::compared_value_len`]).
+    fn equal_len(&self, measured: VarId, other: VarId) -> Option<(VarId, u32)> {
+        if let Some(x) = self.len_argument(measured) {
+            let n = u32::try_from(self.fixed_int(other)?).ok()?;
+            return Some((self.shape.copy_root(x), n));
+        }
+        let n = self.compared_value_len(other)?;
+        Some((self.shape.copy_root(self.same_count_argument(measured)), n))
+    }
+
+    /// The most items `v` holds where an equality reads it: a tuple display without `*`, or
+    /// another display the equality is the only reader of (`list(ops) != ["a", "b"]`), a string
+    /// constant, or a module's small tuple or string constant. The length tests read it
+    /// without asking whether a container grows, which asks the trip counts that read the tests.
+    fn compared_value_len(&self, v: VarId) -> Option<u32> {
+        let root = self.shape.copy_root(v);
+        let n = match &self.shape.inst(root)?.kind {
+            InstKind::AllocBuiltin { dst, kind, elems }
+                if (is_immutable_kind(*kind) || root == v && self.shape.readers(v).len() == 1)
+                    && (0..elems.len()).all(|i| !self.f.is_starred(*dst, i)) =>
+            {
+                elems.len()
+            }
+            InstKind::Const {
+                literal: ConstLiteral::Str(s),
+                ..
+            } => s.chars().count(),
+            // A module's small displays include its tuples and strings.
+            InstKind::LoadGlobal {
+                name,
+                is_lazy_import: false,
+                ..
+            } => {
+                let d = self.module.displays.get(name)?;
+                let immutable = d.kinds.iter().all(|k| is_immutable_kind(*k));
+                return immutable.then_some(d.len);
+            }
+            _ => return None,
+        };
+        u32::try_from(n).ok()
+    }
+
     /// `x` when `v` is `len(x)` of the builtin.
     fn len_argument(&self, v: VarId) -> Option<VarId> {
+        self.builtin_argument(v, &["len"])
+    }
+
+    /// `x` when `v` is `x`, or a copy of its items in the same number (`tuple(x)`, `list(x)`,
+    /// `sorted(x)`): equal to a value of `N` items, `x` yields `N` items (a set or a dict would
+    /// drop repeated ones).
+    fn same_count_argument(&self, v: VarId) -> VarId {
+        self.builtin_argument(v, &["tuple", "list", "sorted"])
+            .unwrap_or(v)
+    }
+
+    /// `x` when `v` is a call of one of the builtins `names` with the one argument `x`.
+    fn builtin_argument(&self, v: VarId, names: &[&str]) -> Option<VarId> {
         let InstKind::Call {
             dst,
             callee_var,
@@ -2584,11 +2698,27 @@ impl<'a> FnIndex<'a> {
         match args.as_slice() {
             [x] if kwargs.is_empty()
                 && !self.f.is_starred(*dst, 0)
-                && self.builtin(*callee_var, callee) == Some("len") =>
+                && self
+                    .builtin(*callee_var, callee)
+                    .is_some_and(|name| names.contains(&name)) =>
             {
                 Some(*x)
             }
             _ => None,
+        }
+    }
+
+    /// The values whose length `inst` tests: `x` of `len(x)`, and the operands of an equality
+    /// as [`Self::equal_len`] reads them.
+    fn measured_by(&self, inst: &Inst) -> [Option<VarId>; 2] {
+        match &inst.kind {
+            InstKind::Compare {
+                op: CompareOpKind::Eq | CompareOpKind::NotEq,
+                lhs,
+                rhs,
+                ..
+            } => [*lhs, *rhs].map(|x| Some(self.same_count_argument(x))),
+            _ => [inst.kind.dst().and_then(|v| self.len_argument(v)), None],
         }
     }
 

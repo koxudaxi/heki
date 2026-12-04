@@ -391,6 +391,86 @@ fn a_length_test_on_every_path_to_a_loop_caps_it() {
     assert_both_versions(&p, "EFF103,OPT112", &expected);
 }
 
+const EQUAL: &str = r#"import sqlite3
+
+NAMES = ("a", "b", "c")
+TEXT = "abc"
+
+
+def tuple_checked(conn: sqlite3.Connection, ops):
+    if tuple(ops) != NAMES:
+        raise ValueError(ops)
+    for o in ops:
+        conn.execute("SELECT ?", (o,))
+
+
+def list_display_checked(conn: sqlite3.Connection, ops):
+    if list(ops) != ["a", "b"]:
+        raise ValueError(ops)
+    for o in ops:
+        conn.execute("SELECT ?", (o,))
+
+
+def text_checked(conn: sqlite3.Connection, word):
+    if word == TEXT:
+        for ch in word:
+            conn.execute("SELECT ?", (ch,))
+
+
+def set_checked(conn: sqlite3.Connection, ops):
+    if set(ops) != set(NAMES):
+        raise ValueError(ops)
+    for o in ops:
+        conn.execute("SELECT ?", (o,))
+
+
+def checked_on_one_branch(conn: sqlite3.Connection, ops):
+    if tuple(ops) == NAMES:
+        print(ops)
+    for o in ops:
+        conn.execute("SELECT ?", (o,))
+
+
+def grown_list_checked(conn: sqlite3.Connection, ops):
+    names = ["a", "b"]
+    names.append("c")
+    if list(ops) != names:
+        raise ValueError(ops)
+    for o in ops:
+        conn.execute("SELECT ?", (o,))
+
+
+def grown_after_check(conn: sqlite3.Connection, ops):
+    if tuple(ops) != NAMES:
+        raise ValueError(ops)
+    ops.append("d")
+    for o in ops:
+        conn.execute("SELECT ?", (o,))
+
+
+def literal_checked(conn: sqlite3.Connection, word):
+    if word != "abc":
+        raise ValueError(word)
+    for ch in word:
+        conn.execute("SELECT ?", (ch,))
+"#;
+
+#[test]
+fn an_equality_with_a_fixed_value_caps_a_loop() {
+    // Not reported: an iterable whose `tuple`, `list`, or own value a test on every path to the
+    // loop finds equal to a module tuple, a list display nothing else reads, a module string,
+    // or a string literal. Reported: a `set` of it (repeated items drop), an equality the loop does not
+    // depend on, a compared list the function grows first, and the iterable grown after the test.
+    let p = Project::new("sizes_equal");
+    p.write("equal.py", EQUAL);
+    let expected: Vec<String> = [31, 38, 47, 55]
+        .into_iter()
+        .map(|line| format!("equal.py:{line}"))
+        .collect();
+    let expected: Vec<(&str, &str)> = expected.iter().map(|a| (a.as_str(), "EFF103")).collect();
+    assert_both_versions(&p, "EFF103", &expected);
+}
+
 const FILLED: &str = r#"import sqlite3
 
 GROWN = ["a", "b"]
@@ -803,6 +883,89 @@ fn slices_constructors_and_additions_by_fixed_counts() {
                 .map(|line| (s(line), "EFF103 [heuristic]")),
         )
         .collect();
+    let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
+    assert_both_versions(&p, "EFF103", &expected);
+}
+
+const CAPPED: &str = r#"import sqlite3
+
+LIMIT = 3
+BIG = 100
+
+
+def min_stop(conn: sqlite3.Connection, rows, n):
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def range_of_min(conn: sqlite3.Connection, n):
+    for i in range(min(n, 5)):
+        conn.execute("SELECT ?", (i,))
+
+
+def min_of_unknowns(conn: sqlite3.Connection, rows, n, m):
+    for r in rows[:min(n, m)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def min_start(conn: sqlite3.Connection, rows, n):
+    for r in rows[min(n, 3):]:
+        conn.execute("SELECT ?", (r,))
+
+
+def min_past_sixteen(conn: sqlite3.Connection, rows, n):
+    for r in rows[:min(n, BIG)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def min_with_key(conn: sqlite3.Connection, rows, n):
+    for r in rows[:min(n, 3, key=abs)]:
+        conn.execute("SELECT ?", (r,))
+
+
+class Store:
+    TABLES = ("x", "y")
+
+    def sync(self, conn: sqlite3.Connection):
+        for t in self.TABLES:
+            conn.execute("SELECT ?", (t,))
+
+
+class Feeds:
+    SOURCES = ["a", "b"]
+
+    def grow(self, more):
+        self.SOURCES.append(more)
+
+    def sync(self, conn: sqlite3.Connection):
+        for s in self.SOURCES:
+            conn.execute("SELECT ?", (s,))
+
+
+def attribute_stop(conn: sqlite3.Connection, rows, opts):
+    for r in rows[:opts.limit]:
+        conn.execute("SELECT ?", (r,))
+"#;
+
+#[test]
+fn a_min_with_a_constant_caps_a_slice_or_a_range() {
+    // Not reported: a slice stop or a `range` stop `min` caps with a constant. Reported: `min`
+    // of values the code does not fix, a capped start, a key function, a cap past 16
+    // (heuristic, as for `[:100]`), a stop read from an attribute, and class constants read
+    // through `self` (heuristic): the class declarations see only the stores the class's own
+    // methods make through `self`, so a list another module assigns would count as fixed.
+    let p = Project::new("sizes_capped");
+    p.write("capped.py", CAPPED);
+    let c = |line: u32| format!("capped.py:{line}");
+    let expected: Vec<(String, &str)> = vec![
+        (c(19), "EFF103"),
+        (c(24), "EFF103"),
+        (c(29), "EFF103 [heuristic]"),
+        (c(34), "EFF103"),
+        (c(42), "EFF103 [heuristic]"),
+        (c(53), "EFF103 [heuristic]"),
+        (c(58), "EFF103"),
+    ];
     let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
     assert_both_versions(&p, "EFF103", &expected);
 }
