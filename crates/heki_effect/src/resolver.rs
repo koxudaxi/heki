@@ -4508,11 +4508,13 @@ impl ProjectDecls {
         })
         .collect();
         self.forget_class_reads();
-        self.rebound_owners = (self.rebound_elsewhere.iter().chain(&self.rebound_in_tests))
-            .flat_map(|fqn| fqn.match_indices('.').map(|(dot, _)| fqn[..dot].to_owned()))
-            .collect();
         self.setstate_called = self.modules.values().any(|m| m.calls_setstate);
         self.elsewhere = self.stores_elsewhere();
+        let named = (self.rebound_elsewhere.iter().chain(&self.rebound_in_tests))
+            .flat_map(|fqn| fqn.match_indices('.').map(|(dot, _)| &fqn[..dot]));
+        self.rebound_owners = (named.chain(self.rebound_by_store_owners()))
+            .map(str::to_owned)
+            .collect();
         (self.field_values, self.held_values) = self.joined_field_values();
         self.getattr_open = self.getattr_hooks_changed();
         self.forget_class_reads();
@@ -4660,20 +4662,23 @@ impl ProjectDecls {
     }
 
     /// [`Self::rebound_elsewhere`] of `fqn`, canonical as it is (an attribute of a class along
-    /// an MRO, of a module's function).
+    /// an MRO, of a module's function): a dotted name rebinds it, or a store heki types by its
+    /// receiver ([`Self::rebound_by_store`]).
     /// A test module's rebinding counts only when test code asks.
     fn rebound_elsewhere_canonical(&self, fqn: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, fqn));
         self.rebound_elsewhere.contains(fqn)
+            || self.rebound_by_store(fqn, Asker::Production)
             || self.rebound_by_tests(fqn, asker)
             || self.rebound_by_getattr(fqn)
     }
 
-    /// Whether a test module rebinds or deletes `fqn` (canonical), which only the code of test
-    /// modules sees.
+    /// Whether a test module rebinds or deletes `fqn` (canonical), by a dotted name or a store
+    /// heki types by its receiver, which only the code of test modules sees.
     fn rebound_by_tests(&self, fqn: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, fqn));
-        asker == Asker::Tests && self.rebound_in_tests.contains(fqn)
+        asker == Asker::Tests
+            && (self.rebound_in_tests.contains(fqn) || self.rebound_by_store(fqn, Asker::Tests))
     }
 
     /// Whether calling the object the project name `fqn` names (a module's function or class,
