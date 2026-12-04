@@ -21,12 +21,13 @@ use crate::mut_rules::{
     names_namespace, parse_targets, project_classes, split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
+use crate::selector::TableSelector;
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
     has_glob_syntax, last_name, split_last_dot,
 };
 use heki_effect::{AccessKind, ContractClass, FuncKey, ReadKind, Unresolved};
-use heki_env::{EntryPlace, HekiConfig, LambdaScope, UnmatchedEntries};
+use heki_env::{ClassEntry, ClassTable, EntryPlace, HekiConfig, LambdaScope, UnmatchedEntries};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -53,6 +54,10 @@ pub struct UnmatchedEntry {
     pub contracts: Vec<String>,
     /// What it names none of, in the words of the message (`function or method`).
     pub names_no: String,
+    /// For a selector table: why it selects nothing, or why an `exclude` entry of it removes
+    /// nothing, in the words of the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
     /// Existing names like the entry, written as the entry is, the closest first (at most
     /// three).
     pub nearest: Vec<String>,
@@ -116,6 +121,10 @@ impl UnmatchedEntry {
             "`{}` entry `{}` of {} {contracts}{places} ",
             self.key, self.entry, self.kind
         );
+        if let Some(selection) = &self.selection {
+            out.push_str(selection);
+            return out;
+        }
         let (verb, they) = match self.alternatives.as_slice() {
             [] => ("names", "it is one"),
             [_] => ("which names", "it is one"),
@@ -236,8 +245,44 @@ struct Key<'c> {
     /// The key as the rules compile it: the contract's kind, a dot, and the key
     /// (`write-owners.targets`).
     context: &'static str,
-    entries: &'c [String],
+    entries: Listed<'c>,
     shape: Shape,
+}
+
+/// The entries of a key: strings, or the entries of a list of classes, with whether a pattern
+/// of it takes in subclasses.
+#[derive(Clone, Copy)]
+enum Listed<'c> {
+    Texts(&'c [String]),
+    Classes(&'c [ClassEntry], Subclasses),
+}
+
+/// Whether an `allowed-protocols` pattern takes in subprotocols (`protocol-subclasses`).
+fn protocols(subclasses: Option<bool>) -> Subclasses {
+    Subclasses::of(subclasses, heki_env::flags::PROTOCOL_SUBCLASSES)
+}
+
+impl<'c> Listed<'c> {
+    fn is_empty(self) -> bool {
+        match self {
+            Self::Texts(texts) => texts.is_empty(),
+            Self::Classes(entries, _) => entries.is_empty(),
+        }
+    }
+
+    /// Each entry as written, with the selector table it is and how its list takes
+    /// subclasses.
+    fn iter(self) -> Vec<(&'c str, Option<(&'c ClassTable, Subclasses)>)> {
+        match self {
+            Self::Texts(texts) => texts.iter().map(|t| (t.as_str(), None)).collect(),
+            Self::Classes(entries, subclasses) => (entries.iter())
+                .map(|e| match e {
+                    ClassEntry::Pattern(pattern) => (pattern.as_str(), None),
+                    ClassEntry::Table(table) => (e.text(), Some((table, subclasses))),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl Key<'_> {
@@ -263,7 +308,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
     fn push<'c>(
         out: &mut Vec<Key<'c>>,
         (index, name): (usize, &str),
-        lists: &[(&'static str, &'c [String], Shape)],
+        lists: &[(&'static str, Listed<'c>, Shape)],
     ) {
         let contract = if name.is_empty() {
             format!("#{}", index + 1)
@@ -292,11 +337,15 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
     let write_owners = running(&config.write_owners, &["MUT201", "MUT205"], selection);
     for (i, r) in write_owners.iter().enumerate() {
         let lists = [
-            ("write-owners.targets", &r.targets[..], Attribute),
-            ("write-owners.universe", &r.universe[..], Def(Class)),
+            ("write-owners.targets", Listed::Texts(&r.targets), Attribute),
+            (
+                "write-owners.universe",
+                Listed::Classes(&r.universe, Subclasses::Covered),
+                Def(Class),
+            ),
             (
                 "write-owners.allowed-writers",
-                &r.allowed_writers[..],
+                Listed::Texts(&r.allowed_writers),
                 if r.marks_writers() {
                     Def(Definition::Marked(i))
                 } else {
@@ -305,22 +354,22 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
             ),
             (
                 "write-owners.forbidden-writers",
-                &r.forbidden_writers[..],
+                Listed::Texts(&r.forbidden_writers),
                 Def(Function),
             ),
             (
                 "write-owners.exempt-methods",
-                &r.exempt_methods[..],
+                Listed::Texts(&r.exempt_methods),
                 Def(Exempt),
             ),
             (
                 "write-owners.allowed-protocols",
-                &r.allowed_protocols[..],
+                Listed::Classes(&r.allowed_protocols, protocols(r.protocol_subclasses)),
                 Def(Class),
             ),
             (
                 "write-owners.forbid-cached-property-on",
-                &r.forbid_cached_property_on[..],
+                Listed::Classes(&r.forbid_cached_property_on, Subclasses::Covered),
                 Def(Class),
             ),
         ];
@@ -329,25 +378,25 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
     let read_owners = running(&config.read_owners, &["MUT203", "MUT206"], selection);
     for (i, r) in read_owners.iter().enumerate() {
         let lists = [
-            ("read-owners.targets", &r.targets[..], Attribute),
+            ("read-owners.targets", Listed::Texts(&r.targets), Attribute),
             (
                 "read-owners.allowed-readers",
-                &r.allowed_readers[..],
+                Listed::Texts(&r.allowed_readers),
                 Def(Function),
             ),
             (
                 "read-owners.forbidden-readers",
-                &r.forbidden_readers[..],
+                Listed::Texts(&r.forbidden_readers),
                 Def(Function),
             ),
             (
                 "read-owners.exempt-methods",
-                &r.exempt_methods[..],
+                Listed::Texts(&r.exempt_methods),
                 Def(Exempt),
             ),
             (
                 "read-owners.allowed-protocols",
-                &r.allowed_protocols[..],
+                Listed::Classes(&r.allowed_protocols, protocols(r.protocol_subclasses)),
                 Def(Class),
             ),
         ];
@@ -356,25 +405,29 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
     let call_owners = running(&config.call_owners, &["MUT204", "MUT207"], selection);
     for (i, r) in call_owners.iter().enumerate() {
         let lists = [
-            ("call-owners.targets", &r.targets[..], Def(CallTarget)),
+            (
+                "call-owners.targets",
+                Listed::Texts(&r.targets),
+                Def(CallTarget),
+            ),
             (
                 "call-owners.allowed-callers",
-                &r.allowed_callers[..],
+                Listed::Texts(&r.allowed_callers),
                 Def(Function),
             ),
             (
                 "call-owners.forbidden-callers",
-                &r.forbidden_callers[..],
+                Listed::Texts(&r.forbidden_callers),
                 Def(Function),
             ),
             (
                 "call-owners.exempt-methods",
-                &r.exempt_methods[..],
+                Listed::Texts(&r.exempt_methods),
                 Def(Exempt),
             ),
             (
                 "call-owners.allowed-protocols",
-                &r.allowed_protocols[..],
+                Listed::Classes(&r.allowed_protocols, protocols(r.protocol_subclasses)),
                 Def(Class),
             ),
         ];
@@ -383,45 +436,49 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
     let boundaries = running(&config.effect_boundaries, &["EFF201"], selection);
     for (i, r) in boundaries.iter().enumerate() {
         let lists = [
-            ("effect-boundaries.scopes", &r.scopes[..], Def(Scope)),
+            (
+                "effect-boundaries.scopes",
+                Listed::Texts(&r.scopes),
+                Def(Scope),
+            ),
             (
                 "effect-boundaries.write-targets",
-                &r.write_targets[..],
+                Listed::Texts(&r.write_targets),
                 Attribute,
             ),
             (
                 "effect-boundaries.write-universe",
-                &r.write_universe[..],
+                Listed::Texts(&r.write_universe),
                 Attribute,
             ),
             (
                 "effect-boundaries.allow-writes",
-                &r.allow_writes[..],
+                Listed::Texts(&r.allow_writes),
                 Attribute,
             ),
             (
                 "effect-boundaries.read-universe",
-                &r.read_universe[..],
+                Listed::Texts(&r.read_universe),
                 Attribute,
             ),
             (
                 "effect-boundaries.allow-reads",
-                &r.allow_reads[..],
+                Listed::Texts(&r.allow_reads),
                 Attribute,
             ),
             (
                 "effect-boundaries.read-targets",
-                &r.read_targets[..],
+                Listed::Texts(&r.read_targets),
                 Attribute,
             ),
             (
                 "effect-boundaries.call-targets",
-                &r.call_targets[..],
+                Listed::Texts(&r.call_targets),
                 Def(CallTarget),
             ),
             (
                 "effect-boundaries.allowed-callees",
-                &r.allowed_callees[..],
+                Listed::Texts(&r.allowed_callees),
                 Def(Scope),
             ),
         ];
@@ -429,21 +486,25 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
     }
     let returns = running(&config.readonly_returns, &["MUT202"], selection);
     for (i, r) in returns.iter().enumerate() {
-        let lists = [("readonly-returns.producers", &r.producers[..], Producer)];
+        let lists = [(
+            "readonly-returns.producers",
+            Listed::Texts(&r.producers),
+            Producer,
+        )];
         push(&mut out, (i, &r.name), &lists);
     }
     let invalidation = running(&config.invalidation, &["MUT208"], selection);
     for (i, r) in invalidation.iter().enumerate() {
         let lists = [
-            ("invalidation.targets", &r.targets[..], Attribute),
+            ("invalidation.targets", Listed::Texts(&r.targets), Attribute),
             (
                 "invalidation.invalidators",
-                &r.invalidators[..],
+                Listed::Texts(&r.invalidators),
                 Def(Function),
             ),
             (
                 "invalidation.exempt-writers",
-                &r.exempt_writers[..],
+                Listed::Texts(&r.exempt_writers),
                 Def(Function),
             ),
         ];
@@ -454,32 +515,32 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
         let lists = [
             (
                 "import-boundaries.importers",
-                r.importers.as_deref().unwrap_or_default(),
+                Listed::Texts(r.importers.as_deref().unwrap_or_default()),
                 Module,
             ),
             (
                 "import-boundaries.exempt-importers",
-                &r.exempt_importers[..],
+                Listed::Texts(&r.exempt_importers),
                 Module,
             ),
             (
                 "import-boundaries.allowed-imports",
-                &r.allowed_imports[..],
+                Listed::Texts(&r.allowed_imports),
                 Module,
             ),
             (
                 "import-boundaries.forbidden-imports",
-                &r.forbidden_imports[..],
+                Listed::Texts(&r.forbidden_imports),
                 Module,
             ),
             (
                 "import-boundaries.relative-imports",
-                &r.relative_imports[..],
+                Listed::Texts(&r.relative_imports),
                 Module,
             ),
             (
                 "import-boundaries.ignored-imports",
-                &r.ignored_imports[..],
+                Listed::Texts(&r.ignored_imports),
                 ModulePair,
             ),
         ];
@@ -1036,12 +1097,16 @@ pub(crate) fn unmatched_entries(
     let mut judged: FxHashMap<(&str, &str, Shape), Vec<usize>> = FxHashMap::default();
     for key in keys {
         let (kind, name) = (key.kind(), key.key());
-        for (position, entry) in key.entries.iter().enumerate() {
-            let at = match judged.entry((key.context, entry.as_str(), key.shape)) {
+        for (position, (entry, class)) in key.entries.iter().into_iter().enumerate() {
+            let at = match judged.entry((key.context, entry, key.shape)) {
                 Entry::Occupied(at) => at.into_mut(),
                 Entry::Vacant(at) => {
-                    let unmatched =
-                        unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?;
+                    let unmatched = match class {
+                        Some(class) => unmatched_classes(cx, &names.classes, key.context, class)?,
+                        None => {
+                            unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?
+                        }
+                    };
                     at.insert(record(&mut found, (kind, name), entry, unmatched))
                 }
             };
@@ -1088,6 +1153,7 @@ fn record(
     for (alternative, missing) in unmatched {
         let same = at.iter().copied().find(|&i| {
             found[i].names_no == missing.names_no
+                && found[i].selection == missing.selection
                 && found[i].named_at_run_time == missing.named_at_run_time
         });
         let i = same.unwrap_or_else(|| {
@@ -1097,6 +1163,7 @@ fn record(
                 entry: entry.to_owned(),
                 contracts: Vec::new(),
                 names_no: missing.names_no,
+                selection: missing.selection.clone(),
                 nearest: Vec::new(),
                 alternatives: Vec::new(),
                 declared_on: Vec::new(),
@@ -1167,8 +1234,30 @@ fn unmatched_names<'a>(
     Ok(out)
 }
 
+/// Why the selector table `table` of the list of classes `context` selects nothing, or one of
+/// its `exclude` entries removes nothing.
+fn unmatched_classes(
+    cx: &CheckContext<'_>,
+    classes: &[ContractClass],
+    context: &'static str,
+    (table, subclasses): (&ClassTable, Subclasses),
+) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
+    let why = TableSelector::new(table, context)?.unmatched(cx, classes, subclasses);
+    Ok((why.into_iter())
+        .map(|why| {
+            let missing = Missing {
+                selection: Some(why),
+                ..Missing::new(Definition::Class.names_no().to_owned(), Vec::new())
+            };
+            (None, missing)
+        })
+        .collect())
+}
+
 /// What an entry that matches nothing names none of ([`UnmatchedEntry`]).
 struct Missing {
+    /// Why a selector table selects nothing, in the words of the message.
+    selection: Option<String>,
     names_no: String,
     nearest: Vec<String>,
     named_at_run_time: bool,
@@ -1178,6 +1267,7 @@ struct Missing {
 impl Missing {
     fn new(names_no: String, nearest: Vec<String>) -> Self {
         Self {
+            selection: None,
             names_no,
             nearest,
             named_at_run_time: false,

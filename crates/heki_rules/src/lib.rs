@@ -34,6 +34,7 @@ pub mod project;
 pub mod recommend;
 mod run_texts;
 pub mod selection;
+mod selector;
 pub mod snapshot;
 pub mod unmatched;
 

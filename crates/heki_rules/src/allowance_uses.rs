@@ -93,6 +93,10 @@ fn texts(entries: &[String]) -> Vec<&str> {
     entries.iter().map(String::as_str).collect()
 }
 
+fn classes(entries: &[heki_env::ClassEntry]) -> Vec<&str> {
+    entries.iter().map(heki_env::ClassEntry::text).collect()
+}
+
 /// The `exempt-decorators` entries by their decorators' names.
 fn names(entries: &[heki_env::ExemptDecorator]) -> Vec<&str> {
     entries.iter().map(|e| e.name.as_str()).collect()
@@ -114,7 +118,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
         let lists = vec![
             texts(&r.allowed_writers),
             texts(&r.exempt_methods),
-            texts(&r.allowed_protocols),
+            classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
         add(write, i, &r.name, r.unused_allowances, lists);
@@ -123,7 +127,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
         let lists = vec![
             texts(&r.allowed_readers),
             texts(&r.exempt_methods),
-            texts(&r.allowed_protocols),
+            classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
         add(read, i, &r.name, r.unused_allowances, lists);
@@ -132,7 +136,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
         let lists = vec![
             texts(&r.allowed_callers),
             texts(&r.exempt_methods),
-            texts(&r.allowed_protocols),
+            classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
         add(call, i, &r.name, r.unused_allowances, lists);
