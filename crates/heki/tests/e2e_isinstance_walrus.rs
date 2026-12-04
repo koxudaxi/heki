@@ -1039,8 +1039,8 @@ fn the_true_branch_of_a_test_of_a_class_that_is_no_subclass_keeps_the_declared_c
         (40, "requests.get", "exact"),
         (45, "requests.get", "heuristic"),
         (50, "requests.get", "heuristic"),
-        // `Storage | Pool` would narrow to a union holding the protocol, which a call cannot
-        // dispatch to its implementers yet (#1326): the protocol counts whole, as on main.
+        // `Storage | Pool` keeps the protocol whole: a call on a union holding it would reach
+        // none of its implementers.
         (50, "time.sleep", "heuristic"),
         (55, "requests.get", "heuristic"),
         (61, "requests.get", "heuristic"),
@@ -1113,7 +1113,7 @@ fn a_test_met_by_more_classes_than_one_type_holds_narrows_to_the_tested_class() 
 
 // `Timed` implements `StatsProvider` without naming it, below `Local`, and `Remote` implements
 // it whole: the true branch is `StatsProvider`, whose implementers a call reaches, not a union
-// holding the protocol.
+// holding the protocol. `Named` names the protocol: the true branch keeps it alone.
 const PROTOCOL_IN_UNION: &str = r#"import time
 from typing import Protocol, runtime_checkable
 
@@ -1138,7 +1138,18 @@ class Remote:
         return {}
 
 
+class Named(StatsProvider):
+    def get_stats(self) -> dict:
+        time.sleep(1)
+        return {}
+
+
 async def stats(v: Local | Remote) -> None:
+    if isinstance(v, StatsProvider):
+        v.get_stats()
+
+
+async def named(v: Named | Local) -> None:
     if isinstance(v, StatsProvider):
         v.get_stats()
 "#;
@@ -1159,7 +1170,10 @@ fn a_protocol_test_of_a_union_reaches_the_implementers_below_each_member() {
             )
         })
         .collect();
-    assert_eq!(found, [(27, "heuristic".to_owned())]);
+    assert_eq!(
+        found,
+        [(33, "heuristic".to_owned()), (38, "exact".to_owned())]
+    );
 }
 
 const SELF_ATTRIBUTES: &str = r#"import asyncio
