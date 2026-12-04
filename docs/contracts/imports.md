@@ -44,7 +44,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. See [Failing on a contract](index.md#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` reports each entry of `exempt-importers`, `allowed-imports`, `ignored-imports`, and `exempt-decorators` that allowed no import. See [Unused allowances](governance.md#unused-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-importers`, `allowed-imports`, `ignored-imports`, and `exempt-decorators` that allowed no import. See [Unused allowances](governance.md#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: the contract accepts the imports (and the reads of `module-reads`) in their bodies. See [Exempting decorators](governance.md#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` comes from a group with a reason. See [Reasons for allowances](governance.md#reasons-for-allowances). |
 

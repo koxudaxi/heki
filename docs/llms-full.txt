@@ -2371,7 +2371,7 @@ A contract that lists every allowed site itself can keep its reports out of the 
 
 Each exception an `allowed-*` or `exempt-*` list grants can say why: list it in a [group with a `reason`](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`baseline-exact = true`](https://heki.koxudaxi.dev/adoption/#exact-baselines), a baseline entry that can shrink fails the run, so a fixed break cannot come back unnoticed.
 
-An exception outlives the code it allowed: a function that no longer writes the target keeps its place in `allowed-writers`, and a later write there passes unseen. Set [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) (opt-in, default `"ignore"`) on a `write-owners`, `read-owners`, or `call-owners` contract or its defaults table, and `heki check` reports each `allowed-*`, `exempt-methods`, and `allowed-protocols` entry that allowed no access of the targets. A run over the whole project judges every entry. A run over some paths (`heki check src`) reports only the entries the analyzed files decide: an entry naming functions of modules the paths hold, when no file left out may hold code those files reach. It never judges an `allowed-protocols` entry. See [which runs judge](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances).
+An exception outlives the code it allowed: a function that no longer writes the target keeps its place in `allowed-writers`, and a later write there passes unseen. Set [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) (opt-in, default `"ignore"`) on a `write-owners`, `read-owners`, or `call-owners` contract or its defaults table, and `heki check` over the whole project reports each `allowed-*`, `exempt-methods`, and `allowed-protocols` entry that allowed no access of the targets.
 
 An exception can also live in the code, one function at a time: [`exempt-decorators`](https://heki.koxudaxi.dev/contracts/governance/#exempting-decorators) names decorators (a pytest marker such as `pytest.mark.allow_fail`) that exempt the functions they mark from the contract when they state a reason (`@pytest.mark.allow_fail("the plugin under test calls fail")`). A listed decorator without a reason exempts nothing and is reported. An `invalidation` contract takes the key too: a decorated function is an exempt writer. `--report-suppressed` lists what each decorator hid, and `report-unused-suppressions` reports a decorator that hid nothing.
 
@@ -3290,7 +3290,7 @@ The run exits with code 1. A table can also list `allowed-imports` (with `<stdli
 
 With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](https://heki.koxudaxi.dev/contracts/imports/#modules-reached-by-value)).
 
-An `allowed-imports`, `exempt-importers`, or `ignored-imports` entry can say why it is there: list it in a [group with a `reason`](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) (opt-in, default `"ignore"`), `heki check` reports each of these entries that allowed no import the contract would report without them.
+An `allowed-imports`, `exempt-importers`, or `ignored-imports` entry can say why it is there: list it in a [group with a `reason`](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances), and set `allowance-reasons = "required"` on the contract or its defaults table so that an entry without one is a configuration error. With [`unused-allowances = "warning"` or `"error"`](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them.
 
 [`exempt-decorators`](https://heki.koxudaxi.dev/contracts/governance/#exempting-decorators) accepts the imports (and, with `module-reads`, the reads of a module) in the body of a function that carries a listed decorator stating a reason (`@pytest.mark.allow_json("reads a fixture")`), so one test can import what the contract forbids without an entry naming it.
 
@@ -3664,7 +3664,7 @@ unresolved = "report"
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-writers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` reports each entry of `allowed-writers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no write. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-writers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no write. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](https://heki.koxudaxi.dev/contracts/governance/#exempting-decorators). |
 | `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes is reported. |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the writes the contract cannot tie to a class are reported under [`MUT205`](https://heki.koxudaxi.dev/rules/unresolved-guarded-write/). |
@@ -3983,7 +3983,7 @@ typed with it included (see [How contracts report](https://heki.koxudaxi.dev/con
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-readers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` reports each entry of `allowed-readers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no read. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-readers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no read. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](https://heki.koxudaxi.dev/contracts/governance/#exempting-decorators). |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the reads of a target's attribute name on an object of unknown class are reported under [`MUT206`](https://heki.koxudaxi.dev/rules/unresolved-guarded-read/). A target ending in a glob (`Context._*`) matches only the names a class it names, or a project subclass, has from project code ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). |
 | `attribution` | `"call-graph"` | `"call-graph"` or `"lexical"`, as in `write-owners`. |
@@ -4022,7 +4022,7 @@ The call side of `write-owners`.
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `allowed-callers`, `exempt-methods`, and `allowed-protocols` comes from a group with a reason. See [Reasons for allowances](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` reports each entry of `allowed-callers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no call. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `allowed-callers`, `exempt-methods`, `allowed-protocols`, and `exempt-decorators` that allowed no call. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason. See [Exempting decorators](https://heki.koxudaxi.dev/contracts/governance/#exempting-decorators). |
 | `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the calls of a method named like a target (its last name) on an object of unknown class are reported under [`MUT207`](https://heki.koxudaxi.dev/rules/unresolved-guarded-call/). A target ending in a glob matches only the names a class it names, or a project subclass, has from project code ([below](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`: whether a reference handing a target on to be called later counts as a call of it (`[decide]`, `return decide`, `partial(decide)`, `field(default_factory=Rule)`, `obj.callback = self.decide`), with `"calls-and-bases"` a class statement naming a class target among its bases too (`class Derived(Base)`), and with `"reads"` every other use of a target's value as well (`Keys.of(...)`, `Code.OK`, `isinstance(x, Keys)`, `case Keys():`, `tuple[Keys, int]`). |
@@ -4497,7 +4497,7 @@ message = "tell the store which models changed"
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` reports each entry of `exempt-writers` and `exempt-decorators` that let no write go unannounced. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-writers` and `exempt-decorators` that let no write go unannounced. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: they are exempt writers. See [Exempting decorators](https://heki.koxudaxi.dev/contracts/governance/#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-writers` comes from a group with a reason. See [Reasons for allowances](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances). |
 
@@ -5136,7 +5136,7 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 | `message` | none | The help of every report of the contract. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
-| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` reports each entry of `exempt-importers`, `allowed-imports`, `ignored-imports`, and `exempt-decorators` that allowed no import. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
+| `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exempt-importers`, `allowed-imports`, `ignored-imports`, and `exempt-decorators` that allowed no import. See [Unused allowances](https://heki.koxudaxi.dev/contracts/governance/#unused-allowances). |
 | `exempt-decorators` | `[]` | Decorators (`{ name = "pytest.mark.allow_fail", reasons = "required" }`) that exempt the functions they mark when they state a reason: the contract accepts the imports (and the reads of `module-reads`) in their bodies. See [Exempting decorators](https://heki.koxudaxi.dev/contracts/governance/#exempting-decorators). |
 | `allowance-reasons` | `"optional"` | `"required"`: every entry of `exempt-importers`, `allowed-imports`, and `ignored-imports` comes from a group with a reason. See [Reasons for allowances](https://heki.koxudaxi.dev/contracts/governance/#reasons-for-allowances). |
 
@@ -5418,26 +5418,17 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   opts in, and its entry is reported for each contract it allowed nothing in.
 - The report names the entry's place, its group and reason, and the contract's table, as for
   [entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing).
-- A run over the whole project judges every entry. A run over some paths (`heki check src`)
-  judges an entry only when no file the paths leave out can hold an access it allows: an
-  `allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-writers`, or patterned
-  `exempt-methods` entry with a module part (`app.setup:load`, `app.*:load`) whose module part
-  matches no module the paths leave out, and an `exempt-importers` entry that matches no such
-  module. An entry without a module part (`app.setup.load`, `Config.reset`) names a dotted
-  suffix of a name in any module, and with `include-overrides` an entry naming a method names
-  overrides in any module, so neither is judged there. Nor are the `allowed-protocols`,
-  `exempt-decorators`, `allowed-imports`, `ignored-imports`, `allowed-callees`, `allow-writes`,
-  and `allow-reads` entries, whose accesses can lie in any module. A run over some paths judges
-  nothing when a file it leaves out may hold code its files reach: its files import a module
-  the paths leave out, also under `if TYPE_CHECKING:` (a function they call, or the class of a
-  target, may lie there); a module left out that imports one of its files, directly or through
-  other modules left out, defines a class deriving from a project class (a call dispatches to
-  its overrides); a class left out may implement a protocol of its files; or a function of its
-  files may take a pytest fixture and a file left out may define one. Classes whose bases lie
-  outside the project (`unittest.TestCase`) do not count, nor do test classes when the files
-  hold no test code. A run that cannot tell what it leaves out (the count of the files below
-  the root stops at 10,000 entries, or at one it cannot read) judges nothing too. `--touched` analyzes the whole project,
-  so an entry used outside the touched files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
+- Only a run over the whole project judges: a file the paths leave out may hold the access an
+  entry allows, or change what the analyzed code reaches (a subclass, a protocol
+  implementation, a store into a module's global). A run over some paths that cannot tell (the
+  count of the files below the root stops at 10,000 entries, or at one it cannot read) does not
+  judge. A run that does not judge says so in a note that names some of the files it leaves
+  out. `--touched` analyzes the whole project, so an entry used outside the touched files
+  counts as used.
+- The files `exclude` and `extend-exclude` remove are not part of the project. To judge in a
+  run over `src` only, exclude the files no contract is about, such as tests and scripts:
+  `extend-exclude = ["tests", "scripts"]` makes `heki check src` a run over the whole project.
+  Every other check of that configuration leaves them out too. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
   `IMP201`, `MUT208`, or `EFF201` left out of the selection) is not judged. `--watch` and the
   language server do not report them.
 

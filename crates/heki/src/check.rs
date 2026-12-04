@@ -24,8 +24,7 @@ use heki_env::{
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
     Project, ProjectEnv, ProjectFile, ProjectOptions, ProjectSources, RulesRun, canonical,
-    canonical_allowing_missing, imports_left_out, left_out_supplies, loaded_left_out, module_of,
-    paths_leave_out, rel_posix,
+    canonical_allowing_missing, imports_left_out, loaded_left_out, paths_leave_out, rel_posix,
 };
 use heki_rules::{
     RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,
@@ -332,17 +331,8 @@ fn find(
         .transpose()?;
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
     let imports = indexed.project.import_candidates();
-    // Only a run judging allowances reads them ([`allowances_decided_by`]).
-    let needs = (unused_allowances.as_ref())
-        .map(|_| {
-            indexed
-                .project
-                .analyzed_needs(&indexed.index.project_decls())
-        })
-        .unwrap_or_default();
     let found = Findings {
         imports,
-        needs,
         diags,
         withheld,
         unused_decorators,
@@ -1955,18 +1945,25 @@ fn report_unmatched_entries(analyzed: &Analyzed, notices: &mut Notices) {
     }
 }
 
-/// The allowance entries that allowed no access (`unused-allowances`) whose use the analyzed
-/// files decide ([`allowances_decided_by`]): a file the paths leave out may hold the access an
-/// entry allows.
+/// The allowance entries that allowed no access (`unused-allowances`), in a run over the whole
+/// project only: a file the paths leave out may hold the access an entry allows, or change what
+/// the analyzed code reaches. Another run says in a note that it judged none.
 fn report_unused_allowances(analyzed: &Analyzed, notices: &mut Notices) -> Result<()> {
-    let Some(unused) = (analyzed.found.unused_allowances.as_ref()).filter(|u| !u.is_empty()) else {
+    let Some(unused) = &analyzed.found.unused_allowances else {
         return Ok(());
     };
-    let Some(left_out) = allowances_decided_by(&analyzed.project, &analyzed.found)? else {
+    let project = &analyzed.project;
+    let (left_out, complete) = paths_leave_out(
+        project,
+        recommend::MAX_EXAMPLES + 1,
+        recommend::MAX_CENSUS_ENTRIES,
+    )?;
+    if !left_out.is_empty() || !complete {
+        note_allowances_unjudged(project, &left_out, notices.format);
         return Ok(());
-    };
+    }
     let root = analyzed.project.env.root.as_path();
-    for entry in unused.iter().filter(|e| e.decided_by(&left_out)) {
+    for entry in unused {
         let severity = if entry.error {
             Severity::Error
         } else {
@@ -1977,6 +1974,34 @@ fn report_unused_allowances(analyzed: &Analyzed, notices: &mut Notices) -> Resul
         notices.entry("unused-allowances", severity, place, entry.message());
     }
     Ok(())
+}
+
+/// Note that the run judged no allowance: it leaves out the files `left_out` names (the first
+/// [`recommend::MAX_EXAMPLES`], and one more when there are more), or its count of the files
+/// stopped before it could tell.
+fn note_allowances_unjudged<T, C>(
+    project: &Project<T, C>,
+    left_out: &[PathBuf],
+    format: OutputFormat,
+) {
+    let root = &project.env.root;
+    let why = if left_out.is_empty() {
+        "the count of the files below the root stopped before its end, so the run cannot tell whether PATHS leave a file out".to_owned()
+    } else {
+        let mut shown: Vec<String> = (left_out.iter())
+            .take(recommend::MAX_EXAMPLES)
+            .map(|path| format!("`{}`", rel_posix(path, root)))
+            .collect();
+        if left_out.len() > recommend::MAX_EXAMPLES {
+            shown.push("...".to_owned());
+        }
+        format!("PATHS leave out project files ({})", shown.join(", "))
+    };
+    log!(
+        format,
+        "note: `unused-allowances` judged no entry: {why}, and code there may use an entry. Check the project root `{}`, or exclude the files no contract is about (`extend-exclude`)",
+        shown_root(root)
+    );
 }
 
 /// The exempting decorators that hid no report (`lint.report-unused-suppressions`), in a run
@@ -2015,38 +2040,6 @@ fn report_unused_decorators(analyzed: &Analyzed, notices: &mut Notices) -> Resul
 fn analyzes_whole_project<T, C>(project: &Project<T, C>) -> Result<bool> {
     let (left_out, complete) = paths_leave_out(project, 1, recommend::MAX_CENSUS_ENTRIES)?;
     Ok(left_out.is_empty() && complete)
-}
-
-/// The project modules the paths of the run leave out, when the analyzed files decide the use of
-/// each allowance entry naming code only in the modules they hold
-/// ([`UnusedAllowance::decided_by`](heki_rules::allowance_uses::UnusedAllowance::decided_by)):
-/// the census of the files below the root saw every entry, the analyzed files load none of the
-/// modules left out and name none of them under `if TYPE_CHECKING:` either, and no file left
-/// out supplies code the whole project reaches from them without an import
-/// ([`left_out_supplies`]: an override dispatch reaches, a structural implementation, a pytest
-/// fixture). Then every function an analyzed function calls, and the class it reaches a target
-/// through, is analyzed. `None` when the run cannot tell, which judges no entry.
-fn allowances_decided_by<T, C>(
-    project: &Project<T, C>,
-    found: &Findings,
-) -> Result<Option<Vec<String>>> {
-    let imports: Vec<_> = (found.imports.iter())
-        .chain(&found.needs.type_checking_imports)
-        .cloned()
-        .collect();
-    let (loaded, complete) = loaded_left_out(project, recommend::MAX_CENSUS_ENTRIES, &imports)?;
-    if !complete || !loaded.is_empty() {
-        return Ok(None);
-    }
-    let (left_out, complete) = paths_leave_out(project, usize::MAX, recommend::MAX_CENSUS_ENTRIES)?;
-    if !complete || left_out_supplies(project, &left_out, &found.needs) {
-        return Ok(None);
-    }
-    let env = &project.env;
-    let modules = left_out
-        .iter()
-        .map(|path| module_of(&rel_posix(path, &env.root), path, &env.layout).0);
-    Ok(Some(modules.collect()))
 }
 
 /// Note the project modules the analyzed files import and the paths of the run leave out
