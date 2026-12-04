@@ -391,6 +391,13 @@ pub struct CommandPaths {
 }
 
 impl CommandPaths {
+    /// A file the command line names: one the run shows the reports of, or one analyzed alone
+    /// because no project holds it.
+    pub fn named_file(&self) -> Option<&Path> {
+        let alone = self.analyzed.iter().find(|p| p.is_file());
+        self.files.first().or(alone).map(PathBuf::as_path)
+    }
+
     /// The meaning of `paths` (the working directory when empty) for a run from the current
     /// directory. A path that does not exist stays among the analyzed ones, where loading the
     /// project reports it.
@@ -847,6 +854,25 @@ pub fn imports_left_out<T, C>(
     max_entries: usize,
     imports: &[[Option<String>; 2]],
 ) -> Result<(Vec<LeftOutImport>, bool), ProjectError> {
+    left_out_modules(project, max_entries, imports, false)
+}
+
+/// [`imports_left_out`] with the packages above each imported module too: importing `a.b.c`
+/// runs `a/__init__.py` and `a/b/__init__.py` first, whatever the import binds.
+pub fn loaded_left_out<T, C>(
+    project: &Project<T, C>,
+    max_entries: usize,
+    imports: &[[Option<String>; 2]],
+) -> Result<(Vec<LeftOutImport>, bool), ProjectError> {
+    left_out_modules(project, max_entries, imports, true)
+}
+
+fn left_out_modules<T, C>(
+    project: &Project<T, C>,
+    max_entries: usize,
+    imports: &[[Option<String>; 2]],
+    with_packages: bool,
+) -> Result<(Vec<LeftOutImport>, bool), ProjectError> {
     let (left_out, complete) = paths_leave_out(project, usize::MAX, max_entries)?;
     if left_out.is_empty() {
         return Ok((Vec::new(), complete));
@@ -876,8 +902,17 @@ pub fn imports_left_out<T, C>(
         else {
             continue;
         };
-        if let Some((module, path)) = left_out.get_key_value(module) {
-            found.entry(module).or_insert(path);
+        let packages: Vec<&str> = if with_packages {
+            (module.match_indices('.'))
+                .map(|(dot, _)| &module[..dot])
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for name in packages.into_iter().chain([module]) {
+            if let Some((module, path)) = left_out.get_key_value(name) {
+                found.entry(module).or_insert(path);
+            }
         }
     }
     let found = (found.into_iter())
@@ -1590,14 +1625,27 @@ impl<T, C> Project<T, C> {
     /// paths of the run cover: below one of its directories, or one of its files. A run over
     /// part of the project says nothing about the other files.
     pub fn covered(&self) -> impl Fn(&str) -> bool + '_ {
-        let walked: Vec<PathBuf> = self
-            .paths
-            .iter()
-            .filter_map(|p| canonical(p).ok())
-            .collect();
+        let root = self.env.root.as_path();
+        let mut whole = false;
+        // A file outside the root is keyed by the path as the run was given it ([`rel_posix`]):
+        // each walked path takes the form of the keys of the files below it.
+        let mut dirs: Vec<String> = Vec::new();
+        let resolved = (self.paths.iter()).filter_map(|path| Some((path, canonical(path).ok()?)));
+        for (path, resolved) in resolved {
+            if root.starts_with(&resolved) {
+                whole = true;
+            } else {
+                dirs.push(relative_path(path, &resolved, root));
+            }
+        }
         move |rel| {
-            let file = self.env.root.join(rel);
-            walked.iter().any(|p| file.starts_with(p))
+            whole
+                || dirs.iter().any(|dir| {
+                    !dir.is_empty()
+                        && rel
+                            .strip_prefix(dir.as_str())
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
         }
     }
 

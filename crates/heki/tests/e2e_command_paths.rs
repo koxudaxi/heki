@@ -147,6 +147,26 @@ fn a_file_outside_any_project_is_analyzed_alone() {
 }
 
 #[test]
+fn a_file_outside_any_project_takes_no_baseline_update_and_no_watch() {
+    let dir = common::fresh_dir("paths_no_project_flags");
+    std::fs::write(dir.join("a.py"), BLOCKING).unwrap();
+    for flags in [
+        &["--update-baseline", "--baseline", "b.toml"][..],
+        &["--watch"],
+    ] {
+        let args = [&["a.py"][..], flags].concat();
+        let (code, sites, stderr) = concise_in(&dir, &args);
+        assert_eq!((code, sites), (2, vec![]), "{flags:?}: {stderr}");
+        assert!(stderr.contains("`a.py` is a file"), "{flags:?}: {stderr}");
+    }
+    assert!(!dir.join("b.toml").exists());
+    // A plain check of the file stays valid.
+    let (code, sites, stderr) = concise_in(&dir, &["a.py"]);
+    assert_eq!((code, sites), (1, vec!["a.py:5:5".into()]), "{stderr}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn an_exact_report_of_a_file_holds_for_its_project() {
     // `app/fast.py` rebinds `load`: the project run reports a heuristic `EFF101`, and so does a
     // run naming `app/api.py`, which analyzes the rebinding too; alone, the file would make an
@@ -364,6 +384,42 @@ fn a_run_over_part_of_the_project_keeps_the_entries_of_the_other_files() {
 }
 
 #[test]
+fn a_run_covers_the_files_of_a_directory_outside_the_project_of_its_first_path() {
+    // `a` holds the configuration file, so it is the project root; `b` is a directory beside it.
+    let p = Project::new("paths_outside_root");
+    p.write("a/heki.toml", "")
+        .write("a/sub/x.py", BLOCKING)
+        .write("b/y.py", BLOCKING)
+        .write("b/z.py", BLOCKING);
+    let entry = |path: &str| format!("path = \"{path}\"");
+    let update = |paths: &[&str]| {
+        let mut args = vec!["check", "--baseline", "bl.toml", "--update-baseline"];
+        args.extend_from_slice(paths);
+        let (code, _, stderr) = p.heki(&args);
+        assert_eq!(code, 0, "{stderr}");
+        p.read("bl.toml")
+    };
+    let baseline = update(&["a/sub", "b"]);
+    for path in ["sub/x.py", "b/y.py", "b/z.py"] {
+        assert!(baseline.contains(&entry(path)), "{baseline}");
+    }
+    let (code, sites, stderr) = concise(&p, &["--baseline", "bl.toml", "a/sub", "b"]);
+    assert_eq!((code, sites), (0, vec![]), "{stderr}");
+    // A run over `a/sub` says nothing about the files of `b`.
+    std::fs::remove_file(p.dir.join("b/z.py")).unwrap();
+    let baseline = update(&["a/sub"]);
+    assert!(baseline.contains(&entry("b/z.py")), "{baseline}");
+    // A run over `b` removes the entry of a file it no longer has, and one it fixed.
+    p.write("b/y.py", "async def handler():\n    return 1\n");
+    let baseline = update(&["a/sub", "b"]);
+    assert!(baseline.contains(&entry("sub/x.py")), "{baseline}");
+    assert!(
+        !baseline.contains(&entry("b/z.py")) && !baseline.contains(&entry("b/y.py")),
+        "{baseline}"
+    );
+}
+
+#[test]
 fn a_run_below_the_root_notes_the_project_modules_it_leaves_out() {
     let p = Project::new("paths_left_out_imports");
     p.write("app/__init__.py", "")
@@ -380,7 +436,7 @@ fn a_run_below_the_root_notes_the_project_modules_it_leaves_out() {
         .write("tools/report.py", BLOCKING);
     let note = |root: &str| {
         format!(
-            "note: the analyzed files import 1 project module(s) that PATHS leave out: `lib.clients` (lib/clients.py); reports that need their code are missing: check the project root `{root}`, with `--touched` for the files to report on"
+            "note: the analyzed files import 2 project module(s) that PATHS leave out: `lib` (lib/__init__.py), `lib.clients` (lib/clients.py); reports that need their code are missing: check the project root `{root}`, with `--touched` for the files to report on"
         )
     };
     let (code, sites, stderr) = concise(&p, &["app"]);
@@ -421,10 +477,37 @@ fn a_run_below_the_root_notes_the_project_modules_it_leaves_out() {
     let (_, _, stderr) = concise(&p, &["tools"]);
     assert!(
         stderr.contains(
-            "note: the analyzed files import 4 project module(s) that PATHS leave out: `lib.a` (lib/a.py), `lib.b` (lib/b.py), `lib.c` (lib/c.py), ...; "
+            "note: the analyzed files import 5 project module(s) that PATHS leave out: `lib` (lib/__init__.py), `lib.a` (lib/a.py), `lib.b` (lib/b.py), ...; "
         ),
         "{stderr}"
     );
+}
+
+#[test]
+fn a_run_notes_the_left_out_packages_an_import_runs_first() {
+    let p = Project::new("paths_left_out_packages");
+    p.write("heki.toml", "")
+        .write("app/__init__.py", "")
+        .write("app/api/__init__.py", "")
+        .write(
+            "app/api/handler.py",
+            "from app.api.helper import f\n\n\nasync def h():\n    return f()\n",
+        )
+        .write("app/api/helper.py", "def f():\n    return 1\n");
+    // `app/api/helper.py` is analyzed, and Python runs `app/__init__.py` before it.
+    let note = "note: the analyzed files import 1 project module(s) that PATHS leave out: `app` (app/__init__.py); reports that need their code are missing";
+    let (code, sites, stderr) = concise(&p, &["app/api"]);
+    assert_eq!((code, sites), (0, vec![]), "{stderr}");
+    assert!(stderr.contains(note), "{stderr}");
+    // The project, and the package that holds `app/__init__.py`, leave nothing out.
+    for args in [&[][..], &["app"]] {
+        let (_, _, stderr) = concise(&p, args);
+        assert!(!stderr.contains("leave out"), "{args:?}: {stderr}");
+    }
+    // A directory without `__init__.py` is a namespace package: there is no file to run.
+    std::fs::remove_file(p.dir.join("app/__init__.py")).unwrap();
+    let (_, _, stderr) = concise(&p, &["app/api"]);
+    assert!(!stderr.contains("leave out"), "{stderr}");
 }
 
 #[test]

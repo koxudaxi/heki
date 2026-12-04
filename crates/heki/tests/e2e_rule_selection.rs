@@ -58,6 +58,59 @@ fn per_file_ignores_globs_match_across_directories_as_in_ruff() {
     assert!(out[0].starts_with("src/app.py:5:5: EFF101"), "{out:?}");
 }
 
+#[test]
+fn a_per_file_ignores_key_with_a_bang_ignores_the_rules_in_every_other_file_as_in_ruff() {
+    let p = Project::new("per_file_negated");
+    p.write("pkg/strict/m.py", BLOCKING)
+        .write("pkg/loose/m.py", BLOCKING)
+        .write("top.py", BLOCKING);
+    let reported = |keys: &str| -> Vec<String> {
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nper-file-ignores = {{ {keys} }}\n"
+            ),
+        );
+        let files = concise(&p, &[]).into_iter();
+        files
+            .filter_map(|line| line.split_once(':').map(|(file, _)| file.to_owned()))
+            .collect()
+    };
+    let ignore = r#"["EFF101"]"#;
+    // Only `pkg/strict` keeps the rule.
+    assert_eq!(
+        reported(&format!(r#""!pkg/strict/**" = {ignore}"#)),
+        ["pkg/strict/m.py"]
+    );
+    // The negated glob is the whole pattern after the bang, groups included.
+    assert_eq!(
+        reported(&format!(r#""!pkg/{{strict/,loose/}}m.py" = {ignore}"#)),
+        ["pkg/loose/m.py", "pkg/strict/m.py"]
+    );
+    assert_eq!(
+        reported(&format!(r#""!{{pkg/strict/,}}top.py" = {ignore}"#)),
+        ["top.py"]
+    );
+    // Only the first bang negates: `!!top.py` ignores every file but `!top.py`.
+    assert_eq!(
+        reported(&format!(r#""!!top.py" = {ignore}"#)),
+        Vec::<String>::new()
+    );
+    // The ignored files of two keys add up, a negated key beside a plain one.
+    assert_eq!(
+        reported(&format!(
+            r#""!pkg/**" = {ignore}, "pkg/loose/**" = {ignore}"#
+        )),
+        ["pkg/strict/m.py"]
+    );
+    assert_eq!(
+        reported(&format!(
+            r#""!pkg/strict/**" = {ignore}, "!pkg/loose/**" = {ignore}"#
+        )),
+        Vec::<String>::new()
+    );
+}
+
 /// A project with a heuristic report of an exact rule (`EFF101`) and a contract rule's report
 /// (`MUT201`).
 fn heuristic_and_contract(name: &str, lint: &str) -> Project {

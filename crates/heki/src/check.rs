@@ -24,7 +24,7 @@ use heki_env::{
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
     Project, ProjectEnv, ProjectFile, ProjectOptions, ProjectSources, RulesRun, canonical,
-    canonical_allowing_missing, imports_left_out, paths_leave_out, rel_posix,
+    canonical_allowing_missing, imports_left_out, loaded_left_out, paths_leave_out, rel_posix,
 };
 use heki_rules::{
     RuleSelection, SNAPSHOT_FILE, Selectors, SummarySnapshot, find_rule, fixes_unconditionally,
@@ -1092,7 +1092,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
 /// run covers, and `--watch` shows every report of what it analyzes.
 pub(crate) fn command_paths(args: &CheckArgs) -> Result<CommandPaths> {
     let paths = CommandPaths::of(&args.paths);
-    let Some(file) = paths.files.first() else {
+    let Some(file) = paths.named_file() else {
         return Ok(paths);
     };
     let file = path_text(file);
@@ -1965,7 +1965,7 @@ fn note_imports_left_out(
     imports: &[[Option<String>; 2]],
     format: OutputFormat,
 ) -> Result<()> {
-    let (left_out, _) = imports_left_out(project, recommend::MAX_CENSUS_ENTRIES, imports)?;
+    let (left_out, _) = loaded_left_out(project, recommend::MAX_CENSUS_ENTRIES, imports)?;
     if left_out.is_empty() {
         return Ok(());
     }

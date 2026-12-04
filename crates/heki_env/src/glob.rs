@@ -54,6 +54,30 @@ impl AnyGlob {
     }
 }
 
+/// A key of `per-file-ignores`: a pattern, or with a leading `!` every name the pattern does not
+/// match, as in Ruff. Only the first `!` negates (`!!x` is every name but `!x`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSelector {
+    negated: bool,
+    glob: AnyGlob,
+}
+
+impl FileSelector {
+    pub fn new(key: &str) -> Result<Self, Error> {
+        let (negated, pattern) = key
+            .strip_prefix('!')
+            .map_or((false, key), |rest| (true, rest));
+        Ok(Self {
+            negated,
+            glob: AnyGlob::new(pattern)?,
+        })
+    }
+
+    pub fn is_match(&self, name: &str) -> bool {
+        self.glob.is_match(name) != self.negated
+    }
+}
+
 /// The globs `pattern` stands for. Compiling a matcher of one panics when its regex is too large;
 /// a set reports that when it is built, so a set takes the globs themselves.
 pub fn globs(pattern: &str) -> Result<Vec<Glob>, Error> {

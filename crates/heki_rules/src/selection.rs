@@ -21,7 +21,7 @@
 
 use crate::{CORE_RULES, Certainty, RuleMeta, find_rule};
 use heki_diagnostics::Diagnostic;
-use heki_env::glob::AnyGlob;
+use heki_env::glob::FileSelector;
 use heki_env::{Docs, Explain, LintConfig, Problem, Setting};
 use std::collections::BTreeSet;
 use thiserror::Error;
@@ -152,7 +152,7 @@ pub struct Selectors {
 #[derive(Debug, Clone)]
 pub struct RuleSelection {
     enabled: BTreeSet<&'static str>,
-    per_file: Vec<(AnyGlob, BTreeSet<&'static str>)>,
+    per_file: Vec<(FileSelector, BTreeSet<&'static str>)>,
     /// The rules `lint.heuristic` would add to `enabled`.
     heuristic_off: BTreeSet<&'static str>,
     /// The enabled rules whose heuristic reports are withheld: exact rules that run without
@@ -413,7 +413,7 @@ impl RuleSelection {
             .collect();
         let mut per_file = Vec::new();
         for (pattern, rules_of) in &lint.per_file_ignores {
-            let glob = AnyGlob::new(pattern).map_err(|cause| SelectionError::Glob {
+            let glob = FileSelector::new(pattern).map_err(|cause| SelectionError::Glob {
                 pattern: pattern.clone(),
                 cause,
             })?;
