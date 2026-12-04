@@ -1175,9 +1175,9 @@ FAMILIES = [
         size=2000,
         facts=True,
     ),
-    # The three loops the bounds tests of #1246, #1253 and #1264 hold (each at its test's size):
-    # a scan of a local table per member (no allocation: the heap does not see it), a lookup per
-    # state of what a class's MRO holds, and a copy of the call's constants per argument.
+    # Three loops the bounds tests hold, each at its test's size: a scan of a local table per member
+    # (no allocation, so the heap does not see it), a lookup per state of what a class's MRO holds,
+    # and a copy of the call's constants per argument.
     Family(
         "ring_closed_by_overrides",
         project=ring_closed_by_overrides,

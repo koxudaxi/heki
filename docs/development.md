@@ -500,20 +500,20 @@ runs only through `heki check` (not the `--watch` engine), with a short timeout,
 once it costs under a quarter of the limits. `KNOWN_STEPS` lists, the same way, the shapes whose
 steps are known to grow faster than linearly or to spend a budget.
 
-The same two runs give the bytes the heap was asked for in all (the `heki heap` line of the
-counting build, the build the gate needs), which may grow at most 2.5 times past an empty module's
-from half the size to the full size. The counting build asks for the same bytes on every run, so
-the margin does not depend on the machine. Linear shapes measure 2.0 to 2.3, and `KNOWN_HEAP` lists
-the shapes known to grow faster, the way `KNOWN_STEPS` does. The gate sees a loop that allocates in
-proportion to its own work and that no step counter meters: a copy of a table per argument (the
-string constants of a call, 4 times for twice the arguments) or a lookup per class that reads the
-MRO of every class of a name (2.6 times). It does not see a loop that only reads: a scan of a local
-table per node, such as the most calls of a member found again per member in the call graph
-component, allocates nothing, and a walk that spends its budget and returns early shows no steps
-either. Such loops stay with review and with the time limit of the shapes, which a loop of that
-kind passes at the sizes the gate models. The shapes of the three loops are in the script:
-`ring_closed_by_overrides` (a scan of a local table, not seen), `unrelated_classes_guarding_one_attribute`
-and `one_call_with_many_string_arguments` (seen).
+The same two runs give the bytes the heap was asked for in all (the `heki heap` line of the counting
+build, the build the gate needs), which may grow at most 2.5 times past an empty module's from half the
+size to the full size. The counting build asks for the same bytes on every run, so the margin does not
+depend on the machine. Linear shapes measure 2.0 to 2.3, and `KNOWN_HEAP` lists the shapes known to grow
+faster, the way `KNOWN_STEPS` does. A shape is compared only when its heap past an empty module is at
+least 8 MiB at full size, and not when `KNOWN_OVER` lists it. The gate sees a loop that allocates in
+proportion to its own work and that no step counter meters: a copy of a table per argument (the string
+constants of a call, 4 times for twice the arguments) or a lookup per class that reads the MRO of every
+class of a name (2.6 times). It does not see a loop that only reads: a scan of a local table per node,
+such as the most calls of a member found again per member in the call graph component, allocates nothing,
+and a walk that spends its budget and returns early shows no steps either. Such loops stay with review and
+with the time limit of the shapes, which a loop of that kind passes at the sizes the gate models. The
+shapes of the three loops are in the script: `ring_closed_by_overrides` (a scan of a local table, not
+seen), `unrelated_classes_guarding_one_attribute` and `one_call_with_many_string_arguments` (seen).
 
 Each bound comes with a shape in `crates/heki/tests/e2e_analysis_bounds.rs` that is slow without it.
 The test counts the steps of the walks (`heki check --walk-steps`, and `heki inspect --imports
