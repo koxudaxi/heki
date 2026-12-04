@@ -511,6 +511,43 @@ fn a_run_notes_the_left_out_packages_an_import_runs_first() {
 }
 
 #[test]
+fn a_run_notes_the_project_modules_a_by_name_import_loads() {
+    let p = Project::new("paths_left_out_by_name");
+    p.write("heki.toml", "").write("app/__init__.py", "").write(
+        "app/handler.py",
+        "import importlib\n\n\nasync def h():\n    return importlib.import_module(\"lib.clients\").get()\n",
+    );
+    // One cache folder for every run: a stored result must not hide a module created since.
+    let cache = p.dir.with_extension("cache");
+    let cached = |args: &[&str]| {
+        let out = common::heki_command()
+            .args(["check", "--output-format", "concise"])
+            .args(args)
+            .current_dir(&p.dir)
+            .env_remove("HEKI_NO_CACHE")
+            .env("HEKI_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    // The run over `app` analyzes the whole project, and keeps that result.
+    let (code, stderr) = cached(&["app"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stderr.contains("leave out"), "{stderr}");
+    // A module created since leaves files out of the same run.
+    p.write("lib/__init__.py", "")
+        .write("lib/clients.py", "def get():\n    return 1\n");
+    let note = "note: the analyzed files import 2 project module(s) that PATHS leave out: `lib` (lib/__init__.py), `lib.clients` (lib/clients.py)";
+    for _ in 0..2 {
+        let (code, stderr) = cached(&["app"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stderr.contains(note), "{stderr}");
+    }
+    let (_, _, stderr) = concise(&p, &[]);
+    assert!(!stderr.contains("leave out"), "{stderr}");
+}
+
+#[test]
 fn other_commands_take_a_file_as_its_project() {
     let p = app("paths_commands");
     // The summaries of every function of the project.

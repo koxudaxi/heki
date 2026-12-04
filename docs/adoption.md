@@ -949,7 +949,8 @@ records of the modules it analyzes, so a function removed from one of them loses
 keeps every other record as it is. A module deleted from those directories keeps its records
 until a write over the whole project (`heki snapshot --write` from the root, or with a file
 argument, which names its project), which rebuilds the file from the code alone. When the
-analyzed files import project modules the directories leave out, the run exits with code 2 and
+analyzed files import project modules the directories leave out (with an import statement, or
+with `importlib.import_module` or `__import__` and a constant name), the run exits with code 2 and
 writes nothing: without their code the records would miss the effects reached through them. Name
 those directories too, or write from the root.
 

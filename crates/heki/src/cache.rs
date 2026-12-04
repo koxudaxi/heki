@@ -149,8 +149,12 @@ pub(crate) struct Printed {
 
 /// What a run makes of the analysis: a pack holds the result of one command and its options.
 pub(crate) enum Command {
-    /// The findings of `heki check`, judging the contract entries that match nothing or not.
-    Check { judges_unmatched: bool },
+    /// The findings of `heki check`, judging the contract entries that match nothing or not, and
+    /// over the whole project or not (a run leaving files out finds its by-name imports too).
+    Check {
+        judges_unmatched: bool,
+        whole_project: bool,
+    },
     /// The report of `heki recommend`, with what changes it besides the analysis: its options,
     /// the baseline, and what it reads of the disk besides the project.
     Recommend { varies: String },
@@ -160,7 +164,10 @@ impl Command {
     /// The command's part of a key.
     fn key(&self) -> String {
         match self {
-            Self::Check { judges_unmatched } => format!("check|{judges_unmatched}"),
+            Self::Check {
+                judges_unmatched,
+                whole_project,
+            } => format!("check|{judges_unmatched}|{whole_project}"),
             Self::Recommend { varies } => format!("recommend|{varies}"),
         }
     }

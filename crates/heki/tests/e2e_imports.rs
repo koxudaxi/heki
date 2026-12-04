@@ -626,6 +626,49 @@ fn a_src_layout_has_package_and_development_code() {
 }
 
 #[test]
+fn a_src_without_python_leaves_the_root_package_its_code() {
+    let p = Project::new("imports_src_rust");
+    p.write("pyproject.toml", "[project]\nname = \"mypkg\"\n")
+        .write("src/lib.rs", "")
+        .write("mypkg/__init__.py", "")
+        .write("mypkg/api.py", "import os\n")
+        .write("tests/test_api.py", "import mypkg.api\n");
+    let kinds = |p: &Project| {
+        let (code, report, err) = imports(p, "*", &[]);
+        assert_eq!(code, 0, "{err}");
+        modules(&report)
+            .iter()
+            .map(|m| {
+                format!(
+                    "{} {}",
+                    m["module"].as_str().unwrap(),
+                    m["kind"].as_str().unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds(&p),
+        [
+            "mypkg package",
+            "mypkg.api package",
+            "tests.test_api development"
+        ]
+    );
+    // A Python file below `src/` makes it the source root of a src layout.
+    p.write("src/tool.py", "");
+    assert_eq!(
+        kinds(&p),
+        [
+            "mypkg development",
+            "mypkg.api development",
+            "tests.test_api development",
+            "tool package"
+        ]
+    );
+}
+
+#[test]
 fn a_query_naming_no_module_fails() {
     let p = Project::new("imports_errors");
     p.write("pkg/__init__.py", "");
