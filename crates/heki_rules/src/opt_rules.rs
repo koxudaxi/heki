@@ -223,6 +223,8 @@ pub(crate) struct Sizes<'a, 'c> {
     /// Some display the module's own code fixes may grow in another module
     /// (`CheckContext::fixed_constants`): the IR's fixed trip counts are decided again.
     withheld: bool,
+    /// Which attributes fix a trip count ([`Self::stored_attr_trips`]).
+    attr_trips: AttrDisplays,
 }
 
 impl<'a, 'c> Sizes<'a, 'c> {
@@ -255,7 +257,16 @@ impl<'a, 'c> Sizes<'a, 'c> {
             inferred: OnceCell::new(),
             ix: if withheld { ix.redeciding_trips() } else { ix },
             withheld,
+            attr_trips: AttrDisplays::Constant,
         }
+    }
+
+    /// These sizes for `OPT112`, a heuristic rule: a loop over an attribute is fixed also by
+    /// the small displays its class family only ever stores ([`AttrDisplays::Stored`]), as its
+    /// containers are (a class-level list each subclass binds again).
+    pub(crate) fn stored_attr_trips(mut self) -> Self {
+        self.attr_trips = AttrDisplays::Stored;
+        self
     }
 
     /// The receiver types of the function's values ([`Self::given`]).
@@ -294,7 +305,7 @@ impl<'a, 'c> Sizes<'a, 'c> {
                 .tcx
                 .fixed_call_items(self.types(), &|v| self.ix.shape.inst(v), inst);
         }
-        let d = self.leaf_display(inst, AttrDisplays::Constant)?;
+        let d = self.leaf_display(inst, self.attr_trips)?;
         self.ix.load_unchanged(inst.kind.dst()?).then_some(d.len)
     }
 
@@ -421,11 +432,11 @@ impl<'a, 'c> Sizes<'a, 'c> {
 #[derive(Clone, Copy)]
 enum AttrDisplays {
     /// A tuple or a string a class body binds and no code stores
-    /// (`ProjectDecls::class_constant_display`): it fixes a trip count.
+    /// (`ProjectDecls::class_constant_display`): it fixes a trip count of the exact rules.
     Constant,
     /// What the class family only ever stores, small displays none of its methods grows
     /// (`ProjectDecls::small_attr`, `self.preferred = [",", ";"]`): a container `OPT112` takes
-    /// for small.
+    /// for small, and a loop it takes for fixed.
     Stored,
 }
 
@@ -536,7 +547,7 @@ pub(crate) fn opt112(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
             continue;
         }
         let types = tcx.infer(f);
-        let sizes = Sizes::new(cx, &tcx, &types, shape, unit, &constants);
+        let sizes = Sizes::new(cx, &tcx, &types, shape, unit, &constants).stored_attr_trips();
         let defs = Defs::new(&sizes.ix.shape);
         for (bb, span, recv, method) in calls {
             // Only a receiver that is certainly a builtin `list` (`set.remove`, `str.index`, a

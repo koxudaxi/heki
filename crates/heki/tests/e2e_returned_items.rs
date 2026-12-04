@@ -274,8 +274,6 @@ fn rows_a_function_returns_are_the_datas_and_rows_the_code_fixes_are_not() {
         (46, "EFF103", fetchall_of("fetch_async")),
         (51, "EFF103", fetchall_of("authors")),
         (57, "EFF103", fetchall_of("authors")),
-        (62, "EFF103 [heuristic]", heuristic.to_owned()),
-        (67, "EFF103 [heuristic]", heuristic.to_owned()),
         (72, "EFF103", inline.clone()),
         (77, "EFF103", inline.clone()),
         (82, "EFF103", inline.clone()),
