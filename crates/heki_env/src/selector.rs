@@ -453,7 +453,7 @@ impl AttributeEntry {
             Self::Pattern(text) => text,
             Self::Table(table) => match &table.attributes {
                 Some(NameText::Constant(_)) => "*",
-                named => named.as_ref().map_or("", NameText::text),
+                _ => table.attributes_glob().unwrap_or_default(),
             },
         }
     }
@@ -578,13 +578,6 @@ struct ConstantName {
 }
 
 impl NameText {
-    fn text(&self) -> &str {
-        match self {
-            Self::Text(text) => text,
-            Self::Constant(constant) => &constant.attr,
-        }
-    }
-
     fn written(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
