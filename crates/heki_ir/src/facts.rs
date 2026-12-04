@@ -612,6 +612,14 @@ enum SizeQuestion {
     Trips(usize),
 }
 
+/// The stop [`FnIndex::int_cap`] caps: a negative `range` stop gives no items, a negative slice
+/// stop counts from the end.
+#[derive(Clone, Copy)]
+enum CappedStop {
+    Range,
+    Slice,
+}
+
 /// The walk of [`FnIndex::lives_across`]: the phis it reached, and the answer of each
 /// instruction.
 #[derive(Default)]
@@ -1032,7 +1040,7 @@ impl<'a> FnIndex<'a> {
 
     /// The most items a slice by the constant bounds `index` holds, whatever the length of
     /// what it slices: `[:k]`, `[a:b]`, `[-k:]`, `[-a:-b]` (a positive step divides them), also
-    /// with a stop the code caps (`[:min(count, k)]`, [`Self::int_cap`]).
+    /// with a stop the code caps and cannot be negative (`[:min(3, k)]`, [`Self::int_cap`]).
     fn slice_len(&self, index: VarId) -> Option<u32> {
         // A slice passes the tuple of its three bounds (`None` where one is left out).
         let parts: [VarId; 3] = self.shape.inst(index)?.kind.operands().try_into().ok()?;
@@ -1049,7 +1057,7 @@ impl<'a> FnIndex<'a> {
         let [lower, upper, step] = parts;
         let (lower, upper, step) = (
             bound(lower, &fixed),
-            bound(upper, &|v| self.int_cap(v)),
+            bound(upper, &|v| self.int_cap(v, CappedStop::Slice)),
             bound(step, &fixed),
         );
         let (lower, upper, step) = (lower.ok()?, upper.ok()?, step.ok()?);
@@ -1898,9 +1906,10 @@ impl<'a> FnIndex<'a> {
 
     /// The most the integer expression `v` can be, when the code caps it: a value
     /// [`Self::fixed_int`] fixes, or `min(...)` of the builtin with such an operand (`min(count,
-    /// MAX_PER_RUN)`). A stop capped by `min` is read as a count: a negative operand would make
-    /// a slice stop count from the end instead.
-    fn int_cap(&self, v: VarId) -> Option<i64> {
+    /// MAX_PER_RUN)`). The cap holds for the stop of a `range` whatever the other operands are,
+    /// as a negative stop gives no items. A slice stop counts from the end when it is negative,
+    /// so for one the cap holds only when every operand is a constant of 0 or more.
+    fn int_cap(&self, v: VarId, stop: CappedStop) -> Option<i64> {
         if let Some(n) = self.fixed_int(v) {
             return Some(n);
         }
@@ -1920,6 +1929,11 @@ impl<'a> FnIndex<'a> {
             && (0..args.len()).all(|i| !self.f.is_starred(*dst, i))
             && self.builtin(*callee_var, callee) == Some("min"))
         .then_some(())?;
+        let counts_from_end = matches!(stop, CappedStop::Slice)
+            && !args
+                .iter()
+                .all(|a| self.fixed_int(*a).is_some_and(|n| n >= 0));
+        (!counts_from_end).then_some(())?;
         args.iter().filter_map(|a| self.fixed_int(*a)).min()
     }
 
@@ -1935,7 +1949,7 @@ impl<'a> FnIndex<'a> {
         let mut ints = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             ints.push(if i == stop {
-                self.int_cap(*a)?
+                self.int_cap(*a, CappedStop::Range)?
             } else {
                 self.fixed_int(*a)?
             });

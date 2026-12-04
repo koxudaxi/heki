@@ -893,7 +893,7 @@ LIMIT = 3
 BIG = 100
 
 
-def min_stop(conn: sqlite3.Connection, rows, n):
+def slice_stop_may_be_negative(conn: sqlite3.Connection, rows, n):
     for r in rows[:min(n, LIMIT)]:
         conn.execute("SELECT ?", (r,))
 
@@ -913,9 +913,9 @@ def min_start(conn: sqlite3.Connection, rows, n):
         conn.execute("SELECT ?", (r,))
 
 
-def min_past_sixteen(conn: sqlite3.Connection, rows, n):
-    for r in rows[:min(n, BIG)]:
-        conn.execute("SELECT ?", (r,))
+def range_past_sixteen(conn: sqlite3.Connection, n):
+    for i in range(min(n, BIG)):
+        conn.execute("SELECT ?", (i,))
 
 
 def min_with_key(conn: sqlite3.Connection, rows, n):
@@ -945,19 +945,28 @@ class Feeds:
 def attribute_stop(conn: sqlite3.Connection, rows, opts):
     for r in rows[:opts.limit]:
         conn.execute("SELECT ?", (r,))
+
+
+def slice_stop_of_constants(conn: sqlite3.Connection, rows):
+    for r in rows[:min(2, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
 "#;
 
 #[test]
-fn a_min_with_a_constant_caps_a_slice_or_a_range() {
-    // Not reported: a slice stop or a `range` stop `min` caps with a constant. Reported: `min`
-    // of values the code does not fix, a capped start, a key function, a cap past 16
-    // (heuristic, as for `[:100]`), a stop read from an attribute, and class constants read
-    // through `self` (heuristic): the class declarations see only the stores the class's own
-    // methods make through `self`, so a list another module assigns would count as fixed.
+fn a_min_with_a_constant_caps_a_range_and_a_slice_that_cannot_be_negative() {
+    // Not reported: a `range` stop `min` caps with a constant (a negative stop gives no items),
+    // and a slice stop that is `min` of constants of 0 or more. Reported: a slice stop that is
+    // `min` of a constant and a value the code does not fix (`rows[:min(n, 3)]` keeps all but
+    // the last item for `n = -1`), `min` of values the code does not fix, a capped start, a key
+    // function, a `range` cap past 16 (heuristic), a stop read from an attribute, and class
+    // constants read through `self` (heuristic): the class declarations see only the stores the
+    // class's own methods make through `self`, so a list another module assigns would count as
+    // fixed.
     let p = Project::new("sizes_capped");
     p.write("capped.py", CAPPED);
     let c = |line: u32| format!("capped.py:{line}");
     let expected: Vec<(String, &str)> = vec![
+        (c(9), "EFF103"),
         (c(19), "EFF103"),
         (c(24), "EFF103"),
         (c(29), "EFF103 [heuristic]"),
