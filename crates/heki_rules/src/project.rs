@@ -14,7 +14,6 @@ use heki_diagnostics::{
     BaselineKey, Certainty, Diagnostic, InlineIgnores, RatchetBaseline, Suppression,
     SuppressionForm,
 };
-use heki_effect::ProjectDecls;
 use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::{
     Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectIndex,
@@ -27,7 +26,6 @@ use heki_env::{
     RuntimeProfile, Setting, Severity,
 };
 use heki_ir::ModuleIr;
-use heki_ir::walk::{self, Budget, Visit};
 use heki_kb::{EcosystemPatch, EffectiveEcosystemKb, EffectiveSoundnessKb, KbError};
 use heki_semantic::SemanticModel;
 use rayon::prelude::*;
@@ -926,119 +924,11 @@ fn left_out_modules<T, C>(
     Ok((found, complete))
 }
 
-/// What the analyzed files of a run take from other modules besides the modules their imports
-/// load ([`Project::analyzed_needs`]), which [`left_out_supplies`] compares with the modules
-/// the paths leave out.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct AnalyzedNeeds {
-    /// The imports under `if TYPE_CHECKING:`, as [`Project::import_candidates`] gives the
-    /// others: they name the classes of annotated receivers and targets.
-    pub type_checking_imports: Vec<[Option<String>; 2]>,
-    /// The methods each protocol class of the analyzed files defines, without dunder names: a
-    /// call on a value typed with it dispatches to the classes of any module that implement it
-    /// structurally.
-    pub protocols: Vec<Vec<String>>,
-    /// Whether an analyzed file is a test module: the code of test modules dispatches to the
-    /// classes of test modules too, which production code never sees.
-    pub tests: bool,
-    /// Whether an analyzed function may take a parameter from a pytest fixture, which any
-    /// module of the project may define: a test module or a function decorated with `fixture`.
-    pub fixtures: bool,
-}
-
-/// Whether a left-out file (`left_out`, as [`paths_leave_out`] gives them) may supply code that
-/// the whole project reaches from the analyzed files of `project` without importing it
-/// (`needs`, [`Project::analyzed_needs`]): a class deriving from a project class, in a module
-/// that imports an analyzed module directly or through other left-out modules (dispatch on an
-/// analyzed class reaches its overrides); a class that may implement an analyzed protocol
-/// structurally; a pytest fixture an analyzed function may take. Code of a left-out test module
-/// counts only for analyzed test code. A file heki cannot read or parse may supply anything.
-pub fn left_out_supplies<T, C>(
-    project: &Project<T, C>,
-    left_out: &[PathBuf],
-    needs: &AnalyzedNeeds,
-) -> bool {
-    let env = &project.env;
-    let (root, layout, tests, runtime) = (&env.root, &env.layout, &env.cfg.test_files, env.runtime);
-    let read = |path: &PathBuf| {
-        let source = std::fs::read_to_string(path).ok()?;
-        let file = ProjectFile::new(path, rel_posix(path, root), source, layout, tests);
-        let parsed = heki_ast::parse_module(&file.source).ok()?;
-        let semantic = heki_semantic::analyze_module(&parsed, &file.source, runtime);
-        Some((file, semantic))
-    };
-    let Some(files) = left_out.par_iter().map(read).collect::<Option<Vec<_>>>() else {
-        return true;
-    };
-    let seen = |test: bool| needs.tests || !test;
-    if needs.fixtures && files.iter().any(|(f, _)| f.source.contains("fixture")) {
-        return true;
-    }
-    let implements = |source: &str| {
-        (needs.protocols.iter()).any(|methods| methods.iter().all(|m| source.contains(m.as_str())))
-    };
-    if files.iter().any(|(f, semantic)| {
-        seen(f.test_module) && !semantic.classes.is_empty() && implements(&f.source)
-    }) {
-        return true;
-    }
-    let analyzed: FxHashSet<&str> = project
-        .files
-        .iter()
-        .map(|f| f.module_name.as_str())
-        .collect();
-    let modules: FxHashSet<&str> = (files.iter().map(|(f, _)| f.module_name.as_str()))
-        .chain(analyzed.iter().copied())
-        .collect();
-    let imports: Vec<Vec<[Option<String>; 2]>> = files
-        .iter()
-        .map(|(f, semantic)| {
-            let at = (f.module_name.as_str(), f.is_package, f.root_is_package);
-            module_imports(at, semantic, |_| true).collect()
-        })
-        .collect();
-    // From the left-out modules importing an analyzed module, through the left-out modules
-    // importing them (a re-export chain): one of them holding a class that may derive from a
-    // project class may supply an override that dispatch on an analyzed class reaches.
-    let mut importers: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
-    for (i, imports) in imports.iter().enumerate() {
-        for name in imports.iter().flatten().flatten() {
-            importers.entry(name.as_str()).or_default().push(i);
-        }
-    }
-    let starts = (0..files.len()).filter(|&i| {
-        (imports[i].iter().flatten().flatten()).any(|name| analyzed.contains(name.as_str()))
-    });
-    let next = |i: usize, out: &mut Vec<usize>| {
-        out.extend(
-            importers
-                .get(files[i].0.module_name.as_str())
-                .into_iter()
-                .flatten(),
-        );
-    };
-    let units = files.len() + importers.values().map(Vec::len).sum::<usize>();
-    let budget = Budget::of_graph("left_out_supplies", units);
-    let found = walk::reach(&budget, starts, next, |i: usize| {
-        let (f, semantic) = &files[i];
-        if seen(f.test_module) && derives_from_project(f, semantic, &modules) {
-            Visit::Stop(())
-        } else {
-            Visit::Expand
-        }
-    });
-    found.open_means(Some(())).is_some()
-}
-
-/// Whether a class of the module `file` may derive from a class of the project modules
-/// `modules`: a base names an import of one of them, a class of the module that does, or an
-/// object heki cannot name (an expression, a name no import, class, or builtin binds).
-fn derives_from_project(
-    file: &ProjectFile<()>,
-    semantic: &SemanticModel,
-    modules: &FxHashSet<&str>,
-) -> bool {
-    let at = |level: u32, module: Option<&str>| {
+/// For each import of `file` that runs (not under `if TYPE_CHECKING:`), the modules it may
+/// load, deepest first: `a.b` of `import a.b`, `m.name` then `m` of `from m import name`, with
+/// relative imports resolved. `None` for a relative import climbing past the top-level package.
+fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<String>; 2]> + '_ {
+    let base = |level: u32, module: Option<&str>| {
         heki_effect::resolver::resolve_relative_module(
             &file.module_name,
             file.is_package,
@@ -1047,92 +937,11 @@ fn derives_from_project(
             file.root_is_package,
         )
     };
-    let in_project = |dotted: &str| {
-        let mut name = dotted;
-        loop {
-            if modules.contains(name) {
-                return true;
-            }
-            match name.rsplit_once('.') {
-                Some((above, _)) => name = above,
-                None => return false,
-            }
-        }
-    };
-    // Whether a base named by the import of `root` names the project: its dotted name.
-    let imported = |base: &str, root: &str| -> Option<bool> {
-        let rest = &base[root.len()..];
-        let mut found = None;
-        for i in semantic.imports.iter().filter(|i| i.bound_name == root) {
-            let full = if i.is_from {
-                at(i.level, i.module.as_deref()).map(|m| format!("{m}.{}{rest}", i.imported_name))
-            } else if i.has_alias {
-                Some(format!("{}{rest}", i.imported_name))
-            } else {
-                Some(base.to_owned())
-            };
-            let project = full.is_none_or(|full| in_project(full.trim_start_matches('.')));
-            found = Some(found.unwrap_or(false) || project);
-        }
-        found
-    };
-    let stars = !semantic.star_imports.is_empty();
-    // A class deriving from another class of the module derives from the project only when that
-    // one does, so some class does exactly when one names a project class (or an object heki
-    // cannot name) directly.
-    semantic.classes.iter().any(|class| {
-        class.bases.iter().any(|base| {
-            let Some(base) = base.as_deref() else {
-                return true;
-            };
-            let root = base.split('.').next().unwrap_or(base);
-            if let Some(project) = imported(base, root) {
-                return project;
-            }
-            if semantic.classes.iter().any(|c| c.name == root) {
-                return false;
-            }
-            stars || !heki_ir::is_builtin_name(root)
-        })
-    })
-}
-
-/// For each import of `file` that runs (not under `if TYPE_CHECKING:`), the modules it may
-/// load, deepest first ([`module_imports`]).
-fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<String>; 2]> + '_ {
-    let ParsedFile {
-        module_name,
-        is_package,
-        root_is_package,
-        ..
-    } = file;
-    let at = (module_name.as_str(), *is_package, *root_is_package);
-    module_imports(at, &file.semantic, |type_checking| !type_checking)
-}
-
-/// For each import of the module `at` (its name, whether it is a package, and whether the root
-/// is a package) whose place `keep` accepts (whether it is under `if TYPE_CHECKING:`), the
-/// modules it may load, deepest first: `a.b` of `import a.b`, `m.name` then `m` of `from m
-/// import name`, with relative imports resolved. `None` for a relative import climbing past the
-/// top-level package.
-fn module_imports<'f>(
-    (module_name, is_package, root_is_package): (&'f str, bool, bool),
-    semantic: &'f SemanticModel,
-    keep: impl Fn(bool) -> bool + Copy + 'f,
-) -> impl Iterator<Item = [Option<String>; 2]> + 'f {
-    let base = move |level: u32, module: Option<&str>| {
-        heki_effect::resolver::resolve_relative_module(
-            module_name,
-            is_package,
-            level,
-            module,
-            root_is_package,
-        )
-    };
+    let semantic = &file.semantic;
     let imports = semantic
         .imports
         .iter()
-        .filter(move |i| keep(i.in_type_checking))
+        .filter(|i| !i.in_type_checking)
         .map(move |i| {
             if !i.is_from {
                 return [Some(i.imported_name.clone()), None];
@@ -1149,7 +958,7 @@ fn module_imports<'f>(
     let stars = semantic
         .star_imports
         .iter()
-        .filter(move |s| keep(s.in_type_checking))
+        .filter(|s| !s.in_type_checking)
         .map(move |s| [base(s.level, s.module.as_deref()), None]);
     imports.chain(stars)
 }
@@ -1934,42 +1743,6 @@ impl Project {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect()
-    }
-
-    /// What the analyzed files take from other modules besides the modules their imports load
-    /// ([`AnalyzedNeeds`]). `decls` tells which of their classes are protocols, through
-    /// re-exports of `typing.Protocol` ([`ProjectDecls::is_protocol`]).
-    pub fn analyzed_needs(&self, decls: &ProjectDecls) -> AnalyzedNeeds {
-        let type_checking_imports = (self.files.iter())
-            .flat_map(|f| {
-                let at = (f.module_name.as_str(), f.is_package, f.root_is_package);
-                module_imports(at, &f.semantic, |type_checking| type_checking)
-            })
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let mut protocols = Vec::new();
-        for f in &self.files {
-            let protocol = |class: &heki_semantic::ClassInfo| {
-                decls.is_protocol(&format!("{}.{}", f.module_name, class.qualname))
-            };
-            for class in f.semantic.classes.iter().filter(|c| protocol(c)) {
-                let methods = class.methods.iter();
-                let named = methods.filter(|m| !(m.starts_with("__") && m.ends_with("__")));
-                protocols.push(named.cloned().collect());
-            }
-        }
-        let tests = self.files.iter().any(|f| f.test_module);
-        let fixtures = tests
-            || (self.files.iter())
-                .flat_map(|f| &f.ir.functions)
-                .any(|func| func.has_decorator(&["fixture"]));
-        AnalyzedNeeds {
-            type_checking_imports,
-            protocols,
-            tests,
-            fixtures,
-        }
     }
 
     pub fn inputs(&self) -> Vec<ModuleInput<'_>> {

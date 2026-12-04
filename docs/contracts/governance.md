@@ -152,33 +152,23 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
   functions it exempts, also a scope function it exempts. A function searched that way is
   judged without the arguments the scope passes it, so an entry can count as used for an
   effect the scope's own calls never cause.
-- A [function table](index.md#function-tables) is an entry as well. In a run over some paths it
-  is judged only when its `modules` bound it to modules the paths cover, because a table without
-  `modules` may select a function in a module the run left out.
+- A [function table](index.md#function-tables) is an entry as well, judged as a whole: it is
+  reported when no function it selects allowed an access.
 - Each contract is judged by itself: a group several contracts use is judged in each that
   opts in, and its entry is reported for each contract it allowed nothing in.
 - The report names the entry's place, its group and reason, and the contract's table, as for
   [entries that match nothing](#entries-that-match-nothing).
-- A run over the whole project judges every entry. A run over some paths (`heki check src`)
-  judges an entry only when no file the paths leave out can hold an access it allows: an
-  `allowed-writers`, `allowed-readers`, `allowed-callers`, `exempt-writers`, or patterned
-  `exempt-methods` entry with a module part (`app.setup:load`, `app.*:load`) whose module part
-  matches no module the paths leave out, and an `exempt-importers` entry that matches no such
-  module. An entry without a module part (`app.setup.load`, `Config.reset`) names a dotted
-  suffix of a name in any module, and with `include-overrides` an entry naming a method names
-  overrides in any module, so neither is judged there. Nor are the `allowed-protocols`,
-  `exempt-decorators`, `allowed-imports`, `ignored-imports`, `allowed-callees`, `allow-writes`,
-  and `allow-reads` entries, whose accesses can lie in any module. A run over some paths judges
-  nothing when a file it leaves out may hold code its files reach: its files import a module
-  the paths leave out, also under `if TYPE_CHECKING:` (a function they call, or the class of a
-  target, may lie there); a module left out that imports one of its files, directly or through
-  other modules left out, defines a class deriving from a project class (a call dispatches to
-  its overrides); a class left out may implement a protocol of its files; or a function of its
-  files may take a pytest fixture and a file left out may define one. Classes whose bases lie
-  outside the project (`unittest.TestCase`) do not count, nor do test classes when the files
-  hold no test code. A run that cannot tell what it leaves out (the count of the files below
-  the root stops at 10,000 entries, or at one it cannot read) judges nothing too. `--touched` analyzes the whole project,
-  so an entry used outside the touched files counts as used. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
+- Only a run over the whole project judges: a file the paths leave out may hold the access an
+  entry allows, or change what the analyzed code reaches (a subclass, a protocol
+  implementation, a store into a module's global). A run over some paths that cannot tell (the
+  count of the files below the root stops at 10,000 entries, or at one it cannot read) does not
+  judge. A run that does not judge says so in a note that names some of the files it leaves
+  out. `--touched` analyzes the whole project, so an entry used outside the touched files
+  counts as used.
+- The files `exclude` and `extend-exclude` remove are not part of the project. To judge in a
+  run over `src` only, exclude the files no contract is about, such as tests and scripts:
+  `extend-exclude = ["tests", "scripts"]` makes `heki check src` a run over the whole project.
+  Every other check of that configuration leaves them out too. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
   `IMP201`, `MUT208`, or `EFF201` left out of the selection) is not judged. `--watch` and the
   language server do not report them.
 
