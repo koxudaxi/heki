@@ -508,10 +508,7 @@ fn source_roots(
 /// heki's src layout would make the root package development code
 /// ([`crate::code_kind::code_kind`]).
 fn holds_python(dir: &Path, is_file: &dyn Fn(&Path) -> bool) -> bool {
-    let Ok(entries) = dir.read_dir() else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
+    (dir.read_dir().into_iter().flatten().flatten()).any(|entry| {
         let path = entry.path();
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => holds_python(&path, is_file),

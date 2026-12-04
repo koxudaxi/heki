@@ -337,10 +337,11 @@ fn a_write_over_one_package_is_refused_while_it_imports_another_by_name() {
             "{source}"
         );
     }
-    // A module of the written paths, or one outside the project, leaves nothing out.
-    for name in ["orders.util", "json"] {
+    // A module of the written paths, or one outside the project, leaves nothing out. Neither
+    // does a name the code does not fix (a parameter, an f-string): it may be any module.
+    for argument in ["\"orders.util\"", "\"json\"", "name", "f\"billing.{name}\""] {
         let source = format!(
-            "import importlib\n\n\ndef place():\n    return importlib.import_module(\"{name}\")\n"
+            "import importlib\n\n\ndef place(name):\n    return importlib.import_module({argument})\n"
         );
         p.write("orders/api.py", &source);
         let (code, _, stderr) = p.heki(&["snapshot", "orders", "--write"]);
