@@ -600,6 +600,48 @@ fn invalidation_judges_its_exempt_writers() {
     assert!(!stdout.contains("MUT208"), "{stdout}");
 }
 
+/// With `include-overrides`, an `exempt-writers` method entry also names the overrides in the
+/// project subclasses, which may lie in a module a partial run leaves out, so such a run does
+/// not judge it: `Sub.edit` in `ext` writes through the entry `pkg.base:Base.edit`.
+#[test]
+fn a_partial_run_leaves_an_invalidation_method_entry_with_overrides_unjudged() {
+    let p = Project::new("unused_allowances_invalidation_overrides");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n\
+         [[tool.heki.invalidation]]\nname = \"index\"\ntargets = [\"pkg.model.Model.items\"]\n\
+         invalidators = [\"pkg.model:Store.changed\"]\n\
+         exempt-writers = [\"pkg.ops:bulk_load\", \"pkg.ops:batch\", \"pkg.ops:reader\", \"pkg.ops:migrate\", \"pkg.base:Base.edit\"]\n\
+         include-overrides = true\nunused-allowances = \"warning\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/model.py",
+        "class Model:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n\n\
+         class Store:\n    def changed(self) -> None:\n        pass\n",
+    )
+    .write("pkg/ops.py", OPS)
+    .write(
+        "pkg/base.py",
+        "from pkg.model import Model\n\n\nclass Base:\n    def edit(self, m: Model) -> None:\n        pass\n",
+    )
+    .write("ext/__init__.py", "")
+    .write(
+        "ext/sub.py",
+        "from pkg.base import Base\nfrom pkg.model import Model\n\n\n\
+         class Sub(Base):\n    def edit(self, m: Model) -> None:\n        m.items = [4]\n",
+    );
+    let expected = [
+        "warning: `exempt-writers` entry `pkg.ops:batch` of invalidation `index` allowed no access",
+        "warning: `exempt-writers` entry `pkg.ops:reader` of invalidation `index` allowed no access",
+    ];
+    let (_, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(unused(&stderr), expected, "{stderr}");
+    assert!(!stdout.contains("MUT208"), "{stdout}");
+    let (_, _, stderr) = p.heki(&["check", "pkg"]);
+    assert_eq!(unused(&stderr), expected, "{stderr}");
+}
+
 /// A project with one `import-boundaries` contract (`contract` is the rest of its keys), the
 /// empty modules `pkg.db` and `pkg.rel`, and `files` written next to them.
 fn contract_project(name: &str, contract: &str, files: &[(&str, &str)]) -> Project {

@@ -183,7 +183,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             i,
             &r.name,
             r.unused_allowances,
-            None,
+            r.include_overrides,
             vec![texts(&r.exempt_writers), names(&r.exempt_decorators)],
         );
     }
