@@ -703,7 +703,9 @@ $ heki check --baseline heki-baseline.toml                     # fail on regress
 ```
 
 Set `baseline = "heki-baseline.toml"` in the [configuration](https://heki.koxudaxi.dev/configuration/#top-level-settings)
-to use it without the flag, also in `--watch` and the language server.
+to use it without the flag, also in `--watch` and the language server. A run without regressions
+counts the reports the baseline holds back, as in `All checks passed (12 file(s)); 3 report(s)
+recorded in heki-baseline.toml are not shown.`
 
 Entries are keyed by file, function, rule, and target, not by line number, so unrelated edits and
 reformatting do not break the baseline ([import cycle groups](https://heki.koxudaxi.dev/adoption/#import-cycle-groups) are keyed by
@@ -5847,7 +5849,9 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
   rule has one: a [`MUT118`](https://heki.koxudaxi.dev/rules/sentinel-lost-in-deepcopy/) report for a Python 3.15
   target replaces the `object()` sentinel with `sentinel("NAME")`, whose type, repr, and
   pickling differ ([Fix safety](https://heki.koxudaxi.dev/rules/sentinel-lost-in-deepcopy/#fix-safety)).
-- `--diff` takes the same flags as `--fix` and writes nothing.
+- `--diff` takes the same flags as `--fix` and writes nothing. As in Ruff, its exit code says
+  whether something would change. A file that does not parse has no fix: `--diff` shows its
+  `invalid-syntax` report on stderr, as `heki check` shows it, and it does not fail the preview.
 - With a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines), `--fix` and `--diff` work from the
   reports `heki check` shows: a report the baseline holds is left as it is, and a regression has
   its fix applied. A baseline that cannot be read stops the run (exit code 2) before any file is

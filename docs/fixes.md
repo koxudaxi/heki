@@ -33,7 +33,9 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
   rule has one: a [`MUT118`](rules/sentinel-lost-in-deepcopy.md) report for a Python 3.15
   target replaces the `object()` sentinel with `sentinel("NAME")`, whose type, repr, and
   pickling differ ([Fix safety](rules/sentinel-lost-in-deepcopy.md#fix-safety)).
-- `--diff` takes the same flags as `--fix` and writes nothing.
+- `--diff` takes the same flags as `--fix` and writes nothing. As in Ruff, its exit code says
+  whether something would change. A file that does not parse has no fix: `--diff` shows its
+  `invalid-syntax` report on stderr, as `heki check` shows it, and it does not fail the preview.
 - With a [Ratchet baseline](adoption.md#ratchet-baselines), `--fix` and `--diff` work from the
   reports `heki check` shows: a report the baseline holds is left as it is, and a regression has
   its fix applied. A baseline that cannot be read stops the run (exit code 2) before any file is
