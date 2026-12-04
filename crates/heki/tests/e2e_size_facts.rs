@@ -802,6 +802,34 @@ fn class_constants_behind_a_hook_bound_after_the_body_stay_data_sized() {
     );
 }
 
+const CLASS_CONSTANTS_ANNOTATED: &str = r#"import httpx
+
+
+class Store:
+    TABLES: tuple[str, ...] = ("x", "y")
+    NAMES: tuple = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+        for n in self.NAMES:
+            httpx.Client()
+"#;
+
+#[test]
+fn class_constants_under_an_annotation_stay_data_sized() {
+    // Reported: the module's stores into an annotated attribute are left to the annotation,
+    // so heki does not see them.
+    let p = Project::new("sizes_class_constants_annotated");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_CONSTANTS_ANNOTATED);
+    assert_both_versions(
+        &p,
+        "EFF102",
+        &[("pkg/store.py:10", "EFF102"), ("pkg/store.py:12", "EFF102")],
+    );
+}
+
 const SHARED_ITERABLES: &str = r#"import sqlite3
 
 from pkg.defs import STATUS_ORDER
