@@ -14,6 +14,7 @@ use heki_diagnostics::{
     BaselineKey, Certainty, Diagnostic, InlineIgnores, RatchetBaseline, Suppression,
     SuppressionForm,
 };
+use heki_effect::ProjectDecls;
 use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::{
     Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectIndex,
@@ -1936,8 +1937,9 @@ impl Project {
     }
 
     /// What the analyzed files take from other modules besides the modules their imports load
-    /// ([`AnalyzedNeeds`]).
-    pub fn analyzed_needs(&self) -> AnalyzedNeeds {
+    /// ([`AnalyzedNeeds`]). `decls` tells which of their classes are protocols, through
+    /// re-exports of `typing.Protocol` ([`ProjectDecls::is_protocol`]).
+    pub fn analyzed_needs(&self, decls: &ProjectDecls) -> AnalyzedNeeds {
         let type_checking_imports = (self.files.iter())
             .flat_map(|f| {
                 let at = (f.module_name.as_str(), f.is_package, f.root_is_package);
@@ -1948,19 +1950,10 @@ impl Project {
             .collect();
         let mut protocols = Vec::new();
         for f in &self.files {
-            let protocol = |base: &Option<String>| {
-                base.as_deref().is_some_and(|base| {
-                    base.rsplit('.').next() == Some("Protocol")
-                        || (f.semantic.imports.iter())
-                            .any(|i| i.bound_name == base && i.imported_name == "Protocol")
-                })
+            let protocol = |class: &heki_semantic::ClassInfo| {
+                decls.is_protocol(&format!("{}.{}", f.module_name, class.qualname))
             };
-            for class in f
-                .semantic
-                .classes
-                .iter()
-                .filter(|c| c.bases.iter().any(protocol))
-            {
+            for class in f.semantic.classes.iter().filter(|c| protocol(c)) {
                 let methods = class.methods.iter();
                 let named = methods.filter(|m| !(m.starts_with("__") && m.ends_with("__")));
                 protocols.push(named.cloned().collect());

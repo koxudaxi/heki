@@ -332,7 +332,14 @@ fn find(
         .transpose()?;
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
     let imports = indexed.project.import_candidates();
-    let needs = indexed.project.analyzed_needs();
+    // Only a run judging allowances reads them ([`allowances_decided_by`]).
+    let needs = (unused_allowances.as_ref())
+        .map(|_| {
+            indexed
+                .project
+                .analyzed_needs(&indexed.index.project_decls())
+        })
+        .unwrap_or_default();
     let found = Findings {
         imports,
         needs,
