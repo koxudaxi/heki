@@ -116,8 +116,10 @@ are relative to the project root.
 - Without `src`, heki detects the source roots as ty does: `src`, the directory named after the
   project (`project.name` of the `pyproject.toml`, else the root's own name) when it holds a
   directory of the same name (`acme/acme/`), and `python` (the maturin layout), each when it is
-  a directory and not a package (no `__init__.py`). A source root that is a package is imported
-  by its own name (`src.helpers`).
+  a directory, not a package (no `__init__.py`), and holds a `.py` or `.pyi` file below it. A
+  `src/` that holds only other sources (the Rust crate of a mixed project whose Python package
+  sits at the root) is no source root. A source root that is a package is imported by its own
+  name (`src.helpers`).
 - Without `src`, heki also detects the members of the project's uv, Hatch, and PDM workspaces
   (see [Workspaces and monorepos](#workspaces-and-monorepos)).
 - Other layouts need `src`: a subdirectory application whose directories are imported as

@@ -473,8 +473,8 @@ pub fn is_source_dir(dir: &Path, is_file: &dyn Fn(&Path) -> bool) -> bool {
 
 /// The source roots ty detects without a configured one: `src`, `<project-name>` when
 /// `<project-name>/<project-name>` is a directory, and `python` (maturin), each a directory that
-/// is not a package. `project_name` is `project.name` of the `pyproject.toml`, else the root's
-/// own name.
+/// is not a package and holds a Python file ([`holds_python`]). `project_name` is `project.name`
+/// of the `pyproject.toml`, else the root's own name.
 pub fn detect_source_roots(root: &Path, project_name: Option<&str>) -> Vec<String> {
     source_roots(root, project_name, &Path::is_file)
 }
@@ -491,11 +491,30 @@ fn source_roots(
         .filter(|name| root.join(name).join(name).is_dir());
     let mut roots: Vec<String> = Vec::new();
     for dir in ["src"].into_iter().chain(named).chain(["python"]) {
-        if is_source_dir(&root.join(dir), is_file) && !roots.iter().any(|r| r == dir) {
+        let path = root.join(dir);
+        if is_source_dir(&path, is_file)
+            && holds_python(&path, is_file)
+            && !roots.iter().any(|r| r == dir)
+        {
             roots.push(dir.to_owned());
         }
     }
     roots
+}
+
+/// Whether a `.py` or `.pyi` file is below `dir`, a link to a directory not followed. ty also
+/// searches the project root beside a detected `src`, so a `src/` of other sources (the Rust
+/// crate of a mixed project, its Python package at the root) changes no import there, while
+/// heki's src layout would make the root package development code
+/// ([`crate::code_kind::code_kind`]).
+fn holds_python(dir: &Path, is_file: &dyn Fn(&Path) -> bool) -> bool {
+    (dir.read_dir().into_iter().flatten().flatten()).any(|entry| {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => holds_python(&path, is_file),
+            _ => path.extension().is_some_and(|e| e == "py" || e == "pyi") && is_file(&path),
+        }
+    })
 }
 
 /// Module name of `rel`, a normalized path below a source root (or the project root):

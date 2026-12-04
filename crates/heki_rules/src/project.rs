@@ -26,6 +26,7 @@ use heki_env::{
     RuntimeProfile, Setting, Severity,
 };
 use heki_ir::ModuleIr;
+use heki_ir::walk::Answer;
 use heki_kb::{EcosystemPatch, EffectiveEcosystemKb, EffectiveSoundnessKb, KbError};
 use heki_semantic::SemanticModel;
 use rayon::prelude::*;
@@ -963,6 +964,30 @@ fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<String>; 
     imports.chain(stars)
 }
 
+/// The modules each by-name import of `imports` that runs (`importlib.import_module("a.b")`,
+/// `__import__("a.b")`) names with constant text, made absolute, each as a candidate like an
+/// `import a.b` statement's. A name the code does not fix (an f-string, a call heki cannot tell
+/// is one) gives none: it may be any module, and naming each would refuse every partial write.
+fn imported_by_name(
+    imports: &heki_effect::imports::ModuleImports,
+) -> impl Iterator<Item = [Option<String>; 2]> + '_ {
+    use heki_effect::imports::{ImportForm, Named, Timing};
+    imports
+        .sites
+        .iter()
+        .filter(|site| site.form == ImportForm::ByName)
+        .filter(|site| site.timing != Answer::Known(Timing::TypeChecking))
+        .filter_map(|site| match &site.modules {
+            Answer::Known(named) => Some(named),
+            Answer::Open => None,
+        })
+        .flatten()
+        .filter_map(|named| match named {
+            Named::Module(module) => Some([Some(module.clone()), None]),
+            Named::Under(_) => None,
+        })
+}
+
 /// Whether [`collect_files`] over the directory `dir` finds `file` (both absolute): the same
 /// walk, entering only the directories on the way to `file`. Of a file that does not exist (an
 /// unsaved document, maybe in a directory that does not exist either), the walk judges the part
@@ -1735,11 +1760,19 @@ impl Project {
         (sources, parsed)
     }
 
-    /// Distinct runtime imports whose possible targets a partial-project check must look up.
-    pub fn import_candidates(&self) -> Vec<[Option<String>; 2]> {
+    /// Distinct runtime imports whose possible targets a partial-project check must look up:
+    /// the import statements of each file, and the by-name imports of `index`
+    /// ([`imported_by_name`]) when it holds the import facts ([`OptInFacts::imports`]).
+    pub fn import_candidates(&self, index: &ProjectIndex) -> Vec<[Option<String>; 2]> {
+        let by_name = |file: &ParsedFile| {
+            (index.files.get(&file.path))
+                .and_then(heki_effect::FileSummary::imports)
+                .into_iter()
+                .flat_map(imported_by_name)
+        };
         self.files
             .iter()
-            .flat_map(imported_modules)
+            .flat_map(|file| imported_modules(file).chain(by_name(file)))
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect()
@@ -1812,7 +1845,9 @@ pub enum Facts {
     Inspect,
     /// Also what `heki recommend` reads ([`crate::recommend_facts`]).
     Recommend,
-    /// Also the import facts ([`crate::import_facts`]): `heki inspect --imports`.
+    /// Also the import facts ([`crate::import_facts`]): `heki inspect --imports`, and a `heki
+    /// check` that leaves files out, whose by-name imports may load them
+    /// ([`Project::import_candidates`]).
     Imports,
 }
 

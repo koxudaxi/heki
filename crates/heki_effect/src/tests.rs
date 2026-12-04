@@ -1227,9 +1227,18 @@ fn module_names_and_relative_imports() {
 fn source_root_detection() {
     let root = std::env::temp_dir().join(format!("heki_effect_src_layout_{}", std::process::id()));
     let detected = |name: Option<&str>| detect_source_roots(&root, name);
+    let python_file = |rel: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    };
+    assert!(detected(None).is_empty());
+    // A `src/` of other sources (a mixed project's Rust crate) holds no Python file.
+    std::fs::create_dir_all(root.join("src/pkg")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "").unwrap();
     assert!(detected(None).is_empty());
     // A namespace package (no `__init__.py`) under `src/` is laid out like a regular one.
-    std::fs::create_dir_all(root.join("src/pkg")).unwrap();
+    python_file("src/pkg/mod.py");
     assert_eq!(detected(None), ["src"]);
     std::fs::write(root.join("src/pkg/__init__.py"), "").unwrap();
     assert_eq!(detected(None), ["src"]);
@@ -1237,8 +1246,8 @@ fn source_root_detection() {
     std::fs::write(root.join("src/__init__.py"), "").unwrap();
     assert!(detected(None).is_empty());
     // `python/` (maturin), and `<project-name>/` holding `<project-name>/`, in ty's order.
-    std::fs::create_dir_all(root.join("python/acme")).unwrap();
-    std::fs::create_dir_all(root.join("acme/acme")).unwrap();
+    python_file("python/acme/mod.pyi");
+    python_file("acme/acme/mod.py");
     assert_eq!(detected(None), ["python"]);
     assert_eq!(detected(Some("acme")), ["acme", "python"]);
     std::fs::write(root.join("acme/__init__.py"), "").unwrap();
@@ -1246,6 +1255,8 @@ fn source_root_detection() {
     // Without `project.name`, the project is named after its root.
     let own = root.file_name().unwrap().to_str().unwrap();
     std::fs::create_dir_all(root.join(own).join(own)).unwrap();
+    assert_eq!(detected(None), ["python"]);
+    python_file(&format!("{own}/{own}/mod.py"));
     assert_eq!(detected(None), [own, "python"]);
     std::fs::remove_dir_all(&root).unwrap();
 }

@@ -12853,6 +12853,16 @@ fn steps_source_roots() -> Vec<Step> {
         )
         .present(&[("py_caller.py", "EFF101")]),
         Step::new(
+            "python holds no Python file",
+            vec![Action::Delete("python/tool/util.py")],
+        )
+        .absent(&[("py_caller.py", "EFF101")]),
+        Step::new(
+            "a Python file makes python a source root again",
+            vec![Action::Write("python/tool/util.py", SRC_UTIL.to_owned())],
+        )
+        .present(&[("py_caller.py", "EFF101")]),
+        Step::new(
             "the project is renamed",
             vec![Action::Configure(
                 EDGE_CONFIG.replace("name = \"t\"", "name = \"u\""),

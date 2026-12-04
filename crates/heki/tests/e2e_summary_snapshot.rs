@@ -284,6 +284,71 @@ fn a_write_over_one_package_is_refused_while_it_imports_another_left_out() {
     assert_eq!(mut103(&p), vec![]);
 }
 
+#[test]
+fn a_write_over_one_package_is_refused_while_it_imports_another_by_name() {
+    let p = Project::new("snapshot_across_packages_by_name");
+    p.write("billing/__init__.py", "")
+        .write(
+            "billing/charge.py",
+            "def charge(amounts):\n    amounts.append(0)\n",
+        )
+        .write("orders/__init__.py", "")
+        .write("orders/util.py", "def f():\n    return 1\n");
+    let place = |import: &str, call: &str| {
+        format!("{import}\n\n\ndef place(items):\n    {call}.charge(items)\n")
+    };
+    let loading_billing = [
+        place(
+            "import importlib",
+            "importlib.import_module(\"billing.charge\")",
+        ),
+        place(
+            "import importlib as il",
+            "il.import_module(\"billing.charge\")",
+        ),
+        place(
+            "from importlib import import_module",
+            "import_module(\"billing.charge\")",
+        ),
+        place(
+            "import sys",
+            "__import__(\"billing.charge\") and sys.modules[\"billing.charge\"]",
+        ),
+        place(
+            "import importlib",
+            "importlib.import_module(\".charge\", \"billing\")",
+        ),
+        place(
+            "import importlib\n\nNAME = \"billing.charge\"",
+            "importlib.import_module(NAME)",
+        ),
+    ];
+    for source in &loading_billing {
+        p.write("orders/api.py", source);
+        let (code, _, stderr) = p.heki(&["snapshot", "orders", "--write"]);
+        assert_eq!(code, 2, "{source}\n{stderr}");
+        assert!(
+            stderr.contains("not written")
+                && stderr.contains("`billing.charge` (billing/charge.py)"),
+            "{source}\n{stderr}"
+        );
+        assert!(
+            !p.dir.join(".heki-summary-snapshot.json").exists(),
+            "{source}"
+        );
+    }
+    // A module of the written paths, or one outside the project, leaves nothing out. Neither
+    // does a name the code does not fix (a parameter, an f-string): it may be any module.
+    for argument in ["\"orders.util\"", "\"json\"", "name", "f\"billing.{name}\""] {
+        let source = format!(
+            "import importlib\n\n\ndef place(name):\n    return importlib.import_module({argument})\n"
+        );
+        p.write("orders/api.py", &source);
+        let (code, _, stderr) = p.heki(&["snapshot", "orders", "--write"]);
+        assert_eq!(code, 0, "{source}\n{stderr}");
+    }
+}
+
 // Windows file names cannot hold `:`, so a module named with a colon exists only on Unix.
 #[cfg(unix)]
 #[test]

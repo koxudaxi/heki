@@ -204,6 +204,8 @@ struct Analyzed {
     snapshot: bool,
     /// The files of `--touched`, when it is given.
     touched: Option<Touched>,
+    /// Whether the run analyzed every Python file of the project ([`analyzes_whole_project`]).
+    whole_project: bool,
 }
 
 impl Analyzed {
@@ -232,14 +234,18 @@ fn analyze(
         overrides,
     )?;
     let reported = overrides.is_none();
-    let judges_unmatched = reported && judges_unmatched(&sources)?;
+    let whole_project = analyzes_whole_project(&sources)?;
+    let judges_unmatched = reported && judges_unmatched(&sources, whole_project);
     // The runs that write what their analysis did keep no cache.
     let cached_run = reported && args.report_suppressed.is_none() && args.walk_steps.is_none();
     let cache = (cached_run
         .then(|| Cache::of(&args.cache, &sources.env))
         .flatten())
     .map(|cache| {
-        let command = Command::Check { judges_unmatched };
+        let command = Command::Check {
+            judges_unmatched,
+            whole_project,
+        };
         let key = Key::of(&sources, &selection, snapshot.as_ref(), &command);
         (cache, key)
     });
@@ -261,6 +267,7 @@ fn analyze(
             selection,
             snapshot: snapshot_used,
             touched,
+            whole_project,
         });
     }
     let spinner = Spinner::start(format!(
@@ -269,7 +276,14 @@ fn analyze(
     ));
     let project = sources.parse()?;
     let touched = Touched::of_run(args, paths, &project)?;
-    let indexed = Indexed::build(project, selection, snapshot, Facts::Check)?;
+    // A run that leaves files out reads the by-name imports of the import facts: the modules
+    // they load may be among the files left out ([`note_imports_left_out`]).
+    let facts = if whole_project {
+        Facts::Check
+    } else {
+        Facts::Imports
+    };
+    let indexed = Indexed::build(project, selection, snapshot, facts)?;
     let (found, hidden) = find(args, &indexed, judges_unmatched)?;
     drop(spinner);
     if let Some((cache, key)) = &cache
@@ -299,6 +313,7 @@ fn analyze(
         selection,
         snapshot: snapshot_used,
         touched,
+        whole_project,
     })
 }
 
@@ -330,7 +345,7 @@ fn find(
         .then(|| heki_rules::unmatched_entries(env, &indexed.index, &indexed.selection))
         .transpose()?;
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
-    let imports = indexed.project.import_candidates();
+    let imports = indexed.project.import_candidates(&indexed.index);
     let found = Findings {
         imports,
         diags,
@@ -344,12 +359,12 @@ fn find(
 
 /// Whether the run reports the contract entries that match nothing
 /// (`lint.unmatched-contract-entries`): always when the key is set, and by default in a run over
-/// the whole project only, since an entry naming code in a file the paths leave out would look
-/// unmatched.
-fn judges_unmatched<T, C>(project: &Project<T, C>) -> Result<bool> {
+/// the whole project only (`whole_project`), since an entry naming code in a file the paths leave
+/// out would look unmatched.
+fn judges_unmatched<T, C>(project: &Project<T, C>, whole_project: bool) -> bool {
     let configured = project.env.cfg.lint.unmatched_contract_entries;
     let reported = configured.unwrap_or_default() != UnmatchedEntries::Ignore;
-    Ok(reported && (configured.is_some() || analyzes_whole_project(project)?))
+    reported && (configured.is_some() || whole_project)
 }
 
 /// Whether `--fix` / `--diff` applies this diagnostic's fix: `safe` + `unconditional` rules
@@ -1793,7 +1808,9 @@ fn report(
     report_unmatched_entries(analyzed, &mut notices);
     report_unused_allowances(analyzed, &mut notices)?;
     report_unused_decorators(analyzed, &mut notices)?;
-    note_imports_left_out(project, &analyzed.found.imports, fmt)?;
+    if !analyzed.whole_project {
+        note_imports_left_out(project, &analyzed.found.imports, fmt)?;
+    }
     let errors: Vec<&FileError> =
         failures(Touched::errors(touched, &project.errors, fmt)).collect();
     // Suppressions and the baseline saw every report; only output folds them, among the ones
@@ -2005,7 +2022,7 @@ fn note_allowances_unjudged<T, C>(
 /// over the whole project only: a file the paths leave out may hold the report a decorator
 /// hides. Each fails the run, as an unused suppression does.
 fn report_unused_decorators(analyzed: &Analyzed, notices: &mut Notices) -> Result<()> {
-    if analyzed.found.unused_decorators.is_empty() || !analyzes_whole_project(&analyzed.project)? {
+    if analyzed.found.unused_decorators.is_empty() || !analyzed.whole_project {
         return Ok(());
     }
     let files: FxHashMap<&Path, &ProjectFile<_>> = (analyzed.project.files.iter())
@@ -2128,7 +2145,7 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
             let problems = failure::of_unanalyzed(&project.errors);
             return finish(OutputFormat::Full, &problems, ExitCode::from(2));
         }
-        let imports = project.import_candidates();
+        let imports = project.import_candidates(&index);
         let (left_out, complete) =
             imports_left_out(&project, recommend::MAX_CENSUS_ENTRIES, &imports)?;
         if !complete {

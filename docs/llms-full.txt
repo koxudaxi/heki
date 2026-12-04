@@ -1445,7 +1445,8 @@ records of the modules it analyzes, so a function removed from one of them loses
 keeps every other record as it is. A module deleted from those directories keeps its records
 until a write over the whole project (`heki snapshot --write` from the root, or with a file
 argument, which names its project), which rebuilds the file from the code alone. When the
-analyzed files import project modules the directories leave out, the run exits with code 2 and
+analyzed files import project modules the directories leave out (with an import statement, or
+with `importlib.import_module` or `__import__` and a constant name), the run exits with code 2 and
 writes nothing: without their code the records would miss the effects reached through them. Name
 those directories too, or write from the root.
 
@@ -6748,8 +6749,10 @@ are relative to the project root.
 - Without `src`, heki detects the source roots as ty does: `src`, the directory named after the
   project (`project.name` of the `pyproject.toml`, else the root's own name) when it holds a
   directory of the same name (`acme/acme/`), and `python` (the maturin layout), each when it is
-  a directory and not a package (no `__init__.py`). A source root that is a package is imported
-  by its own name (`src.helpers`).
+  a directory, not a package (no `__init__.py`), and holds a `.py` or `.pyi` file below it. A
+  `src/` that holds only other sources (the Rust crate of a mixed project whose Python package
+  sits at the root) is no source root. A source root that is a package is imported by its own
+  name (`src.helpers`).
 - Without `src`, heki also detects the members of the project's uv, Hatch, and PDM workspaces
   (see [Workspaces and monorepos](https://heki.koxudaxi.dev/configuration/#workspaces-and-monorepos)).
 - Other layouts need `src`: a subdirectory application whose directories are imported as
