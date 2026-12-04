@@ -6475,10 +6475,11 @@ impl ProjectDecls {
     /// ([`Self::stores_any_attr`]). The module's stores into an attribute the class annotates
     /// with more than a bare container class (a field, `tuple[str, ...]`) are left to the
     /// annotation ([`ClassDecl::attr_stores`]), so such an attribute is no constant. Reading it
-    /// runs no hook ([`Self::attr_read`]), and an instance of a protocol is one of its structural
-    /// implementations, which define the name themselves. A list or another container code may
-    /// change in place is none: it may grow through any alias (`holder.rows.append(x)`), which
-    /// the declarations do not follow.
+    /// runs no hook ([`Self::attr_read`]), also none code binds after the class body
+    /// (`Store.__getattribute__ = redirect`, [`Self::bound_after_body`]), and an instance of a
+    /// protocol is one of its structural implementations, which define the name themselves. A
+    /// list or another container code may change in place is none: it may grow through any
+    /// alias (`holder.rows.append(x)`), which the declarations do not follow.
     pub fn class_constant_display(
         &self,
         class: &str,
@@ -6489,6 +6490,7 @@ impl ProjectDecls {
         if self.attr_stored_untyped(attr)
             || self.protocol(&class).is_some()
             || self.attr_read(&class, attr).runs_hook(false)
+            || self.bound_after_body(&self.value_classes(&class), "__getattribute__", asker)
         {
             return None;
         }

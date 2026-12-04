@@ -757,6 +757,51 @@ fn class_constants_under_a_base_outside_the_project_stay_data_sized() {
     );
 }
 
+const CLASS_CONSTANTS_HOOKED: &str = r#"import httpx
+
+
+class Store:
+    TABLES = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+
+
+class Plain:
+    TABLES = ("x", "y")
+
+    def sync(self):
+        for t in self.TABLES:
+            httpx.Client()
+
+
+class Hooked(Plain):
+    pass
+
+
+def redirect(self, name):
+    return object.__getattribute__(self, name)
+
+
+Store.__getattribute__ = redirect
+setattr(Hooked, "__getattribute__", redirect)
+"#;
+
+#[test]
+fn class_constants_behind_a_hook_bound_after_the_body_stay_data_sized() {
+    // Reported: `__getattribute__` bound on the class or on a subclass after its body may
+    // answer the read with anything.
+    let p = Project::new("sizes_class_constants_hooked");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/store.py", CLASS_CONSTANTS_HOOKED);
+    assert_both_versions(
+        &p,
+        "EFF102",
+        &[("pkg/store.py:9", "EFF102"), ("pkg/store.py:17", "EFF102")],
+    );
+}
+
 const SHARED_ITERABLES: &str = r#"import sqlite3
 
 from pkg.defs import STATUS_ORDER
