@@ -1283,9 +1283,55 @@ impl Unparsed {
     }
 }
 
-/// Whether `heki baseline upgrade` may rewrite `baseline`, recorded at `path`, from the run over
-/// `project`: an older heki wrote it, or it does not say, the paths of the run cover every
-/// entry ([`Project::covers_entry`]), and no entry waits for a file that does not parse
+/// The refusal of an upgrade that would stamp this release on entries it does not judge: the
+/// first [`recommend::MAX_EXAMPLES`] of `entries` are named, and `cause` says what leaves them
+/// out.
+fn leaves_out(path: &Path, entries: &[&BaselineKey], cause: &str, help: &str) -> Problem {
+    let mut named: Vec<String> = (entries.iter().take(recommend::MAX_EXAMPLES))
+        .map(|key| key.to_string())
+        .collect();
+    if entries.len() > recommend::MAX_EXAMPLES {
+        named.push("...".to_owned());
+    }
+    Problem::new(format!(
+        "baseline `{}` has {} entry(ies) {cause}: {}",
+        shown_text(path),
+        entries.len(),
+        named.join("; ")
+    ))
+    .help(help)
+    .docs(Docs::Baselines)
+}
+
+/// The entries of `baseline` that a command line which narrows the rules keeps this run from
+/// judging: the configuration alone (no `--select`, `--ignore`, `--no-heuristic` or
+/// `--no-preview`) runs their rule on all their files, and `run` does not. The upgrade would
+/// remove them as matching no report. An entry the configuration itself turns off (`select`,
+/// `per-file-ignores`, `lint.heuristic`) and one of a rule heki does not have are judged by no
+/// run: they go as before.
+fn narrowed_out<'b, T, C>(
+    baseline: &'b RatchetBaseline,
+    project: &Project<T, C>,
+    run: RulesRun<'_>,
+) -> Result<Vec<&'b BaselineKey>> {
+    let configured = selection(&Selectors::default(), project)?;
+    let configured = RulesRun {
+        selection: &configured,
+        snapshot: run.snapshot || project.env.root.join(SNAPSHOT_FILE).exists(),
+        lint: run.lint,
+    };
+    Ok((baseline.counts.keys())
+        .filter(|key| {
+            let files = project.entry_files(key).0;
+            configured.runs_entry_rule(key, &files) && !run.runs_entry_rule(key, &files)
+        })
+        .collect())
+}
+
+/// Whether `heki baseline upgrade` may rewrite `baseline`, recorded at `path`, from the run
+/// `run` over `project`: an older heki wrote it, or it does not say, the paths of the run cover
+/// every entry ([`Project::covers_entry`]), the run runs the rule of every entry that the
+/// configuration runs ([`narrowed_out`]), and no entry waits for a file that does not parse
 /// (`unparsed`). The upgraded file names this heki as the writer of every entry, so it holds no
 /// entry the run did not see. A project that checks part of its tree upgrades its baseline over
 /// that part.
@@ -1294,6 +1340,7 @@ fn upgradable<T, C>(
     baseline: &RatchetBaseline,
     project: &Project<T, C>,
     unparsed: &Unparsed,
+    run: RulesRun<'_>,
 ) -> Result<()> {
     if let Some(writer) = baseline.written_by.filter(|_| !baseline.upgradable()) {
         return Err(Problem::new(format!(
@@ -1308,20 +1355,22 @@ fn upgradable<T, C>(
     let covered = project.covers_entry();
     let left_out: Vec<&BaselineKey> = (baseline.counts.keys()).filter(|k| !covered(k)).collect();
     if !left_out.is_empty() {
-        let mut entries: Vec<String> = (left_out.iter().take(recommend::MAX_EXAMPLES))
-            .map(|key| key.to_string())
-            .collect();
-        if left_out.len() > recommend::MAX_EXAMPLES {
-            entries.push("...".to_owned());
-        }
-        return Err(Problem::new(format!(
-            "baseline `{}` has {} entry(ies) the paths of this run leave out: {}",
-            shown_text(path),
-            left_out.len(),
-            entries.join("; ")
-        ))
-        .help("`heki baseline upgrade` rewrites every entry: give it the paths the baseline was recorded over, or none for the whole project")
-        .docs(Docs::Baselines)
+        return Err(leaves_out(
+            path,
+            &left_out,
+            "the paths of this run leave out",
+            "`heki baseline upgrade` rewrites every entry: give it the paths the baseline was recorded over, or none for the whole project",
+        )
+        .into());
+    }
+    let narrowed = narrowed_out(baseline, project, run)?;
+    if !narrowed.is_empty() {
+        return Err(leaves_out(
+            path,
+            &narrowed,
+            "of rules this run leaves out",
+            "`heki baseline upgrade` rewrites every entry: run it with the rules the configuration runs, without a `--select`, `--ignore`, `--no-heuristic` or `--no-preview` that leaves out the rule of an entry",
+        )
         .into());
     }
     let waiting: BTreeSet<&str> = (baseline.counts.keys())
@@ -1543,7 +1592,7 @@ fn report(
     let unparsed = Unparsed::of(project, &key_path);
     let upgrade = match (&baseline_path, &recorded) {
         (Some(bp), Some(recorded)) if args.upgrade_baseline => {
-            upgradable(bp, recorded, project, &unparsed)?;
+            upgradable(bp, recorded, project, &unparsed, analyzed.rules_run())?;
             // A report withheld because `lint.heuristic` is off still matches its entry.
             let reports: Vec<Diagnostic> = (diags.iter().chain(&analyzed.found.withheld))
                 .cloned()

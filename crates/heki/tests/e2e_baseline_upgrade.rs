@@ -595,6 +595,207 @@ fn an_upgrade_over_paths_that_cover_every_entry_runs() {
     );
 }
 
+/// A project whose baseline `base.toml` (written before version 6) holds `entries`, with `lint`
+/// under `[tool.heki.lint]`. `a.py` has an `EFF101` report in `handler`.
+fn ruled(name: &str, lint: &str, entries: &[String]) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n\
+             [tool.heki.lint]\n{lint}\n"
+        ),
+    )
+    .write(
+        "a.py",
+        "import time\n\n\nasync def handler() -> None:\n    time.sleep(1)\n",
+    )
+    .write("b.py", "")
+    .write("base.toml", &baseline("version = 5", entries));
+    p
+}
+
+/// The entry of `rule` for `time.sleep` in `qualname` of `file`.
+fn sleeping(rule: &str, file: &str, qualname: &str) -> String {
+    format!(
+        "  {{ rule_code = \"{rule}\", path = \"{file}\", qualname = \"{qualname}\", \
+         target = \"time.sleep\" }},\n"
+    )
+}
+
+/// A `--select` or `--ignore` that leaves out a rule the configuration runs would remove the
+/// entries of that rule as matching no report: the upgrade is refused, naming them. A selection
+/// that leaves out nothing the configuration runs, or widens it, upgrades.
+#[test]
+fn an_upgrade_is_refused_where_the_selection_leaves_out_rules_the_configuration_runs() {
+    let entries = [
+        sleeping("EFF101", "a.py", "handler"),
+        sleeping("EFF102", "a.py", "f"),
+    ];
+    let p = ruled("up_select", "select = [\"EFF101\", \"EFF102\"]", &entries);
+    let file = p.read("base.toml");
+    let refused = "baseline `base.toml` has 1 entry(ies) of rules this run leaves out: \
+                   a.py::f EFF102 `time.sleep`\n";
+    for args in [
+        &["--select", "EFF101"][..],
+        &["--ignore", "EFF102"],
+        &["--select", "EFF101", "--ignore", "EFF102"],
+    ] {
+        let (code, stdout, stderr) = upgrade(&p, args);
+        assert_eq!(code, 2, "{args:?}: {stdout}{stderr}");
+        assert!(stderr.contains(refused), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("without a `--select`, `--ignore`"),
+            "{stderr}"
+        );
+        assert_eq!(p.read("base.toml"), file, "{args:?}");
+    }
+    for args in [
+        &[][..],
+        &["--select", "EFF101,EFF102"],
+        &["--select", "EFF101,EFF102,MUT204"],
+        &["--extend-select", "MUT204"],
+    ] {
+        p.write("base.toml", &file);
+        let (code, stdout, stderr) = upgrade(&p, args);
+        assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+        assert!(
+            stderr.contains("removed, matched no report: EFF102 1"),
+            "{args:?}: {stderr}"
+        );
+    }
+
+    // The message names the first three entries, over every file the run reads.
+    let many: Vec<String> = (0..4)
+        .map(|i| sleeping("EFF102", "a.py", &format!("f{i}")))
+        .collect();
+    p.write("base.toml", &baseline("version = 5", &many));
+    let (code, stdout, stderr) = upgrade(&p, &["--select", "EFF101"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "has 4 entry(ies) of rules this run leaves out: a.py::f0 EFF102 `time.sleep`; \
+             a.py::f1 EFF102 `time.sleep`; a.py::f2 EFF102 `time.sleep`; ...\n"
+        ),
+        "{stderr}"
+    );
+}
+
+/// A group entry is refused where `--select` leaves its rule out. A rule the configuration turns
+/// off for one module of the group never judged the entry as a whole, and it goes as before.
+#[test]
+fn an_import_cycle_group_entry_is_refused_where_the_selection_leaves_out_its_rule() {
+    let group = "  { rule_code = \"IMP101\", target = \"a, b\", heuristic = 1 },\n".to_owned();
+    let entries = [sleeping("EFF101", "a.py", "handler"), group];
+    let p = ruled(
+        "up_select_group",
+        "select = [\"EFF101\", \"IMP101\"]\nheuristic = true",
+        &entries,
+    );
+    p.write(
+        "a.py",
+        "import time\nimport b\n\n\nasync def handler() -> None:\n    time.sleep(1)\n",
+    )
+    .write("b.py", "import a\n");
+    let file = p.read("base.toml");
+    let (code, stdout, stderr) = upgrade(&p, &["--select", "EFF101"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("has 1 entry(ies) of rules this run leaves out: IMP101 `a, b`"),
+        "{stderr}"
+    );
+    assert_eq!(p.read("base.toml"), file);
+    let (code, stdout, stderr) = upgrade(&p, &["--select", "EFF101,IMP101"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+
+    // The configuration turns the rule off in one module of the group: it never ran there as a
+    // whole, and the entry goes as it does without the option.
+    let p = ruled(
+        "up_select_group_ignored",
+        "select = [\"EFF101\", \"IMP101\"]\nheuristic = true\n\
+         per-file-ignores = { \"b.py\" = [\"IMP101\"] }",
+        &entries,
+    );
+    p.write("b.py", "import a\n");
+    for args in [&[][..], &["--select", "EFF101"]] {
+        p.write("base.toml", &file);
+        let (code, stdout, stderr) = upgrade(&p, args);
+        assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+        assert!(
+            stderr.contains("removed, matched no report: IMP101 1"),
+            "{stderr}"
+        );
+    }
+}
+
+/// What the configuration itself runs no rule for goes whatever the command line says: the rules
+/// `select` leaves out, a file `per-file-ignores` turns a rule off in, and a rule heki does not
+/// have.
+#[test]
+fn entries_the_configuration_turns_off_or_that_name_no_rule_go_as_before() {
+    let entries = [
+        sleeping("EFF101", "a.py", "handler"),
+        sleeping("EFF102", "b.py", "f"),
+        sleeping("EFF103", "a.py", "f"),
+        sleeping("GONE101", "a.py", "f"),
+    ];
+    let p = ruled(
+        "up_select_off",
+        "select = [\"EFF101\", \"EFF102\"]\nper-file-ignores = { \"b.py\" = [\"EFF102\"] }",
+        &entries,
+    );
+    let file = p.read("base.toml");
+    for args in [&[][..], &["--select", "EFF101"], &["--ignore", "EFF102"]] {
+        p.write("base.toml", &file);
+        let (code, stdout, stderr) = upgrade(&p, args);
+        assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+        assert!(
+            stderr.contains("removed, matched no report: EFF102 1, EFF103 1, GONE101 1"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+/// `--no-heuristic` over `lint.heuristic = true` leaves the heuristic rules out as `--select`
+/// leaves rules out: the entry of a heuristic rule is refused, and one of an exact rule is not.
+#[test]
+fn an_upgrade_is_refused_where_no_heuristic_leaves_out_the_rules_the_configuration_runs() {
+    let entries = [
+        sleeping("EFF101", "a.py", "handler"),
+        sleeping("OPT112", "a.py", "f"),
+    ];
+    let p = ruled("up_no_heuristic", "heuristic = true", &entries);
+    let file = p.read("base.toml");
+    let (code, stdout, stderr) = upgrade(&p, &["--no-heuristic"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "has 1 entry(ies) of rules this run leaves out: a.py::f OPT112 `time.sleep`\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`--no-heuristic` or `--no-preview`"),
+        "{stderr}"
+    );
+    assert_eq!(p.read("base.toml"), file);
+    let (code, stdout, stderr) = upgrade(&p, &[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("removed, matched no report: OPT112 1"),
+        "{stderr}"
+    );
+
+    // The configuration leaves the heuristic rules off: nothing to leave out.
+    let p = ruled("up_no_heuristic_off", "heuristic = false", &entries);
+    let (code, stdout, stderr) = upgrade(&p, &["--no-heuristic"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("removed, matched no report: OPT112 1"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn an_upgrade_is_refused_while_a_file_with_entries_does_not_parse() {
     let p = project("up_unparsed", "def f(:\n", "");

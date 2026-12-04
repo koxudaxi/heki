@@ -380,7 +380,8 @@ enum BaselineCommand {
     /// Right after upgrading heki, on unchanged code: give each entry the key the new release gives
     /// its reports, record the release's other new reports in a group `heki-<version>`, and remove
     /// the entries that match nothing. Runs only on a baseline an older heki wrote (or one
-    /// that does not say), over paths that cover every entry.
+    /// that does not say), over paths that cover every entry, with the rules of every entry that
+    /// the configuration runs.
     Upgrade(Box<BaselineUpgradeArgs>),
     /// Count what the baseline allows per rule and per contract, exact and heuristic sites apart,
     /// from the file alone (no analysis).
