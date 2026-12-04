@@ -34,8 +34,9 @@ first line of the file:
 ```
 
 `heki check --output-format-json-schema config-1` prints the schema of the heki you run. A key
-without a `default` has none: heki derives the value from the project (`target-version`, `src`),
-or the key does nothing until it is set (`message`).
+without a `default` has no schema default. heki derives the value from the project
+(`target-version`, `src`), applies built-in behavior when the key is omitted (`exclude` keeps the
+built-in exclusions), or the key does nothing until it is set (`message`).
 
 ## Where heki finds the configuration
 

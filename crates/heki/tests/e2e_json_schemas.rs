@@ -439,6 +439,12 @@ fn the_configuration_schema_names_the_default_of_every_key() {
     );
     let imports = &schema["properties"]["import-boundaries"]["items"]["properties"];
     assert_eq!(imports["reach"]["default"], json!("statement"));
+    let cycle_edges = &schema["properties"]["imports"]["properties"]["cycle-edges"];
+    assert_eq!(cycle_edges["default"], json!(["body"]));
+    assert_eq!(
+        cycle_edges["items"]["enum"],
+        json!(["body", "lazy", "function", "type-checking"])
+    );
     assert_eq!(
         schema["properties"]["call-owners-defaults"]["properties"]["subclasses"]["default"],
         json!(true)
@@ -463,10 +469,10 @@ fn the_configuration_schema_accepts_what_heki_reads_and_rejects_what_it_refuses(
     ];
     let p = heki_toml_project("schema_config", CONFIGURATION, &files);
     assert_valid(&schema, &baseline_json(CONFIGURATION));
-    assert_ne!(
-        p.heki(&["check"]).0,
-        2,
-        "the reader refuses the configuration"
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert!(
+        matches!(code, 0 | 1),
+        "heki check exits {code} on a configuration the schema accepts: {stderr}"
     );
 
     let refused = [
@@ -476,7 +482,25 @@ fn the_configuration_schema_accepts_what_heki_reads_and_rejects_what_it_refuses(
             "a word the key does not take",
         ),
         ("[lint]\nselect = \"EFF\"\n", "a string for a list"),
+        (
+            "[imports]\ncycle-edges = [\"bogus\"]\n",
+            "a timing class that does not exist",
+        ),
+        (
+            "target-version = \"py399\"\n",
+            "a version heki does not check",
+        ),
     ];
+    for config in [
+        "target-version = \"3.12\"\n",
+        "[imports]\ncycle-edges = []\n",
+        "[imports]\ncycle-edges = [\"function\", \"type-checking\"]\n",
+    ] {
+        let p = heki_toml_project("schema_config_spelling", config, &files);
+        assert_valid(&schema, &baseline_json(config));
+        let (code, _, stderr) = p.heki(&["check"]);
+        assert!(matches!(code, 0 | 1), "exit {code} on `{config}`: {stderr}");
+    }
     for (config, what) in refused {
         let p = heki_toml_project("schema_config_refused", config, &files);
         assert!(

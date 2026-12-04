@@ -627,7 +627,7 @@
           },
           "lambda-parameters": {
             "default": [],
-            "description": "The classes of the parameters of the lambdas the lambda scopes select, by position: a\nclass or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,\nany class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position\nas it is.",
+            "description": "The classes of the parameters of the lambdas the lambda scopes select, by position: a\nclass or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,\nany class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position\nas it is. A defaults table gives it only to a table whose effective `scopes` hold a lambda\nor call-argument scope.",
             "items": {
               "type": "string"
             },
@@ -733,7 +733,7 @@
     },
     "effect-boundaries-defaults": {
       "additionalProperties": false,
-      "description": "The value of a key that a table of `effect-boundaries` leaves out. `name`, `targets`, `source`, `entry-sources` identify or locate one contract, so a defaults table does not take them.",
+      "description": "The value of a key that a table of `effect-boundaries` leaves out. `name`, `targets`, `source`, `entry-sources` identify or locate one contract, so a defaults table does not take them. `lambda-parameters` applies only to a table whose effective `scopes` (its own, else the defaults table's) hold a lambda or call-argument scope, the only scopes that take it.",
       "properties": {
         "allow-reads": {
           "default": [],
@@ -857,7 +857,7 @@
         },
         "lambda-parameters": {
           "default": [],
-          "description": "The classes of the parameters of the lambdas the lambda scopes select, by position: a\nclass or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,\nany class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position\nas it is.",
+          "description": "The classes of the parameters of the lambdas the lambda scopes select, by position: a\nclass or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,\nany class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position\nas it is. A defaults table gives it only to a table whose effective `scopes` hold a lambda\nor call-argument scope.",
           "items": {
             "type": "string"
           },
@@ -1369,8 +1369,17 @@
       "description": "`[tool.heki.imports]`: which imports the import rules count, and which distributions\nprovide the modules they import.",
       "properties": {
         "cycle-edges": {
-          "description": "The timing classes of the imports `IMP101` follows (`\"body\"`, `\"lazy\"`, `\"function\"`,\n`\"type-checking\"`); unset: `[\"body\"]`, the imports that run while a module loads.",
+          "default": [
+            "body"
+          ],
+          "description": "The timing classes of the imports `IMP101` follows (`\"body\"`, `\"lazy\"`, `\"function\"`,\n`\"type-checking\"`); unset: `[\"body\"]`, the imports that run while a module loads. An empty\nlist follows none.",
           "items": {
+            "enum": [
+              "body",
+              "lazy",
+              "function",
+              "type-checking"
+            ],
             "type": "string"
           },
           "type": "array"
@@ -2458,6 +2467,8 @@
       "type": "array"
     },
     "target-version": {
+      "description": "The Python version heki checks for, `py312` or `3.12`, from 3.11 to 3.15. Unset: the\noldest supported version `project.requires-python` allows, else 3.12.",
+      "pattern": "^(py311|3\\.11|py312|3\\.12|py313|3\\.13|py314|3\\.14|py315|3\\.15)$",
       "type": "string"
     },
     "write-owners": {

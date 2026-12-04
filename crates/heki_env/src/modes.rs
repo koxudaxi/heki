@@ -1,6 +1,7 @@
 //! The words the contract keys that take one of a few take. The first word of each table is the
 //! default: a contract that leaves the key out gets it. The check reads each key through its
 //! table, and the configuration's JSON Schema lists the same words as `enum` with that default.
+//! The other keys with a fixed set of words or a fixed default state them here too.
 
 /// `unresolved`: whether writes, reads, or calls heki cannot tie to a class are reported.
 pub const UNRESOLVED: &[&str] = &["ignore", "report"];
@@ -38,3 +39,11 @@ pub const TYPE_CHECKING: &[&str] = &["ignore", "report"];
 
 /// `module-reads`: whether a read of a loaded module counts as an import.
 pub const MODULE_READS: &[&str] = &["ignore", "report"];
+
+/// `imports.cycle-edges`: when an import runs, the classes `IMP101` follows. The names of
+/// `heki_effect::imports::Timing`.
+pub const TIMING: [&str; 4] = ["body", "lazy", "function", "type-checking"];
+
+/// `imports.cycle-edges` left out: the imports that run while a module loads. An explicit empty
+/// list follows none.
+pub const CYCLE_EDGES: [&str; 1] = [TIMING[0]];

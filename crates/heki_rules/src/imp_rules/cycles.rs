@@ -9,7 +9,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::ProjectIndex;
 use heki_effect::imports::{CycleGroup, ImportGraph, ImportSite, ModuleRef, Timing};
 use heki_effect::resolver::ProjectDecls;
-use heki_env::HekiConfig;
+use heki_env::{HekiConfig, modes};
 use heki_ir::walk::Answer;
 use std::cell::OnceCell;
 use std::path::PathBuf;
@@ -17,17 +17,17 @@ use std::path::PathBuf;
 /// The timing classes of the imports `IMP101` follows (`imports.cycle-edges`): by default the
 /// imports that run while a module loads.
 fn cycle_edges(config: &HekiConfig) -> Result<Vec<Timing>, RuleConfigError> {
-    let Some(names) = &config.imports.cycle_edges else {
-        return Ok(vec![Timing::Body]);
-    };
-    (names.iter())
+    let given =
+        (config.imports.cycle_edges.as_deref()).map(|names| names.iter().map(String::as_str));
+    let names: Vec<&str> = given.map_or_else(|| modes::CYCLE_EDGES.to_vec(), Iterator::collect);
+    (names.into_iter())
         .map(|name| {
             (Timing::ALL.into_iter())
                 .find(|t| t.as_str() == name)
                 .ok_or_else(|| RuleConfigError::UnknownValue {
                     table: "imports",
                     key: "cycle-edges",
-                    value: name.clone(),
+                    value: name.to_owned(),
                     expected: "`body`, `lazy`, `function`, or `type-checking`",
                     values: &Timing::NAMES,
                 })

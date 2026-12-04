@@ -9,6 +9,7 @@
 
 use crate::HekiConfig;
 use crate::SCHEMA_SITE;
+use crate::defaults::LAMBDA_PARAMETERS;
 use crate::defaults::NOT_DEFAULTED;
 use crate::defaults::SUFFIX;
 use schemars::generate::SchemaSettings;
@@ -35,6 +36,7 @@ pub fn config_schema(name: &str, title: &str) -> Value {
     schema.insert("title".to_owned(), title.into());
     let mut value = schema.to_value();
     describe_defaults_tables(&mut value);
+    drop_items_default(&mut value);
     value
 }
 
@@ -86,6 +88,25 @@ fn default_to_first_word(schema: &mut Schema) {
     }
 }
 
+/// The words the items of a list take do not make a default: the default of the key is its list.
+fn drop_items_default(schema: &mut Value) {
+    let Some(keywords) = schema.as_object_mut() else {
+        return;
+    };
+    if let Some(items) = keywords.get_mut("items").and_then(Value::as_object_mut) {
+        items.remove("default");
+    }
+    for (keyword, inner) in keywords {
+        match (keyword.as_str(), inner) {
+            ("properties", Value::Object(properties)) => {
+                properties.values_mut().for_each(drop_items_default);
+            }
+            (_, Value::Array(branches)) => branches.iter_mut().for_each(drop_items_default),
+            (_, inner) => drop_items_default(inner),
+        }
+    }
+}
+
 /// A `<contract>-defaults` table does not take the keys that name one contract.
 fn describe_defaults_tables(schema: &mut Value) {
     for (name, table) in schema["properties"].as_object_mut().into_iter().flatten() {
@@ -95,9 +116,16 @@ fn describe_defaults_tables(schema: &mut Value) {
         let defaulted = |key: &String, _: &mut Value| !NOT_DEFAULTED.contains(&key.as_str());
         (table["properties"].as_object_mut().into_iter()).for_each(|keys| keys.retain(defaulted));
         let unnamed = NOT_DEFAULTED.map(|key| format!("`{key}`")).join(", ");
+        let conditional = table["properties"].get(LAMBDA_PARAMETERS).map_or_else(String::new, |_| {
+            format!(
+                " `{LAMBDA_PARAMETERS}` applies only to a table whose effective `scopes` (its own, \
+                 else the defaults table's) hold a lambda or call-argument scope, the only scopes \
+                 that take it."
+            )
+        });
         table["description"] = format!(
             "The value of a key that a table of `{contract}` leaves out. {unnamed} identify or \
-             locate one contract, so a defaults table does not take them."
+             locate one contract, so a defaults table does not take them.{conditional}"
         )
         .into();
     }
@@ -123,7 +151,6 @@ mod tests {
         "message",
         "source",
         "importers",
-        "cycle-edges",
         "python",
         "reason",
         "effects",

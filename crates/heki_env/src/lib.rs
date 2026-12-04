@@ -71,14 +71,20 @@ impl PythonVersion {
     ];
 
     pub fn parse_tag(tag: &str) -> Option<Self> {
-        match tag {
-            "py311" | "3.11" => Some(Self::PY311),
-            "py312" | "3.12" => Some(Self::PY312),
-            "py313" | "3.13" => Some(Self::PY313),
-            "py314" | "3.14" => Some(Self::PY314),
-            "py315" | "3.15" => Some(Self::PY315),
-            _ => None,
-        }
+        Self::SUPPORTED
+            .into_iter()
+            .find(|version| version.spellings().iter().any(|spelling| spelling == tag))
+    }
+
+    /// The two spellings `target-version` reads for the version: `py312` and `3.12`.
+    fn spellings(self) -> [String; 2] {
+        [self.tag(), format!("{}.{}", self.major, self.minor)]
+    }
+
+    /// The regular expression of every spelling [`Self::parse_tag`] reads.
+    pub fn tag_pattern() -> String {
+        let spellings = Self::SUPPORTED.map(|version| version.spellings().join("|"));
+        format!("^({})$", spellings.join("|").replace('.', "\\."))
     }
 
     /// The `target-version` spelling of the version (`py312`), which [`Self::parse_tag`] reads.
@@ -776,7 +782,9 @@ pub struct ImportBoundaryRule {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ImportsConfig {
     /// The timing classes of the imports `IMP101` follows (`"body"`, `"lazy"`, `"function"`,
-    /// `"type-checking"`); unset: `["body"]`, the imports that run while a module loads.
+    /// `"type-checking"`); unset: `["body"]`, the imports that run while a module loads. An empty
+    /// list follows none.
+    #[schemars(extend("default" = modes::CYCLE_EDGES, "items" = {"type": "string", "enum": modes::TIMING}))]
     pub cycle_edges: Option<Vec<String>>,
     /// The distributions that may provide a module outside the project, by the module (it and
     /// the modules below it): `IMP301` and `IMP302` take them instead of the catalog's and of
@@ -910,7 +918,8 @@ pub struct EffectBoundaryRule {
     /// The classes of the parameters of the lambdas the lambda scopes select, by position: a
     /// class or protocol as their module names it or by its full dotted name, or `MODULE.GLOB`,
     /// any class of `MODULE` whose name the glob matches; `_` or an empty entry leaves a position
-    /// as it is.
+    /// as it is. A defaults table gives it only to a table whose effective `scopes` hold a lambda
+    /// or call-argument scope.
     pub lambda_parameters: Vec<String>,
     /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `writes-targets`,
@@ -1186,6 +1195,9 @@ pub fn contract_label(table: &str, index: usize, name: &str) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct HekiConfig {
+    /// The Python version heki checks for, `py312` or `3.12`, from 3.11 to 3.15. Unset: the
+    /// oldest supported version `project.requires-python` allows, else 3.12.
+    #[schemars(extend("pattern" = PythonVersion::tag_pattern()))]
     pub target_version: Option<String>,
     /// A PEP 440 specifier the running heki must satisfy (`>=0.2.6`). An older heki
     /// refuses the file before it reads any other key.

@@ -127,7 +127,7 @@ enum JsonSchemaTarget {
     /// What a failed command writes to stdout with `--output-format json`.
     #[value(name = "error-1")]
     Error1,
-    /// The configuration, `heki.toml` or `[tool.heki]`, with the default of every key.
+    /// The configuration, `heki.toml` or `[tool.heki]`: its keys, and the default of each key that has a fixed one.
     #[value(name = "config-1")]
     Config1,
 }

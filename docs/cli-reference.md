@@ -211,7 +211,7 @@ Options:
           - rule-1:              The output of `heki rule --output-format json`
           - assumptions-1:       The output of `heki assumptions --json`
           - error-1:             What a failed command writes to stdout with `--output-format json`
-          - config-1:            The configuration, `heki.toml` or `[tool.heki]`, with the default of every key
+          - config-1:            The configuration, `heki.toml` or `[tool.heki]`: its keys, and the default of each key that has a fixed one
 
   -h, --help
           Print help (see a summary with '-h')

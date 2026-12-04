@@ -6493,8 +6493,9 @@ first line of the file:
 ```
 
 `heki check --output-format-json-schema config-1` prints the schema of the heki you run. A key
-without a `default` has none: heki derives the value from the project (`target-version`, `src`),
-or the key does nothing until it is set (`message`).
+without a `default` has no schema default. heki derives the value from the project
+(`target-version`, `src`), applies built-in behavior when the key is omitted (`exclude` keeps the
+built-in exclusions), or the key does nothing until it is set (`message`).
 
 ## Where heki finds the configuration
 
@@ -7511,7 +7512,7 @@ Options:
           - rule-1:              The output of `heki rule --output-format json`
           - assumptions-1:       The output of `heki assumptions --json`
           - error-1:             What a failed command writes to stdout with `--output-format json`
-          - config-1:            The configuration, `heki.toml` or `[tool.heki]`, with the default of every key
+          - config-1:            The configuration, `heki.toml` or `[tool.heki]`: its keys, and the default of each key that has a fixed one
 
   -h, --help
           Print help (see a summary with '-h')
