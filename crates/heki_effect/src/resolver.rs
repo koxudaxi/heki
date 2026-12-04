@@ -14018,9 +14018,45 @@ pub enum Val {
     /// `super()` inside a method of class `fqn`.
     Super(String),
     /// An instance of one of the classes of a [`Ty::Union`] (sorted).
-    Union(Vec<String>),
+    Union(UnionMembers),
     /// One of several named objects ([`Ty::OneOf`]).
     OneOf(Arc<[String]>),
+}
+
+/// The members of a [`Val::Union`]: it reads as their classes (sorted), and keeps the classes
+/// each member rules out ([`crate::types::Obj::excluded`]), which a call on a protocol member
+/// honours as on a lone instance of the protocol ([`TypeCtx::dispatch_classes`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnionMembers {
+    classes: Vec<String>,
+    /// What each class rules out, by position. `None` when no member rules out a class.
+    excluded: Option<Box<[Excluded]>>,
+}
+
+impl UnionMembers {
+    /// Each class with the classes it rules out.
+    pub(crate) fn with_excluded(&self) -> impl Iterator<Item = (&String, &Excluded)> {
+        let excluded = |i: usize| self.excluded.as_ref().map_or(Excluded::NONE, |e| &e[i]);
+        (self.classes.iter().enumerate()).map(move |(i, class)| (class, excluded(i)))
+    }
+}
+
+/// Members ruling out no class.
+impl From<Vec<String>> for UnionMembers {
+    fn from(classes: Vec<String>) -> Self {
+        UnionMembers {
+            classes,
+            excluded: None,
+        }
+    }
+}
+
+impl std::ops::Deref for UnionMembers {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.classes
+    }
 }
 
 /// The classes an instance ([`Val::Inst`]) may be an instance of.
@@ -14113,22 +14149,35 @@ impl Val {
     }
 
     /// Whether the value is an instance of one of the classes of `other`, which is an instance
-    /// too, and of none of the subclasses `other` rules out: `other` covers it.
+    /// too, and of none of the subclasses `other` rules out for that class (a union member by
+    /// member): `other` covers it.
     pub(crate) fn within(&self, other: &Val) -> bool {
-        let (own, all) = (Val::instance_classes(self), Val::instance_classes(other));
-        // An exact instance is of no subclass.
-        let rules_out = |c: &String| !matches!(self, Val::Inst(_, InstReach::Subclasses(ours)) if !ours.ruled_out().contains(c));
-        !own.is_empty()
-            && own.iter().all(|c| all.contains(c))
-            && other.excluded().iter().all(rules_out)
+        let mut own = self.instance_members().peekable();
+        own.peek().is_some()
+            && own.all(|(class, ours, exact)| {
+                // An exact instance is of no subclass.
+                other.instance_members().any(|(c, theirs, _)| {
+                    c == class
+                        && (exact
+                            || (theirs.ruled_out().iter()).all(|x| ours.ruled_out().contains(x)))
+                })
+            })
     }
 
-    /// The subclasses an instance is known not to be an instance of ([`Excluded`]).
-    fn excluded(&self) -> &[String] {
-        match self {
-            Val::Inst(_, InstReach::Subclasses(excluded)) => excluded.ruled_out(),
-            _ => &[],
-        }
+    /// Each class the value may be an instance of, with the subclasses it rules out
+    /// ([`Excluded`]), and whether it is of exactly that class.
+    fn instance_members(&self) -> impl Iterator<Item = (&String, &Excluded, bool)> {
+        let one = match self {
+            Val::Inst(c, InstReach::Subclasses(excluded)) => Some((c, excluded, false)),
+            Val::Inst(c, InstReach::Exact) => Some((c, Excluded::NONE, true)),
+            _ => None,
+        };
+        let union = if let Val::Union(members) = self {
+            Some(members.with_excluded())
+        } else {
+            None
+        };
+        (one.into_iter()).chain(union.into_iter().flatten().map(|(c, e)| (c, e, false)))
     }
 
     /// The project class the value is the class object of: a class named exactly, or one that
@@ -14288,7 +14337,11 @@ impl Ty {
                 InstReach::Subclasses(o.excluded.clone()),
             )),
             Ty::Super(c) => Some(Val::Super(c.clone())),
-            Ty::Union(os) => Some(Val::Union(os.iter().map(|o| o.class.clone()).collect())),
+            Ty::Union(os) => Some(Val::Union(UnionMembers {
+                classes: os.iter().map(|o| o.class.clone()).collect(),
+                excluded: (os.iter().any(|o| !o.excluded.is_empty()))
+                    .then(|| os.iter().map(|o| o.excluded.clone()).collect()),
+            })),
             Ty::OneOf(fqns) => Some(Val::OneOf(fqns.clone())),
             Ty::SelfType | Ty::Partial(..) | Ty::Coroutine(_) => None,
         }
@@ -14918,12 +14971,31 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// The classes a call or a property read on `value` dispatches on, class by class: the
-    /// members of a union, the structural implementations of a protocol but those the instance
-    /// rules out ([`InstReach::Subclasses`]); `None` for a value of one class (or none) resolved
-    /// as such.
+    /// structural implementations of a protocol but those the instance rules out
+    /// ([`InstReach::Subclasses`]), and the members of a union, each protocol among them read
+    /// the same way with what the member rules out. `None` for a value of one class (or none)
+    /// resolved as such. A protocol heki lists no implementations of (past the limit of
+    /// [`ProjectDecls::protocol_implementers`]) is dispatched on as its own class, alone or in a
+    /// union.
     fn dispatch_classes<'v>(&'v self, value: Option<&'v Val>) -> Option<Cow<'v, [String]>> {
         match value? {
-            Val::Union(classes) => Some(Cow::Borrowed(classes)),
+            Val::Union(members) if !members.iter().any(|c| self.project.is_protocol(c)) => {
+                Some(Cow::Borrowed(members))
+            }
+            Val::Union(members) => {
+                let mut classes: Vec<String> = Vec::new();
+                for (class, excluded) in members.with_excluded() {
+                    let found = self.project.protocol_implementers(class, self.asker());
+                    for c in found.unwrap_or(std::slice::from_ref(class)) {
+                        if !(found.is_some() && self.project.rules_out(excluded, c))
+                            && !classes.contains(c)
+                        {
+                            classes.push(c.clone());
+                        }
+                    }
+                }
+                Some(Cow::Owned(classes))
+            }
             Val::Inst(class, reach) => {
                 let implementers = self.project.protocol_implementers(class, self.asker())?;
                 Some(match reach {
@@ -15774,8 +15846,9 @@ impl<'a> TypeCtx<'a> {
     }
 
     /// Whether a read or call of `name` on `recv` runs one of the project functions `callee`
-    /// resolves it to whatever class `recv` is: every class of a union or implementation of a
-    /// protocol, as a class of its own, takes `name` from one of them
+    /// resolves it to whatever class `recv` is: every class a call on it dispatches on
+    /// ([`Self::dispatch_classes`]: a member of a union, an implementation of a protocol the
+    /// value does not rule out), else its own class, takes `name` from one of them
     /// ([`ProjectDecls::function_taken`]). A named object (a function called by name, which
     /// dispatches on `__call__`, or one read on a module or a class object) runs what it names
     /// unless the project may bind it again ([`Self::call_targets_complete`],
@@ -15788,19 +15861,14 @@ impl<'a> TypeCtx<'a> {
         callee: &Callee,
     ) -> bool {
         let runs = |key: &FuncKey| matches!(callee, Callee::Project(keys, _) if keys.contains(key));
-        let classes = match recv {
-            Some(Val::Union(classes)) => classes.as_slice(),
-            Some(Val::Inst(class, _)) => self
-                .project
-                .protocol_implementers(class, self.asker())
-                .unwrap_or(std::slice::from_ref(class)),
-            Some(Val::Ref(_)) if name == "__call__" => {
+        let classes = match (self.dispatch_classes(recv), recv) {
+            (Some(classes), _) => classes,
+            (None, Some(Val::Inst(class, _))) => Cow::Borrowed(std::slice::from_ref(class)),
+            (None, Some(Val::Ref(_))) if name == "__call__" => {
                 return self.call_targets_complete(recv, callee);
             }
-            Some(Val::Ref(_)) => return self.method_targets_complete(recv, name, callee),
-            Some(Val::Class(_) | Val::Super(_) | Val::OneOf(_)) | None => {
-                return true;
-            }
+            (None, Some(Val::Ref(_))) => return self.method_targets_complete(recv, name, callee),
+            (None, _) => return true,
         };
         classes.iter().all(|class| {
             let key = (class.clone(), name.to_owned());

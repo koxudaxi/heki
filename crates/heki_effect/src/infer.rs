@@ -2633,10 +2633,9 @@ impl<'e, 'a> Engine<'e, 'a> {
             if kept.is_empty() {
                 Some(None)
             } else {
-                // The instances met make no type past `Ty::part_limit` classes, and a union
-                // holding a protocol would lose its implementers (a call on a union dispatches on
-                // the classes alone): the value is then what the instances passing the test make,
-                // or the tested classes whole when none passes.
+                // The instances met make no type past `Ty::part_limit` classes: the value is then
+                // what the instances passing the test make, or the tested classes whole when none
+                // passes.
                 let coarse = || {
                     if none_passed {
                         Ty::of_members(classes.iter().map(|k| instance_of(k)))
@@ -2644,14 +2643,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         Ty::of_part(passed, members)
                     }
                 };
-                let holds_protocol = |t: &Ty| match t {
-                    Ty::Union(objs) => objs.iter().any(|o| project.is_protocol(&o.class)),
-                    _ => false,
-                };
-                (Ty::of_part(kept, members))
-                    .filter(|t| !holds_protocol(t))
-                    .or_else(coarse)
-                    .map(Some)
+                Ty::of_part(kept, members).or_else(coarse).map(Some)
             }
         } else {
             // A metaclass's `__instancecheck__` may reject an instance of its class or of a

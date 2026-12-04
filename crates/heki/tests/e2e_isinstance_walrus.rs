@@ -1038,10 +1038,8 @@ fn the_true_branch_of_a_test_of_a_class_that_is_no_subclass_keeps_the_declared_c
         (35, "requests.get", "exact"),
         (40, "requests.get", "exact"),
         (45, "requests.get", "heuristic"),
+        // `Storage | Pool` passing the test is a `MemoryStorage` or a `Pool`, never a `Sessions`.
         (50, "requests.get", "heuristic"),
-        // `Storage | Pool` keeps the protocol whole: a call on a union holding it would reach
-        // none of its implementers.
-        (50, "time.sleep", "heuristic"),
         (55, "requests.get", "heuristic"),
         (61, "requests.get", "heuristic"),
         (66, "requests.get", "heuristic"),
@@ -1159,10 +1157,17 @@ class Both5(Fast, Flushing):
 async def flush(s: Storage | Local | Cached | Fast) -> None:
     if isinstance(s, Flushing):
         s.flush()
+
+
+async def flush_passing(s: Both5 | Storage) -> None:
+    if isinstance(s, Flushing):
+        s.flush()
 "#;
 
 // Each member of `Storage | Local | Cached | Fast` meets `Flushing` in the same five classes: a
-// union holds four, so the test narrows to `Flushing` whole and the call reaches `Both5`.
+// union holds four, so the test narrows to `Flushing` whole and the call reaches `Both5`. Of
+// `Both5 | Storage`, `Both5` passes the test and `Storage` meets it in more classes than a union
+// holds: the value is what passes, `Both5`.
 #[test]
 fn a_test_met_by_more_classes_than_a_declared_union_holds_narrows_to_the_tested_class() {
     let p = Project::new("isinstance_intersection_chain");
@@ -1179,7 +1184,10 @@ fn a_test_met_by_more_classes_than_a_declared_union_holds_narrows_to_the_tested_
             )
         })
         .collect();
-    assert_eq!(found, [(48, "heuristic".to_owned())]);
+    assert_eq!(
+        found,
+        [(48, "heuristic".to_owned()), (53, "exact".to_owned())]
+    );
 }
 
 const MANY_BOTH_THROUGH_A_PROTOCOL: &str = r#"import time
@@ -1245,7 +1253,9 @@ fn a_protocol_test_met_by_more_classes_than_one_type_holds_counts_the_protocol_w
 
 // `Timed` implements `StatsProvider` without naming it, below `Local`, and `Remote` implements
 // it whole: the true branch is `StatsProvider`, whose implementers a call reaches, not a union
-// holding the protocol. `Named` names the protocol: the true branch keeps it alone.
+// holding the protocol. `Named` names the protocol, and a `Local` passing the test is a `Timed`:
+// the true branch is `Named` or the protocol restricted to `Timed`, so the call goes through the
+// protocol and its report is heuristic.
 const PROTOCOL_IN_UNION: &str = r#"import time
 from typing import Protocol, runtime_checkable
 
@@ -1304,8 +1314,153 @@ fn a_protocol_test_of_a_union_reaches_the_implementers_below_each_member() {
         .collect();
     assert_eq!(
         found,
-        [(33, "heuristic".to_owned()), (38, "exact".to_owned())]
+        [(33, "heuristic".to_owned()), (38, "heuristic".to_owned())]
     );
+}
+
+// A protocol member of a union reaches the classes implementing it, as the protocol alone does:
+// the members of `Counter | Labeled` reach `Tally` and `Tag`, and `Timed`, which implements
+// neither, stays out. `Clock` implements neither, and a union of it and a protocol reaches it. A failed test of `Named`, which names the protocol, rules it out of the
+// protocol member as of the protocol alone. A test of a protocol and a class together narrows to
+// a union of both.
+const UNION_HOLDING_PROTOCOL: &str = r#"import time
+from typing import Protocol, runtime_checkable
+
+import requests
+
+
+@runtime_checkable
+class StatsProvider(Protocol):
+    def get_stats(self) -> dict: ...
+
+
+class Counter(Protocol):
+    def count(self) -> int: ...
+
+    def reset(self) -> None: ...
+
+
+class Labeled(Protocol):
+    def count(self) -> int: ...
+
+    def label(self) -> str: ...
+
+
+class Timed:
+    def get_stats(self) -> dict:
+        time.sleep(1)
+        return {}
+
+
+class Other:
+    def get_stats(self) -> dict:
+        return {}
+
+
+class Named(StatsProvider):
+    def get_stats(self) -> dict:
+        requests.get("https://example.com")
+        return {}
+
+
+class Tally:
+    def count(self) -> int:
+        time.sleep(1)
+        return 0
+
+    def reset(self) -> None:
+        pass
+
+
+class Tag:
+    def count(self) -> int:
+        requests.get("https://example.com")
+        return 0
+
+    def label(self) -> str:
+        return ""
+
+
+async def alone(v: StatsProvider) -> None:
+    v.get_stats()
+
+
+async def with_other(v: StatsProvider | Other) -> None:
+    v.get_stats()
+
+
+async def two_protocols(v: Counter | Labeled) -> None:
+    v.count()
+
+
+async def ruled_out_alone(v: StatsProvider) -> None:
+    if isinstance(v, Named):
+        return
+    v.get_stats()
+
+
+async def ruled_out(v: StatsProvider | Other) -> None:
+    if isinstance(v, Named):
+        return
+    v.get_stats()
+
+
+async def tested(v) -> None:
+    if isinstance(v, (StatsProvider, Other)):
+        v.get_stats()
+
+
+class Clock:
+    def count(self) -> int:
+        requests.get("https://example.com")
+        return 0
+
+
+async def protocol_or_class(v: Counter | Clock) -> None:
+    v.count()
+"#;
+
+#[test]
+fn a_call_on_a_union_holding_a_protocol_reaches_its_implementers() {
+    let p = Project::new("union_holding_protocol");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/m.py", UNION_HOLDING_PROTOCOL);
+    let mut found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .flat_map(|d| {
+            let message = d["message"].as_str().unwrap().to_owned();
+            let at = (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            );
+            ["requests.get", "time.sleep"]
+                .into_iter()
+                .filter(move |c| message.contains(&format!("`{c}`")))
+                .map(move |c| (at.0, c, at.1.clone()))
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    let expected: Vec<_> = [
+        (60, "requests.get"),
+        (60, "time.sleep"),
+        (64, "requests.get"),
+        (64, "time.sleep"),
+        (68, "requests.get"),
+        (68, "time.sleep"),
+        (74, "time.sleep"),
+        (80, "time.sleep"),
+        (85, "requests.get"),
+        (85, "time.sleep"),
+        (95, "requests.get"),
+        (95, "time.sleep"),
+    ]
+    .into_iter()
+    .map(|(line, call)| (line, call, "heuristic".to_owned()))
+    .collect();
+    assert_eq!(found, expected);
 }
 
 // `Both` takes `flush` from `Provider`, and `Child` below it from `Mixin`, which comes first in

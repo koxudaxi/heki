@@ -198,6 +198,11 @@ const MEETING_SESSIONS: &str = "import requests\n\n\nclass Sessions:\n    def ge
 const MEETING_USE: &str = "from pkg.meeting_base import StatsProvider, Storage\n\n\nasync def handle(s: Storage) -> None:\n    if isinstance(s, StatsProvider):\n        s.get_stats()\n";
 // A subclass of the declared class in a third file implements the protocol with a waiting call.
 const MEETING_MEMORY: &str = "import requests\n\nfrom pkg.meeting_base import Storage\n\n\nclass MemoryStorage(Storage):\n    def get_stats(self) -> dict:\n        requests.get(\"https://example.com\")\n        return {}\n";
+// A coroutine calls a protocol's method on a union of the protocol and a class that does not wait.
+const UNION_PROTOCOL_BASE: &str = "from typing import Protocol\n\n\nclass StatsProvider(Protocol):\n    def get_union_stats(self) -> dict: ...\n\n\nclass Other:\n    def get_union_stats(self) -> dict:\n        return {}\n";
+const UNION_PROTOCOL_USE: &str = "from pkg.union_protocol_base import Other, StatsProvider\n\n\nasync def handle(v: StatsProvider | Other) -> None:\n    v.get_union_stats()\n";
+// A class in another file implements the protocol with a waiting call.
+const UNION_PROTOCOL_TIMED: &str = "import time\n\n\nclass Timed:\n    def get_union_stats(self) -> dict:\n        time.sleep(1)\n        return {}\n";
 const TESTED_LAZY: &str = "from pkg.tested_holder import Holder\nfrom pkg.tested_svc import Svc\n\n\nclass Lazy(Holder):\n    @property\n    def svc(self) -> Svc:\n        return Svc()\n";
 const LOW: &str = "import requests\n\n\ndef fetch(url):\n    return url\n";
 const LOW_BLOCKING: &str = "import requests\n\n\ndef fetch(url):\n    return requests.get(url)\n";
@@ -2591,6 +2596,7 @@ fn steps_declared_types() -> Vec<Step> {
     const TESTED_ATTRIBUTE: &[(&str, &str)] = &[("pkg/tested_holder.py", "EFF101")];
     const EXCLUDING: &[(&str, &str)] = &[("pkg/excluding_use.py", "EFF101 [heuristic]")];
     const MEETING: &[(&str, &str)] = &[("pkg/meeting_use.py", "EFF101 [heuristic]")];
+    const UNION_PROTOCOL: &[(&str, &str)] = &[("pkg/union_protocol_use.py", "EFF101 [heuristic]")];
     vec![
         Step::new(
             "a coroutine writes to the standard output the stub declares a text stream",
@@ -2685,6 +2691,27 @@ fn steps_declared_types() -> Vec<Step> {
             )],
         )
         .absent(MEETING),
+        Step::new(
+            "a coroutine calls a protocol's method on a union of the protocol and a class",
+            vec![
+                Action::Create("pkg/union_protocol_base.py", UNION_PROTOCOL_BASE.to_owned()),
+                Action::Create("pkg/union_protocol_use.py", UNION_PROTOCOL_USE.to_owned()),
+            ],
+        )
+        .absent(UNION_PROTOCOL),
+        Step::new(
+            "a class in another file implements the protocol with a waiting call",
+            vec![Action::Create(
+                "pkg/union_protocol_timed.py",
+                UNION_PROTOCOL_TIMED.to_owned(),
+            )],
+        )
+        .present(UNION_PROTOCOL),
+        Step::new(
+            "the implementing class is removed",
+            vec![Action::Delete("pkg/union_protocol_timed.py")],
+        )
+        .absent(UNION_PROTOCOL),
         Step::new(
             "an attribute typed by the class's type parameter holds the waiting class",
             vec![
