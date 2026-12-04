@@ -39,8 +39,10 @@ grows, a tuple whatever other code does with it short of rebinding it, and throu
 `enumerate` / `zip` / `reversed` / `sorted` / `.items()`), `range` of integer constants with at
 most 16 steps (`range(ATTEMPTS - 1)`), what a builtin constructor, a comprehension, or a fixed
 loop of `append`s makes of those (`list(range(7))`, `[n.upper() for n in ("a", "b")]`), slices
-with a constant bound (`for case in cases[:3]`), iterables a length test on every path to the
-loop caps (`if len(cases) > 3: raise ...`), a `while` loop over a counter the code starts,
+with a constant bound (`for case in cases[:3]`) or a bound that `min()` caps with one
+(`dates[:min(cards, 5)]`, `range(min(n, 5))`), iterables a length test on every path to the
+loop caps (`if len(cases) > 3: raise ...`) or an equality with a fixed display or constant on every
+path fixes (`if tuple(ops) != NAMES: raise ...`), a `while` loop over a counter the code starts,
 steps, and limits with constants (`i = 1` ... `while i < 6:` ... `i += 1`, at most 16 times),
 retry loops, and daemon polling loops.
 
