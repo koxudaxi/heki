@@ -1923,7 +1923,10 @@ fn steps_kept_values() -> Vec<Step> {
         Step::new(
             "a test module's subclass defines the name as a plain property: production code \
              builds no test class, so the holder's report keeps its tier",
-            vec![save("tests/kept_fakes.py", KEPT_FAKES_PLAIN)],
+            vec![Action::Create(
+                "tests/kept_fakes.py",
+                KEPT_FAKES_PLAIN.to_owned(),
+            )],
         )
         .present(BOTH),
         Step::new(
@@ -1935,6 +1938,11 @@ fn steps_kept_values() -> Vec<Step> {
         Step::new(
             "the test module's subclass defines neither",
             vec![save("tests/kept_fakes.py", KEPT_FAKES)],
+        )
+        .present(BOTH),
+        Step::new(
+            "the test module goes away",
+            vec![Action::Delete("tests/kept_fakes.py")],
         )
         .present(BOTH),
         Step::new(
