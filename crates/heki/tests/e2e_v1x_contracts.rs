@@ -1005,7 +1005,7 @@ fn contract_baselines_round_trip() {
 
 #[test]
 fn functions_that_only_run_inside_allowed_contexts_are_not_reported() {
-    // dcg `DataModel.set_base_class`: a public method writing its own field that only the class
+    // A public method writing its own field that only the class
     // initializer (on `self`) and the store call runs inside the owner's operations.
     let p = Project::new("v1x_inside_owners");
     p.write(
@@ -1207,7 +1207,7 @@ class Builder:
 fn comprehension_scopes_hand_their_reports_to_their_callers() {
     // Python 3.11 lowers a comprehension to its own scope (`_all.<locals>.<listcomp>`): it is
     // no API of its own, so a private writer reached through it is reported at the outermost
-    // public caller (dcg `_copy_data_type`'s recursive list comprehension).
+    // public caller, also from a recursive list comprehension.
     let p = Project::new("v1x_comprehension_scopes");
     p.write(
         "pyproject.toml",

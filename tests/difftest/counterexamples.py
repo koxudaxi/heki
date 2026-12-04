@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adversarial soundness counterexample suite (S1-S28 + dcg `_target_binding.py:465`).
+"""Adversarial soundness counterexample suite (S1-S28 and the right-side `{**other, **found}`).
 
 Every case here MUST be rejected (`Blocked` or `Disproved`) by `heki_soundness`
 whenever the naive rewrite changes observable behavior (return value, exception type,
@@ -64,7 +64,7 @@ def test_s26_dict_keys_view_runtime_error() -> None:
 
 
 def test_dcg_right_side_dict_unpack_precedence() -> None:
-    """dcg `_target_binding.py:465`: `{**other, **found}` preserves existing keys in `found`!"""
+    """`{**other, **found}` preserves existing keys in `found`!"""
     items = [{"k": 1, "a": 10}, {"k": 2, "b": 20}]
     found: dict[str, int] = {}
     for site in items:

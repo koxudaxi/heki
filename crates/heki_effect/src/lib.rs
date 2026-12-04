@@ -1627,7 +1627,7 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guarded: Option<Box<guarded::GuardFacts>>,
 
-    // Async offload & Sync-over-Async relaxation (dcg empirical findings)
+    // Async offload & Sync-over-Async relaxation
     pub offloads_blocking_params: u64,
     pub sync_driven_only: bool,
     /// A call in this function (not its callees) could not be resolved, CHA exceeded

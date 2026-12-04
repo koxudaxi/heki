@@ -4012,8 +4012,8 @@ mod tests {
         );
     }
 
-    /// The file system, process, and network calls the catalog lists by module (#434, #445,
-    /// #466), and the environment reads among them.
+    /// The file system, process, and network calls the catalog lists by module, and the
+    /// environment reads among them.
     fn file_process_and_network_rows() -> Vec<(Vec<String>, EcosystemEntry)> {
         let timeout_zero = |arg: u8| ArgCase {
             arg: Some(arg),

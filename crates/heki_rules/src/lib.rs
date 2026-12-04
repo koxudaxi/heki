@@ -281,7 +281,7 @@ impl RuleMeta {
 /// together. Only `OPT101` and `OPT102`, whose rewrite is faster for every input, run by default.
 const PROVEN_OPT_TIER: Certainty = Certainty::Exact;
 
-/// Core v1.0 rule catalog (empirically validated on a measurement corpus and a `dcg` study).
+/// Core v1.0 rule catalog.
 pub const CORE_RULES: &[RuleMeta] = &[
     RuleMeta {
         code: "MUT101",
@@ -2896,6 +2896,24 @@ mod registry_tests {
             // An unsafe fix is never one `--fix` or `--include-size-dependent` applies.
             assert!(
                 !r.unsafe_fix || !r.auto_fix_default && !r.size_dependent_fix,
+                "{}",
+                r.code
+            );
+        }
+    }
+
+    #[test]
+    fn default_fix_is_safe_and_unconditional() {
+        // AGENTS.md, invariant 4: `heki check --fix` applies by default only the rewrites that
+        // are safe (no `unsafe_fix`) and pay off for every input (`Unconditional`).
+        for r in CORE_RULES {
+            let unconditional = heki_soundness::OptRule::ALL.iter().any(|o| {
+                o.code() == r.code
+                    && o.profitability() == heki_soundness::ProfitabilityTier::Unconditional
+            });
+            assert_eq!(
+                r.auto_fix_default,
+                unconditional && !r.unsafe_fix,
                 "{}",
                 r.code
             );

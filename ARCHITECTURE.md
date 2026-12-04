@@ -89,8 +89,11 @@ dependency and on any read of annotations. `OPT112` and `OPT113` are Advisory re
 
 `heki_effect::ProjectIndex` keeps each file's `FileSummary`, the reverse call graph, and what
 each file's check read of the declarations (interned key ids). It never keeps IR or the
-semantic model; a source test in `crates/heki_lsp/src/lib.rs` fails when the resident state
-does.
+semantic model. A source test in `crates/heki_lsp/src/lib.rs` fails when a field of
+`ProjectIndex`, `FileSummary`, `EffectSummary`, or the server's resident state (`Workspace`,
+`FileMeta`, `State`, `Doc`) names a type that holds IR, a parsed module, or a semantic model
+(`ModuleIr`, `IrFunction`, `TypeCtx`, ...). It reads those fields only, not the types they
+name in turn.
 
 - An edit (`didChange`, 250 ms debounce) parses and analyzes only the edited file and reports
   from the cached summaries of the others.

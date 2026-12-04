@@ -1,6 +1,7 @@
 """Tests of `build_docs.py`'s checks of the rule certainties and of the tables it writes into
 `docs/precision.md`: every exact rule has a certification free of false claims, and every rule
-says what a report states. The release pins and the landing pages' line budgets are checked too.
+says what a report states. The release pins and the landing pages' line budgets are checked too,
+and so are the comments that hold development history.
 
 The other checks run end to end in `crates/heki/tests/e2e_experimental.rs`; these are tested on
 rules given here.
@@ -258,3 +259,44 @@ def test_the_exemptions_are_minor_bugs_and_rules_certified_before_the_path() -> 
     assert build_docs.rare_failures_without_real_bugs([minor, old]) == []
     # A rule certified after the path is not exempt, whatever its code resembles.
     assert build_docs.rare_failures_without_real_bugs([rare_rule(code="MUT115")]) != []
+
+
+@pytest.mark.parametrize(
+    ("comment", "history"),
+    [
+        ("Every read form of #740 is a read of `LIMIT`", True),
+        ("Found by lane C4 after PR #1234", True),
+        ("The pytest review item (`src/_pytest/raises.py:1279`)", True),
+        ("Derived from a corpus (18.1M LOC) and `dcg`", True),
+        ("The seven counterexamples (S23, S24, S22) in the shape of the rule", False),
+        ("Attributes `#[derive(Debug)]` and `&#123;` stay", False),
+        ("A `# heki: ignore[MUT101]` comment on line 12", False),
+    ],
+)
+def test_history_names_identifiers_and_measured_projects(comment: str, history: bool) -> None:
+    assert bool(build_docs.HISTORY.search(comment)) == history
+
+
+@pytest.mark.parametrize(
+    ("line", "comment"),
+    [
+        ("let x = 1; // the reason", " the reason"),
+        ("/// A doc comment", "/ A doc comment"),
+        ('let url = "https://example.org"; // why', " why"),
+        ('let url = "https://example.org";', None),
+        ('let s = "a \\" // b";', None),
+    ],
+)
+def test_a_rust_comment_starts_outside_a_string(line: str, comment: str | None) -> None:
+    found = build_docs.RUST_COMMENT.match(line)
+    assert (found.group(1) if found else None) == comment
+
+
+def test_python_comments_are_comments_and_docstrings() -> None:
+    source = '"""Module."""\n\nx = "# not a comment"  # a comment\n\n\ndef f():\n    """Two\n    lines."""\n'
+    assert build_docs.python_comments(source) == [
+        (3, "# a comment"),
+        (1, "Module."),
+        (7, "Two"),
+        (8, "    lines."),
+    ]
