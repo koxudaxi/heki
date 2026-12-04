@@ -191,7 +191,9 @@ enum Shape {
 
 /// The keys whose entries may name code outside the project by its full dotted name
 /// (`os.getenv`, `sys.platform`, `<stdlib>`): an entry is judged when its first name is a
-/// module of the project, which says it names project code.
+/// module of the project, which says it names project code. The keys naming functions, methods,
+/// or attributes judge a short entry too when its first name is a class or module of the
+/// project (`Base.run`).
 const JUDGED_BY_FIRST_NAME: [&str; 10] = [
     "effect-boundaries.read-targets",
     "effect-boundaries.call-targets",
@@ -915,7 +917,8 @@ impl<'a> ProjectNames<'a> {
     /// now or later. An entry whose first name is a module of the project names project code,
     /// also where the analyzed files leave out the module defining it. An entry of the other
     /// keys that may name code outside the project ([`JUDGED_BY_FIRST_NAME`]) names project
-    /// code only then.
+    /// code only then, or when it is a short name of a class or module of the project
+    /// ([`Self::starts_like_project_code`]).
     fn names_outside(&self, context: &'static str, entry: &str) -> Result<bool, RuleConfigError> {
         let used = match context {
             "call-owners.targets" => &self.outside_calls,
@@ -923,7 +926,8 @@ impl<'a> ProjectNames<'a> {
             "write-owners.targets" => &self.outside_writes,
             _ if JUDGED_BY_FIRST_NAME.contains(&context) => {
                 let first = entry.split(['.', ':']).next().unwrap_or(entry);
-                return Ok(!self.project_modules.contains(first));
+                return Ok(!self.project_modules.contains(first)
+                    && !(self.starts_like_project_code(context, entry, first)));
             }
             _ => return Ok(false),
         };
@@ -939,6 +943,22 @@ impl<'a> ProjectNames<'a> {
             || used.iter().any(|s| matcher.names_external(s))
             || name.contains('.')
                 && (heki_env::is_stdlib_module(first) || self.imported_outside.contains(first)))
+    }
+
+    /// Whether a short entry of a key naming functions, methods, or attributes starts with a name
+    /// of the project, which says it names project code as `pkg.store:Base.run` does: a class
+    /// (`Base.run`, `Outer.Inner.run`) or a module below the top level (`store.Base.run`).
+    /// An entry with a module part, a glob first name, or a first name of the standard library
+    /// or of a module the analyzed files import from outside the project may name code outside
+    /// it, and a name that exists nowhere in the project cannot be told from one.
+    fn starts_like_project_code(&self, context: &str, entry: &str, first: &str) -> bool {
+        !context.starts_with("import-boundaries.")
+            && !entry.contains(':')
+            && !has_glob_syntax(first)
+            && !heki_env::is_stdlib_module(first)
+            && !self.imported_outside.contains(first)
+            && (self.classes_by_last.contains_key(first)
+                || self.modules.iter().any(|m| last_part(m) == first))
     }
 
     /// What a literal `read-owners` target naming code outside the project ([`Self::names_outside`])
