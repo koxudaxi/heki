@@ -3861,6 +3861,9 @@ pub struct ProjectDecls {
     /// The answers of [`Self::overriding_definitions`] so far, by class, name, and asker; cleared
     /// with the indexes.
     overriding: KeptAnswers<(String, String, Asker), Overriding>,
+    /// The answers of [`Self::first_subclasses_of_both`] so far, by class, tested class, and
+    /// asker; cleared with the indexes.
+    first_of_both: KeptAnswers<(String, String, Asker), FirstOfBoth>,
     /// The answers of [`Self::first_definition`] so far, by how the MRO chases bases, class,
     /// name, and whether the class itself is skipped; cleared with the indexes they read
     /// ([`Self::forget_class_reads`]).
@@ -4213,6 +4216,10 @@ impl ReadLog for ProjectDecls {
 /// ([`ProjectDecls::overriding_definitions`]).
 type Overriding = Arc<[(String, FuncKey)]>;
 
+/// The first subclasses of a class that are instances of a tested class too
+/// ([`ProjectDecls::first_subclasses_of_both`]).
+type FirstOfBoth = Option<Arc<[String]>>;
+
 impl ProjectDecls {
     pub fn new(modules: impl IntoIterator<Item = impl Into<Arc<ModuleDecls>>>) -> Self {
         let mut out = Self::default();
@@ -4375,6 +4382,7 @@ impl ProjectDecls {
         self.held_attrs.clear();
         self.constructed_values.clear();
         self.overriding.clear();
+        self.first_of_both.clear();
         self.private_families.clear();
         self.super_runs.clear();
         self.copies.clear();
@@ -8525,13 +8533,39 @@ impl ProjectDecls {
     }
 
     /// The canonical project class `class` and its project subclasses whose instances the code
-    /// `asker` names may hold, none `excluded` rules out, that `accepts` takes, each without a
-    /// base of them it takes: the walk down a path ends at the first class taken, whose
-    /// subclasses a call on its instances reaches (R2).
-    pub(crate) fn first_subclasses_where(
+    /// `asker` names may hold that are instances of the project class `k` too, each without a
+    /// base of them that is: of a protocol `k`, the classes deriving from one implementing it
+    /// ([`Self::protocol_implementers`]; `None` when heki cannot list those), else the classes
+    /// deriving from `k`. The walk down a path ends at the first such class, whose subclasses a
+    /// call on its instances reaches (R2). The answer is kept for the life of the indexes, as
+    /// [`Self::overriding_definitions`]'s: the tests of `k` on values of `class` walk the
+    /// subclasses once, whatever each rules out. Filtering the answer by [`Self::rules_out`]
+    /// leaves what pruning the walk would: a class deriving from one ruled out is ruled out.
+    pub(crate) fn first_subclasses_of_both(
         &self,
         class: &str,
-        excluded: &Excluded,
+        k: &str,
+        asker: Asker,
+    ) -> FirstOfBoth {
+        let key = (class.to_owned(), k.to_owned(), asker);
+        self.kept(&self.first_of_both, key, || {
+            let roots = if self.is_protocol(k) {
+                Some(self.protocol_implementers(k, asker)?)
+            } else {
+                None
+            };
+            let accepts = |c: &str| match roots {
+                Some(roots) => roots.iter().any(|r| self.derives_from(c, r)),
+                None => self.derives_from(c, k),
+            };
+            Some(self.first_subclasses_where(class, asker, accepts).into())
+        })
+    }
+
+    /// [`Self::first_subclasses_of_both`] of the classes `accepts` takes, sorted.
+    fn first_subclasses_where(
+        &self,
+        class: &str,
         asker: Asker,
         accepts: impl Fn(&str) -> bool,
     ) -> Vec<String> {
@@ -8543,18 +8577,19 @@ impl ProjectDecls {
             [class],
             |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
             |c| {
-                if self.rules_out(excluded, c) {
-                    Visit::<()>::Prune
-                } else if accepts(c) {
+                if accepts(c) {
                     found.push(c.to_owned());
-                    Visit::Prune
+                    Visit::<()>::Prune
                 } else {
                     Visit::Expand
                 }
             },
         );
         // A class with two project bases is reached on two paths: one may pass a class taken.
-        let under_another = |c: &String| found.iter().any(|b| self.is_subclass(c, b));
+        // Its MRO names the classes taken above it: a lookup per base, not a test per pair.
+        let taken: FxHashSet<&str> = found.iter().map(String::as_str).collect();
+        let under_another =
+            |c: &String| (self.mro(c).iter().skip(1)).any(|b| taken.contains(b.as_str()));
         let mut first: Vec<String> = found
             .iter()
             .filter(|c| !under_another(c))

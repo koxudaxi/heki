@@ -2681,13 +2681,15 @@ impl<'e, 'a> Engine<'e, 'a> {
         let class = project.canonical(&o.class);
         if project.is_protocol(k) {
             let roots = project.protocol_implementers(k, asker)?;
-            let implements = |c: &str| roots.iter().any(|r| project.derives_from(c, r));
-            let first = project.first_subclasses_where(&class, &o.excluded, asker, implements);
+            let both = project.first_subclasses_of_both(&class, k, asker)?;
+            let first: Vec<&String> = (both.iter())
+                .filter(|c| !project.rules_out(&o.excluded, c))
+                .collect();
             if first.is_empty() {
                 return Some(Vec::new());
             }
             // Every instance of `o`'s class implements the protocol: the value keeps its class.
-            if first == [class] {
+            if first == [&class] {
                 return Some(vec![o.clone()]);
             }
             let ruled_out =
@@ -2701,9 +2703,12 @@ impl<'e, 'a> Engine<'e, 'a> {
         if !none && !project.is_project_class(&class) {
             return None;
         }
-        let derives = |c: &str| project.derives_from(c, k);
-        let first = project.first_subclasses_where(&class, &o.excluded, asker, derives);
-        (!first.is_empty()).then(|| first.iter().map(|c| instance_of(c)).collect())
+        let both = project.first_subclasses_of_both(&class, k, asker)?;
+        let first: Vec<Obj> = (both.iter())
+            .filter(|c| !project.rules_out(&o.excluded, c))
+            .map(|c| instance_of(c))
+            .collect();
+        (!first.is_empty()).then_some(first)
     }
 
     /// The instance `o` once it is known to be an instance of none of `classes`: it excludes the
