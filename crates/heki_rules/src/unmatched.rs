@@ -1091,11 +1091,13 @@ pub(crate) fn unmatched_entries(
     let mut names = ProjectNames::new(cx);
     names.marked = marked_writers(cx, &names.classes)?;
     let mut found: Vec<UnmatchedEntry> = Vec::new();
-    let mut judged: FxHashMap<(&str, &str, Shape), Vec<usize>> = FxHashMap::default();
+    // A class table's result depends on whether its key takes subclasses, so that is part of the key.
+    let mut judged: FxHashMap<(&str, &str, Shape, Option<Subclasses>), Vec<usize>> =
+        FxHashMap::default();
     for key in keys {
         let (kind, name) = (key.kind(), key.key());
         for (position, (entry, class)) in key.entries.iter().into_iter().enumerate() {
-            let at = match judged.entry((key.context, entry, key.shape)) {
+            let at = match judged.entry((key.context, entry, key.shape, class.map(|(_, s)| s))) {
                 Entry::Occupied(at) => at.into_mut(),
                 Entry::Vacant(at) => {
                     let unmatched = match class {

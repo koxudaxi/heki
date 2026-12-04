@@ -249,6 +249,37 @@ def through_sub(s: SubHost) -> int:
 }
 
 #[test]
+fn one_allowed_protocols_table_is_judged_per_subclass_setting() {
+    // Excluding `SubHost` removes something only where `Host` takes in its subprotocols, so of two
+    // contracts that share the table and differ in `protocol-subclasses`, one gets the warning.
+    let table = r#"[{ names = ["Host"], exclude = [{ names = ["SubHost"] }] }]"#;
+    let contract = |name: &str, extra: &str| {
+        format!(
+            "[[tool.heki.read-owners]]\nname = \"{name}\"\ntargets = [\"Concrete._m\"]\nforbidden-readers = [\"pkg.use.*\"]\nallowed-protocols = {table}\n{extra}"
+        )
+    };
+    let p = Project::new("selectors_protocols_two_settings");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n{}\n{}\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n",
+            contract("with", ""),
+            contract("without", "protocol-subclasses = false\n"),
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/host.py",
+        "from typing import Protocol\n\n\nclass Host(Protocol):\n    _m: int\n\n\nclass SubHost(Host, Protocol):\n    _m: int\n\n\nclass Concrete:\n    def __init__(self) -> None:\n        self._m = 1\n",
+    );
+    let (_, _, stderr) = p.check(&["--select", "MUT203"]);
+    let excludes_nothing = (stderr.lines())
+        .filter(|l| l.contains("excludes nothing"))
+        .count();
+    assert_eq!(excludes_nothing, 1, "{stderr}");
+}
+
+#[test]
 fn forbid_cached_property_on_takes_a_class_decorated_through_an_alias() {
     let p = Project::new("selectors_cached_decorated");
     p.write(
