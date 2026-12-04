@@ -919,26 +919,77 @@ fn attr_tests(shape: &FnShape<'_>, def: DefOf<'_, '_>) -> Vec<StateTest<(VarId, 
     tests
 }
 
-/// The `except AttributeError:` clauses: the first of each `try` that takes an
-/// `AttributeError`, finding unset each attribute its body reads (`try: return self._x`).
+/// The `except AttributeError:` clauses that take no other type, of a `try` whose body can raise
+/// into them only from its one attribute read `obj.attr` ([`sole_raiser_clauses`]), each finding
+/// `obj.attr` unset (`try: return self._x`). A call, another attribute read or a subscript in the
+/// body may raise one on every call, also after the attribute is set
+/// (`try: self._x.ping(); return self._x`).
 fn attribute_error_clauses(shape: &FnShape<'_>) -> Vec<StateTest<(VarId, String)>> {
-    let f = shape.f;
-    let mut found = Vec::new();
-    let clauses = catching_clauses(f, "guards::attribute_error_clauses", &["AttributeError"]);
-    for ((clause, init), body) in clauses {
-        for inst in body.iter().flat_map(|b| &f.block(*b).insts) {
-            if let InstKind::AttrLoad { obj, attr, .. } = &inst.kind {
-                found.push(StateTest {
-                    test: clause,
-                    init,
-                    subject: (*obj, attr.clone()),
-                    found: Found::None,
-                });
-            }
+    let read = |kind: &InstKind| match kind {
+        InstKind::AttrLoad { obj, attr, .. } => Some((*obj, attr.clone())),
+        _ => None,
+    };
+    let names = ["AttributeError"];
+    let clauses = sole_raiser_clauses(
+        shape.f,
+        "guards::attribute_error_clauses",
+        &names,
+        read,
+        |_, _| false,
+    );
+    (clauses.into_iter())
+        .map(|(test, init, subject)| StateTest {
+            test,
+            init,
+            subject,
+            found: Found::None,
+        })
+        .collect()
+}
+
+/// The clauses [`catching_clauses`] finds for `names` that take no other type, of a `try` whose
+/// body can raise one of `names` into them from one instruction only: the one `raiser` picks
+/// (what it returns for it, with the clause's test block and handler). The body's other instructions load
+/// constants, copies, names and globals other than lazy imports, or are ones `also` allows beside
+/// that one, and no block of the body ends in a `raise`. Reaching the handler then shows that
+/// the one instruction raised. A clause that takes another type (`except (KeyError, NameError):`)
+/// also runs for a name the body loads that is not bound.
+fn sole_raiser_clauses<R>(
+    f: &IrFunction,
+    owner: &'static str,
+    names: &[&str],
+    raiser: impl Fn(&InstKind) -> Option<R>,
+    also: impl Fn(&R, &InstKind) -> bool,
+) -> Vec<(BlockId, BlockId, R)> {
+    let mut out = Vec::new();
+    for ((test, init), body) in catching_clauses(f, owner, names) {
+        if !takes_only(f, init, names)
+            || (body.iter()).any(|b| matches!(f.block(*b).terminator, Terminator::Raise(_)))
+        {
+            continue;
+        }
+        let insts: Vec<&InstKind> = (body.iter())
+            .flat_map(|b| &f.block(*b).insts)
+            .map(|i| &i.kind)
+            .collect();
+        let mut raisers = insts.iter().filter_map(|kind| raiser(kind));
+        let (Some(sole), None) = (raisers.next(), raisers.next()) else {
+            continue;
+        };
+        let raises_none = |kind: &&InstKind| match kind {
+            InstKind::Const { .. }
+            | InstKind::Copy { .. }
+            | InstKind::LoadName { .. }
+            | InstKind::LoadDeref { .. } => true,
+            InstKind::LoadGlobal { is_lazy_import, .. } => !is_lazy_import,
+            _ => raiser(kind).is_some() || also(&sole, kind),
+        };
+        if insts.iter().all(raises_none) {
+            out.push((test, init, sole));
         }
     }
-    found.sort_by_key(|t| (t.test, t.init));
-    found
+    out.sort_by_key(|(test, init, _)| (*test, *init));
+    out
 }
 
 /// For each `try` of `f`, the first clause that takes one of the builtin exceptions `names`
@@ -2153,67 +2204,39 @@ fn keyed_tests(cx: &GuardInputs<'_, '_>) -> Vec<KeyedTest> {
     out
 }
 
-/// The `except KeyError:` (or `LookupError`) clauses that take no other type, of a `try` whose
-/// body can raise into them only by missing its one lookup `c[key]` of a dict: the body's other
-/// instructions load names, constants, copies and the attribute holding the dict, none of which
-/// raises a `KeyError`, and no block of it ends in a `raise`. A call, another subscript or an
-/// operator there may raise one on every call, also after the item is stored
-/// (`try: OTHER["k"]; return MEMO["k"]`), and so may a lazy import that fails. A clause that
-/// takes another type (`except (KeyError, NameError):`) also runs for a name the body loads that
-/// is not bound, with the item in place.
+/// The `except KeyError:` (or `LookupError`) clauses of a `try` whose body can raise into them
+/// only by missing its one lookup `c[key]` of a dict ([`sole_raiser_clauses`]). Besides it the
+/// body may load the attribute holding the dict, which raises no `KeyError`. A call, another
+/// subscript or an operator there may raise one on every call, also after the item is stored
+/// (`try: OTHER["k"]; return MEMO["k"]`), and so may a lazy import that fails.
 fn key_error_clauses(
     cx: &GuardInputs<'_, '_>,
     memo: impl Fn(VarId) -> Option<Container>,
 ) -> Vec<KeyedTest> {
-    let f = cx.f;
-    let mut out = Vec::new();
+    let lookup = |kind: &InstKind| match kind {
+        InstKind::SubscriptLoad {
+            obj,
+            index,
+            is_slice,
+            ..
+        } => Some((*obj, *index, *is_slice)),
+        _ => None,
+    };
+    let holder = |&(obj, ..): &(VarId, VarId, bool), kind: &InstKind| matches!(kind, InstKind::AttrLoad { dst, .. } if *dst == cx.shape.copy_root(obj));
     let names = ["KeyError", "LookupError"];
-    let clauses = catching_clauses(f, "guards::key_error_clauses", &names);
-    for ((test, init), body) in clauses {
-        if !takes_only(f, init, &names)
-            || (body.iter()).any(|b| matches!(f.block(*b).terminator, Terminator::Raise(_)))
-        {
-            continue;
-        }
-        let insts: Vec<&InstKind> = (body.iter())
-            .flat_map(|b| &f.block(*b).insts)
-            .map(|i| &i.kind)
-            .collect();
-        let mut lookups = insts.iter().filter_map(|kind| match kind {
-            InstKind::SubscriptLoad {
-                obj,
-                index,
-                is_slice,
-                ..
-            } => Some((*obj, *index, *is_slice)),
-            _ => None,
-        });
-        let (Some((obj, key, false)), None) = (lookups.next(), lookups.next()) else {
-            continue;
-        };
-        let holder = cx.shape.copy_root(obj);
-        let raises_no_key_error = |kind: &&InstKind| match kind {
-            InstKind::Const { .. }
-            | InstKind::Copy { .. }
-            | InstKind::LoadName { .. }
-            | InstKind::LoadDeref { .. }
-            | InstKind::SubscriptLoad { .. } => true,
-            InstKind::LoadGlobal { is_lazy_import, .. } => !is_lazy_import,
-            InstKind::AttrLoad { dst, .. } => *dst == holder,
-            _ => false,
-        };
-        if let Some(container) = memo(obj).filter(|_| insts.iter().all(raises_no_key_error)) {
-            out.push(KeyedTest {
+    let clauses = sole_raiser_clauses(cx.f, "guards::key_error_clauses", &names, lookup, holder);
+    (clauses.into_iter())
+        .filter(|(_, _, (_, _, is_slice))| !is_slice)
+        .filter_map(|(test, init, (obj, key, _))| {
+            Some(KeyedTest {
                 test,
                 init,
-                container,
+                container: memo(obj)?,
                 key,
                 by_get: false,
-            });
-        }
-    }
-    out.sort_by_key(|t| (t.test, t.init));
-    out
+            })
+        })
+        .collect()
 }
 
 /// The literal `v` is when it is a key equal on every call, although each run evaluates it anew:

@@ -303,9 +303,11 @@ fn lazy_initialization_runs_once_per_object() {
 }
 
 /// A lazy initialization written with `hasattr`, `getattr(..., None)`, `try` / `except
-/// AttributeError` (also after a clause that takes another error, and where the `try` body goes
-/// on to call a method of the attribute), or a store through `object.__setattr__` runs once per
-/// object as one under a `None` test does; one under `except KeyError` runs on every call.
+/// AttributeError` (also after a clause that takes another error), or a store through
+/// `object.__setattr__` runs once per object as one under a `None` test does. One under
+/// `except KeyError` runs on every call, and so may one whose `try` body can raise
+/// `AttributeError` from more than its one attribute read (a method call, a second read) or
+/// whose clause also takes another error.
 #[test]
 fn lazy_initialization_spelled_otherwise_runs_once_per_object() {
     let source = r#"import requests
@@ -338,6 +340,20 @@ class Lazy:
             self._used = requests.Session()
             return self._used
 
+    def by_try_second_read(self) -> object:
+        try:
+            return self._nested.adapters
+        except AttributeError:
+            self._nested = requests.Session()
+            return self._nested.adapters
+
+    def by_try_two_types(self) -> object:
+        try:
+            return self._either
+        except (AttributeError, TypeError):
+            self._either = requests.Session()
+            return self._either
+
     def by_setattr(self) -> None:
         if self._conn is None:
             object.__setattr__(self, "_conn", requests.Session())
@@ -364,7 +380,9 @@ def run(lazy: Lazy, urls: list[str]) -> None:
         lazy.by_hasattr()
         lazy.by_getattr()
         lazy.by_try()
-        lazy.by_try_call()
+        lazy.by_try_call()  # EFF102
+        lazy.by_try_second_read()  # EFF102
+        lazy.by_try_two_types()  # EFF102
         lazy.by_setattr()
         lazy.by_other_error()  # EFF102
         lazy.by_second_clause()
@@ -895,6 +913,13 @@ class Pool:
             session = self._sessions[key] = requests.Session()
             return session
 
+    def by_key_error_literal(self):
+        try:
+            return self._sessions["main"]
+        except KeyError:
+            session = self._sessions["main"] = requests.Session()
+            return session
+
     def by_key_error_other_first(self, key):
         try:
             self._renewed["main"]
@@ -1128,6 +1153,7 @@ def kept(pool: Pool, pools: list[Pool], urls):
         pool.by_not_in("api").get(url)
         pool.by_get("api").get(url)
         pool.by_key_error("api").get(url)
+        pool.by_key_error_literal().get(url)
         pool.by_in_setdefault("api").get(url)
         shared_by_setdefault("api").get(url)
         shared_by_lookup_error("api").get(url)
