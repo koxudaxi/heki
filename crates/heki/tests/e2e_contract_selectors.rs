@@ -395,9 +395,9 @@ fn a_group_table_lands_only_where_tables_are_taken() {
             "`modules` names the group `family`, which holds a table",
         ),
         (
-            "[\"pkg.model.Base\"]\nallowed-writers = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ names = [\"Base\"] }]\n",
+            "[\"pkg.model.Base\"]\nallowed-writers-decorated-by = [\"@family\"]\n\n[tool.heki.groups]\nfamily = [{ names = [\"Base\"] }]\n",
             "pyproject.toml:12:",
-            "`allowed-writers` takes no selector tables, and the group `family` holds one",
+            "`allowed-writers-decorated-by` takes no selector tables, and the group `family` holds one",
         ),
     ];
     for (i, (universe, at, said)) in cases.iter().enumerate() {
@@ -454,5 +454,238 @@ unmatched-contract-entries = "warning""#,
     assert!(
         stderr.contains(r#"`universe` entry `{ modules = ["pkg.missing"] }` of write-owners `w`"#),
         "{stderr}"
+    );
+}
+
+const STORE: &str = r#"class Store:
+    def __init__(self) -> None:
+        self.count = 0
+
+    def bump(self) -> None:
+        self.count += 1
+
+
+class Sub(Store):
+    def bump(self) -> None:
+        self.count += 2
+"#;
+
+const USERS: &str = r#"from pkg.store import Store
+
+
+def poke(s: Store) -> None:
+    s.count = 5
+
+
+def reset_all(s: Store) -> None:
+    s.count = 0
+"#;
+
+/// A project whose `write-owners` contract guards `Store.count` with `allowed-writers` set to
+/// `writers`, and `rest` after the contract.
+fn writers_project(name: &str, writers: &str, rest: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Store.count\"]\nallowed-writers = {writers}\n{rest}"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/store.py", STORE)
+    .write("pkg/users.py", USERS);
+    p
+}
+
+/// The functions `MUT201` reports a write of `Store.count` in, as `file:line`.
+fn writes(p: &Project) -> Vec<String> {
+    (reports_lines(p, "MUT201").into_iter())
+        .map(|(file, line)| format!("{file}:{line}"))
+        .collect()
+}
+
+fn reports_lines(p: &Project, select: &str) -> Vec<(String, u64)> {
+    let (code, stdout, stderr) = p.check(&["--select", select, "--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut out: Vec<(String, u64)> = (diags.iter())
+        .map(|d| {
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn function_tables_select_by_every_key_and_exclude_within_their_table() {
+    let cases = [
+        // No allowed writer: every write outside construction.
+        (
+            r#"[]"#,
+            vec![
+                "pkg/store.py:6",
+                "pkg/store.py:11",
+                "pkg/users.py:5",
+                "pkg/users.py:9",
+            ],
+        ),
+        // `classes` takes in the subclasses, `methods` the member name.
+        (
+            r#"[{ classes = "pkg.store.Store", methods = "bump" }]"#,
+            vec!["pkg/users.py:5", "pkg/users.py:9"],
+        ),
+        // A class table in `classes` selects the classes it describes, and their subclasses.
+        (
+            r#"[{ classes = { names = ["Store"] }, methods = "bump" }]"#,
+            vec!["pkg/users.py:5", "pkg/users.py:9"],
+        ),
+        // `subclasses-of` selects the methods of the classes deriving from it, itself included.
+        (
+            r#"[{ subclasses-of = ["pkg.store.Store"], methods = "b*" }]"#,
+            vec!["pkg/users.py:5", "pkg/users.py:9"],
+        ),
+        // `modules` and `names` must both hold.
+        (
+            r#"[{ modules = ["pkg.users"], names = ["reset_*"] }]"#,
+            vec!["pkg/store.py:6", "pkg/store.py:11", "pkg/users.py:5"],
+        ),
+        // `exclude` removes from its own table only.
+        (
+            r#"[{ modules = ["pkg.*"], exclude = ["pkg.users:poke", { names = ["Sub.*"] }] }]"#,
+            vec!["pkg/store.py:11", "pkg/users.py:5"],
+        ),
+        // The list adds its entries up.
+        (
+            r#"[{ modules = ["pkg.users"], exclude = ["pkg.users:poke"] }, "pkg.store:Store.bump"]"#,
+            vec!["pkg/store.py:11", "pkg/users.py:5"],
+        ),
+    ];
+    for (i, (writers, expected)) in cases.iter().enumerate() {
+        let p = writers_project(&format!("selectors_functions_{i}"), writers, "");
+        assert_eq!(writes(&p), *expected, "{writers}");
+    }
+}
+
+#[test]
+fn groups_hold_function_tables() {
+    let p = writers_project(
+        "selectors_function_groups",
+        r#"["@writers"]"#,
+        "\n[tool.heki.groups]\nwriters = [{ classes = \"pkg.store.Store\", methods = \"bump\" }]\n",
+    );
+    assert_eq!(writes(&p), ["pkg/users.py:5", "pkg/users.py:9"]);
+}
+
+#[test]
+fn a_function_table_the_reader_cannot_read_is_an_error_at_its_line() {
+    let cases = [
+        (
+            r#"[{ modules = ["pkg.*"], attributes = "x" }]"#,
+            "a function table does not take `attributes`, a key of attribute tables",
+        ),
+        (
+            r#"[{ modules = ["pkg.*"], decorated-with = ["pkg.reg.op"] }]"#,
+            "a function table does not take `decorated-with`",
+        ),
+        (
+            "[{}]",
+            "an empty function table selects nothing; give it one of `classes`, `modules`, `names`, `subclasses-of`, `methods`",
+        ),
+        (
+            r#"[{ exclude = ["pkg.users:poke"] }]"#,
+            "`exclude` alone selects nothing",
+        ),
+        (
+            r#"[{ methods = ["run"] }]"#,
+            "`methods` takes a glob of method names",
+        ),
+        (
+            r#"[{ classes = 1 }]"#,
+            "`classes` takes a class pattern or a table selecting classes",
+        ),
+        (
+            r#"[{ classes = { methods = "x" } }]"#,
+            "a class table does not take `methods`",
+        ),
+        (
+            r#"[{ modules = ["pkg.*"], exclude = [1] }]"#,
+            "an `exclude` entry is a function pattern or a table selecting functions",
+        ),
+        (
+            "[1]",
+            "expected a function pattern, or a table selecting functions",
+        ),
+    ];
+    for (i, (writers, said)) in cases.iter().enumerate() {
+        let p = writers_project(&format!("selectors_function_error_{i}"), writers, "");
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{writers}: {stdout}{stderr}");
+        assert!(stderr.contains("pyproject.toml:7:"), "{writers}: {stderr}");
+        assert!(stderr.contains(said), "{writers}: {stderr}");
+    }
+}
+
+#[test]
+fn unmatched_contract_entries_names_a_function_table_that_selects_nothing() {
+    let p = writers_project(
+        "selectors_function_unmatched",
+        r#"[
+  { modules = ["pkg.users"], names = ["missing_*"] },
+  { classes = "pkg.store.Store", methods = "drop" },
+  { modules = ["pkg.users"], exclude = ["pkg.store:Store.bump"] },
+  { modules = ["pkg.users"], exclude = [{ modules = ["pkg.*"] }] },
+]"#,
+        "\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n",
+    );
+    let (_, _, stderr) = p.check(&["--select", "MUT201"]);
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.starts_with("warning: `allowed-writers` entry"))
+        .map(|l| l.split(") ").nth(1).unwrap())
+        .collect();
+    assert_eq!(
+        warned,
+        [
+            "selects no function: `modules` names 2 functions, `names = missing_*` none of them",
+            "selects no function: `classes` names 4 functions, `methods = drop` none of them",
+            "has an `exclude` entry, `pkg.store:Store.bump`, that excludes nothing of this table's selection",
+            "selects nothing after `exclude`",
+        ],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn unused_allowances_judge_a_function_table_where_its_modules_bound_it() {
+    let rest = "unused-allowances = \"warning\"\n";
+    let writers = r#"[
+  { classes = "pkg.store.Store", methods = "bump" },
+  { modules = ["pkg.users"], names = ["never_*"] },
+  { subclasses-of = ["pkg.store.Store"], methods = "never" },
+]"#;
+    let p = writers_project("selectors_function_unused", writers, rest);
+    let unused = |args: &[&str]| -> Vec<String> {
+        let (_, _, stderr) = p.check(args);
+        (stderr.lines())
+            .filter(|l| l.contains("allowed no access"))
+            .map(|l| l.split('`').nth(3).unwrap_or(l).to_owned())
+            .collect()
+    };
+    // The whole project decides every entry: a used table is not reported.
+    assert_eq!(
+        unused(&["--select", "MUT201"]),
+        [
+            r#"{ modules = ["pkg.users"], names = ["never_*"] }"#,
+            r#"{ subclasses-of = ["pkg.store.Store"], methods = "never" }"#,
+        ]
+    );
+    // A run over `pkg/users.py` leaves out `pkg.store`: only the table its `modules` bound
+    // is judged.
+    assert_eq!(
+        unused(&["--select", "MUT201", "pkg/users.py"]),
+        [r#"{ modules = ["pkg.users"], names = ["never_*"] }"#]
     );
 }

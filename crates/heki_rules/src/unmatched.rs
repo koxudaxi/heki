@@ -21,13 +21,16 @@ use crate::mut_rules::{
     names_namespace, parse_targets, project_classes, split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
-use crate::selector::TableSelector;
+use crate::selector::{FunctionSelector, TableSelector};
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
     has_glob_syntax, last_name, split_last_dot,
 };
 use heki_effect::{AccessKind, ContractClass, FuncKey, ReadKind, Unresolved};
-use heki_env::{ClassEntry, ClassTable, EntryPlace, HekiConfig, LambdaScope, UnmatchedEntries};
+use heki_env::{
+    ClassEntry, ClassTable, EntryPlace, FunctionEntry, FunctionTable, HekiConfig, LambdaScope,
+    UnmatchedEntries,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -255,6 +258,15 @@ struct Key<'c> {
 enum Listed<'c> {
     Texts(&'c [String]),
     Classes(&'c [ClassEntry], Subclasses),
+    Functions(&'c [FunctionEntry]),
+}
+
+/// A selector table of a judged list.
+#[derive(Clone, Copy)]
+enum TableOf<'c> {
+    /// A class table, with how its list takes subclasses.
+    Class(&'c ClassTable, Subclasses),
+    Function(&'c FunctionTable),
 }
 
 /// Whether an `allowed-protocols` pattern takes in subprotocols (`protocol-subclasses`).
@@ -269,13 +281,19 @@ impl<'c> Listed<'c> {
 
     /// Each entry as written, with the selector table it is and how its list takes
     /// subclasses.
-    fn iter(self) -> Vec<(&'c str, Option<(&'c ClassTable, Subclasses)>)> {
+    fn iter(self) -> Vec<(&'c str, Option<TableOf<'c>>)> {
         match self {
             Self::Texts(texts) => texts.iter().map(|t| (t.as_str(), None)).collect(),
             Self::Classes(entries, subclasses) => (entries.iter())
                 .map(|e| match e {
                     ClassEntry::Pattern(pattern) => (pattern.as_str(), None),
-                    ClassEntry::Table(table) => (e.text(), Some((table, subclasses))),
+                    ClassEntry::Table(table) => (e.text(), Some(TableOf::Class(table, subclasses))),
+                })
+                .collect(),
+            Self::Functions(entries) => (entries.iter())
+                .map(|e| match e {
+                    FunctionEntry::Pattern(pattern) => (pattern.as_str(), None),
+                    FunctionEntry::Table(table) => (e.text(), Some(TableOf::Function(table))),
                 })
                 .collect(),
         }
@@ -342,7 +360,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
             ),
             (
                 "write-owners.allowed-writers",
-                Listed::Texts(&r.allowed_writers),
+                Listed::Functions(&r.allowed_writers),
                 if r.marks_writers() {
                     Def(Definition::Marked(i))
                 } else {
@@ -351,12 +369,12 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
             ),
             (
                 "write-owners.forbidden-writers",
-                Listed::Texts(&r.forbidden_writers),
+                Listed::Functions(&r.forbidden_writers),
                 Def(Function),
             ),
             (
                 "write-owners.exempt-methods",
-                Listed::Texts(&r.exempt_methods),
+                Listed::Functions(&r.exempt_methods),
                 Def(Exempt),
             ),
             (
@@ -378,17 +396,17 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
             ("read-owners.targets", Listed::Texts(&r.targets), Attribute),
             (
                 "read-owners.allowed-readers",
-                Listed::Texts(&r.allowed_readers),
+                Listed::Functions(&r.allowed_readers),
                 Def(Function),
             ),
             (
                 "read-owners.forbidden-readers",
-                Listed::Texts(&r.forbidden_readers),
+                Listed::Functions(&r.forbidden_readers),
                 Def(Function),
             ),
             (
                 "read-owners.exempt-methods",
-                Listed::Texts(&r.exempt_methods),
+                Listed::Functions(&r.exempt_methods),
                 Def(Exempt),
             ),
             (
@@ -409,17 +427,17 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
             ),
             (
                 "call-owners.allowed-callers",
-                Listed::Texts(&r.allowed_callers),
+                Listed::Functions(&r.allowed_callers),
                 Def(Function),
             ),
             (
                 "call-owners.forbidden-callers",
-                Listed::Texts(&r.forbidden_callers),
+                Listed::Functions(&r.forbidden_callers),
                 Def(Function),
             ),
             (
                 "call-owners.exempt-methods",
-                Listed::Texts(&r.exempt_methods),
+                Listed::Functions(&r.exempt_methods),
                 Def(Exempt),
             ),
             (
@@ -496,12 +514,12 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
             ("invalidation.targets", Listed::Texts(&r.targets), Attribute),
             (
                 "invalidation.invalidators",
-                Listed::Texts(&r.invalidators),
+                Listed::Functions(&r.invalidators),
                 Def(Function),
             ),
             (
                 "invalidation.exempt-writers",
-                Listed::Texts(&r.exempt_writers),
+                Listed::Functions(&r.exempt_writers),
                 Def(Function),
             ),
         ];
@@ -1096,12 +1114,21 @@ pub(crate) fn unmatched_entries(
         FxHashMap::default();
     for key in keys {
         let (kind, name) = (key.kind(), key.key());
-        for (position, (entry, class)) in key.entries.iter().into_iter().enumerate() {
-            let at = match judged.entry((key.context, entry, key.shape, class.map(|(_, s)| s))) {
+        for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
+            let subclasses = match table {
+                Some(TableOf::Class(_, subclasses)) => Some(subclasses),
+                _ => None,
+            };
+            let at = match judged.entry((key.context, entry, key.shape, subclasses)) {
                 Entry::Occupied(at) => at.into_mut(),
                 Entry::Vacant(at) => {
-                    let unmatched = match class {
-                        Some(class) => unmatched_classes(cx, &names.classes, key.context, class)?,
+                    let unmatched = match table {
+                        Some(TableOf::Class(table, subclasses)) => {
+                            unmatched_classes(cx, &names.classes, key.context, (table, subclasses))?
+                        }
+                        Some(TableOf::Function(table)) => {
+                            unmatched_functions(cx, &names.functions, key.context, table)?
+                        }
                         None => {
                             unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?
                         }
@@ -1247,6 +1274,26 @@ fn unmatched_classes(
             let missing = Missing {
                 selection: Some(why),
                 ..Missing::new(Definition::Class.names_no().to_owned(), Vec::new())
+            };
+            (None, missing)
+        })
+        .collect())
+}
+
+/// Why a selector table of functions selects no function of the analyzed files, or one of its
+/// `exclude` entries removes nothing.
+fn unmatched_functions(
+    cx: &CheckContext<'_>,
+    functions: &[&FuncKey],
+    context: &'static str,
+    table: &FunctionTable,
+) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
+    let why = FunctionSelector::new(table, context)?.unmatched(cx.decls, functions);
+    Ok((why.into_iter())
+        .map(|why| {
+            let missing = Missing {
+                selection: Some(why),
+                ..Missing::new(Definition::Function.names_no().to_owned(), Vec::new())
             };
             (None, missing)
         })
@@ -1473,7 +1520,7 @@ fn names_definition<'a>(
     name: &str,
     context: &'static str,
 ) -> Result<bool, RuleConfigError> {
-    let one = [name.to_owned()];
+    let one = [FunctionEntry::from(name)];
     let functions = names.candidates(name);
     let classes = || names.candidate_classes(name);
     Ok(match definition {
@@ -1527,7 +1574,7 @@ fn names_marked_function(
     // `Definition::Marked` is built only for a contract that restricts its writers, which
     // `marked_writers` lists.
     let marked = &names.marked[&contract];
-    let one = [name.to_owned()];
+    let one = [FunctionEntry::from(name)];
     let keys = AllowanceKeys {
         allowed: (&one, context),
         forbidden: (&[], context),

@@ -9,7 +9,7 @@
 
 use crate::NamePart;
 use crate::selection::RuleSelection;
-use heki_env::{EntryPlace, HekiConfig, UnusedAllowances};
+use heki_env::{EntryPlace, FunctionEntry, FunctionTable, HekiConfig, UnusedAllowances};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -90,21 +90,34 @@ struct Contract<'c> {
     /// `include-overrides`: an entry naming a method names its overrides in the subclasses too.
     overrides: bool,
     /// The entries of each of the kind's keys, in the order of [`Kind::keys`] (an
-    /// `exempt-decorators` entry by its decorator's name).
-    lists: Vec<Vec<&'c str>>,
+    /// `exempt-decorators` entry by its decorator's name), each with the selector table of
+    /// functions it is.
+    lists: Vec<Vec<Listed<'c>>>,
 }
 
-fn texts(entries: &[String]) -> Vec<&str> {
-    entries.iter().map(String::as_str).collect()
+/// An allowing entry as written, and the selector table of functions it is.
+type Listed<'c> = (&'c str, Option<&'c FunctionTable>);
+
+fn texts(entries: &[String]) -> Vec<Listed<'_>> {
+    entries.iter().map(|t| (t.as_str(), None)).collect()
 }
 
-fn classes(entries: &[heki_env::ClassEntry]) -> Vec<&str> {
-    entries.iter().map(heki_env::ClassEntry::text).collect()
+fn functions(entries: &[FunctionEntry]) -> Vec<Listed<'_>> {
+    (entries.iter())
+        .map(|e| match e {
+            FunctionEntry::Pattern(text) => (text.as_str(), None),
+            FunctionEntry::Table(table) => (e.text(), Some(table)),
+        })
+        .collect()
+}
+
+fn classes(entries: &[heki_env::ClassEntry]) -> Vec<Listed<'_>> {
+    (entries.iter()).map(|e| (e.text(), None)).collect()
 }
 
 /// The `exempt-decorators` entries by their decorators' names.
-fn names(entries: &[heki_env::ExemptDecorator]) -> Vec<&str> {
-    entries.iter().map(|e| e.name.as_str()).collect()
+fn names(entries: &[heki_env::ExemptDecorator]) -> Vec<Listed<'_>> {
+    entries.iter().map(|e| (e.name.as_str(), None)).collect()
 }
 
 fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
@@ -122,8 +135,8 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     };
     for (i, r) in config.write_owners.iter().enumerate() {
         let lists = vec![
-            texts(&r.allowed_writers),
-            texts(&r.exempt_methods),
+            functions(&r.allowed_writers),
+            functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
@@ -138,8 +151,8 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     }
     for (i, r) in config.read_owners.iter().enumerate() {
         let lists = vec![
-            texts(&r.allowed_readers),
-            texts(&r.exempt_methods),
+            functions(&r.allowed_readers),
+            functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
@@ -154,8 +167,8 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
     }
     for (i, r) in config.call_owners.iter().enumerate() {
         let lists = vec![
-            texts(&r.allowed_callers),
-            texts(&r.exempt_methods),
+            functions(&r.allowed_callers),
+            functions(&r.exempt_methods),
             classes(&r.allowed_protocols),
             names(&r.exempt_decorators),
         ];
@@ -184,7 +197,7 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
             &r.name,
             r.unused_allowances,
             r.include_overrides,
-            vec![texts(&r.exempt_writers), names(&r.exempt_decorators)],
+            vec![functions(&r.exempt_writers), names(&r.exempt_decorators)],
         );
     }
     for (i, r) in config.effect_boundaries.iter().enumerate() {
@@ -224,12 +237,23 @@ const PLACE_KEYS: [&str; 5] = [
 /// `exempt-importers` entry is a pattern of the modules it exempts. A function entry without a
 /// module part names dotted suffixes of names in any module, and the entries of the other keys
 /// allow accesses wherever their protocol, decorator, import, or effect is reached.
-fn modules_named(key: &str, entry: &str, overrides: bool) -> Option<String> {
+///
+/// A selector table of functions with `modules` selects functions of those modules only,
+/// whatever its other keys say (they all must hold), and names no overrides. Without
+/// `modules` it selects in any module: a subclass, or a name matching `names`, may lie in a
+/// module the run left out.
+fn modules_named(key: &str, (entry, table): Listed<'_>, overrides: bool) -> Option<Vec<String>> {
     if key == "exempt-importers" {
-        return Some(entry.to_owned());
+        return Some(vec![entry.to_owned()]);
+    }
+    if !PLACE_KEYS.contains(&key) {
+        return None;
+    }
+    if let Some(table) = table {
+        return (!table.modules.is_empty()).then(|| table.modules.clone());
     }
     let (module, qualname) = entry.split_once(':')?;
-    (PLACE_KEYS.contains(&key) && !(overrides && qualname.contains('.'))).then(|| module.to_owned())
+    (!(overrides && qualname.contains('.'))).then(|| vec![module.to_owned()])
 }
 
 /// The marks of the entries of one allowing key of one contract, by position; none when the
@@ -377,7 +401,7 @@ impl AllowanceUses {
                         kind: kind.to_owned(),
                         key: key.to_owned(),
                         entry: defined.map_or_else(
-                            || entries[position].to_owned(),
+                            || entries[position].0.to_owned(),
                             |(text, _)| text.to_owned(),
                         ),
                         contract: match heki_env::contract_label(kind, c.index, c.name) {
@@ -407,9 +431,9 @@ pub struct UnusedAllowance {
     pub entry: String,
     /// How the message names the contract: `write-owners `name``, or by its position.
     pub contract: String,
-    /// The module pattern every module that can hold an access the entry allows matches; `None`
-    /// when such an access can lie in any module.
-    pub modules: Option<String>,
+    /// The module patterns every module that can hold an access the entry allows matches one
+    /// of; `None` when such an access can lie in any module.
+    pub modules: Option<Vec<String>>,
     /// `unused-allowances = "error"`: the entry fails the run.
     pub error: bool,
     /// Where the entry is defined: its table, or the group it comes from.
@@ -425,8 +449,10 @@ impl UnusedAllowance {
     pub fn decided_by(&self, left_out: &[String]) -> bool {
         left_out.is_empty()
             || self.modules.as_deref().is_some_and(|modules| {
-                NamePart::new(modules, modules, "unused-allowances")
-                    .is_ok_and(|part| !left_out.iter().any(|module| part.is_match(module)))
+                modules.iter().all(|m| {
+                    NamePart::new(m, m, "unused-allowances")
+                        .is_ok_and(|part| !left_out.iter().any(|module| part.is_match(module)))
+                })
             })
     }
 

@@ -3,7 +3,7 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
-use crate::selector::selected_by_entry;
+use crate::selector::{FunctionSelector, selected_by_entry};
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
     def_spellings, has_glob_syntax, last_name, split_last_dot,
@@ -27,7 +27,7 @@ use heki_env::modes::{
     ATTRIBUTION, FRESH_OBJECTS, IMPORT_PROBES, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
     UNLISTED_ATTRIBUTES, UNLISTED_DICT_KEYS, UNRESOLVED,
 };
-use heki_env::{ClassEntry, HekiConfig};
+use heki_env::{ClassEntry, FunctionEntry, HekiConfig};
 use heki_ir::walk::{
     self, Answer, Budget, FnShape, Join, ReadLog, Sparse, Use, Visit, fixpoint, reach,
 };
@@ -1589,12 +1589,12 @@ pub(crate) fn overrides_in(
 
 /// The matchers of the entries `texts` of a key naming places ([`FunctionMatcher::place`]).
 pub(crate) fn places(
-    texts: &[String],
+    entries: &[FunctionEntry],
     context: &'static str,
     overrides: Overrides<'_, '_>,
 ) -> Result<Vec<FunctionMatcher>, RuleConfigError> {
-    (texts.iter())
-        .map(|t| FunctionMatcher::place(t, context, overrides, false))
+    (entries.iter())
+        .map(|e| FunctionMatcher::entry(e, context, overrides))
         .collect()
 }
 
@@ -1694,6 +1694,32 @@ pub(crate) struct FunctionMatcher {
     /// and may call its targets ([`GuardedTargets`]); not for a target naming every callee
     /// (`*(module="pkg.*")`), which names calls, not functions.
     guards: bool,
+    /// A selector table's functions, in place of what the text names: `whole` is then
+    /// [`TABLE_TEXT`], which names no definition.
+    table: Option<TableMatch>,
+}
+
+/// The functions a selector table of a list of functions selects ([`FunctionSelector`]).
+#[derive(Debug, Clone)]
+enum TableMatch {
+    /// Listed against the project's functions when the contract is parsed.
+    Listed(std::sync::Arc<FxHashSet<FuncKey>>),
+    /// Judged per function by the declarations ([`FunctionMatcher::overrides_in`]): the
+    /// summaries are built before the project's functions are listed.
+    ByDecls(std::sync::Arc<FunctionSelector>),
+    /// Without the project: it names nothing.
+    Unknown,
+}
+
+impl PartialEq for TableMatch {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Listed(a), Self::Listed(b)) => a == b,
+            (Self::ByDecls(a), Self::ByDecls(b)) => std::sync::Arc::ptr_eq(a, b),
+            (Self::Unknown, Self::Unknown) => true,
+            _ => false,
+        }
+    }
 }
 
 /// The methods a `Class.method` text names in the subclasses of what its class part names: the
@@ -1708,6 +1734,9 @@ struct MethodFamily<C> {
     nested: bool,
 }
 
+/// What the matcher of a selector table holds as its whole text: a name no definition has.
+const TABLE_TEXT: &str = "<selector-table>";
+
 /// The suffix of an entry that also names the scopes nested in what it names (`m:f{,.*}`).
 const NESTED_SCOPES: &str = "{,.*}";
 
@@ -1715,12 +1744,17 @@ const NESTED_SCOPES: &str = "{,.*}";
 /// overrides of its methods from with `include-overrides` ([`FunctionMatcher::place`]).
 #[derive(Clone, Copy)]
 pub(crate) enum Overrides<'a, 'c> {
-    /// `include-overrides` is off.
+    /// `include-overrides` is off, and the project is not known: a selector table names
+    /// nothing.
     Off,
+    /// `include-overrides` is off: the project lists the functions a selector table selects.
+    Project(&'a CheckContext<'c>),
     /// The project classes, whose subclasses the declarations list.
     Listed(&'a CheckContext<'c>, &'a [ContractClass]),
-    /// The bases of the class of each method ([`FunctionMatcher::overrides_in`]).
-    ByBases,
+    /// The bases of the class of each method ([`FunctionMatcher::overrides_in`]), with
+    /// `include-overrides` (`methods`) or without it: the declarations judge a selector table
+    /// per function either way.
+    ByBases { methods: bool },
 }
 
 impl<'a, 'c> Overrides<'a, 'c> {
@@ -1733,16 +1767,14 @@ impl<'a, 'c> Overrides<'a, 'c> {
         if include.unwrap_or(flags::INCLUDE_OVERRIDES) {
             Self::Listed(cx, all)
         } else {
-            Self::Off
+            Self::Project(cx)
         }
     }
 
-    /// [`Self::ByBases`] when `include-overrides` is `true`.
+    /// [`Self::ByBases`], naming the overrides of methods when `include-overrides` is `true`.
     pub(crate) fn by_bases(include: Option<bool>) -> Self {
-        if include.unwrap_or(flags::INCLUDE_OVERRIDES) {
-            Self::ByBases
-        } else {
-            Self::Off
+        Self::ByBases {
+            methods: include.unwrap_or(flags::INCLUDE_OVERRIDES),
         }
     }
 }
@@ -1812,6 +1844,7 @@ impl FunctionMatcher {
             by_bases: None,
             outside: None,
             guards: true,
+            table: None,
         };
         // A class part the whole text compiles but its own glob does not (`Base.{a,b.c}`)
         // names no class family.
@@ -1821,7 +1854,7 @@ impl FunctionMatcher {
         });
         if let Some((holder, name)) = parts {
             match overrides {
-                Overrides::Off => {}
+                Overrides::Off | Overrides::Project(_) | Overrides::ByBases { methods: false } => {}
                 Overrides::Listed(cx, all) => {
                     let classes = class_set(cx, &holder, all, Subclasses::Covered);
                     out.method = Some(MethodFamily {
@@ -1830,7 +1863,7 @@ impl FunctionMatcher {
                         nested,
                     });
                 }
-                Overrides::ByBases => {
+                Overrides::ByBases { methods: true } => {
                     out.by_bases = Some(MethodFamily {
                         classes: holder,
                         name,
@@ -1840,6 +1873,39 @@ impl FunctionMatcher {
             }
         }
         Ok(out)
+    }
+
+    /// The matcher of an entry of a key naming places, as [`Self::place`] takes a pattern; a
+    /// selector table names the functions it selects, listed when the contract is parsed or,
+    /// for the summaries, judged per function ([`Self::overrides_in`]).
+    pub(crate) fn entry(
+        entry: &FunctionEntry,
+        context: &'static str,
+        overrides: Overrides<'_, '_>,
+    ) -> Result<Self, RuleConfigError> {
+        let FunctionEntry::Table(table) = entry else {
+            return Self::place(entry.text(), context, overrides, false);
+        };
+        let selector = FunctionSelector::new(table, context)?;
+        let table = match overrides {
+            Overrides::Off => TableMatch::Unknown,
+            Overrides::Project(cx) | Overrides::Listed(cx, _) => {
+                let all: Vec<&FuncKey> = (cx.index.files.values())
+                    .flat_map(|f| f.local_functions.keys())
+                    .collect();
+                TableMatch::Listed(std::sync::Arc::new(selector.selected(cx.decls, &all)))
+            }
+            Overrides::ByBases { .. } => TableMatch::ByDecls(std::sync::Arc::new(selector)),
+        };
+        Ok(Self {
+            whole: DottedPattern::new(TABLE_TEXT, context)?,
+            member: None,
+            method: None,
+            by_bases: None,
+            outside: None,
+            guards: true,
+            table: Some(table),
+        })
     }
 
     /// The matcher of `text` without the methods of a class family: what names a symbol
@@ -1863,6 +1929,7 @@ impl FunctionMatcher {
                 by_bases: None,
                 outside: Some(DottedPattern::new(last, context)?),
                 guards: true,
+                table: None,
             });
         }
         let (holder, last) = match split_last_dot(text) {
@@ -1881,6 +1948,7 @@ impl FunctionMatcher {
             by_bases: None,
             outside: None,
             guards: true,
+            table: None,
         })
     }
 
@@ -1954,7 +2022,13 @@ impl FunctionMatcher {
     }
 
     pub(crate) fn matches(&self, key: &FuncKey) -> bool {
-        self.names_def(&key.fqn(), &key.qualname) || self.in_method_family(key)
+        self.names_def(&key.fqn(), &key.qualname) || self.in_method_family(key) || self.lists(key)
+    }
+
+    /// Whether `key` is a function the selector table selects, as listed when the contract
+    /// was parsed.
+    fn lists(&self, key: &FuncKey) -> bool {
+        matches!(&self.table, Some(TableMatch::Listed(keys)) if keys.contains(key))
     }
 
     /// Whether `key` is a method of the class family of `Class.method` (or, with nested scopes,
@@ -1967,12 +2041,18 @@ impl FunctionMatcher {
     /// ([`DottedPattern::names_within`]), or, with `include-overrides`, `key` is in a method of
     /// the class family the text names ([`Self::place`] with nested scopes).
     pub(crate) fn encloses(&self, key: &FuncKey) -> bool {
-        self.whole.names_within(&key.fqn(), &key.qualname) || self.in_method_family(key)
+        self.whole.names_within(&key.fqn(), &key.qualname)
+            || self.in_method_family(key)
+            || self.lists(key)
     }
 
     /// Whether the project function `key` is a method of the class family the text names with
     /// `include-overrides` ([`Overrides::ByBases`]), by the bases of its class in `project`.
+    /// A selector table judged by the declarations selects it here too.
     pub(crate) fn overrides_in(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
+        if let Some(TableMatch::ByDecls(selector)) = &self.table {
+            return selector.selects(project, key);
+        }
         self.by_bases.as_ref().is_some_and(|m| {
             m.has_method(key, |owner| {
                 project.is_project_class(owner)
@@ -2017,9 +2097,9 @@ impl<C> MethodFamily<C> {
 /// The `allowed-*`, `forbidden-*`, and `exempt-methods` keys of one owner contract with their
 /// configuration contexts (`write-owners.allowed-writers`, ...).
 pub(crate) struct AllowanceKeys<'c> {
-    pub allowed: (&'c [String], &'static str),
-    pub forbidden: (&'c [String], &'static str),
-    pub exempt: (&'c [String], &'static str),
+    pub allowed: (&'c [FunctionEntry], &'static str),
+    pub forbidden: (&'c [FunctionEntry], &'static str),
+    pub exempt: (&'c [FunctionEntry], &'static str),
 }
 
 impl Allowance {
@@ -2045,18 +2125,15 @@ impl Allowance {
             marks: OwnerMarks::default(),
             escaping: None,
         };
-        for e in keys.exempt.0 {
-            if e.contains(['.', ':']) || has_glob_syntax(e) {
+        for entry in keys.exempt.0 {
+            let e = entry.text();
+            if entry.pattern().is_none() || e.contains(['.', ':']) || has_glob_syntax(e) {
                 (out.exempt_entries).push(ExemptEntry::Pattern(out.exempt_patterns.len()));
-                out.exempt_patterns.push(FunctionMatcher::place(
-                    e,
-                    keys.exempt.1,
-                    overrides,
-                    false,
-                )?);
+                out.exempt_patterns
+                    .push(FunctionMatcher::entry(entry, keys.exempt.1, overrides)?);
             } else {
-                out.exempt_entries.push(ExemptEntry::Name(e.clone()));
-                out.exempt_names.insert(e.clone());
+                out.exempt_entries.push(ExemptEntry::Name(e.to_owned()));
+                out.exempt_names.insert(e.to_owned());
             }
         }
         Ok(out)
