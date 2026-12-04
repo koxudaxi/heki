@@ -500,6 +500,8 @@ def test_code_spans_in_the_experimental_items_are_not_removal_claims(
         (["--follow"], "--follow"),
         (["--watch", "lint.heuristic", "--follow"], "--follow, lint.heuristic"),
         (["--wat"], "--wat"),
+        # A removed name is listed whole: an ellipsis does not make a prefix of `--watch` count.
+        (["--wat..."], "--wat..."),
     ],
 )
 def test_removed_names_must_be_deleted_lines(

@@ -529,6 +529,17 @@ def token_present(token: str, deleted_lines: str) -> bool:
     return bool(re.search(f"{before}{re.escape(text)}{after}", deleted_lines))
 
 
+def name_present(name: str, deleted_lines: str) -> bool:
+    """Return whether a removed name appears verbatim in deleted lines, with token boundaries on both sides.
+
+    A removed name is listed whole, so an ellipsis is part of it, unlike in a quote of the notes.
+    """
+    if not (normalized := _normalize_token(name)):
+        return False
+    bounded = rf"(?<![{TOKEN_BOUNDARY_CHARS}]){re.escape(normalized)}(?![{TOKEN_BOUNDARY_CHARS}])"
+    return bool(re.search(bounded, deleted_lines))
+
+
 def _validate_removed_names(removed: tuple[str, ...], deleted_lines_path: Path) -> None:
     """Require every name the analysis presents as removed to be part of a deleted line of the exact diff.
 
@@ -547,7 +558,7 @@ def _validate_removed_names(removed: tuple[str, ...], deleted_lines_path: Path) 
         fail(
             "The analysis claims removals, but the exact diff has no deleted lines; refusing to update the draft."
         )
-    if missing := sorted({name for name in removed if not token_present(name, deleted_lines)}):
+    if missing := sorted({name for name in removed if not name_present(name, deleted_lines)}):
         fail(
             "The analysis claims removals that are not deleted lines of the exact diff; refusing to update the "
             f"draft. Missing: {', '.join(missing)}"
