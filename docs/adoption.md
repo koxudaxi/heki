@@ -932,7 +932,8 @@ $ heki check --extend-select MUT103            # reports functions that gained e
 
 A run that cannot analyze every file (a syntax error, an unreadable file) does not write the
 snapshot: it reports the errors and exits with code 2, so the entries of those files are not
-lost.
+lost. `heki snapshot` without `--write` prints the records of the files that parse and names a
+file that does not parse by its `invalid-syntax` report, as `heki check` does.
 
 `heki snapshot --write` with directories below the project root (`heki snapshot orders --write`)
 updates part of the snapshot. Each record is keyed by `module:qualname`: the run rewrites the

@@ -1130,7 +1130,8 @@ struct AssumptionRecord {
 
 /// `heki assumptions`: the A1 hazards of the files `heki check` would check (the same
 /// discovery, configuration, and target version), with the same exit code 2 for paths that do not
-/// exist and files that cannot be read or parsed.
+/// exist and files that cannot be read. A file that does not parse or decode is named on stderr
+/// by its `invalid-syntax` report, and the hazards of the other files are listed.
 fn run_assumptions(args: AssumptionsArgs) -> Result<ExitCode> {
     let project = Project::load(&ProjectOptions {
         paths: &args.paths,
@@ -1178,7 +1179,7 @@ fn run_assumptions(args: AssumptionsArgs) -> Result<ExitCode> {
     }
     check::finish(
         OutputFormat::Full,
-        &failure::of_files(&project.errors),
+        &failure::of_unanalyzed(&project.errors),
         ExitCode::SUCCESS,
     )
 }
