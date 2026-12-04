@@ -255,11 +255,7 @@ impl TableKeys {
     }
 
     /// The classes of `all` every key selects.
-    fn selected_classes(
-        &self,
-        cx: &CheckContext<'_>,
-        all: &[ContractClass],
-    ) -> FxHashSet<String> {
+    fn selected_classes(&self, cx: &CheckContext<'_>, all: &[ContractClass]) -> FxHashSet<String> {
         let conditions = self.conditions(cx);
         (all.iter())
             .filter(|c| conditions.iter().all(|(_, _, k)| k.holds(c)))

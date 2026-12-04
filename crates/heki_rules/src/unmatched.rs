@@ -264,10 +264,7 @@ fn protocols(subclasses: Option<bool>) -> Subclasses {
 
 impl<'c> Listed<'c> {
     fn is_empty(self) -> bool {
-        match self {
-            Self::Texts(texts) => texts.is_empty(),
-            Self::Classes(entries, _) => entries.is_empty(),
-        }
+        self.iter().is_empty()
     }
 
     /// Each entry as written, with the selector table it is and how its list takes

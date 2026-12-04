@@ -291,6 +291,10 @@ fn a_table_the_reader_cannot_read_is_an_error_at_its_line() {
             r#"[{ modules = ["@missing"] }]"#,
             "`@missing` names no group",
         ),
+        (
+            "[1]",
+            "expected a class pattern, or a table selecting classes",
+        ),
     ];
     for (i, (universe, said)) in cases.iter().enumerate() {
         let p = universe_project(&format!("selectors_error_{i}"), universe);
