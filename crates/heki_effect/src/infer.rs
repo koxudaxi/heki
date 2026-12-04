@@ -2679,7 +2679,9 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// is what the test takes. Of a project protocol `k`, `o` keeps the classes implementing it
     /// that its class or a project subclass of it derives from, and rules out the others
     /// ([`Obj::excluded`]): a call on it runs every implementation of those, and is never
-    /// complete, since a class may pass the test through `__getattr__` or a library base. Of
+    /// complete, since a class may pass the test through `__getattr__` or a library base. A
+    /// class kept is one a subclass may derive from below the first class implementing the
+    /// protocol too (`class Child(Mixin, Both)`), whose method then runs first. Of
     /// another project class `k`, an instance of a project class (or `None`) keeps the project
     /// subclasses of its class deriving from `k`, and `None` when there is none: a class outside
     /// the project may be both, and the annotation may be wrong, so `k` counts whole. No class
@@ -2704,10 +2706,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         if project.is_protocol(k) {
             let roots = project.protocol_implementers(k, asker)?;
             let both = project.first_subclasses_of_both(&class, k, asker)?;
-            let first: Vec<&String> = (both.iter())
-                .filter(|c| !project.rules_out(&o.excluded, c))
-                .take(most + 1)
-                .collect();
+            let first = self.not_ruled_out(o, &both, most);
             if first.is_empty() {
                 return Some(Vec::new());
             }
@@ -2716,14 +2715,17 @@ impl<'e, 'a> Engine<'e, 'a> {
                 return Some(vec![o.clone()]);
             }
             // Past `most` classes the protocol counts whole, as a tested class does in
-            // [`Self::narrow`]: the roots none of them derives from would take a scan of every
-            // one of them per test.
+            // [`Self::narrow`].
             if first.len() > most {
                 return Some(vec![instance_of(k)]);
             }
-            let ruled_out =
-                (roots.iter()).filter(|r| !first.iter().any(|c| project.derives_from(c, r)));
-            let excluded = Excluded::EMPTY.adding(ruled_out.cloned());
+            // A class implementing it is ruled out when no class the value may be derives from
+            // it, below the classes kept too: the answers are kept per class, as `both` is.
+            let may_be = |r: &String| {
+                (project.first_subclasses_of_both(&class, r, asker))
+                    .is_none_or(|below| !self.not_ruled_out(o, &below, most).is_empty())
+            };
+            let excluded = Excluded::EMPTY.adding(roots.iter().filter(|r| !may_be(r)).cloned());
             return Some(vec![Obj {
                 excluded,
                 ..instance_of(k)
@@ -2733,12 +2735,23 @@ impl<'e, 'a> Engine<'e, 'a> {
             return None;
         }
         let both = project.first_subclasses_of_both(&class, k, asker)?;
-        let first: Vec<Obj> = (both.iter())
-            .filter(|c| !project.rules_out(&o.excluded, c))
+        let first: Vec<Obj> = (self.not_ruled_out(o, &both, most).into_iter())
             .map(|c| instance_of(c))
-            .take(most + 1)
             .collect();
         (!first.is_empty()).then_some(first)
+    }
+
+    /// The classes of `both` the instance `o` does not rule out ([`Obj::excluded`]). Past
+    /// `most + 1` classes they are the first `most + 1` whatever `o` rules out: no type holds
+    /// more than `most` ([`Self::also_instance_of`]), and reading which ones `o` rules out would
+    /// take every class of `both` per test.
+    fn not_ruled_out<'b>(&self, o: &Obj, both: &'b [String], most: usize) -> Vec<&'b String> {
+        if both.len() > most + 1 {
+            return both.iter().take(most + 1).collect();
+        }
+        (both.iter())
+            .filter(|c| !self.cx.project.rules_out(&o.excluded, c))
+            .collect()
     }
 
     /// The instance `o` once it is known to be an instance of none of `classes`: it excludes the

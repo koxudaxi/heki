@@ -1308,6 +1308,71 @@ fn a_protocol_test_of_a_union_reaches_the_implementers_below_each_member() {
     );
 }
 
+// `Both` takes `flush` from `Provider`, and `Child` below it from `Mixin`, which comes first in
+// its bases: a `Storage` passing the test may be a `Child`, so the call reaches `Mixin.flush`.
+// Once the value is no `Child`, no class it may be derives from `Mixin`.
+const MIXIN_BELOW_THE_FIRST_IMPLEMENTER: &str = r#"import time
+from typing import Protocol, runtime_checkable
+
+
+@runtime_checkable
+class Flusher(Protocol):
+    def flush(self) -> None: ...
+
+
+class Storage:
+    pass
+
+
+class Provider:
+    def flush(self) -> None:
+        return None
+
+
+class Mixin:
+    def flush(self) -> None:
+        time.sleep(1)
+
+
+class Both(Storage, Provider):
+    pass
+
+
+class Child(Mixin, Both):
+    pass
+
+
+async def flush(s: Storage) -> None:
+    if isinstance(s, Flusher):
+        s.flush()
+
+
+async def flush_unless_child(s: Storage) -> None:
+    if isinstance(s, Child):
+        return
+    if isinstance(s, Flusher):
+        s.flush()
+"#;
+
+#[test]
+fn a_protocol_test_keeps_the_implementers_a_subclass_derives_from_below_the_first() {
+    let p = Project::new("isinstance_protocol_mixin_below");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/m.py", MIXIN_BELOW_THE_FIRST_IMPLEMENTER);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(34, "heuristic".to_owned())]);
+}
+
 const SELF_ATTRIBUTES: &str = r#"import asyncio
 
 from pkg.services import Guarded, Other, Svc
