@@ -5790,16 +5790,17 @@ impl<'a> Extractor<'a> {
         let class = format!("{}.{owner}", self.key.module);
         let merged_or_tested = merged_or_tested(f);
         // The attribute keeps the parameter's object only when no other store or delete of the
-        // body binds it again (`self._d = dict(self._d)` after `self._d = d` holds a copy).
-        let binds = |name: &str| {
-            (f.blocks.iter().flat_map(|b| &b.insts))
-                .filter(|inst| {
-                    matches!(&inst.kind,
-                        InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr, .. }
-                            if self.self_vars.contains(obj) && attr.as_str() == name)
-                })
-                .count()
-        };
+        // body binds it again (`self._d = dict(self._d)` after `self._d = d` holds a copy): the
+        // stores and deletes of each attribute of `self`, counted in one pass.
+        let mut binds: FxHashMap<&str, usize> = FxHashMap::default();
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            if let InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr, .. } =
+                &inst.kind
+                && self.self_vars.contains(obj)
+            {
+                *binds.entry(attr.as_str()).or_default() += 1;
+            }
+        }
         let mut held = 0u64;
         for (i, p) in f.params.iter().enumerate().skip(1).take(63) {
             if p.is_vararg || p.is_kwarg || merged_or_tested.contains(&p.var) {
@@ -5811,11 +5812,17 @@ impl<'a> Extractor<'a> {
             let stored = uses.peek().is_some()
                 && uses.all(|kind| {
                     matches!(kind, InstKind::AttrStore { obj, attr, value }
-                        if *value == p.var
-                            && *obj != p.var
-                            && self.self_vars.contains(obj)
-                            && binds(attr) == 1
-                            && !self.cx.project.attr_write_runs_code(&class, attr))
+                    if *value == p.var
+                        && *obj != p.var
+                        && self.self_vars.contains(obj)
+                        && binds.get(attr.as_str()) == Some(&1)
+                        // The store binds the object itself: no hook, property or other
+                        // descriptor (`__set__` may store a copy) takes it.
+                        && (self.cx.project).attr_write_stores_value(
+                            &class,
+                            &[attr.as_str()],
+                            |base| self.catalog_stores(base),
+                        ))
                 });
             if stored {
                 held |= 1 << i;
