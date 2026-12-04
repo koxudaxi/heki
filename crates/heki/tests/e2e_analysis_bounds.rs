@@ -12255,6 +12255,48 @@ fn a_wide_tuple_read_by_a_computed_index_takes_a_step_per_element() {
     assert_eq!(reported, [17, 18], "{found:#?}");
 }
 
+/// A function with `n` exits returning a cached value, each behind a test of a parameter after a
+/// chain of branches, called `n` times with constant arguments (`MUT114`): the tests at each exit
+/// are read once per function, past the budget of the walk to an exit (`path_facts`) none is
+/// known, and a call decides at most `ExitTests::MAX_EXITS` exits. Every call through `True` is
+/// reported. `pick(key, False, i)` and `few(key, False)` are not: each call of the cached function
+/// is behind `flag`.
+#[test]
+fn the_tests_at_many_exits_are_read_once_per_function() {
+    let owners = ["heki_effect::summary::Extractor::path_facts"];
+    let found = check_past_budgets(1_000, &owners, |n| {
+        let exits: String = (0..n)
+            .map(|i| format!("    if i == {i}:\n        if flag:\n            return table(key)\n"))
+            .collect();
+        let callers: String = (0..n)
+            .map(|i| {
+                format!(
+                    "\n\ndef change{i}(key):\n    pick(key, True, {i}).clear()\n    \
+                     pick(key, False, {i}).clear()\n    few(key, False).clear()\n"
+                )
+            })
+            .collect();
+        let p = Project::new(&format!("bounds_exit_tests_{n}"));
+        p.write(
+            "m.py",
+            &format!(
+                "from functools import cache\n\n\n@cache\ndef table(key):\n    return {{key: []}}\n\n\n\
+                 def pick(key, flag, i):\n{exits}    return {{}}\n\n\n\
+                 def few(key, flag):\n    if flag:\n        return table(key)\n    return {{}}\n{callers}"
+            ),
+        );
+        p
+    });
+    let mut reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT114")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    reported.sort_unstable();
+    reported.dedup();
+    let lines = |name: &str| found.iter().filter(|d| d["qualname"] == name).count();
+    assert_eq!((reported.len(), lines("change0")), (1_000, 1), "{found:#?}");
+}
+
 /// Each variable of a ring may be the tuple of every call, one more each time round: past the
 /// budget of the function the tuples are unknown: no position of a value is read, and unpacking
 /// reads nothing.
