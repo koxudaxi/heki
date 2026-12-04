@@ -38,7 +38,8 @@ use crate::resolver::{
 };
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
-    Added, Args, Change, Container, Elem, Excluded, Held, HeldKeywords, Obj, Operands, Ty,
+    Added, Args, Change, Container, Elem, Excluded, Held, HeldKeywords, MAX_UNION, Obj, Operands,
+    Ty,
 };
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, Sparse, fixpoint};
@@ -2633,13 +2634,24 @@ impl<'e, 'a> Engine<'e, 'a> {
             if kept.is_empty() {
                 Some(None)
             } else {
-                let whole = || {
-                    passed
-                        .into_iter()
-                        .chain(classes.iter().map(|k| instance_of(k)))
+                // The instances met make no type past `MAX_UNION` classes, and a union holding a
+                // protocol would lose its implementers (a call on a union dispatches on the
+                // classes alone): the value is then what the instances passing the test make, or
+                // the tested classes whole when none passes.
+                let coarse = || {
+                    if none_passed {
+                        Ty::of_members(classes.iter().map(|k| instance_of(k)))
+                    } else {
+                        Ty::of_part(passed, members)
+                    }
+                };
+                let holds_protocol = |t: &Ty| match t {
+                    Ty::Union(objs) => objs.iter().any(|o| project.is_protocol(&o.class)),
+                    _ => false,
                 };
                 (Ty::of_part(kept, members))
-                    .or_else(|| Ty::of_part(whole(), members))
+                    .filter(|t| !holds_protocol(t))
+                    .or_else(coarse)
                     .map(Some)
             }
         } else {
@@ -2714,9 +2726,12 @@ impl<'e, 'a> Engine<'e, 'a> {
             return None;
         }
         let both = project.first_subclasses_of_both(&class, k, asker)?;
+        // Past `MAX_UNION` classes no type holds them ([`Self::narrow`] then falls back), so one
+        // more is all a test needs to see.
         let first: Vec<Obj> = (both.iter())
             .filter(|c| !project.rules_out(&o.excluded, c))
             .map(|c| instance_of(c))
+            .take(MAX_UNION + 1)
             .collect();
         (!first.is_empty()).then_some(first)
     }

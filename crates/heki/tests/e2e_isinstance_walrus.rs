@@ -1039,6 +1039,9 @@ fn the_true_branch_of_a_test_of_a_class_that_is_no_subclass_keeps_the_declared_c
         (40, "requests.get", "exact"),
         (45, "requests.get", "heuristic"),
         (50, "requests.get", "heuristic"),
+        // `Storage | Pool` would narrow to a union holding the protocol, which a call cannot
+        // dispatch to its implementers yet (#1326): the protocol counts whole, as on main.
+        (50, "time.sleep", "heuristic"),
         (55, "requests.get", "heuristic"),
         (61, "requests.get", "heuristic"),
         (66, "requests.get", "heuristic"),
@@ -1106,6 +1109,57 @@ fn a_test_met_by_more_classes_than_one_type_holds_narrows_to_the_tested_class() 
         })
         .collect();
     assert_eq!(found, [(32, "exact".to_owned())]);
+}
+
+// `Timed` implements `StatsProvider` without naming it, below `Local`, and `Remote` implements
+// it whole: the true branch is `StatsProvider`, whose implementers a call reaches, not a union
+// holding the protocol.
+const PROTOCOL_IN_UNION: &str = r#"import time
+from typing import Protocol, runtime_checkable
+
+
+@runtime_checkable
+class StatsProvider(Protocol):
+    def get_stats(self) -> dict: ...
+
+
+class Local:
+    pass
+
+
+class Timed(Local):
+    def get_stats(self) -> dict:
+        time.sleep(1)
+        return {}
+
+
+class Remote:
+    def get_stats(self) -> dict:
+        return {}
+
+
+async def stats(v: Local | Remote) -> None:
+    if isinstance(v, StatsProvider):
+        v.get_stats()
+"#;
+
+#[test]
+fn a_protocol_test_of_a_union_reaches_the_implementers_below_each_member() {
+    let p = Project::new("isinstance_protocol_in_union");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/m.py", PROTOCOL_IN_UNION);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(27, "heuristic".to_owned())]);
 }
 
 const SELF_ATTRIBUTES: &str = r#"import asyncio
