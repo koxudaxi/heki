@@ -5781,6 +5781,17 @@ impl<'a> Extractor<'a> {
         let owner = f.owner_class_qualname.as_deref().unwrap_or_default();
         let class = format!("{}.{owner}", self.key.module);
         let merged_or_tested = merged_or_tested(f);
+        // The attribute keeps the parameter's object only when no other store or delete of the
+        // body binds it again (`self._d = dict(self._d)` after `self._d = d` holds a copy).
+        let binds = |name: &str| {
+            (f.blocks.iter().flat_map(|b| &b.insts))
+                .filter(|inst| {
+                    matches!(&inst.kind,
+                        InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr, .. }
+                            if self.self_vars.contains(obj) && attr.as_str() == name)
+                })
+                .count()
+        };
         let mut held = 0u64;
         for (i, p) in f.params.iter().enumerate().skip(1).take(63) {
             if p.is_vararg || p.is_kwarg || merged_or_tested.contains(&p.var) {
@@ -5795,6 +5806,7 @@ impl<'a> Extractor<'a> {
                         if *value == p.var
                             && *obj != p.var
                             && self.self_vars.contains(obj)
+                            && binds(attr) == 1
                             && !self.cx.project.attr_write_runs_code(&class, attr))
                 });
             if stored {
