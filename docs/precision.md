@@ -206,6 +206,9 @@ Exact claims hold in every run consistent with eight assumptions:
   what the builtin runs, or a project class implementing it (deriving from it or from a class of
   its family, or registered with it); a `register` heki cannot resolve or a `__subclasshook__`
   leaves such values open, as are those of a structural ABC (`Iterable`) or a protocol.
+  A function declared `-> TypeIs[C]` or `-> TypeGuard[C]` is an annotation of its first
+  positional argument where a call of it is true (`C`), and for `TypeIs` where it is false (no
+  `C`, read only when `C` names whole classes): heki does not check its body.
   Rewrites never rely on annotations.
 - **R3**: the ecosystem catalog describes the library, an effect with its condition.
 - **R4**: imports resolve as configured.

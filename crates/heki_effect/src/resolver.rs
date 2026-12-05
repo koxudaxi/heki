@@ -1308,6 +1308,20 @@ pub(crate) enum ArgSlot<'a> {
     Keyword(&'a str),
 }
 
+/// What a function declared `-> TypeIs[T]` or `-> TypeGuard[T]` (from `typing` or
+/// `typing_extensions`) says of its first positional argument: where a call of it is true the
+/// argument is a `T`, and for `TypeIs` where it is false it is no `T`. heki reads it as it reads
+/// a parameter annotation (premise R2 in docs/precision.md) and does not check the body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypePredicate {
+    /// `T` without `None`, as the module's declarations name it: `None` when `T` is `None`.
+    pub tested: Option<Ty>,
+    /// `T` may be `None`.
+    pub none: bool,
+    /// `TypeIs`: a false result rules `T` out.
+    pub narrows_false: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionDecl {
     pub is_async: bool,
@@ -1316,6 +1330,10 @@ pub struct FunctionDecl {
     pub is_method: bool,
     /// Resolved return annotation, Advisory only.
     pub return_type: Option<Ty>,
+    /// What a `TypeIs[T]` or `TypeGuard[T]` return annotation says of the first positional
+    /// argument, Advisory only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_predicate: Option<TypePredicate>,
     pub param_names: Vec<String>,
     /// How many leading parameters a position binds (the receiver included).
     pub positional_params: u8,
@@ -2768,6 +2786,60 @@ impl ModuleDecls {
             return self.resolve_annotation_ty(text);
         }
         self.resolve_annotation_ty_in(text, &self.signature_names(f))
+    }
+
+    /// The [`TypePredicate`] the return annotation `text` of `f` declares: `TypeIs[T]` or
+    /// `TypeGuard[T]`, with `T` a class, a union of classes, `None`, or an alias of one. `None`
+    /// for any other annotation, and for a `T` with a member heki cannot resolve (`Svc |
+    /// Literal[False] | None` says nothing of `Svc` or `None`). A false `TypeIs` rules `T` out
+    /// only when `T` names whole classes ([`Self::names_whole_classes`]): one that is false for
+    /// `Box[int]` leaves a `Box[str]`.
+    pub(crate) fn type_predicate(&self, f: &IrFunction, text: &str) -> Option<TypePredicate> {
+        let (head, inner) = subscript(unquote(text))?;
+        let locals = self.signature_names(f);
+        let narrows_false = match self.typing_name(head, &locals)?.as_str() {
+            "TypeIs" => true,
+            "TypeGuard" => false,
+            _ => return None,
+        };
+        let text = first_arg(inner);
+        let tested = match unquote(text) {
+            "None" => None,
+            _ => Some(self.resolve_annotation_ty_in(text, &locals)?),
+        };
+        Some(TypePredicate {
+            tested,
+            none: self.admits_none_in(text, &locals),
+            narrows_false: narrows_false && self.names_whole_classes(text, &locals),
+        })
+    }
+
+    /// Whether the annotation `text` names whole classes only: `None` and names of classes, also
+    /// in a union or under `Optional`. Not a class with type arguments
+    /// (`Box[int]`, `list[str]`), a type alias or type parameter of the module or the function,
+    /// or a special form: an instance of the class may be no instance of such a type.
+    fn names_whole_classes(&self, text: &str, locals: &LocalNames) -> bool {
+        let t = unquote(text);
+        let parts = split_top_level(t, '|');
+        if parts.len() > 1 {
+            return parts.iter().all(|p| self.names_whole_classes(p, locals));
+        }
+        let Some((head, inner)) = subscript(t) else {
+            return t == "None"
+                || (!locals.shadows(t)
+                    && !self.type_names.contains_key(t)
+                    && self
+                        .resolve_type_head(t, locals)
+                        .object()
+                        .is_some_and(|c| !special_form(&c)));
+        };
+        match self.typing_name(head, locals).as_deref() {
+            Some("Optional") => self.names_whole_classes(inner, locals),
+            Some("Union") => split_top_level(inner, ',')
+                .iter()
+                .all(|p| self.names_whole_classes(p, locals)),
+            _ => false,
+        }
     }
 
     /// Whether the type the annotation `text` names may be `None`: `None`, a union with a member
@@ -8427,7 +8499,7 @@ impl ProjectDecls {
 
     /// [`Self::declared_ty`]; with `names`, a project name an import names is the type it names
     /// ([`ModuleDecls::type_names`]), whose own names are taken as they are.
-    fn declared_ty_with(&self, ty: &Ty, names: bool) -> Option<Ty> {
+    pub(crate) fn declared_ty_with(&self, ty: &Ty, names: bool) -> Option<Ty> {
         if let Ty::Class(class) = ty {
             return self.class_object(&self.class_named(class, names)?);
         }
@@ -10760,6 +10832,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .return_annotation
                 .as_deref()
                 .and_then(|a| decls.resolve_signature_ty(f, a)),
+            type_predicate: f
+                .return_annotation
+                .as_deref()
+                .and_then(|a| decls.type_predicate(f, a)),
             param_names: f.params.iter().map(|p| p.name.clone()).collect(),
             positional_params: count_u8(
                 f.params
@@ -15031,6 +15107,48 @@ impl<'a> TypeCtx<'a> {
     /// What calling the name `fqn` calls ([`ProjectDecls::symbol`]): a module global that a
     /// `[[tool.heki.ecosystem]]` entry declares (`get = functools.partial(...)` listed as
     /// blocking, with its `return-type`) is the declared symbol.
+    /// The [`TypePredicate`] a call of the function `fqn` reads: the name holds that definition
+    /// alone ([`ProjectDecls::name_holds`]), and calling it runs that one signature
+    /// ([`decl_predicate`]).
+    pub(crate) fn called_predicate(&self, fqn: &str) -> Option<&'a TypePredicate> {
+        let Symbol::Function(_, decl) = self.called_symbol(fqn) else {
+            return None;
+        };
+        // A method named as a function may be called with its receiver first (`f = C.is_x;
+        // f(c, v)`): only a static method's first positional argument is the one it tests.
+        let receiver_first = decl.is_method && !decl.is_staticmethod;
+        (!receiver_first && self.project.name_holds(fqn, self.asker()) == NameHolds::Definition)
+            .then(|| decl_predicate(decl))
+            .flatten()
+    }
+
+    /// The [`TypePredicate`] a call of `method` on an instance of the class `class` reads: every
+    /// definition the call may run declares the same one, and heki lists every such definition
+    /// ([`ProjectDecls::instance_targets_complete`]), as a premise through a method call needs.
+    pub(crate) fn method_predicate(&self, class: &str, method: &str) -> Option<&'a TypePredicate> {
+        let project = self.project;
+        let callee =
+            project.method_targets(class, method, false, Excluded::NONE, self.kb, self.asker());
+        let Callee::Project(keys, _) = &callee else {
+            return None;
+        };
+        if !project.instance_targets_complete(
+            (class, LookupOn::Instance),
+            method,
+            Excluded::NONE,
+            &callee,
+            self.kb,
+            self.asker(),
+        ) {
+            return None;
+        }
+        let mut each = keys
+            .iter()
+            .map(|k| project.function_decl(k).and_then(decl_predicate));
+        let first = each.next()??;
+        each.all(|p| p == Some(first)).then_some(first)
+    }
+
     fn called_symbol(&self, fqn: &str) -> Symbol<'a> {
         match self.project.symbol(fqn) {
             Symbol::Unknown if self.kb.declared(fqn).is_some() => Symbol::External,
@@ -16565,4 +16683,16 @@ fn bound_field<'f>(
         ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k)?,
     };
     Some(&**field)
+}
+
+/// The [`TypePredicate`] of `decl` where a call runs the signature that declares it: no
+/// decorator replaces the function, no other definition or `typing.overload` signature of the
+/// name may be the one called, and it is a plain function, not a property or `async def`.
+fn decl_predicate(decl: &FunctionDecl) -> Option<&TypePredicate> {
+    let plain = decl.called_as_defined
+        && !decl.is_async
+        && !decl.overloaded
+        && !decl.definitions_differ
+        && !decl.reads_as_property();
+    decl.type_predicate.as_ref().filter(|_| plain)
 }
