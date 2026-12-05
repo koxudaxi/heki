@@ -16,6 +16,7 @@ use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTa
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// An entry of a list of classes, compiled: the patterns and tables it is made of in
 /// post-order, each `exclude` entry before the table holding it and the entry itself last, so
@@ -438,36 +439,106 @@ pub(crate) struct KeptRows<'r> {
     pub(crate) unreadable: Vec<usize>,
 }
 
+/// What a selector table reads of the rows of its source: the source's name, the values
+/// `where` keeps by field, the fields read as texts (a member's, a key's or a method's name),
+/// and every field read (in `where`, then those naming classes, members, keys or methods).
+pub(crate) struct SourceFields<'t> {
+    pub(crate) name: &'t str,
+    where_: &'t BTreeMap<String, Vec<String>>,
+    texts: Vec<&'t str>,
+    read: Vec<&'t str>,
+}
+
+impl<'t> SourceFields<'t> {
+    fn new(
+        name: Option<&'t str>,
+        where_: &'t BTreeMap<String, Vec<String>>,
+        classes: Option<&'t str>,
+        texts: [Option<&'t str>; 2],
+    ) -> Self {
+        let texts: Vec<&str> = texts.into_iter().flatten().collect();
+        let read = (where_.keys().map(String::as_str))
+            .chain(classes)
+            .chain(texts.iter().copied())
+            .collect();
+        Self {
+            name: name.expect("a table reading a source"),
+            where_,
+            texts,
+            read,
+        }
+    }
+
+    /// What an attribute table reads: `classes`, `attributes` and `key`.
+    pub(crate) fn attributes(table: &'t AttributeTable) -> Self {
+        let texts = [table.attributes_field(), table.key_field()];
+        Self::new(
+            table.source.as_deref(),
+            &table.where_,
+            table.classes_field(),
+            texts,
+        )
+    }
+
+    /// What a function table reads: `classes` and `methods`.
+    pub(crate) fn functions(table: &'t FunctionTable) -> Self {
+        let texts = [table.methods_field(), None];
+        Self::new(
+            table.source.as_deref(),
+            &table.where_,
+            table.classes_field(),
+            texts,
+        )
+    }
+}
+
+/// The source a selector table names (`text`, as written), checked against the fields it
+/// reads.
+fn checked_source<'s>(
+    sources: &'s BTreeMap<String, SourceTable>,
+    fields: &SourceFields<'_>,
+    text: &str,
+    context: &'static str,
+) -> Result<&'s SourceTable, RuleConfigError> {
+    let name = fields.name;
+    let wrong = |why: String| RuleConfigError::Source {
+        target: text.to_owned(),
+        context,
+        why,
+    };
+    let source = (sources.get(name))
+        .ok_or_else(|| wrong(format!("no `[sources.{name}]` defines the source `{name}`")))?;
+    if let Some(field) =
+        (fields.read.iter()).find(|field| !source.fields.iter().any(|f| f == *field))
+    {
+        return Err(wrong(format!(
+            "the source `{name}` lists no field `{field}` in its `fields`"
+        )));
+    }
+    Ok(source)
+}
+
 impl ReadSource<'_> {
-    /// The source's table and fields, checked against what `table` (`text`, as written) reads.
+    /// The source's table and fields, checked against what a table (`text`, as written) reads.
     pub(crate) fn of<'c>(
         cx: &CheckContext<'c>,
-        table: &AttributeTable,
+        fields: &SourceFields<'_>,
         text: &str,
         context: &'static str,
     ) -> Result<ReadSource<'c>, RuleConfigError> {
-        let name = table.source.as_deref().expect("a table reading a source");
-        let wrong = |why: String| RuleConfigError::Source {
-            target: text.to_owned(),
-            context,
-            why,
-        };
-        let source = (cx.config.table_sources.get(name))
-            .ok_or_else(|| wrong(format!("no `[sources.{name}]` defines the source `{name}`")))?;
-        if let Some(field) =
-            read_fields(table).find(|field| !source.fields.iter().any(|f| f == field))
-        {
-            return Err(wrong(format!(
-                "the source `{name}` lists no field `{field}` in its `fields`"
-            )));
-        }
-        let rows = (cx.decls).source_rows(
+        let source = checked_source(&cx.config.table_sources, fields, text, context)?;
+        Ok(ReadSource::read(source, cx.decls))
+    }
+
+    /// The rows of `source` as the declarations `decls` read them.
+    fn read<'s>(source: &'s SourceTable, decls: &ProjectDecls) -> ReadSource<'s> {
+        let rows = decls.source_rows(
             &source.table,
             source.rows.as_deref(),
             &source.fields,
             Asker::Production,
         );
-        Ok(ReadSource { source, rows })
+        ReadSource { source, rows }
     }
 
     fn position(&self, field: &str) -> usize {
@@ -477,18 +548,14 @@ impl ReadSource<'_> {
     /// The rows `table` keeps: those whose fields it reads all hold a value heki reads (a text
     /// for a member or a key), and whose fields `where` lists hold one of its values (an enum
     /// member, or any name, by its last part too).
-    pub(crate) fn kept(&self, table: &AttributeTable) -> KeptRows<'_> {
+    pub(crate) fn kept(&self, fields: &SourceFields<'_>) -> KeptRows<'_> {
         let mut out = KeptRows {
             kept: Vec::new(),
             unreadable: Vec::new(),
         };
-        let texts: Vec<usize> = [table.attributes_field(), table.key_field()]
-            .into_iter()
-            .flatten()
-            .map(|f| self.position(f))
-            .collect();
-        let read: Vec<usize> = read_fields(table).map(|f| self.position(f)).collect();
-        let kept_by: Vec<(usize, &Vec<String>)> = (table.where_.iter())
+        let texts: Vec<usize> = fields.texts.iter().map(|f| self.position(f)).collect();
+        let read: Vec<usize> = fields.read.iter().map(|f| self.position(f)).collect();
+        let kept_by: Vec<(usize, &Vec<String>)> = (fields.where_.iter())
             .map(|(field, values)| (self.position(field), values))
             .collect();
         for (i, row) in self.rows.iter().flatten().enumerate() {
@@ -519,17 +586,6 @@ impl ReadSource<'_> {
     }
 }
 
-/// The fields of its source's rows a selector table reads: in `where`, `classes`,
-/// `attributes`, and `key`.
-fn read_fields(table: &AttributeTable) -> impl Iterator<Item = &str> {
-    let named = [
-        table.classes_field(),
-        table.attributes_field(),
-        table.key_field(),
-    ];
-    (table.where_.keys().map(String::as_str)).chain(named.into_iter().flatten())
-}
-
 /// The targets a selector table reading a source names (`text`, as written): for each row its
 /// `where` keeps, the member its `attributes` names (the row's field, a glob, or a string
 /// constant) of the classes its `classes` names (the row's field, with their subclasses as a
@@ -542,7 +598,8 @@ pub(crate) fn source_targets(
     (text, table): (&str, &AttributeTable),
     (section, context): (&'static str, &'static str),
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
-    let read = ReadSource::of(cx, table, text, context)?;
+    let fields = SourceFields::attributes(table);
+    let read = ReadSource::of(cx, &fields, text, context)?;
     let exclude = parse_targets(cx, all, &table.exclude, section, context)?;
     let nothing =
         || ContractTarget::selecting_nothing(text.to_owned(), table.keyed(), exclude.clone());
@@ -594,7 +651,7 @@ pub(crate) fn source_targets(
         Some(text.clone())
     };
     let mut groups: BTreeMap<(String, bool, Option<String>), FxHashSet<String>> = BTreeMap::new();
-    let rows = read.kept(table);
+    let rows = read.kept(&fields);
     for values in &rows.kept {
         let classes = match (&fixed_classes, table.classes_field()) {
             (Some(classes), _) => classes.clone(),
@@ -729,6 +786,69 @@ struct FunctionKeys {
     subclasses_of: Vec<String>,
     classes: Option<ClassTest>,
     methods: Option<NamePart>,
+    source: Option<SourceMethods>,
+}
+
+/// A function table reading a source, with the methods its rows name, read from the
+/// declarations the table is first judged with: the summaries judge a table per function
+/// before the project's functions are listed ([`FunctionMatcher::entry`]).
+#[derive(Debug, PartialEq)]
+struct SourceMethods {
+    source: SourceTable,
+    table: FunctionTable,
+    context: &'static str,
+    named: OnceLock<NamedMethods>,
+}
+
+/// The methods the rows of a source name ([`SourceMethods`]): each name, with the classes of
+/// the rows naming it, each read as `classes = "CLASS"` reads a class pattern. With no
+/// `classes = { field }` the rows name no classes, and the table's own `classes` (or any
+/// class) holds the method.
+#[derive(Debug, PartialEq)]
+struct NamedMethods {
+    by_name: FxHashMap<String, Vec<usize>>,
+    classes: Vec<ClassTest>,
+}
+
+impl SourceMethods {
+    fn name(&self) -> &str {
+        self.table.source.as_deref().unwrap_or_default()
+    }
+
+    /// The methods the rows `where` keeps name: a row heki cannot read is left out, never
+    /// guessed ([`ReadSource::kept`]), as is a row whose class field is no class pattern.
+    fn named(&self, project: &ProjectDecls) -> &NamedMethods {
+        self.named.get_or_init(|| {
+            let fields = SourceFields::functions(&self.table);
+            let read = ReadSource::read(&self.source, project);
+            let mut out = NamedMethods {
+                by_name: FxHashMap::default(),
+                classes: Vec::new(),
+            };
+            let mut class_at: FxHashMap<String, Option<usize>> = FxHashMap::default();
+            for values in read.kept(&fields).kept {
+                let text = |field: &str| -> String {
+                    let value = values[read.position(field)].as_ref();
+                    let (RowValue::Text(text) | RowValue::Name(text)) =
+                        value.expect("a kept row holds the fields read");
+                    text.clone()
+                };
+                let method = text(self.table.methods_field().expect("a source names methods"));
+                let at = self.table.classes_field().map(|field| {
+                    let class = text(field);
+                    *class_at.entry(class.clone()).or_insert_with(|| {
+                        let test = ClassTest::new(&ClassEntry::Pattern(class), self.context);
+                        test.ok().map(|test| {
+                            out.classes.push(test);
+                            out.classes.len() - 1
+                        })
+                    })
+                });
+                out.by_name.entry(method).or_default().extend(at.flatten());
+            }
+            out
+        })
+    }
 }
 
 /// The class entry of a function table's `classes`, tested on one class and its project
@@ -833,8 +953,9 @@ fn push_function(
     nodes: &mut Vec<FunctionNode>,
 ) -> Result<usize, RuleConfigError> {
     let exclude = function_excluded(table, context, nodes)?;
+    // An `exclude` entry takes no `source` (heki_env's `function_entry`).
     nodes.push(FunctionNode {
-        selects: FunctionSelects::Table(Box::new(FunctionKeys::new(table, context)?)),
+        selects: FunctionSelects::Table(Box::new(FunctionKeys::new(table, None, context)?)),
         exclude,
     });
     Ok(nodes.len() - 1)
@@ -869,8 +990,28 @@ fn function_excluded(
 type Test<'s> = Box<dyn Fn(&ProjectDecls, &FuncKey) -> bool + 's>;
 
 impl FunctionKeys {
-    fn new(table: &FunctionTable, context: &'static str) -> Result<Self, RuleConfigError> {
+    /// The keys of `table`; its source checked against `sources` (none when the project is not
+    /// known, and a table names nothing: [`FunctionMatcher::entry`]).
+    fn new(
+        table: &FunctionTable,
+        sources: Option<&BTreeMap<String, SourceTable>>,
+        context: &'static str,
+    ) -> Result<Self, RuleConfigError> {
+        let source = match (table.source.is_some(), sources) {
+            (true, Some(sources)) => {
+                let fields = SourceFields::functions(table);
+                let source = checked_source(sources, &fields, table.text(), context)?;
+                Some(SourceMethods {
+                    source: source.clone(),
+                    table: table.clone(),
+                    context,
+                    named: OnceLock::new(),
+                })
+            }
+            _ => None,
+        };
         Ok(Self {
+            source,
             modules: name_parts(&table.modules, context)?,
             names: name_parts(&table.names, context)?,
             subclasses_of: table.subclasses_of.clone(),
@@ -922,6 +1063,38 @@ impl FunctionKeys {
             };
             out.push(("methods", methods.text().to_owned(), Box::new(test)));
         }
+        if let Some(source) = &self.source {
+            // With `classes = { field }` each row names the classes of its method.
+            let by_rows = source.table.classes_field().is_some();
+            let test = move |p: &ProjectDecls, k: &FuncKey| {
+                let named = source.named(p);
+                let at = named.by_name.get(&*mangling::member_name(&k.qualname));
+                owner_class(p, k).is_some_and(|c| {
+                    at.is_some_and(|at| {
+                        !by_rows || at.iter().any(|&i| named.classes[i].holds(p, &c))
+                    })
+                })
+            };
+            out.push(("source", source.name().to_owned(), Box::new(test)));
+        }
+        out
+    }
+
+    /// The methods the rows of the table's source name that name no function of `all` the
+    /// table selects, in order.
+    fn unnamed(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Vec<String> {
+        let Some(source) = &self.source else {
+            return Vec::new();
+        };
+        let named: FxHashSet<String> = (all.iter())
+            .filter(|k| self.hold(project, k))
+            .map(|k| mangling::member_name(&k.qualname).into_owned())
+            .collect();
+        let mut out: Vec<String> = (source.named(project).by_name.keys())
+            .filter(|m| !named.contains(*m))
+            .cloned()
+            .collect();
+        out.sort();
         out
     }
 
@@ -935,12 +1108,13 @@ impl FunctionKeys {
 impl FunctionSelector {
     pub(crate) fn new(
         table: &FunctionTable,
+        sources: Option<&BTreeMap<String, SourceTable>>,
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
         let mut nodes = Vec::new();
         let exclude = function_excluded(table, context, &mut nodes)?;
         Ok(Self {
-            keys: FunctionKeys::new(table, context)?,
+            keys: FunctionKeys::new(table, sources, context)?,
             exclude,
             nodes,
         })
@@ -977,6 +1151,12 @@ impl FunctionSelector {
             .filter(|k| self.selects(project, k))
             .map(|k| (*k).clone())
             .collect()
+    }
+
+    /// The methods the rows of the table's source name that name no function of `all` the
+    /// table selects ([`FunctionKeys::unnamed`]).
+    pub(crate) fn unnamed_methods(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Vec<String> {
+        self.keys.unnamed(project, all)
     }
 
     /// Why the table selects no function, or one of its `exclude` entries removes nothing, in

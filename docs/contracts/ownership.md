@@ -22,8 +22,8 @@ unresolved = "report"
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
 | `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api:run`, [below](#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](#symbols-outside-the-project)). [Attribute tables](index.md#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). A table can also take its classes, members and keys from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](index.md#members-named-by-the-rows-of-a-table)). |
-| `allowed-writers` | `[]` | Functions allowed to write the targets. |
-| `allowed-writers-marked-by` | `[]` | Function patterns, as `allowed-writers` takes them. With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](#restricting-the-allowed-writers). |
+| `allowed-writers` | `[]` | Functions allowed to write the targets. A [function table](index.md#function-tables) can take the methods from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "writers", classes = { field = "owner" }, methods = { field = "name" } }`, [Members named by the rows of a table](index.md#members-named-by-the-rows-of-a-table)). |
+| `allowed-writers-marked-by` | `[]` | Function patterns and tables, as `allowed-writers` takes them, so the methods the rows of a table in the code name can mark the writers (`{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }`). With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](#restricting-the-allowed-writers). |
 | `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](#restricting-the-allowed-writers). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name. A name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
@@ -1011,7 +1011,8 @@ allowed-writers-decorated-by = ["pkg.store.store_operation"]
 
 `heki check` over the whole project then reports each entry that names no marked function
 (`names no function or method marked by ...`), with the entries that match nothing, at the severity of
-`unmatched-contract-entries`. An entry naming several functions passes when one of them is marked, and
+`unmatched-contract-entries`. When tables of `allowed-writers-marked-by` read sources, the
+report names those sources too. An entry naming several functions passes when one of them is marked, and
 an entry that names a class or a glob is judged by the functions it matches. A decorator is
 resolved as in `exempt-decorators`: the object it is bound to, which a project function
 imported where it is used gives (`pkg.store.store_operation`). A decorator defined in the

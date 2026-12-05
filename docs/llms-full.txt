@@ -3637,7 +3637,7 @@ from a module without running it:
 
 ```toml
 [tool.heki.sources.facts]
-table = "pkg.facts.FACTS"   # a module-level name bound once to a tuple, list, or dict display
+table = "pkg.facts.FACTS"   # a module-level name bound once to a tuple, list, set, or dict display
 rows = "pkg.facts.Fact"     # the rows are calls of this class (omit for tuples or dict items)
 fields = ["owner", "name", "kind"]  # the parameters, by keyword or position, entries may read
 
@@ -3655,9 +3655,13 @@ allowed-writers = ["pkg.model:*"]
 string constant. `where` keeps the rows whose field equals one of the listed values, an enum
 member by its name. With `rows`, a field is the parameter a call binds, named as a keyword names
 it (by its alias when the class's field has one), whether the row passes it by keyword or by
-position. Without `rows`, the fields name the items of a tuple display in order, or the
-key then the value of a dict item. heki reads the table as it reads a constant: bound once at
-module level, and a list or dict that no code changes through any name bound to it, in its own
+position. Without `rows`, the fields name the items of a tuple display in order, the key then
+the value of a dict item, or the member of a set display: a dict's keys and a set's members are
+both the first field (`fields = ["key"]` reads the keys of a dict). heki reads the table as it
+reads a constant: bound once at module level to a display, or to `frozenset({...})` of a set
+display or `types.MappingProxyType({...})` of a dict display (the builtin and the import as
+Python resolves them), and a list, set or dict display that no code changes through any name
+bound to it, in its own
 module or in another (no item added, removed or replaced, the order kept), and that no other
 module binds again or deletes. Code of a test module counts only for tests, so a test that
 changes the table leaves it read. A call in the table's own module handing it to a function
@@ -3671,6 +3675,31 @@ dict, a row of another shape) is never guessed: the entry selects the members of
 rows, and [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names the rows
 it left out. An edit of the table's module, or of a module that starts or stops changing the
 table, reloads the contracts.
+
+A [function table](https://heki.koxudaxi.dev/contracts/#function-tables) of a list of functions (`allowed-writers`,
+`allowed-writers-marked-by`, and the other keys that take function tables) reads a source the
+same way. `methods = { field = "NAME" }` names a method in each row, of the classes `classes`
+names: a row's field (`classes = { field = "owner" }`, read as a class pattern is, its
+subclasses included) or a class entry (`classes = "pkg.store.Store"`):
+
+```toml
+[tool.heki.sources.effects]
+table = "pkg.store.EFFECTS"   # EFFECTS = MappingProxyType({"append": "copied", ...})
+fields = ["key", "effect"]
+
+[[tool.heki.write-owners]]
+name = "store"
+targets = ["pkg.store.Store.nodes"]
+allowed-writers = ["pkg.store.Store.append"]
+allowed-writers-marked-by = [
+  { source = "effects", classes = "pkg.store.Store", methods = { field = "key" } },
+]
+```
+
+A table reading a source names its methods with `methods = { field = "NAME" }`, and its
+`exclude` entries take no `source`. A row naming a method that no class of its row has is named
+by [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing), as a table
+selecting no function is.
 
 ## Defaults for the tables of a kind
 
@@ -3812,8 +3841,8 @@ unresolved = "report"
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
 | `targets` | `[]` | `Class.attr` attributes, `Class.attr["key"]` for one entry of the container an attribute holds, or `Class[*]` / `Class["key"]` for the items of the instances of a class deriving from a builtin `dict`, `list`, or `set` ([below](https://heki.koxudaxi.dev/contracts/ownership/#items-of-a-container-class)). An entry can also name the names of a module's namespace (`pkg.api:run`, [below](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace)) and attributes of modules and classes outside the project (`sys.stdin`, `sys.modules["pkg.*"]`, `pathlib.Path.*`, [below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). [Attribute tables](https://heki.koxudaxi.dev/contracts/#attribute-tables) name members of the classes a class pattern or table selects (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`). A table can also take its classes, members and keys from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](https://heki.koxudaxi.dev/contracts/#members-named-by-the-rows-of-a-table)). |
-| `allowed-writers` | `[]` | Functions allowed to write the targets. |
-| `allowed-writers-marked-by` | `[]` | Function patterns, as `allowed-writers` takes them. With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](https://heki.koxudaxi.dev/contracts/ownership/#restricting-the-allowed-writers). |
+| `allowed-writers` | `[]` | Functions allowed to write the targets. A [function table](https://heki.koxudaxi.dev/contracts/#function-tables) can take the methods from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "writers", classes = { field = "owner" }, methods = { field = "name" } }`, [Members named by the rows of a table](https://heki.koxudaxi.dev/contracts/#members-named-by-the-rows-of-a-table)). |
+| `allowed-writers-marked-by` | `[]` | Function patterns and tables, as `allowed-writers` takes them, so the methods the rows of a table in the code name can mark the writers (`{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }`). With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](https://heki.koxudaxi.dev/contracts/ownership/#restricting-the-allowed-writers). |
 | `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](https://heki.koxudaxi.dev/contracts/ownership/#restricting-the-allowed-writers). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). |
 | `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name. A name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
@@ -4801,7 +4830,8 @@ allowed-writers-decorated-by = ["pkg.store.store_operation"]
 
 `heki check` over the whole project then reports each entry that names no marked function
 (`names no function or method marked by ...`), with the entries that match nothing, at the severity of
-`unmatched-contract-entries`. An entry naming several functions passes when one of them is marked, and
+`unmatched-contract-entries`. When tables of `allowed-writers-marked-by` read sources, the
+report names those sources too. An entry naming several functions passes when one of them is marked, and
 an entry that names a class or a glob is judged by the functions it matches. A decorator is
 resolved as in `exempt-decorators`: the object it is bound to, which a project function
 imported where it is used gives (`pkg.store.store_operation`). A decorator defined in the
@@ -6916,7 +6946,7 @@ the same file is `services.api.app` and the import is not resolved. Put a `pypro
 | `src` | the detected source roots | Source roots, relative to the project root: the module names of the files below each are relative to it (`src = ["lib"]` names `lib/pkg/net.py` `pkg.net`). An entry that names no path under the project root gets a warning that points at it; the run goes on. See [Module names follow the source roots](https://heki.koxudaxi.dev/configuration/#module-names-follow-the-source-roots). |
 | `include` | `[]` | Further TOML files of contract tables, their defaults tables, and groups, relative to this file. See [Several configuration files](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files). |
 | `groups` | none | Named lists of entries that a list uses as `@name`, each with an optional reason. See [Named groups](https://heki.koxudaxi.dev/contracts/governance/#named-groups). |
-| `sources` | none | Tables of the code whose rows the entries of contracts read, each a `[sources.NAME]` table with `table`, `rows`, and `fields`. Read from the main configuration file only, by the contracts of every file. See [Members named by the rows of a table](https://heki.koxudaxi.dev/contracts/#members-named-by-the-rows-of-a-table). |
+| `sources` | none | Tables of the code whose rows the entries of contracts read (attribute tables of `targets`, function tables of the lists of functions), each a `[sources.NAME]` table with `table`, `rows`, and `fields`. Read from the main configuration file only, by the contracts of every file. See [Members named by the rows of a table](https://heki.koxudaxi.dev/contracts/#members-named-by-the-rows-of-a-table). |
 | `baseline` | none | Ratchet baseline file, relative to the project root, used when `--baseline` is not given: by `heki check`, `--watch`, and the language server. See [Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines). |
 | `cache-dir` | `.heki_cache` | The folder of the cache of `heki check` and `heki recommend`, relative to the project root. `--cache-dir` and `HEKI_CACHE_DIR` override it. See [The cache](https://heki.koxudaxi.dev/configuration/#the-cache). |
 

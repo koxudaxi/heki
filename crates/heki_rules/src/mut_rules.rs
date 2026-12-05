@@ -1986,7 +1986,10 @@ pub(crate) enum Overrides<'a, 'c> {
     /// The bases of the class of each method ([`FunctionMatcher::overrides_in`]), with
     /// `include-overrides` (`methods`) or without it: the declarations judge a selector table
     /// per function either way.
-    ByBases { methods: bool },
+    ByBases {
+        methods: bool,
+        sources: &'a std::collections::BTreeMap<String, heki_env::SourceTable>,
+    },
 }
 
 impl<'a, 'c> Overrides<'a, 'c> {
@@ -2004,9 +2007,13 @@ impl<'a, 'c> Overrides<'a, 'c> {
     }
 
     /// [`Self::ByBases`], naming the overrides of methods when `include-overrides` is `true`.
-    pub(crate) fn by_bases(include: Option<bool>) -> Self {
+    pub(crate) fn by_bases(
+        include: Option<bool>,
+        sources: &'a std::collections::BTreeMap<String, heki_env::SourceTable>,
+    ) -> Self {
         Self::ByBases {
             methods: include.unwrap_or(flags::INCLUDE_OVERRIDES),
+            sources,
         }
     }
 }
@@ -2086,7 +2093,9 @@ impl FunctionMatcher {
         });
         if let Some((holder, name)) = parts {
             match overrides {
-                Overrides::Off | Overrides::Project(_) | Overrides::ByBases { methods: false } => {}
+                Overrides::Off
+                | Overrides::Project(_)
+                | Overrides::ByBases { methods: false, .. } => {}
                 Overrides::Listed(cx, all) => {
                     let classes = class_set(cx, &holder, all, Subclasses::Covered);
                     out.method = Some(MethodFamily {
@@ -2095,7 +2104,7 @@ impl FunctionMatcher {
                         nested,
                     });
                 }
-                Overrides::ByBases { methods: true } => {
+                Overrides::ByBases { methods: true, .. } => {
                     out.by_bases = Some(MethodFamily {
                         classes: holder,
                         name,
@@ -2118,16 +2127,25 @@ impl FunctionMatcher {
         let FunctionEntry::Table(table) = entry else {
             return Self::place(entry.text(), context, overrides, false);
         };
-        let selector = FunctionSelector::new(table, context)?;
+        // The sources a table may read: none when the project is not known, where a table
+        // names nothing.
         let table = match overrides {
-            Overrides::Off => TableMatch::Unknown,
+            Overrides::Off => {
+                FunctionSelector::new(table, None, context)?;
+                TableMatch::Unknown
+            }
             Overrides::Project(cx) | Overrides::Listed(cx, _) => {
+                let selector =
+                    FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
                 let all: Vec<&FuncKey> = (cx.index.files.values())
                     .flat_map(|f| f.local_functions.keys())
                     .collect();
                 TableMatch::Listed(std::sync::Arc::new(selector.selected(cx.decls, &all)))
             }
-            Overrides::ByBases { .. } => TableMatch::ByDecls(std::sync::Arc::new(selector)),
+            Overrides::ByBases { sources, .. } => {
+                let selector = FunctionSelector::new(table, Some(sources), context)?;
+                TableMatch::ByDecls(std::sync::Arc::new(selector))
+            }
         };
         Ok(Self {
             whole: DottedPattern::new(TABLE_TEXT, context)?,

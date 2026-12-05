@@ -22,7 +22,7 @@ use crate::mut_rules::{
 };
 use crate::selection::RuleSelection;
 use crate::selector::{
-    FunctionSelector, KeptRows, ReadSource, TableSelector, constant_text, no_constant,
+    FunctionSelector, KeptRows, ReadSource, SourceFields, TableSelector, constant_text, no_constant,
 };
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
@@ -1326,15 +1326,15 @@ fn unmatched_classes(
 /// Why a selector table reading a source may select less than its rows name: its source's
 /// `table` is no table heki reads, some rows are none heki reads for the fields the table reads
 /// (never guessed), or its `where` keeps no row.
-fn source_unmatched(read: &ReadSource<'_>, table: &AttributeTable) -> Option<String> {
-    let name = table.source.as_deref().unwrap_or_default();
+fn source_unmatched(read: &ReadSource<'_>, fields: &SourceFields<'_>) -> Option<String> {
+    let name = fields.name;
     let held_by = &read.source.table;
     let Some(rows) = &read.rows else {
         return Some(format!(
-            "selects nothing: the source `{name}` reads `{held_by}`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)"
+            "selects nothing: the source `{name}` reads `{held_by}`, which is no table heki reads (a module-level name bound once to a tuple, list, set, or dict display, or to `frozenset` of a set display or `types.MappingProxyType` of a dict display, that no module changes in place or binds again)"
         ));
     };
-    let KeptRows { kept, unreadable } = read.kept(table);
+    let KeptRows { kept, unreadable } = read.kept(fields);
     let mut why = Vec::new();
     if !unreadable.is_empty() {
         let numbers: Vec<String> = unreadable.iter().map(usize::to_string).collect();
@@ -1393,8 +1393,9 @@ fn unmatched_attributes<'a>(
         }
     }
     if table.source.is_some() {
-        let read = ReadSource::of(cx, table, entry.text(), context)?;
-        if let Some(why) = source_unmatched(&read, table) {
+        let fields = SourceFields::attributes(table);
+        let read = ReadSource::of(cx, &fields, entry.text(), context)?;
+        if let Some(why) = source_unmatched(&read, &fields) {
             return Ok(found(why));
         }
     }
@@ -1503,13 +1504,31 @@ fn unmatched_functions(
     context: &'static str,
     table: &FunctionTable,
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
-    let selector = FunctionSelector::new(table, context)?;
-    if let Some(why) = selector.unmatched(cx.decls, &names.functions) {
+    let selector = FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
+    let found = |why: String| {
         let missing = Missing {
             selection: Some(why),
             ..Missing::new(Definition::Function.names_no().to_owned(), Vec::new())
         };
-        return Ok(vec![(None, missing)]);
+        Ok(vec![(None, missing)])
+    };
+    if table.source.is_some() {
+        let fields = SourceFields::functions(table);
+        let read = ReadSource::of(cx, &fields, table.text(), context)?;
+        if let Some(why) = source_unmatched(&read, &fields) {
+            return found(why);
+        }
+    }
+    if let Some(why) = selector.unmatched(cx.decls, &names.functions) {
+        return found(why);
+    }
+    // Each method a row names must name a function, as each method of a braces entry must.
+    let unnamed = selector.unnamed_methods(cx.decls, &names.functions);
+    if !unnamed.is_empty() {
+        return found(format!(
+            "selects no function for the rows naming {}",
+            listed(&unnamed, |m| format!("`{m}`"))
+        ));
     }
     // A contract that restricts its writers to marked functions: as for a string entry
     // ([`names_marked_function`]), a table must select one of them.
@@ -1519,7 +1538,7 @@ fn unmatched_functions(
         if !selected.iter().any(|k| marked.marks(k)) {
             return Ok(vec![(
                 None,
-                Missing::new(MARKED_NAMES_NO.to_owned(), Vec::new()),
+                Missing::new(marked_names_no(cx, contract), Vec::new()),
             )]);
         }
     }
@@ -1614,7 +1633,10 @@ fn judge<'a>(
         && let Definition::Marked(contract) = definition
         && !names_marked_function(cx, names, contract, name, context)?
     {
-        return Ok(Some(Missing::new(MARKED_NAMES_NO.to_owned(), Vec::new())));
+        return Ok(Some(Missing::new(
+            marked_names_no(cx, contract),
+            Vec::new(),
+        )));
     }
     if matched {
         // A position is bound to whatever parameter the callee has there.
@@ -1791,6 +1813,25 @@ fn names_definition<'a>(
 /// What an `allowed-writers` entry of a contract that restricts its writers names none of.
 const MARKED_NAMES_NO: &str =
     "function or method marked by `allowed-writers-marked-by` or `allowed-writers-decorated-by`";
+
+/// [`MARKED_NAMES_NO`] of the contract at `contract`, with the sources the tables of its
+/// `allowed-writers-marked-by` read, which name the methods it marks.
+fn marked_names_no(cx: &CheckContext<'_>, contract: usize) -> String {
+    let marked_by = &cx.config.write_owners[contract].allowed_writers_marked_by;
+    let sources: Vec<String> = (marked_by.iter())
+        .filter_map(|entry| match entry {
+            FunctionEntry::Table(table) => table.source.clone(),
+            FunctionEntry::Pattern(_) => None,
+        })
+        .collect();
+    match sources.is_empty() {
+        true => MARKED_NAMES_NO.to_owned(),
+        false => format!(
+            "{MARKED_NAMES_NO} (its tables read the rows of {})",
+            listed(&sources, |s| format!("`{s}`"))
+        ),
+    }
+}
 
 fn names_marked_function(
     cx: &CheckContext<'_>,

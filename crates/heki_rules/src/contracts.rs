@@ -343,7 +343,7 @@ impl ConfigContracts {
                     DottedPattern::new(attr, "invalidation.targets")?,
                 ));
             }
-            let overrides = Overrides::by_bases(rule.include_overrides);
+            let overrides = Overrides::by_bases(rule.include_overrides, &config.table_sources);
             invalidations.push(InvalidationNames {
                 targets,
                 invalidators: places(&rule.invalidators, "invalidation.invalidators", overrides)?,
@@ -365,7 +365,7 @@ impl ConfigContracts {
                         forbidden: (&rule.forbidden_writers, "write-owners.forbidden-writers"),
                         exempt: (&rule.exempt_methods, "write-owners.exempt-methods"),
                     },
-                    Overrides::by_bases(rule.include_overrides),
+                    Overrides::by_bases(rule.include_overrides, &config.table_sources),
                 )
             })
             .collect::<Result<_, _>>()?;

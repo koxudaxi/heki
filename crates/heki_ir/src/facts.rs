@@ -455,10 +455,12 @@ pub struct ModuleConstants {
     /// (`RECORDS = (OTHER, "_number")`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub imported: BTreeSet<String>,
-    /// Names fixed as those of the tables above are, bound to a tuple, list, or dict display
-    /// (`FACTS = (Fact("a", 1), Fact("b", 2))`) that nothing in the module changes, through any
-    /// name bound to it (an item added, removed or replaced, the order changed): the display's
-    /// items are what the name holds (`ModuleDecls::literal_rows` reads them as rows).
+    /// Names fixed as those of the tables above are, bound to a tuple, list, set, or dict
+    /// display (`FACTS = (Fact("a", 1), Fact("b", 2))`), or to the builtin `frozenset` of a set
+    /// display or `types.MappingProxyType` of a dict display, that nothing in the module
+    /// changes, through any name bound to it (an item added, removed or replaced, the order
+    /// changed): the display's items are what the name holds (`ModuleDecls::literal_rows` reads
+    /// them as rows).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tables: BTreeSet<String>,
     /// Names of the builtins the module may rebind: those it stores or deletes as globals, and
@@ -3981,8 +3983,10 @@ pub fn grown_by_functions(
     changed
 }
 
-/// Whether `value` is a tuple, list, or dict display ([`ModuleConstants::tables`]), and if so
-/// whether it is a list or dict, which code may grow.
+/// Whether `value` is a table display ([`ModuleConstants::tables`]), and if so whether code may
+/// change it: a tuple display (no), a list, set, or dict display (yes), or a call of the builtin
+/// `frozenset` around a set display or of `types.MappingProxyType` around a dict display (no:
+/// the display has no other name).
 fn table_display(ix: &FnIndex<'_>, value: VarId) -> Option<bool> {
     match &ix.source(value)?.kind {
         InstKind::AllocBuiltin {
@@ -3990,10 +3994,36 @@ fn table_display(ix: &FnIndex<'_>, value: VarId) -> Option<bool> {
             ..
         } => Some(false),
         InstKind::AllocBuiltin {
-            kind: BuiltinKind::List,
+            kind: BuiltinKind::List | BuiltinKind::Set,
             ..
         }
         | InstKind::DictLiteral { .. } => Some(true),
+        InstKind::Call {
+            callee_var,
+            callee,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } if kwargs.is_empty() && args.len() == 1 => {
+            let wrapped = &ix.source(args[0])?.kind;
+            let proxy = || {
+                matches!(
+                    &ix.source((*callee_var)?)?.kind,
+                    InstKind::Import { module: Some(module), name, is_lazy: false, relative: false, .. }
+                        if module == "types" && name == "MappingProxyType"
+                )
+                .then_some(())
+            };
+            match wrapped {
+                InstKind::AllocBuiltin {
+                    kind: BuiltinKind::Set,
+                    ..
+                } => (ix.builtin(*callee_var, callee) == Some("frozenset")).then_some(false),
+                InstKind::DictLiteral { .. } => proxy().map(|()| false),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
