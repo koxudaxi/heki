@@ -1148,21 +1148,28 @@ fn a_store_through_what_a_call_returns_binds_the_global_again() {
 /// is filed by the class of what the global holds, through the module, the name an import binds,
 /// or `setattr`. A store on the class object keeps opening the calls. A deletion, a store of
 /// another name, and a special method, which Python looks up on the class (`Slow()` runs
-/// `Slow.__init__`), leave the calls exact.
+/// `Slow.__init__`), leave the calls exact. A call through the class object
+/// (`api.Service.fetch(api.service)`) never reads the instance's own attributes: only a store on
+/// the class object opens it.
 #[test]
 fn a_store_on_an_instance_binds_the_method_again() {
     let api = "import time\n\n\nclass Service:\n    def fetch(self):\n        time.sleep(1)\n\n\nclass Slow:\n    def __init__(self):\n        time.sleep(1)\n\n\nservice = Service()\nslow = Slow()\n\n\nasync def handler():\n    service.fetch()\n\n\nasync def build():\n    Slow()\n";
     let views = "from pkg import api\n\n\nasync def view():\n    api.service.fetch()\n";
+    let direct =
+        "from pkg import api\n\n\nasync def direct():\n    api.Service.fetch(api.service)\n";
     let test = "from pkg import api\n\n\nasync def test_call():\n    api.Service().fetch()\n";
     let store = |body: &str| format!("from pkg import api\n\n\ndef install():\n    {body}\n");
-    let calls = |handler: &'static str, in_tests: &'static str| {
+    let calls_through = |handler: &'static str, in_tests: &'static str, direct: &'static str| {
         eff101(&[
             ("pkg/api.py", 19, handler),
             ("pkg/api.py", 23, "exact"),
+            ("pkg/direct.py", 5, direct),
             ("pkg/views.py", 5, handler),
             ("tests/test_api.py", 5, in_tests),
         ])
     };
+    let calls =
+        |handler: &'static str, in_tests: &'static str| calls_through(handler, in_tests, "exact");
     let same_module = format!("{api}\n\ndef install():\n    service.fetch = lambda: None\n");
     let same_body = format!("{api}\n\nservice.fetch = lambda: None\n");
     let by_name =
@@ -1226,7 +1233,7 @@ fn a_store_on_an_instance_binds_the_method_again() {
             "class_object_store",
             "pkg/patching.py",
             store("api.Service.fetch = lambda self: None"),
-            calls("heuristic", "heuristic"),
+            calls_through("heuristic", "heuristic", "heuristic"),
         ),
         (
             "instance_delete",
@@ -1257,6 +1264,7 @@ fn a_store_on_an_instance_binds_the_method_again() {
         let mut files = vec![
             ("pkg/api.py", api),
             ("pkg/views.py", views),
+            ("pkg/direct.py", direct),
             ("tests/test_api.py", test),
         ];
         files.retain(|(f, _)| *f != file);
