@@ -731,6 +731,13 @@ pub struct StoresElsewhere {
     /// instance of any class ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_attrs: BTreeSet<String>,
+    /// Those of them it stores through a global of a project module, by the global's fqn
+    /// (`api.service.fetch = fake`, `setattr(service, "fetch", fake)` after
+    /// `from api import service`): what a global holds is decided after the stores, so the
+    /// classes of the instances it holds are found once every module's types are known
+    /// ([`ProjectDecls::file_stores_through_globals`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub through_globals: BTreeMap<String, BTreeSet<String>>,
     /// Those of them it stores past the `__setattr__` of the instance's class
     /// (`object.__setattr__(obj, "db", v)`, `vars(obj)["db"] = v`), which a frozen dataclass
     /// does not reject ([`ProjectDecls::field_holds_given`]).
@@ -4537,6 +4544,7 @@ impl ProjectDecls {
         self.forget_class_reads();
         self.setstate_called = self.modules.values().any(|m| m.calls_setstate);
         self.elsewhere = self.stores_elsewhere();
+        self.file_stores_through_globals();
         let named = (self.rebound_elsewhere.iter().chain(&self.rebound_in_tests))
             .flat_map(|fqn| fqn.match_indices('.').map(|(dot, _)| &fqn[..dot]));
         self.rebound_owners = (named.chain(self.rebound_by_store_owners()))
@@ -4845,6 +4853,23 @@ impl ProjectDecls {
             found |= decl.members.contains(name);
         }
         false
+    }
+
+    /// [`Self::lookup_rebound`] for a lookup on an instance: also when code binds the name on an
+    /// instance through a receiver typed with a class of `mro`, which may hold it, and the lookup
+    /// finds a plain method under it ([`Self::bound_on_instances`], [`Self::plain_method`]).
+    /// The method question is asked once, and only when such a store exists: a walk of the MRO
+    /// per class of it would be quadratic in its depth.
+    pub(crate) fn instance_lookup_rebound(&self, mro: &[String], name: &str, asker: Asker) -> bool {
+        let bound_on_instances = || {
+            mro.iter().any(|c| {
+                (self.split_module(c))
+                    .and_then(|(m, q)| m.classes.get(q))
+                    .is_some_and(|decl| self.bound_on_instances(c, decl, name, asker))
+            })
+        };
+        self.lookup_rebound(mro, name, asker)
+            || (bound_on_instances() && mro.first().is_some_and(|m| self.plain_method(m, name)))
     }
 
     /// Whether the base `base` of an MRO ([`Self::mro`]) names only the class a type checker
@@ -9292,7 +9317,7 @@ impl ProjectDecls {
     /// ([`Self::rules_out`]). `asker` is the code of the call ([`Asker`]).
     pub(crate) fn instance_targets_complete(
         &self,
-        class: &str,
+        (class, on): (&str, LookupOn),
         method: &str,
         excluded: &Excluded,
         callee: &Callee,
@@ -9313,7 +9338,7 @@ impl ProjectDecls {
                 }
                 visited += 1;
                 if visited > DISPATCH_CLASS_LIMIT
-                    || !self.runs_a_target(c, method, callee, kb, asker)
+                    || !self.runs_a_target((c, on), method, callee, kb, asker)
                 {
                     Visit::Stop(())
                 } else {
@@ -9334,7 +9359,8 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
         asker: Asker,
     ) -> bool {
-        self.runs_a_target(&self.canonical(class), method, callee, kb, asker)
+        let class = self.canonical(class);
+        self.runs_a_target((&class, LookupOn::Instance), method, callee, kb, asker)
     }
 
     /// Whether calling the project class `class` by name makes an instance of exactly that class
@@ -9481,7 +9507,7 @@ impl ProjectDecls {
     /// may define the method.
     fn runs_a_target(
         &self,
-        class: &str,
+        (class, on): (&str, LookupOn),
         method: &str,
         callee: &Callee,
         kb: &EffectiveEcosystemKb,
@@ -9491,7 +9517,11 @@ impl ProjectDecls {
             return false;
         }
         let mro = self.mro(class);
-        if self.lookup_rebound(&mro, method, asker) {
+        let rebound = match on {
+            LookupOn::Instance => self.instance_lookup_rebound(&mro, method, asker),
+            LookupOn::Class => self.lookup_rebound(&mro, method, asker),
+        };
+        if rebound {
             return false;
         }
         match self.first_definition(class, method, false, Chase::Reexports) {
@@ -14078,6 +14108,15 @@ impl InstReach {
     }
 }
 
+/// Where a method lookup starts ([`ProjectDecls::instance_targets_complete`]): on an instance,
+/// whose own attributes Python reads first, or on a class object (`Service.fetch(service)`,
+/// `cls.fetch(obj)`), which never reads an instance's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LookupOn {
+    Instance,
+    Class,
+}
+
 /// A receiver or callee as call resolution sees it, borrowed from a [`Val`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Recv<'v> {
@@ -15200,7 +15239,7 @@ impl<'a> TypeCtx<'a> {
         }
         match recv {
             Recv::Inst(class, excluded) => (self.project).instance_targets_complete(
-                class,
+                (class, LookupOn::Instance),
                 method,
                 excluded,
                 callee,
@@ -15214,7 +15253,7 @@ impl<'a> TypeCtx<'a> {
             Recv::Class(class) => {
                 self.project.is_project_class(class)
                     && self.project.instance_targets_complete(
-                        class,
+                        (class, LookupOn::Class),
                         method,
                         Excluded::NONE,
                         callee,
@@ -15228,7 +15267,7 @@ impl<'a> TypeCtx<'a> {
             ),
             Recv::Ref(owner) => match self.followed_class(owner, method) {
                 Some(declared) => (self.project).instance_targets_complete(
-                    &declared,
+                    (&declared, LookupOn::Instance),
                     method,
                     Excluded::NONE,
                     callee,
@@ -15332,7 +15371,7 @@ impl<'a> TypeCtx<'a> {
             Some(Val::Ref(fqn)) => self.name_targets_complete(fqn),
             Some(Val::Inst(class, InstReach::Subclasses(excluded))) => {
                 self.project.instance_targets_complete(
-                    class,
+                    (class, LookupOn::Instance),
                     "__call__",
                     excluded,
                     callee,

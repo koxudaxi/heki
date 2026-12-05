@@ -10,8 +10,8 @@
 //! a function returning one gets no fact.
 
 use super::{
-    Asker, Callee, ClassBinding, FunctionDecl, ModuleDecls, ProjectDecls, Ty, TypeCtx, Val,
-    complete_decls, is_generator_function, is_summarized_function, keeps_body_result, note,
+    Asker, Callee, ClassBinding, FunctionDecl, LookupOn, ModuleDecls, ProjectDecls, Ty, TypeCtx,
+    Val, complete_decls, is_generator_function, is_summarized_function, keeps_body_result, note,
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
@@ -455,7 +455,7 @@ impl TypeCtx<'_> {
             .collect::<Option<_>>()?;
         // Built once for every reader of the declarations: asks as production code.
         if !project.instance_targets_complete(
-            class,
+            (class, LookupOn::Instance),
             method,
             Excluded::NONE,
             &callee,
