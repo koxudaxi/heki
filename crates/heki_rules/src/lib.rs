@@ -2611,6 +2611,23 @@ impl NamePart {
             .map_or(name == self.text, |glob| glob.is_match(name))
     }
 
+    /// [`Self::matches_suffix`] of `module.qualname`, a project definition's fqn: a literal name
+    /// is compared with the two parts, and only a glob reads them joined.
+    fn matches_suffix_of(&self, module: &str, qualname: &str) -> bool {
+        if self.glob.is_some() {
+            return self.matches_suffix(&format!("{module}.{qualname}"));
+        }
+        let text = self.text.as_str();
+        match qualname.strip_suffix(text) {
+            Some(head) => head.is_empty() || head.ends_with('.'),
+            None => (text.strip_suffix(qualname))
+                .and_then(|rest| rest.strip_suffix('.'))
+                .is_some_and(|rest| {
+                    module == rest || module.strip_suffix(rest).is_some_and(|h| h.ends_with('.'))
+                }),
+        }
+    }
+
     /// Whether the part names `name` or one of its dot-separated suffixes.
     fn matches_suffix(&self, name: &str) -> bool {
         let Some(glob) = &self.glob else {
@@ -2705,6 +2722,15 @@ impl DottedPattern {
         })
     }
 
+    /// [`Self::matches_def`] of the project definition `qualname` of `module`, without joining
+    /// the two into its fqn unless a glob reads the whole name.
+    pub fn matches_key(&self, module: &str, qualname: &str) -> bool {
+        qualname_spellings(qualname).any(|qualname| match &self.module {
+            None => self.name.matches_suffix_of(module, &qualname),
+            Some(part) => part.is_match(module) && self.name.is_match(&qualname),
+        })
+    }
+
     /// [`Self::matches_def`] of a class (by its fqn alone without its qualname).
     pub fn matches_class(&self, class: &ContractClass) -> bool {
         self.matches_def(&class.fqn, class.qualname.as_deref().unwrap_or(&class.fqn))
@@ -2727,19 +2753,35 @@ impl DottedPattern {
 /// members spelled the other way ([`mangling::member_path`] of a qualname, which writes them
 /// as in the class, [`mangling::source_path`] of an attribute path, which has them as the class
 /// holds them), when that differs. An external symbol (`fqn` is `qualname`) has one spelling.
+///
+/// The other spelling is computed only when the iteration gets past the first: a matcher that
+/// names the definition as written stops there.
 pub(crate) fn def_spellings<'f, 'q>(
     fqn: &'f str,
     qualname: &'q str,
 ) -> impl Iterator<Item = (Cow<'f, str>, Cow<'q, str>)> {
-    let other = module_of(fqn, qualname).and_then(|module| {
-        let respelled =
-            mangling::member_path(qualname).or_else(|| mangling::source_path(qualname))?;
+    let other = std::iter::once_with(move || {
+        let module = module_of(fqn, qualname)?;
+        let respelled = respelled(qualname)?;
         Some((
             Cow::Owned(format!("{module}.{respelled}")),
             Cow::Owned(respelled),
         ))
     });
-    std::iter::once((Cow::Borrowed(fqn), Cow::Borrowed(qualname))).chain(other)
+    std::iter::once((Cow::Borrowed(fqn), Cow::Borrowed(qualname))).chain(other.flatten())
+}
+
+/// The qualname parts of [`def_spellings`] of a project definition: `qualname`, then, computed
+/// only when asked for, the same path with its class members spelled the other way.
+pub(crate) fn qualname_spellings(qualname: &str) -> impl Iterator<Item = Cow<'_, str>> {
+    let other = std::iter::once_with(|| respelled(qualname).map(Cow::Owned));
+    std::iter::once(Cow::Borrowed(qualname)).chain(other.flatten())
+}
+
+/// `qualname` with its class members spelled the other way ([`def_spellings`]), when that
+/// differs.
+fn respelled(qualname: &str) -> Option<String> {
+    mangling::member_path(qualname).or_else(|| mangling::source_path(qualname))
 }
 
 /// The module of a project definition (`fqn` is `module.qualname`); `None` for an external
@@ -2792,6 +2834,58 @@ mod registry_tests {
             let p = DottedPattern::new(pattern, "test").unwrap();
             assert!(p.matches(name), "{pattern} {name}");
             assert!(!p.matches("pkg.models.Model.other"), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn key_matches_agree_with_fqn_matches() {
+        let patterns = [
+            "decide",
+            "pkg.decide",
+            "sub.decide",
+            "kg.decide",
+            "pkg",
+            "pkg.sub",
+            "Store.add",
+            "pkg.Store.add",
+            "Store.__run",
+            "Store._Store__run",
+            "pkg.Store",
+            "pkg:*",
+            "pkg:Store.*",
+            "pkg.*:run",
+            "*.decide",
+            "Store.*",
+            "pkg.s*",
+            "pkg.sub:Store.add",
+            "__init__",
+            "Store.__init__",
+            "<module>",
+            "pkg.<module>",
+        ];
+        let keys = [
+            ("pkg", "decide"),
+            ("pkg.sub", "decide"),
+            ("xpkg", "decide"),
+            ("pkg", "Store.add"),
+            ("pkg.sub", "Store.add"),
+            ("pkg", "Store.__run"),
+            ("pkg", "Store._Store__run"),
+            ("pkg", "Store.__init__"),
+            ("pkg", "<module>"),
+            ("pkg.jobs", "run"),
+            ("", "decide"),
+        ];
+        for pattern in patterns {
+            let p = DottedPattern::new(pattern, "test").unwrap();
+            for (module, qualname) in keys {
+                let fqn = format!("{module}.{qualname}");
+                assert_eq!(
+                    p.matches_key(module, qualname),
+                    p.matches_def(&fqn, qualname),
+                    "{pattern} {fqn}"
+                );
+            }
         }
     }
 
