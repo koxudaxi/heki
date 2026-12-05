@@ -749,7 +749,8 @@ def isolated_pair(pair: Pair):
 }
 
 /// A container passed straight to `copy.deepcopy` copies its items: the items its type names are
-/// followed as in an attribute of that type (one level), as heuristic claims, a list display too. The members a check
+/// followed as in an attribute of that type (one level), as heuristic claims, a list display and
+/// a union of containers too. The members a check
 /// narrows the value away from, a copy hook of the items' class, `copy.copy`, items holding no
 /// tested sentinel, and a value of unknown type give none.
 #[test]
@@ -820,6 +821,10 @@ def display(holder: Holder) -> list[Holder]:
     return copy.deepcopy([holder])
 
 
+def either(value: list[Holder] | dict[str, Holder]) -> object:
+    return copy.deepcopy(value)
+
+
 def narrowed(value: list[Holder] | dict[str, Plain]) -> object:
     if isinstance(value, dict):
         return copy.deepcopy(value)
@@ -852,6 +857,7 @@ def untyped(holders):
             ("copies.py".to_owned(), 53),
             ("copies.py".to_owned(), 57),
             ("copies.py".to_owned(), 61),
+            ("copies.py".to_owned(), 65),
         ]
     );
     let messages: Vec<&str> = diags
