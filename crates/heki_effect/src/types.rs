@@ -823,6 +823,8 @@ impl Ty {
                 let keywords = keywords.join(&HeldKeywords::default());
                 Ty::partial_of_either(a, named, *held, keywords)
             }
+            // A value either may be, open when one is (the items of `[self.kind(), Writer]`).
+            (Ty::Open(a), b) | (b, Ty::Open(a)) => a.join(b.through_open()).map(|t| t.opened()),
             // Either coroutine may be awaited: the result is either declared result.
             (Ty::Coroutine(a), Ty::Coroutine(b)) => a.join(b).map(|t| Ty::Coroutine(Box::new(t))),
             // Catalog awaitables carry their awaited result: join by it (EFF107 only misses).

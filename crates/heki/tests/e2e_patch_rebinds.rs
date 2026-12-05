@@ -1658,10 +1658,11 @@ def install() -> None:
     );
 }
 
-/// A rebound method's open result keeps its type where three readers used to lose it: a
+/// A rebound method's open result keeps its type where four readers used to lose it: a
 /// module's member called through it (`self.paths().Path(...)`), a returned callable whose
-/// result is a class object (`Callable[[], type[Writer]]`), and a class object joined with a
-/// read of the class's name. Each call is heuristic with the binding and exact without it.
+/// result is a class object (`Callable[[], type[Writer]]`), a class object joined with a read
+/// of the class's name, and the items of a list holding it and another class object of the
+/// same class. Each call is heuristic with the binding and exact without it.
 #[test]
 fn a_rebound_method_result_keeps_its_type_through_a_module_a_callable_and_a_join() {
     const TOOLS: &str = r#"from collections.abc import Callable
@@ -1696,6 +1697,12 @@ class Tools:
         if flag:
             k = self.kind()
         k().write()
+
+    def stable_kind(self) -> type[Writer]:
+        return Writer
+
+    async def write_listed(self, i: int) -> None:
+        [self.kind(), self.stable_kind()][i]().write()
 "#;
     const PATCH: &str = r#"from pkg.tools import Tools
 
@@ -1709,7 +1716,7 @@ def install() -> None:
     Tools.factory = _other
     Tools.kind = _other
 "#;
-    let lines = [23, 26, 32];
+    let lines = [23, 26, 32, 38];
     let expected = |certainty: &str| {
         (lines.iter())
             .map(|line| {
