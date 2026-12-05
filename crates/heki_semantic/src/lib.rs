@@ -726,7 +726,9 @@ impl<'a> Analyzer<'a> {
             return;
         }
         let is_name = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == NAME);
-        let bound = |n: &str| self.scopes[0].bound_names.contains(n);
+        // A nested scope declaring a name `global` and binding it rebinds the module's.
+        let globals = ModuleGlobals::of(&self.scopes, self.has_star_import);
+        let bound = |n: &str| globals.bound.contains(n);
         // A project whose root is a package names its modules without it, so no real package
         // name is known there.
         let known = identity.filter(|i| !i.root_is_package);

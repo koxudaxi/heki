@@ -805,6 +805,28 @@ fn lazy_modules_read_joined_literals_and_leave_other_values_open() {
             strings(&["2 from n open always -> pkg.x"])
         );
     }
+    // A class body or a function declaring the constructor or `__package__` `global` and binding
+    // it rebinds the module's: the call or the name may not give what CPython's would.
+    p.write(
+        "pkg/rebound.py",
+        "class Patch:\n    global frozenset\n    frozenset = lambda xs: ()\n\n\n\
+         __lazy_modules__ = frozenset([\"pkg.x\"])\nfrom .x import n\n",
+    );
+    p.write(
+        "pkg/renamed.py",
+        "def rename():\n    global __package__\n    __package__ = \"other\"\n\n\nrename()\n\
+         __lazy_modules__ = [f\"{__package__}.x\"]\nimport pkg.x\n",
+    );
+    let (_, report, _) = imports(&p, "pkg.rebound", &py315);
+    assert_eq!(
+        sites(&report, "pkg.rebound"),
+        strings(&["7 from n open always -> pkg.x"])
+    );
+    let (_, report, _) = imports(&p, "pkg.renamed", &py315);
+    assert_eq!(
+        sites(&report, "pkg.renamed"),
+        strings(&["8 import open always -> pkg.x"])
+    );
 }
 
 /// A `del` of a name a class body binds, or of a local of a function the module body calls,
