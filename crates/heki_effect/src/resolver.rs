@@ -3547,6 +3547,40 @@ pub struct ClassDecorator {
     /// The `kw_only=` it passes.
     #[serde(default, skip_serializing_if = "PassedFlag::is_absent")]
     pub kw_only: PassedFlag,
+    /// What a stdlib `@dataclass` decorator makes of `__hash__` (`None` for other decorators).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<DataclassHash>,
+}
+
+/// What a stdlib `@dataclass` decorator makes of the `__hash__` of a class whose body does not
+/// bind it, by its `eq=`, `frozen=` and `unsafe_hash=` arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DataclassHash {
+    /// `eq=False` (without `unsafe_hash=True`): the class keeps the `__hash__` it inherits.
+    Inherited,
+    /// `eq` on, not frozen, no `unsafe_hash`: `__hash__` is set to `None`.
+    Removed,
+    /// `eq` and `frozen` on, or `unsafe_hash=True`: a `__hash__` of the fields.
+    Fields,
+    /// An argument is no `True` / `False` literal, or a `**` mapping may pass one.
+    Unread,
+}
+
+impl DataclassHash {
+    /// What the arguments `args` of a `@dataclass(...)` decorator make of `__hash__`.
+    fn of_args(args: &str) -> Self {
+        let flag = |name, default| PassedFlag::of_args(args, name).or(Some(default));
+        match (
+            flag("eq", true),
+            flag("frozen", false),
+            flag("unsafe_hash", false),
+        ) {
+            (Some(_), Some(_), Some(true)) | (Some(true), Some(true), Some(false)) => Self::Fields,
+            (Some(true), Some(false), Some(false)) => Self::Removed,
+            (Some(false), Some(_), Some(false)) => Self::Inherited,
+            _ => Self::Unread,
+        }
+    }
 }
 
 /// The defaults a PEP 681 `dataclass_transform` sets for the classes it builds.
@@ -8041,6 +8075,41 @@ impl ProjectDecls {
                 }
             })
             .flatten()
+    }
+
+    /// Whether the instances of the project class `class` hash: `Some(false)` when the first
+    /// class along its MRO that decides `__hash__` sets it to `None` (it binds `__eq__` without
+    /// `__hash__`, or it is a stdlib `@dataclass` with `eq` on, not frozen and without
+    /// `unsafe_hash`), `Some(true)` when that class defines `__hash__` as a method, is a frozen
+    /// `@dataclass` with `eq` on and no field annotated with a container type, passes
+    /// `unsafe_hash=True`, or when no class decides it before `object`. `None` when heki does not
+    /// know: an external base other than `object` comes first, a decorator argument is no
+    /// literal, a class binds `__hash__` otherwise, or a frozen dataclass has a container field
+    /// (its hash raises when the field holds a list).
+    pub fn instances_hash(&self, class: &str) -> Option<bool> {
+        for c in self.mro(class).iter() {
+            self.read(|k| note(&mut k.class_facts, c));
+            let Some(decl) = self.class(c) else {
+                return (c == "builtins.object").then_some(true);
+            };
+            if decl.members.contains("__hash__") {
+                let method = (self.methods_of(c).iter())
+                    .any(|k| k.qualname.rsplit('.').next() == Some("__hash__"));
+                return method.then_some(true);
+            }
+            match decl.decorators.iter().find_map(|d| d.hash) {
+                Some(DataclassHash::Fields) => {
+                    return decl.container_fields.is_empty().then_some(true);
+                }
+                Some(DataclassHash::Removed) => return Some(false),
+                Some(DataclassHash::Unread) => return None,
+                Some(DataclassHash::Inherited) | None => {}
+            }
+            if decl.members.contains("__eq__") {
+                return Some(false);
+            }
+        }
+        Some(true)
     }
 
     /// Whether `method` of `class` (a builtin container, say) runs on every instance of `class`
@@ -13577,6 +13646,8 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                     head: resolve(head)?,
                     frozen: keyword_bool(args, "frozen"),
                     kw_only: PassedFlag::of_args(args, "kw_only"),
+                    hash: (dataclass_decorator(d, &resolve).is_some())
+                        .then(|| DataclassHash::of_args(args)),
                 })
             })
             .collect();

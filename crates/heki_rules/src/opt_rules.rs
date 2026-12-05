@@ -81,11 +81,22 @@ pub(crate) fn opt(
         return;
     }
     let mut trip_counts = TripCounts::new(cx, unit);
+    let mut elements = ElementHashes::new(cx, unit);
     for c in analyze_module(unit.input.ir, unit.source, cx.soundness, opts) {
         if !c.is_reportable() {
             continue;
         }
-        let help = format!("{}{}", c.help, fix_note(&c));
+        let help = match c.unhashed_elements.and_then(|(f, v)| elements.of(f, v)) {
+            Some(ElementHash::Hash(class)) if fix_note(&c).contains(UNKNOWN_ELEMENTS) => format!(
+                "{} [not auto-fixable: the elements of `{}` are `{class}` instances by the annotations, which hash, but the proof that building the `set` cannot raise does not take annotations as given]",
+                c.help, c.target
+            ),
+            Some(ElementHash::NoHash(class, why)) => format!(
+                "no `set` can hold the elements of `{}`: they are `{class}` instances, which do not hash ({why}); keep a `set` of a hashable key of each element instead",
+                c.target
+            ),
+            Some(ElementHash::Hash(_)) | None => format!("{}{}", c.help, fix_note(&c)),
+        };
         let Some(d) = cx.emit(
             out,
             c.rule.code(),
@@ -124,6 +135,141 @@ pub(crate) fn opt(
                 .collect()
         });
     }
+}
+
+/// The proof's words for a list whose element types it does not know
+/// (`heki_soundness::obligations::Checker::zero_trip_safe`).
+const UNKNOWN_ELEMENTS: &str = "element types are unknown";
+
+/// What the Advisory lane knows of whether the elements of a list hash, where the proof
+/// cannot tell (`OptCandidate::unhashed_elements`).
+enum ElementHash {
+    /// Every element is an instance of a class whose instances hash (the first one named).
+    Hash(String),
+    /// Some element is an instance of the class named, which does not hash, and why.
+    NoHash(String, &'static str),
+}
+
+/// [`ElementHash`] of the lists of one module, the types of each function inferred once.
+struct ElementHashes<'c, 'a> {
+    cx: &'c CheckContext<'a>,
+    unit: &'c ModuleUnit<'a>,
+    types: FxHashMap<FunctionId, FxHashMap<VarId, Val>>,
+}
+
+impl<'c, 'a> ElementHashes<'c, 'a> {
+    fn new(cx: &'c CheckContext<'a>, unit: &'c ModuleUnit<'a>) -> Self {
+        Self {
+            cx,
+            unit,
+            types: FxHashMap::default(),
+        }
+    }
+
+    /// Whether the elements of the list `list` of the function `f` hash, by the types of the
+    /// values the function puts in it: the items of the display that makes it and each value
+    /// `append` / `add` / `insert` adds. `None` when the list may hold anything else (it comes
+    /// from elsewhere, a phi merges another list into it, it is handed to code that may fill
+    /// it), or when the type of an element or whether it hashes is unknown.
+    fn of(&mut self, f: FunctionId, list: VarId) -> Option<ElementHash> {
+        let ir = self.unit.input.ir;
+        let func = ir.functions.get(f.0 as usize)?;
+        let shape = FnShape::new(func);
+        let root = shape.copy_root(list);
+        let mut values: Vec<VarId> = Vec::new();
+        let alias = forward_aliases(func, &[root]);
+        for bb in &func.blocks {
+            for phi in bb.phis.iter().filter(|p| alias.contains(&p.dst)) {
+                if !phi.incoming.iter().all(|(_, v)| alias.contains(v)) {
+                    return None;
+                }
+            }
+            for inst in &bb.insts {
+                match &inst.kind {
+                    // The proof asks only of lists and tuples, and a tuple display is small.
+                    InstKind::AllocBuiltin { dst, elems, .. } if *dst == root => {
+                        if func.starred.iter().any(|(d, _)| d == dst) {
+                            return None;
+                        }
+                        values.extend(elems);
+                    }
+                    InstKind::MethodCall {
+                        recv, method, args, ..
+                    } if alias.contains(recv) => match method.as_str() {
+                        "append" | "add" | "insert" => values.push(*args.last()?),
+                        m if READING_METHODS.contains(&m) => {}
+                        _ => return None,
+                    },
+                    InstKind::Copy { .. }
+                    | InstKind::Compare { .. }
+                    | InstKind::MakeIter { .. } => {}
+                    k if k.operands().iter().any(|v| alias.contains(v)) => return None,
+                    _ => {}
+                }
+            }
+        }
+        let defined = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .any(|i| matches!(&i.kind, InstKind::AllocBuiltin { dst, .. } if *dst == root));
+        if !defined || values.is_empty() {
+            return None;
+        }
+        let (cx, unit) = (self.cx, self.unit);
+        let types = (self.types.entry(f))
+            .or_insert_with(|| TypeCtx::new(&unit.input, cx.decls, cx.kb).infer(func));
+        let mut hashing = None;
+        for v in values {
+            let classes: Vec<&str> = match types.get(&v)? {
+                Val::Inst(class, _) => vec![class.as_str()],
+                Val::Union(members) => members.iter().map(String::as_str).collect(),
+                Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => {
+                    return None;
+                }
+            };
+            for class in classes {
+                match class_hashes(cx.decls, class)? {
+                    Ok(()) => {
+                        hashing.get_or_insert_with(|| short_class(class));
+                    }
+                    Err(why) => return Some(ElementHash::NoHash(short_class(class), why)),
+                }
+            }
+        }
+        hashing.map(ElementHash::Hash)
+    }
+}
+
+/// Whether the instances of `class` hash (`Err` says why not), `None` when heki does not know:
+/// a builtin by its type, a project class by [`ProjectDecls::instances_hash`].
+fn class_hashes(decls: &ProjectDecls, class: &str) -> Option<Result<(), &'static str>> {
+    const UNHASHABLE: &[&str] = &[
+        "builtins.list",
+        "builtins.dict",
+        "builtins.set",
+        "builtins.bytearray",
+    ];
+    if UNHASHABLE.contains(&class) {
+        return Some(Err("a mutable builtin container"));
+    }
+    if HASHABLE.contains(&class) {
+        return Some(Ok(()));
+    }
+    if !decls.is_project_class(class) {
+        return None;
+    }
+    match decls.instances_hash(class)? {
+        true => Some(Ok(())),
+        false => Some(Err(
+            "a class that sets `__hash__` to `None`: it defines `__eq__` without `__hash__`, or it is a `@dataclass` with `eq` on that is not frozen",
+        )),
+    }
+}
+
+/// The last component of the fqn `class`, as the help names it.
+fn short_class(class: &str) -> String {
+    class.rsplit('.').next().unwrap_or(class).to_owned()
 }
 
 /// Why an `OPT` rewrite's heuristic report is not exact: "Rewrite proven safe" open, once for each
@@ -1162,16 +1308,6 @@ impl<'a> Defs<'a> {
     /// `bool`, `bytes`, `complex`, `frozenset`, `None`). A `tuple` hashes only when its items
     /// do, and a project class may set `__hash__ = None`.
     fn hashable(&self, var: VarId, types: &FxHashMap<VarId, Val>) -> bool {
-        const HASHABLE: &[&str] = &[
-            "builtins.str",
-            "builtins.int",
-            "builtins.float",
-            "builtins.bool",
-            "builtins.bytes",
-            "builtins.complex",
-            "builtins.frozenset",
-            "builtins.NoneType",
-        ];
         known_instance(types, var, HASHABLE)
     }
 
@@ -1244,6 +1380,8 @@ struct Join<'l, 'a> {
     inner_side: VarId,
     /// The comparison's result.
     cmp: VarId,
+    /// `outer_key in inner_item`: the inner side is a container whose items are the keys.
+    membership: bool,
 }
 
 /// `OPT113`: a nested-loop equi-join — `for a in A: for b in B: if a.k == b.k:` costs
@@ -1288,21 +1426,20 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
             });
             for outer in outers {
                 for inst in inner.lp.body.iter().flat_map(|b| &f.block(*b).insts) {
-                    let InstKind::Compare {
-                        dst,
-                        op: CompareOpKind::Eq,
-                        lhs,
-                        rhs,
-                    } = &inst.kind
-                    else {
+                    let InstKind::Compare { dst, op, lhs, rhs } = &inst.kind else {
                         continue;
                     };
-                    let inner_side = if outer.element.contains(lhs) && inner.element.contains(rhs) {
-                        *rhs
-                    } else if inner.element.contains(lhs) && outer.element.contains(rhs) {
-                        *lhs
-                    } else {
-                        continue;
+                    let outer_inner = outer.element.contains(lhs) && inner.element.contains(rhs);
+                    // A membership test against the inner item matches the outer key with one
+                    // of its items.
+                    let inner_side = match op {
+                        CompareOpKind::Eq | CompareOpKind::In if outer_inner => *rhs,
+                        CompareOpKind::Eq
+                            if inner.element.contains(lhs) && outer.element.contains(rhs) =>
+                        {
+                            *lhs
+                        }
+                        _ => continue,
                     };
                     if hit.as_ref().is_none_or(|h| inst.span.start < h.span.start)
                         && defs.selects_pairs(*dst, inner.lp)
@@ -1314,6 +1451,7 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
                             rhs: *rhs,
                             inner_side,
                             cmp: *dst,
+                            membership: *op == CompareOpKind::In,
                         });
                     }
                 }
@@ -1321,16 +1459,23 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
             if let Some(j) = hit {
                 let lhs = defs.element_text(unit.source, j.lhs);
                 let rhs = defs.element_text(unit.source, j.rhs);
+                let (op, verb, target_op) = if j.membership {
+                    (" in ", "tests", " in ")
+                } else {
+                    (" == ", "compares", "==")
+                };
+                let outer_side = if j.inner_side == j.lhs { j.rhs } else { j.lhs };
                 let outer_iter = squash(slice(unit.source, j.outer.iter_span));
                 let inner_iter = squash(slice(unit.source, inner.iter_span));
                 let types = types.get_or_insert_with(|| tcx.infer(f));
-                // A `set` or `dict` cannot hold an unhashable key.
-                let unhashable = [
-                    j.inner_side,
-                    if j.inner_side == j.lhs { j.rhs } else { j.lhs },
-                ]
-                .into_iter()
-                .find_map(|k| Some((k, defs.unhashable(k, types)?)));
+                // A `set` or `dict` cannot hold an unhashable key. The keys of a membership test
+                // are the outer key and the inner item's items, not the inner item.
+                let keys: &[VarId] = if j.membership {
+                    &[outer_side]
+                } else {
+                    &[j.inner_side, outer_side]
+                };
+                let unhashable = (keys.iter()).find_map(|&k| Some((k, defs.unhashable(k, types)?)));
                 let premises = JoinPremises {
                     defs: &defs,
                     sizes: &sizes,
@@ -1344,7 +1489,7 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
                 let JoinVerdict {
                     same_collection,
                     exact,
-                } = premises.steps(inner, j.outer, j.cmp, j.inner_side, &mut |step| {
+                } = premises.steps(inner, j.outer, &j, &mut |step| {
                     if cx.open_premises {
                         first = Some(step);
                     }
@@ -1359,14 +1504,29 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
                         "`{inner_iter}` is the same collection, with the same keys, on every iteration of the outer loop"
                     ));
                 }
-                // The index holds the inner keys.
-                if unhashable.is_none() && !defs.hashable(j.inner_side, types) {
+                // The index holds the inner keys (for a membership test, keys equal to the outer
+                // key: the outer key's type tells).
+                let key = if j.membership {
+                    outer_side
+                } else {
+                    j.inner_side
+                };
+                if unhashable.is_none() && !defs.hashable(key, types) {
                     conditions.push("the keys are hashable".to_owned());
                 }
                 let advice = if let Some((k, kind)) = unhashable {
                     let key = defs.element_text(unit.source, k);
                     format!(
                         "`{key}` is an unhashable `{kind}`, so index `{inner_iter}` by a hashable form of it (a `tuple` or `frozenset` of its items) before the outer loop"
+                    )
+                } else if j.membership {
+                    let item = if defs.stops_at_first_match(j.cmp, inner.lp) {
+                        "the first element holding it"
+                    } else {
+                        "the list of elements holding it"
+                    };
+                    format!(
+                        "index the items of each element of `{inner_iter}` in a `dict` from each item to {item} before the outer loop, then look each outer key up in it"
                     )
                 } else if !defs.stops_at_first_match(j.cmp, inner.lp) {
                     // Every match is used: an index must keep each key's elements, duplicates
@@ -1389,8 +1549,9 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
                     let key = defs.element_text(unit.source, j.inner_side);
                     format!("index `{inner_iter}` by `{key}` in a `dict` before the outer loop")
                 };
-                let help = if let Some(mapping) =
-                    defs.keyed_mapping(inner, j.inner_side, &inner_iter)
+                let help = if let Some(mapping) = (!j.membership)
+                    .then(|| defs.keyed_mapping(inner, j.inner_side, &inner_iter))
+                    .flatten()
                 {
                     // Its keys are hashable, and a lookup reads the mapping as it is then.
                     format!(
@@ -1405,11 +1566,11 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
                 // An exact report states its claim: what a pair that does not match runs.
                 let message = if exact {
                     format!(
-                        "each time the loop over `{inner_iter}` runs inside the loop over `{outer_iter}`, it compares `{lhs} == {rhs}` and does nothing else for an item that does not match"
+                        "each time the loop over `{inner_iter}` runs inside the loop over `{outer_iter}`, it {verb} `{lhs}{op}{rhs}` and does nothing else for an item that does not match"
                     )
                 } else {
                     format!(
-                        "nested loops join `{outer_iter}` and `{inner_iter}` on `{lhs} == {rhs}`"
+                        "nested loops join `{outer_iter}` and `{inner_iter}` on `{lhs}{op}{rhs}`"
                     )
                 };
                 let d = cx
@@ -1419,7 +1580,7 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
                         unit,
                         j.span,
                         heki_effect::func_qualname(f),
-                        format!("{lhs}=={rhs}"),
+                        format!("{lhs}{target_op}{rhs}"),
                         message,
                         Some(help),
                         &[],
@@ -1455,7 +1616,7 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
                         }
                     };
                     first.into_iter().for_each(&mut record);
-                    explaining.steps(inner, j.outer, j.cmp, j.inner_side, &mut |step| {
+                    explaining.steps(inner, j.outer, &j, &mut |step| {
                         record(step);
                         ControlFlow::Continue(())
                     });
@@ -1470,6 +1631,18 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
         }
     }
 }
+
+/// Builtins whose instances hash by value.
+const HASHABLE: &[&str] = &[
+    "builtins.str",
+    "builtins.int",
+    "builtins.float",
+    "builtins.bool",
+    "builtins.bytes",
+    "builtins.complex",
+    "builtins.frozenset",
+    "builtins.NoneType",
+];
 
 /// Collection methods that only read their receiver.
 const READING_METHODS: &[&str] = &[
@@ -1575,10 +1748,10 @@ impl JoinPremises<'_, '_, '_> {
         &self,
         inner: &ForLoop<'_>,
         outer: &ForLoop<'_>,
-        cmp: VarId,
-        key: VarId,
+        join: &Join<'_, '_>,
         steps: &mut dyn FnMut(JoinStep) -> ControlFlow<()>,
     ) -> JoinVerdict {
+        let key = join.inner_side;
         let mut told = Told::new(steps);
         let collection = self.same_collection_each_time(inner, outer);
         if !collection && told.step(JoinStep::Open(&premises::COLLECTION_MAY_CHANGE, None)) {
@@ -1611,7 +1784,7 @@ impl JoinPremises<'_, '_, '_> {
                 return verdict(&told);
             }
         }
-        if !self.idle_on_mismatch(inner, outer, cmp, &mut told) && told.stopped {
+        if !self.idle_on_mismatch(inner, outer, join, &mut told) && told.stopped {
             return verdict(&told);
         }
         if let Err(cause) = self.steps_run_no_code(inner) {
@@ -1785,9 +1958,10 @@ impl JoinPremises<'_, '_, '_> {
         &self,
         inner: &ForLoop<'_>,
         outer: &ForLoop<'_>,
-        cmp: VarId,
+        join: &Join<'_, '_>,
         told: &mut Told<'_, JoinStep>,
     ) -> bool {
+        let cmp = join.cmp;
         let f = self.defs.f;
         let shape = &self.sizes.ix.shape;
         let alias = forward_aliases(f, &[cmp]);
@@ -1828,7 +2002,15 @@ impl JoinPremises<'_, '_, '_> {
                     PairWork::KeyLoad(self.key_load_cause(*obj))
                 }
             }
-            InstKind::Compare { dst, .. } if *dst == cmp => PairWork::Idle,
+            // A membership test runs the inner item's `__contains__`: a builtin container's
+            // runs no code of the project.
+            InstKind::Compare { dst, .. } if *dst == cmp => {
+                if !join.membership || self.builtin_type(join.inner_side, CONTAINERS) {
+                    PairWork::Idle
+                } else {
+                    PairWork::KeyLoad(self.key_load_cause(join.inner_side))
+                }
+            }
             _ => PairWork::Other,
         };
         let mut idle = true;

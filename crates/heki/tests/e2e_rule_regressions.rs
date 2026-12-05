@@ -238,6 +238,317 @@ fn opt113_does_not_advise_an_index_of_unhashable_keys() {
     );
 }
 
+// ============================================================ OPT113: membership in the item
+
+const MEMBERSHIP: &str = r#"
+class Bag:
+    def __contains__(self, x):
+        return True
+
+
+def unused_refs(models: list[set[str]], refs: list[str]) -> list[str]:
+    out = []
+    for ref in refs:
+        for refs_of in models:
+            if ref in refs_of:
+                break
+        else:
+            out.append(ref)
+    return out
+
+
+def holders(models: list[set[str]], refs: list[str]) -> list[set[str]]:
+    out = []
+    for ref in refs:
+        for refs_of in models:
+            if ref in refs_of:
+                out.append(refs_of)
+    return out
+
+
+def custom(bags: list[Bag], refs: list[str]) -> int:
+    n = 0
+    for ref in refs:
+        for bag in bags:
+            if ref in bag:
+                n += 1
+                break
+    return n
+
+
+def reversed_sides(models: list[str], refs: list[set[str]]) -> int:
+    n = 0
+    for ref in refs:
+        for model in models:
+            if model in ref:
+                n += 1
+                break
+    return n
+
+
+def not_in(models: list[set[str]], refs: list[str]) -> int:
+    n = 0
+    for ref in refs:
+        for refs_of in models:
+            if ref not in refs_of:
+                n += 1
+                break
+    return n
+"#;
+
+#[test]
+fn opt113_joins_on_membership_in_the_inner_item() {
+    let p = Project::new("regr_opt113_membership");
+    p.write("scans.py", MEMBERSHIP);
+    let found: Vec<(u64, String, String)> = diagnostics(&p, &["--select", "OPT113"])
+        .iter()
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap().to_owned(),
+                format!(
+                    "{} | {}",
+                    d["message"].as_str().unwrap(),
+                    d["help"].as_str().unwrap()
+                ),
+            )
+        })
+        .collect();
+    let item = "index the items of each element of `models` in a `dict` from each item to";
+    assert_eq!(
+        found,
+        vec![
+            (
+                11,
+                "exact".to_owned(),
+                format!("each time the loop over `models` runs inside the loop over `refs`, it tests `ref in refs_of` and does nothing else for an item that does not match | {item} the first element holding it before the outer loop, then look each outer key up in it"),
+            ),
+            (
+                22,
+                "exact".to_owned(),
+                format!("each time the loop over `models` runs inside the loop over `refs`, it tests `ref in refs_of` and does nothing else for an item that does not match | {item} the list of elements holding it before the outer loop, then look each outer key up in it"),
+            ),
+            (
+                31,
+                "heuristic".to_owned(),
+                "nested loops join `refs` and `bags` on `ref in bag` | index the items of each element of `bags` in a `dict` from each item to the first element holding it before the outer loop, then look each outer key up in it".to_owned(),
+            ),
+        ],
+        "{found:#?}"
+    );
+}
+
+// ======================================================== OPT110 / OPT111: hashing elements
+
+const ELEMENTS: &str = r#"
+from dataclasses import dataclass
+
+from outside import Outer
+
+
+@dataclass
+class Row:
+    section: str
+
+
+@dataclass(frozen=True)
+class Key:
+    name: str
+
+
+@dataclass(eq=False)
+class Ident:
+    name: str
+
+
+@dataclass(unsafe_hash=True)
+class Hashed:
+    name: str
+
+
+@dataclass(frozen=True)
+class Holder:
+    items: list[int]
+
+
+@dataclass(eq=FLAG)
+class Unread:
+    name: str
+
+
+class Equal:
+    def __eq__(self, other):
+        return True
+
+
+class Hashing:
+    def __eq__(self, other):
+        return True
+
+    def __hash__(self):
+        return 0
+
+
+class Plain:
+    pass
+
+
+def rows(xs: list[Row], picked: list[Row]):
+    homes = [x for x in xs if x.section]
+    return [x for x in picked if x not in homes]
+
+
+def keys(xs: list[Key], picked: list[Key]):
+    homes = [x for x in xs if x.name]
+    return [x for x in picked if x not in homes]
+
+
+def idents(xs: list[Ident], picked: list[Ident]):
+    homes = [x for x in xs if x.name]
+    return [x for x in picked if x not in homes]
+
+
+def hashed(xs: list[Hashed], picked: list[Hashed]):
+    homes = [x for x in xs if x.name]
+    return [x for x in picked if x not in homes]
+
+
+def holders(xs: list[Holder], picked: list[Holder]):
+    homes = [x for x in xs if x.items]
+    return [x for x in picked if x not in homes]
+
+
+def unread(xs: list[Unread], picked: list[Unread]):
+    homes = [x for x in xs if x.name]
+    return [x for x in picked if x not in homes]
+
+
+def equals(xs: list[Equal], picked: list[Equal]):
+    homes = [x for x in xs if x]
+    return [x for x in picked if x not in homes]
+
+
+def hashing(xs: list[Hashing], picked: list[Hashing]):
+    homes = [x for x in xs if x]
+    return [x for x in picked if x not in homes]
+
+
+def plains(xs: list[Plain], picked: list[Plain]):
+    homes = []
+    for x in xs:
+        homes.insert(0, x)
+    return [x for x in picked if x not in homes]
+
+
+def lists(xs: list[list[int]], picked: list[list[int]]):
+    homes = [x for x in xs if x]
+    return [x for x in picked if x not in homes]
+
+
+def outers(xs: list[Outer], picked: list[Outer]):
+    homes = [x for x in xs if x]
+    return [x for x in picked if x not in homes]
+
+
+def extended(a: Key, more: list[Key], picked: list[Key]):
+    homes = [a]
+    homes.extend(more)
+    return [x for x in picked if x not in homes]
+
+
+def handed(a: Key, picked: list[Key], fill):
+    homes = [a]
+    fill(homes)
+    return [x for x in picked if x not in homes]
+
+
+def merged(xs: list[Key], given: list[Key], picked: list[Key], flag: bool):
+    homes = [x for x in xs] if flag else given
+    return [x for x in picked if x not in homes]
+
+
+def starred(a: Key, more: list[Key], picked: list[Key]):
+    homes = [a, *more]
+    return [x for x in picked if x not in homes]
+
+
+def given(xs: list[Key], picked: list[Key]):
+    homes = list(xs)
+    return [x for x in picked if x not in homes]
+
+
+def opened(xs, picked: list[Key]):
+    homes = [x for x in xs]
+    return [x for x in picked if x not in homes]
+
+
+def seen(xs: list[Row]):
+    out = []
+    for x in xs:
+        if x not in out:
+            out.append(x)
+    return out
+"#;
+
+#[test]
+fn opt110_help_reads_whether_the_elements_hash() {
+    let p = Project::new("regr_opt110_elements");
+    p.write("elements.py", ELEMENTS);
+    let found: Vec<(String, String)> = diagnostics(&p, &["--select", "OPT110,OPT111", "-n"])
+        .iter()
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap().to_owned(),
+                d["help"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let removed = "a class that sets `__hash__` to `None`: it defines `__eq__` without `__hash__`, or it is a `@dataclass` with `eq` on that is not frozen";
+    let no_set = |class: &str, why: &str| {
+        format!(
+            "no `set` can hold the elements of `homes`: they are `{class}` instances, which do not hash ({why}); keep a `set` of a hashable key of each element instead"
+        )
+    };
+    let set = |class: &str| {
+        format!(
+            "build `set(homes)` once before the loop [not auto-fixable: the elements of `homes` are `{class}` instances by the annotations, which hash, but the proof that building the `set` cannot raise does not take annotations as given]"
+        )
+    };
+    let help = |q: &str| {
+        found
+            .iter()
+            .find(|(f, _)| f == q)
+            .map(|(_, h)| h.as_str())
+            .unwrap_or_else(|| panic!("{q}: {found:#?}"))
+    };
+    assert_eq!(help("rows"), no_set("Row", removed));
+    assert_eq!(help("equals"), no_set("Equal", removed));
+    assert_eq!(help("lists"), no_set("list", "a mutable builtin container"));
+    for (q, class) in [
+        ("keys", "Key"),
+        ("idents", "Ident"),
+        ("hashed", "Hashed"),
+        ("hashing", "Hashing"),
+        ("plains", "Plain"),
+    ] {
+        assert_eq!(help(q), set(class), "{q}");
+    }
+    for q in [
+        "holders", "unread", "outers", "extended", "handed", "starred", "given", "opened",
+    ] {
+        let h = help(q);
+        assert!(
+            h.starts_with("build `set(homes)`") && !h.contains("by the annotations"),
+            "{q}: {h}"
+        );
+    }
+    assert!(
+        help("seen")
+            .starts_with("no `set` can hold the elements of `out`: they are `Row` instances"),
+        "{found:#?}"
+    );
+}
+
 // ================================================================ MUT101: held by reference
 
 /// R13: a cached value that
