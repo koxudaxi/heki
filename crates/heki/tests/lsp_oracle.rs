@@ -183,6 +183,10 @@ const TESTED_USE: &str = "from pkg.tested_svc import Svc\n\n\nasync def handle(s
 // The same test of an attribute of `self`, while a subclass in another file binds the attribute
 // to a property, whose read may give a new value.
 const TESTED_HOLDER: &str = "from pkg.tested_svc import Svc\n\n\nclass Holder:\n    svc: Svc\n\n    def __init__(self, svc: Svc) -> None:\n        self.svc = svc\n\n    async def run(self) -> None:\n        if isinstance(self.svc, Svc):\n            return\n        self.svc.fetch()\n";
+// The same test made by a function of another file declared `-> TypeIs[Svc]`: a false result
+// rules the class out as a failed `isinstance` test does.
+const PREDICATE_CHECK: &str = "from typing import TypeGuard, TypeIs\n\nfrom pkg.tested_svc import Svc\n\n\ndef is_svc(c: object) -> TypeIs[Svc]:\n    return isinstance(c, Svc)\n";
+const PREDICATE_USE: &str = "from pkg.predicate_check import is_svc\nfrom pkg.tested_svc import Svc\n\n\nasync def handle(s: Svc) -> None:\n    if is_svc(s):\n        return\n    s.fetch()\n";
 // A coroutine calls a method of its declared parameter's class past a failed `isinstance` test of
 // a subclass in another file, which overrides it with a waiting call.
 const EXCLUDING_BASE: &str = "class Base:\n    def fetch(self) -> None:\n        pass\n";
@@ -2656,6 +2660,7 @@ fn steps_declared_types() -> Vec<Step> {
     const EXCLUDING: &[(&str, &str)] = &[("pkg/excluding_use.py", "EFF101 [heuristic]")];
     const MEETING: &[(&str, &str)] = &[("pkg/meeting_use.py", "EFF101 [heuristic]")];
     const UNION_PROTOCOL: &[(&str, &str)] = &[("pkg/union_protocol_use.py", "EFF101 [heuristic]")];
+    const PREDICATE: &[(&str, &str)] = &[("pkg/predicate_use.py", "EFF101")];
     vec![
         Step::new(
             "a coroutine writes to the standard output the stub declares a text stream",
@@ -2875,6 +2880,35 @@ fn steps_declared_types() -> Vec<Step> {
             vec![save("pkg/hook_factory.py", HOOK_FACTORY)],
         )
         .present(MADE),
+        Step::new(
+            "a coroutine calls its declared parameter's method past a false `TypeIs` call of another file",
+            vec![
+                Action::Create("pkg/predicate_check.py", PREDICATE_CHECK.to_owned()),
+                Action::Create("pkg/predicate_use.py", PREDICATE_USE.to_owned()),
+            ],
+        )
+        .absent(PREDICATE),
+        Step::new(
+            "the predicate is declared to return a plain `bool`",
+            vec![save(
+                "pkg/predicate_check.py",
+                &PREDICATE_CHECK.replace("TypeIs[Svc]", "bool"),
+            )],
+        )
+        .present(PREDICATE),
+        Step::new(
+            "the predicate is declared `TypeGuard`, which says nothing where it is false",
+            vec![save(
+                "pkg/predicate_check.py",
+                &PREDICATE_CHECK.replace("TypeIs[Svc]", "TypeGuard[Svc]"),
+            )],
+        )
+        .present(PREDICATE),
+        Step::new(
+            "the predicate is declared `TypeIs` again",
+            vec![save("pkg/predicate_check.py", PREDICATE_CHECK)],
+        )
+        .absent(PREDICATE),
     ]
 }
 

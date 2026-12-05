@@ -34,7 +34,7 @@ use crate::partial::Partial;
 use crate::resolver::stores::Read;
 use crate::resolver::{
     self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
-    ProjectDecls, TypeCtx, Val,
+    ProjectDecls, TypeCtx, TypePredicate, Val,
 };
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
@@ -209,6 +209,25 @@ fn isinstance_classes(project: &ProjectDecls, t: &Ty) -> Option<Vec<String>> {
             .collect::<Option<Vec<_>>>()?,
         t => vec![class(t)?],
     };
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
+/// The classes a [`TypePredicate`] tests, each named canonically (sorted, deduplicated), as
+/// `isinstance` with them would: `None` when `T` names anything but instances.
+fn predicate_classes(project: &ProjectDecls, p: &TypePredicate) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    if let Some(t) = &p.tested {
+        let t = project.declared_ty(t)?;
+        if t.members().is_empty() {
+            return None;
+        }
+        out.extend(t.members().iter().map(|o| o.class.clone()));
+    }
+    if p.none {
+        out.push("builtins.NoneType".to_owned());
+    }
     out.sort();
     out.dedup();
     Some(out)
@@ -2094,6 +2113,44 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
     }
 
+    /// Whether the function calls a function declared `-> TypeIs[T]` or `-> TypeGuard[T]` by a
+    /// name heki resolves before typing: a global name (`is_x(v)`), a member of the module a
+    /// global name holds (`m.is_x(v)`), or a method of its own class on `self`
+    /// (`self.is_x(v)`). Its narrowing is then collected as for `isinstance`.
+    fn calls_predicate(&self) -> bool {
+        let (cx, f) = (self.cx, self.f);
+        let this = (self.owner.as_deref())
+            .filter(|_| !f.has_decorator(&["staticmethod", "classmethod"]))
+            .zip(f.params.first());
+        let mut modules: FxHashMap<VarId, String> = FxHashMap::default();
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            match &i.kind {
+                InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name } => {
+                    if let Ty::Ref(fqn) = cx.global(name) {
+                        if cx.called_predicate(&fqn).is_some() {
+                            return true;
+                        }
+                        modules.insert(*dst, fqn);
+                    }
+                }
+                InstKind::MethodCall { recv, method, .. } => {
+                    let found = match (modules.get(recv), this) {
+                        (Some(m), _) => cx.called_predicate(&format!("{m}.{method}")),
+                        (None, Some((owner, p))) if p.var == *recv => {
+                            cx.method_predicate(owner, method)
+                        }
+                        (None, _) => None,
+                    };
+                    if found.is_some() {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// The facts the transfers look up: declared locals, constants, unpacking targets,
     /// copies, and displays (also as the in-place operators that keep them give them back).
     fn collect(&mut self) {
@@ -2119,7 +2176,8 @@ impl<'e, 'a> Engine<'e, 'a> {
         if !f.class_patterns.is_empty() || insts().any(|i| {
             matches!(&i.kind, InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }
                 if name == "isinstance")
-        }) {
+        }) || self.calls_predicate()
+        {
             let mut defs = FxHashMap::default();
             for i in insts() {
                 if let Some(d) = i.kind.dst() {
@@ -2619,9 +2677,65 @@ impl<'e, 'a> Engine<'e, 'a> {
             {
                 self.narrow_instance(n, args[0], args[1], truth, from, &mut out);
             }
+            Some(InstKind::Call {
+                callee_var: Some(c),
+                args,
+                star_from,
+                ..
+            }) if !args.is_empty() && *star_from != Some(0) => {
+                if let Ok(Some(Ty::Ref(f))) = self.need(*c)
+                    && let Some(p) = self.cx.called_predicate(f)
+                {
+                    self.narrow_predicate(n, args[0], p, truth, from, &mut out);
+                }
+            }
+            Some(InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                star_from,
+                ..
+            }) if !args.is_empty() && *star_from != Some(0) => {
+                if let Some(p) = self.called_method_predicate(*recv, method) {
+                    self.narrow_predicate(n, args[0], p, truth, from, &mut out);
+                }
+            }
             _ => {}
         }
         out
+    }
+
+    /// The [`TypePredicate`] a call of `method` on the value `recv` reads: a function of the
+    /// module `recv` names ([`TypeCtx::called_predicate`]), or a method of the class of the
+    /// instance it holds ([`TypeCtx::method_predicate`]).
+    fn called_method_predicate(&self, recv: VarId, method: &str) -> Option<&'e TypePredicate> {
+        let recv = self.need(recv).ok()?;
+        if let Some(fqn) = self.module_member(recv, method) {
+            return self.cx.called_predicate(&fqn);
+        }
+        match recv? {
+            Ty::Inst(o) => self.cx.method_predicate(&o.class, method),
+            _ => None,
+        }
+    }
+
+    /// What a call of a function declared with the predicate `p` being `truth` gives the value
+    /// `value` names (its first positional argument): what `isinstance(value, T)` being `truth`
+    /// gives, where a false `TypeGuard` gives nothing.
+    fn narrow_predicate(
+        &self,
+        n: &Narrowing<'_>,
+        value: VarId,
+        p: &TypePredicate,
+        truth: bool,
+        from: BlockId,
+        out: &mut Narrowed,
+    ) {
+        if (truth || p.narrows_false)
+            && let Some(classes) = predicate_classes(self.cx.project, p)
+        {
+            self.narrow_value(n, value, &classes, truth, from, out);
+        }
     }
 
     /// What `isinstance(value, classes)` being `truth` gives the value `value` names, where the
@@ -2635,18 +2749,33 @@ impl<'e, 'a> Engine<'e, 'a> {
         from: BlockId,
         out: &mut Narrowed,
     ) {
-        let x = n.value(value);
-        let current = match n.entry[from.0 as usize].as_ref().and_then(|at| at.get(&x)) {
-            Some(narrowed) => narrowed.as_ref(),
-            None => self.need(value).ok().flatten(),
-        };
         if let Some(classes) = self
             .need(classes)
             .ok()
             .flatten()
             .and_then(|t| isinstance_classes(self.cx.project, t))
-            && let Some(t) = self.narrow(current, &classes, truth)
         {
+            self.narrow_value(n, value, &classes, truth, from, out);
+        }
+    }
+
+    /// What a test that the value `value` names is an instance of one of `classes` being
+    /// `truth` gives it ([`Self::narrow`]), where the narrowed types at the entry of `from` hold.
+    fn narrow_value(
+        &self,
+        n: &Narrowing<'_>,
+        value: VarId,
+        classes: &[String],
+        truth: bool,
+        from: BlockId,
+        out: &mut Narrowed,
+    ) {
+        let x = n.value(value);
+        let current = match n.entry[from.0 as usize].as_ref().and_then(|at| at.get(&x)) {
+            Some(narrowed) => narrowed.as_ref(),
+            None => self.need(value).ok().flatten(),
+        };
+        if let Some(t) = self.narrow(current, classes, truth) {
             out.insert(x, t);
         }
     }

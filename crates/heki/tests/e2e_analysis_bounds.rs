@@ -270,6 +270,48 @@ fn narrowing_through_a_loop_with_many_continues_takes_linear_time() {
     });
 }
 
+/// A class declaring a `TypeIs` method that `n` subclasses override, and `n` methods of the
+/// base class each testing a value with it on `self`: every definition the call may run is read
+/// for each test.
+fn predicate_family(n: usize) -> String {
+    let mut lines = vec![
+        "from typing import TypeIs".to_owned(),
+        String::new(),
+        String::new(),
+        "class Base:".to_owned(),
+        "    def is_x(self, v: object) -> TypeIs[int]:".to_owned(),
+        "        return isinstance(v, int)".to_owned(),
+    ];
+    for i in 0..n {
+        lines.push(String::new());
+        lines.push(format!("    def use{i}(self, v: int | str) -> object:"));
+        lines.push("        if self.is_x(v):".to_owned());
+        lines.push("            return v".to_owned());
+        lines.push("        return v.upper()".to_owned());
+    }
+    for i in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!("class Sub{i}(Base):"),
+            "    def is_x(self, v: object) -> TypeIs[int]:".to_owned(),
+            "        return isinstance(v, int)".to_owned(),
+        ]);
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The definitions a predicate method call may run are listed once per class and method, not
+/// once per test.
+#[test]
+fn predicate_methods_of_a_wide_family_take_linear_time() {
+    check_linear(16, |n| {
+        let p = Project::new(&format!("bounds_predicate_family_{n}"));
+        p.write("m.py", &predicate_family(n));
+        p
+    });
+}
+
 /// A function accumulating a list, after `lines` assignments that each branch on a condition
 /// and bind a new name: its blocks and variables both grow with `lines`.
 fn accumulator_after(lines: usize) -> String {

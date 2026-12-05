@@ -1898,3 +1898,254 @@ attribution = "lexical"
         .collect();
     assert_eq!(found, [r("pkg/use.py:16", "MUT203", "untyped_copy")]);
 }
+
+const PREDICATE_SERVICES: &str = r#"import time
+
+
+class Svc:
+    def fetch(self) -> None:
+        time.sleep(1)
+
+
+class Fake:
+    def fetch(self) -> None:
+        return None
+"#;
+
+const PREDICATES: &str = r#"from typing import TypeGuard
+
+from typing_extensions import TypeIs
+
+from pkg.services import Svc
+
+
+def is_svc(c: object) -> TypeIs[Svc]:
+    return isinstance(c, Svc)
+
+
+def is_svc_guard(c: object) -> TypeGuard[Svc]:
+    return isinstance(c, Svc)
+
+
+def is_svc_by_keyword(*, c: object) -> TypeIs[Svc]:
+    return isinstance(c, Svc)
+
+
+def is_none(c: object) -> TypeIs[None]:
+    return c is None
+
+
+def is_svc_class(c: object) -> TypeIs[type[Svc]]:
+    return c is Svc
+"#;
+
+const PREDICATE_USE: &str = r#"from __future__ import annotations
+
+from typing_extensions import TypeIs
+
+from pkg import predicates
+from pkg.predicates import is_none, is_svc, is_svc_by_keyword, is_svc_class, is_svc_guard
+from pkg.services import Fake, Svc
+
+
+async def typeis_true(c: Svc | Fake) -> None:
+    if is_svc(c):
+        c.fetch()
+
+
+async def typeis_false(c: Svc | Fake) -> None:
+    if is_svc(c):
+        return
+    c.fetch()
+
+
+async def typeis_negated(c: Svc | Fake) -> None:
+    if not is_svc(c):
+        c.fetch()
+
+
+async def typeguard_true(c: Svc | Fake) -> None:
+    if is_svc_guard(c):
+        c.fetch()
+
+
+async def typeguard_false(c: Svc | Fake) -> None:
+    if is_svc_guard(c):
+        return
+    c.fetch()
+
+
+async def module_member(c: Svc | Fake) -> None:
+    if predicates.is_svc(c):
+        return
+    c.fetch()
+
+
+async def keyword_argument(c: Svc | Fake) -> None:
+    if is_svc_by_keyword(c=c):
+        return
+    c.fetch()
+
+
+async def none_true(c: Svc) -> None:
+    if is_none(c):
+        c.fetch()
+
+
+async def class_object(c: Svc | Fake) -> None:
+    if is_svc_class(c):
+        return
+    c.fetch()
+
+
+async def union_receiver(c: Svc | Fake, k: Checker | Loose) -> None:
+    if k.is_svc(c) or isinstance(c, Fake):
+        return
+    c.fetch()
+
+
+class Checker:
+    def is_svc(self, c: object) -> TypeIs[Svc]:
+        return isinstance(c, Svc)
+
+    async def method_false(self, c: Svc | Fake) -> None:
+        if self.is_svc(c):
+            return
+        c.fetch()
+
+
+class Loose:
+    def is_svc(self, c: object) -> TypeIs[Svc]:
+        return isinstance(c, Svc)
+
+    async def overridden_false(self, c: Svc | Fake) -> None:
+        if self.is_svc(c):
+            return
+        c.fetch()
+
+
+class LooseSub(Loose):
+    def is_svc(self, c: object) -> bool:
+        return True
+"#;
+
+/// A call of a function declared `-> TypeIs[C]` narrows its first positional argument as
+/// `isinstance(arg, C)` does: to `C` where it is true and away from `C` where it is false, from
+/// another module, through a module member and through a method of `self` whose every
+/// definition declares it. `TypeGuard[C]` narrows only where it is true. heki reads the
+/// declaration as an annotation (an exact report rests on it as on a parameter's annotation)
+/// and does not check the body. `TypeIs[None]` narrows to `None`, on which the call raises. An
+/// argument passed by keyword, a `T` naming a class object, a receiver of no one class, and a
+/// method a subclass overrides with a plain `bool` return narrow nothing.
+#[test]
+fn a_typeis_or_typeguard_call_narrows_its_first_argument() {
+    let p = Project::new("typeis_narrowing");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/services.py", PREDICATE_SERVICES)
+        .write("pkg/predicates.py", PREDICATES)
+        .write("pkg/use.py", PREDICATE_USE);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "pkg"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let all: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut found: Vec<_> = all
+        .iter()
+        .filter(|d| d["path"] == "pkg/use.py" && d["rule_code"] == "EFF101")
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap().to_owned(),
+                d["certainty"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    found.sort_unstable();
+    let expected: Vec<(String, String)> = [
+        ("Loose.overridden_false", "heuristic"),
+        ("class_object", "heuristic"),
+        ("keyword_argument", "heuristic"),
+        ("typeguard_false", "heuristic"),
+        ("typeguard_true", "exact"),
+        ("typeis_true", "exact"),
+        ("union_receiver", "exact"),
+    ]
+    .into_iter()
+    .map(|(q, c)| (q.to_owned(), c.to_owned()))
+    .collect();
+    assert_eq!(found, expected);
+}
+
+const PREDICATE_GRAPH: &str = r#"from __future__ import annotations
+
+from typing import Union
+
+from typing_extensions import TypeIs
+
+
+class Node:
+    def __init__(self) -> None:
+        self.parent: Union[Node, Holder, None] = None
+
+    def swap(self, new: Node) -> None:
+        parent = self.parent
+        if is_holder(parent):
+            parent.node = new
+
+    def swap_unless(self, new: Node) -> None:
+        parent = self.parent
+        if not is_holder(parent):
+            parent.node = new
+
+
+class Holder:
+    def __init__(self, node: Node) -> None:
+        self.node = node
+
+
+def is_holder(obj: object) -> TypeIs[Holder]:
+    return isinstance(getattr(obj, "node", None), Node)
+"#;
+
+/// A write-owners table judges a write under a `TypeIs` call on the narrowed class: the write
+/// where the predicate holds is one of `Holder.node`, and the one where it does not is of
+/// `Node.node`, an attribute the inventory does not list.
+#[test]
+fn a_typeis_call_narrows_the_receiver_of_a_write() {
+    let p = Project::new("typeis_write_owners");
+    p.write("pyproject.toml", PYPROJECT)
+        .write(
+            "heki.toml",
+            r#"[lint]
+select = ["MUT201"]
+
+[[write-owners]]
+name = "rows"
+targets = ["Node.parent", "Holder.node"]
+allowed-writers = ["pkg.graph:*"]
+unresolved = "ignore"
+fail = true
+
+[[write-owners]]
+name = "inventory"
+universe = [{ subclasses-of = ["pkg.graph.Node"] }]
+unlisted-attributes = "inventory"
+unresolved = "ignore"
+fail = true
+"#,
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/graph.py", PREDICATE_GRAPH);
+    let found: Vec<_> = diagnostics(&p, "py312")
+        .iter()
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["qualname"].as_str().unwrap().to_owned(),
+                d["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("`pkg.graph.Node.node`"),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(20, "Node.swap_unless".to_owned(), true)]);
+}
