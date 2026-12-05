@@ -143,8 +143,11 @@ extend-select = ["EFF105", "EFF107"]
 | [`EFF112`](rules/set-order-output.md) | the iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaching a file, a stream, or a serializer, in the function taking it or across calls and attributes | heuristic, experimental, opt-in |
 | [`EFF114`](rules/recursion-error-as-value.md) | an `except` around a recursion that takes the `RecursionError` and goes on, so the result depends on the stack depth | heuristic, experimental, opt-in |
 | [`EFF115`](rules/async-def-as-sync-callback.md) | an `async def` handed to a library call that does not await it (a thread target, an executor function, a signal handler), so the body never runs | heuristic, experimental, opt-in |
+| [`DATA104`](rules/invalid-regex-pattern.md) | the `pattern` of a pydantic model's field that the Rust `regex` engine the model's configuration chooses refuses (look-around, backreferences), so building the model raises `SchemaError` | heuristic, opt-in |
 
 `EFF112` follows the order through formatting, string concatenation, the iteration of an ordered value, the calls of the project, and attributes of objects: an attribute keeps the order stored in it for every function reading it on an instance of the class, of a class derived from it, or of a class it derives from, in any module. It also follows template strings: a template holds the values of its replacement fields in order, and `string.templatelib.convert` formats one as `repr()` does. Tier: heuristic, experimental, opt-in.
+
+`DATA104` reads the model's configuration along its bases, in other modules too: the class keywords and the `model_config` of each project class, the nearest class that sets `regex_engine` deciding, as pydantic merges it. A model choosing `"python-re"` is not checked yet. Tier: heuristic, opt-in.
 
 Experimental rules can change or go away between releases. [Experimental Features](experimental.md) says why each one is marked.
 

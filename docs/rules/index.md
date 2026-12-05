@@ -2,7 +2,7 @@
 
 # Rules
 
-heki has 59 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 60 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The exact rules run by default, and for a prefix such as `EFF` or `ALL`. A report of an exact rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown where a heuristic rule would run.
 - A heuristic rule runs when `select` / `extend-select` names its code or name. With `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by default and for a prefix or `ALL`.
@@ -70,6 +70,7 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 | EFF119 | [yield-in-cancel-scope](yield-in-cancel-scope.md) | Opt-in: a `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed. | ≈ 🔌 |
 | EFF201 | [effect-boundary-violation](effect-boundary-violation.md) | Reaching a forbidden effect (directly or through calls) from a declared `effect-boundaries` scope. | ≈ 📜 |
 | EFF202 | [path-boundary-violation](path-boundary-violation.md) | Reading, copying, or listing a file whose path is built from a constant path below a root of a declared `path-boundaries` contract, in one of its scopes. | ≈ 📜 🧪 |
+| DATA104 | [invalid-regex-pattern](invalid-regex-pattern.md) | Opt-in: a regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`. | ≈ 🔌 |
 
 ## Data Pipelines (DATA)
 

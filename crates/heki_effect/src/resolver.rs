@@ -626,6 +626,38 @@ pub struct AttrRead {
     pub code_binders: Vec<String>,
 }
 
+/// What one class gives a key of a pydantic model's configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelSetting {
+    /// The class leaves the key to its bases.
+    #[default]
+    Unset,
+    /// The class sets the key to this string.
+    Literal(Box<str>),
+    /// The class may set the key to a value heki does not read.
+    Open,
+}
+
+impl ModelSetting {
+    fn is_unset(&self) -> bool {
+        *self == Self::Unset
+    }
+}
+
+/// What a pydantic model's merged configuration gives one key ([`ProjectDecls::model_setting`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergedSetting<'a> {
+    /// No class along the MRO is one of the model bases: the class is no pydantic model.
+    NotAModel,
+    /// The value of the nearest class along the MRO that sets the key, `None` when none does
+    /// (the library default).
+    Set(Option<&'a str>),
+    /// A class before the deciding one may set the key to a value heki does not read, or is a
+    /// library class other than the model bases (`builtins.object` and `typing.Generic` set
+    /// nothing).
+    Open,
+}
+
 impl ClassDecl {
     /// Whether the body binds `model_config` or `Config`: a model's configuration, which may ask
     /// it to validate its fields' defaults (`validate_default`) or the values written to them
@@ -1047,6 +1079,9 @@ pub struct ClassDecl {
     /// the metaclass makes of the class ([`ProjectDecls::attr_write_stores_value`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passes_keywords: bool,
+    /// What the class gives pydantic's `regex_engine` setting ([`model_setting`]).
+    #[serde(default, skip_serializing_if = "ModelSetting::is_unset")]
+    pub regex_engine: ModelSetting,
     /// The `closed=` keyword of the class statement (PEP 728): `Some(true)` only for the literal
     /// `True`; any other value, one heki cannot read included, is `Some(false)`. Without
     /// `closed=`, `extra_items=Never` (or `NoReturn`), which PEP 728 makes the same, is
@@ -3498,6 +3533,60 @@ const NEVER_TYPES: &[&str] = &[
 ];
 
 /// `True` / `False`; `None` for any other expression.
+/// What the class statement `class` gives the pydantic configuration key `key`: its class
+/// keyword (`class M(BaseModel, regex_engine="python-re")`), else its body's `model_config` when
+/// that is a dict display or a `pydantic.ConfigDict(...)` call heki reads whole. A `Config` class
+/// in the body, `**` keywords, and any other binding of `model_config` may set it.
+fn model_setting(
+    source: &str,
+    class: &heki_semantic::ClassInfo,
+    decls: &ModuleDecls,
+    key: &str,
+) -> ModelSetting {
+    let keyword = |name: &str| class.keywords.iter().find(|(k, _)| k == name);
+    if keyword("**").is_some() {
+        return ModelSetting::Open;
+    }
+    if let Some((_, text)) = keyword(key) {
+        return quoted(text).map_or(ModelSetting::Open, |v| ModelSetting::Literal(v.into()));
+    }
+    // Only a class that names the configuration in its text pays for reading it.
+    let text = &source[class.span.start as usize..class.span.end as usize];
+    if !text.contains("model_config") && !text.contains("Config") {
+        return ModelSetting::Unset;
+    }
+    if heki_ast::class_setting(text, "Config", key).is_some() {
+        return ModelSetting::Open;
+    }
+    let config_dict = |callee: &Option<String>| {
+        callee.as_deref().is_none_or(|c| {
+            decls.resolve_dotted(c, false).is_some_and(|fqn| {
+                matches!(
+                    fqn.as_str(),
+                    "pydantic.ConfigDict" | "pydantic.config.ConfigDict"
+                )
+            })
+        })
+    };
+    match heki_ast::class_setting(text, "model_config", key) {
+        None => ModelSetting::Unset,
+        Some(heki_ast::ClassSetting::Unset { callee }) if config_dict(&callee) => {
+            ModelSetting::Unset
+        }
+        Some(heki_ast::ClassSetting::Literal { callee, value }) if config_dict(&callee) => {
+            ModelSetting::Literal(value.into())
+        }
+        Some(_) => ModelSetting::Open,
+    }
+}
+
+/// The text of a string literal written in plain quotes with no escape (`"python-re"`).
+fn quoted(text: &str) -> Option<&str> {
+    let inner = (text.strip_prefix('"').and_then(|t| t.strip_suffix('"')))
+        .or_else(|| text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')))?;
+    (!inner.contains(['\\', '"', '\''])).then_some(inner)
+}
+
 fn bool_literal(text: &str) -> Option<bool> {
     match text.trim() {
         "True" => Some(true),
@@ -6697,6 +6786,33 @@ impl ProjectDecls {
     /// each external one standing for itself.
     pub fn mro_of(&self, class: &str) -> Vec<String> {
         self.mro(class).to_vec()
+    }
+
+    /// What the merged pydantic configuration of `class` gives `regex_engine`: pydantic merges
+    /// the `model_config` of each class along the MRO, the nearest one that sets a key winning.
+    /// `model_bases` are the library classes that make a model.
+    pub fn model_regex_engine(&self, class: &str, model_bases: &[String]) -> MergedSetting<'_> {
+        let mro = self.mro(class);
+        let mut decided: Option<MergedSetting<'_>> = None;
+        for c in mro.iter() {
+            if model_bases.contains(c) {
+                return decided.unwrap_or(MergedSetting::Set(None));
+            }
+            if decided.is_some() {
+                continue;
+            }
+            decided = match self.class(c).map(|d| &d.regex_engine) {
+                Some(ModelSetting::Unset) => None,
+                Some(ModelSetting::Literal(v)) => Some(MergedSetting::Set(Some(v))),
+                Some(ModelSetting::Open) => Some(MergedSetting::Open),
+                None if matches!(c.as_str(), "builtins.object" | "typing.Generic") => None,
+                None => Some(MergedSetting::Open),
+            };
+        }
+        match decided {
+            Some(MergedSetting::Open) => MergedSetting::Open,
+            _ => MergedSetting::NotAModel,
+        }
     }
 
     pub fn is_project_class(&self, fqn: &str) -> bool {
@@ -10924,6 +11040,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         };
         let (kw_only_keyword, init_keyword) = (flag("kw_only"), flag("init"));
         let passes_keywords = class.keywords.iter().any(|(k, _)| k != "metaclass");
+        let regex_engine = model_setting(input.source, class, &decls, "regex_engine");
         // PEP 728: `extra_items=Never` closes a `TypedDict` as `closed=True` does.
         let extra_items_never = keyword("extra_items")
             .and_then(|v| decls.resolve_dotted(v, false))
@@ -10961,6 +11078,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.kw_only_keyword = kw_only_keyword;
             c.init_keyword = init_keyword;
             c.passes_keywords = passes_keywords;
+            c.regex_engine = regex_engine;
             c.closed_keyword = closed_keyword;
             c.opens_typed_dict_keys = opens_typed_dict_keys;
             c.members = members;

@@ -5,7 +5,7 @@
 //!   `MUT201`, `MUT202`, `MUT203`, `MUT204`, `MUT205`, `MUT206`, `MUT207`, `MUT208`)
 //! - Family 2 (`EFF` / `DATA`): Execution Effect (`EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF106`,
 //!   `EFF107`, `EFF109`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF116`, `EFF117`, `EFF118`, `EFF119`,
-//!   `EFF201`, `DATA101`, `DATA102`, `DATA103`)
+//!   `EFF201`, `DATA101`, `DATA102`, `DATA103`, `DATA104`)
 //! - Family 3 (`OPT`): Complexity Rewrite (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
 //!   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`); `OPT112` / `OPT113` are Advisory-lane
 //!   reports without a rewrite.
@@ -871,6 +871,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         resolved_code: None,
         summary: "Opt-in: a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `\"\"` reads as absent.",
         doc: include_str!("../rule-docs/DATA103.md"),
+    },
+    RuleMeta {
+        code: "DATA104",
+        slug: "invalid-regex-pattern",
+        family: RuleFamily::Eff,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "Opt-in: a regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`.",
+        doc: include_str!("../rule-docs/DATA104.md"),
     },
     RuleMeta {
         code: "IMP101",
@@ -2001,6 +2015,7 @@ pub fn check_project(
             eff_rules::eff117(&cx, view, u, &mut d);
         }
         eff_rules::eff118(&cx, u, &mut d);
+        data_rules::data104(&cx, u, &mut d);
         if let Some(hand_ons) = &hand_ons {
             eff_rules::eff119(&cx, hand_ons, u, &mut d);
         }

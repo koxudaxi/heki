@@ -29,7 +29,7 @@ const CONFIG: &str = r#"[project]
 name = "t"
 
 [tool.heki.lint]
-extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "MUT115", "MUT118", "MUT119", "MUT120", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
+extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
 
 [[tool.heki.write-owners]]
 name = "registry"
@@ -1414,6 +1414,12 @@ const SCOPED_GEN_APP: &str = "from fastapi import Depends\n\nfrom pkg.scoped_use
 const SESSION: &str = "import anyio\n\n\nclass Session:\n    async def __aenter__(self):\n        self._tg = anyio.create_task_group()\n        await self._tg.__aenter__()\n        return self\n\n    async def __aexit__(self, *exc):\n        return await self._tg.__aexit__(*exc)\n";
 const SESSION_QUIET: &str = "class Session:\n    async def __aenter__(self):\n        return self\n\n    async def __aexit__(self, *exc):\n        return None\n";
 const SESSION_USE: &str = "from pkg.session import Session\n\n\nasync def events():\n    async with Session():\n        yield 1\n";
+
+// `DATA104`: a model in one module deriving from a model of another, whose `model_config`
+// chooses Python's `re` or leaves the Rust engine.
+const ENGINE_BASE_PYTHON: &str = "from pydantic import BaseModel, ConfigDict\n\n\nclass Base(BaseModel):\n    model_config = ConfigDict(regex_engine=\"python-re\")\n";
+const ENGINE_BASE_RUST: &str = "from pydantic import BaseModel, ConfigDict\n\n\nclass Base(BaseModel):\n    model_config = ConfigDict(frozen=True)\n";
+const ENGINE_MODEL: &str = "from pydantic import Field\n\nfrom pkg.engine_base import Base\n\n\nclass Release(Base):\n    tag: str = Field(pattern=r\"^(?!draft-)\")\n";
 
 // A `finally` body awaiting a helper in another module that sleeps (`EFF118`), and a third module
 // calling the function holding the cleanup.
@@ -10529,6 +10535,30 @@ fn steps_eff119() -> Vec<Step> {
     ]
 }
 
+/// `DATA104`: the engine of a model comes from the `model_config` of its base in another module.
+fn steps_data104() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a model derives from a base of another module that leaves the Rust engine",
+            vec![
+                Action::Create("pkg/engine_base.py", ENGINE_BASE_RUST.to_owned()),
+                Action::Create("pkg/engine_model.py", ENGINE_MODEL.to_owned()),
+            ],
+        )
+        .present(&[("pkg/engine_model.py", "DATA104")]),
+        Step::new(
+            "the base chooses Python's `re`",
+            vec![save("pkg/engine_base.py", ENGINE_BASE_PYTHON)],
+        )
+        .absent(&[("pkg/engine_model.py", "DATA104")]),
+        Step::new(
+            "it leaves the Rust engine again",
+            vec![save("pkg/engine_base.py", ENGINE_BASE_RUST)],
+        )
+        .present(&[("pkg/engine_model.py", "DATA104")]),
+    ]
+}
+
 fn steps_eff116() -> Vec<Step> {
     vec![
         Step::new(
@@ -13396,6 +13426,7 @@ sessions!(editing, Session::start, {
     eff118: steps_eff118,
     eff119: steps_eff119,
     data_values: steps_data_values,
+    data104: steps_data104,
     attribute_types: steps_attribute_types,
     builtin_receivers: steps_builtin_receivers,
     receiver_typing: steps_receiver_typing,

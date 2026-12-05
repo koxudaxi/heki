@@ -607,6 +607,7 @@ name = "heki_env"
 version = "0.21.0"
 dependencies = [
  "globset",
+ "regex-syntax",
  "schemars",
  "serde",
  "serde_json",

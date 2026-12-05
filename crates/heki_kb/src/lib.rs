@@ -1891,6 +1891,31 @@ pub struct ClassAttribute {
     pub versions: String,
 }
 
+/// Library parameters that take a regular expression (`[[pattern_parameters]]`): a string
+/// literal passed as `parameter` to one of `symbols` is compiled by the engine `engine` names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatternParameter {
+    /// The callables, as imports name them (`pydantic.Field`).
+    pub symbols: Vec<String>,
+    pub parameter: String,
+    pub engine: PatternEngine,
+    /// The library bases whose subclasses choose the engine ([`PatternEngine::PydanticModel`]).
+    #[serde(default)]
+    pub model_bases: Vec<String>,
+    /// The versions whose source the row was checked against.
+    pub versions: String,
+}
+
+/// The engine that compiles a pattern parameter ([`PatternParameter`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PatternEngine {
+    /// The one the pydantic model whose class body holds the call configures with its
+    /// `regex_engine` setting: Rust's `regex` crate unless it is `"python-re"`.
+    PydanticModel,
+}
+
 /// A class a library function holds as an attribute (`[[held_classes]]`): in every release the
 /// distribution's `verified` range admits ([`Distribution`]), reading `symbol` gives the class
 /// object `class` itself, not an instance of it (pytest's `fail` keeps the class it raises as
@@ -1967,6 +1992,8 @@ struct EcosystemKbFile {
     #[serde(default)]
     class_attributes: Vec<ClassAttribute>,
     #[serde(default)]
+    pattern_parameters: Vec<PatternParameter>,
+    #[serde(default)]
     held_classes: Vec<HeldClass>,
     #[serde(default)]
     fixtures: Vec<FixtureRow>,
@@ -2020,6 +2047,9 @@ pub struct EffectiveEcosystemKb {
     /// ([`ClassAttribute`]).
     #[serde(default)]
     pub class_attributes: Vec<ClassAttribute>,
+    /// The library parameters that take a regular expression ([`PatternParameter`]).
+    #[serde(default)]
+    pub pattern_parameters: Vec<PatternParameter>,
     /// The attribute of a library function -> the class it holds ([`HeldClass`]).
     #[serde(default)]
     pub held_classes: BTreeMap<String, String>,
@@ -2140,6 +2170,7 @@ impl EffectiveEcosystemKb {
             annotation_readers: Vec::new(),
             attributes: BTreeMap::new(),
             class_attributes: Vec::new(),
+            pattern_parameters: Vec::new(),
             held_classes: BTreeMap::new(),
             fixture_rows: Vec::new(),
             fixtures: None,
@@ -2170,6 +2201,7 @@ impl EffectiveEcosystemKb {
         let mut annotation_readers = Vec::new();
         let mut attributes = BTreeMap::new();
         let mut class_attributes = Vec::new();
+        let mut pattern_parameters = Vec::new();
         let mut held_classes = BTreeMap::new();
         let mut fixture_rows = Vec::new();
         let mut getattr_objects = BTreeMap::new();
@@ -2183,6 +2215,7 @@ impl EffectiveEcosystemKb {
             raw.extend(parsed.entries.into_iter().map(|e| (e.symbol.clone(), e)));
             attributes.extend(parsed.attributes.into_iter().map(|a| (a.symbol, a.class)));
             class_attributes.extend(parsed.class_attributes);
+            pattern_parameters.extend(parsed.pattern_parameters);
             held_classes.extend(parsed.held_classes.into_iter().map(|h| (h.symbol, h.class)));
             fixture_rows.extend(parsed.fixtures);
             getattr_objects.extend(
@@ -2234,6 +2267,7 @@ impl EffectiveEcosystemKb {
         let readers = serde_json::to_string(&annotation_readers).unwrap_or_default();
         let read = serde_json::to_string(&attributes).unwrap_or_default();
         let class_read = serde_json::to_string(&class_attributes).unwrap_or_default();
+        let patterns = serde_json::to_string(&pattern_parameters).unwrap_or_default();
         let held = serde_json::to_string(&held_classes).unwrap_or_default();
         let fixtures = serde_json::to_string(&fixture_rows).unwrap_or_default();
         let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
@@ -2246,7 +2280,7 @@ impl EffectiveEcosystemKb {
         let stubs = stub_digest.finalize().to_hex();
         kb.digest = blake3::hash(
             format!(
-                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{held}|{fixtures}|{served}|{patched}|{provided}|{stubs}",
+                "{}|{listed}|{caches}|{unawaited}|{fields}|{readers}|{read}|{class_read}|{patterns}|{held}|{fixtures}|{served}|{patched}|{provided}|{stubs}",
                 kb.digest
             )
             .as_bytes(),
@@ -2260,6 +2294,7 @@ impl EffectiveEcosystemKb {
         kb.annotation_readers = annotation_readers;
         kb.attributes = attributes;
         kb.class_attributes = class_attributes;
+        kb.pattern_parameters = pattern_parameters;
         kb.held_classes = held_classes;
         kb.fixture_rows = fixture_rows;
         kb.getattr_objects = getattr_objects;
@@ -2580,6 +2615,11 @@ impl EffectiveEcosystemKb {
     /// `MarkGenerator` raises for a private one.
     pub fn getattr_object_serves(&self, object: &str, name: &str) -> bool {
         !name.starts_with('_') && self.getattr_objects.contains_key(object)
+    }
+
+    /// The `[[pattern_parameters]]` row that lists `symbol` ([`PatternParameter`]).
+    pub fn pattern_parameter(&self, symbol: &str) -> Option<&PatternParameter> {
+        (self.pattern_parameters.iter()).find(|row| row.symbols.iter().any(|s| s == symbol))
     }
 
     /// The rows of `[[class_attributes]]` for the library base `base` ([`ClassAttribute`]).

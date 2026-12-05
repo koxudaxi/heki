@@ -1,6 +1,7 @@
-//! Family 2 data rules: `DATA101`, and the opt-in `DATA102` and `DATA103` on JSON values
-//! ([`json_values`]).
+//! Family 2 data rules: `DATA101`, the opt-in `DATA102` and `DATA103` on JSON values
+//! ([`json_values`]), and `DATA104`.
 
+mod invalid_pattern;
 mod json_values;
 
 use crate::eff_rules::{DataOrigins, ItemOrigins, shortest};
@@ -24,6 +25,11 @@ use std::ops::ControlFlow;
 /// equality, and one whose falsy values read as absent.
 pub(crate) fn data102_103(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
     json_values::run(cx, unit, out);
+}
+
+/// `DATA104` (opt-in, heuristic until certified): a regular expression literal its engine refuses.
+pub(crate) fn data104(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+    invalid_pattern::run(cx, unit, out);
 }
 
 /// `DATA101`: a loop-carried variable rebuilt *from itself* through a `QuadraticRealloc` API
