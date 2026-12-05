@@ -37,30 +37,79 @@ use std::sync::Arc;
 
 const SECTION: &str = "import-boundaries";
 
-/// The groups a module pattern can name instead of modules.
+/// The groups a module pattern can name instead of modules. `<private>` names an import, not a
+/// module alone: it needs the module's importer ([`Imported::importer`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Group {
     Stdlib,
     Project,
     ThirdParty,
+    /// A private module of the project imported from outside its owner ([`private_owner`]).
+    Private,
 }
 
 impl Group {
-    const NAMES: [(&'static str, Self); 3] = [
+    const NAMES: [(&'static str, Self); 4] = [
         ("<stdlib>", Self::Stdlib),
         ("<project>", Self::Project),
         ("<third-party>", Self::ThirdParty),
+        ("<private>", Self::Private),
     ];
 
-    fn of(module: Imported<'_>) -> Self {
-        if module.project {
-            Self::Project
-        } else if heki_env::is_stdlib_module(module.name) {
-            Self::Stdlib
-        } else {
-            Self::ThirdParty
+    fn matches(self, module: Imported<'_>) -> bool {
+        match self {
+            Self::Project => module.project,
+            Self::Stdlib => !module.project && heki_env::is_stdlib_module(module.name),
+            Self::ThirdParty => !module.project && !heki_env::is_stdlib_module(module.name),
+            Self::Private => {
+                module.project && outside_owner(module.importer, private_owner(module.name))
+            }
         }
     }
+
+    /// Whether the group only names imports to forbid: an allowed list of them would allow the
+    /// imports a convention leaves out.
+    fn forbids_only(self) -> bool {
+        self == Self::Private
+    }
+}
+
+/// The importer of a module, as a group naming an import by the module's owner sees it.
+#[derive(Debug, Clone, Copy)]
+struct Importer<'n> {
+    name: &'n str,
+    /// A test module ([`heki_effect::code_kind::is_test_module`]): it reaches into the packages
+    /// it tests by design.
+    test: bool,
+}
+
+/// The package owning a module by its first private segment: the package above it
+/// (`pkg.model` for `pkg.model._impl` and `pkg.model._impl.base._x`). A segment is private when
+/// it starts with an underscore and is no dunder name (`__main__`). `None` for a module with no
+/// private segment, and for a top-level private module, which belongs to no package.
+fn private_owner(module: &str) -> Option<&str> {
+    let mut end = 0;
+    for segment in module.split('.') {
+        let dunder = segment.len() > 4 && segment.starts_with("__") && segment.ends_with("__");
+        if segment.starts_with('_') && !dunder {
+            return (end > 0).then(|| &module[..end - 1]);
+        }
+        end += segment.len() + 1;
+    }
+    None
+}
+
+/// Whether `importer` takes a module of the package `owner` from outside it: from another
+/// package of the same top-level package, and not from test code. The one test of the groups
+/// that name an import by the imported module's owner: each gives only the owner.
+fn outside_owner(importer: Option<Importer<'_>>, owner: Option<&str>) -> bool {
+    let (Some(importer), Some(owner)) = (importer, owner) else {
+        return false;
+    };
+    let top = |name: &'_ str| name.split_once('.').map_or(name, |(top, _)| top).len();
+    let inside = (importer.name.strip_prefix(owner))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+    !importer.test && !inside && importer.name[..top(importer.name)] == owner[..top(owner)]
 }
 
 /// A module an import loads, as a contract judges it.
@@ -72,6 +121,10 @@ struct Imported<'n> {
     /// The name a `from` import of this module takes (`n` of `from name import n`), when the
     /// import takes a name of the module and not a submodule.
     taken: Option<&'n str>,
+    /// The module whose own import or read this is. `None` on a step of a walk past the judged
+    /// importer: the step is another module's import, which no group naming an import judges
+    /// for it.
+    importer: Option<Importer<'n>>,
 }
 
 impl<'n> Imported<'n> {
@@ -80,6 +133,7 @@ impl<'n> Imported<'n> {
             name: graph.name(m),
             project: matches!(m, ModuleRef::Project(_)),
             taken: None,
+            importer: None,
         }
     }
 
@@ -89,6 +143,11 @@ impl<'n> Imported<'n> {
             taken: taken_name(site, self.name),
             ..self
         }
+    }
+
+    /// The module as the judged `importer` imports it.
+    fn by(self, importer: Option<Importer<'n>>) -> Self {
+        Self { importer, ..self }
     }
 }
 
@@ -143,7 +202,7 @@ impl ImportPattern {
     fn matches(&self, module: Imported<'_>) -> bool {
         match self {
             Self::Module(part) => part.is_match(module.name),
-            Self::Group(group) => Group::of(module) == *group,
+            Self::Group(group) => group.matches(module),
             Self::Name { .. } => self.names(module),
         }
     }
@@ -172,6 +231,13 @@ impl ImportPattern {
             // A by-name import takes no name of a module.
             Self::Name { .. } => false,
         }
+    }
+
+    /// Whether the pattern cannot break the contract for the importer `by` whatever module a
+    /// site imports: `<private>` names an import by an importer outside the owner, never a test
+    /// module's, and no one on a step of a walk past the judged importer (`None`).
+    fn exempts(&self, by: Option<Importer<'_>>) -> bool {
+        matches!(self, Self::Group(Group::Private)) && by.is_none_or(|i| i.test)
     }
 
     /// Whether every module whose name starts with `head` matches: a glob ending in its only
@@ -227,10 +293,9 @@ impl Imports {
     /// the first module pattern the index of module patterns finds: a group or a name of a
     /// module before it, else `indexed`.
     fn first_matching(&self, module: Imported<'_>, indexed: Option<usize>) -> Option<usize> {
-        let group = Group::of(module);
         let before = &self.patterns[..indexed.unwrap_or(self.patterns.len())];
         let other = before.iter().position(|p| match p {
-            ImportPattern::Group(g) => *g == group,
+            ImportPattern::Group(g) => g.matches(module),
             ImportPattern::Name { .. } => p.names(module),
             ImportPattern::Module(_) => false,
         });
@@ -285,6 +350,8 @@ fn first_matched(matched: &[Matched], c: usize, side: Side) -> Option<usize> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Why {
     Forbidden,
+    /// A forbidden import by `<private>`: a private module of another package.
+    Private,
     NotAllowed,
     /// The contract allows no import: it sets none of `allowed-imports`, `forbidden-imports`,
     /// and `relative-imports`.
@@ -355,31 +422,35 @@ impl ImportContract<'_> {
 
     /// Why an import a site may make, of a module some of whose names heki cannot tell, may
     /// break the contract.
-    fn open_why(&self) -> Why {
+    /// `None` when the importer `by` is exempt from every forbidden pattern.
+    fn open_why(&self, by: Option<Importer<'_>>) -> Option<Why> {
         if self.forbidden.is_set() {
-            Why::Forbidden
+            (!self.forbidden.patterns.iter().all(|p| p.exempts(by))).then_some(Why::Forbidden)
         } else if self.lists_allowed() {
-            Why::NotAllowed
+            Some(Why::NotAllowed)
         } else {
-            Why::AllowsNone
+            Some(Why::AllowsNone)
         }
     }
 
     /// The text of a report naming the `broken` modules, each with why it breaks the contract:
     /// the modules of one reason together, `after` following the first of them.
+    /// A private module's report names its owner: the modules of one owner go together.
     fn breaks_text(&self, broken: &[(String, Breach)], after: &str) -> String {
-        let mut reasons: Vec<(Vec<String>, Why)> = Vec::new();
+        let mut reasons: Vec<(Vec<String>, Why, Option<&str>)> = Vec::new();
         for (name, Breach { why, .. }) in broken {
-            match reasons.iter_mut().find(|(_, w)| w == why) {
-                Some((names, _)) => names.push(name.clone()),
-                None => reasons.push((vec![name.clone()], *why)),
+            let owner = private_owner(name).filter(|_| *why == Why::Private);
+            match reasons.iter_mut().find(|(_, w, o)| w == why && *o == owner) {
+                Some((names, ..)) => names.push(name.clone()),
+                None => reasons.push((vec![name.clone()], *why, owner)),
             }
         }
         let texts: Vec<String> = (reasons.iter().enumerate())
-            .map(|(i, (names, why))| {
+            .map(|(i, (names, why, owner))| {
                 let after = if i == 0 { after } else { "" };
+                let private = owner.map_or_else(String::new, |o| format!(", private to `{o}`"));
                 format!(
-                    "{}{after}, {}",
+                    "{}{after}{private}, {}",
                     quoted(names, "or"),
                     self.why_text(*why, false)
                 )
@@ -398,8 +469,11 @@ impl ImportContract<'_> {
     fn why_text(&self, why: Why, may: bool) -> String {
         let label = &self.label;
         match (why, may) {
-            (Why::Forbidden, false) => format!("a forbidden import of {label}"),
+            (Why::Forbidden | Why::Private, false) => format!("a forbidden import of {label}"),
             (Why::Forbidden, true) => format!("which may be a forbidden import of {label}"),
+            (Why::Private, true) => format!(
+                "which may be a private module of another package, a forbidden import of {label}"
+            ),
             (Why::NotAllowed, false) => format!("not among the allowed imports of {label}"),
             (Why::NotAllowed, true) => {
                 format!("which may be outside the allowed imports of {label}")
@@ -499,6 +573,14 @@ impl<'c> ImportContracts<'c> {
                         });
                     }
                     let pattern = ImportPattern::new(text, context, side != Side::Relative)?;
+                    if side == Side::Allowed
+                        && matches!(pattern, ImportPattern::Group(g) if g.forbids_only())
+                    {
+                        return Err(RuleConfigError::AllowedGroup {
+                            pattern: text.clone(),
+                            context,
+                        });
+                    }
                     if let ImportPattern::Module(part) = &pattern {
                         let position = sides[side as usize].patterns.len();
                         let matched = Matched {
@@ -628,9 +710,8 @@ impl<'c> ImportContracts<'c> {
     /// that no `relative-imports` entry names are marked.
     fn allows(&self, c: usize, module: Imported<'_>, matched: &[Matched]) -> bool {
         let contract = &self.contracts[c];
-        let group = Group::of(module);
         let listed = (contract.allowed.patterns.iter().enumerate()).filter(|(_, p)| match p {
-            ImportPattern::Group(g) => *g == group,
+            ImportPattern::Group(g) => g.matches(module),
             ImportPattern::Name { .. } => p.names(module),
             ImportPattern::Module(_) => false,
         });
@@ -662,8 +743,12 @@ impl<'c> ImportContracts<'c> {
             (_, true) => {
                 let indexed = first_matched(matched, c, Side::Forbidden);
                 let position = forbidden.first_matching(module, indexed)?;
+                let why = match forbidden.patterns[position] {
+                    ImportPattern::Group(Group::Private) => Why::Private,
+                    _ => Why::Forbidden,
+                };
                 (!self.allows(c, module, matched)).then_some(Breach {
-                    why: Why::Forbidden,
+                    why,
                     entry: Some(("forbidden-imports", position)),
                 })
             }
@@ -788,7 +873,13 @@ impl<'c> ImportContracts<'c> {
     /// contract `c`, the importer naming it by its full name when `absolute` ([`Self::judge`]):
     /// a name of `relative-imports` written in full, and a module the contract does not allow.
     /// Empty when no such import can.
-    fn may_break_under(&self, c: usize, head: &str, absolute: bool) -> Vec<Why> {
+    fn may_break_under(
+        &self,
+        c: usize,
+        head: &str,
+        absolute: bool,
+        by: Option<Importer<'_>>,
+    ) -> Vec<Why> {
         let contract = &self.contracts[c];
         let (allowed, forbidden, relative) =
             (&contract.allowed, &contract.forbidden, &contract.relative);
@@ -803,8 +894,8 @@ impl<'c> ImportContracts<'c> {
             None
         } else if !covering.is_empty() {
             // An open import is reported only with `unresolved = "report"`.
-            let may_break =
-                !forbidden.is_set() || (forbidden.patterns.iter()).any(|p| p.may_match_under(head));
+            let may_break = !forbidden.is_set()
+                || (forbidden.patterns.iter()).any(|p| !p.exempts(by) && p.may_match_under(head));
             if contract.report_unresolved && may_break {
                 covering.iter().for_each(|&p| contract.marks.allowed.set(p));
             }
@@ -813,7 +904,7 @@ impl<'c> ImportContracts<'c> {
             Some(Why::NotAllowed)
         } else {
             (forbidden.patterns.iter())
-                .any(|p| p.may_match_under(head))
+                .any(|p| !p.exempts(by) && p.may_match_under(head))
                 .then_some(Why::Forbidden)
         };
         spelled
@@ -1144,6 +1235,15 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         true
     }
 
+    /// The checked module `m` as the importer of its own imports.
+    fn importer(&self, m: u32) -> Importer<'r> {
+        let graph: &'r ImportGraph<'g> = self.graph;
+        Importer {
+            name: graph.name(ModuleRef::Project(m)),
+            test: (self.cx.unit(graph.path(m))).is_some_and(|u| u.input.test_module),
+        }
+    }
+
     /// Contract `c` on the statements of module `m`: each import site it counts.
     fn statements(&mut self, c: usize, m: u32) {
         for (_, site, target) in self.counted(c, m) {
@@ -1187,6 +1287,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 name: &read.name,
                 project: graph.module(&read.name).is_some(),
                 taken: None,
+                importer: Some(self.importer(m)),
             };
             let judged = || contracts.judge(c, importer, module, false, true);
             if self.decorated(c, m, qualname, || judged().is_some()) {
@@ -1244,8 +1345,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let judge = |module: Imported<'_>, i: usize, loading: bool| {
             contracts.judge(c, importer, module, absolute(i), loading)
         };
+        let by = own.then(|| self.importer(m));
         let one = |module: ModuleRef, i: usize, loading: bool| {
-            judge(Imported::of(graph, module).at(site), i, loading)
+            judge(Imported::of(graph, module).at(site).by(by), i, loading)
         };
         match target {
             Target::Module(module) => match one(*module, 0, !walked) {
@@ -1257,7 +1359,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 // name: that break alone is open, not exact.
                 let mut whys = Vec::new();
                 if let Some(breach) = one(*package, 0, !walked) {
-                    if judge(Imported::of(graph, *package), 0, !walked).is_some() {
+                    if judge(Imported::of(graph, *package).by(by), 0, !walked).is_some() {
                         return Verdict::Breaks(vec![(graph.name(*package).to_owned(), breach)]);
                     }
                     whys.push(breach.why);
@@ -1266,6 +1368,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     name: submodule,
                     project: matches!(package, ModuleRef::Project(_)),
                     taken: None,
+                    importer: by,
                 };
                 // A name the contract names is allowed whether it is a submodule or not.
                 if contracts.names_taken(c, importer, Imported::of(graph, *package).at(site)) {
@@ -1296,14 +1399,16 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                         },
                         Target::Missing(_) => Part::Fine,
                         Target::Under(head) => {
-                            let whys = contracts.may_break_under(c, head, absolute(i));
+                            let whys = contracts.may_break_under(c, head, absolute(i), by);
                             if whys.is_empty() {
                                 Part::Fine
                             } else {
                                 Part::Open(whys)
                             }
                         }
-                        _ => Part::Open(vec![contract.open_why()]),
+                        _ => contract
+                            .open_why(by)
+                            .map_or(Part::Fine, |why| Part::Open(vec![why])),
                     })
                     .collect();
                 let broken: Vec<(String, Breach)> = (parts.iter())
@@ -1344,7 +1449,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 Verdict::Open(OpenImport::AnyOf(names), whys)
             }
             Target::Under(head) => {
-                let whys = contracts.may_break_under(c, head, absolute(0));
+                let whys = contracts.may_break_under(c, head, absolute(0), by);
                 if whys.is_empty() {
                     return Verdict::Fine;
                 }
@@ -1353,19 +1458,25 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             // A by-name import takes no name, so a forbidden name never breaks; the rest of the
             // contract (a module of `relative-imports` written in full) may.
             Target::Open if site.form.is_by_name() && contract.forbidden.only_names() => {
-                let whys = contracts.may_break_under(c, "", absolute(0));
+                let whys = contracts.may_break_under(c, "", absolute(0), by);
                 if whys.is_empty() {
                     return Verdict::Fine;
                 }
                 Verdict::Open(OpenImport::Unknown, whys)
             }
             Target::Open if site.form == ImportForm::MaybeByName => {
-                Verdict::Open(OpenImport::MaybeByName, vec![contract.open_why()])
+                contract.open_why(by).map_or(Verdict::Fine, |why| {
+                    Verdict::Open(OpenImport::MaybeByName, vec![why])
+                })
             }
-            Target::Open => Verdict::Open(OpenImport::Unknown, vec![contract.open_why()]),
+            Target::Open => contract.open_why(by).map_or(Verdict::Fine, |why| {
+                Verdict::Open(OpenImport::Unknown, vec![why])
+            }),
             // A relative import climbing past its top-level package names no module and raises.
             Target::Missing(name) if name.is_empty() => {
-                Verdict::Open(OpenImport::BeyondTop, vec![contract.open_why()])
+                contract.open_why(by).map_or(Verdict::Fine, |why| {
+                    Verdict::Open(OpenImport::BeyondTop, vec![why])
+                })
             }
             Target::Missing(_) => Verdict::Fine,
         }
@@ -1426,8 +1537,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         // One budget for the searches of the walk's reports: past it, a report has the
         // contract's help alone.
         let cut_budget = graph.budget("import_cuts");
+        let importer = self.importer(m);
         for &module in &reached[1..] {
-            let imported = Imported::of(graph, module);
+            // A group naming an import judges only the importer's own: the first step.
+            let own = (into[&module].from == m).then_some(importer);
+            let imported = Imported::of(graph, module).by(own);
             // Only whether the contract allows the module: how the importer's own imports name
             // it is judged at its sites below, and the other steps are not the importer's.
             let Some(breach) = contracts.violates(c, imported, &contracts.matched(imported.name))

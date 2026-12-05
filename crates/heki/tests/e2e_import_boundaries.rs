@@ -752,6 +752,15 @@ fn invalid_contracts_are_configuration_errors() {
             "ignored-imports = [\"pkg.a -> :B\"]",
             "invalid name `:B` in import-boundaries.ignored-imports",
         ),
+        (
+            "allowed-imports = [\"<private>\"]",
+            "group `<private>` in import-boundaries.allowed-imports: the group names imports a \
+             contract forbids",
+        ),
+        (
+            "relative-imports = [\"<private>\"]",
+            "group `<private>` in import-boundaries.relative-imports: a relative import reaches only",
+        ),
     ] {
         let p = project(
             "imp_invalid",
@@ -1693,4 +1702,195 @@ fn a_forbidden_module_reached_through_two_chains_keeps_the_message() {
         .write("pkg/b.py", "import pkg.heavy\n")
         .write("pkg/heavy.py", "");
     assert_eq!(helps(&p), ["pkg.heavy: \"the command line starts fast\""]);
+}
+
+/// The private modules of a package, `pkg.model._impl` and `pkg.model._base._x`, which belong to
+/// the package above their first private segment.
+fn private_package(p: &Project) {
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/_shared.py", "");
+    p.write(
+        "pkg/model/__init__.py",
+        "from pkg.model._impl import Thing\n",
+    );
+    p.write("pkg/model/__main__.py", "");
+    p.write("pkg/model/_impl.py", "class Thing:\n    pass\n");
+    p.write("pkg/model/_base/__init__.py", "");
+    p.write("pkg/model/_base/_x.py", "");
+    p.write("_tools.py", "");
+}
+
+/// `forbidden-imports = ["<private>"]`: a private module imported from another package of the
+/// same top-level package, wherever the import runs, and through a module read with
+/// `module-reads`. The owner's own modules, test code, imports under `TYPE_CHECKING`, another
+/// top-level package, a top-level private module, the top package's private modules, dunder
+/// modules, a re-export through the public module, and an `ignored-imports` pair are not
+/// reported.
+#[test]
+fn private_group_forbids_private_modules_of_another_package() {
+    let p = project(
+        "imp_private_group",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "private-modules"
+forbidden-imports = ["<private>"]
+ignored-imports = ["pkg.parser -> pkg.model._*"]
+module-reads = "report"
+"#,
+    );
+    private_package(&p);
+    p.write(
+        "pkg/model/user.py",
+        "from pkg.model._impl import Thing\nimport pkg.model._base._x\n",
+    );
+    p.write("pkg/model/_base/y.py", "import pkg.model._impl\n");
+    p.write(
+        "pkg/cli.py",
+        r#"from typing import TYPE_CHECKING
+
+import _tools
+import pkg._shared
+import pkg.model.__main__
+import pkg.model._base._x
+from pkg.model import Thing
+from pkg.model._impl import Thing as Impl
+
+if TYPE_CHECKING:
+    from pkg.model._impl import Thing as Typed
+
+
+def run() -> None:
+    import pkg.model._impl
+"#,
+    );
+    p.write(
+        "pkg/reader.py",
+        "import pkg.model\n\n\ndef read() -> object:\n    return pkg.model._impl.Thing\n",
+    );
+    p.write("pkg/parser.py", "import pkg.model._impl\n");
+    p.write("pkg/tests/__init__.py", "");
+    p.write("pkg/tests/test_model.py", "import pkg.model._impl\n");
+    p.write("other/__init__.py", "");
+    p.write("other/use.py", "import pkg.model._impl\n");
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/cli.py:6 IMP201 <module> pkg.model._base._x",
+            "pkg/cli.py:8 IMP201 <module> pkg.model._impl.Thing",
+            "pkg/cli.py:15 IMP201 run pkg.model._impl",
+            "pkg/reader.py:5 IMP201 read pkg.model._impl",
+        ]
+    );
+    assert_eq!(
+        message(&p, "pkg/cli.py:8"),
+        "`<module>` imports `pkg.model._impl.Thing` while `pkg.cli` loads, private to \
+         `pkg.model`, a forbidden import of `private-modules`"
+    );
+    assert_eq!(
+        message(&p, "pkg/reader.py:5"),
+        "`read` reads `pkg.model._impl` by value, private to `pkg.model`, a forbidden import of \
+         `private-modules`"
+    );
+}
+
+/// `<private>` beside the contract's other keys: `type-checking = "report"` counts the imports
+/// under `TYPE_CHECKING`, an allowed module carves one private module out, and an import that
+/// may load a private module or a public one is open (`IMP202` with `unresolved = "report"`).
+#[test]
+fn private_group_follows_the_contract_keys() {
+    let p = project(
+        "imp_private_keys",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "private-modules"
+forbidden-imports = ["<private>"]
+allowed-imports = ["pkg.model._base._x"]
+type-checking = "report"
+unresolved = "report"
+"#,
+    );
+    private_package(&p);
+    p.write(
+        "pkg/cli.py",
+        r#"import importlib
+from typing import TYPE_CHECKING
+
+import pkg.model._base._x
+
+if TYPE_CHECKING:
+    from pkg.model._impl import Thing
+
+
+def load(flag: bool) -> object:
+    name = "pkg.model._impl" if flag else "pkg.model"
+    return importlib.import_module(name)
+"#,
+    );
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/cli.py:7 IMP201 <module> pkg.model._impl.Thing",
+            "pkg/cli.py:12 IMP202 load pkg.model|pkg.model._impl",
+        ]
+    );
+    assert_eq!(
+        message(&p, "pkg/cli.py:12"),
+        "`load` imports `pkg.model` or `pkg.model._impl` by name when it runs, which may be a \
+         private module of another package, a forbidden import of `private-modules`"
+    );
+}
+
+/// A test module cannot break `<private>` whatever it imports, so an import of a module heki
+/// cannot name (`unresolved = "report"`) is no `IMP202` there: neither an open name nor a name
+/// under a known head, which other code still reports.
+#[test]
+fn private_group_exempts_test_modules_from_open_imports() {
+    let p = project(
+        "imp_private_open",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "private-modules"
+forbidden-imports = ["<private>"]
+unresolved = "report"
+"#,
+    );
+    private_package(&p);
+    let body = "import importlib\n\n\ndef load(name: str) -> object:\n    a = importlib.import_module(name)\n    b = importlib.import_module(f\"pkg.model.{name}\")\n    return a, b\n";
+    p.write("pkg/cli.py", body);
+    p.write("pkg/tests/__init__.py", "");
+    p.write("pkg/tests/test_open.py", body);
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/cli.py:5 IMP202 load *",
+            "pkg/cli.py:6 IMP202 load pkg.model.*",
+        ]
+    );
+}
+
+/// With `reach`, `<private>` judges the importer's own imports: a private module reached through
+/// the owner's public module, or through another package's import, is that module's import.
+#[test]
+fn private_group_with_reach_judges_the_importers_own_imports() {
+    let p = project(
+        "imp_private_reach",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "private-modules"
+importers = ["pkg.cli", "pkg.direct"]
+forbidden-imports = ["<private>"]
+reach = "all"
+"#,
+    );
+    private_package(&p);
+    p.write("pkg/other.py", "import pkg.model._impl\n");
+    p.write("pkg/cli.py", "import pkg.model\nimport pkg.other\n");
+    p.write("pkg/direct.py", "import pkg.model._base._x\n");
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/direct.py:1 IMP201 <module> pkg.model._base",
+            "pkg/direct.py:1 IMP201 <module> pkg.model._base._x",
+        ]
+    );
 }

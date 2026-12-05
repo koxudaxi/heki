@@ -122,6 +122,11 @@ forbidden-imports = ["pkg.imp_privmod:_*", "pkg.imp_banned"]
 unresolved = "report"
 
 [[tool.heki.import-boundaries]]
+name = "private-modules"
+importers = ["pkg.imp_pv_user"]
+forbidden-imports = ["<private>"]
+
+[[tool.heki.import-boundaries]]
 name = "copied"
 importers = ["pkg.imp_rt.*"]
 allowed-imports = ["<stdlib>"]
@@ -12239,8 +12244,9 @@ fn steps_package_names() -> Vec<Step> {
 
 /// `import-boundaries`: an import added to the importer, a module created that turns a `from`
 /// import of a name into an import of the submodule, with `reach`, an import added to, moved
-/// in, and removed from a module the importer imports, and a relative import rewritten with the
-/// package's full name and back.
+/// in, and removed from a module the importer imports, a relative import rewritten with the
+/// package's full name and back, and for `<private>` a private submodule created and deleted
+/// under a `from` import of its name.
 fn steps_import_boundaries() -> Vec<Step> {
     vec![
         Step::new(
@@ -12357,6 +12363,30 @@ fn steps_import_boundaries() -> Vec<Step> {
             vec![save("pkg/imp_priv.py", "from . import imp_privmod\n")],
         )
         .absent(&[("pkg/imp_priv.py", "IMP202")]),
+        Step::new(
+            "a module takes a private name its package binds",
+            vec![
+                Action::Create("pkg/imp_pv/__init__.py", "_impl = 1\n".to_owned()),
+                Action::Create(
+                    "pkg/imp_pv_user.py",
+                    "from pkg.imp_pv import _impl\n".to_owned(),
+                ),
+            ],
+        )
+        .absent(&[("pkg/imp_pv_user.py", "IMP201")]),
+        Step::new(
+            "the package gets the private submodule instead",
+            vec![
+                save("pkg/imp_pv/__init__.py", ""),
+                Action::Create("pkg/imp_pv/_impl.py", String::new()),
+            ],
+        )
+        .present(&[("pkg/imp_pv_user.py", "IMP201")]),
+        Step::new(
+            "the private submodule is gone again",
+            vec![Action::Delete("pkg/imp_pv/_impl.py")],
+        )
+        .absent(&[("pkg/imp_pv_user.py", "IMP201")]),
     ]
 }
 

@@ -3353,6 +3353,9 @@ message = "the domain must not know the web layer"
 fail = true
 ```
 
+`forbidden-imports = ["<private>"]` keeps each package's private modules (`pkg.model._impl`) to
+the package, in one block for the whole project ([Private modules](https://heki.koxudaxi.dev/contracts/imports/#private-modules)).
+
 A `import-boundaries` contract that lists every allowed site itself can keep its reports out of a Ratchet baseline with [`baseline = "never"`](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline).
 
 `app/domain/orders.py` imports the web layer inside a function:
@@ -5539,7 +5542,9 @@ Which modules the modules of `importers` may import, checked by
 [`IMP201`](https://heki.koxudaxi.dev/rules/import-boundary-violation/). Its names are module patterns: a whole module name
 or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 `pkg.model.shared`, not `pkg`), or one of the groups `<stdlib>` (the standard library),
-`<project>` (the project's modules), and `<third-party>` (every other module).
+`<project>` (the project's modules), `<third-party>` (every other module), and, in
+`forbidden-imports` only, `<private>` (a private module imported from outside its package,
+[Private modules](https://heki.koxudaxi.dev/contracts/imports/#private-modules)).
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
@@ -5631,6 +5636,56 @@ name = "startup"
 importers = ["pkg.cli"]
 forbidden-imports = ["torch", "torch.*"]
 reach = "import-time"
+```
+
+### Private modules
+
+`forbidden-imports = ["<private>"]` keeps every package's private modules to the package. One
+block serves the whole project:
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "private-modules"
+forbidden-imports = ["<private>"]
+ignored-imports = ["pkg.parser -> pkg.model._*"]
+```
+
+A module with a segment that starts with an underscore belongs to the package above its first
+such segment, its owner: `pkg.model._impl` and `pkg.model._base._x` belong to `pkg.model`. A
+dunder segment (`__main__`) is not private. The import is reported (`` `f` imports
+`pkg.model._impl` while `pkg.cli` loads, private to `pkg.model`, a forbidden import of
+`private-modules` ``) when:
+
+- the importer is outside the owner (`pkg.model` and the modules below it import their own
+  private modules freely) and in the same top-level package. A private module of the top
+  package (`pkg._shared`) and a top-level one (`_tools`) are the whole package's, and another
+  top-level package's private names are a single-file check (Ruff's `PLC2701`).
+- the importer is no test module (as `IMP104` decides it: `test_*.py`, `tests/`, `conftest.py`,
+  the files the pytest settings name). Tests reach into the packages they test.
+- the import counts for the contract: under `if TYPE_CHECKING:` only with `type-checking =
+  "report"`, and with `module-reads = "report"` a read by value (`pkg.model._impl.Thing`) counts
+  too.
+
+The import is judged where it is written: `from pkg.model import Thing` imports the public
+package, which may re-export `Thing` from `pkg.model._impl`. With `reach`, the group judges the
+importer's own imports only: a private module reached through its package's public module, or
+through another module's import, is that module's import. A friend package is an
+`ignored-imports` pair, and an `allowed-imports` entry carves one private module out for every
+importer. `<private>` in `allowed-imports` or `relative-imports` is a configuration error. An
+import whose module heki cannot name is open, as for any forbidden module (`IMP202` with
+`unresolved = "report"`).
+
+The group names modules, not names, and it leaves dunder modules out by itself (`pkg.__main__`,
+while `pkg.__private` is private). A private name of a module (`from pkg.mod import _helper`)
+is a name pattern. A glob keeps its text, so `_*` also matches `__version__`: `[!_]` leaves the
+dunder names out, and `__*[!_]` adds the names that start with two underscores and do not end
+with one.
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "private-names"
+importers = ["pkg.*"]
+forbidden-imports = ["pkg:_[!_]*", "pkg.*:_[!_]*", "pkg:__*[!_]", "pkg.*:__*[!_]"]
 ```
 
 ### Relative imports only

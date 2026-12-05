@@ -4141,7 +4141,7 @@
       "default": [],
       "items": {
         "additionalProperties": false,
-        "description": "`[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of\n`importers` may import. Module patterns are whole module names or globs; `<stdlib>`,\n`<project>`, and `<third-party>` name groups.",
+        "description": "`[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of\n`importers` may import. Module patterns are whole module names or globs; `<stdlib>`,\n`<project>`, and `<third-party>` name groups, and `<private>` (in `forbidden-imports`) the\nprivate modules of another package.",
         "properties": {
           "allowance-reasons": {
             "default": "optional",

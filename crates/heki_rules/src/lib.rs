@@ -1200,9 +1200,15 @@ pub enum RuleConfigError {
     },
     /// A module pattern of an import contract naming a group heki does not know.
     #[error(
-        "unknown group `{pattern}` in {context} (expected `<stdlib>`, `<project>`, or `<third-party>`)"
+        "unknown group `{pattern}` in {context} (expected `<stdlib>`, `<project>`, `<third-party>`, or `<private>`)"
     )]
     ImportGroup {
+        pattern: String,
+        context: &'static str,
+    },
+    /// A group that only names imports to forbid (`<private>`) in `allowed-imports`.
+    #[error("group `{pattern}` in {context}: the group names imports a contract forbids")]
+    AllowedGroup {
         pattern: String,
         context: &'static str,
     },
@@ -1392,7 +1398,11 @@ impl Explain for RuleConfigError {
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImportGroup { pattern, context } => (
-                problem.help("name a module, a glob, or one of the groups `<stdlib>`, `<project>`, and `<third-party>`"),
+                problem.help("name a module, a glob, or one of the groups `<stdlib>`, `<project>`, `<third-party>`, and `<private>`"),
+                Setting::of_context(context, Some(pattern)),
+            ),
+            Self::AllowedGroup { pattern, context } => (
+                problem.help(format!("move `{pattern}` to `forbidden-imports`, and allow a module of it by name in `allowed-imports` or an `ignored-imports` pair")),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::RelativeGroup { pattern, context } => (
