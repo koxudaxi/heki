@@ -2358,3 +2358,240 @@ fn writers_that_only_the_one_generation_thread_runs_are_not_reported() {
         ]
     );
 }
+
+/// Conditions made on a lock: a write holding the condition and a write holding its lock hold
+/// one lock, and the report names the lock. A condition stays its own lock where heki finds no
+/// named thread lock in it (none, a new lock, a value of unknown type), where a method binds the
+/// attribute otherwise or on another lock, and where a function rebinds the global.
+const CONDITIONS: &str = r#"import threading
+
+_LOCK = threading.Lock()
+_COND = threading.Condition(_LOCK)
+_OWN = threading.Condition()
+_NEW = threading.Condition(threading.Lock())
+_SWAPPED = threading.Condition(_LOCK)
+_TWICE = threading.Lock()
+_TWICE = threading.Lock()
+_REBOUND = threading.Condition(_TWICE)
+seen: list[str] = []
+owned: list[str] = []
+made: list[str] = []
+swapped: list[str] = []
+rebound: list[str] = []
+
+
+def _feed() -> None:
+    with _COND:
+        seen.append("x")
+    with _OWN:
+        owned.append("x")
+    with _NEW:
+        made.append("x")
+    with _SWAPPED:
+        swapped.append("x")
+    with _REBOUND:
+        rebound.append("x")
+
+
+def start() -> None:
+    threading.Thread(target=_feed).start()
+
+
+def clear_locked() -> None:
+    with _LOCK:
+        seen.clear()
+
+
+def clear() -> None:
+    seen.clear()
+    owned.clear()
+    made.clear()
+    swapped.clear()
+    rebound.clear()
+
+
+def swap() -> None:
+    global _SWAPPED
+    _SWAPPED = threading.Condition()
+
+
+class Device:
+    def __init__(self, holder) -> None:
+        self._lock = threading.Lock()
+        self._other = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._mixed = threading.Condition(self._lock)
+        self._paired = threading.Condition(self._lock)
+        self._local = threading.Condition(threading.Lock())
+        self._given = threading.Condition(holder)
+        holder.value = 1
+        self.buffer: list[int] = []
+        self.mixed: list[int] = []
+        self.paired: list[int] = []
+        self.local: list[int] = []
+        self.given: list[int] = []
+
+    def start(self) -> None:
+        threading.Thread(target=self._feed, daemon=True).start()
+
+    def _feed(self) -> None:
+        with self._cond:
+            self.buffer.append(1)
+        with self._mixed:
+            self.mixed.append(1)
+        with self._paired:
+            self.paired.append(1)
+        with self._local:
+            self.local.append(1)
+        with self._given:
+            self.given.append(1)
+
+    def restart(self) -> None:
+        self._cond = threading.Condition(self._lock)
+        self._paired = threading.Condition(self._other)
+
+    def reopen(self) -> None:
+        self._mixed = threading.Condition()
+
+    def drain(self) -> None:
+        with self._lock:
+            self.buffer.clear()
+
+    def reset(self) -> None:
+        self.buffer.clear()
+        self.mixed.clear()
+        self.paired.clear()
+        self.local.clear()
+        self.given.clear()
+
+
+class Sub(Device):
+    def __init__(self, holder) -> None:
+        super().__init__(holder)
+        self.extra: list[int] = []
+
+    def begin(self) -> None:
+        threading.Thread(target=self._more, daemon=True).start()
+
+    def _more(self) -> None:
+        with self._cond:
+            self.extra.append(1)
+
+    def wipe(self) -> None:
+        self.extra.clear()
+"#;
+
+/// Locks taken one inside another: a write holding both, or the inner one, holds a lock, and
+/// a report against such a write names the outermost lock.
+const NESTED: &str = r#"import threading
+
+
+class Port:
+    def __init__(self) -> None:
+        self._open_lock = threading.Lock()
+        self._lock = threading.Lock()
+        self.port = None
+        self.count = 0
+
+    def start(self) -> None:
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        with self._lock:
+            self.count += 1
+        self.port = 1
+
+    def close(self) -> None:
+        with self._open_lock:
+            with self._lock:
+                self.count = 0
+                self.port = None
+"#;
+
+#[test]
+fn a_condition_holds_the_lock_it_is_made_on_and_nested_locks_hold_each() {
+    let p = Project::new("eff117_conditions");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/cond.py", CONDITIONS)
+        .write("pkg/nested.py", NESTED);
+    let diags = diagnostics(&p, SELECT);
+    let at = |needle: &str| line_of(CONDITIONS, needle);
+    let clear = at("def clear() -> None:");
+    let reset = at("    def reset(self) -> None:");
+    let mut expected = vec![
+        d(
+            "pkg/cond.py",
+            clear + 1,
+            "clear",
+            "pkg.cond.seen->pkg.cond._LOCK",
+        ),
+        d(
+            "pkg/cond.py",
+            clear + 2,
+            "clear",
+            "pkg.cond.owned->pkg.cond._OWN",
+        ),
+        d(
+            "pkg/cond.py",
+            clear + 3,
+            "clear",
+            "pkg.cond.made->pkg.cond._NEW",
+        ),
+        d(
+            "pkg/cond.py",
+            clear + 4,
+            "clear",
+            "pkg.cond.swapped->pkg.cond._SWAPPED",
+        ),
+        d(
+            "pkg/cond.py",
+            clear + 5,
+            "clear",
+            "pkg.cond.rebound->pkg.cond._REBOUND",
+        ),
+        d(
+            "pkg/cond.py",
+            reset + 1,
+            "Device.reset",
+            "self.buffer->self._lock",
+        ),
+        d(
+            "pkg/cond.py",
+            reset + 2,
+            "Device.reset",
+            "self.mixed->self._mixed",
+        ),
+        d(
+            "pkg/cond.py",
+            reset + 3,
+            "Device.reset",
+            "self.paired->self._paired",
+        ),
+        d(
+            "pkg/cond.py",
+            reset + 4,
+            "Device.reset",
+            "self.local->self._local",
+        ),
+        d(
+            "pkg/cond.py",
+            reset + 5,
+            "Device.reset",
+            "self.given->self._given",
+        ),
+        d(
+            "pkg/cond.py",
+            at("        self.extra.clear()"),
+            "Sub.wipe",
+            "self.extra->self._lock",
+        ),
+        d(
+            "pkg/nested.py",
+            line_of(NESTED, "        self.port = 1"),
+            "Port._read",
+            "self.port->self._open_lock",
+        ),
+    ];
+    expected.sort();
+    assert_eq!(found(&diags), expected, "{diags:#?}");
+}

@@ -11335,8 +11335,13 @@ impl<'a> Extractor<'a> {
         self.calls_after();
         let returns_alive = guarded::returns_alive(self.cx, self.shape, &self.types, &self.live);
         let self_stores = self.self_stores();
+        let conditions = guarded::condition_bindings(self.cx, self.shape, &self.types);
         let points = self.thread_lock_points();
-        if points.is_empty() && returns_alive.is_none() && self_stores.is_empty() {
+        if points.is_empty()
+            && returns_alive.is_none()
+            && self_stores.is_empty()
+            && conditions.is_empty()
+        {
             return;
         }
         let locked_writes: Vec<guarded::LockedWrite> = if points.is_empty() {
@@ -11345,12 +11350,17 @@ impl<'a> Extractor<'a> {
             guarded::state_writes(self.cx, self.shape, &self.types, &self.live)
                 .into_iter()
                 .filter_map(|w| {
-                    let lock = (points.held_at(w.at.0, w.at.1).iter())
-                        .find(|k| k.name().is_some())?
-                        .clone();
+                    let locks: Vec<guarded::LockKey> = (points.held_at(w.at.0, w.at.1).iter())
+                        .filter(|k| k.name().is_some())
+                        .take(guarded::WRITE_LOCKS)
+                        .cloned()
+                        .collect();
+                    if locks.is_empty() {
+                        return None;
+                    }
                     Some(guarded::LockedWrite {
                         state: w.state,
-                        lock,
+                        locks,
                         kind: w.kind,
                         written: w.written,
                         span: w.span,
@@ -11363,6 +11373,7 @@ impl<'a> Extractor<'a> {
             locked_writes,
             returns_alive,
             self_stores,
+            conditions,
         };
         if !facts.is_empty() {
             self.summary.guarded = Some(Box::new(facts));

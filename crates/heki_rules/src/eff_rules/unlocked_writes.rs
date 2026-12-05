@@ -30,8 +30,8 @@ use crate::{CheckContext, ModuleUnit, SitesBySpan, project};
 use heki_diagnostics::Diagnostic;
 use heki_effect::Runner;
 use heki_effect::guarded::{
-    self, After, AfterStarts, FoundDead, LockKey, LockPoints, OneThread, StateKey, StateWrite,
-    WriteKind, Written,
+    self, After, AfterStarts, Conditions, FoundDead, LockKey, LockPoints, OneThread, StateKey,
+    StateWrite, WriteKind, Written,
 };
 use heki_effect::{
     Asker, FuncKey, ProjectDecls, ProjectIndex, TypeCtx, UnawaitedHandoff, anchors_call_site,
@@ -327,6 +327,7 @@ impl GuardedView {
             .filter_map(|(entry, made)| Some((entry.clone(), single(made)?)))
             .collect();
         let mut guards: BTreeMap<StateKey, Vec<Guard>> = BTreeMap::new();
+        let conditions = Conditions::of(index);
         for file in index.files.values() {
             let mut rel_path = None;
             for (key, s) in &file.functions {
@@ -341,9 +342,15 @@ impl GuardedView {
                     continue;
                 }
                 for w in &facts.locked_writes {
+                    // The report names the outermost lock, a condition by the lock it is made on.
+                    let class = match &w.state {
+                        StateKey::Attr { class, .. } => Some(class.clone()),
+                        StateKey::Global(_) => guarded::defining_class(key),
+                    };
+                    let lock = conditions.lock_of(decls, class.as_deref(), &w.locks[0]);
                     guards.entry(w.state.clone()).or_default().push(Guard {
                         writer: key.clone(),
-                        lock: w.lock.clone(),
+                        lock,
                         kind: w.kind,
                         written: w.written.clone(),
                         span: w.span,

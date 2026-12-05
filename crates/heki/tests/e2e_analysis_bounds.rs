@@ -6363,6 +6363,87 @@ fn many_locks_held_at_once_keep_a_bit_each() {
     );
 }
 
+/// Thousands of locks a thread holds at once over thousands of writes of shared state, and a
+/// method writing it all with no lock: each write keeps the outermost
+/// `heki_effect::guarded::WRITE_LOCKS` of the named locks held there, so the facts grow with the
+/// writes, not with the writes times the locks, and each report names the outermost lock.
+#[test]
+fn writes_under_many_locks_keep_a_few_each() {
+    let n = 2_000;
+    let found = check_linear(n, |n| {
+        let mut lines = vec![
+            "import threading".to_owned(),
+            String::new(),
+            String::new(),
+            "class C:".to_owned(),
+            "    def __init__(self):".to_owned(),
+        ];
+        lines.extend((0..n).map(|i| format!("        self._l{i} = threading.Lock()")));
+        lines.extend(
+            [
+                "",
+                "    def start(self):",
+                "        threading.Thread(target=self._tick).start()",
+                "",
+                "    def _tick(self):",
+            ]
+            .map(str::to_owned),
+        );
+        lines.extend((0..n).map(|i| format!("        self._l{i}.acquire()")));
+        lines.extend((0..n).map(|i| format!("        self.a{i} += 1")));
+        lines.extend(["", "    def reset(self):"].map(str::to_owned));
+        lines.extend((0..n).map(|i| format!("        self.a{i} = 0")));
+        let p = Project::new(&format!("bounds_write_locks_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF117\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reports: Vec<&Value> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF117")
+        .collect();
+    assert_eq!(reports.len(), n);
+    assert!(
+        (reports.iter()).all(|d| d["target"].as_str().unwrap().ends_with("->self._l0")),
+        "{reports:#?}"
+    );
+}
+
+/// A module binding thousands of `threading.Condition`s, each made on a lock the module binds
+/// once: the lock of each condition is looked up in an index of the module's stores built once,
+/// not found by a scan of them per condition. Timed against the same module binding locks only,
+/// which a scan per condition would leave quadratically behind.
+#[test]
+fn many_module_conditions_index_the_stores_once() {
+    let n = 6_000;
+    let timed = |name: &str, made: &dyn Fn(usize) -> String| {
+        let mut source = String::from("import threading\n");
+        for i in 0..n {
+            source.push_str(&format!("_L{i} = threading.Lock()\n_C{i} = {}\n", made(i)));
+        }
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF117\"]\n",
+        )
+        .write("m.py", &source);
+        let started = std::time::Instant::now();
+        let (code, stdout, stderr) = p.check(&["--no-cache", "--select", "EFF117", "."]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        started.elapsed()
+    };
+    let locks = timed("bounds_module_locks", &|_| "threading.Lock()".to_owned());
+    let conditions = timed("bounds_module_conditions", &|i| {
+        format!("threading.Condition(_L{i})")
+    });
+    assert!(
+        conditions < locks * 3 / 2 + std::time::Duration::from_secs(1),
+        "{locks:?} {conditions:?}"
+    );
+}
+
 /// `n` attributes a thread writes holding a lock; a method taking the lock through a helper,
 /// writing them all with a call each in between and as many private helpers writing them too,
 /// then releasing it at the end; and a method writing them all with no lock.
