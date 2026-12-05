@@ -1693,6 +1693,28 @@ impl FunctionDecl {
         self.called_as_defined && (!self.is_async || self.is_generator)
     }
 
+    /// Awaiting what calling it returns raises `TypeError`: a plain `def` (no generator, which
+    /// `types.coroutine` makes awaitable) that no decorator replaces and no other definition of
+    /// the name differs from ([`Self::definitions_differ`]), whose declared return
+    /// ([`Self::declared_return`]) names instances only of classes no instance of which can be
+    /// awaited ([`ProjectDecls::never_awaitable`]).
+    pub(crate) fn result_never_awaitable(
+        &self,
+        project: &ProjectDecls,
+        asker: Asker,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
+        self.called_as_defined
+            && !self.definitions_differ
+            && !self.is_async
+            && !self.is_generator
+            && self.declared_return(project, asker).is_some_and(|t| {
+                let classes = t.members();
+                !classes.is_empty()
+                    && (classes.iter()).all(|o| project.never_awaitable(&o.class, asker, kb))
+            })
+    }
+
     /// The parameter a positional argument binds in `slot` (counted from the receiver): one of
     /// the positional parameters. A position past them lands in `*args`, a new tuple holding
     /// it, or the call raises `TypeError`; it never binds a keyword-only parameter.
@@ -9445,6 +9467,26 @@ impl ProjectDecls {
                     Inherited::Absent
                 )
         }
+    }
+
+    /// Whether no instance of `class` can be awaited: a builtin type but `object` (none of them
+    /// defines `__await__`), or a project class that is no protocol (any class with its members
+    /// implements one) where neither it nor a project subclass has `__await__`
+    /// ([`Self::lacks_member`]).
+    pub(crate) fn never_awaitable(
+        &self,
+        class: &str,
+        asker: Asker,
+        kb: &EffectiveEcosystemKb,
+    ) -> bool {
+        let class = self.canonical(class);
+        if !self.is_project_class(&class) {
+            return class.starts_with("builtins.") && class != "builtins.object";
+        }
+        !self.is_protocol(&class)
+            && std::iter::once(class.clone())
+                .chain(self.subclasses_of(&class, asker))
+                .all(|c| self.lacks_member(&c, "__await__", kb))
     }
 
     /// Whether an instance of the project class `class` (or, under R2, of a project subclass)

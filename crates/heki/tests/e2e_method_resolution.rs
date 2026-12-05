@@ -7,7 +7,8 @@
 //! bind, the candidates of a call (implementations of a protocol, overrides, members of a
 //! union) its arguments can bind, the implementations of a protocol only test code sees, project methods named like container mutators, augmented
 //! assignments, the bases of class statements in functions, what calling and awaiting an
-//! `async def` give, and the types of globals and instance attributes, which every store of
+//! `async def` give, the candidates an awaited call drops (a plain `def` whose result cannot be
+//! awaited), and the types of globals and instance attributes, which every store of
 //! each must agree on.
 //!
 //! Every fixture marks the lines that must be reported with the rule code in a comment
@@ -1251,6 +1252,215 @@ async def test_direct(conn: Connection) -> None:
 async def test_cached(cache: Cache) -> None:
     cache.load("key")  # EFF101 [heuristic]
 "#;
+
+/// Providers of one awaited method: `Tokens.get` is a plain `def` taking a thread lock and
+/// returning a `str`, `AsyncTokens.get` an `async def`. The others return what may be awaited
+/// (a class with `__await__`, a class a subclass of which has one, a protocol, `object`, no
+/// annotation), so awaiting their result may work.
+const AWAITED_PROVIDERS: &str = r#"from __future__ import annotations
+
+import threading
+from typing import Protocol
+
+from typing_extensions import TypeIs
+
+
+class AsyncProvider(Protocol):
+    async def fetch(self, context: str) -> str: ...
+
+
+class Binding:
+    def __init__(self, provider: AsyncProvider) -> None:
+        self.provider = provider
+
+
+class Tokens:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def get(self, context: str) -> str:
+        self._lock.acquire()
+        return context
+
+    def fetch(self, context: str) -> str:
+        self._lock.acquire()
+        return context
+
+
+class AsyncTokens:
+    async def get(self, context: str) -> str:
+        return context
+
+    async def fetch(self, context: str) -> str:
+        return context
+
+
+class Waiter:
+    def __await__(self):
+        return iter(())
+
+
+class Base:
+    pass
+
+
+class AwaitableBase(Base):
+    def __await__(self):
+        return iter(())
+
+
+class Pending(Protocol):
+    def done(self) -> bool: ...
+
+
+class OtherTokens:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def get(self, context: str) -> str:
+        self._lock.acquire()
+        return context
+
+
+class WaiterTokens:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def get(self, context: str) -> Waiter:
+        self._lock.acquire()
+        return Waiter()
+
+
+class BaseTokens:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def get(self, context: str) -> Base:
+        self._lock.acquire()
+        return AwaitableBase()
+
+
+class PendingTokens:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def get(self, context: str) -> Pending:
+        self._lock.acquire()
+        raise NotImplementedError
+
+
+class ObjectTokens:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def get(self, context: str) -> object:
+        self._lock.acquire()
+        return Waiter()
+
+
+class BareTokens:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def get(self, context: str):
+        self._lock.acquire()
+        return Waiter()
+
+
+def is_async(provider: object) -> TypeIs[AsyncTokens]:
+    return isinstance(provider, AsyncTokens)
+"#;
+
+const AWAITED_CALLS: &str = r#"from __future__ import annotations
+
+from pkg.providers import (
+    AsyncTokens,
+    BareTokens,
+    BaseTokens,
+    Binding,
+    ObjectTokens,
+    OtherTokens,
+    PendingTokens,
+    Tokens,
+    WaiterTokens,
+    is_async,
+)
+
+
+async def through_protocol(binding: Binding, context: str) -> str:
+    return await binding.provider.fetch(context)
+
+
+async def through_union(p: Tokens | AsyncTokens, context: str) -> str:
+    return await p.get(context)
+
+
+async def awaited_later(p: Tokens | AsyncTokens, context: str) -> str:
+    pending = p.get(context)  # EFF101 [heuristic]
+    return await pending  # EFF101 [heuristic]
+
+
+async def not_only_awaited(p: Tokens | AsyncTokens, context: str, wait: bool) -> object:
+    pending = p.get(context)  # EFF101 [heuristic]
+    if wait:
+        return await pending  # EFF101 [heuristic]
+    return pending
+
+
+async def not_awaited(p: Tokens | AsyncTokens, context: str) -> object:
+    return p.get(context)  # EFF101 [heuristic]
+
+
+async def every_candidate_plain(p: Tokens | OtherTokens, context: str) -> str:
+    return await p.get(context)  # EFF101 [heuristic]
+
+
+async def awaitable_class(p: WaiterTokens | AsyncTokens, context: str) -> object:
+    return await p.get(context)  # EFF101 [heuristic]
+
+
+async def awaitable_subclass(p: BaseTokens | AsyncTokens, context: str) -> object:
+    return await p.get(context)  # EFF101 [heuristic]
+
+
+async def protocol_result(p: PendingTokens | AsyncTokens, context: str) -> object:
+    return await p.get(context)  # EFF101 [heuristic]
+
+
+async def object_result(p: ObjectTokens | AsyncTokens, context: str) -> object:
+    return await p.get(context)  # EFF101 [heuristic]
+
+
+async def no_annotation(p: BareTokens | AsyncTokens, context: str) -> object:
+    return await p.get(context)  # EFF101 [heuristic]
+
+
+async def asserted(p: Tokens | AsyncTokens, context: str) -> object:
+    assert is_async(p)
+    return p.get(context)
+
+
+async def unasserted(p: Tokens | AsyncTokens, context: str) -> object:
+    return p.get(context)  # EFF101 [heuristic]
+"#;
+
+/// Awaiting what a plain `def` returns raises `TypeError` when its declared result cannot be
+/// awaited, so an awaited call (`await obj.get()`) does not run such a candidate. A call whose
+/// result a variable holds and a later `await` awaits still runs it. A candidate whose result may be awaited stays: a class
+/// with `__await__` or a subclass with one, a protocol, `object`, no annotation, and every
+/// candidate when none could be awaited. An `assert` of a `TypeIs` function narrows the receiver
+/// as an `if` does.
+#[test]
+fn an_awaited_call_runs_no_candidate_whose_result_cannot_be_awaited() {
+    check_marks(
+        "awaited_candidates",
+        &[
+            ("pkg/providers.py", AWAITED_PROVIDERS),
+            ("pkg/calls.py", AWAITED_CALLS),
+        ],
+        &["EFF101"],
+    );
+}
 
 /// A class of a test module implements a protocol for test code alone: production code runs
 /// without the tests, so a call through the protocol there never runs the test double (and
