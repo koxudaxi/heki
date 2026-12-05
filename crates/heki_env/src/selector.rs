@@ -29,8 +29,8 @@ impl Kind {
 /// Every key of a selector table, in the order a table is written out, with the kinds of list
 /// whose tables take it.
 const KEYS: [(&str, &[&str]); 11] = [
-    ("source", &["attribute"]),
-    ("where", &["attribute"]),
+    ("source", &["function", "attribute"]),
+    ("where", &["function", "attribute"]),
     ("classes", &["function", "attribute"]),
     ("modules", &["class", "function", "module"]),
     ("names", &["class", "function"]),
@@ -61,7 +61,7 @@ const CLASS_LISTS: [(&str, &str); 5] = [
 ];
 
 /// The keys of the contracts whose entries are functions, by contract kind.
-const FUNCTION_LISTS: [(&str, &str); 12] = [
+const FUNCTION_LISTS: [(&str, &str); 13] = [
     ("write-owners", "allowed-writers"),
     ("write-owners", "forbidden-writers"),
     ("write-owners", "exempt-methods"),
@@ -69,6 +69,7 @@ const FUNCTION_LISTS: [(&str, &str); 12] = [
     ("read-owners", "allowed-readers"),
     ("read-owners", "forbidden-readers"),
     ("read-owners", "exempt-methods"),
+    ("call-owners", "targets"),
     ("call-owners", "allowed-callers"),
     ("call-owners", "forbidden-callers"),
     ("call-owners", "exempt-methods"),
@@ -339,9 +340,29 @@ impl<'de> Deserialize<'de> for FunctionEntry {
 )]
 pub struct FunctionTable {
     /// The methods of these classes: a class pattern (its subclasses included) or a table
-    /// selecting classes.
+    /// selecting classes; in a table reading a `source`, also `{ field = "NAME" }`: the class
+    /// each row names in that field, read as a class pattern.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<HoldingClasses>")]
     pub classes: Option<ClassEntry>,
+    /// `classes = { field = "NAME" }`, written back in that form (the schema describes both
+    /// forms under `classes`).
+    #[serde(
+        rename = "classes",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "field_name"
+    )]
+    #[schemars(skip)]
+    classes_field: Option<String>,
+    /// The table of `[sources]` whose rows the table reads: for each row `where` keeps, the
+    /// method its `methods = { field = "NAME" }` names, of the classes its `classes` names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub source: Option<String>,
+    /// The rows of `source` the table reads: those whose field holds one of the listed values
+    /// (an enum member by its name, as a row names it, or by its last part).
+    #[serde(rename = "where", skip_serializing_if = "BTreeMap::is_empty")]
+    pub where_: BTreeMap<String, Vec<String>>,
     /// Module globs (`*` spans dots): the functions defined in one of these modules. An `@name`
     /// entry stands for the entries of a group.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -357,10 +378,20 @@ pub struct FunctionTable {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(min = 1))]
     pub subclasses_of: Vec<String>,
-    /// A glob of the method names (`run`, `_[!_]*`): the methods so named.
+    /// A glob of the method names (`run`, `_[!_]*`): the methods so named; in a table reading
+    /// a `source`, `{ field = "NAME" }`: the method each row names in that field.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1))]
+    // `minLength` applies to the glob form alone: a validator ignores it on the table form.
+    #[schemars(with = "Option<MethodNames>", extend("minLength" = 1))]
     pub methods: Option<String>,
+    /// `methods = { field = "NAME" }`, written back in that form.
+    #[serde(
+        rename = "methods",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "field_name"
+    )]
+    #[schemars(skip)]
+    methods_field: Option<String>,
     /// Entries of the list (patterns or tables) whose functions the table leaves out. An
     /// `@name` entry stands for the entries of a group.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -370,16 +401,64 @@ pub struct FunctionTable {
     text: String,
 }
 
+impl FunctionTable {
+    /// The table in its inline form, as reports and baselines name it.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The field of a row of `source` naming the classes, when `classes` reads one.
+    pub fn classes_field(&self) -> Option<&str> {
+        self.classes_field.as_deref()
+    }
+
+    /// The field of a row of `source` naming the methods, when `methods` reads one.
+    pub fn methods_field(&self) -> Option<&str> {
+        self.methods_field.as_deref()
+    }
+}
+
+// The schema of `methods` in a function table: a glob of method names, or a field of the rows
+// of the table's `source`. A plain comment, so the schema describes the key by its field's own
+// words.
+#[derive(schemars::JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)]
+enum MethodNames {
+    Glob(String),
+    Field(FieldName),
+}
+
 /// The function table `table` writes, or why it is none.
 fn function_table(table: &toml::Table) -> Result<FunctionTable, String> {
     check_keys(Kind::Function, table)?;
-    let methods = member_glob(table, "methods", "method")?;
+    let (source, where_) = source_keys(table)?;
+    let classes_field = row_field(table, CLASSES)?;
+    let classes = match classes_field {
+        Some(_) => None,
+        None => holding_classes(table)?,
+    };
+    let methods_field = row_field(table, "methods")?;
+    let methods = match methods_field {
+        Some(_) => None,
+        None => member_glob(table, "methods", "method")?,
+    };
+    if source.is_some() && methods_field.is_none() {
+        return Err(
+            "a function table reading a source names its methods with `methods = { field = \"NAME\" }`"
+                .to_owned(),
+        );
+    }
     Ok(FunctionTable {
-        classes: holding_classes(table)?,
+        classes,
+        classes_field,
+        source,
+        where_,
         modules: globs(table, "modules")?,
         names: globs(table, "names")?,
         subclasses_of: globs(table, "subclasses-of")?,
         methods,
+        methods_field,
         exclude: excluded(table, function_entry)?,
         text: written(table),
     })
@@ -408,6 +487,9 @@ fn member_glob(table: &toml::Table, key: &str, word: &str) -> Result<Option<Stri
 fn function_entry(value: &toml::Value) -> Result<FunctionEntry, String> {
     match value {
         toml::Value::String(pattern) => Ok(FunctionEntry::Pattern(pattern.clone())),
+        toml::Value::Table(table) if table.contains_key("source") => Err(format!(
+            "an `{EXCLUDE}` entry takes no `source`; keep the rows it would remove out of the table's `where`"
+        )),
         toml::Value::Table(table) => {
             function_table(table).map(|table| FunctionEntry::Table(Box::new(table)))
         }
@@ -728,10 +810,10 @@ fn row_field(table: &toml::Table, key: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// The `source` of an attribute table, and its `where`: the values kept by field.
+/// The `source` of a selector table, and its `where`: the values kept by field.
 type SourceKeys = (Option<String>, BTreeMap<String, Vec<String>>);
 
-/// The `source` of an attribute table and its `where`, or why they are none.
+/// The `source` of a selector table and its `where`, or why they are none.
 fn source_keys(table: &toml::Table) -> Result<SourceKeys, String> {
     let source = match table.get("source") {
         None => None,

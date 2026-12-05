@@ -1472,7 +1472,7 @@ pub fn reads_class_members(config: &HekiConfig) -> bool {
     let calls = |r: &'_ heki_env::CallOwnerRule| {
         strict_glob(
             r.unresolved.as_deref(),
-            r.targets.iter().map(String::as_str),
+            r.targets.iter().map(summary_call_target),
         )
     };
     config.read_owners.iter().any(reads) || config.call_owners.iter().any(calls)
@@ -1986,7 +1986,10 @@ pub(crate) enum Overrides<'a, 'c> {
     /// The bases of the class of each method ([`FunctionMatcher::overrides_in`]), with
     /// `include-overrides` (`methods`) or without it: the declarations judge a selector table
     /// per function either way.
-    ByBases { methods: bool },
+    ByBases {
+        methods: bool,
+        sources: &'a std::collections::BTreeMap<String, heki_env::SourceTable>,
+    },
 }
 
 impl<'a, 'c> Overrides<'a, 'c> {
@@ -2004,9 +2007,13 @@ impl<'a, 'c> Overrides<'a, 'c> {
     }
 
     /// [`Self::ByBases`], naming the overrides of methods when `include-overrides` is `true`.
-    pub(crate) fn by_bases(include: Option<bool>) -> Self {
+    pub(crate) fn by_bases(
+        include: Option<bool>,
+        sources: &'a std::collections::BTreeMap<String, heki_env::SourceTable>,
+    ) -> Self {
         Self::ByBases {
             methods: include.unwrap_or(flags::INCLUDE_OVERRIDES),
+            sources,
         }
     }
 }
@@ -2031,7 +2038,85 @@ fn is_public_underscore_name(name: &str) -> bool {
     inner.is_some_and(|n| !n.is_empty()) || NAMEDTUPLE_API.contains(&name)
 }
 
+/// A `call-owners` target as the rules read it: a pattern as written, or one function a
+/// selector table selects, by its dotted name.
+pub(crate) struct CallTargetText {
+    /// The diagnostic target and baseline key.
+    pub text: String,
+    /// A function a selector table selects: the target names that function alone. Read as a
+    /// pattern, its `Class.method` text would name the overrides in every subclass too, the
+    /// ones the table's exclusions and module restriction leave out included.
+    selected: bool,
+}
+
+impl CallTargetText {
+    /// A target text as configured.
+    pub(crate) fn pattern(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            selected: false,
+        }
+    }
+
+    /// The matcher of the functions the target names, `name` being its text without the
+    /// argument list: a pattern names what [`FunctionMatcher::new`] names, a selected function
+    /// itself only.
+    pub(crate) fn matcher(
+        &self,
+        cx: &CheckContext<'_>,
+        all_classes: &[ContractClass],
+        name: &str,
+        context: &'static str,
+    ) -> Result<FunctionMatcher, RuleConfigError> {
+        if self.selected {
+            FunctionMatcher::named(name, context)
+        } else {
+            FunctionMatcher::new(cx, all_classes, name, context)
+        }
+    }
+}
+
+/// The targets of `call-owners` entries: a pattern as written, and for a selector table each
+/// function it selects, which names that function and nothing else ([`CallTargetText`]). The
+/// rules and the contract roles read targets from here alone.
+pub(crate) fn call_owner_targets(
+    cx: &CheckContext<'_>,
+    entries: &[FunctionEntry],
+    context: &'static str,
+) -> Result<Vec<CallTargetText>, RuleConfigError> {
+    let all: Vec<&FuncKey> = (cx.index.files.values())
+        .flat_map(|f| f.local_functions.keys())
+        .collect();
+    let mut texts = Vec::new();
+    for entry in entries {
+        let FunctionEntry::Table(table) = entry else {
+            texts.push(CallTargetText::pattern(entry.text()));
+            continue;
+        };
+        let selector = FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
+        let mut keys: Vec<FuncKey> = selector.selected(cx.decls, &all).into_iter().collect();
+        keys.sort();
+        texts.extend(keys.iter().map(|k| CallTargetText {
+            text: format!("{}.{}", k.module, k.qualname),
+            selected: true,
+        }));
+    }
+    Ok(texts)
+}
+
+/// A `call-owners` target as the summaries read it, before the project's functions are listed:
+/// the methods of a selector table are known with the project only, so any name may be one.
+pub(crate) fn summary_call_target(entry: &FunctionEntry) -> &str {
+    entry.pattern().unwrap_or("*")
+}
+
 impl FunctionMatcher {
+    /// Whether a selector table judged by the declarations read rows of a source that name
+    /// other methods in `project` now ([`FunctionSelector::rows_moved`]).
+    pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
+        matches!(&self.table, Some(TableMatch::ByDecls(s)) if s.rows_moved(project))
+    }
+
     pub(crate) fn new(
         cx: &CheckContext<'_>,
         all_classes: &[ContractClass],
@@ -2086,7 +2171,9 @@ impl FunctionMatcher {
         });
         if let Some((holder, name)) = parts {
             match overrides {
-                Overrides::Off | Overrides::Project(_) | Overrides::ByBases { methods: false } => {}
+                Overrides::Off
+                | Overrides::Project(_)
+                | Overrides::ByBases { methods: false, .. } => {}
                 Overrides::Listed(cx, all) => {
                     let classes = class_set(cx, &holder, all, Subclasses::Covered);
                     out.method = Some(MethodFamily {
@@ -2095,7 +2182,7 @@ impl FunctionMatcher {
                         nested,
                     });
                 }
-                Overrides::ByBases { methods: true } => {
+                Overrides::ByBases { methods: true, .. } => {
                     out.by_bases = Some(MethodFamily {
                         classes: holder,
                         name,
@@ -2118,16 +2205,25 @@ impl FunctionMatcher {
         let FunctionEntry::Table(table) = entry else {
             return Self::place(entry.text(), context, overrides, false);
         };
-        let selector = FunctionSelector::new(table, context)?;
+        // The sources a table may read: none when the project is not known, where a table
+        // names nothing.
         let table = match overrides {
-            Overrides::Off => TableMatch::Unknown,
+            Overrides::Off => {
+                FunctionSelector::new(table, None, context)?;
+                TableMatch::Unknown
+            }
             Overrides::Project(cx) | Overrides::Listed(cx, _) => {
+                let selector =
+                    FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
                 let all: Vec<&FuncKey> = (cx.index.files.values())
                     .flat_map(|f| f.local_functions.keys())
                     .collect();
                 TableMatch::Listed(std::sync::Arc::new(selector.selected(cx.decls, &all)))
             }
-            Overrides::ByBases { .. } => TableMatch::ByDecls(std::sync::Arc::new(selector)),
+            Overrides::ByBases { sources, .. } => {
+                let selector = FunctionSelector::new(table, Some(sources), context)?;
+                TableMatch::ByDecls(std::sync::Arc::new(selector))
+            }
         };
         Ok(Self {
             whole: DottedPattern::new(TABLE_TEXT, context)?,
@@ -2335,6 +2431,14 @@ pub(crate) struct AllowanceKeys<'c> {
 }
 
 impl Allowance {
+    /// [`FunctionMatcher::rows_moved`] of any entry of the allowance.
+    pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
+        (self.allowed.iter())
+            .chain(&self.forbidden)
+            .chain(&self.exempt_patterns)
+            .any(|m| m.rows_moved(project))
+    }
+
     /// `overrides`: where `include-overrides` takes the overrides of the methods the entries
     /// name from.
     pub(crate) fn new(

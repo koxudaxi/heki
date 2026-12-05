@@ -455,10 +455,12 @@ pub struct ModuleConstants {
     /// (`RECORDS = (OTHER, "_number")`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub imported: BTreeSet<String>,
-    /// Names fixed as those of the tables above are, bound to a tuple, list, or dict display
-    /// (`FACTS = (Fact("a", 1), Fact("b", 2))`) that nothing in the module changes, through any
-    /// name bound to it (an item added, removed or replaced, the order changed): the display's
-    /// items are what the name holds (`ModuleDecls::literal_rows` reads them as rows).
+    /// Names fixed as those of the tables above are, bound to a tuple, list, set, or dict
+    /// display (`FACTS = (Fact("a", 1), Fact("b", 2))`), or to the builtin `frozenset` of a set
+    /// display or `types.MappingProxyType` of a dict display, that nothing in the module
+    /// changes, through any name bound to it (an item added, removed or replaced, the order
+    /// changed): the display's items are what the name holds (`ModuleDecls::literal_rows` reads
+    /// them as rows).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tables: BTreeSet<String>,
     /// Names of the builtins the module may rebind: those it stores or deletes as globals, and
@@ -1430,6 +1432,12 @@ impl<'a> FnIndex<'a> {
                     out.extend([*lhs, *rhs]);
                 }
             }
+            // A mapping proxy has no method that changes the dict it shows.
+            InstKind::Call { dst, .. } | InstKind::MethodCall { dst, .. }
+                if matches!(
+                    table_wrapper(self, *dst),
+                    Some((_, TableWrapper::MappingProxy))
+                ) => {}
             InstKind::MethodCall {
                 dst,
                 recv,
@@ -3907,13 +3915,13 @@ fn module_constants(
         false => grown_by_functions(functions, module_fn, &out, &mutable, Change::Contents),
     };
     // Names bound to one display (`FACTS = ALIAS = [...]`) hold one object: a change through
-    // one of them changes the rows of each.
+    // one of them changes the rows of each, and of a mapping proxy of it.
     let changed_objects: FxHashSet<VarId> = (tables.iter())
         .filter(|(name, _, _)| grown_tables.contains(name.as_str()) || changed.contains(name))
-        .map(|(_, value, _)| ix.shape.copy_root(*value))
+        .map(|(_, value, _)| rows_object(&ix, *value))
         .collect();
     out.tables = (tables.iter())
-        .filter(|(_, value, _)| !changed_objects.contains(&ix.shape.copy_root(*value)))
+        .filter(|(_, value, _)| !changed_objects.contains(&rows_object(&ix, *value)))
         .map(|(name, _, _)| name.clone())
         .collect();
     out.ints = ints;
@@ -3981,8 +3989,11 @@ pub fn grown_by_functions(
     changed
 }
 
-/// Whether `value` is a tuple, list, or dict display ([`ModuleConstants::tables`]), and if so
-/// whether it is a list or dict, which code may grow.
+/// Whether `value` is a table display ([`ModuleConstants::tables`]), and if so whether code may
+/// change it: a tuple display (no), a list, set, or dict display (yes), or a call of the builtin
+/// `frozenset` around a set display or of `types.MappingProxyType` around a dict display (no:
+/// the proxy has no method that changes the dict, and a change of the dict through another name
+/// changes the proxy's rows, [`rows_object`]).
 fn table_display(ix: &FnIndex<'_>, value: VarId) -> Option<bool> {
     match &ix.source(value)?.kind {
         InstKind::AllocBuiltin {
@@ -3990,11 +4001,86 @@ fn table_display(ix: &FnIndex<'_>, value: VarId) -> Option<bool> {
             ..
         } => Some(false),
         InstKind::AllocBuiltin {
-            kind: BuiltinKind::List,
+            kind: BuiltinKind::List | BuiltinKind::Set,
             ..
         }
         | InstKind::DictLiteral { .. } => Some(true),
+        _ => {
+            let (arg, wrapper) = table_wrapper(ix, value)?;
+            match (wrapper, &ix.source(arg)?.kind) {
+                (
+                    TableWrapper::Frozenset,
+                    InstKind::AllocBuiltin {
+                        kind: BuiltinKind::Set,
+                        ..
+                    },
+                )
+                | (TableWrapper::MappingProxy, InstKind::DictLiteral { .. }) => Some(false),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// A call [`table_display`] reads through: `frozenset` copies its argument, a mapping proxy is
+/// a view of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableWrapper {
+    Frozenset,
+    MappingProxy,
+}
+
+/// The one argument of the call at `value`, when it calls the builtin `frozenset` or
+/// `types.MappingProxyType`, imported from `types` (`MappingProxyType({...})`) or read from the
+/// module (`types.MappingProxyType({...})`).
+fn table_wrapper(ix: &FnIndex<'_>, value: VarId) -> Option<(VarId, TableWrapper)> {
+    let types_import = |v: VarId, member: Option<&str>| {
+        matches!(
+            &ix.source(v).map(|i| &i.kind),
+            Some(InstKind::Import { module, name, is_lazy: false, relative: false, .. })
+                if match member {
+                    Some(member) => module.as_deref() == Some("types") && name == member,
+                    None => module.is_none() && name == "types",
+                }
+        )
+    };
+    match &ix.source(value)?.kind {
+        InstKind::Call {
+            callee_var,
+            callee,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } if kwargs.is_empty() && args.len() == 1 => {
+            if ix.builtin(*callee_var, callee) == Some("frozenset") {
+                Some((args[0], TableWrapper::Frozenset))
+            } else {
+                let proxy = callee_var.is_some_and(|c| types_import(c, Some("MappingProxyType")));
+                proxy.then_some((args[0], TableWrapper::MappingProxy))
+            }
+        }
+        InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        } if kwargs.is_empty() && args.len() == 1 && method == "MappingProxyType" => {
+            types_import(*recv, None).then_some((args[0], TableWrapper::MappingProxy))
+        }
         _ => None,
+    }
+}
+
+/// The object whose items a table bound to `value` holds: the dict a mapping proxy shows, or
+/// the value's own object (`frozenset` made a copy). Names bound to it share its changes
+/// (`TABLE = MappingProxyType(backing := {...})`, then `backing.clear()`).
+fn rows_object(ix: &FnIndex<'_>, value: VarId) -> VarId {
+    match table_wrapper(ix, value) {
+        Some((arg, TableWrapper::MappingProxy)) => ix.shape.copy_root(arg),
+        _ => ix.shape.copy_root(value),
     }
 }
 

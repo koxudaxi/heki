@@ -300,7 +300,8 @@ impl ExampleOwners {
                 forbidden: (&r.forbidden_callers, "call-owners.forbidden-callers"),
                 exempt: (&r.exempt_methods, "call-owners.exempt-methods"),
             };
-            let targets = r.targets.iter().map(String::as_str).collect();
+            // A selector table's methods are known with the project only: it may name any call.
+            let targets = r.targets.iter().map(super::summary_call_target).collect();
             (keys, targets, r.include_overrides)
         });
         let calls = "call-owners.targets";

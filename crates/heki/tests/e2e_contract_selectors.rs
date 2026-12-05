@@ -672,7 +672,7 @@ fn a_function_table_the_reader_cannot_read_is_an_error_at_its_line() {
         ),
         (
             "[{}]",
-            "an empty function table selects nothing; give it one of `classes`, `modules`, `names`, `subclasses-of`, `methods`",
+            "an empty function table selects nothing; give it one of `source`, `where`, `classes`, `modules`, `names`, `subclasses-of`, `methods`",
         ),
         (
             r#"[{ exclude = ["pkg.users:poke"] }]"#,
@@ -1611,19 +1611,19 @@ unmatched-contract-entries = "warning"
         [
             "may select less than its rows name: heki cannot read 2 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 4 and row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
             "selects nothing: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape; `where` keeps none of the rows of `pkg.facts.FACTS` heki reads",
-            "selects nothing: the source `grown` reads `pkg.facts.GROWN`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
+            "selects nothing: the source `grown` reads `pkg.facts.GROWN`, which is no table heki reads (a module-level name bound once to a tuple, list, set, or dict display, or to `frozenset` of a set display or `types.MappingProxyType` of a dict display, that no module changes in place or binds again)",
             "may select less than its rows name: heki cannot read 2 of the 3 rows of `pkg.facts.SPLATS` for the fields the entry reads (row 1 and row 2), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
             "selects nothing: heki cannot read 2 of the 2 rows of `pkg.facts.WITH_EXTRA` for the fields the entry reads (row 1 and row 2), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
-            "selects nothing: the source `later` reads `pkg.facts.LATER`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
+            "selects nothing: the source `later` reads `pkg.facts.LATER`, which is no table heki reads (a module-level name bound once to a tuple, list, set, or dict display, or to `frozenset` of a set display or `types.MappingProxyType` of a dict display, that no module changes in place or binds again)",
             "may select less than its rows name: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
             "selects nothing: `pkg.facts.NO_MEMBER` is no string constant (its module binds no such name); `pkg.facts.MEMBER` exists",
-            "selects nothing: the source `branched` reads `pkg.facts.BRANCHED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
+            "selects nothing: the source `branched` reads `pkg.facts.BRANCHED`, which is no table heki reads (a module-level name bound once to a tuple, list, set, or dict display, or to `frozenset` of a set display or `types.MappingProxyType` of a dict display, that no module changes in place or binds again)",
             // A table is one only if nothing changes its rows: an item removed in the body or in a
             // function, through a local alias, or a row added through another name bound to it.
-            "selects nothing: the source `cleared` reads `pkg.facts.CLEARED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
-            "selects nothing: the source `popped` reads `pkg.facts.POPPED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
-            "selects nothing: the source `chained` reads `pkg.facts.CHAINED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
-            "selects nothing: the source `removed` reads `pkg.facts.REMOVED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
+            "selects nothing: the source `cleared` reads `pkg.facts.CLEARED`, which is no table heki reads (a module-level name bound once to a tuple, list, set, or dict display, or to `frozenset` of a set display or `types.MappingProxyType` of a dict display, that no module changes in place or binds again)",
+            "selects nothing: the source `popped` reads `pkg.facts.POPPED`, which is no table heki reads (a module-level name bound once to a tuple, list, set, or dict display, or to `frozenset` of a set display or `types.MappingProxyType` of a dict display, that no module changes in place or binds again)",
+            "selects nothing: the source `chained` reads `pkg.facts.CHAINED`, which is no table heki reads (a module-level name bound once to a tuple, list, set, or dict display, or to `frozenset` of a set display or `types.MappingProxyType` of a dict display, that no module changes in place or binds again)",
+            "selects nothing: the source `removed` reads `pkg.facts.REMOVED`, which is no table heki reads (a module-level name bound once to a tuple, list, set, or dict display, or to `frozenset` of a set display or `types.MappingProxyType` of a dict display, that no module changes in place or binds again)",
             // Readable rows still select a class and a member for each member they name, and
             // each `exclude` entry removes something of one of them (the first `pairs` exclusion
             // removes all of `Field._cache`, which is no warning).
@@ -1792,6 +1792,409 @@ fields = ["owner", "name", "kind"]
         stderr.contains("invalid read-owners target `{ source = \"facts\""),
         "{stderr}"
     );
+}
+
+const SOURCE_STORE: &str = r#"from types import MappingProxyType
+
+from pkg.kinds import Kind
+
+
+class Store:
+    name: str
+
+    def rename(self, name: str) -> None:
+        self.name = name
+
+    def reset(self) -> None:
+        self.name = ""
+
+    def lookup(self, key: str) -> str:
+        return key
+
+    def append(self, value: str) -> None:
+        self.name += value
+
+
+WRITERS = (
+    ("pkg.store.Store", "rename", Kind.FACT),
+    (Store, "reset", Kind.OTHER),
+    (Store, "append", Kind.FACT),
+    (Store, "gone", Kind.FACT),
+)
+EFFECTS = MappingProxyType({"append": "copied"})
+QUIET = frozenset({"rename"})
+GROWN = {"rename"}
+GROWN.add("reset")
+COPIED = dict({"rename": 1})
+LISTED = frozenset(["rename"])
+
+import types
+
+VIEWED = types.MappingProxyType({"rename": 1})
+SHOWN = MappingProxyType(backing := {"rename": 1})
+backing.clear()
+KEPT = MappingProxyType(kept := {"rename": 1})
+"#;
+
+/// [`sources_project`] with `pkg.store`, whose `Store` methods write `name` and whose tables
+/// name those methods, and a `write-owners` contract on `Store.name` with `keys`.
+fn store_sources_project(name: &str, keys: &str) -> Project {
+    let p = sources_project(
+        name,
+        &format!(
+            r#"
+[[tool.heki.write-owners]]
+name = "store"
+targets = ["pkg.store.Store.name"]
+{keys}
+
+[tool.heki.sources.writers]
+table = "pkg.store.WRITERS"
+fields = ["owner", "name", "kind"]
+
+[tool.heki.sources.effects]
+table = "pkg.store.EFFECTS"
+fields = ["key", "effect"]
+
+[tool.heki.sources.quiet]
+table = "pkg.store.QUIET"
+fields = ["member"]
+
+[tool.heki.sources.grown]
+table = "pkg.store.GROWN"
+fields = ["member"]
+
+[tool.heki.sources.copied]
+table = "pkg.store.COPIED"
+fields = ["key"]
+
+[tool.heki.sources.listed]
+table = "pkg.store.LISTED"
+fields = ["member"]
+
+[tool.heki.sources.viewed]
+table = "pkg.store.VIEWED"
+fields = ["key"]
+
+[tool.heki.sources.shown]
+table = "pkg.store.SHOWN"
+fields = ["key"]
+
+[tool.heki.sources.kept]
+table = "pkg.store.KEPT"
+fields = ["key"]
+
+[tool.heki.lint]
+unmatched-contract-entries = "warning"
+"#
+        ),
+    );
+    p.write("pkg/store.py", SOURCE_STORE);
+    p
+}
+
+/// The `unmatched-contract-entries` warnings of a check, past the entry's name.
+fn unmatched_said(stderr: &str) -> Vec<String> {
+    (stderr.lines())
+        .filter(|l| l.starts_with("warning: `"))
+        .map(|l| l.split_once(") ").map_or(l, |(_, said)| said).to_owned())
+        .collect()
+}
+
+/// An `allowed-writers` table reading a source names, for each row its `where` keeps, the
+/// method its `methods = { field }` names of the classes its `classes` names: a row's field
+/// (a class by its text or by the class itself, its subclasses included) or a class entry.
+#[test]
+fn allowed_writers_take_the_methods_the_rows_of_a_source_name() {
+    let writes = |name: &str, entry: &str| {
+        let p = store_sources_project(name, &format!("allowed-writers = [{entry}]"));
+        (reports_lines(&p, "MUT201").into_iter())
+            .map(|(_, line)| line)
+            .collect::<Vec<u64>>()
+    };
+    let by_rows = r#"{ source = "writers", where = { kind = ["FACT"] }, classes = { field = "owner" }, methods = { field = "name" } }"#;
+    assert_eq!(writes("selectors_source_writers", by_rows), [13]);
+    let fixed = r#"{ source = "writers", where = { kind = ["OTHER"] }, classes = "pkg.store.Store", methods = { field = "name" } }"#;
+    assert_eq!(writes("selectors_source_writers_fixed", fixed), [10, 19]);
+}
+
+/// A source may be the keys of a dict display or the members of a set display, also through
+/// `types.MappingProxyType` and `frozenset`: a key or member is a row's first field.
+/// `allowed-writers-marked-by` takes such a source, so an `allowed-writers` entry naming a
+/// method no row names is reported, and one the rows name is not.
+#[test]
+fn allowed_writers_marked_by_takes_the_keys_and_members_a_source_reads() {
+    let marked = r#"allowed-writers-marked-by = ["pkg.store.Store.reset", { source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }, { source = "quiet", classes = "pkg.store.Store", methods = { field = "member" } }]"#;
+    let p = store_sources_project(
+        "selectors_source_marked",
+        &format!("allowed-writers = [\"Store.append\", \"Store.rename\"]\n{marked}"),
+    );
+    let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
+    assert_eq!(
+        unmatched_said(&stderr),
+        Vec::<String>::new(),
+        "{stdout}{stderr}"
+    );
+    let p = store_sources_project(
+        "selectors_source_marked_lookup",
+        &format!("allowed-writers = [\"Store.lookup\"]\n{marked}"),
+    );
+    let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
+    assert_eq!(
+        unmatched_said(&stderr),
+        [
+            "names no function or method marked by `allowed-writers-marked-by` or `allowed-writers-decorated-by` (its tables read the rows of `effects` and `quiet`) in the analyzed files"
+        ],
+        "{stdout}{stderr}"
+    );
+}
+
+/// A set the module changes, a call of another name or around another display, and a mapping
+/// proxy of a dict the module changes through another name are no tables heki reads; a row
+/// naming a method no class it names has is named too. A mapping proxy called on the module
+/// `types` is read, and so is one whose dict has another name that changes nothing.
+#[test]
+fn a_method_source_heki_cannot_read_is_named_unmatched() {
+    let p = store_sources_project(
+        "selectors_source_writers_unmatched",
+        r#"allowed-writers = [{ source = "grown", methods = { field = "member" } }, { source = "copied", methods = { field = "key" } }, { source = "listed", methods = { field = "member" } }, { source = "shown", methods = { field = "key" } }, { source = "writers", classes = { field = "owner" }, methods = { field = "name" } }, { source = "quiet", classes = "pkg.model.Field", methods = { field = "member" } }, { source = "viewed", classes = "pkg.store.Store", methods = { field = "key" } }, { source = "kept", classes = "pkg.store.Store", methods = { field = "key" } }]"#,
+    );
+    let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
+    let no_table = |name: &str, table: &str| {
+        format!(
+            "selects nothing: the source `{name}` reads `pkg.store.{table}`, which is no table heki reads (a module-level name bound once to a tuple, list, set, or dict display, or to `frozenset` of a set display or `types.MappingProxyType` of a dict display, that no module changes in place or binds again)"
+        )
+    };
+    assert_eq!(
+        unmatched_said(&stderr),
+        [
+            no_table("grown", "GROWN"),
+            no_table("copied", "COPIED"),
+            no_table("listed", "LISTED"),
+            no_table("shown", "SHOWN"),
+            "selects no function for the rows naming `gone`".to_owned(),
+            "selects no function: `classes` names none".to_owned(),
+        ],
+        "{stdout}{stderr}"
+    );
+}
+
+/// A function table reading a source names its methods by a field, and its `exclude` entries
+/// read none.
+/// `pkg.peek`: `Sub`, a subclass of `Store` whose `append` and `rename` call `touch` and read
+/// `name`, and `poke`, which writes `Store.name` and then calls `rename`.
+const SOURCE_PEEK: &str = r#"from pkg.store import Store
+
+
+def touch() -> None:
+    pass
+
+
+def poke(s: Store) -> None:
+    s.name = "x"
+    s.rename("y")
+
+
+class Sub(Store):
+    def append(self, value: str) -> None:
+        touch()
+        print(self.name)
+
+    def rename(self, name: str) -> None:
+        touch()
+        print(self.name)
+"#;
+
+/// The reports of `select` in [`store_sources_project`] with `pkg.peek` and `contract` beside
+/// the `write-owners` contract.
+fn peek_reports(name: &str, contract: &str, select: &str) -> Vec<(String, u64)> {
+    let keys = format!("allowed-writers = [\"pkg.store:*\", \"pkg.peek:*\"]\n\n{contract}");
+    let p = store_sources_project(name, &keys);
+    p.write("pkg/peek.py", SOURCE_PEEK);
+    reports_lines(&p, select)
+}
+
+/// `allowed-readers`, `allowed-callers`, and the `invalidators` and `exempt-writers` of an
+/// `invalidation` contract take the methods a source names, as `allowed-writers` does: the
+/// key of `EFFECTS` names `append` (`Sub.append` too, a subclass's method) and the member of
+/// `QUIET` names `rename`.
+#[test]
+fn the_other_function_lists_take_the_methods_a_source_names() {
+    let effects =
+        r#"{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }"#;
+    let quiet =
+        r#"{ source = "quiet", classes = "pkg.store.Store", methods = { field = "member" } }"#;
+    let readers = format!(
+        "[[tool.heki.read-owners]]\nname = \"reads\"\ntargets = [\"pkg.store.Store.name\"]\nallowed-readers = [{effects}]\n"
+    );
+    assert_eq!(
+        peek_reports("selectors_source_readers", &readers, "MUT203"),
+        [("pkg/peek.py".to_owned(), 20)]
+    );
+    let callers = format!(
+        "[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [\"pkg.peek.touch\"]\nallowed-callers = [{effects}]\n"
+    );
+    assert_eq!(
+        peek_reports("selectors_source_callers", &callers, "MUT204"),
+        [("pkg/peek.py".to_owned(), 19)]
+    );
+    let invalidation = format!(
+        "[[tool.heki.invalidation]]\nname = \"renamed\"\ntargets = [\"pkg.store.Store.name\"]\ninvalidators = [{quiet}]\nexempt-writers = [{effects}]\n"
+    );
+    assert_eq!(
+        peek_reports("selectors_source_invalidation", &invalidation, "MUT208"),
+        [
+            ("pkg/store.py".to_owned(), 10),
+            ("pkg/store.py".to_owned(), 13)
+        ]
+    );
+}
+
+/// A `call-owners` target may be a table reading a source: each method its rows name is a
+/// target, as a `Class.method` entry is. With `unresolved = "report"`, a call of such a name on
+/// an object of unknown class is reported. A row naming no method leaves the entry unmatched.
+#[test]
+fn a_call_owners_target_takes_the_methods_a_source_names() {
+    let check = |name: &str, target: &str| {
+        let keys = format!(
+            "allowed-writers = [\"pkg.store:*\"]\n\n[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [{target}]\nallowed-callers = [\"pkg.store:*\"]\nunresolved = \"report\"\n"
+        );
+        let p = store_sources_project(name, &keys);
+        p.write(
+            "pkg/use.py",
+            "from pkg.store import Store\n\n\ndef use(s: Store) -> None:\n    s.append(\"x\")\n    s.rename(\"y\")\n    s.lookup(\"z\")\n\n\ndef other(x) -> None:\n    x.append(1)\n    x.lookup(2)\n",
+        );
+        let (_, stdout, stderr) = p.check(&["--select", "MUT204,MUT207"]);
+        let lines = |code: &str| {
+            (reports_lines(&p, code).into_iter())
+                .map(|(file, line)| (file.rsplit('/').next().unwrap().to_owned(), line))
+                .collect::<Vec<_>>()
+        };
+        (
+            lines("MUT204"),
+            lines("MUT207"),
+            unmatched_said(&stderr),
+            stdout,
+        )
+    };
+    let effects =
+        r#"{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }"#;
+    let (calls, unresolved, unmatched, out) = check("selectors_source_call_targets", effects);
+    assert_eq!(calls, [("use.py".to_owned(), 5)], "{out}");
+    assert_eq!(unresolved, [("use.py".to_owned(), 11)], "{out}");
+    assert_eq!(unmatched, Vec::<String>::new());
+    let rows =
+        r#"{ source = "writers", classes = { field = "owner" }, methods = { field = "name" } }"#;
+    let (calls, _, unmatched, out) = check("selectors_source_call_targets_gone", rows);
+    assert_eq!(
+        calls,
+        [("use.py".to_owned(), 5), ("use.py".to_owned(), 6)],
+        "{out}"
+    );
+    assert_eq!(unmatched.len(), 1, "{unmatched:#?}");
+    assert!(
+        unmatched[0].contains("selects no function for the rows naming `gone`"),
+        "{unmatched:#?}"
+    );
+}
+
+/// A `call-owners` target table names the functions it selects and nothing else: a method it
+/// selects does not bring the overrides its exclusions or module restriction leave out. A call
+/// through a base class is a call of the targets when each method it may run is selected. A
+/// call by the method's name on an object of unknown class is reported with
+/// `unresolved = "report"`, and the contract roles of `heki inspect` agree with the reports.
+#[test]
+fn a_call_owners_target_table_names_only_what_it_selects() {
+    let check = |name: &str, target: &str| {
+        let p = sources_project(
+            name,
+            &format!(
+                "\n[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [{target}]\nallowed-callers = [\"pkg.base:*\"]\nunresolved = \"report\"\n"
+            ),
+        );
+        p.write(
+            "pkg/base.py",
+            "class Base:\n    def __init__(self) -> None:\n        pass\n\n    def reset(self) -> None:\n        pass\n\n\nclass Child(Base):\n    def reset(self) -> None:\n        pass\n",
+        )
+        .write(
+            "pkg/other.py",
+            "from pkg.base import Base\n\n\nclass Far(Base):\n    def reset(self) -> None:\n        pass\n",
+        )
+        .write(
+            "pkg/use.py",
+            "from pkg.base import Base, Child\nfrom pkg.other import Far\n\n\ndef use(b: Base, c: Child, f: Far) -> None:\n    Base().reset()\n    c.reset()\n    f.reset()\n    b.reset()\n    Base.__init__(b)\n\n\ndef other(x) -> None:\n    x.reset()\n",
+        );
+        let (_, stdout, _) = p.check(&["--select", "MUT204,MUT207"]);
+        let lines = |code: &str| {
+            (reports_lines(&p, code).into_iter())
+                .map(|(_, line)| line)
+                .collect::<Vec<_>>()
+        };
+        let role = |symbol: &str| {
+            let (_, out, err) = p.heki(&["inspect", "--heuristic", symbol]);
+            assert!(out.contains(symbol), "{out}\n{err}");
+            out.contains("call-target")
+        };
+        let roles = [role("Base.reset"), role("Child.reset"), role("Far.reset")];
+        (lines("MUT204"), lines("MUT207"), roles, stdout)
+    };
+    let excluded =
+        r#"{ classes = "pkg.base.Base", methods = "reset", exclude = ["pkg.base.Child.reset"] }"#;
+    let (calls, unresolved, roles, out) = check("selectors_call_target_excluded", excluded);
+    // `classes` covers the subclasses: `Far.reset` is selected, `Child.reset` excluded, so the
+    // call through `Base`, which may run `Child.reset`, is not one of a target.
+    assert_eq!(calls, [6, 8], "{out}");
+    assert_eq!(unresolved, [14], "{out}");
+    assert_eq!(roles, [true, false, true], "{out}");
+    let module = r#"{ modules = ["pkg.base"], classes = "*", methods = "reset" }"#;
+    let (calls, unresolved, roles, out) = check("selectors_call_target_module", module);
+    assert_eq!(calls, [6, 7], "{out}");
+    assert_eq!(unresolved, [14], "{out}");
+    assert_eq!(roles, [true, true, false], "{out}");
+    // Every override selected: the call through the base class runs a target whatever it runs.
+    let family = r#"{ classes = "*", methods = "reset" }"#;
+    let (calls, _, roles, out) = check("selectors_call_target_family", family);
+    assert_eq!(calls, [6, 7, 8, 9], "{out}");
+    assert_eq!(roles, [true, true, true], "{out}");
+    // A selected initializer is called by name, not by constructing its class.
+    let init = r#"{ classes = "pkg.base.Base", methods = "__init__" }"#;
+    let (calls, _, _, out) = check("selectors_call_target_init", init);
+    assert_eq!(calls, [10], "{out}");
+}
+
+#[test]
+fn a_method_source_the_reader_cannot_read_is_an_error() {
+    let cases = [
+        (
+            r#"{ source = "writers", classes = "pkg.store.Store", methods = "re*" }"#,
+            "a function table reading a source names its methods with `methods = { field = \"NAME\" }`",
+        ),
+        (
+            r#"{ classes = "pkg.store.Store", methods = { field = "name" } }"#,
+            "`methods = { field = ... }` reads a row of a source",
+        ),
+        (
+            r#"{ classes = "pkg.store.Store", exclude = [{ source = "writers", methods = { field = "name" } }] }"#,
+            "an `exclude` entry takes no `source`",
+        ),
+        (
+            r#"{ source = "gone", methods = { field = "name" } }"#,
+            "no `[sources.gone]` defines the source `gone`",
+        ),
+        (
+            r#"{ source = "writers", methods = { field = "nope" } }"#,
+            "the source `writers` lists no field `nope` in its `fields`",
+        ),
+    ];
+    for (i, (entry, said)) in cases.into_iter().enumerate() {
+        let p = store_sources_project(
+            &format!("selectors_source_writers_error_{i}"),
+            &format!("allowed-writers = [{entry}]"),
+        );
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{entry}: {stdout}{stderr}");
+        assert!(stderr.contains(said), "{entry}: {stderr}");
+    }
 }
 
 #[test]

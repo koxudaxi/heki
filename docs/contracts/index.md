@@ -253,7 +253,8 @@ such an object may be of, so `exclude` cannot apply to it. A report and a baseli
 An unknown key, a key an attribute table does not take, a table without `classes` or
 `attributes`, and a bad value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
-selects no attribute. The targets of `call-owners` and `invalidation` take no table yet.
+selects no attribute. The targets of `invalidation` take no table yet, and those of `call-owners` take
+[a function table](ownership.md#call-owners).
 
 ### Keys named through a constant
 
@@ -292,7 +293,7 @@ from a module without running it:
 
 ```toml
 [tool.heki.sources.facts]
-table = "pkg.facts.FACTS"   # a module-level name bound once to a tuple, list, or dict display
+table = "pkg.facts.FACTS"   # a module-level name bound once to a tuple, list, set, or dict display
 rows = "pkg.facts.Fact"     # the rows are calls of this class (omit for tuples or dict items)
 fields = ["owner", "name", "kind"]  # the parameters, by keyword or position, entries may read
 
@@ -310,9 +311,14 @@ allowed-writers = ["pkg.model:*"]
 string constant. `where` keeps the rows whose field equals one of the listed values, an enum
 member by its name. With `rows`, a field is the parameter a call binds, named as a keyword names
 it (by its alias when the class's field has one), whether the row passes it by keyword or by
-position. Without `rows`, the fields name the items of a tuple display in order, or the
-key then the value of a dict item. heki reads the table as it reads a constant: bound once at
-module level, and a list or dict that no code changes through any name bound to it, in its own
+position. Without `rows`, the fields name the items of a tuple display in order, the key then
+the value of a dict item, or the member of a set display: a dict's keys and a set's members are
+both the first field (`fields = ["key"]` reads the keys of a dict). heki reads the table as it
+reads a constant: bound once at module level to a display, or to `frozenset({...})` of a set
+display or `types.MappingProxyType({...})` of a dict display (the builtin and the import as
+Python resolves them, the proxy also read from the module `types`), and a list, set or dict
+display, or the dict a mapping proxy shows, that no code changes through any name bound to it,
+in its own
 module or in another (no item added, removed or replaced, the order kept), and that no other
 module binds again or deletes. Code of a test module counts only for tests, so a test that
 changes the table leaves it read. A call in the table's own module handing it to a function
@@ -326,6 +332,35 @@ dict, a row of another shape) is never guessed: the entry selects the members of
 rows, and [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names the rows
 it left out. An edit of the table's module, or of a module that starts or stops changing the
 table, reloads the contracts.
+
+A [function table](#function-tables) of a list of functions (`allowed-writers`,
+`allowed-readers`, `allowed-callers`, the `forbidden-*` lists, `exempt-methods`,
+`allowed-writers-marked-by`, and the `invalidators` and `exempt-writers` of `invalidation`)
+reads a source the same way. `methods = { field = "NAME" }` names a method in each row, of the classes `classes`
+names: a row's field (`classes = { field = "owner" }`, read as a class pattern is, its
+subclasses included) or a class entry (`classes = "pkg.store.Store"`):
+
+```toml
+[tool.heki.sources.effects]
+table = "pkg.store.EFFECTS"   # EFFECTS = MappingProxyType({"append": "copied", ...})
+fields = ["key", "effect"]
+
+[[tool.heki.write-owners]]
+name = "store"
+targets = ["pkg.store.Store.nodes"]
+allowed-writers = ["pkg.store.Store.append"]
+allowed-writers-marked-by = [
+  { source = "effects", classes = "pkg.store.Store", methods = { field = "key" } },
+]
+```
+
+A table reading a source names its methods with `methods = { field = "NAME" }`, and its
+`exclude` entries take no `source`. A row naming a method that no class of its row has is named
+by [`unmatched-contract-entries`](governance.md#entries-that-match-nothing), as a table
+selecting no function is. In the language server, a save that changes which methods the rows
+name moves the reports at once; when the table is in `invalidators`, `exempt-writers`, or a
+list of `write-owners`, the folder is [indexed again](../lsp.md), as for a change of the
+configuration.
 
 ## Defaults for the tables of a kind
 

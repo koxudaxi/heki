@@ -639,8 +639,9 @@ pub struct CallOwnerRule {
     /// (constructing them), as dotted names or globs, each optionally with an argument list of
     /// values by parameter, by position, or bare (`DataType(is_dict=True)`,
     /// `builtins.str.split("#")`, `*(0="#")`, `*(stacklevel>2)`, `*(stacklevel!=1,2)`,
-    /// `*(stacklevel=<dynamic>)`).
-    pub targets: Vec<String>,
+    /// `*(stacklevel=<dynamic>)`). A selector table, as `allowed-callers` takes it, makes each
+    /// function it selects a target (a table reading a `source`: the methods its rows name).
+    pub targets: Vec<FunctionEntry>,
     pub allowed_callers: Vec<FunctionEntry>,
     /// When set, only calls by these functions are reported (see `WriteOwnerRule`).
     pub forbidden_callers: Vec<FunctionEntry>,

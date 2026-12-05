@@ -1,5 +1,5 @@
-//! The rows of the module's tables: module-level names bound once to a tuple, list, or dict
-//! display whose items a configuration's `[sources]` reads as rows ([`ModuleDecls::literal_rows`],
+//! The rows of the module's tables: module-level names bound once to a tuple, list, set, or
+//! dict display (or `frozenset` / `types.MappingProxyType` of one) whose items a configuration's `[sources]` reads as rows ([`ModuleDecls::literal_rows`],
 //! [`super::ProjectDecls::literal_rows`]).
 
 use super::{ArgSlot, Asker, ModuleDecls, ModuleRead, ProjectDecls, import_target, module_read};
@@ -128,17 +128,24 @@ pub(super) fn literal_rows(
         if !tables.contains(name) || decls.imports.contains_key(name) {
             continue;
         }
-        let root = shape.inst(shape.copy_root(*value)).map(|i| &i.kind);
-        // `tables` holds only names bound to a tuple, list or dict display
+        // `tables` holds only names bound to a tuple, list, set or dict display, or to a call of
+        // `frozenset` or `types.MappingProxyType` (also on the module) around one, its one argument
         // ([`heki_ir::ModuleConstants::tables`]): the items of a dict, the elements of the others.
+        let display = match shape.inst(shape.copy_root(*value)).map(|i| &i.kind) {
+            Some(InstKind::Call { args, .. } | InstKind::MethodCall { args, .. }) => args[0],
+            _ => *value,
+        };
+        let root = shape.inst(shape.copy_root(display)).map(|i| &i.kind);
         let entries: &[DictEntry] = match root {
             Some(InstKind::DictLiteral { entries, .. }) => entries,
             _ => &[],
         };
         let rows: Box<[LiteralRow]> = match root {
-            Some(InstKind::AllocBuiltin { dst, elems, .. }) => (elems.iter().enumerate())
+            // A set member is a row of one value, as a dict key is a row's first value.
+            Some(InstKind::AllocBuiltin { dst, elems, kind }) => (elems.iter().enumerate())
                 .map(|(i, e)| match body.is_starred(*dst, i) {
                     true => LiteralRow::Unreadable,
+                    false if *kind == BuiltinKind::Set => LiteralRow::Items(Box::new([cell(*e)])),
                     false => row(*e),
                 })
                 .collect(),
