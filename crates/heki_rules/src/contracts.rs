@@ -549,6 +549,12 @@ fn last_names(
 }
 
 impl Contracts for ConfigContracts {
+    fn rows_moved(&self, project: &ProjectDecls) -> bool {
+        let moved = |entries: &[FunctionMatcher]| entries.iter().any(|m| m.rows_moved(project));
+        (self.invalidations.iter()).any(|i| moved(&i.invalidators) || moved(&i.exempt_writers))
+            || self.writers.iter().any(|a| a.rows_moved(project))
+    }
+
     fn ownership(&self) -> bool {
         self.ownership
     }

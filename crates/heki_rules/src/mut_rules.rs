@@ -2039,6 +2039,12 @@ fn is_public_underscore_name(name: &str) -> bool {
 }
 
 impl FunctionMatcher {
+    /// Whether a selector table judged by the declarations read rows of a source that name
+    /// other methods in `project` now ([`FunctionSelector::rows_moved`]).
+    pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
+        matches!(&self.table, Some(TableMatch::ByDecls(s)) if s.rows_moved(project))
+    }
+
     pub(crate) fn new(
         cx: &CheckContext<'_>,
         all_classes: &[ContractClass],
@@ -2353,6 +2359,14 @@ pub(crate) struct AllowanceKeys<'c> {
 }
 
 impl Allowance {
+    /// [`FunctionMatcher::rows_moved`] of any entry of the allowance.
+    pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
+        (self.allowed.iter())
+            .chain(&self.forbidden)
+            .chain(&self.exempt_patterns)
+            .any(|m| m.rows_moved(project))
+    }
+
     /// `overrides`: where `include-overrides` takes the overrides of the methods the entries
     /// name from.
     pub(crate) fn new(

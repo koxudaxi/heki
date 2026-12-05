@@ -355,7 +355,10 @@ allowed-writers-marked-by = [
 A table reading a source names its methods with `methods = { field = "NAME" }`, and its
 `exclude` entries take no `source`. A row naming a method that no class of its row has is named
 by [`unmatched-contract-entries`](governance.md#entries-that-match-nothing), as a table
-selecting no function is.
+selecting no function is. In the language server, a save that changes which methods the rows
+name moves the reports at once; when the table is in `invalidators`, `exempt-writers`, or a
+list of `write-owners`, the folder is [indexed again](../lsp.md), as for a change of the
+configuration.
 
 ## Defaults for the tables of a kind
 

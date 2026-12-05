@@ -260,4 +260,9 @@ pub trait Contracts: Debug + Send + Sync {
     /// the writes and call arguments that are its parameters' objects nothing kept yet
     /// (`Construction::Param`, `NewArg::Param`), not only the private helpers.
     fn judges_handed_objects(&self) -> bool;
+
+    /// Whether a function table reading a source was judged with rows that name other methods
+    /// in `project` now: the facts the summaries hold of it are out of date, and only making
+    /// every summary again with contracts parsed again brings them up to date.
+    fn rows_moved(&self, project: &ProjectDecls) -> bool;
 }

@@ -4282,6 +4282,13 @@ pub fn summarize_project_with_reads<M: Send>(
 }
 
 impl ProjectIndex {
+    /// [`Contracts::rows_moved`] of the contracts the summaries were made with.
+    pub fn contract_rows_moved(&self, project: &ProjectDecls) -> bool {
+        self.contracts
+            .as_ref()
+            .is_some_and(|c| c.rows_moved(project))
+    }
+
     /// Build an index from local file summaries and propagate the whole project.
     pub fn build(files: Vec<FileSummary>) -> Self {
         Self::build_with(files, None)

@@ -818,7 +818,20 @@ impl SourceMethods {
     /// The methods the rows `where` keeps name: a row heki cannot read is left out, never
     /// guessed ([`ReadSource::kept`]), as is a row whose class field is no class pattern.
     fn named(&self, project: &ProjectDecls) -> &NamedMethods {
-        self.named.get_or_init(|| {
+        self.named.get_or_init(|| self.read(project))
+    }
+
+    /// Whether the rows the methods were read from (if they were) name other methods in
+    /// `project` now: an edit of the source's module changed them.
+    fn moved(&self, project: &ProjectDecls) -> bool {
+        self.named
+            .get()
+            .is_some_and(|named| *named != self.read(project))
+    }
+
+    /// [`Self::named`], read from `project` now.
+    fn read(&self, project: &ProjectDecls) -> NamedMethods {
+        {
             let fields = SourceFields::functions(&self.table);
             let read = ReadSource::read(&self.source, project);
             let mut out = NamedMethods {
@@ -847,7 +860,7 @@ impl SourceMethods {
                 out.by_name.entry(method).or_default().extend(at.flatten());
             }
             out
-        })
+        }
     }
 }
 
@@ -1106,6 +1119,12 @@ impl FunctionKeys {
 }
 
 impl FunctionSelector {
+    /// Whether the rows of the table's source name other methods in `project` than when the
+    /// table was first judged ([`SourceMethods::moved`]; an `exclude` entry reads no source).
+    pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
+        self.keys.source.as_ref().is_some_and(|s| s.moved(project))
+    }
+
     pub(crate) fn new(
         table: &FunctionTable,
         sources: Option<&BTreeMap<String, SourceTable>>,

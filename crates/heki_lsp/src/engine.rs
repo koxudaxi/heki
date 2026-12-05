@@ -430,6 +430,10 @@ pub struct Workspace {
     /// Whether the targets of the project's imports moved since the last `note_import_reports`
     /// ([`ProjectShared::import_targets_differ_from`]).
     import_targets_moved: bool,
+    /// Whether a function table of the contracts the summaries were made with read rows of a
+    /// source that name other methods now ([`ProjectIndex::contract_rows_moved`]): the
+    /// workspace is out of date until it is loaded again ([`Self::rows_moved`]).
+    rows_moved: bool,
     /// What the configured contracts read across functions (`Workspace::affected_by`).
     reach: ContractReach,
     /// The files a change reported as affected that were not analyzed since: their facts may
@@ -820,6 +824,7 @@ impl Workspace {
                 kept_removals,
                 import_report_files,
                 import_targets_moved: false,
+                rows_moved: false,
                 reach,
                 stale: FxHashSet::default(),
                 stats,
@@ -859,6 +864,15 @@ impl Workspace {
 
     /// A Python file the project indexes: one that discovery finds (`collect_files`: ignore
     /// files, hidden directories, and `exclude` leave files out), as `heki check` does.
+    /// Whether an edit changed the rows of a source a function table of the summaries' contracts
+    /// read (`invalidators`, `exempt-writers`, the lists of `write-owners`): the summaries hold
+    /// facts of the rows the load read, so the folder is loaded again, as a change of its
+    /// configuration loads it. The contracts the checks parse are parsed again by every edit
+    /// ([`Self::rejudge_shared`]).
+    pub fn rows_moved(&self) -> bool {
+        self.rows_moved
+    }
+
     pub fn accepts(&self, path: &Path) -> bool {
         self.files.contains_key(path)
             || self
@@ -1007,6 +1021,7 @@ impl Workspace {
     fn rejudge_shared(&mut self, units: &[ModuleUnit<'_>], texts: &RunTexts<'_>) -> Vec<PathBuf> {
         let before = std::mem::take(&mut self.project_shared);
         self.judge_shared(units, texts);
+        self.rows_moved |= self.index.contract_rows_moved(self.decls.completed());
         let mut changed = if self.project_shared.contracts_differ_from(&before) {
             self.files.keys().cloned().collect()
         } else {

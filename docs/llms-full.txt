@@ -1623,6 +1623,7 @@ running.
 | A save | the saved file, and the files whose results depend on the edit (below) |
 | A file created, changed, or deleted outside the editor (`git checkout`, code generators) | as for a save. Needs a client that supports watching files |
 | A change to the configuration or to an ignore file | the whole workspace, indexed again |
+| A save that changes which methods the rows of a [source](https://heki.koxudaxi.dev/contracts/) name, when `invalidators` or `exempt-writers` of an `invalidation` contract, or a list of a `write-owners` contract, reads that source | the whole workspace, indexed again: the facts kept for each function were made with the rows as they were |
 | A change to the baseline file or an `include`d file | every file |
 | Closing a document with unsaved changes | the file as it is on the disk (or it leaves the project when it was never saved), and everything that affects |
 
@@ -3700,7 +3701,10 @@ allowed-writers-marked-by = [
 A table reading a source names its methods with `methods = { field = "NAME" }`, and its
 `exclude` entries take no `source`. A row naming a method that no class of its row has is named
 by [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing), as a table
-selecting no function is.
+selecting no function is. In the language server, a save that changes which methods the rows
+name moves the reports at once; when the table is in `invalidators`, `exempt-writers`, or a
+list of `write-owners`, the folder is [indexed again](https://heki.koxudaxi.dev/lsp/), as for a change of the
+configuration.
 
 ## Defaults for the tables of a kind
 
