@@ -1583,6 +1583,81 @@ def install() -> None:
     );
 }
 
+/// What is read from a rebound method's open result stays open when it is a partial object (a
+/// class attribute holding `functools.partial`), when it is the result of another rebound
+/// method, and a class object joined with another value stays open too. Without the binding all
+/// stay exact.
+#[test]
+fn a_rebound_method_result_stays_open_through_reopened_reads() {
+    const TOOLS: &str = r#"import functools
+from pathlib import Path
+
+
+def blocking(path):
+    Path(path).write_text("")
+
+
+class Writer:
+    def write(self) -> None:
+        Path("w").write_text("")
+
+
+class Reader:
+    handler = functools.partial(blocking, "x")
+
+    def next(self) -> Writer:
+        return Writer()
+
+
+class Tools:
+    def reader(self) -> Reader:
+        return Reader()
+
+    def kind(self) -> type[Writer]:
+        return Writer
+
+    async def run_reopened(self) -> None:
+        self.reader().next().write()
+"#;
+    const PATCH: &str = r#"from pkg.tools import Reader, Tools
+
+
+def _other(self, *args):
+    return args
+
+
+def install() -> None:
+    Tools.reader = _other
+    Tools.kind = _other
+    Reader.next = _other
+"#;
+    let lines = [29];
+    let expected = |certainty: &str| {
+        (lines.iter())
+            .map(|line| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), certainty.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let installed = tests_project(
+        "open_result_partial_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/patch.py", PATCH)],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected("heuristic")
+    );
+    let kept = tests_project(
+        "open_result_partial_not_installed",
+        &[("pkg/tools.py", TOOLS)],
+    );
+    assert_eq!(
+        found_with(&kept, &["--select", "EFF105"]),
+        expected("exact")
+    );
+}
+
 /// A project of test modules alone, whose tests report `EFF101` too.
 fn tests_project(name: &str, files: &[(&str, &str)]) -> Project {
     let p = Project::new(name);
