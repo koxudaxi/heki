@@ -5268,6 +5268,7 @@ impl<'a> Extractor<'a> {
             queues: None,
             state_tests: None,
             locks: crate::LockHeld::None,
+            held_locks: None,
             shield: crate::ShieldAt::Unshielded,
             // Handing a function on does not run it: no must-fact goes through the reference.
             complete: false,
@@ -9659,6 +9660,7 @@ impl<'a> Extractor<'a> {
                         arguments,
                         state_tests: None,
                         locks: crate::LockHeld::None,
+                        held_locks: None,
                         shield: crate::ShieldAt::Unshielded,
                         complete: false,
                         unlocked: false,
@@ -10981,6 +10983,12 @@ impl<'a> Extractor<'a> {
                         .held_at(self.pos.0, self.pos.1)
                         .is_empty(),
             ),
+            held_locks: if self.opt_in.guarded {
+                let named = self.thread_lock_points().named_at(self.pos.0, self.pos.1);
+                (!named.is_empty()).then(|| named.into_boxed_slice())
+            } else {
+                None
+            },
             shield: self.shield_here(),
             complete,
             unlocked,
@@ -11350,11 +11358,7 @@ impl<'a> Extractor<'a> {
             guarded::state_writes(self.cx, self.shape, &self.types, &self.live)
                 .into_iter()
                 .filter_map(|w| {
-                    let locks: Vec<guarded::LockKey> = (points.held_at(w.at.0, w.at.1).iter())
-                        .filter(|k| k.name().is_some())
-                        .take(guarded::WRITE_LOCKS)
-                        .cloned()
-                        .collect();
+                    let locks = points.named_at(w.at.0, w.at.1);
                     if locks.is_empty() {
                         return None;
                     }
@@ -12977,6 +12981,7 @@ fn role_site(
         arguments: None,
         state_tests: site.state_tests.clone(),
         locks: site.locks,
+        held_locks: site.held_locks.clone(),
         shield: site.shield,
         // An iterated generator or an awaited coroutine runs, there, the bodies of the call's
         // targets: the call's targets are theirs.

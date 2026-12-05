@@ -6365,7 +6365,7 @@ fn many_locks_held_at_once_keep_a_bit_each() {
 
 /// Thousands of locks a thread holds at once over thousands of writes of shared state, and a
 /// method writing it all with no lock: each write keeps the outermost
-/// `heki_effect::guarded::WRITE_LOCKS` of the named locks held there, so the facts grow with the
+/// `heki_effect::guarded::NAMED_LOCKS` of the named locks held there, so the facts grow with the
 /// writes, not with the writes times the locks, and each report names the outermost lock.
 #[test]
 fn writes_under_many_locks_keep_a_few_each() {
@@ -6409,6 +6409,64 @@ fn writes_under_many_locks_keep_a_few_each() {
         (reports.iter()).all(|d| d["target"].as_str().unwrap().ends_with("->self._l0")),
         "{reports:#?}"
     );
+}
+
+/// Thousands of locks a method holds at once around thousands of calls of private helpers, each
+/// writing the state a thread writes holding the first lock, and a method writing it with no
+/// lock: each call keeps the outermost `heki_effect::guarded::NAMED_LOCKS` of the named locks
+/// held there, and the walk up the callers of the helpers takes a step per call and depth, so
+/// neither grows with the calls times the locks. Every call of the helpers holds a lock: only
+/// the method holding none is reported.
+#[test]
+fn calls_under_many_locks_keep_a_few_each() {
+    let n = 2_000;
+    let found = check_linear(n, |n| {
+        let mut lines = vec![
+            "import threading".to_owned(),
+            String::new(),
+            String::new(),
+            "class C:".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self.a = 0".to_owned(),
+        ];
+        lines.extend((0..n).map(|i| format!("        self._l{i} = threading.Lock()")));
+        lines.extend(
+            [
+                "",
+                "    def start(self):",
+                "        threading.Thread(target=self._tick).start()",
+                "",
+                "    def _tick(self):",
+                "        with self._l0:",
+                "            self.a += 1",
+                "",
+                "    def flush(self):",
+            ]
+            .map(str::to_owned),
+        );
+        lines.extend((0..n).map(|i| format!("        self._l{i}.acquire()")));
+        lines.extend((0..n).map(|i| format!("        self._h{i}()")));
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                format!("    def _h{i}(self):"),
+                format!("        self.a = {i}"),
+            ]);
+        }
+        lines.extend(["", "    def reset(self):", "        self.a = 0"].map(str::to_owned));
+        let p = Project::new(&format!("bounds_call_locks_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF117\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reported: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF117")
+        .map(|d| d["qualname"].as_str().unwrap())
+        .collect();
+    assert_eq!(reported, ["C.reset"]);
 }
 
 /// A module binding thousands of `threading.Condition`s, each made on a lock the module binds
