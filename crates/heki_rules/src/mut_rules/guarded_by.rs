@@ -81,7 +81,8 @@ impl LockSpec {
     }
 
     /// The lock in the names of the function making a write, written through its own `self`
-    /// (`through_self`) or not: the attribute of `self`, or the global.
+    /// (`through_self`) or not: the attribute of `self`, or the global. Compared with held
+    /// locks only through [`HeldLocks::keys`], which names a condition by its lock as they are.
     fn keys(&self, through_self: bool) -> impl Iterator<Item = LockKey> + '_ {
         let attr = (self.attr.as_ref())
             .filter(|_| through_self)
@@ -251,19 +252,22 @@ impl<'k> HeldLocks<'k> {
             let held: Vec<LockKey> = (r.locks.iter())
                 .map(|l| self.conditions.lock_of(cx.decls, class.as_deref(), l))
                 .collect();
-            lock.keys(through_self).any(|w| held.contains(&w))
+            (self.keys(cx, lock, class.as_deref(), through_self)).any(|w| held.contains(&w))
         })
     }
 
-    /// Whether a read that does not hold `lock` itself holds it through the calls of `chain`,
-    /// from `top` down to the reading function, as for [`Self::holds`].
+    /// Whether a read of `reader` that does not hold `lock` itself holds it through the calls
+    /// of `chain`, from `top` down to `reader`, as for [`Self::holds`].
     pub(crate) fn holds_along(
         &self,
+        cx: &CheckContext<'k>,
         lock: &LockSpec,
-        through_self: bool,
+        (reader, through_self): (&FuncKey, bool),
         (top, chain): (&FuncKey, &[CallHop]),
     ) -> bool {
-        self.held_along(lock.keys(through_self).collect(), chain.iter(), top)
+        let class = guarded::defining_class(reader);
+        let wanted = self.keys(cx, lock, class.as_deref(), through_self);
+        self.held_along(wanted.collect(), chain.iter(), top)
     }
 
     /// Whether a call of `chain` (from `top` down, walked up from its last hop) holds a lock of
