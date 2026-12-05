@@ -323,3 +323,38 @@ pub enum Cell {
 pub(crate) fn paint<T: fmt::Display>(style: Style, text: T) -> impl fmt::Display {
     fmt::from_fn(move |f| write!(f, "{style}{text}{style:#}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Stylesheet;
+
+    const COMMAND: &str = "\x1b[1m\x1b[96m";
+    const BOLD: &str = "\x1b[1m";
+    const RESET: &str = "\x1b[0m";
+
+    #[test]
+    fn code_spans_paints_each_pair_and_keeps_an_unpaired_backtick() {
+        let styled = Stylesheet::styled();
+        assert_eq!(
+            styled.code_spans("run `heki check` on a`b.py"),
+            format!("run {COMMAND}`heki check`{RESET} on a`b.py")
+        );
+        assert_eq!(styled.code_spans("no code"), "no code");
+        let plain = Stylesheet::plain();
+        for text in ["run `heki check` on a`b.py", "`a` and `b`", "`"] {
+            assert_eq!(plain.code_spans(text), text);
+        }
+    }
+
+    #[test]
+    fn markdown_bolds_the_headings_outside_fenced_code() {
+        let text = "# Title\n\ntext\n```python\n# a comment\n```\n## Next\nend";
+        assert_eq!(
+            Stylesheet::styled().markdown(text),
+            format!(
+                "{BOLD}# Title{RESET}\n\ntext\n```python\n# a comment\n```\n{BOLD}## Next{RESET}\nend"
+            )
+        );
+        assert_eq!(Stylesheet::plain().markdown(text), text);
+    }
+}
