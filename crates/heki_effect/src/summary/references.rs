@@ -59,7 +59,6 @@ impl Extractor<'_> {
             FxHashSet::default()
         };
         let mut out = Vec::new();
-        let mut wrapped = Vec::new();
         for &(at, var, span, imported) in &flow.loads {
             let (is_handed, is_used) = (handed.contains(&var), used.contains(&var));
             let bound = !is_handed && !is_used && flow.only_bound(var, span);
@@ -70,33 +69,37 @@ impl Extractor<'_> {
             let Some(site) = self.reference_site(var, at.0, span) else {
                 continue;
             };
+            // Each span handing the value on, and whether it goes only to a call making a
+            // context manager of it: the site keeps it, as one call can hand several targets on
+            // at its own span (`FastAPI(lifespan=stream, on_startup=[other])`).
             let (handed_at, read_at) = if bound {
                 (Vec::new(), vec![span])
             } else if imported || flow.bound_by_module(var) {
                 let taken = |taking| flow.taken_at(&budget, var, taking).open_means(Vec::new());
                 let handed_at = taken(Taking::HandedOn);
-                if self.opt_in.task_scopes {
-                    let unwrapped_at = taken(Taking::Unwrapped);
-                    let into_wrappers = handed_at.iter().filter(|s| !unwrapped_at.contains(s));
-                    wrapped.extend(into_wrappers);
-                }
+                let unwrapped_at = if self.opt_in.task_scopes {
+                    taken(Taking::Unwrapped)
+                } else {
+                    handed_at.clone()
+                };
                 let mut read_at = if is_used {
                     taken(Taking::Used)
                 } else {
                     Vec::new()
                 };
                 read_at.retain(|s| !handed_at.contains(s));
+                let handed_at = (handed_at.into_iter())
+                    .map(|s| (s, !unwrapped_at.contains(&s)))
+                    .collect();
                 (handed_at, read_at)
             } else if is_handed {
-                if !unwrapped.contains(&var) {
-                    wrapped.push(span);
-                }
-                (vec![span], Vec::new())
+                (vec![(span, !unwrapped.contains(&var))], Vec::new())
             } else {
                 (Vec::new(), vec![span])
             };
-            out.extend(handed_at.into_iter().map(|span| CallSite {
+            out.extend(handed_at.into_iter().map(|(span, into_wrapper)| CallSite {
                 span,
+                into_wrapper,
                 ..site.clone()
             }));
             out.extend(read_at.into_iter().map(|span| CallSite {
@@ -109,7 +112,6 @@ impl Extractor<'_> {
             self.references_open = true;
             return Vec::new();
         }
-        self.wrapped_generators = wrapped;
         out
     }
 
