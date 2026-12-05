@@ -1,4 +1,4 @@
-//! "Rules worth enabling here": every rule the current selection leaves off, and every exact
+//! "Rules to turn on": every rule the current selection leaves off, and every exact
 //! rule whose heuristic reports it withholds, with the reports it would add on this project,
 //! the published measurement of how often its reports are right, and whether the block enables
 //! it ([`RULE_POLICY`]).
@@ -388,7 +388,7 @@ pub(super) fn render(
     analyzed: &Analyzed,
     text: super::TextOptions,
 ) {
-    out.push_str("\nRules worth enabling here\n");
+    out.push_str("\nRules to turn on\n");
     let regressions = if baseline { "  regressions" } else { "" };
     let _ = writeln!(
         out,

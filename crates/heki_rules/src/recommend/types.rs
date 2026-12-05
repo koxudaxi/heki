@@ -2722,7 +2722,7 @@ pub(super) fn render(
     analyzed: &super::Analyzed,
 ) {
     let recommend = super::analysis_command(analyzed, "recommend");
-    out.push_str("\nTypes the code already keeps\n");
+    out.push_str("\nRead-only parameters\n");
     let (exact, heuristic) = section.totals();
     let NarrowedOut {
         exact: exact_out,

@@ -1,4 +1,4 @@
-//! "What keeps reports heuristic": the heuristic reports of exact claims on the project, counted
+//! "Why some reports are heuristic": the heuristic reports of exact claims on the project, counted
 //! by the premise each leaves open and why ([`crate::premises::OpenCause`]), or by the condition
 //! of the exact tier that is no premise ([`crate::premises::ConditionCause`]), with what closes
 //! the cause.
@@ -312,9 +312,13 @@ fn closer_text(closer: Closer) -> &'static str {
     }
 }
 
-/// The section as the text prints it.
-pub(super) fn render(out: &mut String, section: &OpenPremises) {
-    out.push_str("\nWhat keeps reports heuristic\n");
+/// The causes the text lists without `--all`; the others are counted.
+const MAX_CAUSES_SHOWN: usize = 5;
+
+/// The section as the text prints it: the first [`MAX_CAUSES_SHOWN`] causes, or every one with
+/// `all`; `recommend` is the `heki recommend` command of the run, which `--all` extends.
+pub(super) fn render(out: &mut String, section: &OpenPremises, all: bool, recommend: &str) {
+    out.push_str("\nWhy some reports are heuristic\n");
     if section.reports == 0 {
         out.push_str("  No heuristic reports of exact claims here.\n");
         return;
@@ -350,7 +354,12 @@ pub(super) fn render(out: &mut String, section: &OpenPremises) {
             "premise: cause"
         );
     }
-    for row in &section.by_cause {
+    let shown = if all {
+        section.by_cause.len()
+    } else {
+        section.by_cause.len().min(MAX_CAUSES_SHOWN)
+    };
+    for row in &section.by_cause[..shown] {
         let _ = writeln!(
             out,
             "  {:<width$}  {:>7}  {:>9}  {}",
@@ -372,6 +381,14 @@ pub(super) fn render(out: &mut String, section: &OpenPremises) {
             ""
         };
         let _ = writeln!(out, "    e.g. {}{more}", examples.join(", "));
+    }
+    let rest = &section.by_cause[shown..];
+    if !rest.is_empty() {
+        let _ = writeln!(
+            out,
+            "  and {} more cause(s): {recommend} --all lists every one",
+            rest.len()
+        );
     }
     if !section.not_recorded.is_empty() {
         let _ = writeln!(
@@ -554,7 +571,7 @@ mod tests {
         reports.extend((2..=5).map(|line| report("OPT110", line, &[UNIQUE])));
         let section = aggregate(&reports, &|p| p.display().to_string());
         let mut out = String::new();
-        render(&mut out, &section);
+        render(&mut out, &section, false, "heki recommend");
         assert!(
             out.contains("\n  causes not recorded yet: MUT114 1\n"),
             "{out}"

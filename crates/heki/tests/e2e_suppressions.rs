@@ -572,7 +572,7 @@ fn withheld_report_matches_its_entry(p: &Project) {
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.contains("1 heuristic report(s) of the rules that ran are not shown"),
+        stderr.contains("Not shown: 1 heuristic report(s) (OPT101 1), which may be wrong"),
         "{stderr}"
     );
     assert!(!stderr.contains("matched no report"), "{stderr}");

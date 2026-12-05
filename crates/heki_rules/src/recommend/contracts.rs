@@ -1,4 +1,4 @@
-//! "Contract candidates": the `write-owners`, `read-owners`, and `effect-boundaries` entries the
+//! "Rules the code already follows": the `write-owners`, `read-owners`, and `effect-boundaries` entries the
 //! code already keeps, drawn from the census of the discovery run ([`crate::census`]), never from
 //! names, each kept only when a trial of its rules reports nothing on the code as it is, and the
 //! kept ones merged into a few blocks.
@@ -663,7 +663,7 @@ pub fn allowed_pattern(
 /// ([`heki_effect::code_kind::is_test_module`]: the test files), which no
 /// contract is drawn from and no effect boundary covers: a boundary is about the program's
 /// layers. `apart`: those files and the files of samples and vendored code (docs/recommend.md,
-/// "What heki cannot see"), which no contract is drawn from either and no effect boundary
+/// "Code heki cannot see into"), which no contract is drawn from either and no effect boundary
 /// covers: they are not the program's code. A module whose name a pattern cannot spell ([`names_module_literally`]) gets no
 /// candidate either. An ownership candidate is judged by the accesses of its class's family (the
 /// class and its project subclasses), which its target covers.
@@ -2143,7 +2143,7 @@ pub(super) fn render(
     (rejected, not_tried, not_shown): (&[RejectedContract], &[NotTried], &[NotShown]),
     blockers: &ContractBlockers,
 ) {
-    out.push_str("\nContract candidates\n");
+    out.push_str("\nRules the code already follows (contract candidates)\n");
     if contracts.is_empty() && rejected.is_empty() {
         out.push_str("  None here.\n");
     }

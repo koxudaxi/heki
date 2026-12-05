@@ -57,30 +57,31 @@ $ heki check app/api.py
 
 `heki recommend` (experimental) analyzes the project as `heki check` does and says which
 parameter types and contracts the code already keeps, which rules would report here, and what
-heki could not see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing, on a
-project without contracts or a baseline, ends with a line that points to it. On the
+heki could not see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
+says what it checked, and on a project without contracts or a baseline it ends with a line that points to
+`heki recommend`. On the
 [sample service](https://github.com/koxudaxi/heki/tree/main/tests/sample_service) in heki's
 tests:
 
 ```console
 $ heki check
 All checks passed (4 file(s)).
-...
-hint: `heki recommend` (experimental) lists the parameter types and contracts the code already keeps, the rules that fit this project, and what heki could not see
+Checked 11 function(s) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops.
+Next: `heki recommend` lists the rules worth turning on here and the parameter types the code already keeps.
 $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s)
 ...
-Types the code already keeps
+Read-only parameters
   1 read-only parameter group(s), exact; 0 heuristic
   No type checker configuration found: half of each guard is a type checker's.
     app/report.py:8  total(prices)  list[float] -> Sequence[float]  public
 ...
-What heki cannot see (no report either way)
+Code heki cannot see into (no report either way)
   calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
     name                  calls  async  loops  if it waits     if it sends a query
     stripe.Charge.create      1      1      0  EFF101 1 exact  -
 ...
-Contract candidates
+Rules the code already follows (contract candidates)
   write-owners  app.models:Order.*  high
     written by 1 function(s), all in app.store (add_item), changed in place; read in 2 other module(s)
 ...

@@ -1,4 +1,4 @@
-//! "What heki cannot see": where heki is silent, so no count of reports applies. The calls of
+//! "Code heki cannot see into": where heki is silent, so no count of reports applies. The calls of
 //! library names the ecosystem catalog has no entry for, with what `heki check` would report if
 //! each waited or sent a database query (the hypothetical-catalog run); the calls heki does not
 //! resolve, with why; the directories that, made source roots, resolve imports that name no
@@ -1747,7 +1747,7 @@ fn unresolved_table(out: &mut String, section: &BlindSpotsSection) {
 
 /// The section as the text prints it. `root` is the project root as the output writes it.
 pub(super) fn render(out: &mut String, section: &BlindSpotsSection) {
-    out.push_str("\nWhat heki cannot see (no report either way)\n");
+    out.push_str("\nCode heki cannot see into (no report either way)\n");
     let t = &section.totals;
     let mut empty = true;
     let mut tables = false;

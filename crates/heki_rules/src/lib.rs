@@ -57,8 +57,8 @@ pub use mut_rules::{
 };
 pub use run_texts::{FileText, RunTexts};
 pub use selection::{
-    EffectiveSelectors, RECOMMEND_HINT, RuleSelection, SelectionError, Selectors, heuristic_hint,
-    not_failing_note,
+    EffectiveSelectors, RECOMMEND_HINT, RuleSelection, SelectionError, Selectors, checked_line,
+    heuristic_hint, not_failing_note,
 };
 pub use snapshot::{SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
 
