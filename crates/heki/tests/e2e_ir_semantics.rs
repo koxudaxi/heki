@@ -957,6 +957,99 @@ async def holds(items):
 }
 
 #[test]
+fn a_finally_body_a_return_runs_on_its_way_out_of_a_loop_runs_once() {
+    // The `finally` body around a loop runs once when a `return` leaves the loop, and on every
+    // iteration when the `try` is in the loop. A `continue` in a `finally` body (a
+    // `SyntaxWarning` since Python 3.14) goes on with the loop around the `try`, also when a
+    // `return` in a loop inside it ran the body.
+    let src = "\
+import sqlite3
+
+import pandas as pd
+import requests
+
+
+def query_after(xs, cursor: sqlite3.Cursor):
+    try:
+        for x in xs:
+            if x:
+                return x
+    finally:
+        cursor.execute(\"SELECT 1\")
+
+
+def ping_after(xs):
+    try:
+        for x in xs:
+            if x:
+                return x
+    finally:
+        requests.get(\"https://example.com/ping\")
+
+
+def grow_after(xs, chunk):
+    df = pd.DataFrame()
+    try:
+        for x in xs:
+            if x:
+                return df
+            df = df.head(1)
+    finally:
+        df = pd.concat([df, chunk])
+
+
+def query_each(xs, cursor: sqlite3.Cursor):
+    for x in xs:
+        try:
+            if x:
+                return x
+        finally:
+            cursor.execute(\"SELECT 1\")
+
+
+def ping_each(xs):
+    for x in xs:
+        try:
+            if x:
+                return x
+        finally:
+            requests.get(\"https://example.com/ping\")
+
+
+def grow_each(xs, chunk):
+    df = pd.DataFrame()
+    for x in xs:
+        try:
+            if x:
+                return df
+            df = df.head(1)
+        finally:
+            df = pd.concat([df, chunk])
+
+
+def grow_resumed(xs, ys, chunk):
+    df = pd.DataFrame()
+    for x in xs:
+        try:
+            for y in ys:
+                if y:
+                    return df
+        finally:
+            df = pd.concat([df, chunk])
+            continue
+";
+    assert_eq!(
+        reports("ir_finally_loop_exits", src, "EFF102,EFF103,DATA101"),
+        pairs(&[
+            ("query_each", "EFF103"),
+            ("ping_each", "EFF102"),
+            ("grow_each", "DATA101"),
+            ("grow_resumed", "DATA101"),
+        ])
+    );
+}
+
+#[test]
 fn every_except_star_clause_may_run() {
     let src = "\
 def star(it):
