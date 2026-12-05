@@ -2346,6 +2346,7 @@ const IR_COUNTEREXAMPLES: &[Expect] = &[
     ("cx_capture_through_function", CAPTURED),
     ("cx_capture_through_class", CAPTURED),
     ("cx_capture_through_generator_expression", CAPTURED),
+    ("cx_class_comprehension_skips_class_name", CAPTURED),
     // A function keeps its defaults and annotations (evaluated eagerly before 3.14, closed
     // over by `__annotate__` from 3.14), a type parameter's bound or a type alias's value
     // closes over the names it reads, and a class hands its keywords to `__init_subclass__`.
@@ -2455,6 +2456,19 @@ fn string_annotations_keep_nothing() {
         "sound_string_annotations",
         &[("cases.py", src)],
         &[("tagged", &[("OPT101", V::Fix(&["acc.append(x)"]))])],
+        true,
+    );
+}
+
+#[test]
+fn a_later_clause_target_is_the_comprehensions() {
+    // Every target of an inlined comprehension is its own variable from the first clause on:
+    // the lambda in the first `if` closes over the comprehension's `y`, not the function's.
+    let src = "def later_target(a, b):\n    y = []\n    for i in a:\n        y = y + [i]\n    kept = [y for x in a if (lambda: y) for y in b]\n    return y, kept\n\n\nprint(later_target([1, 2], [[3]]))\n";
+    check_module(
+        "sound_later_comprehension_target",
+        &[("cases.py", src)],
+        &[("later_target", &[("OPT101", V::Fix(&["y.append(i)"]))])],
         true,
     );
 }
