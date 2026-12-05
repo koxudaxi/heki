@@ -328,8 +328,11 @@ store into another name, container or attribute, a return, a bound method (`ROWS
 builtin that only reads its argument (`len(ROWS)`) and a loop over the table leave it read. In
 another module this holds for the imported name (`from pkg.facts import ROWS`, also once the
 module binds the name again, as `ROWS += [...]` does) and for the module's attribute
-(`facts.ROWS`). An import inside a function is not seen yet. A
-row heki cannot read (a
+(`facts.ROWS`), also when a function, a method or a class body imports it
+(`def install(row): from pkg.facts import ROWS`, a relative import, `import pkg.facts` or one in
+a `try` statement): an import in a class body binds an attribute of the class, which code may
+change, so the table counts as handed on there. An import under `if TYPE_CHECKING:` binds
+nothing at run time and leaves the table read. A row heki cannot read (a
 value that is no literal or name, an unpacked argument `*args` or `**kwargs`, a splat `*MORE` in
 the table, a dict item a later item of the same key replaces or one before a `**more` in the
 dict, a row of another shape) is never guessed: the entry selects the members of the other

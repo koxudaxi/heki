@@ -742,6 +742,9 @@ enum LoadOf<'f> {
     Name(&'f str),
     /// Attribute `attr` of `obj` (`self.items.append(x)`): `(obj, attr)`.
     Attr(VarId, &'f str),
+    /// What an import statement in a function binds (`from pkg.rows import ROWS`), by the span
+    /// of the statement's name ([`TypeCtx::import_target`]).
+    Import(heki_ast::Span),
 }
 
 /// What the stores of a function bind in other modules, by name.
@@ -1623,13 +1626,20 @@ fn insts(f: &IrFunction) -> impl Iterator<Item = &Inst> {
 /// object an import binds without loading the name (`from lib import ITEMS`, then
 /// `ITEMS.append(x)`): its store of the import into the name counts as a load of it.
 ///
+/// An import statement in a function (also a method, a nested function, a class body, a
+/// lambda) binds another module's object without loading a global (`from pkg.rows import
+/// ROWS`, then `ROWS.append(x)`): what it binds counts as a load of it ([`LoadOf::Import`]).
+/// One under `if TYPE_CHECKING:` binds nothing at run time and has no target.
+///
 /// A load of a name the module binds by an import (`imported`), or of an attribute of one
-/// (`rows.ITEMS`), whose object the function hands to code that may change it
+/// (`rows.ITEMS`), or what an import in the function binds, whose object the function hands to
+/// code that may change it
 /// (`register(ITEMS)`, `holder.items = ITEMS`, the same test the module of a table uses on
 /// its own loads, [`heki_ir::FnIndex::changed_vars`]) is listed too, as
 /// [`ChangedLoad::handed_on`].
 fn changed_loads<'f>(
     input: &'f ModuleInput<'_>,
+    cx: &TypeCtx<'_>,
     f: &'f IrFunction,
     shape: &FnShape<'f>,
     imported: &FxHashSet<&str>,
@@ -1652,15 +1662,39 @@ fn changed_loads<'f>(
         let aliased = changes.as_ref().map(|c| c.aliased_by.contains_key(dst));
         aliased.open_means(true)
     };
+    // The names the function's own imports bind (`import pkg.rows`, then `pkg.rows.ITEMS`).
+    let local_imports: FxHashSet<&str> = (insts(f).filter(|_| !f.is_module_body))
+        .filter_map(|inst| match inst.kind {
+            InstKind::Import { dst, .. } => f.var_name(dst),
+            _ => None,
+        })
+        .collect();
     // Another module's object, by the name of an import or an attribute of one.
     let from_import = |of: &LoadOf<'_>| match of {
         LoadOf::Name(name) => imported.contains(name),
-        LoadOf::Attr(obj, _) => (crate::lambdas::dotted_name(shape, true, *obj))
-            .is_some_and(|dotted| imported.contains(dotted.split('.').next().unwrap_or(""))),
+        LoadOf::Attr(obj, _) => {
+            (crate::lambdas::dotted_name(shape, true, *obj)).is_some_and(|dotted| {
+                let root = dotted.split('.').next().unwrap_or("");
+                imported.contains(root) || local_imports.contains(root)
+            })
+        }
+        LoadOf::Import(_) => true,
     };
+    // A class body binds its names as attributes of the class, which any code may change
+    // (`class P: from pkg.rows import ROWS`, then `P.ROWS.append(x)`): an import there binds
+    // one, and a copy binds its source to one (`R = ROWS`).
+    let class_bound: FxHashSet<VarId> = (insts(f).filter(|_| f.is_class_body))
+        .filter_map(|inst| match inst.kind {
+            InstKind::Import { dst, .. } => Some(dst),
+            InstKind::Copy { src, .. } => Some(src),
+            _ => None,
+        })
+        .collect();
     let handed = std::cell::OnceCell::new();
     let handed_on = |dst: &VarId| {
-        (handed.get_or_init(|| index.changed_vars(true, heki_ir::Change::Contents))).contains(dst)
+        class_bound.contains(dst)
+            || (handed.get_or_init(|| index.changed_vars(true, heki_ir::Change::Contents)))
+                .contains(dst)
     };
     let imports: FxHashSet<VarId> = (insts(f).filter(|_| f.is_module_body))
         .filter_map(|inst| match inst.kind {
@@ -1680,6 +1714,11 @@ fn changed_loads<'f>(
                 }
                 InstKind::StoreGlobal { name, value } if imports.contains(value) => {
                     (*value, LoadOf::Name(name), None)
+                }
+                InstKind::Import { dst, .. }
+                    if !f.is_module_body && cx.import_target(inst.span).is_some() =>
+                {
+                    (*dst, LoadOf::Import(inst.span), None)
                 }
                 InstKind::AttrLoad { dst, obj, attr } => (*dst, LoadOf::Attr(*obj, attr), None),
                 _ => return None,
@@ -1871,7 +1910,7 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
             budget: &budget,
             names_builtin: &names_builtin,
         };
-        let (changed, changes) = changed_loads(input, f, &shape, imported);
+        let (changed, changes) = changed_loads(input, cx, f, &shape, imported);
         if changed.is_empty() && !insts(f).any(|inst| calls.may_store(&inst.kind)) {
             continue;
         }
@@ -3159,6 +3198,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             .filter_map(|load| match load.of {
                 LoadOf::Name(name) => Some(name),
                 LoadOf::Attr(obj, attr) => own_module(obj).then_some(attr),
+                LoadOf::Import(_) => None,
             })
             .collect()
     }
@@ -3258,6 +3298,24 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     }
                 }
             }
+            LoadOf::Import(span) => {
+                if let Some(fqn) = self.cx.import_target(span) {
+                    let own = (self.cx.project.split_module(fqn))
+                        .is_some_and(|(m, _)| m.module_name == module);
+                    if own {
+                        // The module's own global, which its own stores type, is fixed no
+                        // longer ([`Self::handed_on`]).
+                        self.handed_on(out, load);
+                    } else {
+                        let fqn = self.cx.project.canonical(fqn);
+                        out.foreign
+                            .globals
+                            .entry(fqn)
+                            .or_default()
+                            .changed_by(added);
+                    }
+                }
+            }
         }
     }
 
@@ -3290,6 +3348,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     {
                         out.foreign.handed_on.insert(format!("{m}.{attr}"));
                     }
+                }
+            }
+            LoadOf::Import(span) => {
+                if let Some(fqn) = self.cx.import_target(span) {
+                    out.foreign.handed_on.insert(self.cx.project.canonical(fqn));
                 }
             }
         }
@@ -4491,9 +4554,12 @@ impl ProjectDecls {
             for class in &stores.unnamed_on_classes {
                 seen_by(&mut out.unnamed_on_classes, self.canonical(class), by);
             }
+            // A module's own global counts too: an import in a function of the module binds it
+            // without loading it (`from pkg.rows import ROWS` in `pkg.rows` itself), which the
+            // module's own tables do not see ([`heki_ir::ModuleConstants::tables`]).
             for fqn in &stores.handed_on {
                 let fqn = self.canonical(fqn);
-                if owner(&fqn, m).is_some() {
+                if self.split_module(&fqn).is_some() {
                     seen_by(&mut out.handed_on, fqn, by);
                 }
             }
