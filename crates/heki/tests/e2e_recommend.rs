@@ -101,8 +101,8 @@ fn exit_notes(failing: usize, passing: usize) -> Vec<String> {
              the configuration)."
         ),
         format!(
-            "heki check does not fail on {passing} report(s) shown now: warnings, and heuristic \
-             reports, which can be wrong about the code and count as warnings; `fail-on = \
+            "heki check does not fail on {passing} report(s) shown now: warnings and heuristic \
+             reports. `fail-on = \
              \"warning\"` in the lint settings makes them fail it."
         ),
     ]
@@ -196,8 +196,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          records them, so that it fails only on new ones (`heki check --baseline \
          heki-baseline.toml --update-baseline`, then `baseline = \"heki-baseline.toml\"` in the \
          configuration).\n\
-         \x20 - heki check does not fail on 1 report(s) shown now: warnings, and heuristic \
-         reports, which can be wrong about the code and count as warnings; `fail-on = \
+         \x20 - heki check does not fail on 1 report(s) shown now: warnings and heuristic \
+         reports. `fail-on = \
          \"warning\"` in the lint settings makes them fail it.\n\
          \x20 - the contract candidates are invariants the code keeps today, not architectural \
          intent: adopt only the boundaries you intend to keep, give each an actionable \

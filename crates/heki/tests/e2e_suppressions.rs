@@ -814,7 +814,7 @@ fn footer(name: &str, config: &str, source: &str) -> String {
 #[test]
 fn the_footer_points_an_unused_suppression_to_its_setting() {
     let stderr = footer("footer_unused", UNUSED, SUPPRESSED);
-    let line = format!("unused-suppression (report-unused-suppressions): {LINT_SETTINGS}\n");
+    let line = format!("unused-suppression  report-unused-suppressions  {LINT_SETTINGS}\n");
     assert!(stderr.ends_with(&line), "{stderr}");
     assert!(!stderr.contains("heki rule unused-suppression"), "{stderr}");
 }
@@ -826,8 +826,8 @@ fn the_footer_points_an_inline_suppression_to_its_setting_and_a_rule_to_its_page
         "import time\n\n\nasync def f():\n    time.sleep(1)\n    time.sleep(2)  # noqa: EFF101\n";
     let stderr = footer("footer_inline", config, source);
     let lines = format!(
-        "EFF101 (async-blocking-call): `heki rule EFF101`, https://heki.koxudaxi.dev/rules/async-blocking-call/\n\
-         inline-suppression (inline-suppressions): {LINT_SETTINGS}\n"
+        "EFF101              async-blocking-call  heki rule EFF101  https://heki.koxudaxi.dev/rules/async-blocking-call/\n\
+         inline-suppression  inline-suppressions                    {LINT_SETTINGS}\n"
     );
     assert!(stderr.ends_with(&lines), "{stderr}");
     assert!(!stderr.contains("heki rule inline-suppression"), "{stderr}");

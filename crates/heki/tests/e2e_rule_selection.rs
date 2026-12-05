@@ -249,7 +249,7 @@ fn a_text_run_says_how_many_heuristic_rules_and_reports_it_left_off() {
     for (format, after) in [
         (
             "full",
-            "MUT201 (write-owner-violation): `heki rule MUT201`, https://heki.koxudaxi.dev/rules/write-owner-violation/\n",
+            "\nMUT201  write-owner-violation  heki rule MUT201  https://heki.koxudaxi.dev/rules/write-owner-violation/\n",
         ),
         ("concise", ""),
     ] {
@@ -562,7 +562,7 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
         let out = stderr(args);
         assert_eq!(
             out,
-            format!("All checks passed (2 file(s)).\n{checked}{hint}"),
+            format!("All checks passed (2 file(s)).\n\n{checked}{hint}"),
             "{args:?}"
         );
     }
@@ -597,14 +597,14 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     assert_eq!(
         stderr(&[]),
         format!(
-            "All checks passed (2 file(s)).\nChecked 3 function(s) with 12 rule(s) and the \
+            "All checks passed (2 file(s)).\n\nChecked 3 function(s) with 12 rule(s) and the \
              declared contracts {families}\n"
         )
     );
     // Only contract rules selected: no rule besides the contracts.
     assert_eq!(
         stderr(&["--select", "EFF201"]),
-        "All checks passed (2 file(s)).\nChecked 3 function(s) with no rule and the declared \
+        "All checks passed (2 file(s)).\n\nChecked 3 function(s) with no rule and the declared \
          contracts.\n"
     );
 }
