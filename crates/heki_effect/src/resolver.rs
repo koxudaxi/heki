@@ -1031,11 +1031,14 @@ pub struct ClassDecl {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passes_keywords: bool,
     /// The `closed=` keyword of the class statement (PEP 728): `Some(true)` only for the literal
-    /// `True`; any other value, one heki cannot read included, is `Some(false)`.
+    /// `True`; any other value, one heki cannot read included, is `Some(false)`. Without
+    /// `closed=`, `extra_items=Never` (or `NoReturn`), which PEP 728 makes the same, is
+    /// `Some(true)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_keyword: Option<bool>,
-    /// The class statement passes a keyword other than `metaclass=`, `closed=`, and `total=`
-    /// (`extra_items=`, an unpacked mapping): a `TypedDict` it builds may hold other keys.
+    /// The class statement passes a keyword other than `metaclass=`, `closed=`, `total=`, and
+    /// `extra_items=Never` (`extra_items=` of another type, an unpacked mapping): a `TypedDict`
+    /// it builds may hold other keys.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opens_typed_dict_keys: bool,
     /// `@dataclass_transform(...)` on this class (as a base class or metaclass of the classes it
@@ -3351,6 +3354,14 @@ fn decorator_parts(text: &str) -> (&str, &str) {
         None => (text.trim(), ""),
     }
 }
+
+/// The names of the bottom type: `Never` and its older spelling `NoReturn`.
+const NEVER_TYPES: &[&str] = &[
+    "typing.Never",
+    "typing.NoReturn",
+    "typing_extensions.Never",
+    "typing_extensions.NoReturn",
+];
 
 /// `True` / `False`; `None` for any other expression.
 fn bool_literal(text: &str) -> Option<bool> {
@@ -6543,11 +6554,11 @@ impl ProjectDecls {
     /// bodies along its MRO declare ([`ClassDecl::members`]; a `TypedDict` body declares its keys
     /// and nothing else). `None` when such a value may hold keys none of them names or heki
     /// cannot list them: the class is open (a value of a `TypedDict` with more keys, such as a
-    /// subclass, is a value of it), which only PEP 728's `closed=True` on the class or the first
-    /// base that sets `closed=` prevents; a class along the MRO passes `extra_items=` or another
-    /// keyword, names a metaclass, binds a name of its body to code (a method, a call:
-    /// [`ClassDecl::code_attrs`]), or is no project `TypedDict` (besides `TypedDict` and
-    /// `Generic` themselves).
+    /// subclass, is a value of it), which only PEP 728's `closed=True` (or `extra_items=Never`)
+    /// on the class or the first base that sets `closed=` prevents; a class along the MRO passes
+    /// `extra_items=` of another type or another keyword, names a metaclass, binds a name of its
+    /// body to code (a method, a call: [`ClassDecl::code_attrs`]), or is no project `TypedDict`
+    /// (besides `TypedDict` and `Generic` themselves).
     pub(crate) fn typed_dict_keys(&self, class: &str) -> Option<Vec<String>> {
         if !self.is_typed_dict(class) {
             return None;
@@ -6692,18 +6703,23 @@ impl ProjectDecls {
 
     /// Why attribute `attr` of an instance of `class` is read-only (`MUT108`, `MUT120`): the
     /// first class along the MRO that has it as a field of a frozen class, or declares it
-    /// `Final` / `ReadOnly`; or, when `class` is a read-only view, the class along its MRO that
-    /// defines the property.
+    /// `Final` / `ReadOnly` with no class before it along the MRO declaring it again without
+    /// them (PEP 705: a subclass may redeclare a `ReadOnly` key as a mutable one, and a value of
+    /// the subclass then lets code change it); or, when `class` is a read-only view, the class
+    /// along its MRO that defines the property. A field of a frozen class stays one in every
+    /// subclass: the frozen class's `__setattr__` keeps rejecting it.
     pub fn readonly_attr(&self, class: &str, attr: &str) -> Option<ReadOnlyAttr> {
         let mro = self.mro(class);
+        let mut redeclared = false;
         let declared = mro.iter().find_map(|c| {
             let decl = self.class(c)?;
             self.read(|k| note(&mut k.class_facts, c));
             let kind = if self.frozen.contains(c) && decl.container_fields.contains(attr) {
                 ReadOnlyKind::Frozen
-            } else if decl.readonly_attrs.contains(attr) {
+            } else if !redeclared && decl.readonly_attrs.contains(attr) {
                 ReadOnlyKind::Declared
             } else {
+                redeclared |= decl.members.contains(attr);
                 return None;
             };
             let class = c.clone();
@@ -10526,11 +10542,17 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         };
         let (kw_only_keyword, init_keyword) = (flag("kw_only"), flag("init"));
         let passes_keywords = class.keywords.iter().any(|(k, _)| k != "metaclass");
-        let closed_keyword = keyword("closed").map(|v| bool_literal(v) == Some(true));
-        let opens_typed_dict_keys = class
-            .keywords
-            .iter()
-            .any(|(k, _)| !matches!(k.as_str(), "metaclass" | "closed" | "total"));
+        // PEP 728: `extra_items=Never` closes a `TypedDict` as `closed=True` does.
+        let extra_items_never = keyword("extra_items")
+            .and_then(|v| decls.resolve_dotted(v, false))
+            .is_some_and(|t| NEVER_TYPES.contains(&t.as_str()));
+        let closed_keyword = keyword("closed")
+            .map(|v| bool_literal(v) == Some(true))
+            .or(extra_items_never.then_some(true));
+        let opens_typed_dict_keys = class.keywords.iter().any(|(k, _)| {
+            !matches!(k.as_str(), "metaclass" | "closed" | "total")
+                && !(extra_items_never && k == "extra_items")
+        });
         if in_module_body && let Some(params) = class_type_params(class, &bases) {
             type_params.insert(&class.qualname, params);
         }

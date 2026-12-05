@@ -370,9 +370,10 @@ Missed findings close as heki learns more:
   read-only proxy and has no class.
 - A name a loop takes from the keys of a `TypedDict` (`for name, value in td.items():
   setattr(obj, name, value)`, `for name in td`, `vars(obj).update(td)`) is one of the keys the
-  class and its bases declare. A `TypedDict` passing a class keyword (`total=False`, `closed=`,
-  `extra_items=`) or binding a method in its body, and a plain `dict`, may hold any key: the
-  name is computed.
+  class and its bases declare, when the `TypedDict` is closed (`closed=True` or
+  `extra_items=Never`, PEP 728, on it or on the first base that sets `closed=`). An open
+  `TypedDict`, one passing another class keyword (`extra_items=` of another type) or binding a
+  method in its body, and a plain `dict`, may hold any key: the name is computed.
 - A write-owners contract sees a container change through what a method or a property returns
   when it returns the attribute itself on every `return` (`node.members().append(x)` with
   `return self.items`) and every class the object may be runs it. A `cached_property` hands out
@@ -577,7 +578,9 @@ either, which heki does not tell from its `Meta`.
   to the type checker, and a container inside the argument does not count.
 - `MUT108` (opt-in) follows frozen dataclasses, `NamedTuple`s, classes that a
   `dataclass_transform(frozen_default=True)` in the checked files builds, `Final` / `ReadOnly`
-  attributes, and `ReadOnly` `TypedDict` keys. It does not see the transforms of installed
+  attributes, and `ReadOnly` `TypedDict` keys. A subclass that declares a `ReadOnly` key or
+  attribute again without `ReadOnly` (PEP 705 allows it) makes it mutable on its values, and
+  `extra_items=ReadOnly[...]` protects no key. It does not see the transforms of installed
   packages (attrs, Pydantic), and an instance the function constructs itself counts as under
   construction.
 - `MUT120` (opt-in) follows read-only views, classes and protocols of properties without a

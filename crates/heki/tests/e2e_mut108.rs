@@ -410,9 +410,17 @@ class Crate(Box):
 class Record:
     rows: Final[list[int]] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+
+
+class Remake(Movie):
+    names: list[str]
+
+
+class Reboot(Remake):
+    pass
 "#;
 
-const RUN: &str = r#"from pkg.decl import NAMES, REGISTRY, Box, Crate, Movie, Record, Sequel
+const RUN: &str = r#"from pkg.decl import NAMES, REGISTRY, Box, Crate, Movie, Reboot, Record, Remake, Sequel
 
 
 def keyed(d):
@@ -446,6 +454,12 @@ def boxes(box: Box, crate: Crate, record: Record) -> None:
 def constants() -> None:
     REGISTRY["k"] = 1
     NAMES.append("x")
+
+
+def remakes(remake: Remake, reboot: Reboot) -> None:
+    remake["names"].append("a")
+    reboot["names"].append("b")
+    remake["cast"].append("c")
 "#;
 
 #[test]
@@ -475,6 +489,9 @@ fn mut108_final_readonly_attributes_and_typed_dict_keys() {
             d(run, 27, "boxes", "Box.items"),
             // A `Final` field of a dataclass.
             d(run, 28, "boxes", "Record.rows"),
+            // A subclass that declares a `ReadOnly` key again without `ReadOnly` makes it
+            // mutable on its values and those of its subclasses. Its other keys stay read-only.
+            d(run, 40, "remakes", "Movie.cast"),
         ]
     );
     assert_eq!(
