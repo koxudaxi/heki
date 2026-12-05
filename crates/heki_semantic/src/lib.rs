@@ -549,22 +549,8 @@ impl<'a> Analyzer<'a> {
     /// scopes that can see a class body's names: annotation, type-parameter, type-variable, and
     /// type-alias scopes of a class body or of such a scope.
     fn inlines_comprehensions(&self) -> bool {
-        self.profile.pep709_inlined_comprehensions && !self.sees_class_scope(self.cur_scope_id())
-    }
-
-    fn sees_class_scope(&self, id: ScopeId) -> bool {
-        let sc = &self.scopes[id.0 as usize];
-        let annotation_scope = matches!(
-            sc.kind,
-            ScopeKind::Annotation
-                | ScopeKind::TypeParameters
-                | ScopeKind::TypeVariable
-                | ScopeKind::TypeAlias
-        );
-        annotation_scope
-            && sc.parent.is_some_and(|p| {
-                self.scopes[p.0 as usize].kind == ScopeKind::Class || self.sees_class_scope(p)
-            })
+        self.profile.pep709_inlined_comprehensions
+            && visible_class(&self.scopes, self.cur_scope_id()).is_none()
     }
 
     fn cur_scope_id(&self) -> ScopeId {
@@ -1697,6 +1683,19 @@ impl<'a> Analyzer<'a> {
                 let (mut bindings, comp_locals) = sc.bindings_with_comp_locals();
                 let (reads, inlined_comp_only_reads) = resolver.resolve_reads(sc, &comp_locals);
                 bindings.sort_by(|a, b| a.name.cmp(&b.name));
+                // A scope that sees a class's names reads a name the class declares `global`
+                // as declared `global` itself (CPython's explicit global scope).
+                let mut global_decls = sorted(&sc.global_decls);
+                if let Some(class) = visible_class(&self.scopes, sc.id) {
+                    global_decls.extend(
+                        (reads.iter().map(|r| &r.0))
+                            .filter(|n| {
+                                class.global_decls.contains(*n) && !sc.bound_names.contains(*n)
+                            })
+                            .cloned(),
+                    );
+                    global_decls.sort();
+                }
                 Scope {
                     id: sc.id,
                     parent: sc.parent,
@@ -1704,7 +1703,7 @@ impl<'a> Analyzer<'a> {
                     name: sc.name.clone(),
                     line: sc.line,
                     bindings,
-                    global_decls: sorted(&sc.global_decls),
+                    global_decls,
                     nonlocal_decls: sorted(&sc.nonlocal_decls),
                     reads,
                     inlined_comp_only_reads,
@@ -1847,6 +1846,16 @@ impl Resolver<'_> {
         if sc.bound_names.contains(name) {
             return NameResolution::Local;
         }
+        // A name the class body binds, read by a scope that sees that class's names, is looked
+        // up in the class namespace and then in the module's (`__classdict__`): never in a
+        // function around the class. A `nonlocal` declaration in the class keeps the
+        // enclosing binding.
+        if let Some(class) = visible_class(self.scopes, scope_id)
+            && (class.global_decls.contains(name)
+                || class.bound_names.contains(name) && !class.nonlocal_decls.contains(name))
+        {
+            return self.module_globals.resolve(name);
+        }
         self.resolve_enclosing(sc, name)
     }
 
@@ -1891,6 +1900,23 @@ impl Resolver<'_> {
 
         self.module_globals.resolve(name)
     }
+}
+
+/// The class whose names the annotation, type-parameter, type-variable, or type-alias scope
+/// `id` sees: the class body it is in, directly or through PEP 695 type-parameter scopes.
+fn visible_class(scopes: &[ScopeBuilder], id: ScopeId) -> Option<&ScopeBuilder> {
+    let sc = &scopes[id.0 as usize];
+    let annotation_scope = matches!(
+        sc.kind,
+        ScopeKind::Annotation
+            | ScopeKind::TypeParameters
+            | ScopeKind::TypeVariable
+            | ScopeKind::TypeAlias
+    );
+    let parent = |s: &ScopeBuilder| s.parent.map(|p| &scopes[p.0 as usize]);
+    std::iter::successors(parent(sc).filter(|_| annotation_scope), |s| parent(s))
+        .find(|s| s.kind != ScopeKind::TypeParameters)
+        .filter(|s| s.kind == ScopeKind::Class)
 }
 
 /// The offset of the first token at or after `at`: whitespace, line continuations, and

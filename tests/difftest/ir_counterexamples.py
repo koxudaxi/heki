@@ -490,6 +490,48 @@ def old_type_alias_keeps_value(items):
     return old
 
 
+# A name an annotation's own comprehension or the type parameters bind is not the function's,
+# but the other annotations still read the function's list.
+def cx_annotation_local_beside_read(items):
+    acc = []
+    def tag(x: [acc for acc in ((),)]) -> acc:
+        pass
+    old = tag.__annotations__["return"]
+    for x in items:
+        acc = acc + [x]
+    return old
+
+
+def old_annotation_local_beside_read(items):
+    acc = []
+    def tag(x: [acc for acc in ((),)]) -> acc:
+        pass
+    old = tag.__annotations__["return"]
+    for x in items:
+        acc.append(x)
+    return old
+
+
+def cx_type_parameter_beside_read(items):
+    acc = []
+    def tag[T](x: T) -> acc:
+        pass
+    old = tag.__annotations__["return"]
+    for x in items:
+        acc = acc + [x]
+    return old
+
+
+def old_type_parameter_beside_read(items):
+    acc = []
+    def tag[T](x: T) -> acc:
+        pass
+    old = tag.__annotations__["return"]
+    for x in items:
+        acc.append(x)
+    return old
+
+
 class Recorder:
     seen = []
 
@@ -809,6 +851,8 @@ def main() -> int:
                 (cx_class_annotation_keeps_value, old_class_annotation_keeps_value),
                 (cx_type_parameter_bound_keeps_value, old_type_parameter_bound_keeps_value),
                 (cx_type_alias_keeps_value, old_type_alias_keeps_value),
+                (cx_annotation_local_beside_read, old_annotation_local_beside_read),
+                (cx_type_parameter_beside_read, old_type_parameter_beside_read),
                 (cx_class_keyword_reaches_user_code, old_class_keyword_reaches_user_code),
             ]
         ],

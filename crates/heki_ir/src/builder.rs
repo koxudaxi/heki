@@ -426,7 +426,11 @@ impl<'a> ModuleLowerer<'a> {
         if let Some(&id) = self.lowered_at.get(&spec.span) {
             return id;
         }
-        let mut scope_info = ScopeBindings::default();
+        let mut scope_info = ScopeBindings {
+            eager_annotations: !self.future_annotations
+                && !self.profile.pep649_deferred_annotations,
+            ..ScopeBindings::default()
+        };
         if let Some(params) = spec.params {
             collect_params_into(params, &mut scope_info.locals);
         }
@@ -684,6 +688,11 @@ struct ScopeBindings {
     /// Names bound by `:=`, which a comprehension's own scope does not keep.
     assignment_expression_targets: FxHashSet<String>,
     has_yield: bool,
+    /// Annotations are evaluated where they stand (before 3.14, without
+    /// `from __future__ import annotations`): an assignment expression in one binds its name
+    /// in this scope, and a `yield` makes it a generator. CPython binds the name even for a
+    /// function's local variable annotation, which it never evaluates.
+    eager_annotations: bool,
 }
 
 impl ScopeBindings {
@@ -1553,7 +1562,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             Stmt::TypeAlias(ta) => {
                 let span = Span::from(ta.range);
                 let mut names = self.capture_type_param_reads(ta.type_params.as_deref());
-                names.extend(self.capture_free_names(names_loaded(&[&ta.value])));
+                let shadowed = type_param_names(ta.type_params.as_deref());
+                names.extend(self.capture_lazy_reads(&lazy_reads(&[&ta.value]), &shadowed));
                 let captured = self.read_captured_vars(&names, span);
                 let dst = self.fresh_var(None);
                 self.emit(
@@ -1598,7 +1608,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 if aa.simple && (self.is_module_body || self.is_class_body) {
                     let mut retained = Vec::new();
                     let lazily_read = self.lower_annotations(&[&aa.annotation], &mut retained);
-                    self.capture_free_names(lazily_read);
+                    self.capture_lazy_reads(&lazily_read, &FxHashSet::default());
                 }
             }
             Stmt::For(f) => self.lower_for(f),
@@ -1839,11 +1849,30 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.module
             .mark_undecorated(child_id, Span::from(func.name.range), span);
 
-        let mut captured_names = self.collect_child_captures(child_id);
-        captured_names.extend(self.capture_free_names(lazily_read));
+        let shadowed = type_param_names(func.type_params.as_deref());
+        let mut captured_names = self.collect_child_captures(child_id, &shadowed);
         captured_names.extend(self.capture_type_param_reads(func.type_params.as_deref()));
+        // A cell only the lazily evaluated annotations read is a value the function keeps for
+        // them, as it keeps eagerly evaluated ones (`ModuleIr::annotations`): it comes last.
+        let mut annotation_cells: Vec<(String, Span)> = Vec::new();
+        let kept: Vec<&LazyRead> = (lazily_read.iter())
+            .filter(|r| self.reads_from_here(r, &shadowed))
+            .collect();
+        for read in kept {
+            for cell in self.capture_free_names(vec![read.name.clone()]) {
+                if !captured_names.contains(&cell) && !annotation_cells.iter().any(|c| c.0 == cell)
+                {
+                    annotation_cells.push((cell, read.span));
+                }
+            }
+        }
         let mut captured = self.read_captured_vars(&captured_names, span);
         captured.extend(retained);
+        for (cell, read) in annotation_cells {
+            let value = self.read_captured_vars(&[cell], span);
+            captured.extend(&value);
+            self.annotations.extend(value.iter().map(|_| read));
+        }
         let dst = self.fresh_var(Some(func.name.to_string()));
         self.emit(
             InstKind::MakeClosure {
@@ -1886,16 +1915,16 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     /// Evaluate annotations the way the definition does: eagerly before 3.14 (their values
     /// pushed to `retained`, the dict that holds them), not at all under
     /// `from __future__ import annotations`, and from 3.14 in a lazily run `__annotate__`
-    /// scope, whose free names are returned.
+    /// scope, whose reads are returned.
     fn lower_annotations(
         &mut self,
         annotations: &[&'a Expr],
         retained: &mut Vec<VarId>,
-    ) -> Vec<String> {
+    ) -> Vec<LazyRead> {
         if self.module.future_annotations {
             Vec::new()
         } else if self.module.profile.pep649_deferred_annotations {
-            names_loaded(annotations)
+            lazy_reads(annotations)
         } else {
             for a in annotations {
                 self.annotations.push(Span::from(a.range()));
@@ -1908,15 +1937,10 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     /// The names the lazily evaluated scopes of PEP 695 type parameters read (bounds,
     /// constraints, defaults), captured like a nested function's free names.
     fn capture_type_param_reads(&mut self, params: Option<&'a ast::TypeParams>) -> Vec<String> {
-        let declared = params
-            .into_iter()
-            .flat_map(|tp| &tp.type_params)
-            .map(|p| match p {
-                ast::TypeParam::TypeVar(tv) => tv.name.to_string(),
-                ast::TypeParam::ParamSpec(ps) => ps.name.to_string(),
-                ast::TypeParam::TypeVarTuple(tvt) => tvt.name.to_string(),
-            });
-        self.module.type_param_names.extend(declared);
+        let declared = type_param_names(params);
+        self.module
+            .type_param_names
+            .extend(declared.iter().cloned());
         let exprs: Vec<&Expr> = params
             .into_iter()
             .flat_map(|tp| &tp.type_params)
@@ -1927,7 +1951,38 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             })
             .flatten()
             .collect();
-        self.capture_free_names(names_loaded(&exprs))
+        self.capture_lazy_reads(&lazy_reads(&exprs), &declared)
+    }
+
+    /// [`Self::capture_free_names`] of the [`LazyRead`]s of a lazily evaluated scope defined
+    /// here: a name `shadowed` binds (the type parameters around the scope) is not read from
+    /// here, and neither is a name this class body binds that the scope reads itself, which it
+    /// looks up in the class namespace and then in the module's.
+    fn capture_lazy_reads(
+        &mut self,
+        reads: &[LazyRead],
+        shadowed: &FxHashSet<String>,
+    ) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for r in reads.iter().filter(|r| self.reads_from_here(r, shadowed)) {
+            if !names.contains(&r.name) {
+                names.push(r.name.clone());
+            }
+        }
+        self.capture_free_names(names)
+    }
+
+    /// Whether the lazily evaluated scope that makes the read `read` looks the name up in the
+    /// scopes around this one ([`Self::capture_lazy_reads`]).
+    fn reads_from_here(&self, read: &LazyRead, shadowed: &FxHashSet<String>) -> bool {
+        let class_binds = || {
+            let class = self.private_class.as_deref().unwrap_or_default();
+            let name = mangling::mangle(class, &read.name);
+            let scope = &self.scope;
+            scope.globals.contains(&*name)
+                || scope.locals.contains(&*name) && !scope.nonlocals.contains(&*name)
+        };
+        !shadowed.contains(&read.name) && !(read.in_scope && self.is_class_body && class_binds())
     }
 
     fn lower_class_def(&mut self, cls: &'a ast::StmtClassDef) {
@@ -1982,7 +2037,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.module
             .mark_undecorated(child_id, Span::from(cls.name.range), span);
 
-        let mut captured_names = self.collect_child_captures(child_id);
+        let shadowed = type_param_names(cls.type_params.as_deref());
+        let mut captured_names = self.collect_child_captures(child_id, &shadowed);
         captured_names.extend(self.capture_type_param_reads(cls.type_params.as_deref()));
         let mut captured = self.read_captured_vars(&captured_names, span);
         let first_base = captured.len();
@@ -2058,9 +2114,16 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     }
 
     /// [`Self::capture_free_names`] of the child's free variables (those it forwards to its own
-    /// nested scopes included).
-    fn collect_child_captures(&mut self, child_id: FunctionId) -> Vec<String> {
-        let names = self.module.free_names[child_id.0 as usize].clone();
+    /// nested scopes included), but those its PEP 695 type parameters `shadowed` bind.
+    fn collect_child_captures(
+        &mut self,
+        child_id: FunctionId,
+        shadowed: &FxHashSet<String>,
+    ) -> Vec<String> {
+        let names = (self.module.free_names[child_id.0 as usize].iter())
+            .filter(|n| !shadowed.contains(*n))
+            .cloned()
+            .collect();
         self.capture_free_names(names)
     }
 
@@ -3484,7 +3547,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     private_class: self.private_class.clone(),
                     body: FunctionBody::Expr(&lam.body),
                 });
-                let captured_names = self.collect_child_captures(child_id);
+                let captured_names = self.collect_child_captures(child_id, &FxHashSet::default());
                 let mut captured = self.read_captured_vars(&captured_names, span);
                 captured.extend(retained);
                 let dst = self.fresh_var(None);
@@ -3525,7 +3588,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     private_class: self.private_class.clone(),
                     body: FunctionBody::GenExpr(ge),
                 });
-                let captured_names = self.collect_child_captures(child_id);
+                let captured_names = self.collect_child_captures(child_id, &FxHashSet::default());
                 let captured = self.read_captured_vars(&captured_names, span);
                 let dst = self.fresh_var(None);
                 self.emit(
@@ -3969,7 +4032,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     kind,
                 },
             });
-            let captured_names = self.collect_child_captures(child_id);
+            let captured_names = self.collect_child_captures(child_id, &FxHashSet::default());
             let mut args = vec![outer_iter];
             args.extend(self.read_captured_vars(&captured_names, span));
             let dst = self.fresh_var(None);
@@ -4970,30 +5033,106 @@ fn function_annotations<'e>(
         .collect()
 }
 
-/// The names an expression loads, also inside the scopes nested in it: what a lazily evaluated
-/// scope built from it (an `__annotate__` function, a type parameter's bound, a type alias's
-/// value) reads from the frame it is defined in.
-fn names_loaded(exprs: &[&Expr]) -> Vec<String> {
+/// A name a lazily evaluated scope built from expressions (an `__annotate__` function, a type
+/// parameter's bound, a type alias's value) reads from the scopes around it.
+struct LazyRead {
+    name: String,
+    /// Read by that scope itself, which in a class body sees the class's names, and not only by
+    /// the lambdas and comprehensions nested in it, which do not.
+    in_scope: bool,
+    /// Its first read.
+    span: Span,
+}
+
+/// The [`LazyRead`]s of `exprs`, in the order first read: a name a lambda's parameters or a
+/// comprehension's targets bind is that scope's own where it is bound.
+fn lazy_reads(exprs: &[&Expr]) -> Vec<LazyRead> {
     use heki_ast::raw_ast::visitor::{self, Visitor};
 
-    struct Loads(Vec<String>);
-    impl<'e> Visitor<'e> for Loads {
-        fn visit_expr(&mut self, expr: &'e Expr) {
-            if let Expr::Name(n) = expr
-                && n.ctx == ast::ExprContext::Load
-                && !self.0.iter().any(|seen| seen == n.id.as_str())
-            {
-                self.0.push(n.id.to_string());
+    #[derive(Default)]
+    struct Reads {
+        /// The names the lambdas and comprehensions around the current expression bind.
+        bound: Vec<FxHashSet<String>>,
+        out: Vec<LazyRead>,
+    }
+    impl Reads {
+        fn generators(&mut self, generators: &[ast::Comprehension], elts: &[&Expr]) {
+            let (first, rest) = (generators.split_first()).expect("a comprehension has a `for`");
+            // The outermost iterable runs in the scope around the comprehension.
+            self.visit_expr(&first.iter);
+            self.bound.push(FxHashSet::default());
+            for (i, g) in std::iter::once(first).chain(rest).enumerate() {
+                if i > 0 {
+                    self.visit_expr(&g.iter);
+                }
+                let mut names = FxHashSet::default();
+                collect_target_names(&g.target, &mut names);
+                self.bound.last_mut().expect("pushed above").extend(names);
+                for cond in &g.ifs {
+                    self.visit_expr(cond);
+                }
             }
-            visitor::walk_expr(self, expr);
+            for e in elts {
+                self.visit_expr(e);
+            }
+            self.bound.pop();
+        }
+    }
+    impl<'e> Visitor<'e> for Reads {
+        fn visit_expr(&mut self, expr: &'e Expr) {
+            match expr {
+                Expr::Name(n) if n.ctx == ast::ExprContext::Load => {
+                    let name = n.id.as_str();
+                    let in_scope = self.bound.is_empty();
+                    if !self.bound.iter().any(|b| b.contains(name))
+                        && !(self.out.iter()).any(|r| r.name == name && r.in_scope == in_scope)
+                    {
+                        self.out.push(LazyRead {
+                            name: name.to_string(),
+                            in_scope,
+                            span: Span::from(n.range),
+                        });
+                    }
+                }
+                Expr::Lambda(lam) => {
+                    let mut params = FxHashSet::default();
+                    if let Some(p) = &lam.parameters {
+                        parameter_defaults(p).for_each(|d| self.visit_expr(d));
+                        collect_params_into(p, &mut params);
+                    }
+                    self.bound.push(params);
+                    self.visit_expr(&lam.body);
+                    self.bound.pop();
+                }
+                Expr::ListComp(c) => self.generators(&c.generators, &[&c.elt]),
+                Expr::SetComp(c) => self.generators(&c.generators, &[&c.elt]),
+                Expr::Generator(c) => self.generators(&c.generators, &[&c.elt]),
+                Expr::DictComp(c) => {
+                    let elts: Vec<&Expr> =
+                        c.key.as_deref().into_iter().chain([&*c.value]).collect();
+                    self.generators(&c.generators, &elts)
+                }
+                _ => visitor::walk_expr(self, expr),
+            }
         }
     }
 
-    let mut loads = Loads(Vec::new());
+    let mut reads = Reads::default();
     for e in exprs {
-        loads.visit_expr(e);
+        reads.visit_expr(e);
     }
-    loads.0
+    reads.out
+}
+
+/// The names the PEP 695 type parameters `params` declare.
+fn type_param_names(params: Option<&ast::TypeParams>) -> FxHashSet<String> {
+    (params.into_iter().flat_map(|tp| &tp.type_params))
+        .map(|p| match p {
+            ast::TypeParam::TypeVar(tv) => tv.name.to_string(),
+            ast::TypeParam::ParamSpec(ps) => ps.name.to_string(),
+            ast::TypeParam::TypeVarTuple(tvt) => tvt.name.to_string(),
+        })
+        .collect()
 }
 
 /// The [`Mark`] of the decorator or `pytestmark` element `expr`.
@@ -5022,6 +5161,11 @@ fn collect_suite_bindings(stmts: &[Stmt], out: &mut ScopeBindings) {
                 }
                 for default in parameter_defaults(&f.parameters) {
                     collect_expr_bindings(default, out);
+                }
+                if out.eager_annotations {
+                    for a in function_annotations(&f.parameters, f.returns.as_deref()) {
+                        collect_expr_bindings(a, out);
+                    }
                 }
                 out.locals.insert(f.name.to_string());
             }
@@ -5056,6 +5200,9 @@ fn collect_suite_bindings(stmts: &[Stmt], out: &mut ScopeBindings) {
                 }
                 if let Some(v) = &aa.value {
                     collect_expr_bindings(v, out);
+                }
+                if out.eager_annotations {
+                    collect_expr_bindings(&aa.annotation, out);
                 }
             }
             Stmt::Delete(d) => {
