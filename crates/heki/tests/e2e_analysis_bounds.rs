@@ -2096,6 +2096,73 @@ fn origins_through_calls_returning_their_argument_pass_the_budget() {
     assert_eq!(certainties, vec!["heuristic"]);
 }
 
+/// A function binding one of `n` imported project functions in each branch, then a chain of `n`
+/// displays, each holding the one before, handed to a call: the walk from each import to the
+/// uses taking it follows the whole chain, so past the budget of `summary::reference_sites` the
+/// function lists no reference site and its module's references are open. `gen` holds a task
+/// scope, and nothing refers to it. `lint` is the project's `[tool.heki.lint]` and what follows.
+fn references_past_their_budget(n: usize, name: &str, lint: &str) -> Project {
+    let funcs: Vec<String> = (0..n)
+        .map(|i| format!("def f{i}():\n    return {i}\n"))
+        .collect();
+    let mut lines: Vec<String> = [
+        "import asyncio",
+        "",
+        "",
+        "async def gen():",
+        "    async with asyncio.timeout(1):",
+        "        yield 1",
+        "",
+        "",
+        "def register(f):",
+        "    return f",
+        "",
+        "",
+        "def build(c):",
+    ]
+    .map(str::to_owned)
+    .into();
+    for i in 0..n {
+        let keyword = if i == 0 { "if" } else { "elif" };
+        lines.push(format!("    {keyword} c == {i}:"));
+        lines.push(format!("        from pkg.funcs import f{i} as x"));
+    }
+    lines.extend(["    else:", "        return None", "    y0 = [x]"].map(str::to_owned));
+    lines.extend((1..n).map(|i| format!("    y{i} = [y{}]", i - 1)));
+    lines.push(format!("    return register(y{})", n - 1));
+    let p = Project::new(&format!("bounds_reference_budget_{name}_{n}"));
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\n{lint}"),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/funcs.py", &funcs.join("\n\n"))
+    .write("pkg/m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Past its budget a function's references hand nothing on: a call-owners contract counting
+/// them reports none from it, and does within the budget.
+#[test]
+fn a_function_past_its_reference_budget_lists_no_reference_site() {
+    let lint = "select = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"funcs\"\n\
+                targets = [\"pkg.funcs.f*\"]\nallowed-callers = [\"pkg.funcs.f0\"]\n\
+                references = \"calls\"\n";
+    let shape = |n| references_past_their_budget(n, "calls", lint);
+    let n = 400;
+    let found = check_past_budgets(n, &["summary::reference_sites"], shape);
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "MUT204"),
+        "{found:#?}"
+    );
+    let small = check(&shape(n / SCALE));
+    let handed: Vec<&Value> = small
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT204")
+        .collect();
+    assert_eq!(handed.len(), 1, "{small:#?}");
+}
+
 /// One returned call handed the last 256 of a long chain of item reads (`z2000 = z1999[0]`) as
 /// the arguments of its 256 parameters: each argument walks the chain, so past the budget of
 /// walked values proportional to the source what the function returns is unknown, and nothing
