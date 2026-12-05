@@ -786,6 +786,9 @@ impl RuleRecord {
     }
 }
 
+/// The line under the `heki rule --all` table: what each word of its third column means.
+const ACTIVATION_LEGEND: &str = "on: runs by default. off: a heuristic rule, runs with `--heuristic`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it. preview: runs with `--preview`.";
+
 /// When a rule runs with no configuration, as `heki rule --all` lists it: `off` for a heuristic
 /// rule that would be on once exact.
 fn activation_word(rule: &RuleMeta) -> &'static str {
@@ -952,6 +955,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                             r.summary
                         );
                     }
+                    println!("\n{ACTIVATION_LEGEND}");
                 }
                 return Ok(ExitCode::SUCCESS);
             };
