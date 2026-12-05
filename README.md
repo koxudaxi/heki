@@ -69,9 +69,17 @@ reports `MUT114`.
 
 ## Why heki
 
-Every Python project has unwritten rules that have nothing to do with its logic, and linters and type checkers cannot catch some of them. I am embarrassed to say that bugs with locks, `async` code, and threads have caused outages in production projects I have worked on. To avoid making the same mistakes again, I watched for them as I wrote code, checked for them in every review, and maintained a lot of AST-based scripts and unit tests.
+Every Python project has unwritten rules that have nothing to do with its logic, and linters and
+type checkers cannot catch some of them. I am embarrassed to say that bugs with locks, `async` code,
+and threads have caused outages in production projects I have worked on. To avoid making the same
+mistakes again, I watched for them as I wrote code, checked for them in every review, and maintained
+a lot of AST-based scripts and unit tests.
 
-Having AI write the code did not solve this. An AI reviewer can point out some of these bugs, but the review rounds still pile up, and these problems should be fixed before a commit in the first place. An LLM does not always follow rules written in natural language, and the more rules there are, the more context they take up. I built heki to catch these problems before a commit ([Why heki exists](https://heki.koxudaxi.dev/philosophy/#why-heki-exists)).
+Having AI write the code did not solve this. An AI reviewer can point out some of these bugs, but
+the review rounds still pile up, and these problems should be fixed before a commit in the first
+place. An LLM does not always follow rules written in natural language, and the more rules there
+are, the more context they take up. I built heki to catch these problems before a commit
+([Why heki exists](https://heki.koxudaxi.dev/philosophy/#why-heki-exists)).
 
 ## Contracts (optional)
 

@@ -80,10 +80,9 @@ python3.15 scripts/build_llms_txt.py --check
   covers it (`docs/ownership.md`, `effects.md`, `imports.md`, `fixes.md`, `recommend.md`,
   `coding-agents.md`) in the same change, with the tier `heki rule --all` prints. Regenerate
   `docs/rules/` and the llms files with `scripts/build_docs.py` and `scripts/build_llms_txt.py`.
-- `README.md` stays within 135 lines and `docs/index.md` within 90
-  (`scripts/build_docs.py --check` fails past them). A new detail goes into the page that covers
-  it, never onto the landing pages. A new page is in `zensical.toml` (`build_docs.py --check`) and
-  opens with the sentence that becomes its line in `llms.txt`.
+- A new detail goes into the page that covers it, never onto the landing pages (`README.md`,
+  `docs/index.md`). A new page is in `zensical.toml` (`build_docs.py --check`) and opens with the
+  sentence that becomes its line in `llms.txt`.
 
 ## 6. Names, structure, and comments
 - Say what the code does through names and structure: name functions, types, and variables

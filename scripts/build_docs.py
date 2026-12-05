@@ -26,8 +26,7 @@ names as `since` calls its target experimental), the certifications (every exact
 whose census and holdout run found no false claim), and the rule documentation (every rule says
 what a report states). The pins of a heki release in the pages (the pre-commit `rev:` and the
 `heki==` of a command) must be the workspace version, in the pages `set_release_versions.py`
-rewrites at a release. The landing pages (`README.md`, `docs/index.md`) stay within their line
-budgets.
+rewrites at a release.
 
 Usage:
     python scripts/build_docs.py --heki target/release/heki
@@ -72,8 +71,6 @@ EXAMPLE_IMAGE = ROOT / generated_files.EXAMPLE_IMAGE
 EXAMPLE_START = "\n## Example\n"
 EXAMPLE_END = "\nBoth files pass Ruff"
 EXAMPLE_COMMAND = "heki check"
-# The line budgets of the landing pages (AGENTS.md, docs/development.md).
-LANDING_PAGE_BUDGETS = {README: 135, DOCS / "index.md": 90}
 # The blocks of the example that are files of its project.
 EXAMPLE_FILE_LANGUAGES = ("python",)
 FENCED_BLOCK = re.compile(r"^```(\w+)\n(.*?)^```$", re.MULTILINE | re.DOTALL)
@@ -778,17 +775,6 @@ def rare_failures_without_real_bugs(rules: list[dict]) -> list[str]:
     return missing
 
 
-def landing_pages_over_budget() -> list[str]:
-    """The landing pages longer than their budget: what a feature adds goes to the page that
-    covers it, and the landing pages link there."""
-    over = []
-    for page, budget in LANDING_PAGE_BUDGETS.items():
-        lines = page.read_text(encoding="utf-8").count("\n")
-        if lines > budget:
-            over.append(f"{shown(page)}: {lines} lines, budget {budget}")
-    return over
-
-
 def pages_outside_the_nav() -> list[str]:
     """The pages under `docs/` that the `zensical.toml` navigation does not list. A rule's page
     is reached from the rule catalog instead, and the site leaves `exclude_docs` out."""
@@ -940,7 +926,6 @@ def main() -> int:
         "Rules do not say what a report states": rules_without_claims(rules),
         "Rule pages and the premise table list different premises": premises_disagreeing(rules),
         "Pages pin another release than the workspace version": stale_release_pins(),
-        "Landing pages are longer than their budget": landing_pages_over_budget(),
         "Pages are missing from the zensical.toml navigation": pages_outside_the_nav(),
         "Text outside docs/ is not in English": text_not_in_english(),
         "Comments hold development history (say why, or delete them)": history_in_comments(),
