@@ -1334,7 +1334,7 @@ const REC_HANDLER: &str = "from pkg.rec_walk import descend\n\n\ndef visit(node)
 const REC_STATUS_CODES: &str = "FAILED = 4\n";
 const REC_STATUS_CODES_TEXT: &str = "FAILED = \"4\"\n";
 const REC_STATUS_CODES_REBOUND: &str = "FAILED = 4\nFAILED = 5\n";
-const REC_STATUS: &str = "import sys\n\nfrom pkg.rec_status_codes import FAILED\n\n\ndef visit(node):\n    return sum(visit(child) for child in node)\n\n\ndef main(node):\n    try:\n        visit(node)\n        return 0\n    except Exception as error:\n        print(error, file=sys.stderr)\n        return FAILED\n";
+const REC_STATUS: &str = "import sys\n\nfrom pkg.rec_status_codes import FAILED\n\n\ndef visit(node):\n    return sum(visit(child) for child in node)\n\n\ndef main(node):\n    try:\n        visit(node)\n        return 0\n    except Exception:\n        print(\"cannot visit the tree\", file=sys.stderr)\n        return FAILED\n";
 const REC_WALK: &str = "def descend(node):\n    return len(node)\n";
 const REC_WALK_BACK: &str = "from pkg import rec_handler\n\n\ndef descend(node):\n    return sum(rec_handler.visit(child) for child in node)\n";
 // A function of another module handed to a thread and to `filter` (`EFF115`): it changes between

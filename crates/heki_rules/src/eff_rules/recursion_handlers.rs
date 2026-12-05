@@ -18,7 +18,9 @@
 //!
 //! A clause that reports the error (to `stderr`, through `logging` with the exception, or
 //! `traceback`) and returns an exit status (an integer constant on every `return`) is a CLI
-//! boundary: the claim holds there, and the code is deliberate.
+//! boundary: the claim holds there, and the code is deliberate. A clause that hands the exception
+//! it binds on, on every path ([`HandedOn`]), is not reported: the error reaches the caller or a
+//! record of failures, so a recursion too deep shows as a failure.
 
 use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
@@ -30,7 +32,7 @@ use heki_effect::{
 };
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{
-    BlockId, BuiltinKind, CaughtTypes, Inst, InstKind, IrFunction, Terminator, VarId,
+    BlockId, BuiltinKind, CaughtTypes, ConstLiteral, Inst, InstKind, IrFunction, Terminator, VarId,
     is_builtin_name,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -183,7 +185,18 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
             else {
                 continue;
             };
-            if is_cli_boundary(f, &shape, &tcx, &types, &body, clause.caught) {
+            let handed_on = HandedOn {
+                f,
+                shape: &shape,
+                tcx: &tcx,
+                types: &types,
+                caught: clause.caught,
+            };
+            if matches!(
+                handed_on.on_every_path(&budget, clause.body, &body),
+                Answer::Known(true)
+            ) || is_cli_boundary(f, &shape, &tcx, &types, &body, clause.caught)
+            {
                 continue;
             }
             let chain = match witness.cycle {
@@ -904,6 +917,214 @@ fn reports_error(
             .iter()
             .chain(kwargs.iter().map(|(_, v)| v))
             .any(|v| from_caught(*v))
+}
+
+/// Builtins whose result carries the value they are given (its text, its type, one of its
+/// attributes) without handing it on.
+const CARRIERS: &[&str] = &[
+    "builtins.str",
+    "builtins.repr",
+    "builtins.ascii",
+    "builtins.format",
+    "builtins.type",
+    "builtins.getattr",
+    "builtins.vars",
+];
+
+/// Builtins that only test the value they are given: their result does not carry it.
+const TESTS: &[&str] = &[
+    "builtins.isinstance",
+    "builtins.issubclass",
+    "builtins.hasattr",
+    "builtins.callable",
+    "builtins.id",
+    "builtins.hash",
+    "builtins.bool",
+    "builtins.len",
+];
+
+/// The exception an `except` clause binds (`caught`), and whether its body hands it on.
+///
+/// A value carries the exception when it is the exception or is built from it: copied (`err =
+/// exc`, a merge of such values), formatted (`f"{exc}"`, `"%s" % exc`, `str(exc)`,
+/// `"{}".format(exc)`, `type(exc).__name__`), an attribute or item of it (`exc.args[0]`), a
+/// container or closure holding it, an item iterated from it, or the result of a method called
+/// on it. The body hands the exception on where it passes such a value to any other call (a
+/// function of the project or not, `print`, a logger at any level, `list.append`), stores it in
+/// an attribute, an item, a global or a nonlocal name, yields it, or returns it. Binding it to a
+/// local name (`_ = exc`), deleting the name, or calling a method of the exception itself
+/// (`exc.add_note(...)`) hands nothing on: what is not read after the clause is lost. Only the
+/// bound exception counts: a clause printing the traceback without binding it is judged as a
+/// CLI boundary ([`is_cli_boundary`]). A call is
+/// taken to keep what it is given, as heki cannot tell what a call does with it: a log at a low
+/// level still records the error, and the level is the program's choice.
+struct HandedOn<'a, 'f> {
+    f: &'f IrFunction,
+    shape: &'a FnShape<'f>,
+    tcx: &'a TypeCtx<'a>,
+    types: &'a FxHashMap<VarId, Val>,
+    caught: Option<VarId>,
+}
+
+impl HandedOn<'_, '_> {
+    /// Whether every path through the clause body (`body`, entered at `start`, every path of
+    /// which completes normally) hands the exception on before it leaves the body or returns.
+    /// `Open` when a walk spends the function's budget.
+    fn on_every_path(&self, budget: &Budget, start: BlockId, body: &[BlockId]) -> Answer<bool> {
+        let inside: FxHashSet<BlockId> = body.iter().copied().collect();
+        // In a module body, or under `global` or `nonlocal`, the clause binds its name by a store
+        // of the exception under that name.
+        let binding = self.caught.and_then(|v| self.f.var_name(v));
+        self.carrying_values(budget, body).and_then(|carried| {
+            let hands_on = |b: BlockId| {
+                let block = self.f.block(b);
+                block
+                    .insts
+                    .iter()
+                    .any(|inst| self.hands_on(&inst.kind, &carried, binding))
+                    || matches!(block.terminator, Terminator::Return(Some(v)) if carried.contains(&v))
+            };
+            let dropped = reach(
+                budget,
+                [start],
+                |b, next| next.extend(self.f.block(b).terminator.successors()),
+                |b| {
+                    if !inside.contains(&b) {
+                        // The path left the clause body without handing the exception on.
+                        return Visit::Stop(());
+                    }
+                    if hands_on(b) {
+                        return Visit::Prune;
+                    }
+                    match self.f.block(b).terminator {
+                        Terminator::Return(_) => Visit::Stop(()),
+                        _ => Visit::Expand,
+                    }
+                },
+            );
+            dropped.map(|path| path.is_none())
+        })
+    }
+
+    /// The values of `body` that carry the exception.
+    fn carrying_values(&self, budget: &Budget, body: &[BlockId]) -> Answer<FxHashSet<VarId>> {
+        let mut carried_by: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
+        for b in body {
+            let block = self.f.block(*b);
+            for phi in &block.phis {
+                for (_, v) in &phi.incoming {
+                    carried_by.entry(*v).or_default().push(phi.dst);
+                }
+            }
+            for inst in &block.insts {
+                if let Some(dst) = inst.kind.dst() {
+                    for v in self.carried_operands(&inst.kind) {
+                        carried_by.entry(v).or_default().push(dst);
+                    }
+                }
+            }
+        }
+        let mut carried = FxHashSet::default();
+        let walk = reach(
+            budget,
+            self.caught,
+            |v, next| next.extend(carried_by.get(&v).into_iter().flatten()),
+            |v| {
+                carried.insert(v);
+                Visit::<()>::Expand
+            },
+        );
+        walk.map(|_| carried)
+    }
+
+    /// The operands of `kind` whose value its result carries.
+    fn carried_operands(&self, kind: &InstKind) -> Vec<VarId> {
+        match kind {
+            InstKind::Copy { .. }
+            | InstKind::BinOp { .. }
+            | InstKind::Convert { .. }
+            | InstKind::Format { .. }
+            | InstKind::BuildString { .. }
+            | InstKind::AttrLoad { .. }
+            | InstKind::SubscriptLoad { .. }
+            | InstKind::AllocBuiltin { .. }
+            | InstKind::DictLiteral { .. }
+            | InstKind::MakeClosure { .. }
+            | InstKind::MakeGenExpr { .. }
+            | InstKind::MakeIter { .. }
+            | InstKind::IterNext { .. } => kind.operands(),
+            InstKind::MethodCall {
+                recv, args, kwargs, ..
+            } if self.formats(*recv) => std::iter::once(*recv)
+                .chain(args.iter().copied())
+                .chain(kwargs.iter().map(|(_, v)| *v))
+                .collect(),
+            InstKind::MethodCall { recv, .. } => vec![*recv],
+            InstKind::Call { args, kwargs, .. }
+                if kind.comprehension_operands().is_some() || self.is_external(kind, CARRIERS) =>
+            {
+                args.iter()
+                    .copied()
+                    .chain(kwargs.iter().map(|(_, v)| *v))
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the instruction `kind` hands on a value of `carried` ([`HandedOn`]).
+    /// `binding` is the name the clause binds the exception to: Python deletes it at the end of
+    /// the clause, so a store under that name (a global in a module body, or a name declared
+    /// `global` or `nonlocal`) hands nothing on.
+    fn hands_on(&self, kind: &InstKind, carried: &FxHashSet<VarId>, binding: Option<&str>) -> bool {
+        let given = |v: &VarId| carried.contains(v);
+        match kind {
+            InstKind::Call { args, kwargs, .. } => {
+                !self.only_reads(kind)
+                    && (args.iter().any(given) || kwargs.iter().any(|(_, v)| given(v)))
+            }
+            InstKind::MethodCall {
+                recv, args, kwargs, ..
+            } => {
+                !self.formats(*recv)
+                    && !given(recv)
+                    && (args.iter().any(given) || kwargs.iter().any(|(_, v)| given(v)))
+            }
+            InstKind::AttrStore { value, .. }
+            | InstKind::SubscriptStore { value, .. }
+            | InstKind::YieldFrom { value, .. } => given(value),
+            InstKind::StoreGlobal { name, value } | InstKind::StoreDeref { name, value } => {
+                given(value) && Some(name.as_str()) != binding
+            }
+            InstKind::Yield { value, .. } => value.is_some_and(|v| given(&v)),
+            _ => false,
+        }
+    }
+
+    /// Whether the call `kind` only reads what it is given: a builtin of [`CARRIERS`] or
+    /// [`TESTS`], or a comprehension (its function runs here and its result is a new value).
+    fn only_reads(&self, kind: &InstKind) -> bool {
+        kind.comprehension_operands().is_some()
+            || self.is_external(kind, CARRIERS)
+            || self.is_external(kind, TESTS)
+    }
+
+    fn is_external(&self, kind: &InstKind, symbols: &[&str]) -> bool {
+        matches!(resolve_inst(self.tcx, self.types, kind),
+            Callee::External(symbol) if symbols.contains(&symbol.as_str()))
+    }
+
+    /// Whether a method called on `recv` formats its arguments into a new string: `recv` is a
+    /// string literal (`"{}: {}".format(name, exc)`, `", ".join(parts)`).
+    fn formats(&self, recv: VarId) -> bool {
+        matches!(
+            self.shape.inst(self.shape.copy_root(recv)).map(|i| &i.kind),
+            Some(InstKind::Const {
+                literal: ConstLiteral::Str(_),
+                ..
+            })
+        )
+    }
 }
 
 /// A clause to report: the clause, the call in its `try` body running a call cycle, and the

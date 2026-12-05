@@ -7615,6 +7615,40 @@ fn many_try_statements_into_one_cycle_are_decided_once_each() {
     assert_eq!(found, n);
 }
 
+/// Two thousand `try` statements in one function, each calling into one recursion and handing
+/// the exception on through a chain of copies and formatting: the values carrying it and the
+/// paths through each clause are walked once per clause, within the function's budget.
+#[test]
+fn many_clauses_handing_the_exception_on_are_decided_once_each() {
+    let n = 2_000;
+    let found = recursion_handlers("bounds_many_clauses_handing_on", n, |n| {
+        let mut lines = vec![
+            "def rec(x):".to_owned(),
+            "    return rec(x)".to_owned(),
+            String::new(),
+            String::new(),
+            "def shape(x, failures):".to_owned(),
+        ];
+        for _ in 0..n {
+            lines.extend(
+                [
+                    "    try:",
+                    "        rec(x)",
+                    "    except Exception as exc:",
+                    "        err = exc",
+                    "        if x:",
+                    "            failures.append(f\"{type(err).__name__}: {err}\")",
+                    "        else:",
+                    "            failures.append(repr(err))",
+                ]
+                .map(str::to_owned),
+            );
+        }
+        lines.join("\n") + "\n"
+    });
+    assert_eq!(found, 0);
+}
+
 /// A ring of two thousand base classes, each with a subclass whose override of the method the
 /// base method calls on `self` goes on to the next base method, and a handler calling each base
 /// method on its subclass: every member is on the cycle only through the overrides, and the
