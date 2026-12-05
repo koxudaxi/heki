@@ -11,6 +11,7 @@ use crate::guards;
 use crate::guards::{given_at_call, returned_given};
 use crate::iterations;
 use crate::scc::tarjan_scc;
+use crate::task_scopes::{HoldsScope, TaskScopeFacts};
 use crate::witness;
 use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallHop, CallSite, CallTarget, CallTests,
@@ -237,11 +238,45 @@ pub(crate) fn propagate_with_budget(
                     s.unknown_calls = true;
                     // Past the pass limit nothing the cycle reads is established.
                     s.only_read_params = 0;
+                    s.holds_task_scope = HoldsScope::None;
                     store(index, &nodes[i], s);
                 }
             }
         }
     }
+}
+
+/// Whether a context-manager generator with the local `facts` holds a task scope across its
+/// yields: a yield its own catalog scope does not cover counts when, of one of the calls of
+/// project functions entered there, every site at that span runs every implementation it can
+/// (`CallSite::complete`) and each holds a scope at every yield. A least fixpoint over a cycle
+/// of managers entering each other: a scope must be made somewhere.
+fn holds_task_scope(
+    index: &ProjectIndex,
+    out: &[(PathBuf, usize)],
+    facts: &TaskScopeFacts,
+) -> HoldsScope {
+    if facts.needs.is_empty() {
+        return HoldsScope::of(facts.covered, facts.yields);
+    }
+    let mut by_span: FxHashMap<Span, Vec<&CallSite>> = FxHashMap::default();
+    for (path, i) in out {
+        let site = &index.files[path].call_sites[*i];
+        by_span.entry(site.span).or_default().push(site);
+    }
+    let holds_at = |span: &Span| {
+        let sites = by_span.get(span).map_or(&[][..], Vec::as_slice);
+        let mut callees = sites.iter().flat_map(|s| s.project_callees()).peekable();
+        callees.peek().is_some()
+            && sites.iter().all(|s| s.complete)
+            && callees.all(|bc| {
+                index
+                    .summary(&bc.callee)
+                    .is_some_and(|c| c.holds_task_scope == HoldsScope::Every)
+            })
+    };
+    let through_calls = facts.needs.iter().filter(|n| n.iter().any(holds_at));
+    HoldsScope::of(facts.covered + through_calls.count() as u32, facts.yields)
 }
 
 /// `func` is a propagation node, and `propagate_with_budget` keeps only the functions of indexed
@@ -585,6 +620,13 @@ fn recompute(
         in_scc,
         &mut s,
     );
+    if let Some(facts) = &local.task_scopes {
+        s.holds_task_scope = holds_task_scope(
+            index,
+            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
+            facts,
+        );
+    }
     // Tuple positions holding nothing shared tell a caller nothing when no exit returns a shared
     // value either.
     if s.returns_protected.is_none()

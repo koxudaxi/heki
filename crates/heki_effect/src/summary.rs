@@ -37,6 +37,7 @@ use crate::resolver::{
     self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, TypeCtx, Val,
     func_qualname, is_generator_function, is_overload, self_aliases,
 };
+use crate::task_scopes;
 use crate::types::{Args, Elem, Held, HeldKeywords, Ty};
 use crate::witness;
 use crate::{
@@ -391,6 +392,8 @@ fn extract_module(
             forwards_to,
             fresh_return,
             mut class_runs,
+            references_open,
+            wrapped_generators,
         } = Extractor::new(
             &shape,
             &key,
@@ -513,6 +516,12 @@ fn extract_module(
         }
         file.call_sites.extend(sites);
         file.reference_sites.extend(references);
+        if references_open {
+            file.opt_in_tables_mut().references_open = true;
+        }
+        if !wrapped_generators.is_empty() {
+            (file.opt_in_tables_mut().wrapped_generators).extend(wrapped_generators);
+        }
         if !external.is_empty() {
             file.external_accesses
                 .entry(key.clone())
@@ -926,6 +935,11 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     if into.cached_result != other.cached_result {
         into.cached_result = None;
     }
+    // The name is bound to either definition: a scope held across the yields of both only.
+    if into.task_scopes != other.task_scopes {
+        into.task_scopes = None;
+        into.holds_task_scope = task_scopes::HoldsScope::None;
+    }
     into.add_self_reads(&other);
     for (attr, classes) in other.self_attrs_held_by_constructions {
         (into
@@ -1228,6 +1242,10 @@ struct Extracted {
     flow: Option<FuncFlow>,
     /// [`FileSummary::reference_sites`].
     references: Vec<CallSite>,
+    /// [`Extractor::references_open`].
+    references_open: bool,
+    /// [`OptInTables::wrapped_generators`].
+    wrapped_generators: Vec<Span>,
     /// [`FileSummary::external_accesses`].
     external: Vec<ExternalAccess>,
     /// The [`CellAlias`] of the closure cells the function binds.
@@ -1506,6 +1524,12 @@ struct Extractor<'a> {
     builtin_methods: FxHashMap<(String, String, bool), bool>,
     /// [`Contracts::references`]: the references handing a target on are extracted.
     references: bool,
+    /// The walks of [`Self::reference_sites`] passed their budget: the function hands on
+    /// project functions heki does not list.
+    references_open: bool,
+    /// The spans of the reference sites handing a generator function to a call that makes it a
+    /// context manager ([`OptInTables::wrapped_generators`]).
+    wrapped_generators: Vec<Span>,
     /// `(call, argument)`: a callable a library API runs (`Self::handed_callable`), and the one
     /// each `functools.partial` object it is holds, by the call handing it over.
     handed: FxHashSet<(VarId, VarId)>,
@@ -2004,7 +2028,11 @@ impl<'a> Extractor<'a> {
             key_facts: OnceCell::new(),
             self_changes: Vec::new(),
             builtin_methods: FxHashMap::default(),
-            references: opt_in.suggestions || contracts.is_some_and(|c| c.references()),
+            references: opt_in.suggestions
+                || opt_in.task_scopes
+                || contracts.is_some_and(|c| c.references()),
+            references_open: false,
+            wrapped_generators: Vec::new(),
             handed: FxHashSet::default(),
             raised: FxHashSet::default(),
             external: Vec::new(),
@@ -4040,6 +4068,9 @@ impl<'a> Extractor<'a> {
         if self.opt_in.guarded {
             self.guarded_facts();
         }
+        if self.opt_in.task_scopes {
+            self.task_scope_facts();
+        }
         self.resolve_construction();
         if self.opt_in.only_read {
             self.only_read_facts();
@@ -4150,7 +4181,27 @@ impl<'a> Extractor<'a> {
             forwards_to,
             fresh_return,
             class_runs: self.class_runs,
+            references_open: self.references_open,
+            wrapped_generators: self.wrapped_generators,
         }
+    }
+
+    /// The task scopes a context-manager generator holds at its yields
+    /// ([`EffectSummary::task_scopes`]; [`EffectSummary::holds_task_scope`] before the calls of
+    /// project context managers are joined).
+    fn task_scope_facts(&mut self) {
+        if !crate::decorators::makes_context_manager(self.f, self.cx.module) {
+            return;
+        }
+        let sites: FxHashMap<Position, Span> = (self.project_calls.iter())
+            .map(|c| (c.at, self.sites[c.site].span))
+            .collect();
+        let held = task_scopes::ScopeHeld::of(self.cx, self.shape, &self.types, &self.live, |at| {
+            sites.get(&at).copied()
+        });
+        let facts = held.facts();
+        self.summary.holds_task_scope = task_scopes::HoldsScope::of(facts.covered, facts.yields);
+        self.summary.task_scopes = Some(Box::new(facts));
     }
 
     /// The functions calling the value `v` runs, when heki can tie it to functions: a project

@@ -65,6 +65,7 @@ pub mod resolver;
 mod scc;
 mod stub_types;
 mod summary;
+pub mod task_scopes;
 pub mod types;
 mod witness;
 
@@ -1723,6 +1724,16 @@ pub struct EffectSummary {
     /// only while the rule runs: [`OptInFacts::call_cycles`]; `None`: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_cycle: Option<CallCycle>,
+    /// Whether this context-manager generator holds a cancel scope of the running task at every
+    /// one of its yields, at some, or at none (`EFF119`; computed only while the rule runs:
+    /// [`OptInFacts::task_scopes`]). Propagated: a yield inside calls of project context
+    /// managers counts when every implementation they run holds one at every yield.
+    #[serde(default, skip_serializing_if = "task_scopes::HoldsScope::is_none")]
+    pub holds_task_scope: task_scopes::HoldsScope,
+    /// The local facts [`Self::holds_task_scope`] is joined from (a context-manager generator
+    /// only, [`task_scopes::ScopeHeld::facts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_scopes: Option<Box<task_scopes::TaskScopeFacts>>,
     /// A cache keeps the function's results, each a builtin container of one kind (`MUT114`'s
     /// exact claim; a local fact, never propagated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2406,6 +2417,12 @@ impl EffectSummary {
         out.param_inplace_sites.clear();
         out.retyped_param_changes = None;
         out.guarded = out.guarded.map(|g| Box::new(g.without_locations()));
+        if let Some(t) = &mut out.task_scopes {
+            t.needs
+                .iter_mut()
+                .flatten()
+                .for_each(|s| *s = Span { start: 0, end: 0 });
+        }
         for w in &mut out.capacity_waits {
             w.hop.span = Span { start: 0, end: 0 };
         }
@@ -3643,6 +3660,16 @@ pub struct OptInTables {
     /// ([`OptInFacts::class_owners`]). Read through [`FileSummary::class_owner_at`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_owners: Vec<ClassOwner>,
+    /// The spans of the module's reference sites ([`FileSummary::reference_sites`]) that hand a
+    /// generator function to a call making it a context manager
+    /// (`heki_kb::EcosystemEntry::wraps_generator`: `Depends(stream)`), in source order
+    /// ([`OptInFacts::task_scopes`]). Read through [`ProjectIndex::hand_ons`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrapped_generators: Vec<Span>,
+    /// A function's references passed the budget of their walks, so the module hands on project
+    /// functions its reference sites do not list ([`OptInFacts::task_scopes`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub references_open: bool,
 }
 
 /// A class whose `class` statement the module body runs ([`OptInTables::class_owners`]).
@@ -4184,6 +4211,10 @@ pub struct OptInFacts {
     /// The cancellation checkpoints awaits reach (`ExecEffectKind::Checkpoint`) and
     /// [`CallSite::shield`] (`EFF118`).
     pub checkpoints: bool,
+    /// [`EffectSummary::holds_task_scope`], and the references handing a project function on
+    /// ([`FileSummary::reference_sites`]) with the ones that hand a generator function to a call
+    /// making it a context manager ([`OptInTables::wrapped_generators`]) (`EFF119`).
+    pub task_scopes: bool,
     /// [`OptInTables::fresh_returns`].
     pub fresh_returns: bool,
     /// [`OptInTables::imports`].
@@ -4222,6 +4253,7 @@ impl OptInFacts {
         unawaited_handoffs: true,
         guarded: true,
         checkpoints: true,
+        task_scopes: true,
         fresh_returns: true,
         imports: true,
         only_read: true,
@@ -4518,6 +4550,12 @@ impl ProjectIndex {
                         && (self.summary(&by.helper.callee))
                             .is_some_and(|h| !h.decorator_may_replace)
                 }))
+    }
+
+    /// The references handing project functions on, by function: one pass over the index, read
+    /// per function with [`task_scopes::HandedOn::of`] ([`OptInFacts::task_scopes`]).
+    pub fn hand_ons(&self) -> task_scopes::HandedOn<'_> {
+        task_scopes::HandedOn::of_index(self)
     }
 
     /// The final `MUT119` fact of `func` ([`fresh::FreshReturns::resolved`]), if it has one.
