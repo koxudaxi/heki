@@ -13628,6 +13628,17 @@ pub fn func_qualname(f: &IrFunction) -> &str {
     }
 }
 
+/// A bound method a variable holds ([`TypeCtx::held_method`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldMethod {
+    /// The receiver the method is bound to.
+    pub recv: VarId,
+    /// The method's name.
+    pub name: String,
+    /// Whether `getattr` gives a default where the receiver lacks the method.
+    pub default: bool,
+}
+
 /// `(dst, obj)` of an instruction loading the namespace of `obj`, the dict of its attributes:
 /// `obj.__dict__`, or `vars(obj)`, which returns it (`val` gives what the called name holds: the
 /// builtin itself, not a name shadowing it).
@@ -15608,12 +15619,29 @@ impl<'a> TypeCtx<'a> {
     /// ([`Self::resolve_method`], [`Self::resolve_call`], [`Self::resolve_attr_load`]) judged as
     /// [`Self::method_targets_complete`], [`Self::call_targets_complete`], and
     /// [`Self::getter_targets_complete`] judge it. Any other instruction runs no target.
+    ///
+    /// A call of a bound method a variable holds ([`Self::held_method`] in the function of
+    /// `shape`, whose variables have the inferred values `types`) is judged as the call of the
+    /// method on its receiver ([`Self::held_targets_complete`]).
     pub fn inst_targets_complete<'v>(
         &self,
         kind: &InstKind,
+        (shape, types): (&FnShape<'_>, &FxHashMap<VarId, Val>),
         val: impl Fn(VarId) -> Option<&'v Val>,
     ) -> bool {
         match kind {
+            // `m = obj.method; m(...)` runs what `obj.method(...)` runs: the variable is bound
+            // once, so neither the receiver nor the method can change before the call.
+            InstKind::Call {
+                callee_var: Some(held),
+                ..
+            } if val(*held).is_none()
+                && let Some(method) = self.held_method(*held, shape, types, &val) =>
+            {
+                let recv = val(method.recv);
+                let callee = self.resolve_method(recv, &method.name);
+                self.held_targets_complete(&method, recv, &callee)
+            }
             InstKind::MethodCall { recv, method, .. } => {
                 let recv = val(*recv);
                 let callee = self.resolve_method(recv, method);
@@ -15647,6 +15675,80 @@ impl<'a> TypeCtx<'a> {
             }
             _ => false,
         }
+    }
+
+    /// The bound method the variable `var` of the function of `shape` holds, through copies
+    /// (`types` the inferred values, `val` what each variable holds where it is read): its one
+    /// binding is an attribute load that runs no property getter (`m = obj.method`) or
+    /// `getattr(obj, "method"[, default])` with a constant name. A variable bound on several
+    /// paths has a phi as its binding and holds none. A namespace (`ns = vars(obj)`) is no
+    /// callable: calling it raises `TypeError`.
+    pub fn held_method<'v>(
+        &self,
+        var: VarId,
+        shape: &FnShape<'_>,
+        types: &FxHashMap<VarId, Val>,
+        val: &dyn Fn(VarId) -> Option<&'v Val>,
+    ) -> Option<HeldMethod> {
+        let kind = &shape.inst(shape.copy_root(var))?.kind;
+        match kind {
+            InstKind::AttrLoad { obj, attr, .. } => {
+                let getter = self.resolve_attr_load(val(*obj), attr).is_some();
+                (!getter).then(|| HeldMethod {
+                    recv: *obj,
+                    name: attr.clone(),
+                    default: false,
+                })
+            }
+            InstKind::Call {
+                callee_var: Some(f),
+                args,
+                star_from: None,
+                ..
+            } if matches!(val(*f), Some(Val::Ref(s)) if s == "builtins.getattr")
+                && (2..=3).contains(&args.len()) =>
+            {
+                Some(HeldMethod {
+                    recv: args[0],
+                    name: self.str_constant_in(shape, args[1], types)?,
+                    default: args.len() == 3,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolve calling the variable `callee_var` of the function of `shape` (`f(...)`, none for a
+    /// name no value holds), `types` the inferred values and `val` what each variable holds
+    /// there: a bound method it holds ([`Self::held_method`]) calls the method on its receiver,
+    /// as [`Self::inst_targets_complete`] judges it, and any other value is resolved by what it
+    /// holds ([`Self::resolve_call`]).
+    pub fn resolve_held_call<'v>(
+        &self,
+        callee_var: Option<VarId>,
+        (shape, types): (&FnShape<'_>, &FxHashMap<VarId, Val>),
+        val: impl Fn(VarId) -> Option<&'v Val>,
+    ) -> Callee {
+        let value = callee_var.and_then(&val);
+        let held = (callee_var.filter(|_| value.is_none()))
+            .and_then(|v| self.held_method(v, shape, types, &val));
+        match held {
+            Some(method) => self.resolve_method(val(method.recv), &method.name),
+            None => self.resolve_call(value),
+        }
+    }
+
+    /// Whether `callee`, what calling the bound method `method` resolves to, is every
+    /// implementation that call can run: as for the call of the method on its receiver `recv`
+    /// ([`Self::method_targets_complete`]), unless `getattr` gives a default where the object
+    /// lacks the method.
+    pub fn held_targets_complete(
+        &self,
+        method: &HeldMethod,
+        recv: Option<&Val>,
+        callee: &Callee,
+    ) -> bool {
+        !method.default && self.method_targets_complete(recv, &method.name, callee)
     }
 
     /// Whether calling the name `fqn` runs only what [`Self::call_targets`] resolves it to: the

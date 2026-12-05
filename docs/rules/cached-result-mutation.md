@@ -65,7 +65,8 @@ set that a cached function returned:
     (the value a call finding its key kept returns was stored by an earlier call or by other code,
     so no construction establishes its kind).
 - the changed object is the result of a direct call of that one function on every path to the
-  line, through assignments, with no copy.
+  line, through assignments, with no copy. A call through a name bound once to a bound method
+  (`translate = self.parts`, then `translate(v)`) is the call of the method on its receiver.
 - that function is every implementation the call can run: the receiver is not typed by a
   protocol, no base class heki knows nothing of may define the method, every member of a union
   resolves, and the project binds no name the call goes through to another object.

@@ -7784,19 +7784,16 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// The receiver and method name of the bound method behind `var` (through copies): an
-    /// attribute load that runs no property getter (`m = obj.method`), or `getattr(obj, "method"[,
-    /// default])` with a constant name.
+    /// The receiver and method name of the bound method behind `var` ([`TypeCtx::held_method`]).
+    ///
+    /// [`TypeCtx::held_method`]: crate::TypeCtx::held_method
     fn bound_method(&self, var: VarId) -> Option<(VarId, String)> {
-        let kind = &self.defs.get(&self.shape.copy_root(var))?.kind;
-        let (_, obj, attr) = self.attr_load(kind)?;
-        match kind {
-            InstKind::AttrLoad { .. } => {
-                let getter = self.cx.resolve_attr_load(self.val(obj), &attr).is_some();
-                (!getter).then_some((obj, attr))
-            }
-            _ => Some((obj, attr)),
-        }
+        self.held_callable(var).map(|m| (m.recv, m.name))
+    }
+
+    /// [`crate::TypeCtx::held_method`] in the function.
+    fn held_callable(&self, var: VarId) -> Option<resolver::HeldMethod> {
+        (self.cx).held_method(var, self.shape, &self.types, &|v| self.val(v))
     }
 
     /// What calling `var` calls, and the receiver a bound method binds (`obj.method`, a
@@ -7827,21 +7824,11 @@ impl<'a> Extractor<'a> {
     }
 
     /// Whether `callee`, what [`Self::callable_callee`] resolves calling `var` to, is every
-    /// implementation that call can run ([`crate::TypeCtx::method_targets_complete`] for a
-    /// bound method that `getattr` gives with no default, [`crate::TypeCtx::call_targets_complete`]
-    /// otherwise).
+    /// implementation that call can run ([`crate::TypeCtx::held_targets_complete`] for a bound
+    /// method, [`crate::TypeCtx::call_targets_complete`] otherwise).
     fn callable_targets_complete(&self, var: VarId, callee: &Callee) -> bool {
-        match self.bound_method(var) {
-            Some((recv, method)) => {
-                // `getattr(obj, "method", default)` gives the default where the object lacks
-                // the method.
-                let root = self.defs.get(&self.shape.copy_root(var)).map(|i| &i.kind);
-                let default = matches!(root, Some(InstKind::Call { args, .. }) if args.len() == 3);
-                !default
-                    && self
-                        .cx
-                        .method_targets_complete(self.val(recv), &method, callee)
-            }
+        match self.held_callable(var) {
+            Some(method) => (self.cx).held_targets_complete(&method, self.val(method.recv), callee),
             None => self.cx.call_targets_complete(self.val(var), callee),
         }
     }
@@ -11091,8 +11078,8 @@ impl<'a> Extractor<'a> {
         // A read that runs property getters ([`Self::property_read`]) runs the getter each class
         // the object may be finds for the name (more than CHA follows are none).
         let complete = inst.is_some_and(|i| {
-            self.cx
-                .inst_targets_complete(&i.kind, |v| self.val_in(bb, v))
+            (self.cx)
+                .inst_targets_complete(&i.kind, (self.shape, &self.types), |v| self.val_in(bb, v))
         });
         Targets::of(complete, complete && through.is_some_and(Ty::is_unlocked))
     }

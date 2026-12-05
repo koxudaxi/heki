@@ -662,3 +662,55 @@ fn wraps_keeps_the_generator_and_the_agnostic_context_manager_wraps_it() {
         .collect();
     assert_eq!(tiers, vec![(11, "exact")], "{diags:#?}");
 }
+
+/// A call through a variable bound once to a bound method of a generator function is the direct
+/// call: exact where the direct call is, heuristic through `getattr` with a default. A variable
+/// bound on two paths and a receiver of unknown class give no report.
+#[test]
+fn a_call_through_a_bound_method_alias_is_the_direct_call() {
+    let p = Project::new("eff116_bound_alias");
+    p.write(
+        "aliases.py",
+        r#"class Loader:
+    def rows(self):
+        yield 1
+
+    def direct(self) -> None:
+        self.rows()
+
+    def alias(self) -> None:
+        g = self.rows
+        g()
+
+    def with_default(self) -> None:
+        g = getattr(self, "rows", None)
+        g()
+
+    def rebound(self, c: bool, other) -> None:
+        g = self.rows
+        if c:
+            g = other.rows
+        g()
+
+
+def unknown(loader) -> None:
+    g = loader.rows
+    g()
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "EFF116"]);
+    let tiers: Vec<(u64, &str)> = eff116(&diags)
+        .iter()
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tiers,
+        vec![(6, "exact"), (10, "exact"), (14, "heuristic")],
+        "{diags:#?}"
+    );
+}
