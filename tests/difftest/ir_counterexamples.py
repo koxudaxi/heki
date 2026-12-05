@@ -681,6 +681,41 @@ def old_eval_called_by_map(items):
 
 
 # ------------------------------------------------------------------------------
+# Every matching `except*` clause runs, also after an earlier clause raised
+# ------------------------------------------------------------------------------
+def cx_except_star_after_raising_clause(items, shared):
+    acc = []
+    try:
+        try:
+            raise ExceptionGroup("group", [ValueError(), TypeError()])
+        except* ValueError:
+            acc = shared
+            raise RuntimeError("first clause")
+        except* TypeError:
+            for item in items:
+                acc = acc + [item]
+    except* RuntimeError:
+        pass
+    return acc
+
+
+def old_except_star_after_raising_clause(items, shared):
+    acc = []
+    try:
+        try:
+            raise ExceptionGroup("group", [ValueError(), TypeError()])
+        except* ValueError:
+            acc = shared
+            raise RuntimeError("first clause")
+        except* TypeError:
+            for item in items:
+                acc.append(item)
+    except* RuntimeError:
+        pass
+    return acc
+
+
+# ------------------------------------------------------------------------------
 # A name deleted on one path is unbound after the merge
 # ------------------------------------------------------------------------------
 def cx_deleted_on_one_branch(n):
@@ -791,6 +826,11 @@ def main() -> int:
         (cx_locals_through_alias, old_locals_through_alias, lambda f: f([1])),
         (cx_eval_called_by_map, old_eval_called_by_map, lambda f: f([1])),
         (cx_deleted_on_one_branch, old_deleted_on_one_branch, lambda f: f(0)),
+        (
+            cx_except_star_after_raising_clause,
+            old_except_star_after_raising_clause,
+            with_owned(list),
+        ),
     ]
     lines = []
     for cx, old, call in pairs:

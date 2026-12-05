@@ -506,8 +506,9 @@ async def redelivered_too_early() -> None:
 "#;
 
 /// Scopes that shield (a constructor imported by name) or may shield (a `shield` set on the
-/// scope, options unpacked, a scope made elsewhere), and clauses whose classes heki cannot tell
-/// (a parameter, an attribute, `except*`).
+/// scope, options unpacked, a scope made elsewhere), clauses whose classes heki cannot tell (a
+/// parameter, an attribute), and `except*` clauses, of which the first taking the cancellation
+/// is a cleanup as an `except` clause is.
 const SCOPES: &str = r#"import anyio
 from anyio import CancelScope
 
@@ -543,6 +544,15 @@ class Holder:
 async def star() -> None:
     try:
         await anyio.sleep(1)
+    except* BaseException:
+        await anyio.sleep(0.1)
+
+
+async def star_raised_first() -> None:
+    try:
+        await anyio.sleep(1)
+    except* anyio.get_cancelled_exc_class():
+        raise
     except* BaseException:
         await anyio.sleep(0.1)
 "#;
@@ -582,6 +592,7 @@ fn reads_the_cancellation_classes_and_the_scopes_that_may_shield() {
                 "redelivered_too_early",
                 "anyio.lowlevel.checkpoint->anyio.lowlevel.checkpoint"
             ),
+            d("pkg/scopes.py", 37, "star", "anyio.sleep->anyio.sleep"),
         ]
     );
 }

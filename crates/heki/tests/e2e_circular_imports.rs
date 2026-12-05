@@ -504,6 +504,37 @@ fn only_a_handler_of_any_import_error_takes_the_failure() {
             ),
             &nested_reported,
         ),
+        (
+            "an except* clause of other exceptions",
+            wrapped("except* ValueError:\n    helper_a = None\n"),
+            &reported,
+        ),
+        (
+            "an except* clause of import errors",
+            wrapped("except* ImportError:\n    helper_a = None\n"),
+            &[],
+        ),
+        (
+            "a later except* clause, past one raising the import error again",
+            wrapped("except* ImportError:\n    raise\nexcept* ImportError:\n    helper_a = None\n"),
+            &reported,
+        ),
+        (
+            "the outer handler takes what nested except* clauses pass on",
+            nested(
+                "    except* ValueError:\n        helper_a = None\n",
+                "except ImportError:\n    helper_a = None\n",
+            ),
+            &[],
+        ),
+        (
+            "an outer handler of a missing module, past nested except* clauses",
+            nested(
+                "    except* ValueError:\n        helper_a = None\n",
+                "except ModuleNotFoundError:\n    helper_a = None\n",
+            ),
+            &nested_reported,
+        ),
     ];
     for (why, b, expected) in cases {
         let p = project(

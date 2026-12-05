@@ -16,7 +16,7 @@
 //!   where heki does not follow: open, and no report when no call is unshielded.
 
 use crate::eff_rules::recursion_handlers::{
-    Clause, Takes, class_named, clause_chain, clause_takes, is_star_clause,
+    Clause, Takes, class_named, clause_chain, clause_takes,
 };
 use crate::{CheckContext, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
@@ -74,7 +74,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
         if code_kind::is_test_module(&unit.input.rel_path, &cx.config.test_files) {
             continue;
         }
-        let cleanups = cleanups_of(f, unit.source, &tcx, cx.decls);
+        let cleanups = cleanups_of(f, &tcx, cx.decls);
         if cleanups.is_empty() {
             continue;
         }
@@ -170,12 +170,7 @@ fn callers_shield<'a>(
 }
 
 /// The cleanups of `f` with the spans of their statements.
-fn cleanups_of(
-    f: &IrFunction,
-    source: &str,
-    tcx: &TypeCtx<'_>,
-    decls: &ProjectDecls,
-) -> Vec<(Span, Cleanup)> {
+fn cleanups_of(f: &IrFunction, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Vec<(Span, Cleanup)> {
     if !matches!(f.kind, FunctionKind::Async | FunctionKind::AsyncGenerator) {
         return Vec::new();
     }
@@ -195,15 +190,15 @@ fn cleanups_of(
         return out;
     }
     let shape = FnShape::new(f);
-    let landing: FxHashSet<BlockId> = f.blocks.iter().filter_map(|b| b.exc_target).collect();
+    // A block an `except*` clause raises into is no dispatch: no clause of its `try` takes
+    // what the clause raised.
+    let landing: FxHashSet<BlockId> = (f.blocks.iter())
+        .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
+        .collect();
     for dispatch in landing {
-        let (clauses, _) = clause_chain(f, dispatch);
+        let (clauses, _) = clause_chain(&shape, dispatch);
         for clause in &clauses {
-            let takes = if is_star_clause(source, clause.span) {
-                Takes::Unknown
-            } else {
-                takes_cancellation(&shape, tcx, decls, clause)
-            };
+            let takes = takes_cancellation(&shape, tcx, decls, clause);
             match takes {
                 Takes::Yes => {
                     out.push((clause.span, Cleanup::Handler));

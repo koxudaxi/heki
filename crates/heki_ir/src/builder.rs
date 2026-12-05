@@ -2,9 +2,9 @@ use crate::facts::{LoopHint, SMALL_MAX};
 use crate::walk::FnShape;
 use crate::{
     A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, ClassPattern, CompareOpKind,
-    ConstLiteral, Conversion, DictEntry, FunctionId, FunctionKind, Inst, InstKind, IrFunction,
-    LocalAnnotation, LoopBound, LoopCarriedInfo, Mark, ModuleIr, NaturalLoop, ParamInfo, PhiNode,
-    ShapePattern, Terminator, UnaryOpKind, VarId,
+    ConstLiteral, Conversion, DictEntry, ExceptStar, FunctionId, FunctionKind, Inst, InstKind,
+    IrFunction, LocalAnnotation, LoopBound, LoopCarriedInfo, Mark, ModuleIr, NaturalLoop,
+    ParamInfo, PhiNode, ShapePattern, Terminator, UnaryOpKind, VarId,
 };
 use heki_ast::raw_ast::{self as ast, Expr, Pattern, Stmt};
 use heki_ast::{ParsedModule, Ranged, Span};
@@ -252,6 +252,7 @@ fn release_spare_capacity(f: &mut IrFunction) {
     f.str_tails.shrink_to_fit();
     f.class_patterns.shrink_to_fit();
     f.raises.shrink_to_fit();
+    f.except_star.shrink_to_fit();
     for bb in &mut f.blocks {
         bb.insts.shrink_to_fit();
         bb.phis.shrink_to_fit();
@@ -504,6 +505,7 @@ impl<'a> ModuleLowerer<'a> {
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
             raises: Vec::new(),
+            except_star: Vec::new(),
             blocks: Vec::new(),
             loops: Vec::new(),
             loop_carried: Vec::new(),
@@ -825,6 +827,8 @@ struct FnBuilder<'m, 'a> {
     finally_bodies: Vec<Span>,
     /// `IrFunction::raises`.
     raises: Vec<(BlockId, Option<VarId>)>,
+    /// `IrFunction::except_star`.
+    except_star: Vec<ExceptStar>,
     /// The statement uses of the function (`ModuleIr::statement_uses`).
     statement_uses: Vec<(VarId, Span)>,
     /// `IrFunction::pytestmark`.
@@ -933,6 +937,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
             raises: Vec::new(),
+            except_star: Vec::new(),
             statement_uses: Vec::new(),
             pytestmark: Vec::new(),
             suite_depth: 0,
@@ -2750,10 +2755,12 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     /// The `except` clauses from the dispatch block `disp`: each tests whether it matches
     /// (an opaque test, except a bare `except:`, which always does); a handler that
     /// completes continues at `normal_next`. Every `except*` clause may run on part of the
-    /// exception group, so each continues to the next clause's test. An exception no clause
-    /// takes (all or, for `except*`, part of the group) is raised again.
+    /// exception group, so each continues to the next clause's test, also when it raises
+    /// ([`ExceptStar`]). An exception no clause takes (all or, for `except*`, part of the
+    /// group) is raised again.
     fn lower_handlers(&mut self, t: &'a ast::StmtTry, disp: BlockId, normal_next: BlockId) {
         let mut cur = disp;
+        let mut entered = Vec::new();
         for h in &t.handlers {
             let ast::ExceptHandler::ExceptHandler(eh) = h;
             self.switch_to(cur);
@@ -2794,7 +2801,14 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             if let (Some(n), Some(v)) = (&eh.name, exc_var) {
                 self.write_var(n.as_str(), v, Span::from(n.range));
             }
+            if t.is_star {
+                self.exc_target_stack.push(next_bb);
+                entered.push(next_bb);
+            }
             self.lower_suite(&eh.body);
+            if t.is_star {
+                self.exc_target_stack.pop();
+            }
             // `except E as e:` ends with `del e`.
             if let Some(n) = &eh.name
                 && !self.is_terminated(self.cur_bb)
@@ -2819,6 +2833,11 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 else_bb: raise_bb,
             });
             self.switch_to(raise_bb);
+            self.except_star.push(ExceptStar {
+                entered,
+                rest: cur,
+                raise: raise_bb,
+            });
         }
         self.terminate(Terminator::Raise(None));
     }
@@ -4280,6 +4299,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.class_patterns.clear();
         self.finally_bodies.clear();
         self.raises.clear();
+        self.except_star.clear();
         self.statement_uses.clear();
         self.annotations.clear();
         self.type_values.clear();
@@ -4399,6 +4419,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             class_patterns: self.class_patterns,
             finally_bodies: self.finally_bodies,
             raises: self.raises,
+            except_star: self.except_star,
             blocks: self.blocks,
             loops: self.finished_loops,
             loop_carried,

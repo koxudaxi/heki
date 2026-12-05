@@ -94,7 +94,8 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// passes a missing module on but takes a plain `ImportError` (`except ModuleNotFoundError:
     /// raise` before `except ImportError:`) counts as taking any import error.
     pub(crate) fn taken_at(&self, bb: BlockId) -> Option<ImportFailure> {
-        let handler = self.shape.f.block(bb).exc_target?;
+        let f = self.shape.f;
+        let handler = self.shape.raised_into(f.block(bb).exc_target?);
         if let Some(&taken) = self.by_handler.borrow().get(&handler) {
             return taken;
         }
@@ -112,7 +113,8 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// raising again (one that logs) says nothing of imports; a clause after the `try` around
     /// this one, a `with` exit, and a `finally` body are not followed.
     pub(crate) fn raised_again_at(&self, bb: BlockId) -> bool {
-        let Some(handler) = self.shape.f.block(bb).exc_target else {
+        let f = self.shape.f;
+        let Some(handler) = f.block(bb).exc_target.map(|h| self.shape.raised_into(h)) else {
             return false;
         };
         if let Some(&raised) = self.raised_by_handler.borrow().get(&handler) {
@@ -192,9 +194,13 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// may match it takes it when its body may end without raising ([`BodyEnds`]), and one
     /// that certainly matches hides the later clauses; a `finally` body takes it when it may
     /// leave without raising it again. What a clause or a `finally` body raises goes to the
-    /// handler around it.
+    /// handler around it. An exception past every `except*` clause is raised again: one that
+    /// a clause matched was taken there.
     fn reached(&self, b: BlockId, raised: Raised) -> Reached {
         let f = self.shape.f;
+        if let Some(raise) = self.shape.group_rest(b) {
+            return Reached::PassedOn(vec![(raise, raised)]);
+        }
         let block = f.block(b);
         if let Some(InstKind::ExitWith { .. }) = block.insts.first().map(|i| &i.kind) {
             return Reached::Taken;
@@ -212,8 +218,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             }
             (then_bb, matched)
         } else {
-            // A `finally` body, the end of the clauses (which raises the exception again), or
-            // the rest of an `except*` group.
+            // A `finally` body, or the end of the clauses (which raises the exception again).
             (b, Match::Always)
         };
         if matched != Match::Never {
@@ -221,10 +226,12 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             if ends.completes[body.0 as usize] {
                 return Reached::Taken;
             }
-            to.extend(
-                (ends.raises[body.0 as usize].iter())
-                    .map(|r| (r.to, if r.same { raised } else { Raised::Other })),
-            );
+            to.extend((ends.raises[body.0 as usize].iter()).map(|r| {
+                (
+                    self.shape.raised_into(r.to),
+                    if r.same { raised } else { Raised::Other },
+                )
+            }));
         }
         Reached::PassedOn(to)
     }

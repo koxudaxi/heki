@@ -14,7 +14,7 @@
 //! `EFF117` follows, the shields and re-delivered cancellations `EFF118` follows, the values class statements pass as bases, the bindings the deque rewrite's
 //! candidates check, the star imports a name is bound through, many or nested deep, the sizes of a
 //! thousand lists each extending the next or of one list extending many deep chains, the walks over
-//! the import graph (`heki inspect --imports`), the import cycle groups a baseline matches, the ends of the handler bodies around imports, the
+//! the import graph (`heki inspect --imports`), the import cycle groups a baseline matches, the ends of the handler bodies around imports, the `except*` groups of many sibling `try` statements, the
 //! tests of their arguments that helpers hand on to their callers, through a long chain of helpers,
 //! for many parameters, or from many implementations of one call, and the type expressions aliases
 //! and casts spell, the names a module `__getattr__` serves, and the parameters functions return
@@ -9147,6 +9147,32 @@ fn import_handlers_with_many_nonmatching_clauses_are_followed_once() {
     let report = past_budgets(n, &owners, shape, |p| imports_counted(p, "m"));
     let imports = report["modules"][0]["imports"].as_array().unwrap();
     assert_eq!(imports.len(), 1);
+}
+
+/// An async function calling itself from many sibling `try` statements with `except*` clauses,
+/// each importing a module first and with a clause raising into the next: the blocks the
+/// clauses raise into and the rest of each group are looked up in one table of the function, so
+/// the import handlers, `EFF114` and `EFF118` follow each statement in constant time, never by
+/// a scan of every group. The IR's size budget keeps one function under about a thousand such
+/// statements, so the steps of the shape are compared with the shape `SCALE` times smaller.
+#[test]
+fn many_sibling_except_star_statements_take_linear_steps() {
+    let n = 800;
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_except_star_{n}"));
+        let mut body = "import anyio\n\n\nasync def walk(depth: int) -> None:\n".to_owned();
+        for i in 0..n {
+            body.push_str(&format!(
+                "    try:\n        import optional_{i}\n        await walk(depth - 1)\n    except* KeyError:\n        raise\n    except* anyio.get_cancelled_exc_class():\n        await anyio.sleep(0)\n    except* ImportError:\n        pass\n"
+            ));
+        }
+        p.write("m.py", &body);
+        p
+    };
+    let diags = check_linear(n, shape);
+    // Each statement's second clause takes the cancellation and awaits a checkpoint.
+    let cleanups = diags.iter().filter(|d| d["rule_code"] == "EFF118").count();
+    assert_eq!(cleanups, n);
 }
 
 /// Every module of a long chain asked at once: each walks the rest of the chain, so the walks

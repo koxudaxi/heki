@@ -942,6 +942,9 @@ pub struct IrFunction {
     /// message, but raises `AssertionError` with it: no entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raises: Vec<(BlockId, Option<VarId>)>,
+    /// The `try` statements with `except*` clauses, in the order their clauses are lowered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except_star: Vec<ExceptStar>,
     pub blocks: Vec<BasicBlock>,
     pub loops: Vec<NaturalLoop>,
     pub loop_carried: Vec<LoopCarriedInfo>,
@@ -977,6 +980,23 @@ pub struct IrFunction {
     /// follows it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pytestmark: Vec<(String, Mark)>,
+}
+
+/// The clauses of a `try` statement with `except*` clauses. Every clause whose classes match
+/// part of the exception group runs, also after an earlier one raised, so the exceptions raised
+/// in a clause go on to the next clause's test (the last clause's to the rest block). None of
+/// the clauses takes them: after the last clause they are raised again with what no clause
+/// took ([`walk::FnShape::raised_into`], [`walk::FnShape::group_rest`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExceptStar {
+    /// The blocks the clauses raise into: the test of each clause after the first, and the
+    /// rest block.
+    pub entered: Vec<BlockId>,
+    /// The block after the last clause: it goes on after the `try` when the clauses took the
+    /// whole group and raised nothing, and to `raise` otherwise.
+    pub rest: BlockId,
+    /// The block raising the group again.
+    pub raise: BlockId,
 }
 
 /// A decorator, or an element of a `pytestmark` assignment: where it is written, and whether it

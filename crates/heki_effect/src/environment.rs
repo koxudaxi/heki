@@ -12,7 +12,8 @@ use crate::imports::Timing;
 use crate::resolver::resolve_relative_module;
 use crate::{ReadKind, WriteKind};
 use heki_ast::Span;
-use heki_ir::{BlockId, InstKind, IrFunction, Terminator};
+use heki_ir::walk::FnShape;
+use heki_ir::{BlockId, InstKind, Terminator};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
@@ -163,12 +164,12 @@ pub(crate) fn absolute_module_name(
 /// The `Import` instructions of `f` that probe their module (`AccessKind::ImportProbe`): their
 /// spans, and the `from` module and the name each imports. A lazy import runs where its name is
 /// first used, not inside the `try`.
-pub(crate) fn import_probes(
-    f: &IrFunction,
-) -> impl Iterator<Item = (Span, Option<&str>, &str)> + '_ {
+pub(crate) fn import_probes<'f>(
+    shape: &'f FnShape<'f>,
+) -> impl Iterator<Item = (Span, Option<&'f str>, &'f str)> + 'f {
     // The blocks of one `try` body share their handler: each handler is walked once.
     let mut catches: FxHashMap<BlockId, bool> = FxHashMap::default();
-    f.blocks.iter().flat_map(move |bb| {
+    shape.f.blocks.iter().flat_map(move |bb| {
         let mut imports = bb
             .insts
             .iter()
@@ -186,7 +187,7 @@ pub(crate) fn import_probes(
             && bb.exc_target.is_some_and(|handler| {
                 *catches
                     .entry(handler)
-                    .or_insert_with(|| catches_import_error(f, handler))
+                    .or_insert_with(|| catches_import_error(shape, handler))
             });
         imports.filter(move |_| probing)
     })
@@ -194,22 +195,29 @@ pub(crate) fn import_probes(
 
 /// Whether a call in block `bb` of `f` runs inside a `try` that takes an `ImportError`
 /// ([`catches_import_error`]): the code expects what it imports to be missing.
-pub(crate) fn guarded_against_import_errors(f: &IrFunction, bb: BlockId) -> bool {
-    f.block(bb)
-        .exc_target
-        .is_some_and(|handler| catches_import_error(f, handler))
+pub(crate) fn guarded_against_import_errors(shape: &FnShape<'_>, bb: BlockId) -> bool {
+    (shape.f.block(bb).exc_target).is_some_and(|handler| catches_import_error(shape, handler))
 }
 
 /// Whether the exception handler `handler` takes an `ImportError`: one of the `except` clauses
 /// it tests in turn names it, or, when none does and it raises the exception again, an
-/// enclosing handler takes it (also after a `finally` body). Any other shape of handler (the
-/// exit of a `with` block, which may suppress the exception) is not followed.
-fn catches_import_error(f: &IrFunction, handler: BlockId) -> bool {
+/// enclosing handler takes it (also after a `finally` body, and past the `except*` clauses of
+/// a group, which raise again what none of them took). Any other shape of handler (the exit of
+/// a `with` block, which may suppress the exception) is not followed.
+fn catches_import_error(shape: &FnShape<'_>, handler: BlockId) -> bool {
+    let f = shape.f;
     let mut handler = Some(handler);
     let mut seen: FxHashSet<BlockId> = FxHashSet::default();
-    while let Some(start) = handler.filter(|b| seen.insert(*b)) {
+    while let Some(start) = handler
+        .map(|b| shape.raised_into(b))
+        .filter(|b| seen.insert(*b))
+    {
         let mut clause = f.block(start);
         handler = loop {
+            if let Some(raise) = shape.group_rest(clause.id) {
+                clause = f.block(raise);
+                continue;
+            }
             match &clause.terminator {
                 // Each clause tests its types and branches to its body, which starts by
                 // binding the exception.

@@ -5433,7 +5433,7 @@ impl<'a> Extractor<'a> {
     /// ([`environment::import_probes`]): the module a plain import names (`black.mode`), or
     /// what a `from` import binds (`yaml.CSafeLoader`, a relative one resolved).
     fn import_probes(&mut self) {
-        for (span, module, name) in environment::import_probes(self.f) {
+        for (span, module, name) in environment::import_probes(self.shape) {
             let written = match module {
                 Some(m) => format!("{m}.{name}"),
                 None => name.to_owned(),
@@ -9503,7 +9503,7 @@ impl<'a> Extractor<'a> {
                             == Some(EnvironmentAccess::Import);
                         self.external.push(ExternalAccess {
                             imports_project_module: imports
-                                && !environment::guarded_against_import_errors(self.f, bb)
+                                && !environment::guarded_against_import_errors(self.shape, bb)
                                 && self.imports_project_module(&call.passed()),
                             arguments: self.library_marks(call, symbol),
                             ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
