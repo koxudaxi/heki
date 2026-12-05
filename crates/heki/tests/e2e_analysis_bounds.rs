@@ -8807,6 +8807,39 @@ fn copies_of_a_class_with_a_deep_subclass_chain_walk_each_class_once() {
     assert_eq!(found, 1_000);
 }
 
+/// A copy `__init__` stores on `self`, read and changed below a thousand times in one method
+/// that stores a thousand other attributes: the attributes the method stores are gathered once,
+/// not once per load.
+#[test]
+fn loads_of_a_copy_init_stores_gather_the_methods_stores_once() {
+    let shape = |k: usize| {
+        let loads = 125 * k;
+        let mut lines = vec![
+            "class Store:".to_owned(),
+            "    def __init__(self, rows: list[list[int]]) -> None:".to_owned(),
+            "        self.rows = list(rows)".to_owned(),
+            String::new(),
+            "    def add(self) -> None:".to_owned(),
+        ];
+        for i in 0..loads {
+            lines.push(format!("        self.rows[0].append({i})"));
+            lines.push(format!("        self.other{i} = {i}"));
+        }
+        let p = Project::new(&format!("bounds_init_copies_{k}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT115\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(SCALE, shape)
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT115")
+        .count();
+    assert_eq!(found, 1_000);
+}
+
 /// `heki dump-recommend-facts` of the project. The facts only `heki recommend` reads are walked
 /// by no owner `heki check --walk-steps` counts.
 fn recommend_facts(p: &Project) -> Value {

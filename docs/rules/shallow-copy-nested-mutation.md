@@ -20,11 +20,22 @@ The rule is opt-in: enable it with `--extend-select MUT115` or `extend-select = 
 The copies are those `MUT202` follows: a builtin container's `copy()`, `dict(x)`, `list(x)`,
 `set(x)`, `frozendict(x)` (Python 3.15), a display that only unpacks the value (`{**x}`, `[*x]`), a slice of a builtin list,
 `copy.copy`, `copy.replace`, `dataclasses.replace`, a pydantic model's `model_copy()` without
-`deep=True`, and the shallow copy sanitizers of the ecosystem catalog. The change is an item
+`deep=True`, and the shallow copy sanitizers of the ecosystem catalog. `MUT115` also reads a
+comprehension that only stores the elements of one value (`[v for v in x]`,
+`[v for v in x.values()]`, `{k: v for k, v in x.items()}`, `{k: x[k] for k in x}`), and the merge
+operator, whose new dict holds the values of both operands (`x | {}`, `{} | x`, `x | other`
+of two dicts). The change is an item
 store or delete, a changing method (`append`, `update`, `pop`, ...), an in-place operator, or an
 attribute store or delete, on an object read from the copy (`copied["tags"]`,
 `copied.children`, `copied.data_type.type = "int"`), directly or through a helper the object is
-handed to.
+handed to. A report of a change a helper makes names the helper's own line making it among its
+related locations.
+
+A shallow copy `__init__` stores on `self` (`self.rows = list(rows)`) is also followed into the
+other methods of its class in the same module: a method that changes an object below
+`self.rows` (`self.rows[0].append(v)`) changes what the caller handed to `__init__`. These
+reports are heuristic. A method that stores its own value in the attribute, a static or class
+method, and a method of a subclass are not reported.
 
 It does not report:
 
@@ -41,6 +52,9 @@ It does not report:
   that changes an object below one of its attributes.
 - a `.copy(...)` called with arguments, which no builtin container's `copy()` takes.
 - a store into the copy's own `__dict__` (`copied.__dict__["_k"] = v`).
+- a comprehension that stores anything but the elements of one value (`{k: list(v) for k, v in
+  x.items()}`), and a key the merge gives a value of its own (`x | {"k": []}`, then
+  `merged["k"].append(v)`).
 - the elements of an iteration over the copy (`for task in list(tasks): task.x = 1`): iterating
   a copy is how code changes a container while looping over it.
 - a copy of a value the function made itself.
@@ -58,8 +72,9 @@ Its premises:
 
 - **Shallow copy**: the value is the result of a copy that shares what is below its top level: a
   builtin container's `copy()`, its constructor (`dict(x)`, `list(x)`, `set(x)`, `frozendict(x)`), `{**x}`,
-  `[*x]`, or a slice, of a builtin container (by annotation, R2) whose copying methods no
-  project subclass replaces. `copy.copy` of an instance of a project class no class of which
+  `[*x]`, a slice, a comprehension storing its elements (or a dict's values, or its items), or
+  the merge with a dict display, of a builtin container (by annotation, R2) whose copying
+  methods (`__iter__`, `values`, `items`, `__or__`, ...) no project subclass replaces. `copy.copy` of an instance of a project class no class of which
   (R2) defines `__copy__`, `__reduce__`, `__reduce_ex__`, `__getstate__`, or `__setstate__`, or
   has a metaclass or a base heki does not know. Or `model_copy()` without `deep=True` of a
   pydantic model (R3) whose classes define no `__copy__` or `model_copy`. A class defines a
