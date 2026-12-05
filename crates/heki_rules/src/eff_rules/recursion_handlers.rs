@@ -119,7 +119,7 @@ enum Dispatch {
     TakenBy(usize),
     /// No clause takes it: the block ending the dispatch raises it again.
     PassedOn(BlockId),
-    /// A clause may take it or not (unknown classes, `except*`).
+    /// A clause may take it or not (unknown classes).
     Undecided,
 }
 
@@ -153,7 +153,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
             continue;
         }
         let shape = FnShape::new(f);
-        let handlers = Handlers::of(&shape, unit.source, &tcx, cx.decls);
+        let handlers = Handlers::of(&shape, &tcx, cx.decls);
         if !handlers
             .dispatches
             .values()
@@ -230,9 +230,13 @@ struct Handlers<'f> {
 }
 
 impl<'f> Handlers<'f> {
-    fn of(shape: &FnShape<'f>, source: &str, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Self {
+    fn of(shape: &FnShape<'f>, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Self {
         let f = shape.f;
-        let landing: FxHashSet<BlockId> = f.blocks.iter().filter_map(|b| b.exc_target).collect();
+        // A block an `except*` clause raises into is no dispatch: no clause of its `try` takes
+        // what the clause raised.
+        let landing: FxHashSet<BlockId> = (f.blocks.iter())
+            .filter_map(|b| b.exc_target.map(|h| f.raised_into(h)))
+            .collect();
         let mut out = Self {
             clauses: FxHashMap::default(),
             dispatches: FxHashMap::default(),
@@ -244,13 +248,9 @@ impl<'f> Handlers<'f> {
             }
             let mut dispatch = end.map_or(Dispatch::Undecided, Dispatch::PassedOn);
             for (k, clause) in clauses.iter().enumerate() {
-                let takes = if is_star_clause(source, clause.span) {
-                    Takes::Unknown
-                } else {
-                    clause_takes(shape, tcx, decls, clause, |_, fqn| {
-                        fqn.map_or(Takes::Unknown, |fqn| class_takes(decls, fqn))
-                    })
-                };
+                let takes = clause_takes(shape, tcx, decls, clause, |_, fqn| {
+                    fqn.map_or(Takes::Unknown, |fqn| class_takes(decls, fqn))
+                });
                 match takes {
                     Takes::Yes => {
                         dispatch = Dispatch::TakenBy(k);
@@ -296,7 +296,12 @@ impl<'f> Handlers<'f> {
     /// `None` when it reaches no such block heki follows (a `finally` body, which raises it
     /// again after running).
     fn taking_dispatch(&self, f: &IrFunction, landing: BlockId) -> Option<BlockId> {
-        let mut at = landing;
+        // What an `except*` clause raises goes past the clauses of its `try`.
+        let enter = |b: BlockId| match f.raised_into(b) {
+            raise if raise != b => f.block(raise).exc_target,
+            _ => Some(b),
+        };
+        let mut at = enter(landing)?;
         // Each step goes out to an enclosing statement, so there are fewer than the blocks.
         for _ in 0..f.blocks.len() {
             let exits_with = || {
@@ -307,8 +312,8 @@ impl<'f> Handlers<'f> {
             };
             at = match self.dispatches.get(&at) {
                 Some(Dispatch::TakenBy(_) | Dispatch::Undecided) => break,
-                Some(Dispatch::PassedOn(end)) => f.block(*end).exc_target?,
-                None if exits_with() => f.block(at).exc_target?,
+                Some(Dispatch::PassedOn(end)) => enter(f.block(*end).exc_target?)?,
+                None if exits_with() => enter(f.block(at).exc_target?)?,
                 None => return None,
             };
         }
@@ -317,7 +322,8 @@ impl<'f> Handlers<'f> {
 }
 
 /// The clauses a dispatch block tests in turn, and the block that raises the exception again
-/// when none takes it (`None` when the chain ends otherwise: an `except*` group's rest).
+/// when none takes it (for `except*` clauses, the one raising the group again).
+/// `None` when the chain ends otherwise.
 pub(super) fn clause_chain(
     f: &IrFunction,
     dispatch: BlockId,
@@ -327,6 +333,9 @@ pub(super) fn clause_chain(
     // Each clause's test block comes after the previous one's, so the chain has fewer links
     // than the function has blocks.
     for _ in 0..f.blocks.len() {
+        if let Some(raise) = f.group_rest(test) {
+            return (clauses, Some(raise));
+        }
         match f.block(test).terminator {
             Terminator::Branch {
                 then_bb, else_bb, ..
@@ -342,14 +351,6 @@ pub(super) fn clause_chain(
         }
     }
     (clauses, None)
-}
-
-/// Whether the clause of span `span` is an `except*` clause, by its source text.
-pub(super) fn is_star_clause(source: &str, span: Span) -> bool {
-    source
-        .get(span.start as usize..span.end as usize)
-        .and_then(|text| text.strip_prefix("except"))
-        .is_some_and(|rest| rest.trim_start().starts_with('*'))
 }
 
 /// Whether the clause takes the exception a rule asks about: a bare `except` takes it, and

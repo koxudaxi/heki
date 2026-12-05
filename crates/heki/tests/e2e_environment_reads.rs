@@ -478,6 +478,25 @@ def unguarded() -> object:
     import pickle
 
     return pickle
+
+
+def nested_star() -> bool:
+    try:
+        try:
+            import ryaml  # noqa: F401
+        except* ValueError:
+            pass
+    except ImportError:
+        return False
+    return True
+
+
+def star_of_other_errors() -> bool:
+    try:
+        import yaml  # noqa: F401
+    except* ValueError:
+        pass
+    return True
 "#;
     let found = reports(
         "env_probes",
@@ -494,6 +513,7 @@ def unguarded() -> object:
         (11, probes("among_others", "yaml.CSafeLoader")),
         (19, probes("dotted", "black.mode")),
         (30, probes("nested", "ryaml")),
+        (83, probes("nested_star", "ryaml")),
     ];
     let expected: Vec<(u64, &str)> = expected.iter().map(|(l, m)| (*l, m.as_str())).collect();
     assert_eq!(lines_and_messages(&found), expected);

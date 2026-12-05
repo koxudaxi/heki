@@ -202,14 +202,22 @@ pub(crate) fn guarded_against_import_errors(f: &IrFunction, bb: BlockId) -> bool
 
 /// Whether the exception handler `handler` takes an `ImportError`: one of the `except` clauses
 /// it tests in turn names it, or, when none does and it raises the exception again, an
-/// enclosing handler takes it (also after a `finally` body). Any other shape of handler (the
-/// exit of a `with` block, which may suppress the exception) is not followed.
+/// enclosing handler takes it (also after a `finally` body, and past the `except*` clauses of
+/// a group, which raise again what none of them took). Any other shape of handler (the exit of
+/// a `with` block, which may suppress the exception) is not followed.
 fn catches_import_error(f: &IrFunction, handler: BlockId) -> bool {
     let mut handler = Some(handler);
     let mut seen: FxHashSet<BlockId> = FxHashSet::default();
-    while let Some(start) = handler.filter(|b| seen.insert(*b)) {
+    while let Some(start) = handler
+        .map(|b| f.raised_into(b))
+        .filter(|b| seen.insert(*b))
+    {
         let mut clause = f.block(start);
         handler = loop {
+            if let Some(raise) = f.group_rest(clause.id) {
+                clause = f.block(raise);
+                continue;
+            }
             match &clause.terminator {
                 // Each clause tests its types and branches to its body, which starts by
                 // binding the exception.

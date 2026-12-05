@@ -7,7 +7,7 @@
 //! `RecursionError`, one after a clause that re-raises it or whose classes heki cannot tell (a
 //! tuple, a name from a dependency, the standard library, or a star import), a clause raising on a
 //! path or exiting, a CLI boundary, a body reaching no cycle (or one only through a worker thread,
-//! a coroutine only created, or a generator only made), `except*`, a `finally` body on the way, and
+//! a coroutine only created, or a generator only made), a `finally` body on the way, and
 //! a module whose `Exception` is its own class; the opt-in selection, and `heki rule`. Cycles
 //! are closed only by calls heki establishes: a cycle through a protocol member found by name is
 //! none, while the way down to a cycle may go through one.
@@ -536,6 +536,26 @@ def logged_by_a_logger_of_no_known_class(tree: dict, log) -> int:
         log.error("cannot measure the tree: %s", error)
         return 2
     return 0
+
+
+def starred_raised_first(tree: dict) -> None:
+    try:
+        depth(tree)
+    except* RecursionError:
+        raise
+    except* Exception:
+        pass
+
+
+def starred_inner_try(tree: dict) -> int:
+    try:
+        try:
+            depth(tree)
+        except* KeyError:
+            pass
+    except RecursionError:
+        return 0
+    return 1
 "#;
 
 /// A cycle across two modules, through a generator expression in the second.
@@ -705,6 +725,7 @@ fn clauses_turning_a_recursion_error_into_a_value_are_reported() {
             d("pkg/shapes.py", 250, "counted"),
             d("pkg/shapes.py", 265, "mapped"),
             d("pkg/shapes.py", 276, "Node.size"),
+            d("pkg/shapes.py", 283, "starred"),
             d("pkg/shapes.py", 290, "<module>"),
             d("pkg/shapes.py", 315, "both"),
             d("pkg/shapes.py", 322, "status_after_a_library_call"),
@@ -712,6 +733,7 @@ fn clauses_turning_a_recursion_error_into_a_value_are_reported() {
             d("pkg/shapes.py", 380, "below_again"),
             d("pkg/shapes.py", 391, "iterated_result"),
             d("pkg/shapes.py", 402, "measured_walk"),
+            d("pkg/shapes.py", 430, "starred_inner_try"),
             d("pkg/walk.py", 18, "RefWalker.is_circular"),
             d("pkg/walk.py", 48, "nesting"),
         ]
