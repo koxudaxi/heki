@@ -332,8 +332,9 @@ it left out. An edit of the table's module, or of a module that starts or stops 
 table, reloads the contracts.
 
 A [function table](#function-tables) of a list of functions (`allowed-writers`,
-`allowed-writers-marked-by`, and the other keys that take function tables) reads a source the
-same way. `methods = { field = "NAME" }` names a method in each row, of the classes `classes`
+`allowed-readers`, `allowed-callers`, the `forbidden-*` lists, `exempt-methods`,
+`allowed-writers-marked-by`, and the `invalidators` and `exempt-writers` of `invalidation`)
+reads a source the same way. `methods = { field = "NAME" }` names a method in each row, of the classes `classes`
 names: a row's field (`classes = { field = "owner" }`, read as a class pattern is, its
 subclasses included) or a class entry (`classes = "pkg.store.Store"`):
 

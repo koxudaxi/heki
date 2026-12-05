@@ -4739,6 +4739,14 @@ fn steps_table_sources() -> Vec<Step> {
     );
     let facts = |name: &str| format!("TS_FACTS = [(\"pkg.ts_model.TsField\", \"{name}\")]\n");
     let plugin = |change: &str| format!("from pkg.ts_facts import TS_FACTS\n\n{change}");
+    let writers = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ts-writers\"\ntargets = [\"pkg.ts_store.TsStore.name\"]\nallowed-writers = [{{ source = \"tsw\", classes = \"pkg.ts_store.TsStore\", methods = {{ field = \"member\" }} }}, {{ source = \"tsk\", classes = \"pkg.ts_store.TsStore\", methods = {{ field = \"key\" }} }}]\n\n[tool.heki.sources.tsw]\ntable = \"pkg.ts_names.TS_WRITERS\"\nfields = [\"member\"]\n\n[tool.heki.sources.tsk]\ntable = \"pkg.ts_names.TS_KEYS\"\nfields = [\"key\", \"value\"]\n"
+    );
+    let names = |members: &str, keys: &str| {
+        format!(
+            "from types import MappingProxyType\n\nTS_WRITERS = {members}\nTS_KEYS = MappingProxyType({{{keys}}})\n"
+        )
+    };
     vec![
         Step::new(
             "the table names another member",
@@ -4781,8 +4789,49 @@ fn steps_table_sources() -> Vec<Step> {
         )
         .absent(&[("pkg/ts_poke.py", "MUT201")]),
         Step::new(
+            "the members of a frozenset name the methods allowed to write",
+            vec![
+                Action::Configure(writers),
+                Action::Create("pkg/ts_names.py", names("frozenset({\"rename\"})", "\"rename\": 1")),
+                Action::Create(
+                    "pkg/ts_store.py",
+                    "class TsStore:\n    name: str\n\n    def rename(self, name: str) -> None:\n        self.name = name\n\n    def reset(self) -> None:\n        self.name = \"\"\n"
+                        .to_owned(),
+                ),
+            ],
+        )
+        .present(&[("pkg/ts_store.py", "MUT201")]),
+        Step::new(
+            "the frozenset gains the other writer",
+            vec![save(
+                "pkg/ts_names.py",
+                &names("frozenset({\"rename\", \"reset\"})", "\"rename\": 1"),
+            )],
+        )
+        .absent(&[("pkg/ts_store.py", "MUT201")]),
+        Step::new(
+            "a set display loses it",
+            vec![save("pkg/ts_names.py", &names("{\"rename\"}", "\"rename\": 1"))],
+        )
+        .present(&[("pkg/ts_store.py", "MUT201")]),
+        Step::new(
+            "the dict of the mapping proxy gains it as a key",
+            vec![save(
+                "pkg/ts_names.py",
+                &names("{\"rename\"}", "\"rename\": 1, \"reset\": 2"),
+            )],
+        )
+        .absent(&[("pkg/ts_store.py", "MUT201")]),
+        Step::new(
+            "the key is removed",
+            vec![save("pkg/ts_names.py", &names("{\"rename\"}", "\"rename\": 1"))],
+        )
+        .present(&[("pkg/ts_store.py", "MUT201")]),
+        Step::new(
             "the files and the contract are removed",
             vec![
+                Action::Delete("pkg/ts_names.py"),
+                Action::Delete("pkg/ts_store.py"),
                 Action::Delete("pkg/ts_poke.py"),
                 Action::Delete("pkg/ts_plugins.py"),
                 Action::Delete("pkg/ts_model.py"),

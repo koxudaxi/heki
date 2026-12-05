@@ -1959,6 +1959,75 @@ fn a_method_source_heki_cannot_read_is_named_unmatched() {
 
 /// A function table reading a source names its methods by a field, and its `exclude` entries
 /// read none.
+/// `pkg.peek`: `Sub`, a subclass of `Store` whose `append` and `rename` call `touch` and read
+/// `name`, and `poke`, which writes `Store.name` and then calls `rename`.
+const SOURCE_PEEK: &str = r#"from pkg.store import Store
+
+
+def touch() -> None:
+    pass
+
+
+def poke(s: Store) -> None:
+    s.name = "x"
+    s.rename("y")
+
+
+class Sub(Store):
+    def append(self, value: str) -> None:
+        touch()
+        print(self.name)
+
+    def rename(self, name: str) -> None:
+        touch()
+        print(self.name)
+"#;
+
+/// The reports of `select` in [`store_sources_project`] with `pkg.peek` and `contract` beside
+/// the `write-owners` contract.
+fn peek_reports(name: &str, contract: &str, select: &str) -> Vec<(String, u64)> {
+    let keys = format!("allowed-writers = [\"pkg.store:*\", \"pkg.peek:*\"]\n\n{contract}");
+    let p = store_sources_project(name, &keys);
+    p.write("pkg/peek.py", SOURCE_PEEK);
+    reports_lines(&p, select)
+}
+
+/// `allowed-readers`, `allowed-callers`, and the `invalidators` and `exempt-writers` of an
+/// `invalidation` contract take the methods a source names, as `allowed-writers` does: the
+/// key of `EFFECTS` names `append` (`Sub.append` too, a subclass's method) and the member of
+/// `QUIET` names `rename`.
+#[test]
+fn the_other_function_lists_take_the_methods_a_source_names() {
+    let effects =
+        r#"{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }"#;
+    let quiet =
+        r#"{ source = "quiet", classes = "pkg.store.Store", methods = { field = "member" } }"#;
+    let readers = format!(
+        "[[tool.heki.read-owners]]\nname = \"reads\"\ntargets = [\"pkg.store.Store.name\"]\nallowed-readers = [{effects}]\n"
+    );
+    assert_eq!(
+        peek_reports("selectors_source_readers", &readers, "MUT203"),
+        [("pkg/peek.py".to_owned(), 20)]
+    );
+    let callers = format!(
+        "[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [\"pkg.peek.touch\"]\nallowed-callers = [{effects}]\n"
+    );
+    assert_eq!(
+        peek_reports("selectors_source_callers", &callers, "MUT204"),
+        [("pkg/peek.py".to_owned(), 19)]
+    );
+    let invalidation = format!(
+        "[[tool.heki.invalidation]]\nname = \"renamed\"\ntargets = [\"pkg.store.Store.name\"]\ninvalidators = [{quiet}]\nexempt-writers = [{effects}]\n"
+    );
+    assert_eq!(
+        peek_reports("selectors_source_invalidation", &invalidation, "MUT208"),
+        [
+            ("pkg/store.py".to_owned(), 10),
+            ("pkg/store.py".to_owned(), 13)
+        ]
+    );
+}
+
 #[test]
 fn a_method_source_the_reader_cannot_read_is_an_error() {
     let cases = [
