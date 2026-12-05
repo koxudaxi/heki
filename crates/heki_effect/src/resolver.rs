@@ -4710,7 +4710,7 @@ impl ProjectDecls {
 
     /// Whether a test module rebinds or deletes `fqn` (canonical), by a dotted name or a store
     /// heki types by its receiver, which only the code of test modules sees.
-    fn rebound_by_tests(&self, fqn: &str, asker: Asker) -> bool {
+    pub(super) fn rebound_by_tests(&self, fqn: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, fqn));
         asker == Asker::Tests
             && (self.rebound_in_tests.contains(fqn) || self.rebound_by_store(fqn, Asker::Tests))
@@ -5863,20 +5863,17 @@ impl ProjectDecls {
             return t;
         }
         let fqn = self.object_named(fqn, asker);
-        match self.symbol(&fqn) {
-            Symbol::Global(_) if self.global_changed_by_tests(&fqn, asker) => Ty::Ref(fqn),
-            Symbol::Global(t) => self.declared_ty(&t).unwrap_or(Ty::Ref(fqn)),
-            _ => Ty::Ref(fqn),
-        }
-    }
-
-    /// Whether a test module rebinds the module global `fqn`, stores into it, or changes the
-    /// object it holds in place, for a read in the code `asker` names: the code of test modules
-    /// then reads there what no type of the declarations says.
-    pub(crate) fn global_changed_by_tests(&self, fqn: &str, asker: Asker) -> bool {
-        let fqn = self.canonical(fqn);
-        self.rebound_by_tests(&fqn, asker)
-            || (self.split_module(&fqn)).is_some_and(|(m, _)| self.stored_by_tests(m, &fqn, asker))
+        let Symbol::Global(t) = self.symbol(&fqn) else {
+            return Ty::Ref(fqn);
+        };
+        // `symbol` joins the stores of production code: test code also sees those of tests.
+        let t = match asker {
+            Asker::Production => Some(t),
+            Asker::Tests => {
+                (self.split_module(&fqn)).and_then(|(m, name)| self.global_type(m, name, asker))
+            }
+        };
+        t.and_then(|t| self.declared_ty(&t)).unwrap_or(Ty::Ref(fqn))
     }
 
     /// The value of the number or boolean constant `fqn` (`pkg.settings.PAUSE`), through
@@ -6243,7 +6240,7 @@ impl ProjectDecls {
             };
             return Symbol::Function(key, f);
         }
-        if let Some(t) = self.global_type(m, rest) {
+        if let Some(t) = self.global_type(m, rest, Asker::Production) {
             return Symbol::Global(t);
         }
         // A name the module does not bind is bound where heki does not read the module: a
@@ -14759,12 +14756,7 @@ impl<'a> TypeCtx<'a> {
             }
             return Ty::Ref(fqn);
         }
-        let changed_by_tests = || {
-            (self.project)
-                .global_changed_by_tests(&format!("{}.{name}", self.module_name()), self.asker())
-        };
-        if let Some(t) = (self.project.global_type(self.module, name))
-            .filter(|_| !changed_by_tests())
+        if let Some(t) = (self.project.global_type(self.module, name, self.asker()))
             .and_then(|t| self.project.declared_ty(&t))
         {
             return t;
