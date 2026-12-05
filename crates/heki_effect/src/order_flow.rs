@@ -24,9 +24,14 @@
 //!   heki cannot resolve end it.
 //! - **Ends**: a `return`, an argument a catalog output call writes in order
 //!   (`EcosystemEntry::writes_in_order`, with its sorting keyword established false) or the
-//!   message of a builtin exception it constructs, and an argument of a project call (resolved
-//!   through the callee's facts during propagation). One element at a time reaches only an output
-//!   that appends (a stream): a raise for each element names the first that fails.
+//!   message of a builtin exception it constructs, an argument of a project call (resolved
+//!   through the callee's facts during propagation), and an attribute of an object of a project
+//!   class it is stored in, or put in order into the container of. One element at a time reaches
+//!   only an output that appends (a stream): a raise for each element names the first that fails.
+//! - **Attributes**: a read of an attribute of an object of a project class is a source, as a
+//!   call's result is: what it holds is resolved by the rule over the whole index, against the
+//!   orders the functions store in the attribute ([`OrderEnd::Stored`],
+//!   [`SetOrderFacts::stores_params`]).
 //!
 //! Each function keeps, IR-free, the ends each source reaches: the orders it takes, its
 //! parameters, and the results of its project calls ([`SetOrderFacts::flows`]). Propagation
@@ -46,7 +51,7 @@ use heki_ir::{BinOpKind, BlockId, BuiltinKind, CompareOpKind, Inst, InstKind};
 use heki_ir::{IrFunction, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -158,6 +163,29 @@ pub struct SetOrderFacts {
     /// The parameters whose order may reach an output, with the calls from the function down
     /// to the output call, which is the last hop (propagated).
     pub writes_params: BTreeMap<u8, SharedChain>,
+    /// The attributes whose order the function may return (propagated).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub returns_attrs: BTreeSet<AttrRef>,
+    /// The parameters whose order the function stores in an attribute of an object itself
+    /// (propagated: the order of an argument a caller hands it).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stores_params: BTreeMap<u8, BTreeSet<AttrRef>>,
+}
+
+/// An attribute of the instances of a project class, which keeps the order of what is stored
+/// in it for every function reading it there.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct AttrRef {
+    pub class: String,
+    pub attr: String,
+}
+
+impl AttrRef {
+    /// The attribute as a report names it (`Field.extra_json`).
+    pub fn shown(&self) -> String {
+        let class = self.class.rsplit('.').next().unwrap_or(&self.class);
+        format!("{class}.{}", self.attr)
+    }
 }
 
 impl SetOrderFacts {
@@ -166,6 +194,8 @@ impl SetOrderFacts {
             && self.returns.is_none()
             && self.returns_params == 0
             && self.writes_params.is_empty()
+            && self.returns_attrs.is_empty()
+            && self.stores_params.is_empty()
     }
 }
 
@@ -185,6 +215,9 @@ pub enum OrderSource {
     Param(u8),
     /// What the project call at `span` returns, one of `callees` running there.
     Result { span: Span, callees: Vec<FuncKey> },
+    /// What the attribute read at `span` holds: the attribute of one of the project classes
+    /// its object may be an instance of.
+    Attr { span: Span, attrs: Vec<AttrRef> },
 }
 
 /// Where and how a function takes a set's order.
@@ -239,6 +272,10 @@ pub enum OrderEnd {
         param: u8,
         each: bool,
     },
+    /// It is stored at `span` in the attribute of an object of one of the project classes
+    /// `attrs` names (`obj.attr = value`), or put in order into the container the attribute
+    /// holds (`obj.attr.append(value)`, `obj.attr[key] = value`).
+    Stored { span: Span, attrs: Vec<AttrRef> },
 }
 
 /// Where a set's order a value has was taken: in `function`, at `take`, reached from the
@@ -330,6 +367,17 @@ pub(crate) fn local_facts(
     for (i, p) in f.params.iter().enumerate().take(64) {
         sources.push((OrderSource::Param(i as u8), p.var, Kind::Ordered));
     }
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            if let InstKind::AttrLoad { dst, obj, attr } = &inst.kind {
+                let attrs = flow.attrs_of(*obj, attr);
+                if !attrs.is_empty() {
+                    let span = inst.span;
+                    sources.push((OrderSource::Attr { span, attrs }, *dst, Kind::Ordered));
+                }
+            }
+        }
+    }
     for c in calls {
         let callees = c.candidates.iter().map(|(k, _)| k.clone()).collect();
         sources.push((
@@ -406,6 +454,41 @@ type ItemReads = FxHashMap<(VarId, VarId), Vec<(BlockId, usize)>>;
 impl<'f, 'c> LocalFlow<'f, 'c> {
     fn inst_at(&self, at: (BlockId, usize)) -> &'f Inst {
         &self.f.block(at.0).insts[at.1]
+    }
+
+    /// The attributes `obj.attr` is: one for each project class the object may be an instance
+    /// of. A guess at the object's classes keeps those that may have the attribute, as the
+    /// typed attribute reads do.
+    fn attrs_of(&self, obj: VarId, attr: &str) -> Vec<AttrRef> {
+        let project = self.cx.project;
+        let classes: &[String] = match self.types.get(&obj) {
+            Some(Val::Inst(c, _)) => std::slice::from_ref(c),
+            Some(Val::Union(cs)) => cs,
+            _ => &[],
+        };
+        let guessed = self.inferred.holds_guess(obj);
+        (classes.iter())
+            .filter(|c| project.is_project_class(c))
+            .filter(|c| !guessed || project.may_have_attr(c, attr))
+            .map(|class| AttrRef {
+                class: class.clone(),
+                attr: attr.to_owned(),
+            })
+            .collect()
+    }
+
+    /// The end of a value put in order into the container `target` holds (its copy root), when
+    /// an attribute read of a project class gives the container: what is put there is stored
+    /// in the attribute.
+    fn stored_into(&self, target: VarId, span: Span) -> Option<Step> {
+        let heki_ir::walk::Def::Inst(b, i) = self.shape.def(target) else {
+            return None;
+        };
+        let InstKind::AttrLoad { obj, attr, .. } = &self.f.block(b).insts[i as usize].kind else {
+            return None;
+        };
+        let attrs = self.attrs_of(*obj, attr);
+        (!attrs.is_empty()).then_some(Step::End(OrderEnd::Stored { span, attrs }))
     }
 
     /// The external function the call defining `v` calls.
@@ -1030,6 +1113,22 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 }
             }
             InstKind::Format { dst, .. } | InstKind::Convert { dst, .. } => out.push(derived(*dst)),
+            // Iterating a value in a set's order takes its elements in that order: a loop or a
+            // comprehension (each element), a generator expression (the whole value).
+            InstKind::MakeIter { dst, iterable, .. } if *iterable == v && !element => {
+                for u in self.shape.readers(*dst) {
+                    if let Use::Inst(b, i) = *u
+                        && let InstKind::IterNext { dst: e, iter, .. } =
+                            &self.f.block(b).insts[i as usize].kind
+                        && *iter == *dst
+                    {
+                        out.push(Step::To(*e, Kind::Element));
+                    }
+                }
+            }
+            InstKind::MakeGenExpr {
+                dst, outer_iter, ..
+            } if *outer_iter == v && !element => out.push(Step::To(*dst, Kind::Ordered)),
             InstKind::BuildString { dst, parts } => {
                 out.push(self.concatenated(*dst, parts, v, kind));
             }
@@ -1067,7 +1166,18 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     || element && self.elements.contains(&self.shape.copy_root(*index));
                 let rewritten = own_key && self.read_before(*obj, *index, at);
                 if !rewritten {
-                    out.push(Step::To(self.shape.copy_root(*obj), Kind::Ordered));
+                    let root = self.shape.copy_root(*obj);
+                    out.extend(self.stored_into(root, inst.span));
+                    out.push(Step::To(root, Kind::Ordered));
+                }
+            }
+            InstKind::AttrStore { obj, attr, value } if *value == v && !element => {
+                let attrs = self.attrs_of(*obj, attr);
+                if !attrs.is_empty() {
+                    out.push(Step::End(OrderEnd::Stored {
+                        span: inst.span,
+                        attrs,
+                    }));
                 }
             }
             InstKind::MethodCall {
@@ -1098,11 +1208,24 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     && !matches!(self.callees.get(&at), Some(Callee::Project(..)))
                     && self.fills_in_order(*recv, method) =>
             {
-                out.push(Step::To(self.shape.copy_root(*recv), Kind::Ordered));
+                let root = self.shape.copy_root(*recv);
+                out.extend(self.stored_into(root, inst.span));
+                out.push(Step::To(root, Kind::Ordered));
             }
             InstKind::MethodCall { dst, method, .. }
                 if matches!(method.as_str(), "join" | "format") =>
             {
+                out.push(Step::To(*dst, Kind::Ordered));
+            }
+            // A comprehension lowered as a function of its own before Python 3.12 is handed
+            // what it iterates (`.0`).
+            InstKind::Call {
+                dst,
+                callee,
+                callee_var: None,
+                args,
+                ..
+            } if !element && args.first() == Some(&v) && self.ordered_comprehension(callee) => {
                 out.push(Step::To(*dst, Kind::Ordered));
             }
             InstKind::Call {
@@ -1288,7 +1411,7 @@ fn flip(op: CompareOpKind) -> CompareOpKind {
 }
 
 /// A builtin exception class, whose constructor keeps its message.
-fn is_builtin_exception(symbol: &str) -> bool {
+pub fn is_builtin_exception(symbol: &str) -> bool {
     symbol.strip_prefix("builtins.").is_some_and(|name| {
         !name.contains('.') && (name.ends_with("Error") || name.ends_with("Exception"))
     })
@@ -1331,6 +1454,8 @@ pub struct Resolver<'i> {
 pub struct Carried {
     pub origin: Option<Arc<OrderOrigin>>,
     pub params: u64,
+    /// The attributes whose order it may be.
+    pub attrs: BTreeSet<AttrRef>,
 }
 
 impl Join for Carried {
@@ -1338,6 +1463,9 @@ impl Join for Carried {
     fn join(&mut self, other: &Self) -> bool {
         let mut grew = other.params & !self.params != 0;
         self.params |= other.params;
+        for a in &other.attrs {
+            grew |= self.attrs.insert(a.clone());
+        }
         if let Some(o) = &other.origin
             && self.origin.as_ref().is_none_or(|kept| o < kept)
         {
@@ -1373,11 +1501,15 @@ impl<'i> Resolver<'i> {
                         take: take.clone(),
                         via: Vec::new(),
                     })),
-                    params: 0,
+                    ..Carried::default()
                 },
                 OrderSource::Param(i) => Carried {
-                    origin: None,
                     params: 1u64 << i,
+                    ..Carried::default()
+                },
+                OrderSource::Attr { attrs, .. } => Carried {
+                    attrs: attrs.iter().cloned().collect(),
+                    ..Carried::default()
                 },
                 OrderSource::Result { span, callees } => Carried {
                     origin: callees
@@ -1400,6 +1532,11 @@ impl<'i> Resolver<'i> {
                         })
                         .min(),
                     params: 0,
+                    attrs: callees
+                        .iter()
+                        .filter_map(|callee| self.facts(callee))
+                        .flat_map(|cf| cf.returns_attrs.iter().cloned())
+                        .collect(),
                 },
             })
             .collect();
@@ -1440,7 +1577,7 @@ impl<'i> Resolver<'i> {
         let spec = Sparse {
             nodes: facts.flows.len(),
             readers: &|j, out| out.extend(fed[j].iter().copied()),
-            // Each visit after the first adds a parameter or an earlier origin.
+            // Each visit after the first adds a parameter, an attribute, or an earlier origin.
             max_visits: 128,
         };
         let solved = fixpoint(&budget, spec, |i, solved: &Facts<Carried>| {
@@ -1454,6 +1591,11 @@ impl<'i> Resolver<'i> {
                 fact.join(&Carried {
                     origin: from.origin.clone().filter(|_| !each),
                     params: from.params,
+                    attrs: if each {
+                        BTreeSet::new()
+                    } else {
+                        from.attrs.clone()
+                    },
                 });
             }
             Some(fact)
@@ -1465,6 +1607,26 @@ impl<'i> Resolver<'i> {
             .collect()
     }
 
+    /// The attributes an end stores what it carries in: those it stores in itself, or those the
+    /// callee stores the parameter in that it hands one whole value at a time.
+    pub fn stored_attrs(&self, end: &OrderEnd) -> Vec<AttrRef> {
+        match end {
+            OrderEnd::Stored { attrs, .. } => attrs.clone(),
+            OrderEnd::Arg {
+                callee,
+                param,
+                each: false,
+                ..
+            } => (self.facts(callee))
+                .and_then(|cf| cf.stores_params.get(param))
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The output chain an end leads to: the output call itself, or a call passing a callee's
     /// parameter that reaches one (the call, then the callee's chain).
     pub fn output_chain(
@@ -1474,7 +1636,7 @@ impl<'i> Resolver<'i> {
         end: &OrderEnd,
     ) -> Option<SharedChain> {
         match end {
-            OrderEnd::Return => None,
+            OrderEnd::Return | OrderEnd::Stored { .. } => None,
             OrderEnd::Output { span, symbol } => Some(vec![Arc::new(CallHop {
                 caller: function.clone(),
                 callee: symbol.clone(),
@@ -1519,6 +1681,7 @@ pub(crate) fn propagate<'i>(
     let carried = resolver.carried(function, path, facts);
     let mut returned = Carried::default();
     let mut writes_params: BTreeMap<u8, SharedChain> = BTreeMap::new();
+    let mut stores_params: BTreeMap<u8, BTreeSet<AttrRef>> = BTreeMap::new();
     for (flow, carries) in facts.flows.iter().zip(&carried) {
         for end in &flow.ends {
             if *end == OrderEnd::Return {
@@ -1527,6 +1690,16 @@ pub(crate) fn propagate<'i>(
             }
             if carries.params == 0 {
                 continue;
+            }
+            // Only a store of the function's own: a parameter stored further down a chain of
+            // calls (a constructor handing it on) is kept by objects the caller never sees.
+            if let OrderEnd::Stored { attrs, .. } = end {
+                for i in (0..64u8).filter(|i| carries.params & (1u64 << i) != 0) {
+                    stores_params
+                        .entry(i)
+                        .or_default()
+                        .extend(attrs.iter().cloned());
+                }
             }
             let Some(chain) = resolver.output_chain(function, path, end) else {
                 continue;
@@ -1545,4 +1718,6 @@ pub(crate) fn propagate<'i>(
     facts.returns = returned.origin;
     facts.returns_params = returned.params;
     facts.writes_params = writes_params;
+    facts.returns_attrs = returned.attrs;
+    facts.stores_params = stores_params;
 }

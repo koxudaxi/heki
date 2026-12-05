@@ -1127,9 +1127,12 @@ pub(crate) fn eff110(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
     fanout_exclusive::run(cx, unit, out);
 }
 
-/// `EFF112` (opt-in): the order of a set of strings reaches an output across a call.
-pub(crate) fn eff112(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
-    set_order_output::run(cx, unit, out);
+/// `EFF112` (opt-in, over the whole index): the order of a set of strings reaches an output.
+pub(crate) fn eff112(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    set_order_output::run(cx, out)
 }
 
 /// `EFF114` (opt-in): an `except` clause that turns the `RecursionError` of a call cycle into a
