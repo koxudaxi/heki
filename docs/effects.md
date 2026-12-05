@@ -63,6 +63,8 @@ A method call on a standard-library value takes the overloads its positional arg
 
 `DATA101` (exact, default, [`loop-carried-concat`](rules/loop-carried-concat.md)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`.
 
+`DATA102` (heuristic, opt-in, [`merged-json-kinds`](rules/merged-json-kinds.md)) reports a JSON value hashed or compared where Python merges `true` with `1` and `false` with `0`: a set member, a dict key, a `functools` cache argument without `typed=True`, `==`, `!=`, or `in`. `DATA103` (heuristic, opt-in, [`json-falsy-as-absent`](rules/json-falsy-as-absent.md)) reports a truthiness test of a JSON value that is not declared a container, where a `false`, `0`, or `""` reads as absent. A JSON value is what a call or attribute declared `data-value = "json"` gives (`json.loads`, `tomllib.load`, PyYAML's loaders, and `orjson.loads` are declared in the catalog), and a function declared `data-key = true` keeps the kinds apart ([Configuration](configuration.md)); `DATA102` also takes a value of a declared union of `bool` and a number. Both follow the value through the calls of the project and report each site where the value meets it, or the call handing it to a function that does.
+
 A function handed to a thread or process pool runs once per item for these rules:
 `executor.submit(f, ...)` in a loop counts as a call of `f` on every iteration, and
 `executor.map(f, items)` as one call of `f` per item, for the `concurrent.futures` executors;

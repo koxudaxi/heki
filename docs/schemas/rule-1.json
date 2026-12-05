@@ -373,7 +373,7 @@
         },
         {
           "const": "Data",
-          "description": "Data and its types.",
+          "description": "Values of data formats and data libraries.",
           "type": "string"
         },
         {

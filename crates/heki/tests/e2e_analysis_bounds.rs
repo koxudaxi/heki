@@ -14395,3 +14395,94 @@ fn a_module_past_its_reference_budget_leaves_every_generator_handed_on() {
     assert_eq!(open(&shape(n / SCALE)), ["pkg/m.py:6 []"]);
     assert_eq!(open(&shape(n)), ["pkg/m.py:6 [\"handed-on\"]"]);
 }
+
+/// `DATA102` selected on top of the default rules.
+const DATA102_CONFIG: &str =
+    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"DATA102\"]\n";
+
+/// The `DATA102` reports of `heki check` with [`DATA102_CONFIG`] on the module `m.py` of
+/// `source(n)`, after checking that its cost grows about linearly from `source(n / SCALE)`
+/// ([`check_linear`]).
+fn json_reports(name: &str, n: usize, source: impl Fn(usize) -> String) -> usize {
+    let found = check_linear(n, |n| {
+        module_project(&format!("{name}_{n}"), DATA102_CONFIG, &source(n))
+    });
+    found.iter().filter(|d| d["rule_code"] == "DATA102").count()
+}
+
+/// `json_chain(n)`: four thousand functions each returning what the one below returns, the
+/// last a loaded JSON value, made a set at the top: each function's data value facts come from
+/// its callee's summary once.
+#[test]
+fn a_json_value_returned_up_thousands_of_functions_is_decided_once_each() {
+    let found = json_reports("bounds_json_chain", 4_000, |n| {
+        let mut lines = vec!["import json\n\n".to_owned()];
+        lines.push("def f0(text):".to_owned());
+        lines.push("    return json.loads(text)".to_owned());
+        for i in 1..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def f{i}(text):"),
+                format!("    return f{}(text)", i - 1),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def top(text):".to_owned(),
+            format!("    return set(f{}(text))", n - 1),
+        ]);
+        lines.join("\n") + "\n"
+    });
+    assert_eq!(found, 1);
+}
+
+/// `json_fanout(n)`: one loaded value made a member of four hundred sets in one function: the
+/// flow visits each use once and keeps one end per site.
+#[test]
+fn one_json_value_into_hundreds_of_sets_is_one_flow() {
+    let n = 400;
+    let found = json_reports("bounds_json_fanout", n, |n| {
+        let mut lines = vec![
+            "import json\n\n".to_owned(),
+            "def fan(text):".to_owned(),
+            "    v = json.loads(text)".to_owned(),
+            "    out = []".to_owned(),
+        ];
+        lines.extend((0..n).map(|i| format!("    out.append({{v, {i}}})")));
+        lines.push("    return out".to_owned());
+        lines.join("\n") + "\n"
+    });
+    assert_eq!(found, n);
+}
+
+/// `json_cycle(n)`: a JSON value handed around a cycle of four hundred functions, one of which
+/// makes a set of it: the cycle's parameter facts join within the call graph's pass limit, and
+/// the caller handing the value in is reported once.
+#[test]
+fn a_json_value_handed_around_a_cycle_is_decided_within_the_pass_limit() {
+    let found = json_reports("bounds_json_cycle", 400, |n| {
+        let mut lines = vec!["import json\n\n".to_owned()];
+        for i in 0..n {
+            lines.extend([
+                format!("def c{i}(v, k):"),
+                "    if k:".to_owned(),
+                format!("        return c{}(v, k - 1)", (i + 1) % n),
+                if i == n - 1 {
+                    "    return {v}".to_owned()
+                } else {
+                    "    return None".to_owned()
+                },
+                String::new(),
+                String::new(),
+            ]);
+        }
+        lines.extend([
+            "def top(text):".to_owned(),
+            "    return c0(json.loads(text), 3)".to_owned(),
+        ]);
+        lines.join("\n") + "\n"
+    });
+    assert_eq!(found, 1);
+}

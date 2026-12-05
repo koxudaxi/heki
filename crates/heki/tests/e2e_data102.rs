@@ -1,0 +1,375 @@
+//! `DATA102` (`merged-json-kinds`) and `DATA103` (`json-falsy-as-absent`) end to end. Each
+//! fixture marks the lines it expects a report on with a trailing `# DATA102` or `# DATA103`
+//! comment (`heuristic` after it for a report with an open premise): every other line must stay
+//! quiet. A code generator's toy project with its two catalog rows, each site kind (displays, `add`,
+//! `dict.fromkeys`, subscripts, `append`, `in`, `==`, `!=`, a project callee, `functools`
+//! caches with and without `typed=True` or a size), kind tests on every path and in the same
+//! condition, constants and `str` values that never merge, a call heki cannot resolve
+//! (`unresolved-call`), truthiness of loaded values and of a callee's parameter, a declared
+//! container, and the default run, which computes nothing.
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+
+const TOY: &str = r#""""Request 1: Python equality merges a JSON boolean with a JSON number (True == 1 == 1.0, hash(True) == hash(1))."""
+
+import json
+from pathlib import Path
+from typing import Any, TypeAlias
+
+Scalar: TypeAlias = bool | int | float | str | None
+
+
+def members(enum: list[Scalar]) -> set[Scalar]:
+    return set(enum)  # report: `true` and `1` become one member
+
+
+def tag_table(tags: list[Scalar], models: list[str]) -> dict[Scalar, str]:
+    return dict(zip(tags, models, strict=True))  # report: the model of tag `1` replaces the model of tag `true`
+
+
+def same_rules(a: tuple[Scalar, ...], b: tuple[Scalar, ...]) -> bool:
+    return a == b  # report: `(1,) == (True,)` (dcg #7067)
+
+
+def is_zero(value: Scalar) -> bool:
+    return value == 0  # report: `false` is zero too
+
+
+def loaded_members(path: Path) -> set[Any]:
+    return set(json.loads(path.read_text())["enum"])  # report: a JSON loader's values (zero-config source)
+
+
+class Schema:
+    def __init__(self, raw: dict[str, Any]) -> None:
+        self.default: Any = raw.get("default")  # a JSON value source (configured: `Schema.default`)
+
+
+def write_default(schema: Schema) -> str:
+    return f" = {schema.default!r}" if schema.default else ""  # report (1b): `false`, `0`, `""` are written as no default
+
+
+def key(value: Scalar) -> tuple[str, Scalar]:
+    """The project's key function: a bool is keyed under its own kind."""
+    return ("bool" if isinstance(value, bool) else "number" if isinstance(value, (int, float)) else "other", value)
+
+
+def fine_names(names: list[str]) -> set[str]:
+    return set(names)  # no report: a str is equal only to a str
+
+
+def fine_numbers(bounds: list[int | float]) -> set[int | float]:
+    return set(bounds)  # no report: 1 and 1.0 are one JSON number
+
+
+def fine_keyed(enum: list[Scalar]) -> set[tuple[str, Scalar]]:
+    return {key(v) for v in enum}  # no report: keyed through the key function (configured as a sanitizer)
+
+
+def fine_guarded(a: Scalar, b: Scalar) -> bool:
+    return isinstance(a, bool) == isinstance(b, bool) and a == b  # no report: the kinds are compared first
+
+
+def fine_presence(schema: Schema) -> str:
+    return "" if schema.default is None else f" = {schema.default!r}"  # no report
+"#;
+
+const TOY_ROWS: &str = r#"[project]
+name = "repro42"
+
+[tool.heki.lint]
+select = ["DATA102", "DATA103"]
+
+[[tool.heki.ecosystem]]
+symbol = "pkg.kinds.Schema.default"
+data-value = "json"
+
+[[tool.heki.ecosystem]]
+symbol = "pkg.kinds.key"
+data-key = true
+
+[[tool.heki.ecosystem]]
+symbol = "pkg.attrs.Doc.enum"
+data-value = "json"
+"#;
+
+const ATTRS: &str = r#"from typing import Any
+
+
+class Doc:
+    def __init__(self, raw: dict[str, Any]) -> None:
+        self.enum: list[Any] = raw.get("enum", [])
+
+
+def has_enum(doc: Doc) -> bool:
+    return bool(doc.enum)
+
+
+def enum_members(doc: Doc) -> set[Any]:
+    return set(doc.enum)  # DATA102
+
+
+def typed_truth(v: bool | int) -> bool:
+    return not v
+"#;
+
+const SITES: &str = r#"import functools
+import json
+from functools import cache, lru_cache
+from typing import Any
+
+
+def load(path):
+    return json.loads(path.read_text())
+
+
+def displays(path):
+    doc = load(path)
+    v = doc["const"]
+    a = {v}  # DATA102
+    b = {v: 1}  # DATA102
+    c = dict.fromkeys(doc["enum"])  # DATA102
+    return a, b, c
+
+
+def stores(path, table: dict[Any, str]):
+    doc = json.loads(path.read_text())
+    seen = set()
+    for v in doc["enum"]:
+        seen.add(v)  # DATA102
+        table[v] = "x"  # DATA102
+    return table[doc["const"]], seen  # DATA102
+
+
+def appended(path):
+    out = []
+    for v in json.loads(path.read_text()):
+        out.append(v)
+    return set(out)  # DATA102
+
+
+def compared(path, name: str):
+    v = json.loads(path.read_text())
+    if v in (0, 1):  # DATA102
+        return 1
+    if v in ("a", "b"):
+        return 2
+    if v == 200:
+        return 3
+    if v == name:
+        return 4
+    if v != True:  # DATA102
+        return 5
+    return 6
+
+
+def hashes(v):
+    return {v}
+
+
+def passes(path):
+    return hashes(json.loads(path.read_text()))  # DATA102
+
+
+@lru_cache
+def cached(v):
+    return v
+
+
+@lru_cache(maxsize=None, typed=True)
+def typed_cached(v):
+    return v
+
+
+@lru_cache(maxsize=0)
+def uncached(v):
+    return v
+
+
+@functools.cache
+def plain_cached(v):
+    return v
+
+
+@cache
+def bare_cached(v):
+    return v
+
+
+def calls_caches(path):
+    v = json.loads(path.read_text())
+    a = cached(v)  # DATA102
+    b = typed_cached(v)
+    c = uncached(v)
+    d = plain_cached(v)  # DATA102
+    e = bare_cached(v)  # DATA102
+    return a, b, c, d, e
+
+
+def guarded(path):
+    v = json.loads(path.read_text())
+    if isinstance(v, bool):
+        return None
+    return v == 1
+
+
+def guarded_by_type(path):
+    v = json.loads(path.read_text())
+    return type(v) is bool or v == 1
+
+
+def through_unknown(path, transform):
+    v = json.loads(path.read_text())
+    return {transform(v)}  # DATA102 heuristic
+
+
+def numbers(values: list[int | float]) -> set[int | float]:
+    return set(values)
+
+
+def truthiness(path):
+    v = json.loads(path.read_text())
+    if not v:  # DATA103
+        return bool(v["flag"])  # DATA103
+    if v is None:
+        return None
+    return v["name"] or "default"  # DATA103
+
+
+def flag_of(v):
+    return "yes" if v else "no"
+
+
+def passes_flag(path):
+    return flag_of(json.loads(path.read_text())["flag"])  # DATA103
+
+
+def unknown_truth(path, check):
+    v = json.loads(path.read_text())
+    return 1 if check(v) else 2
+
+"#;
+
+const SELECTED: &str =
+    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"DATA102\", \"DATA103\"]\n";
+
+/// The reports a fixture's markers ask for, as `path:line CODE` (with ` heuristic`).
+fn marked(rel: &str, src: &str, codes: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, line) in src.lines().enumerate() {
+        let Some((_, comment)) = line.split_once("# ") else {
+            continue;
+        };
+        let words: Vec<&str> = comment.split_whitespace().collect();
+        if let Some(code) = words.first().filter(|c| codes.contains(c)) {
+            let open = if words.get(1) == Some(&"heuristic") {
+                " heuristic"
+            } else {
+                ""
+            };
+            out.push(format!("{rel}:{} {code}{open}", i + 1));
+        }
+    }
+    out
+}
+
+/// The `DATA102` / `DATA103` reports of a run as `path:line CODE`, ` heuristic` after a report
+/// with an open premise (`heki dump-open-premises`, which also lists every report).
+fn found(p: &Project, extra: &[&str]) -> Vec<String> {
+    let mut args = vec!["dump-open-premises"];
+    args.extend_from_slice(extra);
+    args.push(".");
+    let (code, stdout, stderr) = p.heki(&args);
+    assert_eq!(code, 0, "{stderr}");
+    let out: Value = serde_json::from_str(&stdout).unwrap();
+    let mut found: Vec<String> = (out["reports"].as_array().unwrap().iter())
+        .filter(|r| r["rule"].as_str().is_some_and(|c| c.starts_with("DATA10")))
+        .map(|r| {
+            let open = r["open_premises"].as_array().unwrap();
+            if !open.is_empty() {
+                assert_eq!(open[0]["cause"], "unresolved-call", "{r}");
+            }
+            format!(
+                "{}:{} {}{}",
+                r["path"].as_str().unwrap(),
+                r["line"],
+                r["rule"].as_str().unwrap(),
+                if open.is_empty() { "" } else { " heuristic" }
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+#[test]
+fn the_toy_reports_its_six_functions_and_none_of_the_fine_ones() {
+    let p = Project::new("data102_toy");
+    p.write("pyproject.toml", TOY_ROWS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/kinds.py", TOY)
+        .write("pkg/attrs.py", ATTRS);
+    let mut want = vec![
+        "pkg/kinds.py:11 DATA102".to_owned(), // members
+        "pkg/kinds.py:15 DATA102".to_owned(), // tag_table
+        "pkg/kinds.py:19 DATA102".to_owned(), // same_rules
+        "pkg/kinds.py:23 DATA102".to_owned(), // is_zero
+        "pkg/kinds.py:27 DATA102".to_owned(), // loaded_members
+        "pkg/kinds.py:36 DATA103".to_owned(), // write_default
+    ];
+    want.extend(marked("pkg/attrs.py", ATTRS, &["DATA102", "DATA103"]));
+    assert_eq!(found(&p, &[]), sorted(want));
+}
+
+#[test]
+fn without_the_key_row_the_keyed_set_is_reported_by_its_type() {
+    let p = Project::new("data102_toy_no_key");
+    let rows = TOY_ROWS.replace("symbol = \"pkg.kinds.key\"\ndata-key = true\n", "");
+    p.write("pyproject.toml", &rows)
+        .write("pkg/__init__.py", "")
+        .write("pkg/kinds.py", TOY);
+    assert!(found(&p, &[]).contains(&"pkg/kinds.py:53 DATA102".to_owned()));
+}
+
+#[test]
+fn each_site_kind_and_what_is_not_reported() {
+    let p = Project::new("data102_sites");
+    p.write("pyproject.toml", SELECTED)
+        .write("pkg/__init__.py", "")
+        .write("pkg/sites.py", SITES);
+    assert_eq!(
+        found(&p, &[]),
+        sorted(marked("pkg/sites.py", SITES, &["DATA102", "DATA103"]))
+    );
+    // Each rule alone reports its own lines.
+    assert_eq!(
+        found(&p, &["--select", "DATA103"]),
+        sorted(marked("pkg/sites.py", SITES, &["DATA103"]))
+    );
+}
+
+#[test]
+fn a_default_run_reports_nothing_of_the_pair() {
+    let p = Project::new("data102_default");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/sites.py", SITES);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        diags
+            .iter()
+            .all(|d| !d["rule_code"].as_str().unwrap().starts_with("DATA10")),
+        "{stdout}"
+    );
+    // `ALL` never takes the opt-in pair either.
+    assert!(found(&p, &["--select", "ALL"]).is_empty());
+}

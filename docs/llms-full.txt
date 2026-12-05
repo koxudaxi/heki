@@ -2875,6 +2875,8 @@ A method call on a standard-library value takes the overloads its positional arg
 
 `DATA101` (exact, default, [`loop-carried-concat`](https://heki.koxudaxi.dev/rules/loop-carried-concat/)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`.
 
+`DATA102` (heuristic, opt-in, [`merged-json-kinds`](https://heki.koxudaxi.dev/rules/merged-json-kinds/)) reports a JSON value hashed or compared where Python merges `true` with `1` and `false` with `0`: a set member, a dict key, a `functools` cache argument without `typed=True`, `==`, `!=`, or `in`. `DATA103` (heuristic, opt-in, [`json-falsy-as-absent`](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/)) reports a truthiness test of a JSON value that is not declared a container, where a `false`, `0`, or `""` reads as absent. A JSON value is what a call or attribute declared `data-value = "json"` gives (`json.loads`, `tomllib.load`, PyYAML's loaders, and `orjson.loads` are declared in the catalog), and a function declared `data-key = true` keeps the kinds apart ([Configuration](https://heki.koxudaxi.dev/configuration/)); `DATA102` also takes a value of a declared union of `bool` and a number. Both follow the value through the calls of the project and report each site where the value meets it, or the call handing it to a function that does.
+
 A function handed to a thread or process pool runs once per item for these rules:
 `executor.submit(f, ...)` in a loop counts as a call of `f` on every iteration, and
 `executor.map(f, items)` as one call of `f` per item, for the `concurrent.futures` executors;
@@ -6880,7 +6882,7 @@ Rules worth enabling here
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 30 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 22 heuristic one(s)
+  No reports here: 32 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 24 heuristic one(s)
 
 What heki cannot see (no report either way)
   calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
@@ -7398,8 +7400,8 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `heuristic = true`, or when its code or name is selected.
 - A run of `full` or `concise` output that leaves heuristic rules off, or heuristic reports out,
   says how many.
-- A prefix or `ALL` never enables the opt-in rules (`EFF105`, `EFF106`, `EFF107`, `EFF110`,
-  `EFF112`, `EFF114`, `EFF115`, `EFF119`, `IMP101`, `IMP102`, `IMP104`, `IMP301`,
+- A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `EFF105`, `EFF106`,
+  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF119`, `IMP101`, `IMP102`, `IMP104`, `IMP301`,
   `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`, `MUT111`, `MUT112`, `MUT113`,
   `MUT115`, `MUT120`, `OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`): they need
   their exact code or name. In `ignore`, a prefix covers every rule it matches.
@@ -7649,7 +7651,7 @@ excluded = true               # never reported
 | `task-scope` | A `with` over the result of this call, or over an instance of this class, holds a cancel scope of the task that enters it until the `with` exits: a task group, a nursery, a timeout, or a cancel scope (`asyncio.timeout`, `anyio.create_task_group`, `trio.open_nursery`). While the `with` is open, a cancellation of the scope (its deadline, a failing child task) cancels that task. |
 | `wraps-generator` | The call turns the generator function passed to it into a context manager, which runs the generator to its first `yield` on entry and resumes it on exit (`fastapi.Depends`, `contextlib.contextmanager(f)` called by hand, Starlette's `lifespan=`). `{ arg = 0, param = "dependency" }` names the argument: a position not counting the receiver, or a keyword. |
 | `context-token` | The call sets a context variable (a value of the current `contextvars.Context`) for the code that runs after it in the same context. `true`: a `with` over the result of this call, or over an instance of this class, sets it on entry and takes it back on exit (`opentelemetry.trace.use_span`, `Tracer.start_as_current_span`, `structlog.contextvars.bound_contextvars`, `sentry_sdk.new_scope`, `logfire.span`). `{ reset = "opentelemetry.context.detach" }`: the call sets it and returns a token, and the value stays set until the token is handed to `reset`, a function by its dotted path, or a method of the same receiver by its name (`contextvars.ContextVar.set` takes `reset = "reset"`). A generator suspended at a `yield` in between leaves the value set for the code iterating it. `false` takes a built-in entry's off. |
-| `data-value` | The call returns a data value, or reading the attribute `symbol` gives one: `"json"`, a value a JSON, YAML or TOML loader builds (`None`, a `bool`, an `int`, a `float`, a `str`, and lists and `str`-keyed dicts of them). The data keeps `true` and `1` apart; Python merges them under hashing and equality (`True == 1`, `{1, True} == {1}`). The built-in catalog marks `json.load` and `json.loads`, `tomllib.load` and `tomllib.loads`, PyYAML's `yaml.safe_load`, `load`, `full_load` and `unsafe_load`, and `orjson.loads`. `false` takes a built-in entry's off. |
+| `data-value` | The call returns a data value, or reading the attribute `symbol` gives one: `"json"`, a value a JSON, YAML or TOML loader builds (`None`, a `bool`, an `int`, a `float`, a `str`, and lists and `str`-keyed dicts of them). The data keeps `true` and `1` apart; Python merges them under hashing and equality (`True == 1`, `{1, True} == {1}`). The built-in catalog marks `json.load` and `json.loads`, `tomllib.load` and `tomllib.loads`, PyYAML's `yaml.safe_load`, `load`, `full_load` and `unsafe_load`, and `orjson.loads`. `false` takes a built-in entry's off. Read by the opt-in [`DATA102`](https://heki.koxudaxi.dev/rules/merged-json-kinds/) and [`DATA103`](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/). |
 | `data-key` | The call's result keeps a data value's kinds apart: a key or comparator function that tells `true` from `1` (one returning `(type(v).__name__, v)`). |
 
 - An override sets the keys it lists on the built-in entry for the same symbol. The keys it leaves
@@ -7796,7 +7798,7 @@ Source: https://heki.koxudaxi.dev/rules/
 
 # Rules
 
-heki has 57 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 59 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The exact rules run by default, and for a prefix such as `EFF` or `ALL`. A report of an exact rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown where a heuristic rule would run.
 - A heuristic rule runs when `select` / `extend-select` names its code or name. With `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by default and for a prefix or `ALL`.
@@ -7867,11 +7869,13 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 
 ## Data Pipelines (DATA)
 
-Quadratic re-allocation of DataFrames and arrays across loop iterations.
+Values of data formats and data libraries: quadratic re-allocation of DataFrames and arrays across loop iterations, and JSON values whose kinds Python merges.
 
 | Code | Name | Message | |
 | ---- | ---- | ------- | ------: |
 | DATA101 | [loop-carried-concat](https://heki.koxudaxi.dev/rules/loop-carried-concat/) | Loop-carried quadratic `pandas.concat` / `numpy.vstack` / `numpy.append` accumulation. |  |
+| DATA102 | [merged-json-kinds](https://heki.koxudaxi.dev/rules/merged-json-kinds/) | Opt-in: a JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`. | ≈ 🔌 |
+| DATA103 | [json-falsy-as-absent](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/) | Opt-in: a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `""` reads as absent. | ≈ 🔌 |
 
 ## Complexity Rewrites (OPT)
 
@@ -10608,6 +10612,14 @@ claim.
   common idiom.
 - Set members and dict keys of a class that cannot be hashed: 115,952 annotated sites in 378 packages,
   none harmful. Whether a class can be hashed is a type question, so a type checker decides it.
+- A JSON boolean merged with a number under hashing or equality, with no declaration: a value typed with a
+  union of `bool` and a number gives 11 reports in 24 functions of 12 packages, 1 plausibly harmful (9 %), and
+  the values of a JSON, YAML, or TOML loader 617 functions in 126 packages, none harmful in 26 judged. Every
+  fixed bug of the shape held the value as `Any`, which only a declaration can mark. The declared form is the
+  opt-in [`DATA102`](https://heki.koxudaxi.dev/rules/merged-json-kinds/).
+- A truthiness test of a loader's value read as absent: 1,924 functions in 199 packages, none of 25 judged
+  harmful; JSON booleans are read as flags on purpose. The declared form is the opt-in
+  [`DATA103`](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/).
 
 ## How a rule gets into heki
 

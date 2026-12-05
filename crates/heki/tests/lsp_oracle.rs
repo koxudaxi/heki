@@ -29,7 +29,7 @@ const CONFIG: &str = r#"[project]
 name = "t"
 
 [tool.heki.lint]
-extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "MUT115", "MUT118", "MUT119", "MUT120", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130"]
+extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "MUT115", "MUT118", "MUT119", "MUT120", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
 
 [[tool.heki.write-owners]]
 name = "registry"
@@ -93,6 +93,14 @@ effects = ["blocking_net"]
 [[tool.heki.ecosystem]]
 symbol = "typing.TextIO.write"
 effects = ["blocking_net"]
+
+[[tool.heki.ecosystem]]
+symbol = "pkg.dv_keys.key"
+data-key = true
+
+[[tool.heki.ecosystem]]
+symbol = "pkg.dv_schema.Schema.default"
+data-value = "json"
 
 [[tool.heki.readonly-returns]]
 name = "catalog"
@@ -10409,6 +10417,63 @@ fn steps_eff118() -> Vec<Step> {
     ]
 }
 
+const DV_LOAD: &str =
+    "import json\n\n\ndef enum_of(text):\n    return json.loads(text)[\"enum\"]\n";
+const DV_LOAD_KEYED: &str = "import json\n\nfrom pkg.dv_keys import key\n\n\ndef enum_of(text):\n    return [key(v) for v in json.loads(text)[\"enum\"]]\n";
+const DV_KEYS: &str = "def key(v):\n    return (type(v).__name__, v)\n";
+const DV_USE: &str =
+    "from pkg.dv_load import enum_of\n\n\ndef members(text):\n    return set(enum_of(text))\n";
+const DV_SCHEMA: &str = "from typing import Any\n\n\nclass Schema:\n    def __init__(self, raw: dict[str, Any]) -> None:\n        self.default: Any = raw.get(\"default\")\n";
+const DV_RENDER: &str = "from pkg.dv_schema import Schema\n\n\ndef render(schema: Schema) -> str:\n    return \"x\" if schema.default else \"\"\n";
+
+/// `DATA102` / `DATA103`: whether a project function returns a JSON value comes from its own
+/// module (wrapping the loaded items in the declared `data-key` function ends the flow), and
+/// whether a declared attribute is a container comes from the annotation in the class's module.
+fn steps_data_values() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a function of another module returns loaded JSON items, made a set here",
+            vec![
+                Action::Create("pkg/dv_keys.py", DV_KEYS.to_owned()),
+                Action::Create("pkg/dv_load.py", DV_LOAD.to_owned()),
+                Action::Create("pkg/dv_use.py", DV_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/dv_use.py", "DATA102")]),
+        Step::new(
+            "it keys the items with the declared key function",
+            vec![save("pkg/dv_load.py", DV_LOAD_KEYED)],
+        )
+        .absent(&[("pkg/dv_use.py", "DATA102")]),
+        Step::new(
+            "it returns the items again",
+            vec![save("pkg/dv_load.py", DV_LOAD)],
+        )
+        .present(&[("pkg/dv_use.py", "DATA102")]),
+        Step::new(
+            "a declared JSON attribute of a class in another module is tested for truthiness",
+            vec![
+                Action::Create("pkg/dv_schema.py", DV_SCHEMA.to_owned()),
+                Action::Create("pkg/dv_render.py", DV_RENDER.to_owned()),
+            ],
+        )
+        .present(&[("pkg/dv_render.py", "DATA103")]),
+        Step::new(
+            "the attribute is declared a list",
+            vec![save(
+                "pkg/dv_schema.py",
+                &DV_SCHEMA.replace("default: Any", "default: list[Any]"),
+            )],
+        )
+        .absent(&[("pkg/dv_render.py", "DATA103")]),
+        Step::new(
+            "it is declared `Any` again",
+            vec![save("pkg/dv_schema.py", DV_SCHEMA)],
+        )
+        .present(&[("pkg/dv_render.py", "DATA103")]),
+    ]
+}
+
 /// `EFF119`: whether a yield is inside a task scope comes from a project context manager of
 /// another module (whose yield moves out of its task group and back), from the references of
 /// another module (handing the generator to `Depends` makes a context manager of it), and from
@@ -13330,6 +13395,7 @@ sessions!(editing, Session::start, {
     eff117: steps_eff117,
     eff118: steps_eff118,
     eff119: steps_eff119,
+    data_values: steps_data_values,
     attribute_types: steps_attribute_types,
     builtin_receivers: steps_builtin_receivers,
     receiver_typing: steps_receiver_typing,
