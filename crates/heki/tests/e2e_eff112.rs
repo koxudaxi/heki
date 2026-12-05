@@ -1550,6 +1550,198 @@ fn orders_kept_on_objects_and_written_where_taken_are_reported() {
     assert_eq!(found(&diags).len(), 6);
 }
 
+/// Directory listings, whose entries come in the order the file system keeps them: every
+/// catalog call listing a directory, reaching an output through a call or in the function
+/// itself, and the uses that do not keep the order: sorted, only tested for membership, reduced
+/// (`any`, `all`, `len`, `sum`), and one entry written per file.
+const LISTING: &str = r#"import glob
+import os
+from pathlib import Path
+
+
+def schema_files(directory: Path) -> list[Path]:
+    return [p for p in directory.rglob("*.json") if p.is_file()]
+
+
+def merge(directory: Path, out: Path) -> None:
+    out.write_text("\n".join(p.read_text() for p in schema_files(directory)))
+
+
+def fine_sorted(directory: Path, out: Path) -> None:
+    out.write_text("\n".join(p.read_text() for p in sorted(directory.rglob("*.json"))))
+
+
+def names(directory: str) -> list[str]:
+    return os.listdir(directory)
+
+
+def show_names(directory: str) -> None:
+    print(", ".join(names(directory)))
+
+
+def listed_here(directory: Path, out: Path) -> None:
+    out.write_text("\n".join(str(p) for p in directory.iterdir()))
+
+
+def globbed(pattern: str) -> None:
+    for name in glob.glob(pattern):
+        print(name)
+
+
+def lazily(pattern: str) -> list[str]:
+    return list(glob.iglob(pattern))
+
+
+def show_lazily(pattern: str) -> None:
+    print(lazily(pattern))
+
+
+def scanned(directory: str) -> list[str]:
+    return [e.name for e in os.scandir(directory)]
+
+
+def show_scanned(directory: str) -> None:
+    print(scanned(directory))
+
+
+def walked(directory: str) -> list[str]:
+    found = []
+    for root, _dirs, files in os.walk(directory):
+        for f in files:
+            found.append(os.path.join(root, f))
+    return found
+
+
+def show_walked(directory: str) -> None:
+    print(walked(directory))
+
+
+def path_walked(directory: Path, out: Path) -> None:
+    out.write_text(str([str(root) for root, _dirs, _files in directory.walk()]))
+
+
+def globbed_path(directory: Path, out: Path) -> None:
+    out.write_text(",".join(p.name for p in directory.glob("*.py")))
+
+
+def has_json(directory: Path) -> bool:
+    return any(p.suffix == ".json" for p in directory.iterdir())
+
+
+def count(directory: str) -> None:
+    print(len(os.listdir(directory)))
+
+
+def total(directory: Path) -> None:
+    print(sum(p.stat().st_size for p in directory.iterdir()))
+
+
+def contains(directory: str, name: str) -> None:
+    print(name in set(os.listdir(directory)))
+
+
+def member(directory: str, name: str) -> None:
+    print(name in os.listdir(directory))
+
+
+def every(directory: Path) -> None:
+    print(all(p.is_file() for p in directory.iterdir()))
+
+
+def per_file(directory: Path, root: Path) -> None:
+    for p in directory.iterdir():
+        (root / p.name).write_text(p.read_text())
+"#;
+
+#[test]
+fn directory_listings_reaching_an_output_are_reported() {
+    let p = Project::new("eff112_listing");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/listing.py", LISTING);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d(
+                    "pkg/listing.py",
+                    11,
+                    "merge",
+                    "schema_files:7->pathlib.Path.write_text"
+                ),
+                d(
+                    "pkg/listing.py",
+                    23,
+                    "show_names",
+                    "names:19->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    27,
+                    "listed_here",
+                    "listed_here:27->pathlib.Path.write_text"
+                ),
+                d(
+                    "pkg/listing.py",
+                    31,
+                    "globbed",
+                    "globbed:31->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    40,
+                    "show_lazily",
+                    "lazily:36->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    48,
+                    "show_scanned",
+                    "scanned:44->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    60,
+                    "show_walked",
+                    "walked:53->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    64,
+                    "path_walked",
+                    "path_walked:64->pathlib.Path.write_text"
+                ),
+                d(
+                    "pkg/listing.py",
+                    68,
+                    "globbed_path",
+                    "globbed_path:68->pathlib.Path.write_text"
+                ),
+            ],
+            "{version}"
+        );
+    }
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    let merged = diags
+        .iter()
+        .find(|d| d["path"] == "pkg/listing.py" && d["line"] == 11)
+        .expect("the merge of a listing is reported");
+    assert_eq!(
+        merged["message"],
+        "the order of a directory listing, taken by listing a directory at line 7 in `schema_files`, reaches `pathlib.Path.write_text` (line 11): it differs between file systems and machines, as a directory lists its entries in the order the file system keeps them"
+    );
+    assert!(
+        merged["related"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["message"] == "`schema_files` takes the order of a directory listing here")
+    );
+}
+
 const NARROW: &str = r#"import json
 
 

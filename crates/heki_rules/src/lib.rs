@@ -715,7 +715,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: the iteration order of a set of strings, which changes between runs, reaches a file, a stream, a serializer, or a raised exception's message.",
+        summary: "Opt-in: the iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaches a file, a stream, a serializer, or a raised exception's message.",
         doc: include_str!("../rule-docs/EFF112.md"),
     },
     RuleMeta {

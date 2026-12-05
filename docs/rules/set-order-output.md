@@ -4,7 +4,7 @@
 
 Family: Execution Effects (EFF) · Heuristic · Opt-in · Experimental · Severity `error` (a bug) · No automatic fix
 
-Opt-in: the iteration order of a set of strings, which changes between runs, reaches a file, a stream, a serializer, or a raised exception's message.
+Opt-in: the iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaches a file, a stream, a serializer, or a raised exception's message.
 
 !!! note "Heuristic"
 
@@ -25,6 +25,11 @@ construction (a display, a comprehension, `set()`, `frozenset()`, a set operator
 `a & b.keys()`, a module constant bound once to one) or by annotation (`set[str]`, a callee's
 declared return type). Python randomizes the hashes of strings per process, so such a set
 iterates in a different order from run to run.
+
+A directory listing is an order of its own: the catalog calls listing a directory
+(`os.listdir`, `os.scandir`, `os.walk`, `pathlib.Path.iterdir`, `glob`, `rglob` and `walk`,
+`glob.glob`, `glob.iglob`) give the entries in the order the file system keeps them, which
+differs between file systems and machines. Their result carries that order as a set's does.
 
 The order is taken where the code iterates the set (a loop, a comprehension, a generator
 expression), copies it into a sequence or text (`list()`, `tuple()`, `str.join()`, formatting),
@@ -89,20 +94,25 @@ It does not report:
 - an order returned by a call, or a pick, stored in an attribute (it may be one element of the
   set), and a value stored in an attribute by a call further down than the function the caller
   hands it to.
+- a directory listing sorted (`sorted(path.glob("*.json"))`), only tested for membership,
+  reduced without order (`any`, `all`, `len`, `sum`), or written one entry per file.
 - a list filtered by a set (`", ".join(n for n in names if n in wanted)`): the order is the
   list's.
 
 ## What a report states
 
 A report states that a value whose order (or whose element, for a pick) comes from iterating a
-set of strings reaches the output call shown in that order, so the written text changes from run to run.
+set of strings, or from a directory listing, reaches the output call shown in that order, so the
+written text changes from run to run, or between machines.
 
 Its premises:
 
 - **Set order**: the iterated value is a `set` or `frozenset`, by construction or annotation
-  (assumption R2). Open through an annotation.
+  (assumption R2). Open through an annotation. For a listing: the call lists a directory, as
+  the catalog describes it (assumption R3). Established.
 - **Run-dependent hashes**: its elements are `str` or `bytes`, or tuples of them, by
-  construction or annotation. Open through an annotation.
+  construction or annotation. Open through an annotation. A listing needs none: its order
+  depends on the file system.
 - **Order taken**: the code iterates, copies, formats, or picks from the set, with no `sorted()`
   after it on the way, and the set may hold two elements there. Established.
 - **Reaches output**: the value, or a value built from it in order, is the argument of the
@@ -116,7 +126,8 @@ A program whose output depends on the iteration order of a set of strings writes
 files on different runs: generated code and configuration change without a change to their
 input, `--check` modes fail at random, caches and snapshots miss, and two runs of a test
 disagree. The order is fixed only within one process, so the difference shows on another
-machine or in CI, rarely where the code was written.
+machine or in CI, rarely where the code was written. A directory listing comes in the same
+order on one machine, and in another on a different file system (ext4, APFS, NTFS).
 
 ## Example
 ```python

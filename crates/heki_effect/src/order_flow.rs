@@ -252,6 +252,9 @@ pub enum TakeKind {
     Picked,
     /// A generator expression over it.
     Generated,
+    /// A directory listing (a catalog call listing a directory: `os.listdir`, `Path.glob`):
+    /// its entries come in the file system's order.
+    Listed,
 }
 
 impl TakeKind {
@@ -263,6 +266,25 @@ impl TakeKind {
             Self::Formatted => "formatting a set",
             Self::Picked => "picking an element of a set",
             Self::Generated => "a generator expression over a set",
+            Self::Listed => "listing a directory",
+        }
+    }
+
+    /// What the order taken is the order of, as a report names it.
+    pub fn subject(self) -> &'static str {
+        match self {
+            Self::Listed => "a directory listing",
+            _ => "a set of strings",
+        }
+    }
+
+    /// Why the order changes, as a report states it.
+    pub fn varies(self) -> &'static str {
+        match self {
+            Self::Listed => {
+                "it differs between file systems and machines, as a directory lists its entries in the order the file system keeps them"
+            }
+            _ => "it changes between runs, as string hashes are randomized per process",
         }
     }
 }
@@ -691,6 +713,18 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                             Kind::Ordered,
                         ));
                     }
+                    // A directory listing comes in the order the file system keeps its entries.
+                    InstKind::Call { dst, .. } | InstKind::MethodCall { dst, .. }
+                        if self
+                            .external_callee(at)
+                            .is_some_and(|s| self.lists_directory(s)) =>
+                    {
+                        out.push((
+                            OrderSource::Take(take(TakeKind::Listed)),
+                            *dst,
+                            Kind::Ordered,
+                        ));
+                    }
                     InstKind::Call { dst, args, .. }
                         if self
                             .external_callee(at)
@@ -710,6 +744,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 }
             }
         }
+    }
+
+    /// Whether the catalog call `symbol` lists a directory (`path_access` with the `list`
+    /// operation).
+    fn lists_directory(&self, symbol: &str) -> bool {
+        (self.cx.catalog(symbol))
+            .and_then(|e| e.path_access.as_deref())
+            .is_some_and(|a| a.op == heki_kb::PathOp::List)
     }
 
     /// Whether `callee` names a list or dict comprehension lowered as a function of its own,
@@ -1237,6 +1279,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             InstKind::MakeGenExpr {
                 dst, outer_iter, ..
             } if *outer_iter == v && !element => out.push(Step::To(*dst, Kind::Ordered)),
+            // An attribute of an element is computed from it (`entry.name`).
+            InstKind::AttrLoad { dst, obj, .. } if *obj == v && element => out.push(derived(*dst)),
             InstKind::BuildString { dst, parts } => {
                 out.push(self.concatenated(*dst, parts, v, kind));
             }

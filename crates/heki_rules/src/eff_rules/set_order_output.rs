@@ -203,9 +203,11 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
                 origin.function.qualname, origin_line, output.callee
             ),
             format!(
-                "the order of a set of strings, taken by {} at line {origin_line} in `{}`{kept} reaches {written} (line {output_line}){through}: it changes between runs, as string hashes are randomized per process",
+                "the order of {}, taken by {} at line {origin_line} in `{}`{kept} reaches {written} (line {output_line}){through}: {}",
+                origin.take.how.subject(),
                 origin.take.how.describe(),
                 origin.function.qualname,
+                origin.take.how.varies(),
             ),
             Some(
                 "sort the elements before they reach the output (`sorted(...)`), or have the writer sort them (`sort_keys=True`)".to_owned(),
@@ -219,8 +221,12 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
         &origin_path,
         origin.take.span,
         format!(
-            "`{}` takes the order of a set here",
-            origin.function.qualname
+            "`{}` takes the order of {} here",
+            origin.function.qualname,
+            match origin.take.how {
+                TakeKind::Listed => "a directory listing",
+                _ => "a set",
+            }
         ),
     )];
     related.extend(origin.via.iter().map(|hop| {
