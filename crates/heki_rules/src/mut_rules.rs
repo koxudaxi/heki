@@ -1041,8 +1041,14 @@ fn written_name(c: &ContractClass) -> &str {
 impl ContractTarget {
     /// A target selecting nothing: a selector table naming its member or key through a string
     /// constant heki cannot read. Its member is a name no attribute has, and a `keyed` table's
-    /// key one no entry has, so a list taking no key still rejects the table.
-    pub(crate) fn selecting_nothing(text: String, keyed: bool) -> Self {
+    /// key one no entry has, so a list taking no key still rejects the table. It keeps the
+    /// table's `exclude` entries, which select nothing more but are checked as any target's
+    /// ([`parse_read_targets`] rejects a keyed one at any depth).
+    pub(crate) fn selecting_nothing(
+        text: String,
+        keyed: bool,
+        exclude: Vec<ContractTarget>,
+    ) -> Self {
         let none = FxHashSet::default();
         Self::members(
             text,
@@ -1051,7 +1057,7 @@ impl ContractTarget {
                 MemberPattern::literal(TABLE_TEXT, &none, &[]),
             ),
             keyed.then(|| TABLE_TEXT.to_owned()),
-            Vec::new(),
+            exclude,
         )
     }
 

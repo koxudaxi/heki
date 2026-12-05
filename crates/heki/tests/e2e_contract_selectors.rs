@@ -1256,6 +1256,11 @@ fn an_attribute_table_the_reader_cannot_read_is_an_error() {
             r#"[{ classes = "pkg.model.Field", attributes = "_*", exclude = ['pkg.model.Field._cache["k"]'] }]"#,
             r#"invalid read-owners target `pkg.model.Field._cache["k"]`"#,
         ),
+        // Also in a table whose member constant heki cannot read, which selects nothing.
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = { attr = "pkg.nowhere.KEY" }, exclude = ['pkg.model.Field._cache["k"]'] }]"#,
+            r#"invalid read-owners target `pkg.model.Field._cache["k"]`"#,
+        ),
         (
             r#"[{ classes = "pkg.model.Field", attributes = "_*", exclude = [{ classes = "pkg.model.Field", attributes = "_*", exclude = ["pkg.model.Field[*]"] }] }]"#,
             "invalid read-owners target `pkg.model.Field[*]`",
