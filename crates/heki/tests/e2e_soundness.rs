@@ -2347,6 +2347,9 @@ const IR_COUNTEREXAMPLES: &[Expect] = &[
     ("cx_capture_through_class", CAPTURED),
     ("cx_capture_through_generator_expression", CAPTURED),
     ("cx_class_comprehension_skips_class_name", CAPTURED),
+    ("cx_inner_class_skips_outer_class", CAPTURED),
+    ("cx_inner_class_before_outer_binding", CAPTURED),
+    ("cx_nonlocal_beside_super", CAPTURED),
     // A function keeps its defaults and annotations (evaluated eagerly before 3.14, closed
     // over by `__annotate__` from 3.14), a type parameter's bound or a type alias's value
     // closes over the names it reads, and a class hands its keywords to `__init_subclass__`.
@@ -2517,6 +2520,32 @@ fn a_global_declaration_hides_enclosing_locals_from_nested_scopes() {
         "sound_global_hides_enclosing_local",
         &[("cases.py", src)],
         &[("outer", &[("OPT101", V::Fix(&["x.append(i)"]))])],
+        true,
+    );
+}
+
+#[test]
+fn a_class_body_reads_a_name_it_binds_later_from_the_module() {
+    // A class body reads a name it binds later, or one after its `del`, from the module's
+    // globals, never from the function around it: the function's `acc` is not captured, and
+    // the rewrite changes no object the class holds.
+    let body = |class: &str| {
+        format!(
+            "    acc = []\n    class Holder:\n{class}\n    for x in items:\n        acc = acc + [x]\n    return Holder.kept, acc\n"
+        )
+    };
+    let before = body("        kept = acc\n        acc = \"class attribute\"\n");
+    let deleted = body("        acc = \"class attribute\"\n        del acc\n        kept = acc\n");
+    let src = format!(
+        "acc = [\"global\"]\n\n\ndef before(items):\n{before}\n\ndef deleted(items):\n{deleted}\n\nprint(before([1]), deleted([1]))\n"
+    );
+    check_module(
+        "sound_class_body_later_binding",
+        &[("cases.py", &src)],
+        &[
+            ("before", &[("OPT101", V::Fix(&["acc.append(x)"]))]),
+            ("deleted", &[("OPT101", V::Fix(&["acc.append(x)"]))]),
+        ],
         true,
     );
 }

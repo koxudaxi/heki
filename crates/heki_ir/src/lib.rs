@@ -1919,6 +1919,70 @@ class Outer:
         assert_eq!(helper.owner_class, None);
     }
 
+    /// How a class body loads a name: one it binds later or deleted with `LoadName` (its own
+    /// namespace, then the module's), one it never binds from the function around it, past
+    /// any class body between them, and a method's `nonlocal` name from the function's cell
+    /// beside zero-argument `super()`. A class body keeps no cell of the function's names.
+    #[test]
+    fn class_bodies_load_names_past_class_scopes() {
+        let src = r#"
+def make(x, count):
+    class Before:
+        a = x
+        x = 42
+
+    class Deleted:
+        x = 2
+        del x
+        a = x
+
+    class Free:
+        a = x
+
+    class Outer:
+        x = 1
+
+        class Inner:
+            a = x
+
+    class Child(Base):
+        count = 10
+
+        def method(self):
+            nonlocal count
+            count += 1
+            return super().method()
+
+    return Before, Deleted, Free, Outer, Child
+"#;
+        for version in [PythonVersion::PY311, PythonVersion::PY315] {
+            let ir = build_at(src, version);
+            let loads = |scope: &str, name: &str| -> Vec<&'static str> {
+                let f = ir.functions.iter().find(|f| f.name == scope).unwrap();
+                (f.blocks.iter().flat_map(|b| &b.insts))
+                    .filter_map(|i| match &i.kind {
+                        InstKind::LoadName { name: n, .. } if n == name => Some("name"),
+                        InstKind::LoadDeref { name: n, .. } if n == name => Some("deref"),
+                        InstKind::LoadGlobal { name: n, .. } if n == name => Some("global"),
+                        InstKind::StoreDeref { name: n, .. } if n == name => Some("store"),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            assert_eq!(loads("Before", "x"), ["name"]);
+            // The `del` leaves the unbound value the later read takes.
+            assert_eq!(loads("Deleted", "x"), ["name"]);
+            assert_eq!(loads("Free", "x"), ["deref"]);
+            assert_eq!(loads("Inner", "x"), ["deref"]);
+            assert_eq!(loads("method", "count"), ["deref", "store"]);
+            assert_eq!(loads("method", "super"), ["global"]);
+            assert_eq!(captured_by(&ir, "make"), ["count", "x"]);
+            for class in ["Before", "Deleted", "Free", "Outer", "Inner", "Child"] {
+                assert!(captured_by(&ir, class).is_empty(), "{class}");
+            }
+        }
+    }
+
     #[test]
     fn tracks_is_awaited_exception_edges_const_keys_and_a1_hazards() {
         let src = r#"
