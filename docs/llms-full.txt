@@ -10487,6 +10487,12 @@ claim.
 - An `except` clause that nothing in its `try` body raises, through its calls: 2,730 clauses in 157 packages
   for project exceptions and 3,597 in 153 for library ones; of 60 judged, one was harmful, and that one is a
   one-statement shape. Which exceptions a function can raise is planned as a `heki inspect` fact instead.
+- A change of a container below a cached tuple, `frozendict`, or mapping proxy: 9 such cached functions in
+  1,617, and no caller changes what they hold. The reports of the shape are memos that share state on
+  purpose, so `MUT114` keeps them heuristic.
+- A change of a container after a mapping proxy or `frozendict` of it left the function: 25 proxies of a
+  fresh container, none changed after it left. Filling a dict through its view before returning is a
+  common idiom.
 
 ## How a rule gets into heki
 
