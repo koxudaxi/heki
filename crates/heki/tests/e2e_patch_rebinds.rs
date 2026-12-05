@@ -1104,8 +1104,22 @@ fn a_test_rebinding_reaches_every_read_of_test_code_alone() {
     ];
     for (name, patch, gone, test_sleep) in cases {
         let p = rebound_reads_project(&format!("reads_{name}"), patch, &[]);
-        assert_eq!(found(&p), reads_found(gone, *test_sleep), "{name}");
+        let expected = match *name {
+            "table_item" => reads_found_table_changed(),
+            _ => reads_found(gone, *test_sleep),
+        };
+        assert_eq!(found(&p), expected, "{name}");
     }
+}
+
+/// [`reads_found`] where a test changes the table in place (`api.HANDLERS["run"] = fake`): test
+/// code reads its item as one of the handler and the fake, as production code reads such a
+/// change, so the call at line 19 may wait.
+fn reads_found_table_changed() -> Vec<(String, u64, String, String)> {
+    let mut out = reads_found(&[19], false);
+    out.extend(eff101(&[("tests/test_api.py", 19, "heuristic")]));
+    out.sort();
+    out
 }
 
 /// A store through what a call returns (`get_api().run = fake`) binds the global again as a
@@ -1138,7 +1152,11 @@ fn a_store_through_what_a_call_returns_binds_the_global_again() {
     for (name, file, store, gone) in cases {
         let text = format!("{getter}{store}");
         let p = rebound_reads_project(name, "pass", &[(file, &text)]);
-        assert_eq!(found(&p), reads_found(gone, false), "{name}");
+        let expected = match *name {
+            "call_store_table" => reads_found_table_changed(),
+            _ => reads_found(gone, false),
+        };
+        assert_eq!(found(&p), expected, "{name}");
     }
 }
 
@@ -1271,6 +1289,41 @@ fn a_store_on_an_instance_binds_the_method_again() {
         files.push((file, &text));
         assert_eq!(found(&tests_project(name, &files)), expected, "{name}");
     }
+}
+
+/// A method call on a global of another module (`api.service.fetch()`) may change its object in
+/// place but leaves the name bound to it: test code reads the global as production code does,
+/// through the module, the name an import binds, and a function returning it. A test that binds
+/// the global again (`api.service = Other()`) leaves it unknown for test code alone.
+#[test]
+fn a_method_call_on_a_global_keeps_its_object_for_test_code() {
+    let api = "import time\n\n\nclass Service:\n    def fetch(self):\n        time.sleep(1)\n\n\nservice = Service()\n";
+    let through_module = "from pkg import api\n\n\ndef get_service():\n    return api.service\n\n\nasync def test_call():\n    api.service.fetch()\n";
+    let by_name = "from pkg.api import service\n\n\nasync def test_two():\n    service.fetch()\n";
+    let returned = "from pkg import api\n\n\ndef get_service():\n    return api.service\n\n\nasync def test_three():\n    get_service().fetch()\n";
+    let views = "from pkg import api\n\n\nasync def view():\n    api.service.fetch()\n";
+    let rebind = "from pkg import api\n\n\nclass Other:\n    def fetch(self):\n        return 1\n\n\ndef setup_module():\n    api.service = Other()\n";
+    let calls = [
+        ("pkg/api.py", api),
+        ("pkg/views.py", views),
+        ("tests/test_api.py", through_module),
+        ("tests/test_two.py", by_name),
+        ("tests/test_three.py", returned),
+    ];
+    let reported = [
+        ("pkg/views.py", 5, "exact"),
+        ("tests/test_api.py", 9, "exact"),
+        ("tests/test_two.py", 5, "exact"),
+        ("tests/test_three.py", 9, "exact"),
+    ];
+    let p = tests_project("global_call_test", &calls);
+    assert_eq!(found(&p), eff101(&reported));
+    // A function of a test module returning the global (`tests/test_three.py`) is left out: it
+    // reads the global without the test's binding, as before.
+    let mut files = calls[..4].to_vec();
+    files.push(("tests/test_rebind.py", rebind));
+    let p = tests_project("global_call_rebound", &files);
+    assert_eq!(found(&p), eff101(&reported[..1]));
 }
 
 /// A project of test modules alone, whose tests report `EFF101` too.

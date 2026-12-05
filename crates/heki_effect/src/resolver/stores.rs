@@ -3957,7 +3957,8 @@ pub(super) struct Elsewhere {
     unnamed: FxHashSet<String>,
     /// The globals of other modules a test module stores into by name, or whose object it
     /// changes in place (`cfg.HANDLERS["run"] = f`), joined as [`Self::globals`] are: a store for
-    /// the code of test modules alone ([`ProjectDecls::global_stored_elsewhere`],
+    /// the code of test modules alone ([`ProjectDecls::global_type`],
+    /// [`ProjectDecls::global_stored_elsewhere`],
     /// [`ProjectDecls::global_rebound_by_store`]).
     globals_in_tests: FxHashMap<String, StoredElsewhere>,
     /// The modules a test module stores into under a name heki cannot read: a rebinding for the
@@ -4280,8 +4281,11 @@ impl ProjectDecls {
     }
 
     /// The type of the module global `name` of `m` ([`ModuleDecls::global_types`]), joined with
-    /// what other project modules store into it ([`Self::elsewhere`]).
-    pub(super) fn global_type(&self, m: &ModuleDecls, name: &str) -> Option<Ty> {
+    /// what other project modules store into it ([`Self::elsewhere`]), for a read in the code
+    /// `asker` names: the code of test modules also sees what test modules store
+    /// ([`Elsewhere::globals_in_tests`]), joined the same way. A change in place of the object
+    /// (any method call on it) leaves the name bound to it.
+    pub(super) fn global_type(&self, m: &ModuleDecls, name: &str, asker: Asker) -> Option<Ty> {
         let fqn = self.canonical(&format!("{}.{name}", m.module_name));
         self.read(|k| note(&mut k.grown_globals, &fqn));
         let fallback = self.fallbacks_of(m).and_then(|(fallbacks, held)| {
@@ -4293,21 +4297,36 @@ impl ProjectDecls {
             Some(fallback) => fallback.as_ref(),
             None => m.global_types.get(name),
         }?;
-        if self.elsewhere.unnamed.contains(&m.module_name) {
+        let in_tests = asker == Asker::Tests;
+        // A test's patch binds an object of no type heki knows (`monkeypatch.setattr(lib,
+        // "client", fake)`), and so does a store under a name heki cannot read.
+        if self.elsewhere.unnamed.contains(&m.module_name)
+            || (in_tests
+                && (self.elsewhere.unnamed_in_tests.contains(&m.module_name)
+                    || self.rebound_by_tests(&fqn, asker)))
+        {
             return None;
         }
-        match self.elsewhere.globals.get(&fqn) {
-            None => Some(own.clone()),
-            // Another module's change in place leaves an annotated global its declaration.
-            Some(stored) if stored.changed.is_some() && m.declared_items.contains_key(name) => {
-                let declared = &m.declared_items[name];
-                StoredElsewhere {
-                    changed: None,
-                    ..stored.clone()
-                }
-                .joined_with(declared)
+        let stored = match (
+            self.elsewhere.globals.get(&fqn),
+            (self.elsewhere.globals_in_tests.get(&fqn)).filter(|_| in_tests),
+        ) {
+            (None, None) => return Some(own.clone()),
+            (Some(stored), None) | (None, Some(stored)) => Cow::Borrowed(stored),
+            (Some(production), Some(tests)) => {
+                let mut stored = production.clone();
+                stored.join(tests);
+                Cow::Owned(stored)
             }
-            Some(stored) => stored.joined_with(own),
+        };
+        match m.declared_items.get(name) {
+            // Another module's change in place leaves an annotated global its declaration.
+            Some(declared) if stored.changed.is_some() => StoredElsewhere {
+                changed: None,
+                ..stored.into_owned()
+            }
+            .joined_with(declared),
+            _ => stored.joined_with(own),
         }
     }
 
@@ -4337,8 +4356,8 @@ impl ProjectDecls {
     }
 
     /// Whether a test module stores into the global `fqn` of `m` by name, changes the object it
-    /// holds in place, or stores into `m` under a name heki cannot read: stores that
-    /// [`Self::global_type`] leaves out, which only the code of test modules (`asker`) sees.
+    /// holds in place, or stores into `m` under a name heki cannot read: stores only the code of
+    /// test modules (`asker`) sees, which [`Self::global_type`] joins for it.
     pub(super) fn stored_by_tests(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, fqn));
         self.read(|k| note(&mut k.grown_globals, &m.module_name));
@@ -4488,9 +4507,12 @@ impl ProjectDecls {
             let by = Asker::of(m.test_module);
             for (fqn, attrs) in &stores.through_globals {
                 let fqn = self.canonical(fqn);
-                let Some(t) = (self.split_module(&fqn))
-                    .and_then(|(owner, name)| self.global_type(owner, name))
-                else {
+                // A test module's store lands on what test code sees in the global, or on what
+                // production code sees there once a test's patch leaves that untyped.
+                let Some(t) = (self.split_module(&fqn)).and_then(|(owner, name)| {
+                    (self.global_type(owner, name, by))
+                        .or_else(|| self.global_type(owner, name, Asker::Production))
+                }) else {
                     continue;
                 };
                 let instances = t.members().iter();
