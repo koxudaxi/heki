@@ -620,14 +620,12 @@ impl Ty {
 
     /// Whether a call through the value resolves through a result its call may not give
     /// ([`Self::opened`]).
+    /// A coroutine or partial object is open when what it holds is, through every wrapper.
     pub(crate) fn is_open(&self) -> bool {
-        let held = match self {
-            Ty::Coroutine(t) | Ty::Partial(t, ..) => t,
-            _ => self,
-        };
-        match held {
+        match self {
             Ty::Open(_) => true,
-            _ => held.members().iter().any(|o| o.open),
+            Ty::Coroutine(t) | Ty::Partial(t, ..) => t.is_open(),
+            _ => self.members().iter().any(|o| o.open),
         }
     }
 

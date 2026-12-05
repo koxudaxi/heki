@@ -1583,14 +1583,17 @@ def install() -> None:
     );
 }
 
-/// What is read from a rebound method's open result stays open when it is a partial object (a
-/// class attribute holding `functools.partial`), when it is the result of another rebound
-/// method, and a class object joined with another value stays open too. Without the binding all
-/// stay exact.
+/// What is read from a rebound method's open result stays open when it is the result of another
+/// rebound method, and a partial object holding it stays open however many partial objects
+/// wrap it (`partial(partial(self.factory()))` of a function another module defines). Without
+/// the binding all stay exact.
 #[test]
 fn a_rebound_method_result_stays_open_through_reopened_reads() {
     const TOOLS: &str = r#"import functools
+from collections.abc import Callable
 from pathlib import Path
+
+from pkg.lib import build
 
 
 def blocking(path):
@@ -1618,6 +1621,13 @@ class Tools:
 
     async def run_reopened(self) -> None:
         self.reader().next().write()
+
+    def factory(self) -> Callable[[], Path]:
+        return build
+
+    async def write_nested_partial(self) -> None:
+        made = functools.partial(functools.partial(self.factory()))
+        made().write_text("")
 "#;
     const PATCH: &str = r#"from pkg.tools import Reader, Tools
 
@@ -1629,9 +1639,10 @@ def _other(self, *args):
 def install() -> None:
     Tools.reader = _other
     Tools.kind = _other
+    Tools.factory = _other
     Reader.next = _other
 "#;
-    let lines = [29];
+    let lines = [32, 39];
     let expected = |certainty: &str| {
         (lines.iter())
             .map(|line| {
@@ -1640,9 +1651,15 @@ def install() -> None:
             })
             .collect::<Vec<_>>()
     };
+    const LIB: &str =
+        "from pathlib import Path\n\n\ndef build() -> Path:\n    return Path(\"b\")\n";
     let installed = tests_project(
         "open_result_partial_installed",
-        &[("pkg/tools.py", TOOLS), ("pkg/patch.py", PATCH)],
+        &[
+            ("pkg/tools.py", TOOLS),
+            ("pkg/patch.py", PATCH),
+            ("pkg/lib.py", LIB),
+        ],
     );
     assert_eq!(
         found_with(&installed, &["--select", "EFF105"]),
@@ -1650,7 +1667,7 @@ def install() -> None:
     );
     let kept = tests_project(
         "open_result_partial_not_installed",
-        &[("pkg/tools.py", TOOLS)],
+        &[("pkg/tools.py", TOOLS), ("pkg/lib.py", LIB)],
     );
     assert_eq!(
         found_with(&kept, &["--select", "EFF105"]),
