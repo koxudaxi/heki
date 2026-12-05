@@ -625,6 +625,8 @@ lazy import mod_f
 lazy import mod_g
 lazy import mod_h
 lazy import mod_i
+lazy import mod_j
+lazy import mod_k
 
 
 @singledispatch
@@ -665,7 +667,12 @@ def _(value: typing.Annotated[bytes, \"mod_f.X\", mod_g]): ...
 
 
 @typechecked
-def checked(value: Literal[\"mod_h.X\"], other: \"mod_i.X\"): ...
+def checked(
+    value: Literal[\"mod_h.X\"],
+    other: \"mod_i.X\",
+    nested: list[\"mod_j.X\"],
+    single: typing.Annotated[mod_k],
+): ...
 
 
 MADE = make()
@@ -685,6 +692,8 @@ MADE = make()
             "12 import body always -> mod_g",
             "13 import lazy always -> mod_h",
             "14 import open always -> mod_i",
+            "15 import open always -> mod_j",
+            "16 import open always -> mod_k",
         ])
     );
 }
