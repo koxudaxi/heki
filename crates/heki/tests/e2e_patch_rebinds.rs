@@ -1658,6 +1658,84 @@ def install() -> None:
     );
 }
 
+/// A rebound method's open result keeps its type where three readers used to lose it: a
+/// module's member called through it (`self.paths().Path(...)`), a returned callable whose
+/// result is a class object (`Callable[[], type[Writer]]`), and a class object joined with a
+/// read of the class's name. Each call is heuristic with the binding and exact without it.
+#[test]
+fn a_rebound_method_result_keeps_its_type_through_a_module_a_callable_and_a_join() {
+    const TOOLS: &str = r#"from collections.abc import Callable
+from pathlib import Path
+
+
+class Writer:
+    def write(self) -> None:
+        Path("w").write_text("")
+
+
+class Tools:
+    def paths(self):
+        import pathlib
+
+        return pathlib
+
+    def factory(self) -> Callable[[], type[Writer]]:
+        return lambda: Writer
+
+    def kind(self) -> type[Writer]:
+        return Writer
+
+    async def write_module_made(self) -> None:
+        self.paths().Path("p").write_text("t")
+
+    async def write_factory(self) -> None:
+        self.factory()()().write()
+
+    async def write_joined(self, flag: bool) -> None:
+        k = Writer
+        if flag:
+            k = self.kind()
+        k().write()
+"#;
+    const PATCH: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, *args):
+    return args
+
+
+def install() -> None:
+    Tools.paths = _other
+    Tools.factory = _other
+    Tools.kind = _other
+"#;
+    let lines = [23, 26, 32];
+    let expected = |certainty: &str| {
+        (lines.iter())
+            .map(|line| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), certainty.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let kept = tests_project(
+        "open_result_typed_not_installed",
+        &[("pkg/tools.py", TOOLS)],
+    );
+    assert_eq!(
+        found_with(&kept, &["--select", "EFF105"]),
+        expected("exact")
+    );
+    let installed = tests_project(
+        "open_result_typed_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/patch.py", PATCH)],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected("heuristic")
+    );
+}
+
 /// A project of test modules alone, whose tests report `EFF101` too.
 fn tests_project(name: &str, files: &[(&str, &str)]) -> Project {
     let p = Project::new(name);

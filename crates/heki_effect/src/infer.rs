@@ -3874,10 +3874,11 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     /// The member `name` of the module or library class `recv` names (`os.listdir`), by its
-    /// canonical name.
+    /// canonical name. An open module is read as the module it holds: what the call gives is
+    /// open again ([`Self::unlocked_from`]).
     fn module_member(&self, recv: Option<&Ty>, name: &str) -> Option<String> {
         let project = &self.cx.project;
-        match recv? {
+        match recv?.through_open() {
             Ty::Ref(fqn) if !project.is_project_class(fqn) => {
                 Some((self.cx).outside_object(project.canonical(&format!("{fqn}.{name}"))))
             }

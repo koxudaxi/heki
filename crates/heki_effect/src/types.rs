@@ -908,12 +908,16 @@ impl Args {
     }
 
     /// `Returns(result)` when calling the value gives an instance of one class or one class
-    /// object: a union, `Any`, `object`, and an unknown result say nothing of the class (the
-    /// annotation leaves a result that may be `None` unknown, `resolver::ModuleDecls::admits_none`).
+    /// object, open or not ([`Ty::opened`]): a union, `Any`, `object`, and an unknown result say
+    /// nothing of the class (the annotation leaves a result that may be `None` unknown,
+    /// `resolver::ModuleDecls::admits_none`).
     pub(crate) fn returns(result: Option<Ty>) -> Self {
         match result {
             Some(Ty::Inst(o)) if crate::resolver::of_any_class(&o.class) => Args::None,
             Some(t @ (Ty::Inst(_) | Ty::Class(_) | Ty::SelfType)) => Args::Returns(Box::new(t)),
+            Some(t @ Ty::Open(_)) if matches!(t.through_open(), Ty::Class(_)) => {
+                Args::Returns(Box::new(t))
+            }
             _ => Args::None,
         }
     }

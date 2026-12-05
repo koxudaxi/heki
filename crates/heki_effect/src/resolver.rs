@@ -14886,9 +14886,13 @@ impl<'a> TypeCtx<'a> {
     /// The least type covering `a` and `b` ([`Ty::join`]). A read of a class's name joined with
     /// a class object of that class (`factory or Base`) is the class object only while the name
     /// holds the class ([`ProjectDecls::holds_definition`]): the class object covers neither an
-    /// object another binding puts in the name nor one heki cannot name.
+    /// object another binding puts in the name nor one heki cannot name. An open value joins as
+    /// the type it holds, and the result is open ([`Ty::opened`]).
     pub(crate) fn join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
         match (a, b) {
+            (Ty::Open(_), _) | (_, Ty::Open(_)) => self
+                .join(a.through_open(), b.through_open())
+                .map(|t| t.opened()),
             (Ty::Ref(name), Ty::Class(class)) | (Ty::Class(class), Ty::Ref(name))
                 if name == class && self.project.holds_definition(name, self.asker()) =>
             {
