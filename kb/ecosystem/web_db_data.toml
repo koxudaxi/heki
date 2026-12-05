@@ -190,6 +190,12 @@ symbol = "pydantic.BaseModel"
 keeps_hashable_defaults = true
 opaque_to_layer3 = true
 
+# Pydantic 2 annotates `BaseModel.model_config: ClassVar[ConfigDict]`, a `TypedDict`, so reading it
+# gives a dict. A subclass binds it again in its body.
+[[attributes]]
+symbol = "pydantic.BaseModel.model_config"
+type = "builtins.dict"
+
 # Pydantic 2's class methods building an instance without its `__init__`:
 # `model_construct(_fields_set=None, **values)` sets the fields from the keywords without
 # validation; `model_validate(obj, ...)` validates `obj` into a new instance when it is a dict,
