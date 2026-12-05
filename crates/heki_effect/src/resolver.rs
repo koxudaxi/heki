@@ -4855,6 +4855,27 @@ impl ProjectDecls {
         false
     }
 
+    /// Whether a call of `method` looked up `on` an instance or a class object of `class` may
+    /// run another object than the class bodies bind ([`Self::instance_lookup_rebound`],
+    /// [`Self::lookup_rebound`]): its targets are then not every implementation it can run,
+    /// and what it returns is open ([`crate::types::Obj::open`]). The MRO is read from `class`,
+    /// or from past `class` itself with `skip_self` (`super()`). For a call in the code `asker`
+    /// names.
+    pub(crate) fn rebound_on(
+        &self,
+        (class, on): (&str, LookupOn),
+        skip_self: bool,
+        method: &str,
+        asker: Asker,
+    ) -> bool {
+        let mro = self.mro(&self.canonical(class));
+        let mro = &mro[usize::from(skip_self).min(mro.len())..];
+        match on {
+            LookupOn::Instance => self.instance_lookup_rebound(mro, method, asker),
+            LookupOn::Class => self.lookup_rebound(mro, method, asker),
+        }
+    }
+
     /// [`Self::lookup_rebound`] for a lookup on an instance: also when code binds the name on an
     /// instance through a receiver typed with a class of `mro`, which may hold it, and the lookup
     /// finds a plain method under it ([`Self::bound_on_instances`], [`Self::plain_method`]).
@@ -8012,6 +8033,7 @@ impl ProjectDecls {
             class: format!("builtins.{}", k.name()),
             args: Args::None,
             unlocked: false,
+            open: false,
             excluded: Default::default(),
         };
         keeps_bound_values
@@ -8342,6 +8364,7 @@ impl ProjectDecls {
                 class,
                 args,
                 unlocked: o.unlocked,
+                open: o.open,
                 excluded: Default::default(),
             })
         };
@@ -9513,14 +9536,10 @@ impl ProjectDecls {
         if self.protocol(class).is_some() {
             return false;
         }
-        let mro = self.mro(class);
-        let rebound = match on {
-            LookupOn::Instance => self.instance_lookup_rebound(&mro, method, asker),
-            LookupOn::Class => self.lookup_rebound(&mro, method, asker),
-        };
-        if rebound {
+        if self.rebound_on((class, on), false, method, asker) {
             return false;
         }
+        let mro = self.mro(class);
         match self.first_definition(class, method, false, Chase::Reexports) {
             Some(found) => matches!(callee, Callee::Project(keys, _) if keys.contains(&found)),
             None => match self.inherited_external(&mro, method, false, kb) {

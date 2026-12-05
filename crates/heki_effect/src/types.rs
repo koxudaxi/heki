@@ -212,6 +212,11 @@ pub struct Obj {
     /// holds another version of the package.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unlocked: bool,
+    /// A call whose targets code may bind again past the class bodies (`Tools.resolve = other`)
+    /// gave the instance its class, directly or through the value it was read from. The
+    /// declared result is one candidate only, so a call on the instance may run other code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
     /// Project subclasses of the class the instance is known not to be an instance of.
     #[serde(default, skip_serializing_if = "Excluded::is_empty")]
     pub excluded: Excluded,
@@ -500,6 +505,7 @@ impl Ty {
             class: class.into(),
             args: Args::None,
             unlocked: false,
+            open: false,
             excluded: Excluded::default(),
         })
     }
@@ -510,6 +516,7 @@ impl Ty {
             class: class.to_owned(),
             args: args.within_depth(),
             unlocked: false,
+            open: false,
             excluded: Excluded::default(),
         })
     }
@@ -563,6 +570,7 @@ impl Ty {
                 class: o.class.clone(),
                 args: o.args.map_elems(|t| Some(t.unlocked())),
                 unlocked: true,
+                open: o.open,
                 excluded: o.excluded.clone(),
             })
         })
@@ -573,6 +581,26 @@ impl Ty {
     /// may be is [`Obj::unlocked`].
     pub(crate) fn is_unlocked(&self) -> bool {
         self.members().iter().any(|o| o.unlocked)
+    }
+
+    /// The type with every instance in it marked [`Obj::open`], also those of its type
+    /// arguments: what a call that may run another object than its definitions gives, and what
+    /// is read from a value of such a type.
+    pub(crate) fn opened(&self) -> Ty {
+        self.map_members(|o| {
+            Some(Obj {
+                args: o.args.map_elems(|t| Some(t.opened())),
+                open: true,
+                ..o.clone()
+            })
+        })
+        .unwrap_or_else(|| self.clone())
+    }
+
+    /// Whether a call on the value resolves through a result its call may not give: an instance
+    /// it may be is [`Obj::open`].
+    pub(crate) fn is_open(&self) -> bool {
+        self.members().iter().any(|o| o.open)
     }
 
     /// The type of a value that is one of `objs` (joined by class) as stores or paths collect
@@ -608,6 +636,7 @@ impl Ty {
                 Ok(i) => {
                     out[i].args = out[i].args.join(&o.args);
                     out[i].unlocked |= o.unlocked;
+                    out[i].open |= o.open;
                     out[i].excluded = out[i].excluded.shared_with(&o.excluded);
                 }
                 Err(i) => out.insert(i, o),
@@ -647,6 +676,7 @@ impl Ty {
                     other => other.clone(),
                 },
                 unlocked: o.unlocked,
+                open: o.open,
                 excluded: Excluded::default(),
             })
         })
@@ -677,6 +707,7 @@ impl Ty {
                 class: o.class.clone(),
                 args: Args::None,
                 unlocked: o.unlocked,
+                open: o.open,
                 excluded: o.excluded.clone(),
             })
         })
@@ -701,6 +732,7 @@ impl Ty {
                 class: o.class.clone(),
                 args: args.within_depth(),
                 unlocked: o.unlocked,
+                open: o.open,
                 excluded: o.excluded.clone(),
             })
         })
@@ -717,6 +749,7 @@ impl Ty {
                     class: o.class.clone(),
                     args: o.args.map_elems(|t| t.bind_self(recv)),
                     unlocked: o.unlocked,
+                    open: o.open,
                     excluded: Excluded::default(),
                 })
             }),
@@ -736,6 +769,7 @@ impl Ty {
                 class: a.class.clone(),
                 args: a.args.join(&b.args),
                 unlocked: a.unlocked || b.unlocked,
+                open: a.open || b.open,
                 excluded: a.excluded.shared_with(&b.excluded),
             })),
             (Ty::Ref(_) | Ty::OneOf(_), Ty::Ref(_) | Ty::OneOf(_)) => {
@@ -1421,6 +1455,7 @@ mod tests {
                 class: "builtins.tuple".into(),
                 args: Args::Tuple(Vec::new()),
                 unlocked: false,
+                open: false,
                 excluded: Excluded::default(),
             })
         );

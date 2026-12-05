@@ -1326,6 +1326,140 @@ fn a_method_call_on_a_global_keeps_its_object_for_test_code() {
     assert_eq!(found(&p), eff101(&reported[..1]));
 }
 
+/// What a method production code binds again (`Tools._resolve = other`) returns may be another
+/// value than it declares: a call on that result, on an attribute of it, on an item of it or on a
+/// local holding it may run another implementation, so its report is heuristic, as the direct
+/// call of a method bound again is. The result passed to a parameter declared `Path` is read as
+/// the declaration says, and an undeclared one holds no known type. A class-object call of the
+/// method has no known result. Without the binding, or with it in a test alone, production
+/// reports stay exact, whether tests relax async rules or not.
+#[test]
+fn a_production_rebinding_of_a_method_leaves_what_it_returns_open() {
+    const TOOLS: &str = r#"from pathlib import Path
+
+
+def _write(p, text: str) -> None:
+    p.write_text(text)
+
+
+def _write_declared(p: Path, text: str) -> None:
+    p.write_text(text)
+
+
+class Tools:
+    def _resolve(self, path: str) -> Path:
+        return Path(path)
+
+    def _all(self) -> list[Path]:
+        return [Path("a")]
+
+    async def write(self, path: str, text: str) -> None:
+        self._resolve(path).write_text(text)
+
+    async def write_direct(self, path: str, text: str) -> None:
+        self._touch(path)
+
+    def _touch(self, path: str) -> None:
+        Path(path).write_text("")
+
+    async def write_parent(self, path: str, text: str) -> None:
+        self._resolve(path).parent.write_text(text)
+
+    async def write_local(self, path: str, text: str) -> None:
+        p = self._resolve(path)
+        p.write_text(text)
+
+    async def write_each(self) -> None:
+        for p in self._all():
+            p.write_text("")
+
+    async def write_passed(self, path: str, text: str) -> None:
+        _write(self._resolve(path), text)
+
+    async def write_passed_declared(self, path: str, text: str) -> None:
+        _write_declared(self._resolve(path), text)
+
+    async def write_on_class(self, path: str, text: str) -> None:
+        Tools._resolve(self, path).write_text(text)
+
+
+class Sub(Tools):
+    async def write_super(self, path: str, text: str) -> None:
+        super()._resolve(path).write_text(text)
+"#;
+    const PATCH: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, path):
+    return path
+
+
+def install() -> None:
+    Tools._resolve = _other
+    Tools._touch = _other
+    Tools._all = _other
+"#;
+    const TEST: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, path):
+    return path
+
+
+def test_write() -> None:
+    Tools._resolve = _other
+
+
+async def test_call() -> None:
+    Tools()._resolve("x").write_text("t")
+"#;
+    let expected = |lines: &[(u64, &str)]| {
+        (lines.iter())
+            .map(|(line, certainty)| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), (*certainty).to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let exact = expected(&[
+        (20, "exact"),
+        (23, "exact"),
+        (29, "exact"),
+        (33, "exact"),
+        (37, "exact"),
+        (43, "exact"),
+        (46, "exact"),
+        (51, "exact"),
+    ]);
+    let installed = tests_project(
+        "open_result_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/patch.py", PATCH)],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected(&[
+            (20, "heuristic"),
+            (23, "heuristic"),
+            (29, "heuristic"),
+            (33, "heuristic"),
+            (37, "heuristic"),
+            (43, "exact"),
+            (51, "heuristic"),
+        ])
+    );
+    let kept = tests_project("open_result_not_installed", &[("pkg/tools.py", TOOLS)]);
+    assert_eq!(found_with(&kept, &["--select", "EFF105"]), exact);
+    let in_tests = [("pkg/tools.py", TOOLS), ("tests/test_tools.py", TEST)];
+    let strict = tests_project("open_result_test_only", &in_tests);
+    assert_eq!(found_with(&strict, &["--select", "EFF105"]), exact);
+    let relaxed = tests_project("open_result_test_only_relaxed", &in_tests);
+    relaxed.write(
+        "pyproject.toml",
+        "[project]\nname = \"rebinds\"\nversion = \"0\"\ndependencies = [\"pytest\"]\n",
+    );
+    assert_eq!(found_with(&relaxed, &["--select", "EFF105"]), exact);
+}
+
 /// A project of test modules alone, whose tests report `EFF101` too.
 fn tests_project(name: &str, files: &[(&str, &str)]) -> Project {
     let p = Project::new(name);
@@ -1409,8 +1543,10 @@ fn a_property_mock_patch_leaves_the_getter_open_for_test_code() {
 }
 
 /// A test module without imports patches by a dotted name, which needs none. A production
-/// module's store of the same method leaves both kinds of code as they were: what a test stores
-/// is the only rebinding that test code sees and production code does not.
+/// module's store of the same method makes the call on what the method returns heuristic for
+/// both kinds of code, since the method may return another value than it declares, and changes
+/// nothing else: what a test stores is the only rebinding that test code sees and production
+/// code does not.
 #[test]
 fn a_dotted_patch_in_a_module_without_imports_rebinds_for_test_code() {
     let cases: &[(&str, &str, &[u64])] = &[
@@ -1433,7 +1569,15 @@ fn a_dotted_patch_in_a_module_without_imports_rebinds_for_test_code() {
         "pass",
         &[("pkg/patching.py", install)],
     );
-    assert_eq!(found(&p), reads_found(&[], false));
+    let mut open = reads_found(&[], false);
+    for (file, line, _, certainty) in &mut open {
+        if (file.as_str(), *line) == ("pkg/api.py", 53)
+            || (file.as_str(), *line) == ("tests/test_api.py", 23)
+        {
+            *certainty = "heuristic".to_owned();
+        }
+    }
+    assert_eq!(found(&p), open);
 }
 
 /// `super().first()` calls a base's method, whatever a test binds on the class that calls it: a

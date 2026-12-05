@@ -33,7 +33,7 @@ use crate::ownership::CASTS;
 use crate::partial::Partial;
 use crate::resolver::stores::Read;
 use crate::resolver::{
-    self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames,
+    self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
     ProjectDecls, TypeCtx, Val,
 };
 use crate::stub_types::{self, Index, Overloads};
@@ -1565,6 +1565,7 @@ fn instance_of(class: &str) -> Obj {
         class: class.to_owned(),
         args: Args::None,
         unlocked: false,
+        open: false,
         excluded: Excluded::EMPTY,
     }
 }
@@ -2867,17 +2868,22 @@ impl<'e, 'a> Engine<'e, 'a> {
         )
     }
 
-    /// `t`, the type [`Self::step`] gives `inst`, marked [`Obj::unlocked`] when `inst` reads,
-    /// calls, iterates, or awaits a value of an unlocked type: the result rests on the
-    /// declaration that typed the value.
+    /// `t`, the type [`Self::step`] gives `inst`, marked [`Obj::unlocked`] or [`Obj::open`]
+    /// when `inst` reads, calls, iterates, or awaits a value of an unlocked or open type: the
+    /// result rests on the declaration or the call that typed the value.
     fn unlocked_from(&self, inst: &Inst, t: Option<Ty>) -> Option<Ty> {
-        let from_unlocked = read_from(&inst.kind)
-            .is_some_and(|v| self.need(v).ok().flatten().is_some_and(Ty::is_unlocked));
+        let read = read_from(&inst.kind).and_then(|v| self.need(v).ok().flatten());
+        let from_unlocked = read.is_some_and(Ty::is_unlocked);
+        let from_open = read.is_some_and(Ty::is_open);
         if from_unlocked {
             self.cx.library.note_environment_use();
         }
-        match t {
+        let t = match t {
             Some(t) if from_unlocked => Some(t.unlocked()),
+            t => t,
+        };
+        match t {
+            Some(t) if from_open => Some(t.opened()),
             t => t,
         }
     }
@@ -3483,6 +3489,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         class: o.class.clone(),
                         args: Args::None,
                         unlocked: o.unlocked,
+                        open: o.open,
                         excluded: Default::default(),
                     })
                 });
@@ -4166,33 +4173,46 @@ impl<'e, 'a> Engine<'e, 'a> {
             {
                 return None;
             }
+            // Code that binds the method again past the class bodies may make the call run
+            // another object: what the definition returns is one candidate, the result open.
+            let on = match recv {
+                Ty::Inst(_) => LookupOn::Instance,
+                _ => LookupOn::Class,
+            };
+            let open = (cx.project).rebound_on((class, on), skip_self, method, cx.asker());
             let decl = cx.project.function_decl(&key)?;
-            // Calling what a property returns is calling its value, not the getter; a class
-            // object holds the property object itself, which raises when called.
-            if decl.reads_as_property() {
-                let on_instance = matches!(recv, Ty::Inst(_) | Ty::Super(_));
-                let value = on_instance
-                    .then(|| self.member(recv, method).ok().flatten())
-                    .flatten();
-                return value.and_then(|v| self.called(&v, call));
-            }
-            if decl.returned_import.is_some() {
-                return decl
-                    .declared_return(cx.project, cx.asker())
-                    .map(|t| decl.call_type(t));
-            }
-            if !skip_self
-                && matches!(recv, Ty::Inst(_))
-                && let Some(t) = cx.dispatched_return(class, method, decl, &self_ty)
-            {
-                return Some(t);
-            }
-            return decl
-                .return_type
-                .as_ref()
-                .and_then(|t| cx.project.declared_ty(t))
-                .and_then(|t| t.bind_self(Some(&self_ty)))
-                .map(|t| decl.call_type(t));
+            let result = 'definition: {
+                // Calling what a property returns is calling its value, not the getter; a class
+                // object holds the property object itself, which raises when called.
+                if decl.reads_as_property() {
+                    let on_instance = matches!(recv, Ty::Inst(_) | Ty::Super(_));
+                    let value = on_instance
+                        .then(|| self.member(recv, method).ok().flatten())
+                        .flatten();
+                    break 'definition value.and_then(|v| self.called(&v, call));
+                }
+                if decl.returned_import.is_some() {
+                    break 'definition decl
+                        .declared_return(cx.project, cx.asker())
+                        .map(|t| decl.call_type(t));
+                }
+                if !skip_self
+                    && matches!(recv, Ty::Inst(_))
+                    && let Some(t) = cx.dispatched_return(class, method, decl, &self_ty)
+                {
+                    break 'definition Some(t);
+                }
+                decl.return_type
+                    .as_ref()
+                    .and_then(|t| cx.project.declared_ty(t))
+                    .and_then(|t| t.bind_self(Some(&self_ty)))
+                    .map(|t| decl.call_type(t))
+            };
+            return if open {
+                result.map(|t| t.opened())
+            } else {
+                result
+            };
         }
         // An attribute of an instance that no class of its MRO defines a method of holds a value
         // of its declared type, and the call calls that value as a call of a parameter declared
