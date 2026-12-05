@@ -1003,6 +1003,117 @@ fn a_handler_making_the_client_with_another_api_names_both_calls() {
     );
 }
 
+/// An unpacking element of a generator expression or a comprehension (`(*r for r in rows)`,
+/// `[*r for r in rows]`) yields each item of what it unpacks: the loop over it steps through a
+/// part of the parameter, and the items keep their type. A choice between such a generator
+/// and another parameter names both, a function returning either claims neither, and a dict
+/// comprehension or a value other than the loop's item under `map` claims no data.
+#[test]
+fn unpacking_elements_yield_the_items_of_what_they_unpack() {
+    let p = Project::new("eff102_unpacking_elements");
+    p.write(
+        "app.py",
+        r#"import httpx
+import requests
+
+
+def flat(rows: list[list[str]]):
+    for n in (*r for r in rows):
+        requests.get(n)
+
+
+def listed(rows: list[list[str]]):
+    for n in [*r for r in rows]:
+        requests.get(n)
+
+
+def either(names: list[str], rows: list[list[str]], flag: bool):
+    for n in names if flag else (*r for r in rows):
+        requests.get(n)
+
+
+def keyed(rows: list[dict[str, int]]):
+    for n in {**r for r in rows}:
+        requests.get(n)
+
+
+def repeated(rows: list[list[str]], names: list[str]):
+    for n in map(str, (*names for r in rows)):
+        requests.get(n)
+
+
+async def typed(rows: list[list[httpx.Client]]):
+    for c in (*r for r in rows):
+        c.get("https://example.com")
+
+
+async def unknown(rows):
+    for c in (*r for r in rows):
+        c.get("https://example.com")
+
+
+def pick(names: list[str], rows: list[list[str]], flag: bool):
+    if flag:
+        return names
+    return (*r for r in rows)
+
+
+def picked(names: list[str], rows: list[list[str]], flag: bool):
+    for n in pick(names, rows, flag):
+        requests.get(n)
+"#,
+    );
+    let diags = diagnostics(
+        &p,
+        &["--target-version", "py315", "--select", "EFF101,EFF102"],
+    );
+    let reports: Vec<(u64, &str, &str)> = diags
+        .iter()
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                common::tiered_code(d),
+                d["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    // The heuristic tier says what the call does on each iteration, naming no data.
+    let heuristic = "`requests.get` allocates an unpooled client on every loop iteration";
+    assert_eq!(
+        reports,
+        vec![
+            (
+                7,
+                "EFF102",
+                "every iteration over a part of parameter `rows` allocates an unpooled client: \
+                 `requests.get`"
+            ),
+            (
+                12,
+                "EFF102",
+                "every iteration over a part of parameter `rows` allocates an unpooled client: \
+                 `requests.get`"
+            ),
+            (
+                17,
+                "EFF102",
+                "every iteration over parameter `names` and a part of parameter `rows` allocates \
+                 an unpooled client: `requests.get`"
+            ),
+            (22, "EFF102", heuristic),
+            (27, "EFF102", heuristic),
+            (
+                32,
+                "EFF101",
+                "`typed` runs the waiting call `httpx.Client.get` on the event loop"
+            ),
+            // `pick` returns the items of either parameter: none is the one the loop steps through.
+            (48, "EFF102", heuristic),
+        ],
+        "{diags:#?}"
+    );
+}
+
 /// Each premise of the exact claims, established and not: every implementation of a call (two
 /// sinks, a class object, an instance's `__call__`, `super()`, a union, subclasses that alone
 /// define the method, a constructor through `cls`), the `with` statements whose managers never

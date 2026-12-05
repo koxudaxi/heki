@@ -1420,6 +1420,47 @@ impl<'a> TypeCtx<'a> {
         ))
     }
 
+    /// The items iterating a value of type `ty` yields: the arguments of a known container, or
+    /// what the `__iter__` of a class returns.
+    fn items(&self, ty: Option<&Ty>) -> Elem {
+        let Some(o) = ty.and_then(Ty::obj) else {
+            return Elem::Unknown;
+        };
+        if o.args != Args::None {
+            return o.args.item();
+        }
+        self.dunder(o, "__iter__", Overloads::Positions(0))
+            .and_then(|t| t.obj().map(|r| r.args.item()))
+            .unwrap_or(Elem::Unknown)
+    }
+
+    /// What calling special method `name` on an instance returns. The syntax calling it (`x[k]`,
+    /// `for v in x`) hands no argument facts to the catalog's argument cases.
+    fn dunder(&self, o: &Obj, name: &str, chosen: Overloads) -> Option<Ty> {
+        if self
+            .project
+            .member_rebound(&o.class, name, false, self.asker())
+        {
+            return None;
+        }
+        let targets = (self.project).method_targets(
+            &o.class,
+            name,
+            false,
+            &o.excluded,
+            self.kb,
+            self.asker(),
+        );
+        self.callee_result(&targets, |_, _| None).or_else(|| {
+            let Callee::External(symbol) = &targets else {
+                return None;
+            };
+            let recv = Ty::Inst(o.clone());
+            let view = self.project.library_view(&o.class, name, self.asker());
+            stub_types::method_result(&self.library, symbol, &recv, view.as_ref(), true, chosen)
+        })
+    }
+
     /// What child scope `id` produces when it reads cells of facts `cells` (and, for a
     /// comprehension or generator expression, iterates a value of type `seed`): the items a
     /// generator expression yields, the container a comprehension returns, or the value of a
@@ -1443,9 +1484,15 @@ impl<'a> TypeCtx<'a> {
             FunctionKind::Generator | FunctionKind::AsyncGenerator
         ) {
             let yields = child.blocks.iter().flat_map(|b| &b.insts);
+            // `yield from xs`, and an unpacking element (`(*xs for xs in rows)`), yields each
+            // item of `xs`.
             yields
                 .filter_map(|i| match i.kind {
                     InstKind::Yield { value: Some(v), .. } => Some(produced(v)),
+                    InstKind::YieldFrom { value, .. } => Some(match produced(value) {
+                        Elem::Of(t) => self.items(Some(&t)),
+                        other => other,
+                    }),
                     _ => None,
                 })
                 .fold(Elem::Empty, |acc, e| acc.join(&e))
@@ -2771,18 +2818,9 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
     }
 
-    /// The items iterating a value of type `ty` yields: the arguments of a known container, or
-    /// what the `__iter__` of a class returns.
+    /// [`TypeCtx::items`] of a type.
     fn items(&self, ty: Option<&Ty>) -> Elem {
-        let Some(o) = ty.and_then(Ty::obj) else {
-            return Elem::Unknown;
-        };
-        if o.args != Args::None {
-            return o.args.item();
-        }
-        self.dunder(o, "__iter__", Overloads::Positions(0))
-            .and_then(|t| t.obj().map(|r| r.args.item()))
-            .unwrap_or(Elem::Unknown)
+        self.cx.items(ty)
     }
 
     /// [`Self::items`] of a variable (an unset one has none yet).
@@ -2790,23 +2828,9 @@ impl<'e, 'a> Engine<'e, 'a> {
         self.need(var).map_or(Elem::Empty, |t| self.items(t))
     }
 
-    /// What calling special method `name` on an instance returns. The syntax calling it (`x[k]`,
-    /// `for v in x`) hands no argument facts to the catalog's argument cases.
+    /// [`TypeCtx::dunder`] of an instance.
     fn dunder(&self, o: &Obj, name: &str, chosen: Overloads) -> Option<Ty> {
-        let cx = self.cx;
-        if cx.project.member_rebound(&o.class, name, false, cx.asker()) {
-            return None;
-        }
-        let targets =
-            (cx.project).method_targets(&o.class, name, false, &o.excluded, cx.kb, cx.asker());
-        cx.callee_result(&targets, |_, _| None).or_else(|| {
-            let Callee::External(symbol) = &targets else {
-                return None;
-            };
-            let recv = Ty::Inst(o.clone());
-            let view = cx.project.library_view(&o.class, name, cx.asker());
-            stub_types::method_result(&cx.library, symbol, &recv, view.as_ref(), true, chosen)
-        })
+        self.cx.dunder(o, name, chosen)
     }
 
     /// What a call passes at position `index` or by `keyword`, for the catalog's argument cases
