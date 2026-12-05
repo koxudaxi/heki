@@ -208,8 +208,8 @@ allowed-callees = ["app.proc:run_child"]
   `pkg.gen:*` keep naming the functions only. The body is checked as a scope function is (its
   module-level reads, calls, import probes, and writes), and the bodies of its classes, which
   run with it, count for what they take from outside the project (environment reads and
-  writes, import probes, and the external `call-targets` and `read-targets`), not for their
-  other effects.
+  writes, import probes, and the external `call-targets` and `read-targets`) and for their reads
+  of the project's globals that `read-universe` names, not for their other effects.
   Reports name it `<module>`.
 - A violation inside another scope function is reported there only, once.
 - One report per scope function and forbidden kind (or target) stands for every distinct site of
