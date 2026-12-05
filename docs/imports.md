@@ -8,6 +8,8 @@ The import rules know when each import runs: while its module loads, when a func
 
 Two modules that import each other while they load are an import cycle. The cycle itself can work, until one import order makes a `from M import name` run before `M` has bound the name. Then Python raises `ImportError`, often only in a test run or an entry point that imports the modules in another order.
 
+An import inside a `try` whose handler takes the `ImportError` and goes on is not reported ([`IMP102`](rules/circular-import-failure.md) lists the handlers that count). An `except*` clause takes it as an `except` clause does. An import failure no `except*` clause takes goes on to the handlers around the `try`, since Python raises again what the clauses of a group left, and so does what a clause raises. An [import probe](contracts/effects.md) is found the same way: an import inside an inner `try` whose `except*` clauses do not take the failure probes when a `try` around it has an `except ImportError:` clause.
+
 ```toml
 # heki.toml
 [lint]
