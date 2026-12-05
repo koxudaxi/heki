@@ -223,8 +223,8 @@ pub trait Contracts: Debug + Send + Sync {
     /// the project: without one, no write is looked at for it.
     fn writes_external(&self) -> bool;
 
-    /// Whether a `read-owners` or `write-owners` target, or an effect boundary's read entry,
-    /// has a module part naming a name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`): without one, no import is looked at
+    /// Whether a `read-owners` or `write-owners` target, or an effect boundary's read or write
+    /// entry, has a module part naming a name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`): without one, no import is looked at
     /// for its names.
     fn names_namespaces(&self) -> bool;
 

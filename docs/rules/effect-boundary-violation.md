@@ -184,7 +184,8 @@ unannotated `job`), a function it does not model (`eval`, a body too large) or w
 stub declares, and a write of an attribute `write-targets` or `write-universe` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
 `thing`, `setattr(thing, name, v)`. The report names the class when the object is an instance of
-a project class), an item stored or deleted with the subscript syntax on an
+a project class), a name computed at run time written in the namespace of a project module
+whose names they name (`vars(api).clear()`, `setattr(api, name, v)` for `pkg.api:LIMIT`), an item stored or deleted with the subscript syntax on an
 object of unknown class where they name the items of a class (`box["k"] = v` for `Imports[*]`,
 target `unresolved-writes:[*]`), and a read of an attribute `read-targets` (with
 `reads-targets`) or `read-universe` names on an object of unknown class (`other.debug` of an
@@ -198,8 +199,9 @@ helper it hands `self` to, is not reported. Nor is an access that the allowances
 every class it may be of: `allow-writes = ["*.updated_at"]` allows `thing.updated_at = now` on
 an object of unknown class, and `allow-writes = ["Model.updated_at"]` does where only `Model`
 entries name `updated_at` (`write-universe = ["Model.*"]`), not where `Other.*` does too. An
-attribute name computed at run time needs an allowance naming every attribute (`Model.*`). A
-call that may run more functions than heki follows
+attribute name computed at run time needs an allowance naming every attribute (`Model.*`), and
+a name computed at run time in a module's namespace one naming every name of that module
+(`pkg.api:*`). A call that may run more functions than heki follows
 (eight: the implementations of a method, the getters of a property, or the values of a table or
 a name, `for step in STEPS: step.run(state)` over a table of many steps) is judged when
 `allowed-callees` names every one of them, since the search would not enter them. One value

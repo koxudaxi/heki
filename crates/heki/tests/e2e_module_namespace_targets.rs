@@ -386,6 +386,205 @@ def test_glob():
     assert_eq!(diags[2].3, "pkg.api.run");
 }
 
+/// A bulk change of a module's namespace through `vars(m)` or `m.__dict__`: `update` writes
+/// its keywords and the keys of a constant mapping, as `|=` does, and a name no target names is
+/// none. `clear`, `popitem`, `update` or `|=` with a mapping whose keys heki cannot read, a `*`
+/// unpacking, and `setattr` with a computed name may write any name of the module (`MUT205`),
+/// also for an effect boundary.
+#[test]
+fn bulk_namespace_writes_write_their_names_or_any() {
+    let p = api_project(
+        "namespace_bulk_writes",
+        r#"[tool.heki.lint]
+select = ["MUT201", "MUT205", "EFF201"]
+
+[[tool.heki.write-owners]]
+name = "limit"
+targets = ["pkg.api:LIMIT"]
+forbidden-writers = ["tests.*"]
+unresolved = "report"
+
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["tests.test_f:*"]
+forbid = ["writes-targets"]
+write-targets = ["pkg.api:LIMIT"]
+unresolved = "report"
+"#,
+    );
+    p.write(
+        "tests/test_e.py",
+        r#"import pkg.api
+from pkg import api
+
+
+def test_names(other):
+    vars(api).update(LIMIT=1)
+    api.__dict__.update({"LIMIT": 2})
+    vars(api).update(**{"LIMIT": 3})
+    vars(api).update(other, LIMIT=4)
+    ns = vars(pkg.api)
+    ns |= {"LIMIT": 5}
+    vars(api).update(run=None)
+    vars(api).update({"run": None})
+    ns |= {"run": None}
+
+
+def test_any(other, pairs, name):
+    vars(api).clear()
+    api.__dict__.popitem()
+    api.__dict__.update(other)
+    vars(api).update(*pairs)
+    ns = vars(api)
+    ns |= other
+    setattr(api, name, 1)
+"#,
+    )
+    .write(
+        "tests/test_f.py",
+        "from pkg import api\n\n\ndef test_wipe():\n    vars(api).clear()\n",
+    );
+    let (diags, _) = found(&p);
+    let dict_item = "as a `__dict__` item";
+    let named = |line, func| at(line, "MUT201", func, "pkg.api:LIMIT", dict_item);
+    // The second quoted part of a `MUT205` message is the kind of write.
+    let any = |line, func| at(line, "MUT205", func, "__dict__", dict_item);
+    assert_eq!(
+        diags,
+        vec![
+            at(5, "EFF201", "test_wipe", "clear", "`clear`"),
+            at(5, "EFF201", "test_wipe", "pkg.api", dict_item),
+            any(5, "test_wipe"),
+            named(6, "test_names"),
+            named(7, "test_names"),
+            named(8, "test_names"),
+            named(9, "test_names"),
+            any(9, "test_names"),
+            named(11, "test_names"),
+            any(18, "test_any"),
+            any(19, "test_any"),
+            any(20, "test_any"),
+            any(21, "test_any"),
+            any(23, "test_any"),
+            at(24, "MUT205", "test_any", "setattr", "with `setattr`"),
+        ]
+    );
+    let (_, stdout, _) = p.check(&[]);
+    for message in [
+        "`test_any` writes a name named at run time (as a `__dict__` item) in module `pkg.api` \
+         inside the forbidden writers of `limit`: heki cannot tell whether it writes \
+         `pkg.api:LIMIT`",
+        "`test_wipe` writes a name named at run time in module `pkg.api` (as a `__dict__` item), \
+         so effect boundary `pure` cannot tell what it does there",
+    ] {
+        assert!(stdout.contains(message), "{stdout}");
+    }
+}
+
+/// An effect boundary alone naming a module's name among its `write-targets`: a bulk change of
+/// that module's namespace may write it, an unresolved write of the boundary as with an
+/// ownership target too.
+#[test]
+fn boundary_write_target_alone_judges_bulk_namespace_writes() {
+    let p = api_project(
+        "namespace_bulk_boundary_alone",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["tests.test_f:*"]
+forbid = ["writes-targets"]
+write-targets = ["pkg.api:LIMIT"]
+unresolved = "report"
+"#,
+    );
+    p.write(
+        "tests/test_f.py",
+        "from pkg import api\n\n\ndef test_wipe():\n    vars(api).clear()\n\n\ndef test_set(name):\n    setattr(api, name, 1)\n",
+    );
+    let (diags, _) = found(&p);
+    let dict_item = "as a `__dict__` item";
+    assert_eq!(
+        diags,
+        vec![
+            at(5, "EFF201", "test_wipe", "clear", "`clear`"),
+            at(5, "EFF201", "test_wipe", "pkg.api", dict_item),
+            at(9, "EFF201", "test_set", "pkg.api", "with `setattr`"),
+        ]
+    );
+}
+
+/// An effect boundary allowing a module's every name (`pkg.api:*`) allows a bulk change of that
+/// module's namespace and a `setattr` with a computed name, and the allowance counts as used,
+/// as `Box.*` allows a computed name of a `Box`. One naming a single name (`pkg.other:LIMIT`)
+/// leaves a computed name of the module judged, as a `Class.attr` allowance leaves one of the
+/// class, and so does an object of unknown class, which may be a module no allowance covers.
+#[test]
+fn boundary_namespace_allowance_allows_bulk_namespace_writes() {
+    let p = api_project(
+        "namespace_bulk_boundary_allowed",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["tests.test_f:*"]
+write-universe = ["pkg.api:*", "pkg.other:*", "pkg.box.Box.*"]
+allow-writes = ["pkg.api:*", "pkg.other:LIMIT", "pkg.box.Box.*"]
+unresolved = "report"
+unused-allowances = "warning"
+"#,
+    );
+    p.write("pkg/other.py", "LIMIT = 1\n")
+        .write("pkg/box.py", "class Box:\n    pass\n")
+        .write(
+            "tests/test_f.py",
+            r#"from pkg import api, other
+from pkg.box import Box
+
+
+def test_wipe():
+    vars(api).clear()
+
+
+def test_set(name):
+    setattr(api, name, 1)
+
+
+def test_other():
+    vars(other).clear()
+
+
+def test_box(box: Box, name):
+    setattr(box, name, 1)
+
+
+def test_unknown(obj, name):
+    setattr(obj, name, 1)
+"#,
+        );
+    let (diags, warnings) = found(&p);
+    let dict_item = "as a `__dict__` item";
+    assert_eq!(
+        diags,
+        vec![
+            at(6, "EFF201", "test_wipe", "clear", "`clear`"),
+            at(14, "EFF201", "test_other", "clear", "`clear`"),
+            at(14, "EFF201", "test_other", "pkg.other", dict_item),
+            at(22, "EFF201", "test_unknown", "setattr", "with `setattr`"),
+        ]
+    );
+    let unused: Vec<&str> = (warnings.lines())
+        .filter(|l| l.contains("allowed no access"))
+        .collect();
+    assert_eq!(unused.len(), 1, "{warnings}");
+    assert!(
+        unused[0].contains("`allow-writes` entry `pkg.other:LIMIT`"),
+        "{warnings}"
+    );
+}
+
 /// `delattr` with a constant name deletes the attribute, as `del obj.attr` does, for a class
 /// target too.
 #[test]

@@ -968,6 +968,16 @@ pub(crate) struct ContractTarget {
     pub(crate) exclude: Vec<ContractTarget>,
 }
 
+/// What holds a member an access heki cannot tie to a class writes or reads
+/// ([`ContractTarget::allows_member`]).
+#[derive(Clone, Copy)]
+pub(crate) enum MemberHolder<'s> {
+    /// An instance of the project class (fqn).
+    Class(&'s str),
+    /// The namespace of the project module (fqn).
+    Module(&'s str),
+}
+
 /// Whether the target text names a name of a module's namespace: a module part and a name
 /// after it without a dot (`pkg.api:LIMIT`, `pkg.api:*`, `pkg.api:LIMIT[0-9]`), where
 /// `pkg:Model.attr` names an attribute of a class and `pkg:Model[*]` / `pkg:Model["key"]` the
@@ -1171,6 +1181,8 @@ impl ContractTarget {
             Unresolved::Anything => {
                 !self.names_items() && (self.namespace.is_some() || !self.classes.is_empty())
             }
+            // Any name of the module: a namespace target naming a name of it.
+            Unresolved::Module(module) => self.names_names_of(module),
             Unresolved::Items(key) => {
                 self.names_items()
                     && match (&self.key, key) {
@@ -1214,16 +1226,26 @@ impl ContractTarget {
         (self.attr.as_ref()).is_some_and(|pattern| pattern.matches_on_unknown(attr, family))
     }
 
-    /// Whether the target, as an allowance, names the member `attr` of `class` (`None`: a name
+    /// Whether a namespace target names names of the project module `module` (fqn).
+    fn names_names_of(&self, module: &str) -> bool {
+        (self.namespace.as_ref())
+            .and_then(DottedPattern::module)
+            .is_some_and(|m| m.is_match(module))
+    }
+
+    /// Whether the target, as an allowance, names the member `attr` of `holder` (`None`: a name
     /// computed at run time, which only a bare `*` names) as a whole, not one of its entries.
-    pub(crate) fn allows_member(&self, class: &str, attr: Option<&str>) -> bool {
+    /// A name of a module's namespace heki can read is a namespace write, never one it cannot
+    /// tie, so a module holds a computed name only.
+    pub(crate) fn allows_member(&self, holder: MemberHolder<'_>, attr: Option<&str>) -> bool {
+        let every_member = || (self.attr.as_ref()).is_some_and(MemberPattern::names_every_member);
         self.key.is_none()
-            && match attr {
-                Some(attr) => self.matches(class, attr),
-                None => {
-                    self.classes.contains(class)
-                        && (self.attr.as_ref()).is_some_and(MemberPattern::names_every_member)
+            && match (holder, attr) {
+                (MemberHolder::Class(class), Some(attr)) => self.matches(class, attr),
+                (MemberHolder::Class(class), None) => {
+                    self.classes.contains(class) && every_member()
                 }
+                (MemberHolder::Module(module), _) => self.names_names_of(module) && every_member(),
             }
     }
 
@@ -1455,8 +1477,12 @@ pub fn class_member_names(index: &ProjectIndex) -> BTreeSet<MemberName<&str>> {
                     Unresolved::Name(class) => {
                         out.insert(MemberName::Computed(class.as_str()));
                     }
-                    // A name the instance has already adds none, and an item is no member.
-                    Unresolved::Existing(_) | Unresolved::Anything | Unresolved::Items(_) => {}
+                    // A name the instance has already adds none, an item and a module's name are
+                    // no member.
+                    Unresolved::Existing(_)
+                    | Unresolved::Anything
+                    | Unresolved::Items(_)
+                    | Unresolved::Module(_) => {}
                 }
             }
         }

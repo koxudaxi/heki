@@ -166,6 +166,9 @@ pub(crate) struct ConfigContracts {
     /// ([`Contracts::names_own_global`]): a dotted entry may name a module's name, which only
     /// the project's modules tell, and naming a class's attribute it names no module's.
     boundary_reads: Vec<DottedPattern>,
+    /// The `module:name` forms of the effect boundaries' write entries: a write of such a name
+    /// of a module's namespace is kept as a target's is ([`Contracts::names_namespace`]).
+    boundary_writes: Vec<DottedPattern>,
     external: ExternalNames,
     /// [`Contracts::own_receiver_calls`].
     own_receiver_calls: bool,
@@ -464,6 +467,15 @@ impl ConfigContracts {
                 .filter_map(|t| module_name_form(t))
                 .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.read-universe").ok())
                 .collect(),
+            boundary_writes: (config.effect_boundaries.iter())
+                .flat_map(|b| {
+                    (b.write_targets.iter())
+                        .chain(&b.write_universe)
+                        .chain(&b.allow_writes)
+                })
+                .filter_map(|t| module_name_form(t))
+                .filter_map(|t| DottedPattern::new(&t, "effect-boundaries.write-universe").ok())
+                .collect(),
             external: ExternalNames::new(config, kb),
             own_receiver_calls: config
                 .call_owners
@@ -715,12 +727,16 @@ impl Contracts for ConfigContracts {
     }
 
     fn names_namespaces(&self) -> bool {
-        !self.namespaces.is_empty() || !self.boundary_reads.is_empty()
+        !self.namespaces.is_empty()
+            || !self.boundary_reads.is_empty()
+            || !self.boundary_writes.is_empty()
     }
 
     fn names_namespace(&self, module: &str, name: &str) -> bool {
         let fqn = format!("{module}.{name}");
-        (self.namespaces.iter().chain(&self.boundary_reads)).any(|p| p.matches_def(&fqn, name))
+        (self.namespaces.iter().chain(&self.boundary_reads))
+            .chain(&self.boundary_writes)
+            .any(|p| p.matches_def(&fqn, name))
     }
 
     fn names_own_global(&self, module: &str, name: &str) -> bool {

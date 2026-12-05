@@ -3708,7 +3708,8 @@ def shadowed(field: Field) -> None:
 
 /// `vars(obj)` (the builtin) is `obj.__dict__`, and `|=` updates either in place: an entry
 /// stored, deleted, or set by a container method through it is a write of the attribute it
-/// names, and `update` and `|=` write names heki cannot tell (`MUT205`). A read through it is a
+/// names, `update` writes its keywords and the keys of a constant mapping, as `|=` does, and
+/// with a mapping whose keys heki cannot read they write names heki cannot tell (`MUT205`). A read through it is a
 /// read (`MUT203`), but a `setdefault` whose entry the function drops is not; a name shadowing
 /// the builtin, another class, a plain dict, and an object the function constructs (nothing
 /// holds it: `vars` only reads it) are not writes of a target.
@@ -3739,11 +3740,11 @@ fn vars_is_the_namespace_and_in_place_or_writes_through_it() {
         found(&diags),
         vec![
             d(u, 7, "MUT201", "through_vars", cache),
-            d(u, 11, "MUT205", "update_through_vars", field),
-            d(u, 15, "MUT205", "in_place_namespace", field),
-            d(u, 20, "MUT205", "in_place_alias", field),
+            d(u, 11, "MUT201", "update_through_vars", required),
+            d(u, 15, "MUT201", "in_place_namespace", required),
+            d(u, 20, "MUT201", "in_place_alias", required),
             d(u, 24, "MUT201", "control_subscript", cache),
-            d(u, 28, "MUT205", "control_update", field),
+            d(u, 28, "MUT201", "control_update", required),
             d(u, 32, "MUT201", "setdefault_vars", required),
             d(u, 36, "MUT201", "delete_vars", required),
             d(u, 41, "MUT201", "alias_vars", required),
@@ -3753,8 +3754,8 @@ fn vars_is_the_namespace_and_in_place_or_writes_through_it() {
         ]
     );
     assert!(
-        message_at(&diags, u, 15).contains(
-            "`in_place_namespace` writes an attribute named at run time (as a `__dict__` item) on `Field`"
+        message_at(&diags, u, 42).contains(
+            "`alias_vars` writes an attribute named at run time (as a `__dict__` item) on `Field`"
         ),
         "{diags:#?}"
     );

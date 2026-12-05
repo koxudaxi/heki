@@ -4275,10 +4275,14 @@ With `unresolved = "report"`, `MUT205` reports:
 
 - an attribute named like a target, written on an object of unknown class.
 - a computed attribute name (`setattr(obj, name, v)`, `obj.__dict__[name] = v`,
-  `obj.__dict__.update(...)`, `vars(obj) |= other`) written on a target class, or on an object
-  of unknown class, where it may be any target naming an attribute of some class (writing an
-  attribute stores no item, so no `Class[*]` target, and a target whose classes match no class
-  is no object's).
+  `obj.__dict__.update(other)`, `vars(obj) |= other`, `obj.__dict__.clear()`) written on a
+  target class, or on an object of unknown class, where it may be any target naming an
+  attribute of some class (writing an attribute stores no item, so no `Class[*]` target, and a
+  target whose classes match no class is no object's). `update` with keywords or a constant
+  mapping, and `|=` with a constant mapping, write the names they give instead (`MUT201`).
+- a name computed at run time written in a project module's namespace (`vars(api).clear()`,
+  `api.__dict__.update(other)`, `setattr(api, name, v)`), where it may be any target naming a
+  name of that module.
 - with `unlisted-dict-keys = "report"`, a constant `__dict__` key that no target names for some
   class the contract's targets cover, written on an object of unknown class, where it may be a
   new key of that class. A helper whose callers hand it only objects of classes no target covers
@@ -4600,6 +4604,13 @@ forbidden-writers = ["tests.*"]
   module's namespace (`vars(module)["run"] = f`) through such a value, and a store or `del` in a
   function that declares the name `global`. The module body binding its own names defines them
   and writes none, as a class's own initialization does.
+- A change of the module's namespace as a whole writes the names it names: `update` with
+  keywords or a constant mapping (`vars(module).update(LIMIT=1)`,
+  `module.__dict__.update({"LIMIT": 1})`) and `|=` with a constant mapping. `clear()`,
+  `popitem()`, `update` or `|=` with a mapping whose keys heki cannot read, and `setattr`,
+  `delattr` or a namespace store with a computed name may write any name of the module:
+  `MUT205` with `unresolved = "report"` for each target naming a name of it, and for an
+  effect boundary's `unresolved-writes`.
 - A store through an object heki cannot type (`def patch(m): m.run = g`) is `MUT205` with
   `unresolved = "report"`, and a read `MUT206`, as for attributes: a written-out name (`run`)
   counts there, and a glob (`pkg.api:*`) names no member of an object of unknown class.
@@ -5075,7 +5086,7 @@ import-probes = "report"
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"reads"`, as for `call-owners`: whether a reference handing a `call-targets` entry on (and a class statement naming one among its bases, and any other use of its value) counts for `calls`. |
 | `import-probes` | `"allow"` | `"allow"` or `"report"`: whether `reads-environment` also forbids an import probe, an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`. `"report"` without `reads-environment` is a configuration error. |
 | `include-overrides` | `false` | `true`: a `scopes` or `allowed-callees` entry naming a method (`Class.method`, `module:Class.method`) also names the methods of that name in the project subclasses of `Class`, with the scopes nested in them. See [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). |
-| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). |
+| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `write-targets` or `write-universe` names on an object of unknown class or under a name computed at run time, and a read of one `read-targets` or `read-universe` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api:*`). A call that may run more functions than heki follows (eight) is judged when `allowed-callees` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `false` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |

@@ -6983,11 +6983,12 @@ impl<'a> Extractor<'a> {
             InstKind::BinOp {
                 op: BinOpKind::BitOr,
                 lhs,
+                rhs,
                 in_place: true,
                 ..
             } if self.dict_of.contains_key(lhs) => {
                 let method = BinOpKind::BitOr.in_place_method();
-                self.container_method(*lhs, method, &[], false, span);
+                self.container_method(*lhs, method, (std::slice::from_ref(rhs), &[]), true, span);
             }
             InstKind::BinOp {
                 dst,
@@ -7097,8 +7098,8 @@ impl<'a> Extractor<'a> {
                 if let Some((obj, obj_args)) = changed
                     && container_mutator(method)
                 {
-                    let plain = kwargs.is_empty() && star_from.is_none();
-                    self.container_method(obj, method, obj_args, plain, span);
+                    let listed = star_from.is_none();
+                    self.container_method(obj, method, (obj_args, kwargs), listed, span);
                     for a in obj_args {
                         if matches!(method.as_str(), "append" | "insert" | "add" | "setdefault") {
                             self.note_escape(*a);
@@ -8401,6 +8402,13 @@ impl<'a> Extractor<'a> {
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }
+        // Any name of a project module: one of its namespace targets, which no constant names
+        // here.
+        let module = (owner.var.and_then(|v| self.named_holder(v)))
+            .and_then(|(module, project)| project.then(|| module.to_owned()));
+        if let Some(module) = module {
+            self.unresolved(Unresolved::Module(module), None, kind, span);
+        }
         // A name heki cannot read may be any attribute of the object.
         match owner.param.clone() {
             Some((i, None)) => self.mutate_param(i, crate::COMPUTED_ATTR_PATH.to_owned(), span),
@@ -9000,14 +9008,14 @@ impl<'a> Extractor<'a> {
         self.container_mut(obj, method, false, key_const, item_key, span);
     }
 
-    /// A call of the container method `method` on `recv` with the positional arguments
-    /// `args` (`plain`: and no keyword or `*` argument).
+    /// A call of the container method `method` on `recv` with the positional and keyword
+    /// arguments `args` (`listed`: and no `*` argument).
     fn container_method(
         &mut self,
         recv: VarId,
         method: &str,
-        args: &[VarId],
-        plain: bool,
+        (args, kwargs): (&[VarId], &[(Option<String>, VarId)]),
+        listed: bool,
         span: Span,
     ) {
         if let Some(owner) = self.dict_of.get(&recv).cloned() {
@@ -9020,9 +9028,17 @@ impl<'a> Extractor<'a> {
                     let removes = matches!(method, "pop" | "__delitem__");
                     self.write_named(owner, (&name, args.first().copied()), removes, kind, span);
                 }
-                ("update", [other]) if plain => {
-                    let names = self.update_keys(*other);
-                    self.write_named(owner, (&names, None), false, kind, span);
+                // `update` stores the keys of its mapping and its keywords, a `**` unpacking the
+                // keys of the mapping unpacked, and `|=` (`__ior__`) those of its operand.
+                ("update" | "__ior__", [] | [_]) if listed => {
+                    let unpacked = kwargs.iter().filter(|(k, _)| k.is_none());
+                    for other in args.iter().chain(unpacked.map(|(_, v)| v)) {
+                        let names = self.update_keys(*other);
+                        self.write_named(owner.clone(), (&names, None), false, kind, span);
+                    }
+                    for name in kwargs.iter().filter_map(|(k, _)| k.as_deref()) {
+                        self.write_owner_attr(owner.clone(), name, kind, span);
+                    }
                 }
                 ("popitem" | "clear", _) => {
                     if method == "clear" && owner.is_self {
@@ -9030,7 +9046,7 @@ impl<'a> Extractor<'a> {
                     }
                     self.computed_name(&owner, (Adds::Nothing, None), kind, span);
                 }
-                // `update` of keywords, `|=` (`__ior__`): attributes heki cannot name.
+                // A `*` unpacking, or another method: attributes heki cannot name.
                 _ => self.computed_name(&owner, (Adds::Any, None), kind, span),
             }
             return;

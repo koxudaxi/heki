@@ -27,8 +27,9 @@ write:
   attribute holds (`obj.fields.append(x)`, `obj.meta["k"][name] = v`, also through an alias, in
   the function or in a scope nested in it) count.
 - an attribute name computed at run time written on an instance of a target class:
-  `setattr(model, name, v)`, `model.__dict__[name] = v`, `model.__dict__.update(...)`,
-  `model.__dict__ |= other` (also through `vars(model)` or a local alias of the namespace), and a
+  `setattr(model, name, v)`, `model.__dict__[name] = v`, `model.__dict__.update(other)` and
+  `model.__dict__ |= other` with a mapping whose keys heki cannot read, `model.__dict__.clear()`,
+  `popitem()` (also through `vars(model)` or a local alias of the namespace), and a
   `__dict__` key in a name that is no constant: a module-level name bound twice, in a loop, or
   before a star import, rebound by another module, or that a change through `globals()` may
   bind (in a module whose `__getattr__` caches what it serves, one the module body binds on some
@@ -41,6 +42,11 @@ write:
   `target` in `setattr(target, name, v)` or `target.__dict__[key] = v`), which may be any target
   naming an attribute. Writing an attribute stores no item, so neither computed name is a write
   of the items of a class (`Class[*]`).
+- a name computed at run time written in the namespace of a project module a target names a
+  name of (`pkg.api:LIMIT`): `setattr(api, name, v)`, `vars(api)[name] = v`,
+  `vars(api).clear()`, `api.__dict__.popitem()`, `api.__dict__.update(other)` or `ns |= other`
+  on `ns = vars(api)` with a mapping whose keys heki cannot read. `update` with keywords or a
+  constant mapping, and `|=` with a constant mapping, write the names they give (`MUT201`).
 - an item stored or deleted with the subscript syntax on an object of unknown class (`box["k"] =
   v`, `del box["k"]`, `box["k"] += v`, `holder.imports["k"] = v`), which may be an item of a
   target naming the items of a class (`Class[*]`, `Class["key"]`). A method named like a

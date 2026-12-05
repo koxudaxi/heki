@@ -94,6 +94,8 @@ pub(super) fn mut205(
                     (Unresolved::Receiver(_) | Unresolved::Items(_), None) => {
                         (&no_class, Callers::TieEveryClass)
                     }
+                    // The module is named, no caller binds it.
+                    (Unresolved::Module(_), None) => (&no_class, Callers::Ignored),
                     (Unresolved::Anything, None) => (
                         every_family[r].get_or_insert_with(|| families(&hits)),
                         Callers::LeaveTargetClasses(&writes_target),
@@ -117,6 +119,7 @@ pub(super) fn mut205(
                     }
                     Unresolved::Anything => "*".to_owned(),
                     Unresolved::Items(_) => heki_effect::ITEMS_ATTR.to_owned(),
+                    Unresolved::Module(module) => format!("{module}:*"),
                 };
                 let guarded = match unlisted {
                     Some(classes) => listed(
@@ -146,6 +149,10 @@ pub(super) fn mut205(
                     ),
                     Unresolved::Items(_) => format!(
                         "changes an item ({}) of an object of unknown class",
+                        w.kind.describe()
+                    ),
+                    Unresolved::Module(module) => format!(
+                        "writes a name named at run time ({}) in module `{module}`",
                         w.kind.describe()
                     ),
                 };

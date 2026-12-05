@@ -1114,6 +1114,11 @@ pub enum Unresolved {
     /// class holding items. A method call named like a container's (`box.add(v)`) is none: it
     /// would be `session.add(obj)` too. Holds the key of the item when it is a constant.
     Items(Option<String>),
+    /// A name heki cannot read written in the namespace of this project module (fqn), which
+    /// may be any name of the module: `setattr(m, name, v)`, `vars(m).clear()`,
+    /// `m.__dict__.popitem()`, `vars(m).update(other)` with a mapping whose keys heki cannot
+    /// read.
+    Module(String),
 }
 
 /// A read or a call heki cannot tie to a class (`MUT206`, `MUT207`): an attribute read, or a
