@@ -937,6 +937,9 @@ impl<'a> Visitor<'a> for CollectNames<'_> {
                                     self.visit_values(arg);
                                 }
                             }
+                        } else {
+                            // One argument is no `Annotated` at run time: read it as any other.
+                            self.visit_expr(&sub.slice);
                         }
                     }
                     _ => self.visit_expr(&sub.slice),
