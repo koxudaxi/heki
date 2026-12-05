@@ -591,14 +591,11 @@ impl Ty {
 
     /// The type marked open: what a call that may run another object than its definitions
     /// gives, and what is read from a value of such a type. It keeps what calls through it
-    /// resolve to and carries the mark where those calls look: awaiting a coroutine and calling a
-    /// partial object reach the value it holds, which carries it as [`Self::open_value`] says.
+    /// resolve to and carries the mark where those calls look: awaiting a coroutine reaches the
+    /// value it holds, which carries it as [`Self::open_value`] says.
     pub(crate) fn opened(&self) -> Ty {
         match self {
             Ty::Coroutine(t) => Ty::Coroutine(Box::new(t.open_value())),
-            Ty::Partial(t, held, keywords) => {
-                Ty::Partial(Box::new(t.open_value()), *held, keywords.clone())
-            }
             _ => self.open_value(),
         }
     }
@@ -826,8 +823,6 @@ impl Ty {
                 let keywords = keywords.join(&HeldKeywords::default());
                 Ty::partial_of_either(a, named, *held, keywords)
             }
-            // A value either may be, open when one is.
-            (Ty::Open(a), b) | (b, Ty::Open(a)) => a.join(b.through_open()).map(|t| t.opened()),
             // Either coroutine may be awaited: the result is either declared result.
             (Ty::Coroutine(a), Ty::Coroutine(b)) => a.join(b).map(|t| Ty::Coroutine(Box::new(t))),
             // Catalog awaitables carry their awaited result: join by it (EFF107 only misses).
