@@ -514,8 +514,14 @@ pub struct AttributeTable {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<HoldingClasses>")]
     pub classes: Option<ClassEntry>,
-    /// `classes = { field = "NAME" }`: the class each row of `source` names in that field.
-    #[serde(skip)]
+    /// `classes = { field = "NAME" }`: the class each row of `source` names in that field,
+    /// written back in that form (the schema describes both forms under `classes`).
+    #[serde(
+        rename = "classes",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "field_name"
+    )]
+    #[schemars(skip)]
     classes_field: Option<String>,
     /// The table of `[sources]` whose rows the table reads: for each row `where` keeps, it
     /// names what its `{ field = "NAME" }` values take from the row.
@@ -611,6 +617,12 @@ enum NameText {
     Text(String),
     Constant(ConstantName),
     Field(FieldName),
+}
+
+/// `classes_field` written as the table gives it, `{ field = "NAME" }`.
+fn field_name<S: serde::Serializer>(field: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+    let field = field.clone().map(|field| FieldName { field });
+    field.serialize(s)
 }
 
 /// `{ field = "NAME" }`: the value each row of the table's `source` gives in that field, one of
@@ -978,7 +990,7 @@ classes = { modules = ["@d"] }"#,
 #[schemars(deny_unknown_fields, extend("required" = ["table", "fields"]))]
 pub struct SourceTable {
     /// The table, by module and name (`pkg.facts.FACTS`): a module-level name bound once to a
-    /// tuple, list, or dict display that nothing in its module grows.
+    /// tuple, list, or dict display that nothing in its module changes.
     #[schemars(extend("pattern" = r"^[^.]+(\.[^.]+)+$"))]
     pub table: String,
     /// The class whose calls are the rows (`pkg.facts.Fact`), each value read by keyword or by
@@ -989,7 +1001,7 @@ pub struct SourceTable {
     pub rows: Option<String>,
     /// The fields of a row the entries may read: parameters of `rows`, or without it the names
     /// of a tuple's items, or of a dict item's key and value, in order.
-    #[schemars(length(min = 1), extend("uniqueItems" = true))]
+    #[schemars(length(min = 1), inner(length(min = 1)), extend("uniqueItems" = true))]
     pub fields: Vec<String>,
 }
 

@@ -6781,6 +6781,7 @@
           "fields": {
             "description": "The fields of a row the entries may read: parameters of `rows`, or without it the names\nof a tuple's items, or of a dict item's key and value, in order.",
             "items": {
+              "minLength": 1,
               "type": "string"
             },
             "minItems": 1,
@@ -6793,7 +6794,7 @@
             "type": "string"
           },
           "table": {
-            "description": "The table, by module and name (`pkg.facts.FACTS`): a module-level name bound once to a\ntuple, list, or dict display that nothing in its module grows.",
+            "description": "The table, by module and name (`pkg.facts.FACTS`): a module-level name bound once to a\ntuple, list, or dict display that nothing in its module changes.",
             "pattern": "^[^.]+(\\.[^.]+)+$",
             "type": "string"
           }

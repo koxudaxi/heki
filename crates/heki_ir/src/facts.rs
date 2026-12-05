@@ -251,37 +251,46 @@ pub fn is_builtin_name(name: &str) -> bool {
     BUILTIN_NAMES.binary_search(&name).is_ok()
 }
 
-/// Methods of the builtin containers that never add an item to their receiver (they read it,
-/// shrink it, reorder it, or return a new object).
-const NON_GROWING_METHODS: &[&str] = &[
+/// Methods of the builtin containers that read their receiver or return a new object.
+const READING_METHODS: &[&str] = &[
     "__contains__",
     "__getitem__",
     "__iter__",
     "__len__",
-    "clear",
     "copy",
     "count",
     "difference",
-    "difference_update",
-    "discard",
     "get",
     "index",
     "intersection",
-    "intersection_update",
     "isdisjoint",
     "issubset",
     "issuperset",
     "items",
     "keys",
+    "symmetric_difference",
+    "union",
+    "values",
+];
+
+/// Methods of the builtin containers that change their receiver without adding an item to it
+/// (they remove items or reorder them).
+const SHRINKING_METHODS: &[&str] = &[
+    "clear",
+    "difference_update",
+    "discard",
+    "intersection_update",
     "pop",
     "popitem",
     "remove",
     "reverse",
     "sort",
-    "symmetric_difference",
-    "union",
-    "values",
 ];
+
+/// `method` of a builtin container never adds an item to its receiver.
+fn non_growing(method: &str) -> bool {
+    READING_METHODS.contains(&method) || SHRINKING_METHODS.contains(&method)
+}
 
 /// Builtins whose result yields at most the items of their one iterable argument.
 const SAME_ITEMS: &[&str] = &[
@@ -447,7 +456,8 @@ pub struct ModuleConstants {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub imported: BTreeSet<String>,
     /// Names fixed as those of the tables above are, bound to a tuple, list, or dict display
-    /// (`FACTS = (Fact("a", 1), Fact("b", 2))`) that nothing in the module grows: the display's
+    /// (`FACTS = (Fact("a", 1), Fact("b", 2))`) that nothing in the module changes, through any
+    /// name bound to it (an item added, removed or replaced, the order changed): the display's
     /// items are what the name holds (`ModuleDecls::literal_rows` reads them as rows).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub tables: BTreeSet<String>,
@@ -642,6 +652,16 @@ pub struct InPlaceChanges<'a> {
     pub aliased_by: FxHashMap<VarId, Vec<VarId>>,
     /// The changes, by the variable each changes the object of.
     pub by_receiver: FxHashMap<VarId, Vec<&'a Inst>>,
+}
+
+/// What a walk for changes in place looks for ([`FnIndex::changed_vars`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// A change that may add items: what a size bound must survive.
+    Growth,
+    /// Any change of the items, one that removes or reorders them too: what the rows of a
+    /// table ([`ModuleConstants::tables`]) must survive.
+    Contents,
 }
 
 /// Methods that add at most one item to the builtin container they are called on.
@@ -1401,7 +1421,7 @@ impl<'a> FnIndex<'a> {
                 kwargs,
                 ..
             } => {
-                if !NON_GROWING_METHODS.contains(&method.as_str()) {
+                if !non_growing(method) {
                     out.push(*recv);
                 }
                 let str_recv = matches!(
@@ -1480,6 +1500,25 @@ impl<'a> FnIndex<'a> {
         }
     }
 
+    /// [`Self::grown_operands`], and for [`Change::Contents`] the operands a change that adds
+    /// no item changes too: the container of a deleted item (`del xs[k]`), the receiver of a
+    /// method that removes or reorders items (`clear`, `pop`, `sort`).
+    fn changed_operands(&self, inst: &Inst, change: Change, out: &mut Vec<VarId>) {
+        self.grown_operands(inst, false, out);
+        if change == Change::Growth {
+            return;
+        }
+        match &inst.kind {
+            InstKind::SubscriptDelete { obj, .. } => out.push(*obj),
+            InstKind::MethodCall { recv, method, .. }
+                if SHRINKING_METHODS.contains(&method.as_str()) =>
+            {
+                out.push(*recv);
+            }
+            _ => {}
+        }
+    }
+
     /// `v` is an integer literal (an item store `xs[0] = v` keeps a list's size).
     fn is_int_constant(&self, v: VarId) -> bool {
         let kind = self.shape.inst(v).map(|i| &i.kind);
@@ -1501,23 +1540,30 @@ impl<'a> FnIndex<'a> {
     /// [`Self::grown_vars`], where a returned object counts as grown by the caller only when
     /// `returned_grows`: what a caller does with what it is handed back is the caller's.
     pub fn grown_vars_returning(&self, returned_grows: bool) -> FxHashSet<VarId> {
-        let ops = self.escaping_operands(returned_grows, &FxHashSet::default());
+        self.changed_vars(returned_grows, Change::Growth)
+    }
+
+    /// The variables whose object something in this function may change as `change` says,
+    /// directly or through an alias (copies and phis), where a returned object counts only
+    /// when `returned_grows`.
+    pub fn changed_vars(&self, returned_grows: bool, change: Change) -> FxHashSet<VarId> {
+        let ops = self.escaping_operands(returned_grows, &FxHashSet::default(), change);
         let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
         self.alias_sources(&budget, ops)
     }
 
-    /// Which of `targets` the module body may grow ([`Self::grown_vars`] asked of them alone),
-    /// where a store binding one of the names `bound` is no place its value escapes to: the
+    /// Which of `targets` the module body may change in any way ([`Change::Contents`], asked of
+    /// them alone), where a store binding one of the names `bound` is no place its value escapes to: the
     /// caller checks every load of those names ([`ModuleConstants::tables`]). Only an operand
     /// that is one of `targets` or an alias (a copy or a phi) can lead to one, so the walk
     /// starts from those and its steps follow the aliases of the targets, not every value the
     /// body hands on (a module listing thousands of strings walks none of them).
-    pub fn grown_of(
+    pub fn changed_of(
         &self,
         bound: &FxHashSet<&str>,
         targets: &FxHashSet<VarId>,
     ) -> FxHashSet<VarId> {
-        let mut ops = self.escaping_operands(true, bound);
+        let mut ops = self.escaping_operands(true, bound, Change::Contents);
         let mut sources = Vec::new();
         ops.retain(|v| {
             sources.clear();
@@ -1530,17 +1576,22 @@ impl<'a> FnIndex<'a> {
         grown
     }
 
-    /// The values this function hands to code that may grow them ([`Self::grown_operands`]),
-    /// what it returns when `returned_grows`, what it raises, and its captured variables. A
-    /// store binding one of the names `bound` is left out.
-    fn escaping_operands(&self, returned_grows: bool, bound: &FxHashSet<&str>) -> Vec<VarId> {
+    /// The values this function changes or hands to code that may change them as `change` says
+    /// ([`Self::changed_operands`]), what it returns when `returned_grows`, what it raises, and
+    /// its captured variables. A store binding one of the names `bound` is left out.
+    fn escaping_operands(
+        &self,
+        returned_grows: bool,
+        bound: &FxHashSet<&str>,
+        change: Change,
+    ) -> Vec<VarId> {
         let f = self.f;
         let mut ops = Vec::new();
         for bb in &f.blocks {
             for inst in &bb.insts {
                 match &inst.kind {
                     InstKind::StoreGlobal { name, .. } if bound.contains(name.as_str()) => {}
-                    _ => self.grown_operands(inst, false, &mut ops),
+                    _ => self.changed_operands(inst, change, &mut ops),
                 }
             }
             match &bb.terminator {
@@ -1568,11 +1619,7 @@ impl<'a> FnIndex<'a> {
         for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
             let recv = match &inst.kind {
                 InstKind::SubscriptStore { obj, .. } => *obj,
-                InstKind::MethodCall { recv, method, .. }
-                    if !NON_GROWING_METHODS.contains(&method.as_str()) =>
-                {
-                    *recv
-                }
+                InstKind::MethodCall { recv, method, .. } if !non_growing(method) => *recv,
                 InstKind::BinOp {
                     lhs,
                     in_place: true,
@@ -3748,7 +3795,7 @@ fn module_constants(
     let mut shared = SharedTexts::default();
     let mut candidates: Vec<(String, SmallDisplay)> = Vec::new();
     // Tables by name, with the value stored and whether the display is a list or dict, which
-    // the module may grow.
+    // the module may change.
     let mut tables: Vec<(String, VarId, bool)> = Vec::new();
     for bb in &module.blocks {
         if ix.shape.loop_depth(bb.id) > 0 {
@@ -3825,7 +3872,7 @@ fn module_constants(
                 .map(|(_, value, _)| *value)
                 .chain(loads.iter().map(|(dst, _)| *dst))
                 .collect();
-            let grown = ix.grown_of(&bound, &targets);
+            let grown = ix.changed_of(&bound, &targets);
             (tables.iter())
                 .filter(|(_, value, grows)| *grows && grown.contains(value))
                 .map(|(name, _, _)| name.as_str())
@@ -3844,10 +3891,16 @@ fn module_constants(
         .collect();
     let changed = match mutable.is_empty() {
         true => FxHashSet::default(),
-        false => grown_by_functions(functions, module_fn, &out, &mutable),
+        false => grown_by_functions(functions, module_fn, &out, &mutable, Change::Contents),
     };
+    // Names bound to one display (`FACTS = ALIAS = [...]`) hold one object: a change through
+    // one of them changes the rows of each.
+    let changed_objects: FxHashSet<VarId> = (tables.iter())
+        .filter(|(name, _, _)| grown_tables.contains(name.as_str()) || changed.contains(name))
+        .map(|(_, value, _)| ix.shape.copy_root(*value))
+        .collect();
     out.tables = (tables.iter())
-        .filter(|(name, _, _)| !grown_tables.contains(name.as_str()) && !changed.contains(name))
+        .filter(|(_, value, _)| !changed_objects.contains(&ix.shape.copy_root(*value)))
         .map(|(name, _, _)| name.clone())
         .collect();
     out.ints = ints;
@@ -3866,7 +3919,7 @@ fn module_constants(
         .filter(|(_, d)| !d.is_immutable())
         .map(|(n, _)| n.as_str())
         .collect();
-    let changed = grown_by_functions(functions, module_fn, &out, &names);
+    let changed = grown_by_functions(functions, module_fn, &out, &names, Change::Growth);
     out.displays = candidates
         .into_iter()
         .filter(|(n, _)| !changed.contains(n))
@@ -3875,12 +3928,14 @@ fn module_constants(
 }
 
 /// The module globals of `names` whose object a function of the module other than its body
-/// `module_fn` may grow through a load of the name ([`FnIndex::grown_vars`]).
+/// `module_fn` may change as `change` says through a load of the name
+/// ([`FnIndex::changed_vars`]).
 pub fn grown_by_functions(
     functions: &[IrFunction],
     module_fn: FunctionId,
     constants: &ModuleConstants,
     names: &FxHashSet<&str>,
+    change: Change,
 ) -> FxHashSet<String> {
     let mut changed: FxHashSet<String> = FxHashSet::default();
     for f in functions {
@@ -3903,7 +3958,7 @@ pub fn grown_by_functions(
         if loads.is_empty() {
             continue;
         }
-        let grown = FnIndex::new(f, constants).grown_vars();
+        let grown = FnIndex::new(f, constants).changed_vars(true, change);
         for (dst, name) in loads {
             if grown.contains(&dst) {
                 changed.insert(name.to_owned());

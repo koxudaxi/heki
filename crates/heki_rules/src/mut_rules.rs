@@ -1039,6 +1039,11 @@ pub(crate) fn written_name(c: &ContractClass) -> &str {
 }
 
 impl ContractTarget {
+    /// The text of the member pattern the target names (`_cache`, `_*`), when it names one.
+    pub(crate) fn attr_text(&self) -> Option<&str> {
+        self.attr.as_ref().map(|a| a.pattern.name.text())
+    }
+
     /// A target selecting nothing: a selector table naming its member or key through a string
     /// constant heki cannot read. Its member is a name no attribute has, and a `keyed` table's
     /// key one no entry has, so a list taking no key still rejects the table. It keeps the
@@ -1950,6 +1955,18 @@ const TABLE_TEXT: &str = "<selector-table>";
 /// selector table names members of project classes only ([`TABLE_TEXT`]).
 fn external_name(target: &AttributeEntry) -> &str {
     target.pattern().map_or(TABLE_TEXT, named_part)
+}
+
+/// `name` of the entry of `entries` each of `targets` comes from, one for each target
+/// [`parse_targets`] gives for them: a source table gives one target for each member and key
+/// its rows name, each holding the entry's text as every target does.
+fn expanded_names<'e>(
+    entries: &'e [AttributeEntry],
+    targets: &[ContractTarget],
+    name: fn(&AttributeEntry) -> &str,
+) -> Vec<&'e str> {
+    let by_text: FxHashMap<&str, &str> = entries.iter().map(|e| (e.text(), name(e))).collect();
+    (targets.iter()).map(|t| by_text[t.text.as_str()]).collect()
 }
 
 /// The suffix of an entry that also names the scopes nested in what it names (`m:f{,.*}`).
@@ -4427,8 +4444,8 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             "write-owners",
             "write-owners.targets",
         )?;
-        let external = (rule.targets.iter())
-            .map(|t| FunctionMatcher::named(external_name(t), "write-owners.targets"))
+        let external = (expanded_names(&rule.targets, &targets, external_name).into_iter())
+            .map(|name| FunctionMatcher::named(name, "write-owners.targets"))
             .collect::<Result<_, _>>()?;
         let keys = AllowanceKeys {
             allowed: (&rule.allowed_writers, "write-owners.allowed-writers"),
@@ -6811,9 +6828,12 @@ pub(crate) fn mut203<'c>(
         // The targets as `Class.attr` first, whose errors name the part of a target that is
         // wrong.
         let targets = parse_read_targets(cx, &all_classes, &rule.targets, "read-owners", context)?;
-        let external = (rule.targets.iter())
-            .map(|t| FunctionMatcher::named(t.pattern().unwrap_or(TABLE_TEXT), context))
-            .collect::<Result<_, _>>()?;
+        let external = (expanded_names(&rule.targets, &targets, |t| {
+            t.pattern().unwrap_or(TABLE_TEXT)
+        })
+        .into_iter())
+        .map(|name| FunctionMatcher::named(name, context))
+        .collect::<Result<_, _>>()?;
         rules.push(ReadOwnerRule {
             label: heki_env::contract_label("read-owners", index, &rule.name),
             targets,

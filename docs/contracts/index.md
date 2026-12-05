@@ -308,9 +308,12 @@ allowed-writers = ["pkg.model:*"]
 `{ field = "NAME" }` stands for the value of that field in each row: `classes` takes a class
 (the class itself or its dotted name as a string) and `attributes` and `key` take a string or a
 string constant. `where` keeps the rows whose field equals one of the listed values, an enum
-member by its name. Without `rows`, the fields name the items of a tuple display in order, or the
+member by its name. With `rows`, a field is the parameter a call binds, named as a keyword names
+it (by its alias when the class's field has one), whether the row passes it by keyword or by
+position. Without `rows`, the fields name the items of a tuple display in order, or the
 key then the value of a dict item. heki reads the table as it reads a constant: bound once at
-module level, and a list or dict that nothing in its module grows. A row heki cannot read (a
+module level, and a list or dict that nothing in its module changes through any name bound to it
+(no item added, removed or replaced, the order kept). A row heki cannot read (a
 value that is no literal or name, an unpacked argument `*args` or `**kwargs`, a splat `*MORE` in
 the table, a row of another shape) is never guessed: the entry selects the members of the other
 rows, and [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names the rows

@@ -217,9 +217,10 @@ impl ProjectDecls {
                     Some(class),
                 ) if self.canonical(callee) == *class => {
                     for (i, cell) in args.iter().enumerate() {
+                        // A field is named as a keyword names it: a field's alias, not its name.
                         if positions.len() <= i {
-                            let bound = self.callable_parameter(class, ArgSlot::Position(i));
-                            positions.push(bound.and_then(|(name, _)| field(&name)));
+                            let bound = self.parameter_keyword(class, ArgSlot::Position(i));
+                            positions.push(bound.and_then(|name| field(&name)));
                         }
                         if let Some(k) = positions[i] {
                             values[k] = value(cell);

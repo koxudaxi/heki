@@ -9656,10 +9656,7 @@ impl ProjectDecls {
         let callee = self.canonical(callee);
         if self.class(&callee).is_some() {
             if let Some(fields) = self.constructor_fields(&callee) {
-                let field = match slot {
-                    ArgSlot::Position(i) => fields.iter().filter(|f| !f.kw_only).nth(i)?,
-                    ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k)?,
-                };
+                let field = bound_field(&fields, slot)?;
                 let classes = self.field_lambda_classes(&callee, &field.name);
                 return Some((field.name.to_string(), classes));
             }
@@ -9674,6 +9671,17 @@ impl ProjectDecls {
         let name = (!decl.is_method).then(|| decl.parameter(0, slot))??;
         let classes = module.lambda_classes(CallableSite::Parameter, qualname, name);
         Some((name.to_owned(), classes))
+    }
+
+    /// The keyword of the parameter an argument in `slot` of a call of `callee` binds: the
+    /// keyword of the constructor field ([`fields::InitField::keyword`], its alias when it has
+    /// one), or the parameter [`Self::callable_parameter`] names.
+    pub(crate) fn parameter_keyword(&self, callee: &str, slot: ArgSlot<'_>) -> Option<String> {
+        let class = self.class(&self.canonical(callee));
+        match class.and_then(|_| self.constructor_fields(callee)) {
+            Some(fields) => bound_field(&fields, slot).map(|f| f.keyword().to_owned()),
+            None => self.callable_parameter(callee, slot).map(|(name, _)| name),
+        }
     }
 
     /// The classes the `Callable[[A, B], R]` annotation of the constructor field `field` of
@@ -16389,4 +16397,17 @@ pub(crate) enum FieldHeld<'t> {
     Joined(Ty),
     /// More objects than a call through the attribute is resolved to.
     TooMany,
+}
+
+/// The constructor field of `fields` an argument in `slot` binds: the positional fields in
+/// order, a keyword by the field's keyword.
+fn bound_field<'f>(
+    fields: &'f [std::borrow::Cow<'_, fields::InitField>],
+    slot: ArgSlot<'_>,
+) -> Option<&'f fields::InitField> {
+    let field = match slot {
+        ArgSlot::Position(i) => fields.iter().filter(|f| !f.kw_only).nth(i)?,
+        ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k)?,
+    };
+    Some(&**field)
 }
