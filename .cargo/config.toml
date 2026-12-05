@@ -1,0 +1,6 @@
+# The default options of the jemalloc that `heki` links (not on Windows) (`crates/heki/src/main.rs`), compiled into it.
+# Left at its defaults jemalloc keeps one arena per CPU and returns freed pages after ten seconds, which doubled
+# the peak memory of `heki check` on small projects (19 MiB to 110 MiB). These keep the speed (sympy, cold:
+# 3.64 s against 3.65 s) with 60 MiB on the same project.
+[env]
+JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:8,dirty_decay_ms:1000,muzzy_decay_ms:0"

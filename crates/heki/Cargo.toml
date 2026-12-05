@@ -46,6 +46,13 @@ toml.workspace = true
 # `display`: `heki init` writes a `pyproject.toml` back without its old `[tool.heki]` table.
 toml_edit = { workspace = true, features = ["display"] }
 
+# jemalloc where it builds, mimalloc on Windows (`main.rs`).
+[target.'cfg(all(not(target_os = "windows"), not(target_os = "openbsd"), not(target_os = "aix"), not(target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "powerpc64", target_arch = "riscv64")))'.dependencies]
+tikv-jemallocator.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+mimalloc.workspace = true
+
 [dev-dependencies]
 proc-macro2.workspace = true
 syn.workspace = true

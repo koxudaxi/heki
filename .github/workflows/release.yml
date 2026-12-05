@@ -126,13 +126,16 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: ${{ runner.os == 'Windows' && 'true' || 'false' }}
+          # jemalloc is built for the page size of its build machine unless told: 64 KiB makes the aarch64 Linux
+          # wheel run on kernels with 4, 16 and 64 KiB pages.
+          JEMALLOC_SYS_WITH_LG_PAGE: ${{ startsWith(matrix.target, 'aarch64-unknown-linux') && '16' || '' }}
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}
           # The Linux builds run in a container, which installs its own toolchain (`stable`
           # unless told otherwise) instead of the one set up above.
           rust-toolchain: 1.99.0
-          args: --release --locked --out dist
+          args: --profile dist --locked --out dist
       - name: Check metadata
         shell: bash
         run: uv run --only-group release --isolated twine check dist/*
