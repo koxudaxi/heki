@@ -10071,12 +10071,18 @@ fn steps_eff117() -> Vec<Step> {
 // method holding the lock, a lock of its own, or none.
 const GB_CACHE: &str = "import threading\n\n\nclass Cache:\n    def __init__(self) -> None:\n        self._lock = threading.Lock()\n        self._other = threading.Lock()\n        self.entries: dict[str, int] = {}\n\n    def put(self, key: str) -> None:\n        with self._lock:\n            self.entries[key] = 1\n\n    def _clear(self) -> None:\n        self.entries.clear()\n";
 const GB_USE: &str = "from pkg.gb_cache import Cache\n\n\nclass Store(Cache):\n    def reset(self) -> None:\n        with self._lock:\n            self._clear()\n";
+// A private helper writing the entries of a cache it is handed, holding a module lock, and a
+// function in another module calling it.
+const GB_LIB: &str = "import threading\n\nfrom pkg.gb_cache import Cache\n\n_LOCK = threading.Lock()\n\n\ndef _clear(cache: Cache) -> None:\n    with _LOCK:\n        cache.entries = {}\n";
+const GB_RUN: &str = "from pkg.gb_cache import Cache\nfrom pkg.gb_lib import _clear\n\n\ndef run(cache: Cache) -> None:\n    _clear(cache)\n";
 
 /// `guarded-by` on `write-owners`: whether the private clearing method's write is reported comes
 /// from the module calling it, whose call holds the contract's lock, a lock of its own (unlike
 /// `EFF117`, another lock is no lock of the contract), or none; and whether the class's own
 /// write holds the lock comes from the attribute the class file binds it to, renamed away from
-/// the contract's lock and back.
+/// the contract's lock and back. With a module's lock, whether the write a function makes
+/// through the helper of another module holds it comes from that module's write through the
+/// cache it is handed.
 fn steps_guarded_by() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"gb\"\ntargets = [\"pkg.gb_cache.Cache.entries\"]\nguarded-by = \"pkg.gb_cache.Cache._lock\"\n"
@@ -10087,6 +10093,10 @@ fn steps_guarded_by() -> Vec<Step> {
         "        self._clear()",
     );
     let renamed = GB_CACHE.replace("self._lock", "self._mutex");
+    let module_lock = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"gb\"\ntargets = [\"pkg.gb_cache.Cache.entries\"]\nguarded-by = \"pkg.gb_lib:_LOCK\"\n"
+    );
+    let unheld_lib = GB_LIB.replace("    with _LOCK:\n        cache", "    cache");
     vec![
         Step::new(
             "the subclass calls the clearing method holding the contract's lock",
@@ -10123,9 +10133,30 @@ fn steps_guarded_by() -> Vec<Step> {
         )
         .absent(&[("pkg/gb_cache.py", "MUT201"), ("pkg/gb_use.py", "MUT201")]),
         Step::new(
-            "the files and the contract are removed",
+            "a module's lock guards the entries: a helper writes the cache it is handed holding it",
             vec![
                 Action::Delete("pkg/gb_use.py"),
+                Action::Configure(module_lock),
+                Action::Create("pkg/gb_lib.py", GB_LIB.to_owned()),
+                Action::Create("pkg/gb_run.py", GB_RUN.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
+            "the helper writes the cache holding no lock",
+            vec![save("pkg/gb_lib.py", &unheld_lib)],
+        )
+        .present(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
+            "the helper holds the module's lock again",
+            vec![save("pkg/gb_lib.py", GB_LIB)],
+        )
+        .absent(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/gb_run.py"),
+                Action::Delete("pkg/gb_lib.py"),
                 Action::Delete("pkg/gb_cache.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
