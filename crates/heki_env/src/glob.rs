@@ -78,12 +78,6 @@ impl AnyGlob {
         })
     }
 
-    /// Whether the pattern matches every name (`*`).
-    pub fn matches_everything(&self) -> bool {
-        (self.matchers.iter())
-            .any(|m| matches!(&m.form, Form::Stars(stars) if stars.is_everything()))
-    }
-
     pub fn globs(&self) -> impl Iterator<Item = &Glob> {
         self.matchers.iter().map(|m| &m.glob)
     }
@@ -118,10 +112,6 @@ impl Stars {
             first: pieces.next().unwrap_or_default(),
             rest: pieces.collect(),
         })
-    }
-
-    fn is_everything(&self) -> bool {
-        self.first.is_empty() && !self.rest.is_empty() && self.rest.iter().all(|p| p.is_empty())
     }
 
     fn is_match(&self, name: &str) -> bool {
@@ -496,8 +486,6 @@ mod tests {
                 let expected = compiled.is_match(name);
                 assert_eq!(stars.is_match(name), expected, "{glob:?} {name:?}");
             }
-            let everything = names.iter().all(|name| compiled.is_match(name));
-            assert_eq!(stars.is_everything(), everything, "{glob:?}");
         }
         assert_eq!(stars_globs, 1 + 4 + 16 + 64 + 256 + 1024);
     }
@@ -518,7 +506,6 @@ mod tests {
                     .any(|glob| glob.compile_matcher().is_match(name));
                 assert_eq!(any.is_match(name), expected, "{pattern:?} {name:?}");
             }
-            assert_eq!(any.matches_everything(), pattern == "*", "{pattern:?}");
         }
     }
 

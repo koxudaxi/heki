@@ -48,6 +48,9 @@ impl PartIndex {
     /// Add to `out` the matchers whose part is `name` or a glob matching it.
     pub(crate) fn find(&self, name: &str, out: &mut Vec<usize>) {
         out.extend(self.literal.get(name).into_iter().flatten());
+        if self.globs.is_empty() {
+            return;
+        }
         out.extend(
             self.globs
                 .matches(name)
@@ -122,6 +125,9 @@ impl ModuleIndex {
     pub(crate) fn find(&self, module: &str, qualname: &str, out: &mut Vec<usize>) {
         if let Some(parts) = self.literal.get(module) {
             parts.find(qualname, out);
+        }
+        if self.globs.is_empty() {
+            return;
         }
         for g in self.globs.matches(module) {
             self.glob_parts[g].find(qualname, out);
