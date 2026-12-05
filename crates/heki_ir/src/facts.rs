@@ -1432,6 +1432,12 @@ impl<'a> FnIndex<'a> {
                     out.extend([*lhs, *rhs]);
                 }
             }
+            // A mapping proxy has no method that changes the dict it shows.
+            InstKind::Call { dst, .. } | InstKind::MethodCall { dst, .. }
+                if matches!(
+                    table_wrapper(self, *dst),
+                    Some((_, TableWrapper::MappingProxy))
+                ) => {}
             InstKind::MethodCall {
                 dst,
                 recv,

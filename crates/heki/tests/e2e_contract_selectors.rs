@@ -1833,6 +1833,7 @@ import types
 VIEWED = types.MappingProxyType({"rename": 1})
 SHOWN = MappingProxyType(backing := {"rename": 1})
 backing.clear()
+KEPT = MappingProxyType(kept := {"rename": 1})
 "#;
 
 /// [`sources_project`] with `pkg.store`, whose `Store` methods write `name` and whose tables
@@ -1877,6 +1878,10 @@ fields = ["key"]
 
 [tool.heki.sources.shown]
 table = "pkg.store.SHOWN"
+fields = ["key"]
+
+[tool.heki.sources.kept]
+table = "pkg.store.KEPT"
 fields = ["key"]
 
 [tool.heki.lint]
@@ -1947,12 +1952,12 @@ fn allowed_writers_marked_by_takes_the_keys_and_members_a_source_reads() {
 /// A set the module changes, a call of another name or around another display, and a mapping
 /// proxy of a dict the module changes through another name are no tables heki reads; a row
 /// naming a method no class it names has is named too. A mapping proxy called on the module
-/// `types` is read.
+/// `types` is read, and so is one whose dict has another name that changes nothing.
 #[test]
 fn a_method_source_heki_cannot_read_is_named_unmatched() {
     let p = store_sources_project(
         "selectors_source_writers_unmatched",
-        r#"allowed-writers = [{ source = "grown", methods = { field = "member" } }, { source = "copied", methods = { field = "key" } }, { source = "listed", methods = { field = "member" } }, { source = "shown", methods = { field = "key" } }, { source = "writers", classes = { field = "owner" }, methods = { field = "name" } }, { source = "quiet", classes = "pkg.model.Field", methods = { field = "member" } }, { source = "viewed", classes = "pkg.store.Store", methods = { field = "key" } }]"#,
+        r#"allowed-writers = [{ source = "grown", methods = { field = "member" } }, { source = "copied", methods = { field = "key" } }, { source = "listed", methods = { field = "member" } }, { source = "shown", methods = { field = "key" } }, { source = "writers", classes = { field = "owner" }, methods = { field = "name" } }, { source = "quiet", classes = "pkg.model.Field", methods = { field = "member" } }, { source = "viewed", classes = "pkg.store.Store", methods = { field = "key" } }, { source = "kept", classes = "pkg.store.Store", methods = { field = "key" } }]"#,
     );
     let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
     let no_table = |name: &str, table: &str| {
