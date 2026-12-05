@@ -63,6 +63,9 @@ BLOCKING = {
     "blocking_fs",
 }
 
+# `async_safe` rows that are plain calls made from async code and not awaited.
+SYNC_ASYNC_SAFE = {"anyio.create_task_group", "anyio.abc.TaskGroup.start_soon"}
+
 # How the sentinel builds an instance of a client class without I/O: keyword arguments of its
 # constructor (credentials that are never sent, an endpoint that is never contacted).
 CONSTRUCTORS: dict[str, dict[str, str]] = {
@@ -244,7 +247,8 @@ for symbol, class_path in rows["held_classes"].items():
 
 for symbol, entry in rows["entries"].items():
     try:
-        obj = resolve(symbol)
+        # A row for a value of a class made with arguments names the method of the class in `api`.
+        obj = resolve(entry.get("api", symbol))
     except Exception as e:
         if symbol in rows["twins"]:
             try:
@@ -264,7 +268,18 @@ for symbol, entry in rows["entries"].items():
     body = inspect.unwrap(obj)
     is_async = inspect.iscoroutinefunction(body) or inspect.isasyncgenfunction(body)
     builder = entry.get("return_type") == "Self"
-    if entry.get("async_safe") and not builder and not inspect.iscoroutinefunction(body):
+    # A function returning an awaitable (`anyio.wait_readable`) is awaited as a coroutine
+    # function is. Calls made from async code that are not awaited are listed in `rows`.
+    returns_awaitable = str(inspect.signature(body).return_annotation).startswith(
+        ("Awaitable", "typing.Awaitable", "collections.abc.Awaitable", "Coroutine")
+    )
+    if (
+        entry.get("async_safe")
+        and not builder
+        and not inspect.iscoroutinefunction(body)
+        and not returns_awaitable
+        and symbol not in rows["sync_async_safe"]
+    ):
         failures.append(f"{symbol}: async_safe, but no coroutine function")
     if set(entry.get("effects", [])) & set(rows["blocking"]) and is_async:
         failures.append(f"{symbol}: blocking, but a coroutine or async generator function")
@@ -523,6 +538,7 @@ def main() -> int:
             "getattr_objects": {s: c for s, c in getattr_objects.items() if under(s, packages)},
             "blocking": sorted(BLOCKING),
             "twins": TWINS,
+            "sync_async_safe": sorted(SYNC_ASYNC_SAFE),
         }
         if name in pinned:
             known = releases(name)
