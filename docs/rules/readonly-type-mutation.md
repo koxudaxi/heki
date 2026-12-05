@@ -20,7 +20,9 @@ which type checkers let through because they only stop rebinding:
   subclass: `config.tags.append(...)`.
 - an attribute declared `Final[...]` (`self.items: Final[list[int]] = []` in `__init__`, or a
   `Final` field of a dataclass or `NamedTuple`) or `ReadOnly[...]`, and a `ReadOnly` key of a
-  `TypedDict` (`movie["names"].append(...)`).
+  `TypedDict` (`movie["names"].append(...)`). A subclass that declares the key or attribute
+  again without `ReadOnly` (PEP 705 allows it) makes it mutable: a value of the subclass is not
+  reported.
 
 A `Sequence` / `Mapping` / `AbstractSet` parameter handed to a helper that changes it is
 `MUT110` (`readonly-param-mutation`), which shares this analysis.

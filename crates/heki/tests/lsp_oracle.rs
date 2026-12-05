@@ -13622,7 +13622,8 @@ fn lsp_diagnostics_equal_a_full_check_as_a_queue_changes_its_extend_argument() {
 // (`ClassDecl::named_attrs`, a subclass binding the name to a method), a function returning a
 // module it imports (`FunctionDecl::returned_import`), the type a `TypeVar`'s bound or a type
 // alias names (`ModuleDecls::type_names`, a union of up to eight classes), also through a module
-// re-exporting the alias, and the keys of a `TypedDict` (`ProjectDecls::typed_dict_keys`).
+// re-exporting the alias, and the keys of a `TypedDict` (`ProjectDecls::typed_dict_keys`),
+// closed by `closed=True` or by `extra_items=Never`.
 const BOUND_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"uses\"\nscopes = [\"pkg.use_*.*\"]\nwrite-universe = [\"Field.required\"]\nallow-writes = []\n";
 const BOUND_MODEL: &str = "class Field:\n    def __init__(self):\n        self.required = False\n";
 const BOUND_HELPERS: &str = "from pkg.model import Field\n\n\ndef require(field: Field):\n    field.required = True\n\n\ndef skip(field: Field):\n    pass\n";
@@ -13914,6 +13915,17 @@ fn lsp_diagnostics_equal_a_full_check_through_bound_values_across_modules() {
             )],
         )
         .absent(&[("pkg/use_typed_dict.py", "EFF201")]),
+        Step::new(
+            "`extra_items=Never` closes it again",
+            vec![save(
+                "pkg/defs.py",
+                &BOUND_DEFS
+                    .replace("    name: str\n", "    name: str\n    required: bool\n")
+                    .replace("from typing import Protocol", "from typing import Never, Protocol")
+                    .replace("(TypedDict, closed=True)", "(TypedDict, extra_items=Never)"),
+            )],
+        )
+        .present(&[("pkg/use_typed_dict.py", "EFF201")]),
         Step::new(
             "it declares the key again",
             vec![save(

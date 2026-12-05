@@ -4443,7 +4443,7 @@ fn a_copy_of_the_declared_fields_is_a_write_named_at_run_time() {
     );
 }
 
-const TYPED_DICT_MODEL: &str = r#"from typing import Generic, TypedDict, TypeVar
+const TYPED_DICT_MODEL: &str = r#"from typing import Generic, NoReturn, TypedDict, TypeVar
 
 import typing_extensions
 
@@ -4504,11 +4504,24 @@ class Helped(TypedDict, closed=True):
     name: str
 
     def helper(self) -> None: ...
+
+
+class NeverExtra(TypedDict, extra_items=typing_extensions.Never):
+    name: str
+    alias: str
+
+
+class NeverExtraChild(NeverExtra):
+    kind: str
+
+
+class NoReturnExtra(TypedDict, extra_items=NoReturn):
+    name: str
 "#;
 
 const TYPED_DICT_PASSES: &str = r#"from typing import Any
 
-from pkg.model import Closed, ClosedChild, Extra, Field, Held, Helped, Identity, Kinded, Named, Open, OpenChild, Partial
+from pkg.model import Closed, ClosedChild, Extra, Field, Held, Helped, Identity, Kinded, Named, NeverExtra, NeverExtraChild, NoReturnExtra, Open, OpenChild, Partial
 
 
 def over_the_items(field: Field, identity: Identity) -> None:
@@ -4583,13 +4596,30 @@ def with_a_method(field: Field, value: Helped) -> None:
 def over_a_dict(field: Field, value: dict[str, Any]) -> None:
     for attribute in value:
         setattr(field, attribute, value[attribute])
+
+
+def never_extra(field: Field, value: NeverExtra) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def never_extra_child(field: Field, value: NeverExtraChild) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
+
+
+def no_return_extra(field: Field, value: NoReturnExtra) -> None:
+    for attribute in value:
+        setattr(field, attribute, value[attribute])
 "#;
 
-/// A loop over a closed `TypedDict`'s keys or items (`closed=True`, or a base that is closed;
+/// A loop over a closed `TypedDict`'s keys or items (`closed=True` or `extra_items=Never` /
+/// `NoReturn`, or a base that is closed;
 /// also through `sorted`, a generator of its pairs, and `vars(obj).update(td)`) writes exactly
 /// the keys the class and its bases declare: a write of `Field.alias` where the keys name it,
 /// none where they do not, for a generic `TypedDict` and a union of them too. An open
-/// `TypedDict` (a value of a subclass is a value of it), one passing `extra_items=`, one whose
+/// `TypedDict` (a value of a subclass is a value of it), one passing `extra_items=` of another
+/// type, one whose
 /// body binds a method (even a closed one), and a plain `dict` may hold any key: their writes stay named at run
 /// time. The `items()` and `keys()` calls themselves are a dict's, which run no code.
 #[test]
@@ -4641,6 +4671,8 @@ fn a_loop_over_a_typed_dict_writes_its_keys() {
     expected.extend(any_name(67, "with_extra_items"));
     expected.extend(any_name(72, "with_a_method"));
     expected.extend(any_name(77, "over_a_dict"));
+    expected.extend(alias(82, "never_extra"));
+    expected.extend(alias(87, "never_extra_child"));
     assert_eq!(found(&diags), expected);
     let mut1 = diags
         .iter()
