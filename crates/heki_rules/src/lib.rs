@@ -2140,27 +2140,29 @@ pub fn contract_roles<'a>(
 }
 
 /// The entries of the contracts of `env`'s configuration that match nothing in the files of
-/// `index` (`heki check`, `heki recommend`).
+/// `index` (`heki check`, `heki recommend`), whose declarations are `decls`
+/// ([`project::Indexed::decls`]).
 pub fn unmatched_entries(
     env: &project::ProjectEnv,
     index: &ProjectIndex,
+    decls: &ProjectDecls,
     selection: &RuleSelection,
 ) -> Result<Vec<unmatched::UnmatchedEntry>, RuleConfigError> {
-    let decls = index.project_decls();
     let (config, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
-    let cx = CheckContext::of_declarations(config, kb, soundness, index, &decls, selection);
+    let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
     unmatched::unmatched_entries(&cx)
 }
 
-/// What the contracts of `env`'s configuration already declare (`heki recommend`).
+/// What the contracts of `env`'s configuration already declare (`heki recommend`), over
+/// `index` with its declarations `decls`.
 pub(crate) fn declared_contracts(
     env: &project::ProjectEnv,
     index: &ProjectIndex,
+    decls: &ProjectDecls,
     selection: &RuleSelection,
 ) -> Result<contracts::Declared, RuleConfigError> {
-    let decls = index.project_decls();
     let (config, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
-    let cx = CheckContext::of_declarations(config, kb, soundness, index, &decls, selection);
+    let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
     contracts::Declared::of(&cx)
 }
 

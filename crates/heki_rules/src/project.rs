@@ -16,8 +16,8 @@ use heki_diagnostics::{
 };
 use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::{
-    Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectIndex,
-    TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
+    Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectDecls,
+    ProjectIndex, TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
 };
 use heki_env::environment::{self, Choices, Process, Selection};
 use heki_env::problem::suppression_settings;
@@ -1930,6 +1930,8 @@ pub struct Indexed {
     pub selection: RuleSelection,
     pub snapshot: Option<SummarySnapshot>,
     pub index: ProjectIndex,
+    /// The declarations of `index` ([`ProjectIndex::project_decls`]), built once with it.
+    pub decls: Arc<ProjectDecls>,
     /// Where the rules mark the allowance entries that allow an access, when a contract judges
     /// its allowances (`unused-allowances`).
     pub allowance_uses: Option<AllowanceUses>,
@@ -1959,12 +1961,20 @@ impl Indexed {
         let env = &project.env;
         let facts = IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?;
         let index = project.index_declared(facts, declarations);
+        // Declarations made under another catalog are not those of the index
+        // ([`Project::index_declared`]).
+        let decls = if declarations.made_under(&env.kb) {
+            Arc::clone(declarations.decls())
+        } else {
+            Arc::new(index.project_decls())
+        };
         let allowance_uses = AllowanceUses::of(&env.cfg, &selection);
         Ok(Self {
             project,
             selection,
             snapshot,
             index,
+            decls,
             allowance_uses,
         })
     }
@@ -2107,7 +2117,8 @@ impl Indexed {
     }
 
     /// [`Self::reports`] with the contracts of `cfg` over `index` (built with them), marking
-    /// the allowances in `allowance_uses`.
+    /// the allowances in `allowance_uses`. The declarations are [`Self::decls`]: an index of
+    /// the same files under the same catalog has the same ones, whatever its contracts.
     fn reports_with(
         &self,
         cfg: &HekiConfig,
@@ -2117,7 +2128,6 @@ impl Indexed {
         open_premises: bool,
     ) -> Result<Vec<Diagnostic>, RuleConfigError> {
         let env = &self.project.env;
-        let decls = index.project_decls();
         let sources: FxHashMap<&Path, &str> = self
             .project
             .files
@@ -2129,7 +2139,7 @@ impl Indexed {
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: self.snapshot.as_ref(),
-            decls: Some(&decls),
+            decls: Some(&self.decls),
             project_patches_builtins: Some(
                 self.project.files.iter().any(ParsedFile::patches_builtins),
             ),

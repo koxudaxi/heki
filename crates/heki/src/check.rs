@@ -342,7 +342,10 @@ fn find(
             (diags, withheld, Vec::new(), Vec::new())
         };
     let unmatched_entries = (judges_unmatched)
-        .then(|| heki_rules::unmatched_entries(env, &indexed.index, &indexed.selection))
+        .then(|| {
+            let (index, decls) = (&indexed.index, &indexed.decls);
+            heki_rules::unmatched_entries(env, index, decls, &indexed.selection)
+        })
         .transpose()?;
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
     let imports = indexed.project.import_candidates(&indexed.index);
