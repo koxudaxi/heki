@@ -146,20 +146,23 @@ impl ReturnOrigins {
     /// ways the call's arguments do not decide against return ([`guards::need_at_call`]). A test
     /// the call cannot decide leaves its way taken.
     pub fn at_call(&self, site: &CallSite, bc: &BoundCallee) -> Origins {
-        self.at_call_given(site, bc, None)
+        self.at_call_given(site, bc, None, &|_| false)
     }
 
     /// [`Self::at_call`], where `annotated` gives the MRO of the class the annotation of the
     /// caller's parameter (by position) names: a test of a parameter the caller passes as itself
     /// is decided by it, and an `isinstance` test of a container ABC by the family of the
-    /// argument's class ([`crate::guards::need_at_call_typed`]).
+    /// argument's class ([`crate::guards::need_at_call_typed`]). The caller also knows the tests
+    /// `fails` answers true for to fail at the call (the exception an `except` clause binds is an
+    /// instance of no class an earlier clause of its `try` names).
     pub fn at_call_typed(
         &self,
         site: &CallSite,
         bc: &BoundCallee,
         annotated: &dyn Fn(u8) -> Option<Vec<String>>,
+        fails: &dyn Fn(&InputGuard) -> bool,
     ) -> Origins {
-        self.at_call_given(site, bc, Some(annotated))
+        self.at_call_given(site, bc, Some(annotated), fails)
     }
 
     fn at_call_given(
@@ -167,13 +170,15 @@ impl ReturnOrigins {
         site: &CallSite,
         bc: &BoundCallee,
         annotated: Option<&dyn Fn(u8) -> Option<Vec<String>>>,
+        fails: &dyn Fn(&InputGuard) -> bool,
     ) -> Origins {
         let taken = |w: &&ReturnWay| {
             (w.needs.iter()).all(|n| {
-                !matches!(
-                    need_at_call_typed(n, site, bc, annotated),
-                    NeedAtCall::Fails
-                )
+                !fails(n)
+                    && !matches!(
+                        need_at_call_typed(n, site, bc, annotated),
+                        NeedAtCall::Fails
+                    )
             })
         };
         if self.ways.iter().all(|w| taken(&w)) {

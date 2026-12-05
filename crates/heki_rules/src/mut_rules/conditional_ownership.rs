@@ -12,10 +12,16 @@
 //! change is the function's own change of a container (an item stored or deleted, a container
 //! method, an in-place operator) or a project callee's change of the container it is handed. A
 //! value stored in `self.<attr>` is reported at the store when a method of the class family
-//! changes that attribute in place.
+//! changes that attribute in place. `raise X from Y` in place of a change sets `X.__cause__`
+//! and `X.__suppress_context__`: it is reported when X is a new object on one path and the
+//! exception an `except ... as e` clause caught on another (`raise wrap(e) from None`, `wrap`
+//! returning `e` unless it builds a new one), where no `is` test on the way found X is not `e`,
+//! and Y is not `X.__cause__`. A way of the callee that needs `isinstance(e, C)` is not taken
+//! when an earlier clause of the same `try` names `C` or a base of it.
 
 use super::readonly_mutation::IN_PLACE;
 use super::{CallInst, CallParts, ClassMethods, facts_run_at, mutable_builtin, site_call};
+use crate::eff_rules::recursion_handlers::ruled_out_by_earlier_clauses;
 use crate::{CheckContext, FnSites, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
@@ -23,8 +29,8 @@ use heki_effect::Asker;
 use heki_effect::cache_flow::is_memo_name;
 use heki_effect::ownership::{self, Holder, Place, Source};
 use heki_effect::{
-    BoundCallee, CallHop, CallSite, Callee, EffectSummary, FuncKey, SiteRole, TypeCtx, Val,
-    container_mutator, param_change_at, self_aliases,
+    BoundCallee, CallHop, CallSite, Callee, EffectSummary, FuncKey, GuardTest, InputGuard,
+    SiteRole, TypeCtx, Val, container_mutator, param_change_at, self_aliases,
 };
 use heki_ir::walk::{FnShape, ReadLog as _};
 use heki_ir::{
@@ -38,6 +44,8 @@ use std::collections::BinaryHeap;
 
 /// The help of a change in the function.
 const COPY_FIRST: &str = "copy the borrowed value before changing it (`list(...)`, `dict(...)`, `.copy()`), so that every path changes an object of its own";
+/// The help of a caught exception raised with a new cause.
+const KEEP_THE_CAUSE: &str = "re-raise the caught exception with a bare `raise` (`if (x := ...) is error: raise`), or keep its cause with `from x.__cause__`";
 /// The help of a value stored in an attribute.
 const STORE_A_COPY: &str = "store a copy of the borrowed value (`list(...)`, `dict(...)`, `.copy()`), so that the instance owns what its methods change";
 
@@ -81,6 +89,9 @@ enum Borrow {
     Element(Box<Borrow>),
     /// What the project function (its qualname) returns.
     Returned(String),
+    /// The exception an `except ... as <name>` clause caught: the raiser and every handler
+    /// outside hold it too.
+    Caught(String),
 }
 
 impl Borrow {
@@ -92,6 +103,7 @@ impl Borrow {
             Self::Cell(c) => format!("the enclosing function's `{c}`"),
             Self::Element(b) => format!("an element of {}", b.describe()),
             Self::Returned(q) => format!("what `{q}` returns"),
+            Self::Caught(n) => format!("the caught exception `{n}`"),
         }
     }
 
@@ -409,6 +421,9 @@ struct FnCheck<'a, 'u> {
     kept: FxHashMap<Span, Vec<Place<'a>>>,
     /// The values the loads of constant keys read: what the function stored there.
     slots: ownership::Slots,
+    /// Per variable an `except` clause binds, the classes the earlier clauses of its `try` name:
+    /// it is an instance of none of them.
+    ruled_out: FxHashMap<VarId, Vec<String>>,
 }
 
 impl<'a, 'u> FnCheck<'a, 'u> {
@@ -446,13 +461,15 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         }
         let live = ownership::Live::of(f, &defs);
         let key = CheckContext::key(u.unit, f);
+        let shape = FnShape::new(f);
+        let ruled_out = ruled_out_by_earlier_clauses(&shape, &u.tcx, u.cx.decls);
         let mut check = Self {
             sites: u.sites.of(&key.qualname),
             key,
             types: u.tcx.infer(f),
             u,
             f,
-            shape: FnShape::new(f),
+            shape,
             defs,
             initial: own.clone(),
             own,
@@ -463,6 +480,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             replacements: FxHashSet::default(),
             kept: FxHashMap::default(),
             slots: ownership::Slots::default(),
+            ruled_out,
         };
         check.identity_sides();
         let class_of = |v: VarId| match check.types.get(&v) {
@@ -734,10 +752,36 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         // parameter of this function passed as itself by its annotation.
         let annotated = |i: u8| self.annotated_mro(i);
         let mut at_call: FxHashMap<&FuncKey, ownership::Origins> = FxHashMap::default();
+        let bound: Vec<_> = call.bound_arguments(self.u.cx).collect();
         for bc in site.project_callees() {
             let summary = self.u.cx.index.summary(&bc.callee);
-            let r = (summary.map(|s| s.return_origin_facts().at_call_typed(site, bc, &annotated)))
-                .unwrap_or_default();
+            // A way needing `isinstance(p, C)` of a parameter bound to a caught exception that an
+            // earlier clause took every class `C` names of (or a base of it) is not taken.
+            let fails = |g: &InputGuard| {
+                let GuardTest::IsInstance(t) = &g.test else {
+                    return false;
+                };
+                let Some(ruled_out) = (g.holds && g.subject.attr.is_none())
+                    .then(|| {
+                        bound.iter().find(|(k, _, pos, _)| {
+                            std::ptr::eq(*k, &bc.callee) && *pos == usize::from(g.subject.param)
+                        })
+                    })
+                    .flatten()
+                    .and_then(|(_, _, _, v)| self.ruled_out.get(&self.shape.copy_root(*v)))
+                else {
+                    return false;
+                };
+                t.classes.iter().all(|c| {
+                    ruled_out.contains(c)
+                        || (self.u.cx.decls.ancestors_of(c).iter()).any(|a| ruled_out.contains(a))
+                })
+            };
+            let r = (summary.map(|s| {
+                s.return_origin_facts()
+                    .at_call_typed(site, bc, &annotated, &fails)
+            }))
+            .unwrap_or_default();
             at_call.entry(&bc.callee).or_default().join(r);
             if r.new {
                 add(&Own::new_at(inst.span, false));
@@ -748,7 +792,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 )));
             }
         }
-        for (key, _, pos, var) in call.bound_arguments(self.u.cx) {
+        for (key, _, pos, var) in bound {
             let Some(o) = self.own.get(&var).filter(|_| pos < 64) else {
                 continue;
             };
@@ -807,6 +851,10 @@ impl<'a, 'u> FnCheck<'a, 'u> {
     /// What the value `inst` defines holds by the instruction's [`ownership::source`].
     fn derive_source(&self, inst: &'a Inst) -> Option<Own> {
         let own = |v: &VarId| self.own.get(v);
+        if let InstKind::CatchException { dst: Some(e), .. } = &inst.kind {
+            let name = self.f.var_name(*e).unwrap_or("?").to_owned();
+            return Some(Own::borrowing(Borrow::Caught(name)));
+        }
         match self.source(inst) {
             Source::New => Some(Own::new_at(inst.span, starts_empty(&inst.kind))),
             // A shallow copy is new; its elements are what the copied values' elements are.
@@ -1195,6 +1243,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
     }
 
     fn report(&self, out: &mut Vec<Diagnostic>) {
+        self.report_erased_causes(out);
         let mut stores: Vec<(Span, &'a str, &Own)> = Vec::new();
         let mut changes: Vec<(Change, &Own)> = Vec::new();
         let mut settled: FxHashSet<&Own> = FxHashSet::default();
@@ -1260,12 +1309,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             let what = match self.f.var_name(change.var) {
                 Some(n) if !n.starts_with('.') => format!("`{n}`"),
                 _ if self.slots.read(change.var).is_some() => {
-                    let span = self.defs[&change.var].span;
-                    let text = &self.u.unit.source[span.start as usize..span.end as usize];
-                    format!(
-                        "`{}`",
-                        text.split_whitespace().collect::<Vec<_>>().join(" ")
-                    )
+                    format!("`{}`", self.text_at(self.defs[&change.var].span))
                 }
                 _ => "a value".to_owned(),
             };
@@ -1311,6 +1355,94 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             ) {
                 d.related.extend(related);
             }
+        }
+    }
+
+    /// The source text at `span`, on one line.
+    fn text_at(&self, span: Span) -> String {
+        let text = &self.u.unit.source[span.start as usize..span.end as usize];
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The text of the value `v`: its name, or the expression defining it.
+    fn text_of(&self, v: VarId) -> String {
+        match self.f.var_name(v) {
+            Some(n) if !n.starts_with('.') => n.to_owned(),
+            _ => (self.defs.get(&v)).map_or_else(|| "a value".to_owned(), |d| self.text_at(d.span)),
+        }
+    }
+
+    /// `raise X from Y` (Y not `X.__cause__`) where X is a new object on one path and a caught
+    /// exception on another: on that path the raise replaces the cause of the exception the
+    /// raiser and the handlers outside hold. An `is` test on the way that found X is not the
+    /// caught exception (`if (x := wrap(e)) is e: raise`) leaves that path out.
+    fn report_erased_causes(&self, out: &mut Vec<Diagnostic>) {
+        let mut idom = None;
+        let mut tests = None;
+        let raises = self.f.raises.iter().filter_map(|&(b, cause)| {
+            match (&self.f.block(b).terminator, cause, self.live.block(b)) {
+                (Terminator::Raise(Some(x)), Some(cause), true) => Some((b, *x, cause)),
+                _ => None,
+            }
+        });
+        for (b, x, cause) in raises {
+            let root = self.shape.copy_root(x);
+            let keeps = match self.defs.get(&self.shape.copy_root(cause)).map(|i| &i.kind) {
+                Some(InstKind::AttrLoad { obj, attr, .. }) => {
+                    attr == "__cause__" && self.shape.copy_root(*obj) == root
+                }
+                _ => false,
+            };
+            let Some(mut o) = self.own.get(&x).cloned().filter(|_| !keeps) else {
+                continue;
+            };
+            let tests = tests.get_or_insert_with(|| self.identity_tests());
+            let idom = idom.get_or_insert_with(|| {
+                heki_ir::immediate_dominators(&self.shape, |p, b| self.live.edge(p, b))
+            });
+            let mut cur = Some(b);
+            while let Some(c) = cur {
+                for t in tests
+                    .iter()
+                    .filter(|t| t.differs == c && self.shape.preds(c) == [t.at])
+                {
+                    let other = if self.shape.copy_root(t.lhs) == root {
+                        t.rhs
+                    } else if self.shape.copy_root(t.rhs) == root {
+                        t.lhs
+                    } else {
+                        continue;
+                    };
+                    if let Some(not) = self.own.get(&other) {
+                        o = o.other_than(not);
+                    }
+                }
+                // The entry is its own dominator: the walk ends there.
+                cur = idom[c.0 as usize].filter(|d| *d != c);
+            }
+            let Some(borrow @ Borrow::Caught(caught)) =
+                o.borrowed.as_ref().filter(|_| o.new.is_some())
+            else {
+                continue;
+            };
+            let what = self.text_of(x);
+            let span = self.f.block(b).term_span.unwrap_or(self.f.span);
+            self.u.cx.emit(
+                out,
+                "MUT112",
+                self.u.unit,
+                span,
+                &self.key.qualname,
+                what.clone(),
+                format!(
+                    "`{}` raises `{what}` from `{}`, which is a new object on one path and {} on another: there the raise replaces the cause of `{caught}` and hides its context",
+                    self.key.qualname,
+                    self.text_of(cause),
+                    borrow.describe(),
+                ),
+                Some(KEEP_THE_CAUSE.to_owned()),
+                &[],
+            );
         }
     }
 

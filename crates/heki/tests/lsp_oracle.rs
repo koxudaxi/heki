@@ -871,6 +871,11 @@ const OWN_BASE: &str =
     "class Box:\n    def __init__(self, items=None):\n        self.items = items or []\n";
 const OWN_SUB: &str = "from pkg.own_base import Box\n\n\nclass Bag(Box):\n    def order(self):\n        return sorted(self.items)\n";
 const OWN_SUB_SORTING: &str = "from pkg.own_base import Box\n\n\nclass Bag(Box):\n    def order(self):\n        self.items.sort()\n";
+// `raise X from None` (`MUT112`): a handler raising what a helper in another module makes of the
+// caught exception, a new one on every path, then the exception itself for the helper's own class.
+const OWN_WRAP_ERROR: &str = "class SDKError(Exception):\n    pass\n\n\ndef as_sdk_error(error):\n    return SDKError(str(error))\n";
+const OWN_WRAP_ERROR_SAME: &str = "class SDKError(Exception):\n    pass\n\n\ndef as_sdk_error(error):\n    if isinstance(error, SDKError):\n        return error\n    return SDKError(str(error))\n";
+const OWN_RAISE: &str = "from pkg.own_wrap_error import as_sdk_error\n\n\ndef run(callback):\n    try:\n        return callback()\n    except Exception as error:\n        raise as_sdk_error(error) from None\n";
 // Containers changed while iterated (`MUT113`): a generator kept on the instance iterates a dict
 // that a subclass in another module starts changing (the change then moves a line down, the
 // generator takes a snapshot and stops, the subclass hands the dict to a helper of a third module
@@ -1535,6 +1540,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/own_sub.py", OWN_SUB),
         ("pkg/own_pick.py", OWN_PICK),
         ("pkg/own_pick_use.py", OWN_PICK_USE),
+        ("pkg/own_wrap_error.py", OWN_WRAP_ERROR),
+        ("pkg/own_raise.py", OWN_RAISE),
         ("pkg/lock_pool.py", LOCK_POOL),
         ("pkg/lock_use.py", LOCK_USE),
         ("pkg/fan_read.py", FAN_READ),
@@ -9011,8 +9018,9 @@ fn steps_hash_writers() -> Vec<Step> {
 /// `MUT112`: what a function returns reaches its callers through a wrapper in another module
 /// (`EffectSummary::return_origins`), also when the wrapper hands it a call's result
 /// (`ReturnOrigins::returned`), a call's constant argument rules out the returns a test of the
-/// parameter keeps from it (`ReturnOrigins::ways`), and a store in `self.<attr>` follows the in-place changes
-/// that the methods of its class family make in other modules (`heki_rules::family_readers`).
+/// parameter keeps from it (`ReturnOrigins::ways`), a store in `self.<attr>` follows the in-place changes
+/// that the methods of its class family make in other modules (`heki_rules::family_readers`), and a
+/// `raise ... from None` follows a helper returning the caught exception.
 fn steps_mut112() -> Vec<Step> {
     vec![
         // The summaries carry the facts of `MUT112` and `MUT113` only while a rule reads them
@@ -9080,6 +9088,18 @@ fn steps_mut112() -> Vec<Step> {
             vec![save("pkg/own_sub.py", OWN_SUB)],
         )
         .absent(&[("pkg/own_base.py", "MUT112")]),
+        // The raise stays the same; only what the helper returns for the caught exception
+        // changes (`ReturnOrigins::params`).
+        Step::new(
+            "the helper in another module starts returning the caught exception for its own class",
+            vec![save("pkg/own_wrap_error.py", OWN_WRAP_ERROR_SAME)],
+        )
+        .present(&[("pkg/own_raise.py", "MUT112")]),
+        Step::new(
+            "the helper builds a new exception on every path again",
+            vec![save("pkg/own_wrap_error.py", OWN_WRAP_ERROR)],
+        )
+        .absent(&[("pkg/own_raise.py", "MUT112")]),
     ]
 }
 
