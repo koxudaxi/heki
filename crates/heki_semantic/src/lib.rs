@@ -211,6 +211,13 @@ impl Parameters {
         let i = self.0.partition_point(|(end, _)| *end <= at);
         Some(self.0.get(i.checked_sub(1)?)?.1)
     }
+
+    /// The function scope of the first parameter whose name lies in `within`: for the span of
+    /// a `def` from its name, the function's own (its parameters come before its body).
+    pub fn first_within(&self, within: Span) -> Option<ScopeId> {
+        let i = self.0.partition_point(|(end, _)| *end <= within.start);
+        (self.0.get(i)).and_then(|&(end, scope)| (end <= within.end).then_some(scope))
+    }
 }
 
 impl SemanticModel {
@@ -256,6 +263,19 @@ impl SemanticModel {
     /// as from any nested scope, which skips class bodies.
     pub fn annotation_binder(&self, function: ScopeId, name: &str) -> Option<&Scope> {
         let block = self.scope(function)?.parent.and_then(|p| self.scope(p));
+        self.binder_seen_from(block, name)
+    }
+
+    /// The scope short of the module that binds `name` where the PEP 649 annotation scope of
+    /// the class body `class` reads it (its fields' annotations): the class body, then the
+    /// scopes around it as from any nested scope, which skips class bodies.
+    pub fn class_annotation_binder(&self, class: ScopeId, name: &str) -> Option<&Scope> {
+        self.binder_seen_from(self.scope(class), name)
+    }
+
+    /// The scope short of the module that binds `name` as read from code evaluated in `block`,
+    /// which sees the class body `block` is, past a type-parameter scope.
+    fn binder_seen_from<'s>(&'s self, block: Option<&'s Scope>, name: &str) -> Option<&'s Scope> {
         let mut sees_class = true;
         std::iter::successors(block, |s| s.parent.and_then(|p| self.scope(p)))
             .take_while(|s| s.kind != ScopeKind::Module)
@@ -726,7 +746,9 @@ impl<'a> Analyzer<'a> {
             return;
         }
         let is_name = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == NAME);
-        let bound = |n: &str| self.scopes[0].bound_names.contains(n);
+        // A nested scope declaring a name `global` and binding it rebinds the module's.
+        let globals = ModuleGlobals::of(&self.scopes, self.has_star_import);
+        let bound = |n: &str| globals.bound.contains(n);
         // A project whose root is a package names its modules without it, so no real package
         // name is known there.
         let known = identity.filter(|i| !i.root_is_package);

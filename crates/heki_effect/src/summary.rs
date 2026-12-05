@@ -393,7 +393,6 @@ fn extract_module(
             fresh_return,
             mut class_runs,
             references_open,
-            wrapped_generators,
         } = Extractor::new(
             &shape,
             &key,
@@ -518,9 +517,6 @@ fn extract_module(
         file.reference_sites.extend(references);
         if references_open {
             file.opt_in_tables_mut().references_open = true;
-        }
-        if !wrapped_generators.is_empty() {
-            (file.opt_in_tables_mut().wrapped_generators).extend(wrapped_generators);
         }
         if !external.is_empty() {
             file.external_accesses
@@ -1244,8 +1240,6 @@ struct Extracted {
     references: Vec<CallSite>,
     /// [`Extractor::references_open`].
     references_open: bool,
-    /// [`OptInTables::wrapped_generators`].
-    wrapped_generators: Vec<Span>,
     /// [`FileSummary::external_accesses`].
     external: Vec<ExternalAccess>,
     /// The [`CellAlias`] of the closure cells the function binds.
@@ -1530,9 +1524,6 @@ struct Extractor<'a> {
     /// The walks of [`Self::reference_sites`] passed their budget: the function hands on
     /// project functions heki does not list.
     references_open: bool,
-    /// The spans of the reference sites handing a generator function to a call that makes it a
-    /// context manager ([`OptInTables::wrapped_generators`]).
-    wrapped_generators: Vec<Span>,
     /// `(call, argument)`: a callable a library API runs (`Self::handed_callable`), and the one
     /// each `functools.partial` object it is holds, by the call handing it over.
     handed: FxHashSet<(VarId, VarId)>,
@@ -2036,7 +2027,6 @@ impl<'a> Extractor<'a> {
                 || opt_in.task_scopes
                 || contracts.is_some_and(|c| c.references()),
             references_open: false,
-            wrapped_generators: Vec::new(),
             handed: FxHashSet::default(),
             raised: FxHashSet::default(),
             external: Vec::new(),
@@ -4186,7 +4176,6 @@ impl<'a> Extractor<'a> {
             fresh_return,
             class_runs: self.class_runs,
             references_open: self.references_open,
-            wrapped_generators: self.wrapped_generators,
         }
     }
 
@@ -5278,6 +5267,7 @@ impl<'a> Extractor<'a> {
             after: None,
             is_base: false,
             is_read: false,
+            into_wrapper: false,
             arguments: None,
             queues: None,
             state_tests: None,
@@ -9673,6 +9663,7 @@ impl<'a> Extractor<'a> {
                         after: None,
                         is_base: false,
                         is_read: false,
+                        into_wrapper: false,
                         arguments,
                         state_tests: None,
                         locks: crate::LockHeld::None,
@@ -10984,6 +10975,7 @@ impl<'a> Extractor<'a> {
             after: None,
             is_base: false,
             is_read: false,
+            into_wrapper: false,
             arguments: None,
             state_tests: if self.opt_in.locks {
                 self.state_tests().of_site(bb)
@@ -13001,6 +12993,7 @@ fn role_site(
         after: None,
         is_base: false,
         is_read: false,
+        into_wrapper: false,
         arguments: None,
         state_tests: site.state_tests.clone(),
         locks: site.locks,

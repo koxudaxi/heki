@@ -243,7 +243,7 @@ pub struct HandOn<'a> {
     pub path: &'a Path,
     pub span: Span,
     /// It hands a generator function to a call that makes it a context manager
-    /// ([`crate::OptInTables::wrapped_generators`]).
+    /// ([`crate::CallSite::into_wrapper`]).
     pub into_wrapper: bool,
 }
 
@@ -261,14 +261,12 @@ impl<'a> HandedOn<'a> {
         for (path, file) in &index.files {
             let tables = file.opt_in_tables.as_deref();
             out.open |= tables.is_some_and(|t| t.references_open);
-            let wrapped = tables.map_or(&[][..], |t| &t.wrapped_generators[..]);
             for site in file.reference_sites.iter().filter(|s| !s.is_read) {
-                let into_wrapper = wrapped.contains(&site.span);
                 for bc in site.project_callees() {
                     out.by_function.entry(&bc.callee).or_default().push(HandOn {
                         path,
                         span: site.span,
-                        into_wrapper,
+                        into_wrapper: site.into_wrapper,
                     });
                 }
             }

@@ -3221,6 +3221,11 @@ pub struct CallSite {
     /// (`Keys.of(...)`, `isinstance(x, Keys)`, `case Keys():`, [`Contracts::reference_reads`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_read: bool,
+    /// A reference site handing a generator function to a call that makes it a context manager
+    /// (`heki_kb::EcosystemEntry::wraps_generator`: `Depends(stream)`), computed with
+    /// [`OptInFacts::task_scopes`]. Read through [`ProjectIndex::hand_ons`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub into_wrapper: bool,
     /// What the call passes for the parameters a call target's argument list names
     /// (computed only for those, [`Contracts::marked_params`]; boxed: few calls have any).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3667,12 +3672,6 @@ pub struct OptInTables {
     /// ([`OptInFacts::class_owners`]). Read through [`FileSummary::class_owner_at`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_owners: Vec<ClassOwner>,
-    /// The spans of the module's reference sites ([`FileSummary::reference_sites`]) that hand a
-    /// generator function to a call making it a context manager
-    /// (`heki_kb::EcosystemEntry::wraps_generator`: `Depends(stream)`), in source order
-    /// ([`OptInFacts::task_scopes`]). Read through [`ProjectIndex::hand_ons`].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub wrapped_generators: Vec<Span>,
     /// A function's references passed the budget of their walks, so the module hands on project
     /// functions its reference sites do not list ([`OptInFacts::task_scopes`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -4220,7 +4219,7 @@ pub struct OptInFacts {
     pub checkpoints: bool,
     /// [`EffectSummary::holds_task_scope`], and the references handing a project function on
     /// ([`FileSummary::reference_sites`]) with the ones that hand a generator function to a call
-    /// making it a context manager ([`OptInTables::wrapped_generators`]) (`EFF119`).
+    /// making it a context manager ([`CallSite::into_wrapper`]) (`EFF119`).
     pub task_scopes: bool,
     /// [`OptInTables::fresh_returns`].
     pub fresh_returns: bool,
