@@ -929,6 +929,10 @@ impl<'a> FnCtx<'a> {
                 Self::opaque(st, *dst, "free variable", span);
                 self.after_def(st, *dst, span);
             }
+            InstKind::LoadCell { dst, .. } => {
+                Self::opaque(st, *dst, "variable a nested scope may rebind", span);
+                self.after_def(st, *dst, span);
+            }
             InstKind::LoadName { dst, .. } => {
                 Self::opaque(st, *dst, "possibly unbound name", span);
                 self.after_def(st, *dst, span);

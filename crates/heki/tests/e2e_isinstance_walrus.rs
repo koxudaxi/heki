@@ -6,7 +6,9 @@
 //! that scope stores. A read of it in that scope after its own store sees the stored value, with
 //! what the scope's tests narrow it to, and a read in the enclosing function after the scope ran
 //! sees what the scope stored. Reads a test does not guard on every path, and a variable stored
-//! again with a value of unknown class, stay unknown.
+//! again with a value of unknown class, stay unknown. A read in the enclosing function of a
+//! variable a nested function stores (`nonlocal`) is of any value, as that function may have run
+//! before it.
 
 mod common;
 
@@ -488,6 +490,159 @@ fn narrowing_keeps_every_class_and_only_where_the_test_holds() {
                 && message.contains("`pkg.negatives.Alpha._keys`"),
             "{version}: {message}"
         );
+    }
+}
+
+const NESTED_STORES: &str = r#"import time
+
+
+class Base:
+    def run(self):
+        time.sleep(1)
+
+
+class Other:
+    def run(self):
+        return 1
+
+
+def call_it(fn):
+    fn()
+
+
+async def called():
+    cls = Base
+
+    def swap():
+        nonlocal cls
+        cls = Other
+
+    swap()
+    return cls().run()
+
+
+async def through_name():
+    cls = Base
+
+    def swap():
+        nonlocal cls
+        cls = Other
+
+    alias = swap
+    alias()
+    return cls().run()
+
+
+async def passed_on():
+    cls = Base
+
+    def swap():
+        nonlocal cls
+        cls = Other
+
+    call_it(swap)
+    return cls().run()
+
+
+async def generator_walrus(items):
+    cls = Base
+    found = ((cls := Other) for _ in items)
+    list(found)
+    return cls().run()
+
+
+async def comprehension_walrus(items):
+    cls = Base
+    [cls := Other for _ in items]
+    return cls().run()
+
+
+async def class_body():
+    cls = Base
+
+    class Swap:
+        nonlocal cls
+        cls = Other
+
+    return cls().run()
+
+
+async def grandchild():
+    cls = Base
+
+    def mid():
+        def swap():
+            nonlocal cls
+            cls = Other
+
+        swap()
+
+    mid()
+    return cls().run()
+
+
+async def loop_before_def(items):
+    cls = Base
+    swap = None
+    for _ in items:
+        if swap is not None:
+            swap()
+        cls().run()
+
+        def swap():
+            nonlocal cls
+            cls = Other
+
+
+async def reads_only():
+    cls = Base
+
+    def look():
+        return cls
+
+    look()
+    return cls().run()
+"#;
+
+/// A scope nested in a function that stores one of its variables (`nonlocal`, an assignment
+/// expression in a generator expression, or in a list comprehension before 3.12) may run before
+/// a later read in the function: called, through another name, by a function it is handed to, as
+/// a class body, from a scope nested in it, or on a later pass of a loop. The read is of any value
+/// stored there, so no call through it is an exact `EFF101`. The scopes storing a known class make
+/// it heuristic, and a nested function that only reads the variable leaves the exact report.
+#[test]
+fn a_variable_a_nested_scope_stores_is_read_after_it_may_run() {
+    let p = Project::new("nested_scope_stores");
+    p.write("m.py", NESTED_STORES);
+    for version in ["py311", "py312"] {
+        let (code, stdout, stderr) = p.check(&[
+            "--select",
+            "EFF101",
+            "--output-format",
+            "json",
+            "--target-version",
+            version,
+            "m.py",
+        ]);
+        assert!(code == 0 || code == 1, "{stdout}{stderr}");
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found: Vec<(u64, &str, &str)> = diags
+            .iter()
+            .map(|d| {
+                let line = d["line"].as_u64().unwrap();
+                (
+                    line,
+                    d["qualname"].as_str().unwrap(),
+                    common::tiered_code(d),
+                )
+            })
+            .collect();
+        let expected = [
+            (56, "generator_walrus", "EFF101 [heuristic]"),
+            (62, "comprehension_walrus", "EFF101 [heuristic]"),
+            (109, "reads_only", "EFF101"),
+        ];
+        assert_eq!(found, expected, "{version}");
     }
 }
 

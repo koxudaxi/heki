@@ -748,6 +748,7 @@ pub fn lock_class<'i>(
         Some(Val::Inst(c, _)) => c.clone(),
         _ => match def(through_copies(def, var)).map(|i| &i.kind) {
             Some(InstKind::LoadDeref { name, .. }) => tcx.captured(f, name)?.1?,
+            Some(InstKind::LoadCell { name, .. }) => tcx.bound_class(f, name)?,
             _ => return None,
         },
     };

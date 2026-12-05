@@ -2037,6 +2037,7 @@ impl Values<'_, '_> {
                 InstKind::LoadGlobal { .. }
                     | InstKind::LoadName { .. }
                     | InstKind::LoadDeref { .. }
+                    | InstKind::LoadCell { .. }
                     | InstKind::AttrLoad { .. }
                     | InstKind::MakeClosure { .. }
                     | InstKind::Import { .. }
@@ -2100,6 +2101,7 @@ impl Values<'_, '_> {
                     InstKind::LoadGlobal { .. }
                     | InstKind::LoadName { .. }
                     | InstKind::LoadDeref { .. }
+                    | InstKind::LoadCell { .. }
                     | InstKind::AttrLoad { .. }
                     | InstKind::MakeClosure { .. }
                     | InstKind::Import { .. },

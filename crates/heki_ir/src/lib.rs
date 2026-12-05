@@ -423,6 +423,14 @@ pub enum InstKind {
         dst: VarId,
         name: String,
     },
+    /// A read of a variable of this function that a scope nested in it may rebind (`nonlocal`,
+    /// or an assignment expression in a generator expression, PEP 572). Code that runs between
+    /// the function's own store and the read can run that scope, so the read gets what the
+    /// cell holds then, not the value the function bound last.
+    LoadCell {
+        dst: VarId,
+        name: String,
+    },
     LoadName {
         dst: VarId,
         name: String,
@@ -632,6 +640,7 @@ impl InstKind {
             | Self::DictLiteral { dst, .. }
             | Self::LoadGlobal { dst, .. }
             | Self::LoadDeref { dst, .. }
+            | Self::LoadCell { dst, .. }
             | Self::LoadName { dst, .. }
             | Self::Copy { dst, .. }
             | Self::BinOp { dst, .. }
@@ -732,6 +741,7 @@ impl InstKind {
             Self::Const { .. }
             | Self::LoadGlobal { .. }
             | Self::LoadDeref { .. }
+            | Self::LoadCell { .. }
             | Self::LoadName { .. }
             | Self::CatchException { .. }
             | Self::Import { .. } => Vec::new(),

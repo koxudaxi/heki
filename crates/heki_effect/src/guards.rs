@@ -1001,7 +1001,8 @@ fn sole_raiser_clauses<R>(
             InstKind::Const { .. }
             | InstKind::Copy { .. }
             | InstKind::LoadName { .. }
-            | InstKind::LoadDeref { .. } => true,
+            | InstKind::LoadDeref { .. }
+            | InstKind::LoadCell { .. } => true,
             InstKind::LoadGlobal { is_lazy_import, .. } => !is_lazy_import,
             _ => raiser(kind).is_some() || also(&sole, kind),
         };
@@ -2580,8 +2581,10 @@ fn local_regions(
         let name = t.subject.1;
         // An assignment ends the path; a re-read of the name in an exception block is none.
         let assigns = |i: &Inst| {
-            !matches!(i.kind, InstKind::LoadName { .. })
-                && i.kind.dst().is_some_and(|d| f.var_name(d) == Some(name))
+            !matches!(
+                i.kind,
+                InstKind::LoadName { .. } | InstKind::LoadCell { .. }
+            ) && i.kind.dst().is_some_and(|d| f.var_name(d) == Some(name))
         };
         if !sets_on_every_way(f, t.test, t.init, false, assigns, cells) {
             continue;
