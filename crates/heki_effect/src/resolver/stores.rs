@@ -1687,26 +1687,27 @@ fn changed_loads<'f>(
 /// copies and phis (`ROWS = ROWS or []`): storing it binds the name to the object it held,
 /// which replaces nothing.
 fn holds_load_of(shape: &FnShape<'_>, value: VarId, name: &str) -> bool {
-    let mut seen = FxHashSet::default();
-    let mut stack = vec![value];
-    while let Some(v) = stack.pop() {
-        let v = shape.copy_root(v);
-        if !seen.insert(v) {
-            continue;
-        }
-        match (shape.def(v), shape.inst(v).map(|inst| &inst.kind)) {
-            (Def::Phi(b, i), _) => {
+    let budget = Budget::of_function("store replacements", shape.f);
+    let held = reach(
+        &budget,
+        [shape.copy_root(value)],
+        |v, out| {
+            if let Def::Phi(b, i) = shape.def(v) {
                 let phi = &shape.f.block(b).phis[i as usize];
-                stack.extend(phi.incoming.iter().map(|&(_, v)| v));
+                out.extend(phi.incoming.iter().map(|&(_, v)| shape.copy_root(v)));
             }
-            (
-                _,
-                Some(InstKind::LoadGlobal { name: n, .. } | InstKind::LoadName { name: n, .. }),
-            ) if n == name => return true,
-            _ => {}
-        }
-    }
-    false
+        },
+        |v| match shape.inst(v).map(|inst| &inst.kind) {
+            Some(InstKind::LoadGlobal { name: n, .. } | InstKind::LoadName { name: n, .. })
+                if n == name =>
+            {
+                Visit::Stop(())
+            }
+            _ => Visit::Expand,
+        },
+    );
+    // Past the budget the value may be what the load gave.
+    held.map(|found| found.is_some()).open_means(true)
 }
 
 /// The functions of the module that may store into a global or into an attribute of an
