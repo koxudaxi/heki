@@ -142,6 +142,164 @@ class C:
 }
 
 #[test]
+fn a_store_of_a_key_found_missing_leaves_a_getter_reading_items_alone() {
+    let p = project("fill_only", "");
+    p.write(
+        "app.py",
+        r#"from functools import cached_property
+
+
+def fetch(path: str) -> bytes:
+    return path.encode()
+
+
+class Side:
+    def __init__(self) -> None:
+        self._blobs: dict[str, bytes] = {}
+
+    def load(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        for p in wanted:
+            self._blobs[p] = fetch(p)
+
+    def load_set(self, paths: list[str]) -> None:
+        for p in {p for p in paths if p not in self._blobs}:
+            self._blobs[p] = fetch(p)
+
+    def load_loop(self, paths: list[str]) -> None:
+        for p in paths:
+            if p not in self._blobs:
+                self._blobs[p] = fetch(p)
+
+    def load_default(self, p: str) -> None:
+        self._blobs.setdefault(p, fetch(p))
+
+    def read(self, path: str) -> bytes:
+        return self._blobs[path]
+
+    @cached_property
+    def head(self) -> bytes:
+        return self.read("head")
+
+    @cached_property
+    def tail(self) -> bytes:
+        return self._blobs["tail"]
+
+    def use(self) -> bytes:
+        return self.head + self.tail
+
+
+class Absence:
+    def __init__(self) -> None:
+        self._blobs: dict[str, bytes] = {}
+
+    def load(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        for p in wanted:
+            self._blobs[p] = fetch(p)
+
+    def load_default(self, p: str) -> None:
+        self._blobs.setdefault(p, fetch(p))
+
+    @cached_property
+    def size(self) -> int:
+        return len(self._blobs)
+
+    @cached_property
+    def found(self) -> bytes | None:
+        return self._blobs.get("head")
+
+    @cached_property
+    def caught(self) -> bytes:
+        try:
+            return self._blobs["head"]
+        except KeyError:
+            return b""
+
+    def read(self, path: str) -> bytes:
+        return self._blobs[path]
+
+    @cached_property
+    def caught_in_helper(self) -> bytes:
+        try:
+            return self.read("head")
+        except KeyError:
+            return b""
+
+    def use(self) -> int:
+        return self.size
+
+
+class Others:
+    def __init__(self) -> None:
+        self._blobs: dict[str, bytes] = {}
+
+    def other_dict(self, paths: list[str], seen: dict[str, bytes]) -> None:
+        wanted = [p for p in paths if p not in seen]
+        for p in wanted:
+            self._blobs[p] = fetch(p)
+
+    def other_key(self, p: str, q: str) -> None:
+        if q not in self._blobs:
+            self._blobs[p] = fetch(p)
+
+    def unguarded_add(self, paths: list[str], extra: str) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        wanted.append(extra)
+        for p in wanted:
+            self._blobs[p] = fetch(p)
+
+    def handed_out(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        self.extend(wanted)
+        for p in wanted:
+            self._blobs[p] = fetch(p)
+
+    def tested(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        if wanted:
+            for p in wanted:
+                self._blobs[p] = fetch(p)
+
+    def joined(self, paths: list[str], flag: bool) -> None:
+        wanted = [p for p in paths if p not in self._blobs] if flag else []
+        for p in wanted:
+            self._blobs[p] = fetch(p)
+
+    def extend(self, paths: list[str]) -> None:
+        paths.append("x")
+
+    @cached_property
+    def head(self) -> bytes:
+        return self._blobs["head"]
+"#,
+    );
+    // A store of a key an absence test of the same dict found missing cannot change an item
+    // a getter read: a read of a missing key raises, and no value is cached. A getter that
+    // tests presence, takes the length, uses `get`, or catches the `KeyError` sees the store.
+    // So does every getter after a store whose key is not provably one found missing: another
+    // dict or key tested, a key added without a test, a list handed out or read whole, or
+    // one of two lists.
+    let mut found = reports(&p, "MUT101");
+    found.dedup();
+    assert_eq!(
+        found,
+        vec![
+            at("app.py", 51, "Absence.load"),
+            at("app.py", 54, "Absence.load_default"),
+            at("app.py", 92, "Others.other_dict"),
+            at("app.py", 96, "Others.other_key"),
+            at("app.py", 102, "Others.unguarded_add"),
+            at("app.py", 108, "Others.handed_out"),
+            at("app.py", 114, "Others.tested"),
+            at("app.py", 119, "Others.joined"),
+        ]
+    );
+    // The readers of a getter no write leaves stale are not reported either.
+    assert_eq!(reports(&p, "MUT111"), vec![at("app.py", 82, "Absence.use")]);
+}
+
+#[test]
 fn an_in_place_change_of_an_attribute_of_several_container_types_is_a_change() {
     let p = project("union_container", "");
     p.write(

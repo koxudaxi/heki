@@ -39,7 +39,10 @@ pub struct SelfAttrWrite {
     pub block: BlockId,
     /// The write's instruction index in `block`.
     pub index: u32,
-    /// `setdefault`, or a subscript store guarded by `if k not in self.<attr>:`.
+    /// `setdefault`, or a subscript store of a key an absence test of the same
+    /// `self.<attr>` found missing: under `if k not in self.<attr>:`, or of an element of a
+    /// fresh list or set filled only with such keys (`[k for k in keys if k not in
+    /// self.<attr>]`).
     pub memo_shaped: bool,
     /// `self.<attr> = ...` / `del self.<attr>`: the attribute is rebound, not changed in place.
     pub rebinds: bool,
@@ -161,6 +164,15 @@ impl SelfAttrWrite {
     /// such an attribute is no memo operation (`self.cache_size = n`).
     pub fn fills_memo(&self, attr: &str) -> bool {
         self.memo_shaped || !self.rebinds && is_memo_name(attr)
+    }
+
+    /// Whether the write cannot change what a cached value read of `attr`: a memo fill
+    /// ([`Self::fills_memo`]), where a memo-shaped store counts only for a reader that reads
+    /// the attribute by item alone (`by_item`, `EffectSummary::item_read_self_attrs`). The store
+    /// adds a key an absence test found missing, which no successful item load of the reader
+    /// found, while a test of a key's presence, the length, `get`, or an iteration sees it.
+    pub fn keeps_read_value(&self, attr: &str, by_item: bool) -> bool {
+        self.memo_shaped && by_item || !self.rebinds && is_memo_name(attr)
     }
 }
 
@@ -1117,6 +1129,27 @@ fn write_ops<'f>(
                 .any(|(h, k)| *h == held && same_key(shape, &budget, *k, *index))
         })
     };
+    // A store whose key is an element of a fresh list or set the function filled only with
+    // keys an absence test of the same `<obj>.<attr>` found missing:
+    // `wanted = [p for p in paths if p not in self._blobs]`, then `for p in wanted:
+    // self._blobs[p] = ...`.
+    let fresh = std::cell::OnceCell::new();
+    let filtered = |held: (u32, &str), index: &VarId| {
+        let iterated = match def(&shape.copy_root(*index)) {
+            Some(InstKind::IterNext { iter, .. }) => def(&shape.copy_root(*iter)),
+            _ => None,
+        };
+        let Some(InstKind::MakeIter { iterable, .. }) = iterated else {
+            return false;
+        };
+        let fresh = fresh.get_or_init(|| fresh_collections(shape));
+        fresh
+            .get(&shape.copy_root(*iterable))
+            .and_then(Option::as_ref)
+            .is_some_and(|adds: &Vec<(BlockId, VarId)>| {
+                adds.iter().all(|(bb, e)| guarded(*bb, held, e))
+            })
+    };
     // `(block, index, span, (object, attr), memo_shaped, in_place, key)` of each write (no
     // `in_place` op: it rebinds or deletes the attribute).
     let mut found = Vec::new();
@@ -1140,7 +1173,7 @@ fn write_ops<'f>(
                     let op = (*obj, "__setitem__", false);
                     (
                         held,
-                        guarded(bb.id, held, index),
+                        guarded(bb.id, held, index) || filtered(held, index),
                         Some(op),
                         key_const.clone(),
                     )
@@ -1189,6 +1222,76 @@ fn write_ops<'f>(
         })
         .collect();
     out.sort_by_key(|(_, w, _, _)| w.span);
+    out
+}
+
+/// The lists and sets `f` creates empty (`[]`, `set()` as a display, an inlined comprehension's
+/// accumulator), by value, each with the elements it adds to them (`append` / `add` of one
+/// value, by block): `None` for one that other code reads, changes, or receives (any use
+/// other than a copy, an `append` / `add`, or an iteration). One pass over the function.
+fn fresh_collections(shape: &FnShape<'_>) -> FxHashMap<VarId, Option<Vec<(BlockId, VarId)>>> {
+    let f = shape.f;
+    let root = |v: VarId| shape.copy_root(v);
+    let mut out: FxHashMap<VarId, Option<Vec<(BlockId, VarId)>>> = FxHashMap::default();
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let InstKind::AllocBuiltin {
+            dst,
+            kind: BuiltinKind::List | BuiltinKind::Set,
+            elems,
+        } = &inst.kind
+            && elems.is_empty()
+        {
+            out.insert(*dst, Some(Vec::new()));
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    let escape = |out: &mut FxHashMap<VarId, Option<Vec<(BlockId, VarId)>>>, v: VarId| {
+        if let Some(entry) = out.get_mut(&root(v)) {
+            *entry = None;
+        }
+    };
+    for bb in &f.blocks {
+        for phi in &bb.phis {
+            for (_, v) in &phi.incoming {
+                escape(&mut out, *v);
+            }
+        }
+        for inst in &bb.insts {
+            match &inst.kind {
+                InstKind::Copy { .. } | InstKind::MakeIter { .. } => {}
+                InstKind::MethodCall {
+                    recv,
+                    method,
+                    args,
+                    kwargs,
+                    star_from: None,
+                    ..
+                } if matches!(method.as_str(), "append" | "add")
+                    && args.len() == 1
+                    && kwargs.is_empty()
+                    && out.contains_key(&root(*recv)) =>
+                {
+                    escape(&mut out, args[0]);
+                    if let Some(Some(adds)) = out.get_mut(&root(*recv)) {
+                        adds.push((bb.id, args[0]));
+                    }
+                }
+                kind => {
+                    for v in kind.operands() {
+                        escape(&mut out, v);
+                    }
+                }
+            }
+        }
+        if let Terminator::Branch { cond: v, .. }
+        | Terminator::Return(Some(v))
+        | Terminator::Raise(Some(v)) = bb.terminator
+        {
+            escape(&mut out, v);
+        }
+    }
     out
 }
 

@@ -2165,7 +2165,7 @@ fn transfer(
             t.returns_self_attrs
                 .retain(|a| !facts.reads_self_attrs.iter().any(|r| r.attr == *a));
         }
-        t.add_self_reads(facts);
+        t.add_self_reads(facts, true);
         t.mutates_self_attrs
             .extend(facts.mutates_self_attrs.iter().cloned());
         t.invalidates_cached
