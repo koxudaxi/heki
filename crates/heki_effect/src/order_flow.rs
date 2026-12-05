@@ -746,7 +746,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             _ => false,
         };
         let total = total || self.name_key(root) && self.lists_one_directory(arg);
-        (!total).then(|| self.key_shown(root, 0).unwrap_or_default())
+        (!total).then(|| self.key_shown(root).unwrap_or_default())
     }
 
     /// Whether the key `key` is the name of an entry: `lambda p: p.name`,
@@ -815,34 +815,43 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
 
     /// A key as a report names it: a name, an attribute of one (`str.lower`), or a call with
     /// constant arguments (`attrgetter("name")`).
-    fn key_shown(&self, v: VarId, depth: u8) -> Option<String> {
-        if depth > 4 {
-            return None;
-        }
-        match &self.shape.inst(self.shape.copy_root(v))?.kind {
-            InstKind::LoadGlobal { name, .. }
-            | InstKind::LoadName { name, .. }
-            | InstKind::LoadDeref { name, .. }
-            | InstKind::LoadCell { name, .. } => Some(name.clone()),
-            InstKind::AttrLoad { obj, attr, .. } => {
-                Some(format!("{}.{attr}", self.key_shown(*obj, depth + 1)?))
+    fn key_shown(&self, v: VarId) -> Option<String> {
+        // The attributes read on the way down to the name, outermost first (at most four).
+        let mut attrs: Vec<&str> = Vec::new();
+        let mut at = v;
+        let base = loop {
+            match &self.shape.inst(self.shape.copy_root(at))?.kind {
+                InstKind::AttrLoad { obj, attr, .. } if attrs.len() < 4 => {
+                    attrs.push(attr);
+                    at = *obj;
+                }
+                InstKind::LoadGlobal { name, .. }
+                | InstKind::LoadName { name, .. }
+                | InstKind::LoadDeref { name, .. }
+                | InstKind::LoadCell { name, .. } => break name.clone(),
+                InstKind::Call {
+                    callee,
+                    args,
+                    kwargs,
+                    ..
+                } if kwargs.is_empty() => {
+                    let shown = (args.iter())
+                        .map(|a| {
+                            (self.shape.str_const(*a).map(|s| format!("{s:?}")))
+                                .or_else(|| self.shape.int_const(*a).map(|n| n.to_string()))
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    break format!("{callee}({})", shown.join(", "));
+                }
+                _ => return None,
             }
-            InstKind::Call {
-                callee,
-                args,
-                kwargs,
-                ..
-            } if kwargs.is_empty() => {
-                let shown = (args.iter())
-                    .map(|a| {
-                        (self.shape.str_const(*a).map(|s| format!("{s:?}")))
-                            .or_else(|| self.shape.int_const(*a).map(|n| n.to_string()))
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some(format!("{callee}({})", shown.join(", ")))
-            }
-            _ => None,
-        }
+        };
+        Some(
+            attrs
+                .iter()
+                .rev()
+                .fold(base, |shown, a| format!("{shown}.{a}")),
+        )
     }
 
     /// Whether the function sorts the list it keeps in `obj.attr` in place
