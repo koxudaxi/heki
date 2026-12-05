@@ -4619,6 +4619,48 @@ fn steps_selector_tables() -> Vec<Step> {
     ]
 }
 
+const PW_NODE: &str = "class Node:\n    def __init__(self) -> None:\n        self.children: list[int] = []\n\n    @property\n    def kids(self) -> list[int]:\n        return self.children\n";
+const PW_USE: &str = "from pkg.pw_node import Node\n\n\ndef grow(model) -> None:\n    model.kids.append(1)\n\n\ndef via(node: Node) -> None:\n    grow(node)\n";
+
+/// A property's body in another module decides what a change in place through it is charged
+/// to: the attribute the getter returns while it returns one, which a target names, and a
+/// write heki cannot place once the getter computes its value.
+fn steps_property_writes() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"pw\"\ntargets = [\"Node.children\"]\nallowed-writers = [\"pkg.pw_node:*\"]\n"
+    );
+    let computed = PW_NODE.replace("return self.children", "return list(self.children)");
+    vec![
+        Step::new(
+            "the getter returns the attribute a target names",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/pw_node.py", PW_NODE.to_owned()),
+                Action::Create("pkg/pw_use.py", PW_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/pw_use.py", "MUT201")]),
+        Step::new(
+            "the getter computes its value",
+            vec![save("pkg/pw_node.py", &computed)],
+        )
+        .absent(&[("pkg/pw_use.py", "MUT201")]),
+        Step::new(
+            "the getter returns the attribute again",
+            vec![save("pkg/pw_node.py", PW_NODE)],
+        )
+        .present(&[("pkg/pw_use.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/pw_use.py"),
+                Action::Delete("pkg/pw_node.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 const FN_BASE: &str = "class FnBase:\n    def __init__(self) -> None:\n        self.count = 0\n";
 
 /// A method a function table allows, in a module of its own: the help of the reports names it
@@ -12851,6 +12893,7 @@ sessions!(editing, Session::start, {
     exempt_decorators_boundaries: steps_exempt_decorators_boundaries,
     selector_tables: steps_selector_tables,
     function_tables: steps_function_tables,
+    property_writes: steps_property_writes,
     attribute_tables: steps_attribute_tables,
     constant_keys: steps_constant_keys,
     table_sources: steps_table_sources,

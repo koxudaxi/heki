@@ -3155,24 +3155,26 @@ impl<'a> Reach<'a> {
         // A class's own initialization (constructing a fresh object) is not a write.
         let own_init = |t: &ContractTarget| self.initializes(cx, i, &t.classes, w.obj_params);
         let mut buckets: Vec<(WriteBucket, Option<(&'static str, usize)>)> = Vec::new();
+        let function = &self.nodes[i].0;
         if b.writes_targets {
             buckets.extend(
-                write_hits(&b.write_targets, w)
+                write_hits(cx.decls, function, &b.write_targets, w)
+                    .1
                     .into_iter()
                     .filter(|(_, t)| !own_init(t))
                     .map(|(ti, _)| (WriteBucket::Target(ti), None)),
             );
         }
-        if buckets.is_empty()
-            && let Some((ui, t)) = write_hits(&b.write_universe, w)
-                .into_iter()
-                .find(|(_, t)| !own_init(t))
-        {
-            let text = match &t.key {
-                None if !t.names_items() => undeclared_text(&t.text, &w.attr),
-                _ => t.text.clone(),
-            };
-            buckets.push((WriteBucket::Undeclared(text), Some(("write-universe", ui))));
+        if buckets.is_empty() {
+            // Named as the attribution charges the write.
+            let (charged, universe) = write_hits(cx.decls, function, &b.write_universe, w);
+            if let Some((ui, t)) = universe.into_iter().find(|(_, t)| !own_init(t)) {
+                let text = match &t.key {
+                    None if !t.names_items() => undeclared_text(&t.text, &charged.attr),
+                    _ => t.text.clone(),
+                };
+                buckets.push((WriteBucket::Undeclared(text), Some(("write-universe", ui))));
+            }
         }
         if buckets.is_empty()
             && w.key_from == EntryKey::Unknown

@@ -2053,7 +2053,7 @@ impl<'a> Extractor<'a> {
         ex.find_hand_memo();
         ex.summary.typed_params = (0..64u32)
             .zip(&f.params)
-            .filter(|(_, p)| ex.project_class(p.var).is_some())
+            .filter(|(_, p)| ex.typed_by_project(p.var))
             .fold(0, |acc, (i, _)| acc | 1u64 << i);
         ex
     }
@@ -2517,6 +2517,20 @@ impl<'a> Extractor<'a> {
         match self.val(var)? {
             Val::Inst(c, _) if self.cx.project.is_project_class(c) => Some(c.clone()),
             _ => None,
+        }
+    }
+
+    /// Whether `var` holds an instance of a project class, or of a member of a union each member
+    /// of which is a project class or `None`: the typed write sites of the object then name
+    /// every class it may be, as for a lone class ([`EffectSummary::typed_params`]).
+    fn typed_by_project(&self, var: VarId) -> bool {
+        let project = self.cx.project;
+        match self.val(var) {
+            Some(Val::Inst(c, _)) => project.is_project_class(c),
+            Some(Val::Union(cs)) => cs
+                .iter()
+                .all(|c| c == "builtins.NoneType" || project.is_project_class(c)),
+            _ => false,
         }
     }
 

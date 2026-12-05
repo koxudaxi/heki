@@ -153,6 +153,209 @@ fn a_universe_table_takes_in_subclasses_as_its_patterns_do() {
     );
 }
 
+const WRITTEN: &str = r#"from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import TypeVar, Union
+
+
+class Node:
+    def __init__(self) -> None:
+        self.children: list[Node] = []
+        self.data: dict[str, dict[str, str]] = {"options": {}}
+        self.checked = False
+        self._label = ""
+        self.parent: Node | None = None
+
+    @property
+    def all_nodes(self) -> Iterator[Node]:
+        yield from self.children
+        yield self
+
+    @property
+    def label(self) -> list[str]:
+        return [self._label]
+
+    @label.setter
+    def label(self, value: list[str]) -> None:
+        self._label = value[0]
+
+    @property
+    def options(self) -> dict[str, str]:
+        return self.data["options"]
+
+    @property
+    def kids(self) -> list[Node]:
+        return self.children
+
+    def adopt(self, other: Node) -> None:
+        written = self.options
+        written["x"] = other.options["x"]
+
+    def through(self) -> None:
+        self.options["y"] = "2"
+
+    def grow(self) -> None:
+        self.kids.append(Node())
+
+    def check(self) -> bool:
+        return self.checked
+
+
+class Special(Node):
+    def check(self) -> bool:
+        self.seen = True
+        return self.seen
+
+
+class Other:
+    def check(self) -> bool:
+        return True
+
+
+TN = TypeVar("TN", Node, Other)
+
+
+def of_union(model: Union[Node, Other, None]) -> bool:
+    return model is not None and model.check()
+
+
+def of_constrained(model: TN) -> bool:
+    return model.check()
+
+
+def via_union(node: Node) -> bool:
+    return of_union(node)
+
+
+def via_constrained(node: Node) -> bool:
+    return of_constrained(node)
+
+
+def of_outside(model: Union[Node, str]) -> bool:
+    return isinstance(model, Node) and model.check()
+
+
+def via_outside(node: Node) -> bool:
+    return of_outside(node)
+
+
+def untyped(model) -> None:
+    model.added_here = 1
+
+
+def via_untyped(node: Node) -> None:
+    untyped(node)
+
+
+def grow_kids(model) -> None:
+    model.kids.append(Node())
+
+
+def via_kids(node: Node) -> None:
+    grow_kids(node)
+
+
+def clear_parents(root) -> None:
+    for node in root.all_nodes:
+        node.parent = None
+
+
+def detach(node: Node) -> None:
+    clear_parents(node)
+
+
+def relabel(model) -> None:
+    model.label = ["x"]
+
+
+def via_relabel(node: Node) -> None:
+    relabel(node)
+
+
+class Extra(Node):
+    def mark(self) -> None:
+        self.added = 1
+"#;
+
+#[test]
+fn an_inventory_charges_a_write_to_the_attribute_it_changes() {
+    // A property is no attribute: a change in place of what it returns (`self.data["options"]`)
+    // is not a write of `options`, and one it returns as an attribute (`self.children`) is a
+    // write of that attribute, which a target names, also through an untyped helper
+    // (`via_kids`). The objects a generator property yields are not the property
+    // (`detach`). A helper assigning a property with a setter runs the setter: that stays the
+    // property's (`via_relabel`). A write on `self` in `Special.check` is `Special.seen` only,
+    // also where a caller reaches it through a parameter typed with a union or a constrained
+    // type variable and hands it a `Node`; a union with a class outside the project
+    // (`of_outside`) leaves the caller to tie the helper's writes, as an untyped helper's write
+    // is the caller's class's. The class's own new attributes stay reported.
+    let p = Project::new("selectors_inventory_attribution");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Node.children\", \"Node.data\", \"Node.checked\", \"Node.parent\", \"Node.label\", \"Node._label\"]\nallowed-writers = [\"pkg.model:Node.*\", \"pkg.model:Special.*\", \"pkg.model:Extra.*\"]\nunlisted-attributes = \"inventory\"\nuniverse = [{ subclasses-of = [\"pkg.model.Node\"] }]\nunresolved = \"report\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", WRITTEN);
+    assert_eq!(
+        declared(&p),
+        [
+            "pkg/model.py:pkg.model.Special.seen",
+            "pkg/model.py:pkg.model.Node.added_here",
+            "pkg/model.py:Node.children",
+            "pkg/model.py:Node.label",
+            "pkg/model.py:pkg.model.Extra.added",
+        ]
+    );
+}
+
+const HANDED_OUT: &str = r#"from __future__ import annotations
+
+
+class Node:
+    def __init__(self) -> None:
+        self.children: list[Node] = []
+
+    @property
+    def kids(self) -> list[Node]:
+        return self.children
+
+
+def grow_kids(model) -> None:
+    model.kids.append(Node())
+
+
+def via_kids(node: Node) -> None:
+    grow_kids(node)
+"#;
+
+const TEST_OVERRIDE: &str = r#"from pkg.model import Node
+
+
+class FakeNode(Node):
+    @property
+    def kids(self) -> list[Node]:
+        return []
+"#;
+
+#[test]
+fn a_write_through_a_property_is_named_as_the_attribute_it_is_charged_to() {
+    // The report names the attribute the getter hands out (`Node.children`), also under a
+    // wildcard target, never the property the code reads (`Node.kids`). A subclass in a test
+    // module overriding the property runs only under the test runner: the production write is
+    // still charged to `Node.children`.
+    let p = Project::new("selectors_property_charged_name");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Node.*\"]\nallowed-writers = [\"pkg.model:Node.*\"]\nunresolved = \"ignore\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", HANDED_OUT)
+    .write("tests/__init__.py", "")
+    .write("tests/test_model.py", TEST_OVERRIDE);
+    assert_eq!(declared(&p), ["pkg/model.py:pkg.model.Node.children"]);
+}
+
 #[test]
 fn groups_hold_tables_and_expand_inside_modules_and_exclude() {
     let p = universe_project(

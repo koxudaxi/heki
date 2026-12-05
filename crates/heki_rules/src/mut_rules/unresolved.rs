@@ -181,11 +181,15 @@ pub(super) fn mut205(
                 .filter(|w| w.via_chain.is_empty())
             {
                 for &(contract, rule) in &strict {
-                    if rule.allowance.names_place(key)
-                        && !(rule.allow_fresh && w.construction == Construction::Yes)
-                        && !write_hits(&rule.targets, w).is_empty()
+                    if !rule.allowance.names_place(key)
+                        || rule.allow_fresh && w.construction == Construction::Yes
                     {
-                        add_example(examples, contract, &w.attr, (key, path));
+                        continue;
+                    }
+                    // Named as the attribution charges the write.
+                    let (charged, hits) = write_hits(cx.decls, key, &rule.targets, w);
+                    if !hits.is_empty() {
+                        add_example(examples, contract, &charged.attr, (key, path));
                     }
                 }
             }
