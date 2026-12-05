@@ -106,7 +106,7 @@ heki is pre-release, so pin the version in CI with `uvx heki==0.21.0 check` and 
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.20.0
+    rev: v0.21.0
     hooks:
       - id: heki
 ```
