@@ -270,3 +270,23 @@ pub(crate) fn all_keep(
 pub(crate) fn keeps_returned_value(decorators: &[String], decls: &ModuleDecls) -> bool {
     all_keep(decorators, decls, |d| d.keeps_return)
 }
+
+/// Whether `f` is a generator function `contextlib` turns into a context manager: decorated
+/// once with `contextmanager` (a generator) or `asynccontextmanager` (an async generator), every
+/// other decorator keeping the call, so entering the manager runs the body to its `yield`.
+pub(crate) fn makes_context_manager(f: &heki_ir::IrFunction, decls: &ModuleDecls) -> bool {
+    let wrapper = match f.kind {
+        heki_ir::FunctionKind::Generator => "contextmanager",
+        heki_ir::FunctionKind::AsyncGenerator => "asynccontextmanager",
+        _ => return false,
+    };
+    let mut wrappers = 0;
+    for d in &f.decorators {
+        match entry(d, decls) {
+            Some(found) if found.name == wrapper => wrappers += 1,
+            Some(found) if found.keeps_call => {}
+            _ => return false,
+        }
+    }
+    wrappers == 1
+}

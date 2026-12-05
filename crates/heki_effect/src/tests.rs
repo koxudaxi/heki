@@ -847,6 +847,7 @@ fn gate_5_handbuilt_file_summaries() {
         after: None,
         is_base: false,
         is_read: false,
+        into_wrapper: false,
         arguments: None,
         state_tests: None,
         locks: crate::LockHeld::None,
@@ -1657,6 +1658,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         after: None,
         is_base: false,
         is_read: false,
+        into_wrapper: false,
         arguments: None,
         state_tests: None,
         locks: crate::LockHeld::None,
@@ -1706,6 +1708,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         after: None,
         is_base: false,
         is_read: false,
+        into_wrapper: false,
         arguments: None,
         state_tests: None,
         locks: crate::LockHeld::None,
@@ -1753,6 +1756,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         after: None,
         is_base: false,
         is_read: false,
+        into_wrapper: false,
         arguments: None,
         state_tests: None,
         locks: crate::LockHeld::None,
@@ -2681,4 +2685,351 @@ fn state_calls_follow_the_classes_the_catalog_returns() {
     assert_eq!(call(&["missing", "last"]), Some(false));
     assert_eq!(call(&["step", "missing"]), Some(false));
     assert_eq!(call(&["cased", "last"]), None);
+}
+
+const SCOPES: &str = "\
+import asyncio
+from contextlib import asynccontextmanager, contextmanager
+
+import anyio
+
+_timeout = asyncio.timeout
+
+
+@asynccontextmanager
+async def scoped():
+    async with asyncio.TaskGroup() as tg:
+        yield tg
+
+
+@asynccontextmanager
+async def maybe(seconds):
+    if seconds is None:
+        yield
+    else:
+        async with asyncio.timeout(seconds):
+            yield
+
+
+@asynccontextmanager
+async def plain():
+    yield 1
+
+
+@asynccontextmanager
+async def through_local():
+    t = asyncio.timeout(1)
+    async with t:
+        yield
+
+
+@asynccontextmanager
+async def through_alias():
+    async with _timeout(1):
+        yield
+
+
+@contextmanager
+def sync_scope():
+    with anyio.CancelScope():
+        yield
+
+
+@asynccontextmanager
+async def after_exit():
+    async with asyncio.timeout(1):
+        pass
+    yield
+
+
+@asynccontextmanager
+async def made_elsewhere(tg: asyncio.TaskGroup):
+    async with tg:
+        yield
+
+
+@asynccontextmanager
+async def outer():
+    async with scoped():
+        yield
+
+
+@asynccontextmanager
+async def outer_of_maybe():
+    async with maybe(1):
+        yield
+
+
+async def not_a_manager():
+    async with asyncio.TaskGroup():
+        yield
+
+
+@asynccontextmanager
+async def locked(lock: asyncio.Lock):
+    async with lock:
+        yield
+
+
+def tagged(f):
+    return f
+
+
+@tagged
+@asynccontextmanager
+async def tagged_scope():
+    async with asyncio.TaskGroup():
+        yield
+
+
+@asynccontextmanager
+async def twice():
+    async with asyncio.TaskGroup():
+        yield
+
+
+@asynccontextmanager
+async def twice():
+    yield
+";
+
+/// `EffectSummary::holds_task_scope` of context-manager generators: a catalog task scope made
+/// in the function (a call, a local bound to one, a module alias), entered around every yield,
+/// some, or none; a scope made elsewhere is none; a project context manager entered around a
+/// yield counts when it holds one at every yield, across modules too.
+#[test]
+fn context_managers_hold_task_scopes_across_their_yields() {
+    let index = project(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/scopes.py", SCOPES),
+        (
+            "pkg/use.py",
+            "from contextlib import asynccontextmanager\n\nfrom .scopes import outer, plain\n\n\n\
+             @asynccontextmanager\nasync def wrapped():\n    async with outer():\n        yield\n\n\n\
+             @asynccontextmanager\nasync def wrapped_plain():\n    async with plain():\n        yield\n",
+        ),
+    ]);
+    let holds = |module: &str, name: &str| summary(&index, module, name).holds_task_scope;
+    use crate::task_scopes::HoldsScope::{Every, None as Nothing, Some as Part};
+    for (name, want) in [
+        ("scoped", Every),
+        ("maybe", Part),
+        ("plain", Nothing),
+        ("through_local", Every),
+        ("through_alias", Every),
+        ("sync_scope", Every),
+        ("after_exit", Nothing),
+        ("made_elsewhere", Nothing),
+        ("outer", Every),
+        ("outer_of_maybe", Nothing),
+        ("not_a_manager", Nothing),
+        ("locked", Nothing),
+        ("tagged_scope", Nothing),
+        ("twice", Nothing),
+    ] {
+        assert_eq!(holds("pkg.scopes", name), want, "{name}");
+    }
+    assert_eq!(holds("pkg.use", "wrapped"), Every);
+    assert_eq!(holds("pkg.use", "wrapped_plain"), Nothing);
+    // Only context-manager generators carry the local facts.
+    for name in ["not_a_manager", "tagged_scope", "twice"] {
+        let s = summary(&index, "pkg.scopes", name);
+        assert!(s.task_scopes.is_none(), "{name}");
+    }
+    let maybe = summary(&index, "pkg.scopes", "maybe");
+    let facts = maybe
+        .task_scopes
+        .as_deref()
+        .expect("a context-manager generator");
+    assert_eq!((facts.yields, facts.covered), (2, 1));
+}
+
+/// A context manager entered through a method holds a scope only when every implementation
+/// the call can run does: a subclass overriding it with a plain one leaves the call open.
+#[test]
+fn a_method_context_manager_holds_a_scope_when_every_implementation_does() {
+    let base = "\
+import asyncio
+from contextlib import asynccontextmanager
+
+
+class Runner:
+    @asynccontextmanager
+    async def run(self):
+        async with asyncio.TaskGroup():
+            yield
+
+    @asynccontextmanager
+    async def session(self):
+        async with self.run():
+            yield
+
+    @staticmethod
+    @asynccontextmanager
+    async def fixed():
+        async with asyncio.TaskGroup():
+            yield
+";
+    let index = project(&[("pkg/__init__.py", ""), ("pkg/base.py", base)]);
+    let holds =
+        |index: &ProjectIndex| summary(index, "pkg.base", "Runner.session").holds_task_scope;
+    assert_eq!(holds(&index), crate::task_scopes::HoldsScope::Every);
+    let fixed = summary(&index, "pkg.base", "Runner.fixed").holds_task_scope;
+    assert_eq!(fixed, crate::task_scopes::HoldsScope::Every);
+    let sub = "\
+from contextlib import asynccontextmanager
+
+from .base import Runner
+
+
+class Quiet(Runner):
+    @asynccontextmanager
+    async def run(self):
+        yield
+";
+    let index = project(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/base.py", base),
+        ("pkg/sub.py", sub),
+    ]);
+    assert_eq!(holds(&index), crate::task_scopes::HoldsScope::None);
+}
+
+/// An edit moving a project context manager's yield out of its task group reaches the managers
+/// entering it in other modules, as a fresh index computes them.
+#[test]
+fn an_edit_of_a_context_manager_reaches_the_managers_entering_it() {
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/scopes.py", SCOPES),
+        (
+            "pkg/use.py",
+            "from contextlib import asynccontextmanager\n\nfrom .scopes import outer\n\n\n\
+             @asynccontextmanager\nasync def wrapped():\n    async with outer():\n        yield\n",
+        ),
+    ];
+    let mut index = project(&files);
+    let wrapped = |index: &ProjectIndex| summary(index, "pkg.use", "wrapped").holds_task_scope;
+    assert_eq!(wrapped(&index), crate::task_scopes::HoldsScope::Every);
+    let moved = SCOPES.replace(
+        "    async with asyncio.TaskGroup() as tg:\n        yield tg\n",
+        "    async with asyncio.TaskGroup() as tg:\n        pass\n    yield tg\n",
+    );
+    reanalyze(&mut index, "pkg/scopes.py", &moved);
+    assert_eq!(wrapped(&index), crate::task_scopes::HoldsScope::None);
+    let fresh = project(&[files[0], ("pkg/scopes.py", &moved), files[2]]);
+    assert_eq!(wrapped(&fresh), crate::task_scopes::HoldsScope::None);
+    reanalyze(&mut index, "pkg/scopes.py", SCOPES);
+    assert_eq!(wrapped(&index), crate::task_scopes::HoldsScope::Every);
+}
+
+/// A cycle of context managers entering each other holds a scope only where one is made: the
+/// least fixpoint. Past the pass limit none holds one.
+#[test]
+fn a_cycle_of_context_managers_holds_a_scope_made_on_it_until_its_pass_limit() {
+    let mut src = String::from("import asyncio\nfrom contextlib import asynccontextmanager\n\n");
+    src.push_str(
+        "@asynccontextmanager\nasync def cm0(n):\n    async with asyncio.TaskGroup():\n        \
+         if n:\n            async with cm23(n - 1):\n                yield\n        else:\n            \
+         yield\n\n",
+    );
+    for i in 1..24 {
+        src.push_str(&format!(
+            "@asynccontextmanager\nasync def cm{i}(n):\n    async with cm{}(n):\n        yield\n\n",
+            i - 1
+        ));
+    }
+    src.push_str(
+        "@asynccontextmanager\nasync def ring_a():\n    async with ring_b():\n        yield\n\n\
+         @asynccontextmanager\nasync def ring_b():\n    async with ring_a():\n        yield\n",
+    );
+    let mut index = project(&[("cms.py", &src)]);
+    for i in 0..24 {
+        let s = summary(&index, "cms", &format!("cm{i}"));
+        assert_eq!(
+            s.holds_task_scope,
+            crate::task_scopes::HoldsScope::Every,
+            "cm{i}"
+        );
+    }
+    for name in ["ring_a", "ring_b"] {
+        let s = summary(&index, "cms", name);
+        assert_eq!(
+            s.holds_task_scope,
+            crate::task_scopes::HoldsScope::None,
+            "{name}"
+        );
+    }
+    let all: FxHashSet<FuncKey> = index.all_functions().collect();
+    crate::callgraph::reset_to_local(&mut index, &all);
+    // Visited along the chain, one pass per member converges: only no pass at all stops short.
+    crate::callgraph::propagate_with_budget(&mut index, &all, 0);
+    for i in 0..24 {
+        let s = summary(&index, "cms", &format!("cm{i}"));
+        assert_eq!(
+            s.holds_task_scope,
+            crate::task_scopes::HoldsScope::None,
+            "cm{i}"
+        );
+    }
+}
+
+/// The references handing a generator function on (`ProjectIndex::hand_ons`): to a call making
+/// it a context manager (`fastapi.Depends`, `contextlib.asynccontextmanager` called by hand), or
+/// elsewhere (a registry), across modules, one call handing both on at its span included; a
+/// function only called has none.
+#[test]
+fn generator_functions_handed_to_wrappers_and_elsewhere() {
+    let index = project(&[
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/gen.py",
+            "from fastapi import Depends\n\n\nasync def stream():\n    yield 1\n\n\n\
+             async def other():\n    yield 2\n\n\ndef tick():\n    yield 3\n\n\n\
+             def run():\n    return list(tick())\n\n\ndef dependency():\n    return Depends(stream)\n",
+        ),
+        (
+            "pkg/app.py",
+            "import contextlib\n\nfrom fastapi import Depends\n\nfrom .gen import other, stream\n\n\n\
+             def endpoint(dep=Depends(stream)):\n    return dep\n\n\n\
+             managed = contextlib.asynccontextmanager(stream)\nregistry = {\"other\": other}\n\n\n\
+             def register(table):\n    table.append(other)\n",
+        ),
+        (
+            "pkg/main.py",
+            "from fastapi import FastAPI\n\nfrom .gen import other, stream\n\n\
+             app = FastAPI(lifespan=stream, on_startup=[other])\n",
+        ),
+    ]);
+    let hand_ons = index.hand_ons();
+    let of = |name: &str| match hand_ons.of(&key("pkg.gen", name)) {
+        heki_ir::walk::Answer::Known(sites) => sites.iter().map(|h| h.into_wrapper).collect(),
+        heki_ir::walk::Answer::Open => panic!("open"),
+    };
+    let stream: Vec<bool> = of("stream");
+    assert!(
+        !stream.is_empty() && stream.iter().all(|w| *w),
+        "{stream:?}"
+    );
+    let other: Vec<bool> = of("other");
+    assert!(!other.is_empty() && other.iter().all(|w| !w), "{other:?}");
+    assert!(of("tick").is_empty());
+    // The default argument, the call by hand, and the global a function of its module loads.
+    assert!(stream.len() >= 3, "{stream:?}");
+}
+
+/// A module whose references passed their budget may hand any function on: the answer is open.
+#[test]
+fn hand_ons_are_open_where_a_module_lists_references_past_their_budget() {
+    let mut index = project(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/gen.py", "async def stream():\n    yield 1\n"),
+    ]);
+    let file = (index.files.get_mut(Path::new("pkg/__init__.py"))).expect("indexed");
+    file.opt_in_tables_mut().references_open = true;
+    let hand_ons = index.hand_ons();
+    assert!(matches!(
+        hand_ons.of(&key("pkg.gen", "stream")),
+        heki_ir::walk::Answer::Open
+    ));
 }

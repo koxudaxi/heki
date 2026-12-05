@@ -36,6 +36,7 @@ impl Extractor<'_> {
                 Callee::External(symbol) => ownership::handed_back(symbol, args, star_from),
                 _ => None,
             },
+            |at, args, kwargs, star_from| self.wrapper_argument(at, args, kwargs, star_from),
             &self.handed,
             &self.raised,
             reads,
@@ -47,6 +48,11 @@ impl Extractor<'_> {
                 .open_means(FxHashSet::default())
         };
         let handed = reaching(Taking::HandedOn);
+        let unwrapped = if self.opt_in.task_scopes {
+            reaching(Taking::Unwrapped)
+        } else {
+            handed.clone()
+        };
         let used = if reads {
             reaching(Taking::Used)
         } else {
@@ -63,25 +69,37 @@ impl Extractor<'_> {
             let Some(site) = self.reference_site(var, at.0, span) else {
                 continue;
             };
+            // Each span handing the value on, and whether it goes only to a call making a
+            // context manager of it: the site keeps it, as one call can hand several targets on
+            // at its own span (`FastAPI(lifespan=stream, on_startup=[other])`).
             let (handed_at, read_at) = if bound {
                 (Vec::new(), vec![span])
             } else if imported || flow.bound_by_module(var) {
                 let taken = |taking| flow.taken_at(&budget, var, taking).open_means(Vec::new());
                 let handed_at = taken(Taking::HandedOn);
+                let unwrapped_at = if self.opt_in.task_scopes {
+                    taken(Taking::Unwrapped)
+                } else {
+                    handed_at.clone()
+                };
                 let mut read_at = if is_used {
                     taken(Taking::Used)
                 } else {
                     Vec::new()
                 };
                 read_at.retain(|s| !handed_at.contains(s));
+                let handed_at = (handed_at.into_iter())
+                    .map(|s| (s, !unwrapped_at.contains(&s)))
+                    .collect();
                 (handed_at, read_at)
             } else if is_handed {
-                (vec![span], Vec::new())
+                (vec![(span, !unwrapped.contains(&var))], Vec::new())
             } else {
                 (Vec::new(), vec![span])
             };
-            out.extend(handed_at.into_iter().map(|span| CallSite {
+            out.extend(handed_at.into_iter().map(|(span, into_wrapper)| CallSite {
                 span,
+                into_wrapper,
                 ..site.clone()
             }));
             out.extend(read_at.into_iter().map(|span| CallSite {
@@ -90,7 +108,31 @@ impl Extractor<'_> {
                 ..site.clone()
             }));
         }
-        if budget.spent() { Vec::new() } else { out }
+        if budget.spent() {
+            self.references_open = true;
+            return Vec::new();
+        }
+        out
+    }
+
+    /// The argument the call at `at` passes at the position of a catalog call that turns the
+    /// generator function it is handed into a context manager
+    /// (`heki_kb::EcosystemEntry::wraps_generator`: `fastapi.Depends(f)`), while `EFF119` runs.
+    fn wrapper_argument(
+        &self,
+        at: Position,
+        args: &[VarId],
+        kwargs: &[(Option<String>, VarId)],
+        star_from: Option<u8>,
+    ) -> Option<VarId> {
+        if !self.opt_in.task_scopes {
+            return None;
+        }
+        let Callee::External(symbol) = self.callees.get(&at)? else {
+            return None;
+        };
+        let slot = self.cx.catalog(symbol)?.wraps_generator.as_ref()?;
+        crate::resolver::passed_var(args, kwargs, star_from, (slot.arg, slot.param.as_deref()))
     }
 }
 
@@ -100,6 +142,9 @@ enum Usage {
     /// Handed on: an argument of a call that does more than inspect or name it ([`names_only`]),
     /// a stored attribute, item, or global (of a function), a `yield`, a `return`, or a `raise`.
     HandsOn,
+    /// Handed on to a call that turns the generator function it is handed into a context
+    /// manager (`Extractor::wrapper_argument`).
+    IntoWrapper,
     /// Bound to a name by the module body: the name is the object itself (an import, a module
     /// alias), and what a display holds is stored with it.
     BindsName,
@@ -129,6 +174,8 @@ enum Held {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Taking {
     HandedOn,
+    /// Handed on, other than to a call that turns a generator function into a context manager.
+    Unwrapped,
     /// Handed on, or read.
     Used,
 }
@@ -137,7 +184,8 @@ impl Taking {
     /// Whether a use so made takes the object of the value it uses.
     fn takes(self, usage: Usage) -> bool {
         match self {
-            Self::HandedOn => usage == Usage::HandsOn,
+            Self::HandedOn => matches!(usage, Usage::HandsOn | Usage::IntoWrapper),
+            Self::Unwrapped => usage == Usage::HandsOn,
             Self::Used => usage != Usage::BindsName,
         }
     }
@@ -146,7 +194,8 @@ impl Taking {
     /// display stores what the display holds).
     fn takes_held(self, usage: Usage) -> bool {
         match self {
-            Self::HandedOn => usage != Usage::Reads,
+            // A display handed to a wrapper is no generator function handed to it.
+            Self::HandedOn | Self::Unwrapped => usage != Usage::Reads,
             Self::Used => true,
         }
     }
@@ -196,6 +245,7 @@ impl<'a> HandedValues<'a> {
         (f, ir): (&IrFunction, &'a ModuleIr),
         names_only_at: impl Fn(Position) -> bool,
         handed_back_at: impl Fn(Position, &[VarId], Option<u8>) -> Option<VarId>,
+        wrapper_at: impl Fn(Position, &[VarId], &[(Option<String>, VarId)], Option<u8>) -> Option<VarId>,
         handed: &FxHashSet<(VarId, VarId)>,
         raised: &FxHashSet<(VarId, Span)>,
         reads: bool,
@@ -312,8 +362,14 @@ impl<'a> HandedValues<'a> {
                                 flow.add(*v, span, Usage::Reads);
                             }
                         } else {
+                            let wrapped = wrapper_at(at, args, kwargs, *star_from);
                             for v in passed.filter(|v| !handed.contains(&(*dst, **v))) {
-                                flow.add(*v, span, Usage::HandsOn);
+                                let usage = if Some(*v) == wrapped {
+                                    Usage::IntoWrapper
+                                } else {
+                                    Usage::HandsOn
+                                };
+                                flow.add(*v, span, usage);
                             }
                         }
                     }
