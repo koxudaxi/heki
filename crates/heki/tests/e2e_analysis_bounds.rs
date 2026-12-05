@@ -6363,6 +6363,54 @@ fn many_locks_held_at_once_keep_a_bit_each() {
     );
 }
 
+/// Thousands of locks a thread holds at once over thousands of writes of shared state, and a
+/// method writing it all with no lock: each write keeps the outermost
+/// `heki_effect::guarded::WRITE_LOCKS` of the named locks held there, so the facts grow with the
+/// writes, not with the writes times the locks, and each report names the outermost lock.
+#[test]
+fn writes_under_many_locks_keep_a_few_each() {
+    let n = 2_000;
+    let found = check_linear(n, |n| {
+        let mut lines = vec![
+            "import threading".to_owned(),
+            String::new(),
+            String::new(),
+            "class C:".to_owned(),
+            "    def __init__(self):".to_owned(),
+        ];
+        lines.extend((0..n).map(|i| format!("        self._l{i} = threading.Lock()")));
+        lines.extend(
+            [
+                "",
+                "    def start(self):",
+                "        threading.Thread(target=self._tick).start()",
+                "",
+                "    def _tick(self):",
+            ]
+            .map(str::to_owned),
+        );
+        lines.extend((0..n).map(|i| format!("        self._l{i}.acquire()")));
+        lines.extend((0..n).map(|i| format!("        self.a{i} += 1")));
+        lines.extend(["", "    def reset(self):"].map(str::to_owned));
+        lines.extend((0..n).map(|i| format!("        self.a{i} = 0")));
+        let p = Project::new(&format!("bounds_write_locks_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF117\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reports: Vec<&Value> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF117")
+        .collect();
+    assert_eq!(reports.len(), n);
+    assert!(
+        (reports.iter()).all(|d| d["target"].as_str().unwrap().ends_with("->self._l0")),
+        "{reports:#?}"
+    );
+}
+
 /// `n` attributes a thread writes holding a lock; a method taking the lock through a helper,
 /// writing them all with a call each in between and as many private helpers writing them too,
 /// then releasing it at the end; and a method writing them all with no lock.

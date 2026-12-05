@@ -1,7 +1,8 @@
 //! Shared state and the thread locks held where it is written (`EFF117`).
 //!
 //! A thread lock is a value typed as an instance of a catalog class flagged `sync_lock_or_tx`
-//! (`threading.Lock`, `RLock`, `Condition`, `Semaphore`). A function holds one where every path
+//! (`threading.Lock`, `RLock`, `Condition`, `Semaphore`); a `Condition` made on a lock heki names
+//! is that lock where the facts are read ([`Conditions`]). A function holds one where every path
 //! to the point took it and has not given it back ([`held::at_entry`]): by a `with` over it, by
 //! an `acquire()` (with any arguments: code that goes on after a failed timed acquisition is
 //! not told apart), or by a call of a function that returns holding it
@@ -194,11 +195,17 @@ pub fn calls_after(
         .collect()
 }
 
+/// How many of the named thread locks held at a write [`LockedWrite::locks`] keeps: the
+/// outermost ones. A lock past them counts as not held there.
+pub const WRITE_LOCKS: usize = 8;
+
 /// A write of shared state made holding a lock heki names ([`GuardFacts::locked_writes`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LockedWrite {
     pub state: StateKey,
-    pub lock: LockKey,
+    /// The named thread locks held at the write, the outermost first, at most [`WRITE_LOCKS`]
+    /// of them; never empty. Nested `with a: with b:` holds both.
+    pub locks: Vec<LockKey>,
     pub kind: WriteKind,
     #[serde(default)]
     pub written: Written,
@@ -214,9 +221,14 @@ pub struct GuardFacts {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub returns_holding: BTreeSet<LockKey>,
     /// The function's own writes of shared state made holding a named thread lock, each with
-    /// the outermost such lock.
+    /// the named locks held there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_writes: Vec<LockedWrite>,
+    /// The locks the function binds to a `threading.Condition` made on a named thread lock
+    /// ([`condition_bindings`]), each with that lock, or `None` where it also binds the name to
+    /// something else. Taking such a condition takes its lock ([`Conditions::lock_of`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub conditions: BTreeMap<LockKey, Option<LockKey>>,
     /// The state every return of the function tests for a live thread: a live thread there
     /// makes every value it returns true (`return self._t is not None and self._t.is_alive()`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,6 +245,7 @@ impl GuardFacts {
             && self.locked_writes.is_empty()
             && self.returns_alive.is_none()
             && self.self_stores.is_empty()
+            && self.conditions.is_empty()
     }
 
     /// Copy with every source location zeroed (Early Cutoff).
@@ -527,6 +540,185 @@ fn lock_key(
         Some(StateKey::Attr { attr, .. }) => LockKey::SelfAttr(attr),
         Some(StateKey::Global(fqn)) => LockKey::Global(fqn),
         None => LockKey::Unnamed,
+    }
+}
+
+/// [`GuardFacts::conditions`] of the function of `shape`: each attribute of the instance a
+/// method runs on, and each global, it binds to `threading.Condition(lock)` of a thread lock it
+/// names (`self._cond = threading.Condition(self._lock)`), with that lock's key, or `None` where
+/// it binds the same name to anything else too. A module body's other bindings of globals and a
+/// method's other bindings through `self` are not kept: the global is no condition of the
+/// module's, and [`GuardFacts::self_stores`] holds the attribute. A global another function
+/// binds after `global name` is kept with what it binds.
+pub fn condition_bindings(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+) -> BTreeMap<LockKey, Option<LockKey>> {
+    let f = shape.f;
+    let mut found: BTreeMap<LockKey, Vec<Option<LockKey>>> = BTreeMap::new();
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        let (target, value) = match &inst.kind {
+            InstKind::AttrStore { obj, attr, value } => {
+                match attr_state(tcx, shape, types, *obj, attr) {
+                    Some(StateKey::Attr { .. }) => (LockKey::SelfAttr(attr.clone()), *value),
+                    _ => continue,
+                }
+            }
+            InstKind::StoreGlobal { name, value } => {
+                (LockKey::Global(tcx.global_fqn(name)), *value)
+            }
+            _ => continue,
+        };
+        let lock = condition_lock(tcx, shape, types, value);
+        found.entry(target).or_default().push(lock);
+    }
+    (found.into_iter())
+        .filter(|(target, locks)| {
+            let other_global = matches!(target, LockKey::Global(_)) && !f.is_module_body;
+            other_global || locks.iter().any(Option::is_some)
+        })
+        .map(|(target, locks)| {
+            let first = locks[0].clone();
+            let lock = first.filter(|l| locks.iter().all(|x| x.as_ref() == Some(l)));
+            (target, lock)
+        })
+        .collect()
+}
+
+/// The named thread lock `var` holds a `threading.Condition` made on: the value of
+/// `threading.Condition(lock)` with `lock` a thread lock [`lock_key`] names.
+fn condition_lock(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    var: VarId,
+) -> Option<LockKey> {
+    let made = shape.inst(shape.copy_root(var))?;
+    let (_, _, args) =
+        crate::resolver::plain_call(&made.kind, &["threading.Condition"], |v| types.get(&v))?;
+    let [lock] = *args else {
+        return None;
+    };
+    if !is_thread_lock(tcx, types, lock) {
+        return None;
+    }
+    match lock_key(tcx, shape, types, lock) {
+        LockKey::Unnamed if shape.f.is_module_body => {
+            body_global(shape, lock).map(|name| LockKey::Global(tcx.global_fqn(name)))
+        }
+        LockKey::Unnamed => None,
+        key => Some(key),
+    }
+}
+
+/// The global a module body binds once to the object `var` holds: the body reads a global it
+/// has bound as the value it stored (`_COND = threading.Condition(_LOCK)` hands the
+/// `threading.Lock()` the body bound to `_LOCK`).
+fn body_global<'f>(shape: &FnShape<'f>, var: VarId) -> Option<&'f str> {
+    let root = shape.copy_root(var);
+    let stores = || {
+        (shape.f.blocks.iter().flat_map(|b| &b.insts)).filter_map(|i| match &i.kind {
+            InstKind::StoreGlobal { name, value } => Some((name.as_str(), *value)),
+            _ => None,
+        })
+    };
+    let (name, _) = stores().find(|(_, value)| shape.copy_root(*value) == root)?;
+    (stores().filter(|(n, _)| *n == name).count() == 1).then_some(name)
+}
+
+/// The conditions of the project's classes and modules ([`GuardFacts::conditions`], joined by
+/// [`Self::of`]): a lock that is a `threading.Condition` made on another names that lock.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Conditions {
+    /// By the class (fully qualified) whose methods bind the attribute through `self`, then the
+    /// attribute: the lock every such binding makes the condition on, or `None` where a binding
+    /// is anything else or another lock, also for a class binding such an attribute only
+    /// otherwise.
+    attrs: BTreeMap<(String, String), Option<LockKey>>,
+    /// By the global's fqn, likewise for the functions binding it.
+    globals: BTreeMap<String, Option<LockKey>>,
+}
+
+impl Conditions {
+    /// The conditions of the project's functions: a method's bindings count for the class it is
+    /// defined in, and any binding through `self` of the attribute in a method of that class that
+    /// is no such condition ([`GuardFacts::self_stores`]) leaves the attribute its own lock.
+    pub fn of(index: &crate::ProjectIndex) -> Self {
+        let mut out = Self::default();
+        let functions = || index.files.values().flat_map(|f| &f.functions);
+        for (key, facts) in functions().filter_map(|(k, s)| Some((k, s.guarded.as_ref()?))) {
+            // A binding through `self` is made in a method: its class is never empty.
+            let class = defining_class(key).unwrap_or_default();
+            for (target, lock) in &facts.conditions {
+                match target {
+                    LockKey::SelfAttr(attr) => {
+                        join_lock(out.attrs.entry((class.clone(), attr.clone())), lock);
+                    }
+                    _ => join_lock(out.globals.entry(target.name().unwrap_or_default()), lock),
+                }
+            }
+        }
+        if out.attrs.is_empty() {
+            return out;
+        }
+        let names: BTreeSet<String> = out.attrs.keys().map(|(_, a)| a.clone()).collect();
+        // A class binding one of those attributes otherwise: the attribute is its own lock there,
+        // in the class and in its subclasses.
+        for (key, facts) in functions().filter_map(|(k, s)| Some((k, s.guarded.as_ref()?))) {
+            let class = defining_class(key).unwrap_or_default();
+            for attr in (facts.self_stores.keys()).filter(|a| names.contains(*a)) {
+                if !facts
+                    .conditions
+                    .contains_key(&LockKey::SelfAttr(attr.clone()))
+                {
+                    out.attrs.insert((class.clone(), attr.clone()), None);
+                }
+            }
+        }
+        out
+    }
+
+    /// The lock `key` takes, in the names of a method of `class` (fully qualified, `None` outside
+    /// a class): the lock of a condition the class, or the first class along its MRO binding the
+    /// attribute, or the global's module, makes on one; else `key` itself.
+    pub fn lock_of(
+        &self,
+        decls: &crate::ProjectDecls,
+        class: Option<&str>,
+        key: &LockKey,
+    ) -> LockKey {
+        let found = match key {
+            LockKey::SelfAttr(attr) => class.and_then(|class| {
+                (decls.mro_of(class).into_iter()).find_map(|c| self.attrs.get(&(c, attr.clone())))
+            }),
+            _ => key.name().and_then(|fqn| self.globals.get(&fqn)),
+        };
+        found.cloned().flatten().unwrap_or_else(|| key.clone())
+    }
+}
+
+/// The class (fully qualified) a function defined in a class body is defined in: the qualified
+/// name without its last part, in the function's module. `None` for a function of the module.
+pub fn defining_class(key: &FuncKey) -> Option<String> {
+    (key.qualname.rsplit_once('.')).map(|(c, _)| format!("{}.{c}", key.module))
+}
+
+/// Join one more binding's lock into what the bindings of one name found so far make it.
+fn join_lock(
+    entry: std::collections::btree_map::Entry<'_, impl Ord, Option<LockKey>>,
+    lock: &Option<LockKey>,
+) {
+    use std::collections::btree_map::Entry;
+    match entry {
+        Entry::Vacant(v) => {
+            v.insert(lock.clone());
+        }
+        Entry::Occupied(mut o) => {
+            if o.get() != lock {
+                o.insert(None);
+            }
+        }
     }
 }
 

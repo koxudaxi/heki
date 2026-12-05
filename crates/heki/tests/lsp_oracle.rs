@@ -9730,6 +9730,17 @@ fn steps_eff117() -> Vec<Step> {
         "        self._tick()\n",
     );
     let coroutine = LOCKED_BASE.replace("    def _tick(self):", "    async def _tick(self):");
+    let on_condition = LOCKED_BASE
+        .replace(
+            "        self._lock = threading.Lock()\n",
+            "        self._lock = threading.Lock()\n        self._cond = threading.Condition(self._lock)\n",
+        )
+        .replace(
+            "        with self._lock:\n            self.count += 1\n",
+            "        with self._cond:\n            self.count += 1\n",
+        );
+    let own_condition =
+        on_condition.replace("threading.Condition(self._lock)", "threading.Condition()");
     let starting_use = format!(
         "import threading\n\n{}        threading.Thread(target=self._tick).start()\n",
         LOCKED_USE
@@ -9813,6 +9824,26 @@ fn steps_eff117() -> Vec<Step> {
         Step::new(
             "the subclass writes without the lock again",
             vec![save("pkg/locked_use.py", LOCKED_USE)],
+        )
+        .present(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the thread's writer holds a condition made on the lock: the report names the lock",
+            vec![save("pkg/locked_base.py", &on_condition)],
+        )
+        .present(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the condition gets a lock of its own: the report names the condition",
+            vec![save("pkg/locked_base.py", &own_condition)],
+        )
+        .present(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the condition is made on the lock again",
+            vec![save("pkg/locked_base.py", &on_condition)],
+        )
+        .present(&[("pkg/locked_use.py", "EFF117")]),
+        Step::new(
+            "the thread's writer holds the lock again",
+            vec![save("pkg/locked_base.py", LOCKED_BASE)],
         )
         .present(&[("pkg/locked_use.py", "EFF117")]),
         Step::new(
