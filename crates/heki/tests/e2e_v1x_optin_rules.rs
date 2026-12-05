@@ -1515,7 +1515,8 @@ fn rule_command_prints_the_documentation() {
     for code in ["MUT106", "EFF106", "EFF107"] {
         assert!(
             all.lines()
-                .any(|l| l.starts_with(code) && l.contains("[heuristic opt-in   fix=false]")),
+                .map(|l| l.split_whitespace().collect::<Vec<_>>())
+                .any(|w| w[0] == code && w[2..=5] == ["heuristic", "error", "opt-in", "no"]),
             "{all}"
         );
     }

@@ -121,9 +121,11 @@ pub(crate) fn install(args: &SkillInstallArgs) -> Result<ExitCode> {
             "make the directory writable, or install the skill with the other `--scope`",
         )
     })?;
+    let styles = crate::color::stderr_styles(args.color.color);
     eprintln!(
-        "Installed the heki Agent Skill (experimental) at {}",
-        heki_diagnostics::path_text(&shown)
+        "{} the heki Agent Skill (experimental) at {}",
+        styles.heading("Installed"),
+        styles.path_text(heki_diagnostics::path_text(&shown))
     );
     Ok(ExitCode::SUCCESS)
 }

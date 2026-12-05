@@ -1,6 +1,8 @@
 //! `heki version`: the version of this heki and, with `--changelog`, what this release changed,
 //! read from the `CHANGELOG.md` the binary was built with.
 
+use crate::ColorChoice;
+use crate::color::stdout_styles;
 use anyhow::Result;
 use std::process::ExitCode;
 
@@ -25,10 +27,12 @@ fn changelog_text(changelog: &str, version: &str) -> String {
     )
 }
 
-pub(crate) fn run(changelog: bool) -> Result<ExitCode> {
-    println!("heki {}", heki_env::VERSION);
+pub(crate) fn run(changelog: bool, color: ColorChoice) -> Result<ExitCode> {
+    let styles = stdout_styles(color);
+    println!("{} {}", styles.heading("heki"), heki_env::VERSION);
     if changelog {
-        println!("\n{}", changelog_text(CHANGELOG, heki_env::VERSION));
+        let text = changelog_text(CHANGELOG, heki_env::VERSION);
+        println!("\n{}", styles.markdown(&text));
     }
     Ok(ExitCode::SUCCESS)
 }

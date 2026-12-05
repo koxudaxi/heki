@@ -179,6 +179,7 @@ impl Stylesheet {
         let style = match cell {
             Cell::Plain | Cell::Count => Style::new(),
             Cell::RuleCode => self.rule_code,
+            Cell::Severity(severity) => self.severity(severity),
             Cell::Dim => self.dim,
             Cell::Heading => self.heading,
             Cell::Location => {
@@ -197,6 +198,60 @@ impl Stylesheet {
             }
         };
         paint(style, text).to_string()
+    }
+
+    /// `text` with each span between backticks (`` `heki check` ``, `` `--force` ``) in the style of
+    /// [`Stylesheet::command`], the backticks kept: a line that names what to run or pass.
+    pub fn code_spans(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut parts = text.split('`');
+        out.push_str(parts.next().unwrap_or_default());
+        let mut parts = parts.peekable();
+        while let Some(code) = parts.next() {
+            match parts.next() {
+                Some(rest) => {
+                    out.push_str(&paint(self.help, format_args!("`{code}`")).to_string());
+                    out.push_str(rest);
+                }
+                // An unpaired backtick and the text after it stay as they are.
+                None => {
+                    out.push('`');
+                    out.push_str(code);
+                }
+            }
+        }
+        out
+    }
+
+    /// A Markdown text (a rule's page, a section of the changelog) with each heading line in
+    /// the style of [`Stylesheet::heading`]; a line in a fenced code block is no heading.
+    pub fn markdown(&self, text: &str) -> String {
+        let mut fenced = false;
+        let lines = text.split_inclusive('\n').map(|line| {
+            if line.starts_with("```") {
+                fenced = !fenced;
+            }
+            if fenced || !line.starts_with('#') {
+                return line.to_owned();
+            }
+            let body = line.trim_end_matches('\n');
+            format!("{}{}", paint(self.heading, body), &line[body.len()..])
+        });
+        lines.collect()
+    }
+
+    /// The styles `--help` takes from this stylesheet: its section titles as a heading, the
+    /// commands and options as a command to run, the placeholders in the cyan of a location's
+    /// `:`, an error and a rejected value in the colors of the severities, a link dimmed.
+    pub const fn help_palette(&self) -> HelpPalette {
+        HelpPalette {
+            header: self.heading,
+            literal: self.help,
+            placeholder: self.separator,
+            link: self.dim,
+            error: self.error,
+            invalid: self.warning,
+        }
     }
 
     /// `path` as a report's location writes it.
@@ -228,15 +283,35 @@ impl Stylesheet {
     }
 }
 
+/// The styles of the parts of `--help` (`Stylesheet::help_palette`), which the command line
+/// parser takes.
+#[derive(Debug, Clone, Copy)]
+pub struct HelpPalette {
+    /// The section titles (`Usage:`, `Options:`) and the usage line.
+    pub header: Style,
+    /// A command, an option, a value that is valid.
+    pub literal: Style,
+    /// A placeholder (`<PATHS>`, `WHEN`).
+    pub placeholder: Style,
+    /// The page of the documentation a help names.
+    pub link: Style,
+    /// The `error:` of a wrong command line.
+    pub error: Style,
+    /// The value a wrong command line gives.
+    pub invalid: Style,
+}
+
 /// The kind of a cell of [`Stylesheet::rows`], which decides its style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cell {
     Plain,
+    /// The title of a column, in the first row.
+    Heading,
     RuleCode,
+    /// A severity word, in the color of a report's severity.
+    Severity(Severity),
     /// A command or a page beside the cell a row is about.
     Dim,
-    /// The title of a column.
-    Heading,
     /// A number, right-aligned.
     Count,
     /// `path:line:column` (or `path:line`) as a report's location writes it, without the last

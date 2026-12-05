@@ -300,24 +300,28 @@ pub(crate) const SKILL_INSTALL: LongHelp = LongHelp {
 };
 
 impl LongHelp {
+    /// The text, in the styles `--help` gives its own sections and options: the parser writes
+    /// it without the escape codes when the help is not colored (a pipe, `NO_COLOR`).
     pub(crate) fn render(&self) -> String {
-        let mut out = String::from("Documentation:\n");
+        let palette = heki_diagnostics::Stylesheet::styled().help_palette();
+        let (h, l, d) = (palette.header, palette.literal, palette.link);
+        let mut out = format!("{h}Documentation:{h:#}\n");
         let reference = self.reference.map(|d| ("This command", d));
         for (name, docs) in reference.iter().chain(LINKS) {
-            let _ = writeln!(out, "  {name:<16} {}", docs.url());
+            let _ = writeln!(out, "  {name:<16} {d}{}{d:#}", docs.url());
         }
-        out.push_str("\nExit codes:\n");
+        let _ = writeln!(out, "\n{h}Exit codes:{h:#}");
         for (code, meaning) in self.exit_codes {
-            let _ = writeln!(out, "  {code}  {meaning}");
+            let _ = writeln!(out, "  {l}{code}{l:#}  {meaning}");
         }
-        out.push_str("\nExamples:\n");
+        let _ = writeln!(out, "\n{h}Examples:{h:#}");
         for (command, what) in self.examples {
-            let _ = writeln!(out, "  {command}\n      {what}");
+            let _ = writeln!(out, "  {l}{command}{l:#}\n      {what}");
         }
         if !self.machine_output.is_empty() {
-            out.push_str("\nOutput for programs:\n");
+            let _ = writeln!(out, "\n{h}Output for programs:{h:#}");
             for (command, what) in self.machine_output {
-                let _ = writeln!(out, "  {command}\n      {what}");
+                let _ = writeln!(out, "  {l}{command}{l:#}\n      {what}");
             }
         }
         out.trim_end().to_owned()

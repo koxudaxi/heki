@@ -1,7 +1,7 @@
 //! When heki colors its text output: `--color` (`heki check`, `heki recommend`, and the other
-//! commands that print text for a person) as Ruff decides
-//! it, for stdout and for the summary heki writes to stderr, and how the summary is laid out. The
-//! styles themselves are [`Stylesheet`]'s, one set for every command (docs/development.md, Text
+//! commands that print text for a person) as Ruff decides it, for stdout and for the summary heki
+//! writes to stderr, how the summary is laid out, and the styles of `--help`. The styles themselves
+//! are [`Stylesheet`]'s, one set for every command (docs/development.md, Text
 //! output).
 
 use crate::ColorChoice;
@@ -42,6 +42,21 @@ fn styles(choice: ColorChoice, terminal: bool) -> Stylesheet {
     // although it cannot be switched on.
     let _ = anstyle_query::windows::enable_ansi_colors();
     Stylesheet::styled()
+}
+
+/// The styles of `--help` and of a wrong command line, from the stylesheet (cargo and uv
+/// color their help in the same way). The parser colors them as `--color auto` decides, from
+/// stdout for the help and stderr for an error, so a pipe and `NO_COLOR` get the text alone.
+pub(crate) const fn help_styles() -> clap::builder::Styles {
+    let palette = Stylesheet::styled().help_palette();
+    clap::builder::Styles::styled()
+        .header(palette.header)
+        .usage(palette.header)
+        .literal(palette.literal)
+        .placeholder(palette.placeholder)
+        .error(palette.error)
+        .valid(palette.literal)
+        .invalid(palette.invalid)
 }
 
 /// One part of the summary of a text run, after a blank line: nothing when it has no line.

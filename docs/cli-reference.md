@@ -320,6 +320,12 @@ Options:
           [default: text]
           [possible values: text, json]
 
+      --color <WHEN>
+          When to color the text, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -744,6 +750,12 @@ Options:
       --force
           Replace a heki configuration (`heki.toml`, `.heki.toml`, the `[tool.heki]` table), a baseline, a skill, or a heki section that is there already
 
+      --color <WHEN>
+          When to color the summary and the diffs of `--dry-run`, as `heki check --color` decides it: `auto` colors each stream on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -867,6 +879,7 @@ Usage: heki clean [OPTIONS]
 Options:
       --config <CONFIG>        Explicit configuration file whose `cache-dir` names the folder: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
       --cache-dir <CACHE_DIR>  The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the project root) [env: HEKI_CACHE_DIR=]
+      --color <WHEN>           When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored [default: auto] [possible values: auto, always, never]
   -h, --help                   Print help
 ```
 
@@ -891,6 +904,12 @@ Options:
 
       --overwrite
           Replace the skill already installed there
+
+      --color <WHEN>
+          When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -928,6 +947,12 @@ Usage: heki version [OPTIONS]
 Options:
       --changelog
           Also print this release's section of the changelog, the one the binary was built with, without a network
+
+      --color <WHEN>
+          When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
   -h, --help
           Print help (see a summary with '-h')

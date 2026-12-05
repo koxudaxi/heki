@@ -367,6 +367,16 @@ fn the_installer_writes_the_repository_skill_where_the_agent_reads_it() {
         format!("Installed the heki Agent Skill (experimental) at {shown}\n")
     );
     assert_eq!(tree(&installed), source);
+    // `--color always`: the verb and the path in bold.
+    let (code, _, colored) = p.heki(&["skill", "install", "--agent", "codex", "--color", "always"]);
+    assert_eq!(code, 0, "{colored}");
+    let (bold, reset) = (common::esc::BOLD, common::esc::RESET);
+    assert_eq!(
+        colored,
+        format!(
+            "{bold}Installed{reset} the heki Agent Skill (experimental) at {bold}.agents/skills/heki{reset}\n"
+        )
+    );
 
     let (code, _, stderr) = p.heki(&["skill", "install", "--agent", "claude-code"]);
     assert_eq!(code, 2);

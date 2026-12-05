@@ -615,9 +615,10 @@ project may take tens of times more per byte than the rest.
 ## Text output
 
 Everything heki prints for a person, the `full` and `concise` output of `heki check`, its
-summary on stderr, the report of `heki recommend`, and the text output of `heki inspect`, `heki
-assumptions`, `heki baseline`, `heki snapshot --write`, and `heki library-types show`, takes
-its styles from one stylesheet,
+summary on stderr, the report of `heki recommend`, the text output of `heki inspect`, `heki
+assumptions`, `heki baseline`, `heki snapshot --write`, and `heki library-types show`, the output
+of `heki rule`, `heki init`, `heki clean`, `heki skill install` and `heki version`, and `--help`,
+takes its styles from one stylesheet,
 `Stylesheet` in `crates/heki_diagnostics/src/style.rs`. A command holds no color of its own: it
 calls the stylesheet's parts. `crates/heki/src/color.rs` decides once per stream whether to color
 (`--color`, `NO_COLOR`, `FORCE_COLOR`, a terminal), so a pipe, a file, and every format read by
@@ -630,9 +631,14 @@ programs (JSON, GitHub, SARIF, a `--diff` patch) hold no escape codes.
 | A summary line | one line in bold, the error and warning counts in the colors of their severity | `heading`, `severity_counts` |
 | The parts of a summary | a blank line between parts, nothing for a part without a line | `print_part` (`color.rs`) |
 | Rows | aligned columns two spaces apart, the code first, no column no row fills | `rows`, `Cell` |
-| A table | a title row in bold, the counts right-aligned (`heki baseline summary`) | `Cell::Heading`, `Cell::Count` |
+| A table | rows whose first row holds the column titles in bold, the counts right-aligned (`heki rule --all`, `heki baseline summary`) | `rows`, `Cell::Heading`, `Cell::Count` |
 | A location in rows | as a report writes it, without the last `:` (`heki assumptions`, the reports of `heki inspect`) | `Cell::Location` |
 | A section of one line | its title in bold and its value on the line, sections of one line in a row aligned as one block (`heki inspect`) | `heading` |
+| A severity in a row | the color of the severity in a report | `Cell::Severity` |
+| A line that names what to run or pass | each span between backticks in the bright cyan of a report's `help`, the backticks kept | `code_spans` |
+| A Markdown text (a rule's page, the changelog) | its heading lines in bold, none in a fenced code block | `markdown` |
+| A file written, a skill installed | the verb (`Created`, `Would update`) in bold, the path in bold | `heading`, `path_text` |
+| `--help` and a wrong command line | the section titles in bold, commands, options and examples in bright cyan, placeholders in cyan, pages dimmed (as cargo and uv) | `help_palette`, `help_styles` (`color.rs`) |
 | A rule code | red and bold, as in a report | `rule_code` |
 | A path, a line | the path in bold, the `:` in cyan | `path_text`, `path_line`, `location` |
 | A command to run next | the bright cyan of a report's `help` | `command` |
@@ -640,7 +646,11 @@ programs (JSON, GitHub, SARIF, a `--diff` patch) hold no escape codes.
 | What a reader may skip: a note, the command and page beside a code | dimmed | `dim` |
 
 - Color adds nothing the text does not say: the uncolored text is complete, and the tests pin
-  it. One end-to-end test of each command pins its `--color always` output.
+  it. One end-to-end test of each command pins its `--color always` output. A command that
+  prints styled text has `--color` (`ColorArgs` when it has no format for programs).
+- `--help` has no `--color`: the parser colors it from the terminal, `NO_COLOR` and
+  `CLICOLOR_FORCE`, and writes the text alone into a pipe, which is how `scripts/build_docs.py`
+  reads it for the CLI reference.
 - A new kind of part gets a style and a method in `Stylesheet`, which every command printing
   such a part calls. A command never names a color.
 - The layout follows common practice: a blank line before the summary and a count of errors and

@@ -449,7 +449,8 @@ pub(crate) fn clean(args: &CleanArgs) -> Result<ExitCode> {
     };
     let (root, _, cfg) = options.settings()?;
     let link = Cache::root_of(&args.dir, &root, &cfg);
-    let shown = |path: &Path| crate::check::shown_text(path);
+    let styles = crate::color::stderr_styles(args.color.color);
+    let shown = |path: &Path| styles.path_text(crate::check::shown_text(path)).to_string();
     if !link.is_dir() {
         return Ok(ExitCode::SUCCESS);
     }
@@ -498,7 +499,11 @@ pub(crate) fn clean(args: &CleanArgs) -> Result<ExitCode> {
     }
     kept.sort();
     for path in kept {
-        eprintln!("Kept {}: heki did not write it", shown(&path));
+        eprintln!(
+            "Kept {}{}",
+            shown(&path),
+            styles.dim(": heki did not write it")
+        );
     }
     Ok(ExitCode::SUCCESS)
 }
