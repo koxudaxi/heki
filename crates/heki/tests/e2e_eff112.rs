@@ -2070,6 +2070,112 @@ fn sorted_in_place_single_elements_and_keyed_reads_are_not_reported() {
     }
 }
 
+const RAISED: &str = r#"import warnings
+
+
+class Error(Exception):
+    """The project's error; the command line prints its message."""
+
+
+class SubError(Error):
+    pass
+
+
+class Shown(Exception):
+    def __str__(self) -> str:
+        return "shown"
+
+
+def _listed(names: set[str]) -> str:
+    return ", ".join(names)
+
+
+def builtin_sink(names: list[str]) -> None:
+    raise ValueError("unknown: " + _listed(set(names)))
+
+
+def project_sink(names: list[str]) -> None:
+    raise Error("unknown: " + _listed(set(names)))
+
+
+def derived_sink(names: list[str]) -> None:
+    raise SubError("unknown: " + _listed(set(names)))
+
+
+def shown_sink(names: list[str]) -> None:
+    raise Shown("unknown: " + _listed(set(names)))
+
+
+def warning_sink(names: list[str]) -> None:
+    warnings.warn("unknown: " + _listed(set(names)), stacklevel=2)
+
+
+def fine(names: list[str]) -> None:
+    raise Error("unknown: " + ", ".join(sorted(set(names))))
+"#;
+
+/// The message of a raised exception of a project class whose bases reach a builtin exception
+/// is an output as `ValueError`'s is, unless the class defines `__str__`; a warning's text is
+/// one under `set-order-output-warnings`, which takes a boolean only.
+#[test]
+fn project_exceptions_and_warnings_under_the_setting_are_outputs() {
+    let p = Project::new("eff112_raised");
+    p.write("pkg/__init__.py", "").write("pkg/order.py", RAISED);
+    let without = vec![
+        d(
+            "pkg/order.py",
+            22,
+            "builtin_sink",
+            "_listed:18->builtins.ValueError",
+        ),
+        d("pkg/order.py", 26, "project_sink", "_listed:18->pkg.order.Error"),
+        d(
+            "pkg/order.py",
+            30,
+            "derived_sink",
+            "_listed:18->pkg.order.SubError",
+        ),
+    ];
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(found(&diags), without, "{version}");
+    }
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    let raised = diags
+        .iter()
+        .find(|d| d["rule_code"] == "EFF112" && d["line"] == 26)
+        .expect("the project exception's message is reported");
+    assert!(
+        raised["message"]
+            .as_str()
+            .unwrap()
+            .contains("reaches the message of a raised `Error` (line 26)")
+    );
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nset-order-output-warnings = true\n",
+    );
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    let mut with = without.clone();
+    with.push(d(
+        "pkg/order.py",
+        38,
+        "warning_sink",
+        "_listed:18->warnings.warn",
+    ));
+    assert_eq!(found(&diags), with);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nset-order-output-warnings = \"yes\"\n",
+    );
+    let (code, stdout, stderr) = p.check(&["--extend-select", "EFF112"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stderr.contains("set-order-output-warnings"), "{stderr}");
+}
+
 #[test]
 fn a_report_names_where_the_order_is_taken_and_the_calls_to_the_output() {
     let p = project("eff112_messages");

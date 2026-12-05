@@ -1666,6 +1666,17 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         out: &mut Vec<Step>,
     ) {
         let span = self.inst_at(at).span;
+        // The message of an exception of a project class reaching a builtin exception, which
+        // keeps the message as `ValueError` does.
+        if kind == Kind::Ordered
+            && args.contains(&v)
+            && let Some(class) = self.raised_project_exception(dst)
+        {
+            out.push(Step::End(OrderEnd::Output {
+                span,
+                symbol: class.clone(),
+            }));
+        }
         if let Some(call) = self.calls.get(&at) {
             for (callee, params) in call.candidates {
                 let bound = params
@@ -1701,6 +1712,20 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     out.push(Step::To(dst, kind));
                     return;
                 }
+                // The text of a warning (the rule counts it only under a setting).
+                let message = kwargs
+                    .iter()
+                    .any(|(name, x)| name.as_deref() == Some("message") && *x == v);
+                if symbol == "warnings.warn"
+                    && kind == Kind::Ordered
+                    && (args.first() == Some(&v) || message)
+                {
+                    out.push(Step::End(OrderEnd::Output {
+                        span,
+                        symbol: symbol.clone(),
+                    }));
+                    return;
+                }
                 if let Some(output) = self.written_output(span, (dst, args, kwargs), symbol, v) {
                     // One element at a time writes the set's order only where the writes add
                     // up: a stream. A picked element is written as the whole value is, but a
@@ -1729,6 +1754,21 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             _ if kind != Kind::Ordered => out.push(Step::To(dst, kind)),
             _ => {}
         }
+    }
+
+    /// The project class of the exception the call defining `dst` makes, when the class's
+    /// bases reach a builtin exception and no project class on the way defines `__str__`: its
+    /// message is shown as a builtin exception's is.
+    fn raised_project_exception(&self, dst: VarId) -> Option<&'c String> {
+        let Some(Val::Inst(class, _)) = self.types.get(&dst) else {
+            return None;
+        };
+        let project = self.cx.project;
+        let raised = project.is_project_class(class)
+            && (project.mro_of(class).iter())
+                .any(|c| is_builtin_exception(c) || c == "builtins.BaseException")
+            && project.mro_definition(class, "__str__", false).is_none();
+        raised.then_some(class)
     }
 
     /// The output end of the call at `at` to `symbol` when it writes `v` in order: a catalog
@@ -1787,6 +1827,11 @@ pub fn appends(symbol: &str) -> bool {
     matches!(symbol, "builtins.print" | "pprint.pprint" | "pprint.pp")
         || symbol.ends_with(".write")
         || symbol.ends_with(".writelines")
+}
+
+/// Whether an output chain ends at `warnings.warn`, an output only under the rule's setting.
+pub fn warns(chain: &SharedChain) -> bool {
+    chain.last().is_some_and(|o| o.callee == "warnings.warn")
 }
 
 /// `a op b` read as `b op' a`.
@@ -2144,10 +2189,12 @@ pub(crate) fn propagate<'i>(
             let Some(chain) = resolver.output_chain(function, path, end) else {
                 continue;
             };
+            // A warning counts only under a setting: any other output is kept first.
+            let rank = |c: &SharedChain| (warns(c), c.len());
             for i in (0..64u8).filter(|i| carries.params & (1u64 << i) != 0) {
                 if writes_params
                     .get(&i)
-                    .is_none_or(|kept| chain.len() < kept.len())
+                    .is_none_or(|kept| rank(&chain) < rank(kept))
                 {
                     writes_params.insert(i, chain.clone());
                 }
