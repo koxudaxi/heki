@@ -1803,20 +1803,23 @@ impl Resolver<'_> {
         let mut inlined_comp_only_reads = Vec::new();
         for name in &sc.raw_reads {
             let comp_only = sc.in_comp_reads.contains(name) && !sc.non_comp_reads.contains(name);
-            // CPython 3.12+ PEP 709: class-body comprehension reads of class-bound names
-            // (not bound by the comprehension itself) do not resolve to the class scope.
-            let skip_self_class = sc.kind == ScopeKind::Class
+            // CPython 3.12+ PEP 709: a class-body comprehension does not see the class's own
+            // names or declarations, so a name read only there (and not bound by the
+            // comprehension itself) resolves past the class. A name the class body also reads
+            // outside a comprehension keeps the class's resolution, as CPython's symbol table
+            // shows it.
+            let past_class = comp_only
+                && sc.kind == ScopeKind::Class
                 && sc.class_comp_reads.contains(name)
                 && !sc.class_comp_bindings.contains(name);
-            if skip_self_class && sc.bound_names.contains(name) {
-                continue;
-            }
             let res = if comp_locals.contains(name) {
                 if sc.kind == ScopeKind::Module {
                     NameResolution::Global
                 } else {
                     NameResolution::Local
                 }
+            } else if past_class {
+                self.resolve_enclosing(sc, name)
             } else {
                 self.resolve(sc.id, name)
             };
@@ -1844,8 +1847,13 @@ impl Resolver<'_> {
         if sc.bound_names.contains(name) {
             return NameResolution::Local;
         }
+        self.resolve_enclosing(sc, name)
+    }
 
-        // Walk enclosing scopes (Python LEGB rule: skip Class scopes!).
+    /// The resolution of `name` read in a scope nested in `sc` that does not bind or declare
+    /// it: the enclosing function-like scopes, class bodies skipped (Python LEGB rule), then
+    /// the module.
+    fn resolve_enclosing(&self, sc: &ScopeBuilder, name: &str) -> NameResolution {
         let mut child = sc;
         while let Some(pid) = child.parent {
             let p = self.scope(pid);

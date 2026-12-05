@@ -754,9 +754,11 @@ fn semantic_comprehension_scopes_follow_pep709() {
     assert!(bindings(module_gen).contains("seen"));
     assert_eq!(declared(module_gen, "global_decls"), ["seen"]);
 
-    // Class-body comprehensions cannot read class-level names (CPython 3.12 symtable).
+    // Class-body comprehensions cannot read class-level names: `size`, read only in one,
+    // resolves past the class (the tour's star import may bind it), as a comprehension-only read.
     let forms = scope(&m312, &["class ClassForms"]);
-    assert!(!reads(forms).contains_key("size"));
+    assert_eq!(reads(forms)["size"], "global");
+    assert!(strs(&forms["inlined_comp_only_reads"]).contains(&"size"));
     assert_eq!(reads(forms)["n"], "local");
     assert!(bindings(forms).is_superset(&BTreeSet::from(["n", "_", "names", "squares"])));
 }

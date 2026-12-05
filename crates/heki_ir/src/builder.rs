@@ -1195,30 +1195,18 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         }
         let name = self.scope_name(raw_name);
         let raw_name = name.as_ref();
+        if self.in_class_comprehension() {
+            return if self.outer_locals.contains(raw_name) {
+                self.load_deref(raw_name, span)
+            } else {
+                self.load_global(raw_name, span)
+            };
+        }
         if self.scope.globals.contains(raw_name) {
-            let dst = self.fresh_var(Some(raw_name.to_string()));
-            let is_lazy = self.module.lazy_import_names.contains(raw_name);
-            self.emit(
-                InstKind::LoadGlobal {
-                    dst,
-                    name: raw_name.to_string(),
-                    is_lazy_import: is_lazy,
-                },
-                span,
-            );
-            return dst;
+            return self.load_global(raw_name, span);
         }
         if self.scope.nonlocals.contains(raw_name) {
-            self.free_reads.insert(raw_name.to_string());
-            let dst = self.fresh_var(Some(raw_name.to_string()));
-            self.emit(
-                InstKind::LoadDeref {
-                    dst,
-                    name: raw_name.to_string(),
-                },
-                span,
-            );
-            return dst;
+            return self.load_deref(raw_name, span);
         }
         if self.is_true_local(raw_name) {
             // A module-level read of a lazily imported name (PEP 810) may import the module
@@ -1238,23 +1226,40 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             return self.read_local_ssa(raw_name, self.cur_bb, span);
         }
         if self.outer_locals.contains(raw_name) {
-            self.free_reads.insert(raw_name.to_string());
-            let dst = self.fresh_var(Some(raw_name.to_string()));
-            self.emit(
-                InstKind::LoadDeref {
-                    dst,
-                    name: raw_name.to_string(),
-                },
-                span,
-            );
-            return dst;
+            return self.load_deref(raw_name, span);
         }
-        let dst = self.fresh_var(Some(raw_name.to_string()));
-        let is_lazy = self.module.lazy_import_names.contains(raw_name);
+        self.load_global(raw_name, span)
+    }
+
+    /// Whether this class body is lowering one of its inlined comprehensions past the first
+    /// iterable: PEP 709 keeps the class's own names and declarations out of sight there, so
+    /// a name the comprehension does not bind is an enclosing function's or a global.
+    fn in_class_comprehension(&self) -> bool {
+        self.is_class_body && !self.comp_target_renames.is_empty()
+    }
+
+    /// A read of `name` from an enclosing function scope.
+    fn load_deref(&mut self, name: &str, span: Span) -> VarId {
+        self.free_reads.insert(name.to_string());
+        let dst = self.fresh_var(Some(name.to_string()));
+        self.emit(
+            InstKind::LoadDeref {
+                dst,
+                name: name.to_string(),
+            },
+            span,
+        );
+        dst
+    }
+
+    /// A read of `name` from the module globals or the builtins.
+    fn load_global(&mut self, name: &str, span: Span) -> VarId {
+        let dst = self.fresh_var(Some(name.to_string()));
+        let is_lazy = self.module.lazy_import_names.contains(name);
         self.emit(
             InstKind::LoadGlobal {
                 dst,
-                name: raw_name.to_string(),
+                name: name.to_string(),
                 is_lazy_import: is_lazy,
             },
             span,
@@ -1982,6 +1987,22 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     /// comprehensions being lowered (PEP 709 keeps those as cells of this frame).
     fn child_outer_locals(&self) -> OuterLocals {
         let mut out = self.outer_locals.clone();
+        // A name this scope declares `global` is the module's in every scope nested here, whatever
+        // an enclosing function binds.
+        let globals = &self.scope.globals;
+        for names in out
+            .0
+            .iter_mut()
+            .filter(|n| globals.iter().any(|g| n.contains(g)))
+        {
+            *names = Rc::new(
+                names
+                    .iter()
+                    .filter(|n| !globals.contains(*n))
+                    .cloned()
+                    .collect(),
+            );
+        }
         if !self.is_module_body && !self.is_class_body {
             let own = self
                 .own_locals
@@ -3930,7 +3951,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
 
     /// Lower the `for` / `if` clauses of a comprehension as nested loops around `emit_leaf`.
     /// The leaf is a trait object, so one instance serves generator expressions and inlined /
-    /// non-inlined comprehensions alike.
+    /// non-inlined comprehensions alike. `isolate_targets` (an inlined comprehension) gives the
+    /// targets of `generators` their own names, set up at the first clause.
     fn lower_comprehension_generators(
         &mut self,
         generators: &'a [ast::Comprehension],
@@ -3997,10 +4019,15 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.switch_to(body_bb);
 
         if isolate_targets {
+            // Every clause's targets are locals of the comprehension from its first target on:
+            // a later clause's target read in an earlier `if` or iterable (or by a closure made
+            // there) is the comprehension's variable, never the enclosing scope's.
             let comp_id = self.module.next_comp_id;
             self.module.next_comp_id += 1;
             let mut raw_targets = FxHashSet::default();
-            collect_target_names(&g.target, &mut raw_targets);
+            for clause in generators {
+                collect_target_names(&clause.target, &mut raw_targets);
+            }
             let mut rename_map = FxHashMap::default();
             for name in raw_targets {
                 let isolated = crate::comprehension_target(comp_id, &name);
@@ -4033,7 +4060,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             self.switch_to(pass_bb);
         }
 
-        self.lower_comprehension_generators(&generators[1..], None, isolate_targets, emit_leaf);
+        self.lower_comprehension_generators(&generators[1..], None, false, emit_leaf);
 
         if isolate_targets {
             self.comp_target_renames.pop();
@@ -4134,6 +4161,9 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         }
         let name = self.scope_name(name);
         let name = name.as_ref();
+        if self.in_class_comprehension() {
+            return !self.outer_locals.contains(name);
+        }
         self.scope.globals.contains(name)
             || (!self.scope.nonlocals.contains(name)
                 && !self.is_true_local(name)

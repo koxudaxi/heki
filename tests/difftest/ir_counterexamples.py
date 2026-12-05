@@ -326,6 +326,29 @@ def cx_default_keeps_value(items):
     return saved()
 
 
+# A comprehension in a class body does not see the class's names: its `acc` is the function's.
+def cx_class_comprehension_skips_class_name(items):
+    acc = []
+    class Holder:
+        acc = "class attribute"
+        kept = [acc for n in (1,) if isinstance(n, int)]
+    old = Holder.kept[0]
+    for x in items:
+        acc = acc + [x]
+    return old
+
+
+def old_class_comprehension_skips_class_name(items):
+    acc = []
+    class Holder:
+        acc = "class attribute"
+        kept = [acc for n in (1,) if isinstance(n, int)]
+    old = Holder.kept[0]
+    for x in items:
+        acc.append(x)
+    return old
+
+
 def old_default_keeps_value(items):
     acc = []
     def saved(old=acc):
@@ -733,6 +756,11 @@ def main() -> int:
         (
             cx_capture_through_generator_expression,
             old_capture_through_generator_expression,
+            lambda f: f([1]),
+        ),
+        (
+            cx_class_comprehension_skips_class_name,
+            old_class_comprehension_skips_class_name,
             lambda f: f([1]),
         ),
         *[
