@@ -213,8 +213,14 @@ pub enum OrderSource {
     Take(OrderTake),
     /// What the caller passes for this parameter.
     Param(u8),
-    /// What the project call at `span` returns, one of `callees` running there.
-    Result { span: Span, callees: Vec<FuncKey> },
+    /// What the project call at `span` returns, one of `callees` running there; `recv`: the
+    /// project classes the receiver bound to a method's `self` may be an instance of.
+    Result {
+        span: Span,
+        callees: Vec<FuncKey>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recv: Vec<String>,
+    },
     /// What the attribute read at `span` holds: the attribute of one of the project classes
     /// its object may be an instance of.
     Attr { span: Span, attrs: Vec<AttrRef> },
@@ -317,6 +323,10 @@ pub(crate) struct LocalInput<'f, 'c> {
 enum Kind {
     Element,
     Ordered,
+    /// One element picked from a value in a set's order (`items[0]`, `next(iter(items))`,
+    /// `set.pop()`): which one it is depends on the order, so it reaches an output as the whole
+    /// value does, but a raised message holding it names one element only.
+    Picked,
 }
 
 /// A value of the flow with the kind of order it carries.
@@ -355,6 +365,7 @@ pub(crate) fn local_facts(
         elements: FxHashSet::default(),
         item_reads: std::cell::OnceCell::new(),
         lengths: std::cell::OnceCell::new(),
+        sorts: std::cell::OnceCell::new(),
         budget: &budget,
     };
     let mut sources: Vec<(OrderSource, VarId, Kind)> = Vec::new();
@@ -380,10 +391,16 @@ pub(crate) fn local_facts(
     }
     for c in calls {
         let callees = c.candidates.iter().map(|(k, _)| k.clone()).collect();
+        let recv = (c.recv.map(|r| flow.project_classes(r)))
+            .unwrap_or_default()
+            .into_iter()
+            .cloned()
+            .collect();
         sources.push((
             OrderSource::Result {
                 span: c.span,
                 callees,
+                recv,
             },
             c.dst,
             Kind::Ordered,
@@ -441,7 +458,17 @@ struct LocalFlow<'f, 'c> {
     item_reads: std::cell::OnceCell<ItemReads>,
     /// The results of the function's `len()` calls, by the copy root of their argument.
     lengths: std::cell::OnceCell<FxHashMap<VarId, Vec<VarId>>>,
+    /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
+    /// attributes read for one (`self.items.sort()`: the copy root of the object, the name).
+    sorts: std::cell::OnceCell<Sorts>,
     budget: &'c Budget,
+}
+
+/// The lists a function sorts in place ([`LocalFlow::sorts`]).
+#[derive(Default)]
+struct Sorts {
+    roots: FxHashSet<VarId>,
+    attrs: FxHashSet<(VarId, String)>,
 }
 
 /// A branch on a test of a length: its block, its condition, and its two sides.
@@ -461,14 +488,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// typed attribute reads do.
     fn attrs_of(&self, obj: VarId, attr: &str) -> Vec<AttrRef> {
         let project = self.cx.project;
-        let classes: &[String] = match self.types.get(&obj) {
-            Some(Val::Inst(c, _)) => std::slice::from_ref(c),
-            Some(Val::Union(cs)) => cs,
-            _ => &[],
-        };
         let guessed = self.inferred.holds_guess(obj);
-        (classes.iter())
-            .filter(|c| project.is_project_class(c))
+        (self.project_classes(obj).into_iter())
             .filter(|c| !guessed || project.may_have_attr(c, attr))
             .map(|class| AttrRef {
                 class: class.clone(),
@@ -477,18 +498,85 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             .collect()
     }
 
+    /// The project classes `obj` may be an instance of.
+    fn project_classes(&self, obj: VarId) -> Vec<&'c String> {
+        let classes: &'c [String] = match self.types.get(&obj) {
+            Some(Val::Inst(c, _)) => std::slice::from_ref(c),
+            Some(Val::Union(cs)) => cs,
+            _ => &[],
+        };
+        (classes.iter())
+            .filter(|c| self.cx.project.is_project_class(c))
+            .collect()
+    }
+
     /// The end of a value put in order into the container `target` holds (its copy root), when
     /// an attribute read of a project class gives the container: what is put there is stored
-    /// in the attribute.
+    /// in the attribute, unless the function sorts the attribute's list in place.
     fn stored_into(&self, target: VarId, span: Span) -> Option<Step> {
-        let heki_ir::walk::Def::Inst(b, i) = self.shape.def(target) else {
+        let (obj, attr) = self.attribute_read(target)?;
+        let attrs = self.attrs_of(obj, attr);
+        (!attrs.is_empty() && !self.attr_sorted_in_place(obj, attr))
+            .then_some(Step::End(OrderEnd::Stored { span, attrs }))
+    }
+
+    /// The object and the name of the attribute read defining `v`.
+    fn attribute_read(&self, v: VarId) -> Option<(VarId, &'f str)> {
+        let heki_ir::walk::Def::Inst(b, i) = self.shape.def(v) else {
             return None;
         };
-        let InstKind::AttrLoad { obj, attr, .. } = &self.f.block(b).insts[i as usize].kind else {
-            return None;
-        };
-        let attrs = self.attrs_of(*obj, attr);
-        (!attrs.is_empty()).then_some(Step::End(OrderEnd::Stored { span, attrs }))
+        match &self.f.block(b).insts[i as usize].kind {
+            InstKind::AttrLoad { obj, attr, .. } => Some((*obj, attr.as_str())),
+            _ => None,
+        }
+    }
+
+    /// The lists the function sorts in place: the receivers of its `sort()` method calls that
+    /// call no project method.
+    fn sorts(&self) -> &Sorts {
+        self.sorts.get_or_init(|| {
+            let mut sorts = Sorts::default();
+            for bb in &self.f.blocks {
+                for (i, inst) in bb.insts.iter().enumerate() {
+                    let InstKind::MethodCall { recv, method, .. } = &inst.kind else {
+                        continue;
+                    };
+                    if method != "sort"
+                        || matches!(self.callees.get(&(bb.id, i)), Some(Callee::Project(..)))
+                    {
+                        continue;
+                    }
+                    let root = self.shape.copy_root(*recv);
+                    sorts.roots.insert(root);
+                    if let Some((obj, attr)) = self.attribute_read(root) {
+                        sorts.attrs.insert((self.shape.copy_root(obj), attr.to_owned()));
+                    }
+                }
+            }
+            sorts
+        })
+    }
+
+    /// Whether the function sorts the list `v` is in place: it then holds no order, wherever
+    /// it is written (a write before the sort is not told apart, a missed report).
+    fn sorted_in_place(&self, v: VarId) -> bool {
+        self.sorts().roots.contains(&self.shape.copy_root(v))
+    }
+
+    /// Whether the function sorts the list it keeps in `obj.attr` in place
+    /// (`self.items.sort()`).
+    fn attr_sorted_in_place(&self, obj: VarId, attr: &str) -> bool {
+        (self.sorts().attrs).contains(&(self.shape.copy_root(obj), attr.to_owned()))
+    }
+
+    /// Whether `obj[index]` reads the container of an attribute at a computed key that is not
+    /// a number: a lookup by key ([`Self::order_uses`]).
+    fn keyed_attribute_read(&self, obj: VarId, index: VarId) -> bool {
+        let number = self.shape.int_const(index).is_some()
+            || self
+                .inferred_ty(index)
+                .is_some_and(|t| matches!(&t, Ty::Inst(o) if o.class == "builtins.int"));
+        !number && self.attribute_read(self.shape.copy_root(obj)).is_some()
     }
 
     /// The external function the call defining `v` calls.
@@ -560,7 +648,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     } if method == "pop" && self.order_taken(*recv, bb.id) => out.push((
                         OrderSource::Take(take(TakeKind::Picked)),
                         *dst,
-                        Kind::Ordered,
+                        Kind::Picked,
                     )),
                     InstKind::MethodCall {
                         dst, method, args, ..
@@ -1063,6 +1151,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     ) -> (KeySet<usize>, Vec<(VarId, Kind)>) {
         let mut own = KeySet::new();
         let mut next = Vec::new();
+        // A list sorted in place (`items.sort()`) holds no order, as `sorted(items)` does not.
+        if kind != Kind::Element && self.sorted_in_place(v) {
+            return (own, next);
+        }
         for u in self.shape.readers(v) {
             let mut steps = Vec::new();
             match *u {
@@ -1096,7 +1188,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     fn order_uses(&self, at: (BlockId, usize), v: VarId, kind: Kind, out: &mut Vec<Step>) {
         let inst = self.inst_at(at);
         let derived = |dst: VarId| Step::To(dst, kind);
-        let element = kind == Kind::Element;
+        // One element (of a loop, or picked): what is built of it holds that element only.
+        let element = kind != Kind::Ordered;
         match &inst.kind {
             InstKind::Copy { dst, .. } => out.push(derived(*dst)),
             InstKind::AllocBuiltin {
@@ -1105,11 +1198,13 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 ..
             }
             | InstKind::DictLiteral { dst, .. } => {
-                out.push(Step::To(*dst, Kind::Ordered));
+                // A display of one element holds that element only.
+                let held = if element { kind } else { Kind::Ordered };
+                out.push(Step::To(*dst, held));
                 // A template holds the tuple of its values (`Template.values`), and its text
                 // and `repr` show them in that order.
                 if let Some(template) = self.f.template_holding(*dst) {
-                    out.push(Step::To(template, Kind::Ordered));
+                    out.push(Step::To(template, held));
                 }
             }
             InstKind::Format { dst, .. } | InstKind::Convert { dst, .. } => out.push(derived(*dst)),
@@ -1144,20 +1239,32 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 obj,
                 index,
                 key_const,
+                is_slice,
                 ..
             } => {
-                // An item read by position from an ordered sequence that may hold two items is a
-                // pick; an item looked up by key, or by an element, is that key's.
+                // A slice of an ordered sequence keeps its order. An item read by position from
+                // one that may hold two items is a pick; an item looked up by key, or by an
+                // element, is that key's, and so is one read from an attribute's container at a
+                // computed key that is not a number (the attribute's value is not known here: a
+                // mapping looked up by key far more often than a list read by position).
                 let picked = *obj == v
                     && key_const.is_none()
                     && !self.looked_up(*obj, *index)
                     && !self.bounded_to_one(*obj, at.0);
-                if picked || *obj != v && element {
+                if *obj == v && *is_slice {
+                    out.push(derived(*dst));
+                } else if picked && !element && !self.keyed_attribute_read(*obj, *index) {
+                    out.push(Step::To(*dst, Kind::Picked));
+                } else if picked && element || *obj != v && element {
                     out.push(derived(*dst));
                 }
             }
             InstKind::SubscriptStore {
-                obj, index, value, ..
+                obj,
+                index,
+                value,
+                key_const,
+                ..
             } if *obj != v => {
                 // A key read from the mapping before is in it: storing at it again keeps the
                 // mapping's order, and a value computed from the element that is the key is that
@@ -1167,13 +1274,17 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 let rewritten = own_key && self.read_before(*obj, *index, at);
                 if !rewritten {
                     let root = self.shape.copy_root(*obj);
-                    out.extend(self.stored_into(root, inst.span));
+                    // A value stored at a constant key is that key's: it does not put the
+                    // attribute's whole container in order (`self.db["names"] = names`).
+                    if key_const.is_none() || *index == v {
+                        out.extend(self.stored_into(root, inst.span));
+                    }
                     out.push(Step::To(root, Kind::Ordered));
                 }
             }
             InstKind::AttrStore { obj, attr, value } if *value == v && !element => {
                 let attrs = self.attrs_of(*obj, attr);
-                if !attrs.is_empty() {
+                if !attrs.is_empty() && !self.attr_sorted_in_place(*obj, attr) {
                     out.push(Step::End(OrderEnd::Stored {
                         span: inst.span,
                         attrs,
@@ -1188,8 +1299,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 kwargs,
                 ..
             } if *recv == v => {
+                // What a method makes of one element is that element's (`entry.name.split(".")`).
                 if KEEPING_METHODS.contains(&method.as_str()) {
-                    out.push(Step::To(*dst, Kind::Ordered));
+                    out.push(derived(*dst));
                 } else {
                     self.order_call(at, (*dst, args, kwargs), v, kind, out);
                 }
@@ -1212,10 +1324,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 out.extend(self.stored_into(root, inst.span));
                 out.push(Step::To(root, Kind::Ordered));
             }
+            // Text made of one element is that element's (`"bad name {}".format(name)`).
             InstKind::MethodCall { dst, method, .. }
                 if matches!(method.as_str(), "join" | "format") =>
             {
-                out.push(Step::To(*dst, Kind::Ordered));
+                out.push(derived(*dst));
             }
             // A comprehension lowered as a function of its own before Python 3.12 is handed
             // what it iterates (`.0`).
@@ -1304,12 +1417,12 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         site: call.span,
                         callee: callee.clone(),
                         param,
-                        each: kind == Kind::Element,
+                        each: kind != Kind::Ordered,
                     }));
                 }
             }
-            if kind == Kind::Element {
-                out.push(Step::To(dst, Kind::Element));
+            if kind != Kind::Ordered {
+                out.push(Step::To(dst, kind));
             }
             return;
         }
@@ -1319,24 +1432,35 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     return;
                 }
                 if KEEPING_BUILTINS.contains(&symbol.as_str()) {
+                    // `next()` of a value in a set's order picks its first element.
+                    let kind = match (symbol.as_str(), kind) {
+                        ("builtins.next", Kind::Ordered) => Kind::Picked,
+                        _ => kind,
+                    };
                     out.push(Step::To(dst, kind));
                     return;
                 }
                 if let Some(output) = self.written_output(span, (dst, args, kwargs), symbol, v) {
                     // One element at a time writes the set's order only where the writes add
-                    // up: a stream.
-                    if kind == Kind::Ordered || appends(symbol) {
+                    // up: a stream. A picked element is written as the whole value is, but a
+                    // raised message holding it names one element, whichever comes first.
+                    let reaches = match kind {
+                        Kind::Ordered => true,
+                        Kind::Picked => appends(symbol) || !is_builtin_exception(symbol),
+                        Kind::Element => appends(symbol),
+                    };
+                    if reaches {
                         out.push(Step::End(output));
                     }
                     // A serializer's text keeps the order too (`json.dumps`).
                     out.push(Step::To(dst, kind));
                     return;
                 }
-                if kind == Kind::Element {
-                    out.push(Step::To(dst, Kind::Element));
+                if kind != Kind::Ordered {
+                    out.push(Step::To(dst, kind));
                 }
             }
-            _ if kind == Kind::Element => out.push(Step::To(dst, Kind::Element)),
+            _ if kind != Kind::Ordered => out.push(Step::To(dst, kind)),
             _ => {}
         }
     }
@@ -1442,6 +1566,22 @@ fn items_are_text(t: &Ty) -> bool {
 
 // ----------------------------------------------------------------------------- resolution
 
+/// The attribute `a` a method `callee` returns, as the call on a receiver of the classes `recv`
+/// reads it: an attribute of the method's own class (`self.attr`) is the receiver's, so a store
+/// in a sibling class deriving from the same base does not match it.
+fn on_receiver(a: &AttrRef, callee: &FuncKey, recv: &[String]) -> Vec<AttrRef> {
+    let own = (callee.fqn().rsplit_once('.')).is_some_and(|(class, _)| class == a.class);
+    if !own || recv.is_empty() {
+        return vec![a.clone()];
+    }
+    (recv.iter())
+        .map(|class| AttrRef {
+            class: class.clone(),
+            attr: a.attr.clone(),
+        })
+        .collect()
+}
+
 /// Resolves a function's flows against its callees' facts: what each call returns in a set's
 /// order, what each parameter reaches.
 pub struct Resolver<'i> {
@@ -1511,7 +1651,11 @@ impl<'i> Resolver<'i> {
                     attrs: attrs.iter().cloned().collect(),
                     ..Carried::default()
                 },
-                OrderSource::Result { span, callees } => Carried {
+                OrderSource::Result {
+                    span,
+                    callees,
+                    recv,
+                } => Carried {
                     origin: callees
                         .iter()
                         .filter_map(|callee| {
@@ -1534,8 +1678,10 @@ impl<'i> Resolver<'i> {
                     params: 0,
                     attrs: callees
                         .iter()
-                        .filter_map(|callee| self.facts(callee))
-                        .flat_map(|cf| cf.returns_attrs.iter().cloned())
+                        .filter_map(|callee| Some((callee, self.facts(callee)?)))
+                        .flat_map(|(callee, cf)| {
+                            cf.returns_attrs.iter().flat_map(|a| on_receiver(a, callee, recv))
+                        })
                         .collect(),
                 },
             })

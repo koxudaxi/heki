@@ -1550,6 +1550,176 @@ fn orders_kept_on_objects_and_written_where_taken_are_reported() {
     assert_eq!(found(&diags).len(), 6);
 }
 
+const NARROW: &str = r#"import json
+
+
+def sorted_copy(names: list[str]) -> None:
+    items = list({n.upper() for n in names})
+    items.sort()
+    print(", ".join(items))
+
+
+def filled_then_sorted(names: list[str]) -> list[str]:
+    out = []
+    for k in {n.upper() for n in names}:
+        out.append(k)
+    out.sort(key=len)
+    return out
+
+
+def show_filled(names: list[str]) -> None:
+    print(", ".join(filled_then_sorted(names)))
+
+
+class Sorted:
+    def __init__(self, names: list[str]) -> None:
+        self.names = []
+        for k in {n.upper() for n in names}:
+            self.names.append(k)
+        self.names.sort()
+
+    def show(self) -> None:
+        print(", ".join(self.names))
+
+
+def upper_names(names: list[str]) -> list[str]:
+    return list({n.upper() for n in names})
+
+
+def picked_message(names: list[str]) -> None:
+    raise ValueError(f"unknown {upper_names(names)[0]}")
+
+
+def next_message(names: list[str]) -> None:
+    raise ValueError("unknown " + next(iter(upper_names(names))))
+
+
+def picked_printed(names: list[str]) -> None:
+    print(list({n.upper() for n in names})[0])
+
+
+def sliced_printed(names: list[str]) -> None:
+    print(list({n.upper() for n in names})[:2])
+
+
+def first_failing(names: list[str]) -> None:
+    for k in upper_names(names):
+        if k.startswith("_"):
+            raise ValueError("bad name {}".format(k.lower()))
+
+
+def first_parts(names: list[str]) -> None:
+    for k in upper_names(names):
+        raise ValueError(f"bad {k.split('.')}")
+
+
+class Table:
+    def __init__(self, names: list[str]) -> None:
+        self.table = {k: 1 for k in {n.upper() for n in names}}
+        self.db = {}
+        self.db["names"] = list({n.lower() for n in names})
+
+    def listed(self) -> None:
+        print(list(self.table))
+
+    def dump(self) -> None:
+        print(json.dumps(self.db))
+
+
+class Lookup:
+    def __init__(self, table) -> None:
+        self.table = table
+
+    def show(self, name) -> None:
+        print(self.table[name])
+
+    def show_all(self) -> None:
+        print(list(self.table))
+
+
+def make_lookup(names: list[str]) -> Lookup:
+    return Lookup({k: 1 for k in {n.upper() for n in names}})
+
+
+class Base:
+    def __init__(self) -> None:
+        self._kinds: list[str] = []
+
+    @property
+    def kinds(self) -> list[str]:
+        return self._kinds
+
+    def get_kinds(self) -> list[str]:
+        return self._kinds
+
+
+class Stores(Base):
+    def __init__(self, names: list[str]) -> None:
+        super().__init__()
+        self._kinds = list({n.upper() for n in names})
+
+    def show(self) -> None:
+        print(", ".join(self.get_kinds()))
+
+
+class Sibling(Base):
+    def show(self) -> None:
+        print(", ".join(self.get_kinds()))
+"#;
+
+/// The shapes the judged corpus sample showed false or one element only: a list sorted in
+/// place, one element reaching a raised message (a pick, `next()`, a loop raising for the
+/// first element it finds), a read by key of an attribute's mapping, a store at a constant key,
+/// and a store in a sibling class read through the common base's method. A pick printed and a
+/// slice stay reported, and so do a mapping's keys listed and the storing class's own read.
+#[test]
+fn sorted_in_place_single_elements_and_keyed_reads_are_not_reported() {
+    let p = Project::new("eff112_narrow");
+    p.write("pkg/__init__.py", "").write("pkg/narrow.py", NARROW);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d(
+                    "pkg/narrow.py",
+                    46,
+                    "picked_printed",
+                    "picked_printed:46->builtins.print"
+                ),
+                d(
+                    "pkg/narrow.py",
+                    50,
+                    "sliced_printed",
+                    "sliced_printed:50->builtins.print"
+                ),
+                d(
+                    "pkg/narrow.py",
+                    71,
+                    "Table.listed",
+                    "Table.__init__:66->builtins.print"
+                ),
+                d(
+                    "pkg/narrow.py",
+                    85,
+                    "Lookup.show_all",
+                    "make_lookup:89->builtins.print"
+                ),
+                d(
+                    "pkg/narrow.py",
+                    110,
+                    "Stores.show",
+                    "Stores.__init__:107->builtins.print"
+                ),
+            ],
+            "{version}"
+        );
+    }
+}
+
 #[test]
 fn a_report_names_where_the_order_is_taken_and_the_calls_to_the_output() {
     let p = project("eff112_messages");
