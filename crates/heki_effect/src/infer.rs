@@ -2059,7 +2059,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 _ => match p
                     .annotation
                     .as_deref()
-                    .and_then(|a| cx.module.resolve_annotation_ty(a))
+                    .and_then(|a| cx.module.resolve_signature_ty(f, a))
                     .and_then(|t| cx.project.declared_ty(&t))
                     .and_then(|t| t.bind_self(self.self_ty.as_ref()))
                 {

@@ -13637,6 +13637,12 @@ const BOUND_DEFS_PATCHING: &str =
 const BOUND_MODULE_USE: &str =
     "from pkg.defs import ops\n\n\ndef use(field):\n    ops().require(field)\n";
 const BOUND_TYPE_VAR_USE: &str = "from pkg.defs import V\n\n\ndef use(view: V):\n    for field in view.fields:\n        field.required = True\n";
+// The return type of a function another module declares (`FunctionDecl::return_type`), named
+// by a PEP 695 type parameter.
+const BOUND_MAKERS: &str =
+    "from pkg.defs import Reader, Writer\n\n\ndef make[T: Writer]() -> T: ...\n";
+const BOUND_MADE_USE: &str =
+    "from pkg.makers import make\n\n\ndef use(field):\n    make().touch(field)\n";
 const BOUND_TYPE_ALIAS_USE: &str =
     "from pkg.defs import Touching\n\n\ndef use(value: Touching, field):\n    value.touch(field)\n";
 const BOUND_EXPORTS: &str = "from pkg.defs import Touchers\n";
@@ -13733,6 +13739,19 @@ fn lsp_diagnostics_equal_a_full_check_through_bound_values_across_modules() {
         .absent(&[("pkg/use_type_var.py", "EFF201")]),
         Step::new("the bound is the view again", vec![save("pkg/defs.py", BOUND_DEFS)])
             .present(all),
+        Step::new(
+            "a function returns its type parameter, bound to the writer",
+            vec![
+                Action::Create("pkg/makers.py", BOUND_MAKERS.to_owned()),
+                Action::Create("pkg/use_made.py", BOUND_MADE_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/use_made.py", "EFF201")]),
+        Step::new(
+            "the type parameter's bound is the class that writes nothing",
+            vec![save("pkg/makers.py", &BOUND_MAKERS.replace("T: Writer", "T: Reader"))],
+        )
+        .absent(&[("pkg/use_made.py", "EFF201")]),
         Step::new(
             "the type alias names only the class that writes nothing",
             vec![save(

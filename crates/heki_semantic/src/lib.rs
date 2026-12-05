@@ -113,9 +113,10 @@ pub struct ClassInfo {
     /// (`Generic[*Ts]`, `Base[list[T]]`) is left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub base_type_args: Vec<(usize, Vec<String>)>,
+
     /// The names of the class statement's type parameter list (`class Site[K, T]:`), in order;
-    /// empty without one, and for a list holding a `TypeVarTuple`, after which an argument's
-    /// position names no one parameter.
+    /// empty without one. A list holding a `TypeVarTuple` keeps the parameters before it, as an
+    /// argument's position names no one parameter after it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_params: Vec<String>,
     /// Class keywords with the source text of their value (`metaclass=Meta`, `frozen=False`),
@@ -2014,16 +2015,15 @@ fn subscript_names(expr: &Expr) -> Option<Vec<String>> {
     }
 }
 
-/// The names of a type parameter list, by position ([`ClassInfo::type_params`]).
+/// The names of a type parameter list, by position ([`ClassInfo::type_params`]): those before
+/// a `TypeVarTuple`, which takes any number of arguments, so a parameter after it has no
+/// position of its own among them.
 fn type_param_names(type_params: Option<&ast::TypeParams>) -> Vec<String> {
     let params = type_params.map_or(&[][..], |tp| &tp.type_params[..]);
-    if params
-        .iter()
-        .any(|p| matches!(p, TypeParam::TypeVarTuple(_)))
-    {
-        return Vec::new();
-    }
-    params.iter().map(|p| p.name().to_string()).collect()
+    (params.iter())
+        .take_while(|p| !matches!(p, TypeParam::TypeVarTuple(_)))
+        .map(|p| p.name().to_string())
+        .collect()
 }
 
 /// Build the lexical scope, binding, import, and CHA model for a parsed Python module.

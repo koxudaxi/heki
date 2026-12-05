@@ -895,6 +895,17 @@ pub struct BasicBlock {
     pub term_span: Option<Span>,
 }
 
+/// A PEP 695 type parameter the annotations of a function read by its name (Advisory lane
+/// ONLY): one its own definition or a definition around it declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeParamDecl {
+    pub name: String,
+    /// The text of each type the parameter stands for a subtype of: its bound, or each of its
+    /// constraints. Empty for a parameter of any type: one without a bound, a `ParamSpec`, a
+    /// `TypeVarTuple`, or one a class body between binds again. A default (PEP 696) is no bound.
+    pub bounds: Vec<String>,
+}
+
 /// Type annotation recorded for local/attribute assignments (Advisory lane ONLY).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalAnnotation {
@@ -918,6 +929,10 @@ pub struct IrFunction {
     pub decorators: Vec<String>,
     /// PEP 484 local / `self.attr` annotations (Advisory lane ONLY).
     pub local_annotations: Vec<LocalAnnotation>,
+    /// The type parameters the function's annotations read before the names around it, the
+    /// innermost declaration of each name (Advisory lane ONLY).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_params: Vec<TypeParamDecl>,
     /// Source variable name indexed by `VarId.0` (`None` for temporaries).
     pub var_names: Vec<Option<String>>,
     /// Free variables captured by nested functions, lambdas, or generator expressions.
