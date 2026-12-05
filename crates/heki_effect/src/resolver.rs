@@ -13080,8 +13080,9 @@ fn class_attrs_rebound(
 /// `obj` (through copies) as its `__class__`, gives it a new subclass of its own class: a call
 /// of the builtin `type` with a name, the one base `type(obj)` or `obj.__class__`, and a dict
 /// display whose keys are string constants and whose values are constants, strings built from
-/// parts, or displays (`type(name, (type(self),), {"__doc__": text})`). Such a value has no
-/// `__set_name__` the new class would run. `None` for any other store.
+/// parts, or displays (`type(name, (type(self),), {"__doc__": text})`), which nothing changes
+/// after it is built and which binds no special name but [`INERT_CLASS_NAMES`]. Such a value
+/// has no `__set_name__` the new class would run. `None` for any other store.
 pub(crate) fn own_class_swap(
     decls: &ModuleDecls,
     shape: &FnShape<'_>,
@@ -13144,9 +13145,15 @@ pub(crate) fn own_class_swap(
             )
         )
     };
+    // The display holds the names only while nothing else reads it: an item store, `update`,
+    // `setdefault` or a call it is handed to may add any name before the class is made.
+    let call = shape.inst(shape.copy_root(value))?;
+    if !read_only_by(shape, shape.copy_root(namespace), call) {
+        return None;
+    }
     // `{}` is a display without entries. A dict comprehension builds its dict otherwise, from
     // an accumulator its loop fills, and is no display.
-    match def(namespace)? {
+    let keys: Vec<String> = match def(namespace)? {
         InstKind::DictLiteral { entries, .. } => (entries.iter())
             .map(|entry| match entry {
                 DictEntry::KeyValue { key, value } if plain_value(*value) => match def(*key) {
@@ -13158,9 +13165,60 @@ pub(crate) fn own_class_swap(
                 },
                 _ => None,
             })
-            .collect(),
-        _ => None,
+            .collect::<Option<_>>()?,
+        _ => return None,
+    };
+    // A special name changes more than its own lookup (`__getattribute__`, `__getattr__` and
+    // the descriptor methods change every lookup, `__eq__` unbinds `__hash__`), apart from the
+    // ones the class only keeps.
+    let special = |k: &String| k.starts_with("__") && k.ends_with("__") && k.len() > 4;
+    if keys
+        .iter()
+        .any(|k| special(k) && !INERT_CLASS_NAMES.contains(&k.as_str()))
+    {
+        return None;
     }
+    Some(keys)
+}
+
+/// The special names a class namespace may bind that change no lookup but their own.
+const INERT_CLASS_NAMES: [&str; 4] = ["__doc__", "__module__", "__qualname__", "__annotations__"];
+
+/// Whether every read of `root` and of the copies of it is a copy or the instruction `call`:
+/// a walk over the copies, each value read once.
+fn read_only_by(shape: &FnShape<'_>, root: VarId, call: &Inst) -> bool {
+    let reader = |read: &Use| match *read {
+        Use::Inst(b, i) => Some(&shape.f.block(b).insts[i as usize]),
+        Use::Phi(..) | Use::Terminator(_) => None,
+    };
+    let budget = Budget::unmetered("heki_effect::resolver::read_only_by");
+    let other = reach(
+        &budget,
+        [root],
+        |v, out| {
+            out.extend(
+                shape
+                    .readers(v)
+                    .iter()
+                    .filter_map(|r| match reader(r)?.kind {
+                        InstKind::Copy { dst, .. } => Some(dst),
+                        _ => None,
+                    }),
+            );
+        },
+        |v| {
+            let other = |r: &Use| {
+                reader(r).is_none_or(|inst| {
+                    !std::ptr::eq(inst, call) && !matches!(inst.kind, InstKind::Copy { .. })
+                })
+            };
+            match shape.readers(v).iter().any(other) {
+                true => Visit::Stop(()),
+                false => Visit::Expand,
+            }
+        },
+    );
+    other == Answer::Known(None)
 }
 
 /// What [`class_attrs_rebound`] finds: the attributes a module's code binds on its classes or

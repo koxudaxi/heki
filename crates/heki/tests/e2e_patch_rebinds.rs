@@ -2173,7 +2173,8 @@ fn a_test_patch_of_a_method_leaves_super_calls_of_the_base_exact() {
 /// A project whose `Skill.__init__` stores `value` as the `__class__` of `self` (line 8), with
 /// `imports` on line 2, the bases `bases` of `Skill`, and the further modules `extra`:
 /// `Sleeper.run` reaches `time.sleep` through `self.helper()` (line 16). With `value` empty
-/// the line stores nothing.
+/// the line stores nothing; a `value` holding the store itself is the line as written (the
+/// statements building a namespace before it).
 fn class_swap_project(
     name: &str,
     imports: &str,
@@ -2183,6 +2184,8 @@ fn class_swap_project(
 ) -> Project {
     let store = if value.is_empty() {
         "pass".to_owned()
+    } else if value.contains("self.__class__ = ") {
+        value.to_owned()
     } else {
         format!("self.__class__ = {value}")
     };
@@ -2224,7 +2227,10 @@ type SwapCase<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [(&'a str, &'a str)
 /// Every other `__class__` store keeps every member open: a fixed base (a `Sleeper` made with a
 /// name becomes a subclass of `Skill`, whose lookups miss `Sleeper.helper`), several bases, a
 /// namespace naming the method, a key or value heki cannot read, a namespace that is no dict
-/// display (a dict comprehension included), another call, a `type` the module binds itself, and a family whose classes may run
+/// display (a dict comprehension included), a display changed after it is built (an item
+/// store, `update`, `setdefault`, a call it is handed to), a namespace naming a special method
+/// that changes every lookup (`__getattribute__`, `__getattr__`) or binds another name
+/// (`__eq__` unbinds `__hash__`), another call, a `type` the module binds itself, and a family whose classes may run
 /// code when the subclass is made or the class is stored: `__init_subclass__` (also in another
 /// module), `__setattr__`, a metaclass, or a base outside the project.
 #[test]
@@ -2288,6 +2294,55 @@ fn other_class_stores_keep_every_member_open() {
             "",
             "",
             "type(name, (type(self),), {k: None for k in (ns or {})})",
+            &[],
+        ),
+        (
+            "item_store",
+            "",
+            "",
+            "d = {}; d[\"helper\"] = lambda self: None; self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+        (
+            "update",
+            "",
+            "",
+            "d = {}; d.update(ns or {}); self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+        (
+            "setdefault",
+            "",
+            "",
+            "d = {\"__doc__\": \"text\"}; d.setdefault(\"helper\", print); self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+        (
+            "handed_on",
+            "from pkg.fill import fill",
+            "",
+            "d = {}; fill(d); self.__class__ = type(name, (type(self),), d)",
+            &[("pkg/fill.py", "def fill(d):\n    d[\"helper\"] = print\n")],
+        ),
+        (
+            "getattribute",
+            "",
+            "",
+            "type(name, (type(self),), {\"__getattribute__\": None})",
+            &[],
+        ),
+        (
+            "getattr",
+            "",
+            "",
+            "type(name, (type(self),), {\"__getattr__\": None})",
+            &[],
+        ),
+        (
+            "eq",
+            "",
+            "",
+            "type(name, (type(self),), {\"__eq__\": None})",
             &[],
         ),
         ("one_argument", "", "", "type(self)", &[]),
