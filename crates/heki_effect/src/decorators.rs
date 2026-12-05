@@ -30,6 +30,9 @@ pub(crate) struct Decorator {
     pub annotations: ReadsAnnotations,
     /// Called with arguments, it gives a decorator of the same row (`@dataclass(frozen=True)`).
     pub takes_arguments: bool,
+    /// It hands what it decorates to code heki does not see, which calls it on its own: pytest
+    /// runs a fixture for the tests that request it.
+    pub hands_on: bool,
 }
 
 /// What a decorator of the table reads of annotations: a different annotation elsewhere changes
@@ -41,8 +44,8 @@ pub(crate) enum ReadsAnnotations {
     /// finds: the class's own `__new__` or `__init__` (`dataclass` writes the docstring
     /// `C(rows: list[int])` from it).
     ConstructorWithoutDocstring,
-    /// A decorator known by its name only (`modules: None`): heki does not know its definition,
-    /// which may read any, so only the catalog can say it reads none.
+    /// A decorator known by its name only (`modules: None`), or one whose definition heki does
+    /// not read (`pytest.fixture`): it may read any, so only the catalog can say it reads none.
     Unknown,
 }
 
@@ -60,6 +63,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: true,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
     },
     Decorator {
         name: "classmethod",
@@ -70,6 +74,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: true,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
     },
     Decorator {
         name: "abstractmethod",
@@ -80,6 +85,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: false,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
     },
     Decorator {
         name: "override",
@@ -90,6 +96,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: true,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
     },
     Decorator {
         name: "final",
@@ -100,6 +107,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: true,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
     },
     Decorator {
         name: "property",
@@ -110,6 +118,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: false,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
     },
     Decorator {
         name: "cached_property",
@@ -120,6 +129,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: false,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
     },
     // A `cached_property` of another module (`werkzeug.utils`, the project's own) after the
     // `functools` one, which [`of_symbol`] finds first.
@@ -132,6 +142,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: false,
         annotations: ReadsAnnotations::Unknown,
         takes_arguments: false,
+        hands_on: false,
     },
     // Decorators that keep none of the premises above and read no annotation of what they
     // decorate but `dataclass`: the class-body annotations (its fields), and the constructor's
@@ -146,6 +157,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: false,
         annotations: ReadsAnnotations::ConstructorWithoutDocstring,
         takes_arguments: true,
+        hands_on: false,
     },
     Decorator {
         name: "total_ordering",
@@ -156,6 +168,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: false,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
     },
     Decorator {
         name: "unique",
@@ -166,6 +179,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: false,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
     },
     Decorator {
         name: "contextmanager",
@@ -176,6 +190,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: false,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
     },
     Decorator {
         name: "asynccontextmanager",
@@ -186,6 +201,34 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         beside_cache: false,
         annotations: ReadsAnnotations::Nothing,
         takes_arguments: false,
+        hands_on: false,
+    },
+    // A fixture: pytest runs the generator to its `yield` before each test requesting it and
+    // resumes it after, so a generator fixture is a context manager. `pytest_asyncio` drives
+    // an async one the same way.
+    Decorator {
+        name: "fixture",
+        modules: Some(&["pytest", "_pytest.fixtures", "pytest_asyncio"]),
+        keeps_call: false,
+        keeps_return: false,
+        getter: false,
+        beside_cache: false,
+        annotations: ReadsAnnotations::Unknown,
+        takes_arguments: true,
+        hands_on: true,
+    },
+    // `trio.as_safe_channel` runs the async generator it decorates in a task of its own and
+    // hands its items through a channel, entered as a context manager.
+    Decorator {
+        name: "as_safe_channel",
+        modules: Some(&["trio"]),
+        keeps_call: false,
+        keeps_return: false,
+        getter: false,
+        beside_cache: false,
+        annotations: ReadsAnnotations::Unknown,
+        takes_arguments: false,
+        hands_on: false,
     },
 ];
 

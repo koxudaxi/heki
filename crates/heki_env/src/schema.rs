@@ -6,9 +6,10 @@
 use crate::defaults::{NOT_DEFAULTED, SUFFIX};
 use crate::problem::{settings_root, table_items, table_name};
 use crate::{
-    CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride, EffectBoundaryRule, GroupTable,
-    HekiConfig, ImportBoundaryRule, ImportsConfig, InvalidationRule, LintConfig,
-    OrderedOutputSetting, PathBoundaryRule, ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
+    ArgSlotSetting, CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride,
+    EffectBoundaryRule, GroupTable, HekiConfig, ImportBoundaryRule, ImportsConfig,
+    InvalidationRule, LintConfig, OrderedOutputSetting, PathBoundaryRule, ReadOnlyReturnRule,
+    ReadOwnerRule, WriteOwnerRule,
 };
 use crate::{Docs, Problem};
 use serde::Serialize;
@@ -92,6 +93,7 @@ pub(crate) fn tables() -> &'static [Table] {
                 "ecosystem.writes-in-order",
                 keys_of::<OrderedOutputSetting>(),
             ),
+            table("ecosystem.wraps-generator", keys_of::<ArgSlotSetting>()),
         ]
     })
 }
@@ -300,11 +302,18 @@ const EXAMPLES: &[(&str, &str)] = &[
         "ecosystem.writes-in-order",
         r#"{ arg = 0, param = "data" }"#,
     ),
+    ("ecosystem.task-scope", "true"),
+    (
+        "ecosystem.wraps-generator",
+        r#"{ arg = 0, param = "dependency" }"#,
+    ),
     ("ecosystem.attribute-type", r#""mypkg.client.Chat""#),
     ("ecosystem.writes-in-order.arg", "0"),
     ("ecosystem.writes-in-order.param", r#""data""#),
     ("ecosystem.writes-in-order.sorted-by", r#""sort_keys""#),
     ("ecosystem.writes-in-order.sorted-by-default", "true"),
+    ("ecosystem.wraps-generator.arg", "0"),
+    ("ecosystem.wraps-generator.param", r#""dependency""#),
 ];
 
 /// A line that sets the key `key` of `table` to a value it takes, and what that value is (`a
@@ -609,8 +618,9 @@ mod tests {
                     .unwrap_or_else(|| panic!("no example of `{key}` in `{}`", t.path));
                 let text = match t.path {
                     "" => format!("{line}\n"),
-                    "ecosystem.writes-in-order" => {
-                        format!("[[ecosystem]]\n[ecosystem.writes-in-order]\n{line}\n")
+                    "ecosystem.writes-in-order" | "ecosystem.wraps-generator" => {
+                        let (table, key) = t.path.split_once('.').unwrap();
+                        format!("[[{table}]]\n[{table}.{key}]\n{line}\n")
                     }
                     path if path == "lint"
                         || path == "imports"

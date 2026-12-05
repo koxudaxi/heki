@@ -27,6 +27,9 @@ interpreter there:
   7. Every `[[patches]]` row under the packages: the positions it names are positional
      parameters of the callable, and its value keyword is a parameter (`patch_rows.py`); a
      symbol an `[[attributes]]` row types is called through its class's `__call__`.
+  8. Every `task_scope` row: cancelling the scope a `with` over it enters cancels the task
+     inside; every `wraps_generator` row: the call runs a generator function it is handed to its
+     `yield` before the code it wraps and resumes it after (`task_scope_rows.py`).
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -123,6 +126,7 @@ ARGUMENTS: dict[str, object] = {
 # of failures.
 # The check of the `[[patches]]` rows, which the child defines first.
 PATCH_ROWS = (Path(__file__).with_name("patch_rows.py")).read_text()
+TASK_SCOPE_ROWS = (Path(__file__).with_name("task_scope_rows.py")).read_text()
 
 CHILD = r"""
 import importlib, inspect, json, socket, sys
@@ -237,6 +241,10 @@ for symbol, entry in rows["entries"].items():
         failures.append(f"{symbol}: does not resolve: {e!r}")
         continue
     if inspect.isclass(obj):
+        if entry.get("task_scope"):
+            failures += task_scope_failures(symbol, obj)
+        if "wraps_generator" in entry:
+            failures += wraps_generator_failures(symbol, obj, entry["wraps_generator"])
         continue
     # A decorator validating the arguments (`openai._utils.required_args`) wraps the definition.
     body = inspect.unwrap(obj)
@@ -246,6 +254,10 @@ for symbol, entry in rows["entries"].items():
         failures.append(f"{symbol}: async_safe, but no coroutine function")
     if set(entry.get("effects", [])) & set(rows["blocking"]) and is_async:
         failures.append(f"{symbol}: blocking, but a coroutine or async generator function")
+    if entry.get("task_scope"):
+        failures += task_scope_failures(symbol, obj)
+    if "wraps_generator" in entry:
+        failures += wraps_generator_failures(symbol, obj, entry["wraps_generator"])
     if builder:
         owner, _, method = symbol.rpartition(".")
         if owner not in rows["constructors"] and owner not in rows["chains"]:
@@ -454,7 +466,7 @@ def check_release(name: str, version: str, uploaded: datetime, rows: dict) -> li
         )
         # `-I`: nothing from the working directory is imported.
         child = subprocess.run(
-            [str(python), "-I", "-c", PATCH_ROWS + CHILD],
+            [str(python), "-I", "-c", PATCH_ROWS + TASK_SCOPE_ROWS + CHILD],
             input=json.dumps(rows),
             capture_output=True,
             text=True,

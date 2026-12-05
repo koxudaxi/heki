@@ -551,6 +551,16 @@ pub struct EcosystemEntry {
     /// `trio.move_on_after`): a `with` over it shields what runs inside from the cancellation
     /// of the scopes around it when the argument at this slot is true (`shield=True`).
     pub cancel_scope: Option<ArgSlot>,
+    /// A `with` over the result of the call, or over an instance of the class, holds a cancel
+    /// scope of the task that enters it until the `with` exits: a task group, a nursery, a
+    /// timeout, a cancel scope (`asyncio.timeout`, `anyio.create_task_group`,
+    /// `trio.open_nursery`). A cancellation of the scope cancels that task.
+    pub task_scope: bool,
+    /// The call turns the generator function passed at this slot into a context manager, which
+    /// runs the generator to its first `yield` on entry and resumes it on exit
+    /// (`contextlib.contextmanager(f)`, `fastapi.Depends(f)`, `pytest.fixture(f)`, Starlette's
+    /// `lifespan=`).
+    pub wraps_generator: Option<ArgSlot>,
     /// The library API a method of a catalog class is, as reports name it: the class of what a
     /// call returns in one case (`sqlite3.connect(":memory:")`) has the methods of a library
     /// class (`sqlite3.Connection.execute`).
@@ -1305,6 +1315,8 @@ pub struct EcosystemPatch {
     pub non_reentrant_lock: Option<bool>,
     pub one_at_a_time: Option<OneAtATime>,
     pub writes_in_order: Option<OrderedOutput>,
+    pub task_scope: Option<bool>,
+    pub wraps_generator: Option<ArgSlot>,
     /// The `[[attributes]]` row of `symbol` ([`AttributeType`]); a patch setting it sets
     /// nothing else.
     pub attribute_type: Option<String>,
@@ -1341,6 +1353,12 @@ impl EcosystemPatch {
         }
         if let Some(v) = &self.writes_in_order {
             entry.writes_in_order = Some(v.clone());
+        }
+        if let Some(v) = self.task_scope {
+            entry.task_scope = v;
+        }
+        if let Some(v) = &self.wraps_generator {
+            entry.wraps_generator = Some(v.clone());
         }
     }
 }
@@ -1390,6 +1408,11 @@ impl TryFrom<&EcosystemOverride> for EcosystemPatch {
                 param: w.param.clone(),
                 sorted_by: w.sorted_by.clone(),
                 sorted_by_default: w.sorted_by_default,
+            }),
+            task_scope: value.task_scope,
+            wraps_generator: value.wraps_generator.as_ref().map(|w| ArgSlot {
+                arg: w.arg,
+                param: w.param.clone(),
             }),
             attribute_type: value.attribute_type.clone(),
         };
@@ -2667,7 +2690,10 @@ mod tests {
             ),
             (
                 s(&["anyio.create_task_group"]),
-                async_safe(returning("anyio.abc.TaskGroup", entry(&[]))),
+                EcosystemEntry {
+                    task_scope: true,
+                    ..async_safe(returning("anyio.abc.TaskGroup", entry(&[])))
+                },
             ),
             (
                 s(&["anyio.abc.TaskGroup.start_soon"]),
@@ -3597,6 +3623,7 @@ mod tests {
             llm_requests(),
             file_process_and_network_rows(),
             cancellation_rows(),
+            generator_wrappers(),
             sync_clients_recall(),
             argument_and_api_leaves(),
         ]
@@ -3621,9 +3648,31 @@ mod tests {
                 arg,
                 param: Some("shield".into()),
             }),
+            task_scope: true,
+            ..entry(&[])
+        };
+        let task_scope = || EcosystemEntry {
+            task_scope: true,
             ..entry(&[])
         };
         vec![
+            (
+                s(&[
+                    "asyncio.TaskGroup",
+                    "asyncio.taskgroups.TaskGroup",
+                    "asyncio.timeout",
+                    "asyncio.timeout_at",
+                    "asyncio.timeouts.timeout",
+                    "asyncio.timeouts.timeout_at",
+                    "anyio._core._tasks.create_task_group",
+                    "trio.open_nursery",
+                    "trio._core.open_nursery",
+                    "trio._core._run.open_nursery",
+                    "async_timeout.timeout",
+                    "async_timeout.timeout_at",
+                ]),
+                task_scope(),
+            ),
             (s(ANYIO_CHECKPOINTS), checkpoint()),
             (s(TRIO_CHECKPOINTS), checkpoint()),
             // Awaiting it gives the process it started.
@@ -3678,6 +3727,44 @@ mod tests {
                     &["move_on_after", "fail_after", "move_on_at", "fail_at"],
                 ),
                 scope(None),
+            ),
+        ]
+    }
+
+    /// The calls that turn a generator function they are handed into a context manager.
+    fn generator_wrappers() -> Vec<(Vec<String>, EcosystemEntry)> {
+        let wraps = |arg: Option<u8>, param: &str| EcosystemEntry {
+            wraps_generator: Some(ArgSlot {
+                arg,
+                param: Some(param.into()),
+            }),
+            ..entry(&[])
+        };
+        vec![
+            (
+                s(&[
+                    "contextlib.contextmanager",
+                    "contextlib.asynccontextmanager",
+                ]),
+                wraps(Some(0), "func"),
+            ),
+            (
+                with_prefix_all(
+                    &["fastapi", "fastapi.param_functions"],
+                    &["Depends", "Security"],
+                ),
+                wraps(Some(0), "dependency"),
+            ),
+            (
+                s(&[
+                    "starlette.applications.Starlette",
+                    "starlette.routing.Router",
+                    "fastapi.FastAPI",
+                    "fastapi.applications.FastAPI",
+                    "fastapi.APIRouter",
+                    "fastapi.routing.APIRouter",
+                ]),
+                wraps(None, "lifespan"),
             ),
         ]
     }
@@ -8416,9 +8503,66 @@ mod tests {
                 attribute_type: Some("vendor.Chat".into()),
                 ..patch("vendor.Client.chat")
             },
+            // A project class entering a task group by hand, and a library call taken off the
+            // task scopes; a wrapper of generators, and a built-in one moved to a keyword.
+            EcosystemPatch {
+                task_scope: Some(true),
+                ..patch("mypkg.tasks.Session")
+            },
+            EcosystemPatch {
+                task_scope: Some(false),
+                ..patch("asyncio.timeout")
+            },
+            EcosystemPatch {
+                wraps_generator: Some(ArgSlot {
+                    arg: Some(0),
+                    param: None,
+                }),
+                ..patch("mypkg.web.provide")
+            },
+            EcosystemPatch {
+                wraps_generator: Some(ArgSlot {
+                    arg: None,
+                    param: Some("dependency".into()),
+                }),
+                ..patch("fastapi.Depends")
+            },
         ];
         let kb = EffectiveEcosystemKb::load_builtin(&overrides).unwrap();
         let got = |symbol: &str| kb.lookup(symbol).cloned().unwrap();
+        assert!(builtin.lookup("asyncio.timeout").unwrap().task_scope);
+        assert_eq!(
+            got("asyncio.timeout"),
+            EcosystemEntry {
+                task_scope: false,
+                ..builtin.lookup("asyncio.timeout").cloned().unwrap()
+            }
+        );
+        assert_eq!(
+            got("mypkg.tasks.Session"),
+            EcosystemEntry {
+                symbol: "mypkg.tasks.Session".into(),
+                task_scope: true,
+                ..EcosystemEntry::default()
+            }
+        );
+        assert_eq!(
+            got("mypkg.web.provide").wraps_generator,
+            Some(ArgSlot {
+                arg: Some(0),
+                param: None,
+            })
+        );
+        assert_eq!(
+            got("fastapi.Depends"),
+            EcosystemEntry {
+                wraps_generator: Some(ArgSlot {
+                    arg: None,
+                    param: Some("dependency".into()),
+                }),
+                ..builtin.lookup("fastapi.Depends").cloned().unwrap()
+            }
+        );
         assert_eq!(
             got("time.sleep"),
             EcosystemEntry {
@@ -8493,7 +8637,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [vec![UnpooledClientAlloc], vec![UnpooledClientAlloc]]
         );
-        assert_eq!(kb.entries.len(), builtin.entries.len() + 4);
+        assert_eq!(kb.entries.len(), builtin.entries.len() + 6);
         assert_eq!(
             kb.attribute_type("vendor.Client", "chat"),
             Some("vendor.Chat")
@@ -8749,6 +8893,11 @@ mod tests {
                 sorted_by: Some("sort_keys".into()),
                 sorted_by_default: true,
             }),
+            task_scope: Some(true),
+            wraps_generator: Some(heki_env::ArgSlotSetting {
+                arg: Some(1),
+                param: Some("factory".into()),
+            }),
             attribute_type: None,
         };
         assert_eq!(
@@ -8769,6 +8918,11 @@ mod tests {
                     param: Some("payload".into()),
                     sorted_by: Some("sort_keys".into()),
                     sorted_by_default: true,
+                }),
+                task_scope: Some(true),
+                wraps_generator: Some(ArgSlot {
+                    arg: Some(1),
+                    param: Some("factory".into()),
                 }),
                 attribute_type: None,
             }

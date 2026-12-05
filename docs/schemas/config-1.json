@@ -2555,6 +2555,26 @@
             "description": "`EFF106`: a `with` over an instance of this class, or over the call's result, holds a\nsynchronous lock or a database transaction.",
             "type": "boolean"
           },
+          "task-scope": {
+            "description": "A `with` over the result of the call, or over an instance of the class, holds a cancel\nscope of the task that enters it until it exits (a task group, a nursery, a timeout).",
+            "type": "boolean"
+          },
+          "wraps-generator": {
+            "additionalProperties": false,
+            "description": "The call turns the generator function passed at this argument into a context manager\n(`fastapi.Depends(f)`, `contextlib.contextmanager(f)` called by hand).",
+            "properties": {
+              "arg": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "param": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "writes-in-order": {
             "additionalProperties": false,
             "description": "`EFF112`: the call writes an argument, or serializes it into text, in the order of its\nelements.",

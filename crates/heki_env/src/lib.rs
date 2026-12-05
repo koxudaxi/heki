@@ -1167,6 +1167,12 @@ pub struct EcosystemOverride {
     /// `EFF112`: the call writes an argument, or serializes it into text, in the order of its
     /// elements.
     pub writes_in_order: Option<OrderedOutputSetting>,
+    /// A `with` over the result of the call, or over an instance of the class, holds a cancel
+    /// scope of the task that enters it until it exits (a task group, a nursery, a timeout).
+    pub task_scope: Option<bool>,
+    /// The call turns the generator function passed at this argument into a context manager
+    /// (`fastapi.Depends(f)`, `contextlib.contextmanager(f)` called by hand).
+    pub wraps_generator: Option<ArgSlotSetting>,
     /// The class of what reading the attribute `symbol` names on an instance of a library
     /// class gives (`package.module.Client.chat`); it takes no other key.
     pub attribute_type: Option<String>,
@@ -1183,6 +1189,15 @@ pub struct OrderedOutputSetting {
     pub param: Option<String>,
     pub sorted_by: Option<String>,
     pub sorted_by_default: bool,
+}
+
+/// An argument of a call: at position `arg` (not counting the receiver), or passed by the
+/// keyword `param`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ArgSlotSetting {
+    pub arg: Option<u8>,
+    pub param: Option<String>,
 }
 
 /// `copy-sanitizer`: the depth of the copy the call returns (`"shallow"` / `"deep"`, validated
@@ -2404,6 +2419,14 @@ one-at-a-time = "always"
 [[tool.heki.ecosystem]]
 symbol = "mypkg.out.dump"
 writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
+
+[[tool.heki.ecosystem]]
+symbol = "mypkg.tasks.Session"
+task-scope = true
+
+[[tool.heki.ecosystem]]
+symbol = "mypkg.web.Provide"
+wraps-generator = { arg = 0, param = "dependency" }
 "#;
         let wrapper: PyProjectWrapper = toml::from_str(raw).unwrap();
         let cfg = wrapper.tool.heki.unwrap();
@@ -2464,6 +2487,19 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
                         param: Some("data".into()),
                         sorted_by: Some("sort_keys".into()),
                         sorted_by_default: false,
+                    }),
+                    ..EcosystemOverride::default()
+                },
+                EcosystemOverride {
+                    symbol: "mypkg.tasks.Session".into(),
+                    task_scope: Some(true),
+                    ..EcosystemOverride::default()
+                },
+                EcosystemOverride {
+                    symbol: "mypkg.web.Provide".into(),
+                    wraps_generator: Some(ArgSlotSetting {
+                        arg: Some(0),
+                        param: Some("dependency".into()),
                     }),
                     ..EcosystemOverride::default()
                 },
