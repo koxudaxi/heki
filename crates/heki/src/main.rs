@@ -1241,7 +1241,7 @@ fn run_assumptions(args: AssumptionsArgs) -> Result<ExitCode> {
         let records: Vec<_> = all_records.iter().chain(&hook_records).collect();
         println!("{}", serde_json::to_string_pretty(&records)?);
     } else {
-        print_assumptions(&args, &project, total_fns, &all_records, &hook_records);
+        print_assumptions(&args, project, total_fns, &all_records, &hook_records);
     }
     check::finish(
         OutputFormat::Full,

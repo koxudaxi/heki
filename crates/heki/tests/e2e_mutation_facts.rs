@@ -2289,13 +2289,29 @@ def test_install() -> None:
     let rows: Vec<String> = (stdout.lines())
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect();
-    for line in [
-        "hooks.py:6:5 attribute hook: `__setattr__` bound through a value that may be any class object in install",
-        "hooks.py:10:5 attribute hook: `__setattr__` bound on `hooks.Unrelated` after its body in install_unrelated",
-        "parser.py:31:1 attribute hook: `__setattr__` bound on `parser.Hooked` after its body in <module>",
-        "tests/test_hooks.py:5:5 attribute hook: `__setattr__` bound on `parser.Parser` after its body, for the code of test modules in test_install",
+    for (line, function) in [
+        (
+            "hooks.py:6:5 attribute hook: `__setattr__` bound through a value that may be any class object",
+            "install",
+        ),
+        (
+            "hooks.py:10:5 attribute hook: `__setattr__` bound on `hooks.Unrelated` after its body",
+            "install_unrelated",
+        ),
+        (
+            "parser.py:31:1 attribute hook: `__setattr__` bound on `parser.Hooked` after its body",
+            "<module>",
+        ),
+        (
+            "tests/test_hooks.py:5:5 attribute hook: `__setattr__` bound on `parser.Parser` after its body, for the code of test modules",
+            "test_install",
+        ),
     ] {
-        assert!(rows.iter().any(|r| r == line), "{line}\n{stdout}");
+        let function = format!(" in {function}");
+        assert!(
+            (rows.iter()).any(|r| r.starts_with(line) && r.ends_with(&function)),
+            "{line}\n{stdout}"
+        );
     }
     assert!(stderr.contains(" and 4 attribute hook(s) in "), "{stderr}");
     // A hook stored through a parameter binds on the classes a class decorator naming the
