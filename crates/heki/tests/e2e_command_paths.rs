@@ -529,6 +529,26 @@ fn a_run_notes_the_left_out_packages_an_import_runs_first() {
     assert!(!stderr.contains("leave out"), "{stderr}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_left_out_module_file_linked_to_another_is_named_by_the_file_it_links_to() {
+    let p = Project::new("paths_left_out_symlink");
+    p.write("heki.toml", "")
+        .write(
+            "app/handler.py",
+            "import lib\nfrom lib.clients import get\n\n\nasync def h():\n    return get(lib)\n",
+        )
+        .write("lib/__init__.py", "")
+        .write("lib/impl.py", "def get():\n    return 1\n");
+    std::os::unix::fs::symlink(p.dir.join("lib/impl.py"), p.dir.join("lib/clients.py")).unwrap();
+    // As discovery names it, `lib/clients.py` is the module of the file it links to,
+    // `lib.impl`: of the modules the imports name, only the package `lib` is a file left out.
+    let note = "note: the analyzed files import 1 project module(s) that PATHS leave out: `lib` (lib/__init__.py); reports that need their code are missing";
+    let (code, sites, stderr) = concise(&p, &["app"]);
+    assert_eq!((code, sites), (0, vec![]), "{stderr}");
+    assert!(stderr.contains(note), "{stderr}");
+}
+
 #[test]
 fn a_run_notes_the_project_modules_a_by_name_import_loads() {
     let p = Project::new("paths_left_out_by_name");

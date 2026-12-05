@@ -796,6 +796,18 @@ pub fn files_left_out(
     limit: usize,
     max_entries: usize,
 ) -> (Vec<PathBuf>, bool) {
+    let (found, complete) = files_left_out_rel(root, exclude, analyzed, limit, max_entries);
+    (found.into_iter().map(|(path, _)| path).collect(), complete)
+}
+
+/// [`files_left_out`], each file with its project-relative path.
+fn files_left_out_rel(
+    root: &Path,
+    exclude: &ExcludeSet,
+    analyzed: &dyn Fn(&str) -> bool,
+    limit: usize,
+    max_entries: usize,
+) -> (Vec<(PathBuf, String)>, bool) {
     let mut found = Vec::new();
     let mut complete = true;
     for (seen, entry) in walk_project(root, root, exclude, true).enumerate() {
@@ -807,12 +819,28 @@ pub fn files_left_out(
             continue;
         };
         let path = entry.path();
-        if path.is_file() && walked_python(path, root, exclude) && !analyzed(&rel_posix(path, root))
+        if !path.extension().is_some_and(|e| e == "py" || e == "pyi")
+            || !(entry.file_type().is_some_and(|t| t.is_file()) || path.is_file())
         {
-            found.push(path.to_path_buf());
+            continue;
+        }
+        let rel = walked_rel(&entry, root);
+        if !is_excluded(&rel, exclude) && !analyzed(&rel) {
+            found.push((path.to_path_buf(), rel));
         }
     }
     (found, complete)
+}
+
+/// [`rel_posix`] of an entry of a walk of `root`, which is canonical (the project root): the
+/// walk follows no symbolic link, so an entry that is not one is its own canonical path and
+/// needs no lookup in the file system.
+fn walked_rel(entry: &ignore::DirEntry, root: &Path) -> String {
+    let path = entry.path();
+    if entry.path_is_symlink() || !path.starts_with(root) {
+        return rel_posix(path, root);
+    }
+    relative_path(path, path, root)
 }
 
 /// The Python files that discovery from the root of `project` finds (with the same ignore files
@@ -824,6 +852,16 @@ pub fn paths_leave_out<T, C>(
     limit: usize,
     max_entries: usize,
 ) -> Result<(Vec<PathBuf>, bool), ProjectError> {
+    let (found, complete) = paths_left_out_rel(project, limit, max_entries)?;
+    Ok((found.into_iter().map(|(path, _)| path).collect(), complete))
+}
+
+/// [`paths_leave_out`], each file with its project-relative path.
+fn paths_left_out_rel<T, C>(
+    project: &Project<T, C>,
+    limit: usize,
+    max_entries: usize,
+) -> Result<(Vec<(PathBuf, String)>, bool), ProjectError> {
     let env = &project.env;
     if project.covered()("") {
         return Ok((Vec::new(), true));
@@ -836,7 +874,7 @@ pub fn paths_leave_out<T, C>(
         .collect();
     let exclude = exclude_set(&env.cfg)?;
     let analyzed = |rel: &str| analyzed.contains(rel);
-    Ok(files_left_out(
+    Ok(files_left_out_rel(
         &env.root,
         &exclude,
         &analyzed,
@@ -885,15 +923,15 @@ fn left_out_modules<T, C>(
     imports: &[[Option<String>; 2]],
     with_packages: bool,
 ) -> Result<(Vec<LeftOutImport>, bool), ProjectError> {
-    let (left_out, complete) = paths_leave_out(project, usize::MAX, max_entries)?;
+    let (left_out, complete) = paths_left_out_rel(project, usize::MAX, max_entries)?;
     if left_out.is_empty() {
         return Ok((Vec::new(), complete));
     }
     let env = &project.env;
     let left_out: FxHashMap<String, PathBuf> = left_out
         .into_iter()
-        .map(|path| {
-            let (module, _) = module_of(&rel_posix(&path, &env.root), &path, &env.layout);
+        .map(|(path, rel)| {
+            let (module, _) = module_of(&rel, &path, &env.layout);
             (module, display_path(&path))
         })
         .collect();
