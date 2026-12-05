@@ -125,14 +125,21 @@ pub(super) fn literal_rows(
         if !tables.contains(name) || decls.imports.contains_key(name) {
             continue;
         }
-        let rows: Box<[LiteralRow]> = match shape.inst(shape.copy_root(*value)).map(|i| &i.kind) {
+        let root = shape.inst(shape.copy_root(*value)).map(|i| &i.kind);
+        // `tables` holds only names bound to a tuple, list or dict display
+        // ([`heki_ir::ModuleConstants::tables`]): the items of a dict, the elements of the others.
+        let entries: &[DictEntry] = match root {
+            Some(InstKind::DictLiteral { entries, .. }) => entries,
+            _ => &[],
+        };
+        let rows: Box<[LiteralRow]> = match root {
             Some(InstKind::AllocBuiltin { dst, elems, .. }) => (elems.iter().enumerate())
                 .map(|(i, e)| match body.is_starred(*dst, i) {
                     true => LiteralRow::Unreadable,
                     false => row(*e),
                 })
                 .collect(),
-            Some(InstKind::DictLiteral { entries, .. }) => (entries.iter())
+            _ => (entries.iter())
                 .map(|entry| match entry {
                     DictEntry::KeyValue { key, value } => {
                         LiteralRow::Items(Box::new([cell(*key), cell(*value)]))
@@ -140,7 +147,6 @@ pub(super) fn literal_rows(
                     DictEntry::Unpack { .. } => LiteralRow::Unreadable,
                 })
                 .collect(),
-            _ => continue,
         };
         let readable = |r: &LiteralRow| match r {
             LiteralRow::Call { args, kwargs, .. } => {

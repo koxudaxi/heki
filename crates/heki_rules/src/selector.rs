@@ -502,12 +502,14 @@ impl ReadSource<'_> {
                 out.unreadable.push(i + 1);
                 continue;
             };
-            let holds = |(k, listed): &(usize, &Vec<String>)| match &values[*k] {
-                Some(RowValue::Text(text)) => listed.contains(text),
-                Some(RowValue::Name(fqn)) => listed
+            let holds = |(k, listed): &(usize, &Vec<String>)| match values[*k]
+                .as_ref()
+                .expect("a kept row holds the fields read")
+            {
+                RowValue::Text(text) => listed.contains(text),
+                RowValue::Name(fqn) => listed
                     .iter()
                     .any(|v| v == fqn || fqn.rsplit_once('.').is_some_and(|(_, last)| last == v)),
-                None => false,
             };
             if kept_by.iter().all(holds) {
                 out.kept.push(values);
@@ -542,7 +544,8 @@ pub(crate) fn source_targets(
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
     let read = ReadSource::of(cx, table, text, context)?;
     let exclude = parse_targets(cx, all, &table.exclude, section, context)?;
-    let nothing = || ContractTarget::selecting_nothing(text.to_owned(), table.keyed());
+    let nothing =
+        || ContractTarget::selecting_nothing(text.to_owned(), table.keyed(), exclude.clone());
     let fixed_member = match (table.attributes_glob(), table.attributes_constant()) {
         (Some(glob), _) => Some((glob.to_owned(), false)),
         (None, Some(constant)) => match constant_text(cx.decls, constant) {
@@ -582,12 +585,13 @@ pub(crate) fn source_targets(
         families.insert(name.clone(), named.clone());
         named
     };
+    // A kept row holds a text in each field naming a member or a key ([`ReadSource::kept`]).
     let text_of = |values: &RowFields, field: Option<&str>| -> Option<String> {
-        let k = read.position(field?);
-        match &values[k] {
-            Some(RowValue::Text(text)) => Some(text.clone()),
-            _ => None,
-        }
+        let value = values[read.position(field?)].as_ref();
+        debug_assert!(matches!(value, Some(RowValue::Text(_))));
+        let (RowValue::Text(text) | RowValue::Name(text)) =
+            value.expect("a kept row holds the fields read");
+        Some(text.clone())
     };
     let mut groups: BTreeMap<(String, bool, Option<String>), FxHashSet<String>> = BTreeMap::new();
     let rows = read.kept(table);

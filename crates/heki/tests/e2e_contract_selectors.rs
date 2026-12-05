@@ -1202,7 +1202,7 @@ unmatched-contract-entries = "warning"
 
 const FACTS: &str = r#"from dataclasses import dataclass
 
-from pkg.kinds import Kind
+from pkg.kinds import CACHE, Kind
 from pkg.model import Field, Node
 
 
@@ -1225,7 +1225,8 @@ FACTS = (
     Fact(Node, make_name(), Kind.FACT),
     *MORE,
 )
-PAIRS = (("pkg.model.Field", "_cache"), (Node, "_state"))
+PAIRS = (("pkg.model.Field", CACHE), (Node, "_state"))
+GLOBBED = (("pkg.model.*", "_cache"),)
 BY_NAME = {"_cache": Field, "_state": Node}
 GROWN = [("pkg.model.Field", "_cache")]
 GROWN.append(("pkg.model.Node", "_state"))
@@ -1240,6 +1241,11 @@ MEMBER = "_state"
 
 def add_later() -> None:
     LATER.append(("pkg.model.Node", "_state"))
+
+
+if make_name():
+    BRANCHED = [("pkg.model.Field", "_cache")]
+BRANCHED.append(("pkg.model.Node", "_state"))
 "#;
 
 const SOURCE_POKES: &str = r#"from pkg.model import Field, Node
@@ -1268,7 +1274,7 @@ fn sources_project(name: &str, rest: &str) -> Project {
     .write("pkg/__init__.py", "")
     .write(
         "pkg/kinds.py",
-        "import enum\n\n\nclass Kind(enum.Enum):\n    FACT = \"fact\"\n    PRESENTATION = \"presentation\"\n    OTHER = \"other\"\n",
+        "import enum\n\n\nclass Kind(enum.Enum):\n    FACT = \"fact\"\n    PRESENTATION = \"presentation\"\n    OTHER = \"other\"\n\n\nCACHE = \"_cache\"\n",
     )
     .write("pkg/model.py", "class Field:\n    pass\n\n\nclass Node:\n    pass\n")
     .write("pkg/facts.py", FACTS)
@@ -1298,7 +1304,8 @@ fn a_write_owners_target_takes_its_members_from_the_rows_of_a_source() {
                 ),
             ),
         ),
-        // Tuple displays, by position, a class named by its text or by the class itself.
+        // Tuple displays, by position, a class named by its text or by the class itself, a
+        // member by a string constant of another module.
         (
             "tuples",
             contract(
@@ -1348,6 +1355,20 @@ fn a_write_owners_target_takes_its_members_from_the_rows_of_a_source() {
             ("pkg/pokes.py".to_owned(), 13),
         ]
     );
+    // A row's class field naming classes by a pattern names the member of each class it matches.
+    let p = sources_project(
+        "selectors_source_pattern",
+        &contract(
+            "pkg.facts.GLOBBED",
+            "",
+            r#"["owner", "name"]"#,
+            &format!(r#"{{ source = "facts", {reads} }}"#),
+        ),
+    );
+    assert_eq!(
+        reports_lines(&p, "MUT201"),
+        [("pkg/pokes.py".to_owned(), 5)]
+    );
 }
 
 #[test]
@@ -1361,6 +1382,8 @@ fn a_keyed_source_target_takes_its_keys_from_a_field_or_a_constant() {
     let cases = [
         ("field", r#"{ field = "key" }"#, vec![5, 9]),
         ("constant", r#"{ attr = "pkg.slots.INIT" }"#, vec![5]),
+        // A key constant heki cannot read selects nothing.
+        ("missing", r#"{ attr = "pkg.slots.NOWHERE" }"#, vec![]),
     ];
     for (name, key, lines) in cases {
         let p = sources_project(&format!("selectors_source_key_{name}"), &contract(key));
@@ -1399,6 +1422,7 @@ targets = [
   { source = "later", classes = { field = "owner" }, attributes = { field = "name" } },
   { source = "facts", where = { kind = ["PRESENTATION"] }, classes = { field = "owner" }, attributes = { attr = "pkg.facts.MEMBER" } },
   { source = "facts", classes = { field = "owner" }, attributes = { attr = "pkg.facts.NO_MEMBER" } },
+  { source = "branched", classes = { field = "owner" }, attributes = { field = "name" } },
 ]
 allowed-writers = ["pkg.model:*"]
 
@@ -1424,6 +1448,10 @@ fields = ["name", "owner"]
 table = "pkg.facts.LATER"
 fields = ["owner", "name"]
 
+[tool.heki.sources.branched]
+table = "pkg.facts.BRANCHED"
+fields = ["owner", "name"]
+
 [tool.heki.lint]
 unmatched-contract-entries = "warning"
 "#,
@@ -1447,6 +1475,7 @@ unmatched-contract-entries = "warning"
             "selects nothing: the source `later` reads `pkg.facts.LATER`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module grows)",
             "may select less than its rows name: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
             "selects nothing: `pkg.facts.NO_MEMBER` is no string constant (its module binds no such name); `pkg.facts.MEMBER` exists",
+            "selects nothing: the source `branched` reads `pkg.facts.BRANCHED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module grows)",
         ],
         "{stderr}"
     );
@@ -1479,6 +1508,11 @@ fn a_source_the_reader_cannot_read_is_an_error() {
         ),
         (
             format!(r#"[{{ source = "facts", where = {{ kind = "FACT" }}, {reads} }}]"#),
+            source.to_owned(),
+            "`where` keeps rows by fields",
+        ),
+        (
+            format!(r#"[{{ source = "facts", where = 1, {reads} }}]"#),
             source.to_owned(),
             "`where` keeps rows by fields",
         ),
@@ -1539,6 +1573,24 @@ fn a_source_the_reader_cannot_read_is_an_error() {
         assert_eq!(code, 2, "{targets}: {stdout}{stderr}");
         assert!(stderr.contains(said), "{targets}: {stderr}");
     }
+    // A source table selecting nothing (its member constant heki cannot read) keeps its
+    // exclusions, so a read-owners contract still rejects a keyed one.
+    let p = sources_project(
+        "selectors_source_error_read",
+        &format!(
+            r#"
+[[tool.heki.read-owners]]
+name = "r"
+targets = [{{ source = "facts", classes = {{ field = "owner" }}, attributes = {{ attr = "pkg.nowhere.KEY" }}, exclude = ['pkg.model.Field._cache["k"]'] }}]
+{source}"#
+        ),
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(r#"invalid read-owners target `pkg.model.Field._cache["k"]`"#),
+        "{stderr}"
+    );
 }
 
 #[test]

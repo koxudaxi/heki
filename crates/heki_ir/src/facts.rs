@@ -1518,7 +1518,12 @@ impl<'a> FnIndex<'a> {
         targets: &FxHashSet<VarId>,
     ) -> FxHashSet<VarId> {
         let mut ops = self.escaping_operands(true, bound);
-        ops.retain(|v| targets.contains(v) || self.is_alias(*v));
+        let mut sources = Vec::new();
+        ops.retain(|v| {
+            sources.clear();
+            self.alias_sources_of(*v, &mut sources);
+            targets.contains(v) || !sources.is_empty()
+        });
         let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
         let mut grown = self.alias_sources(&budget, ops);
         grown.retain(|v| targets.contains(v));
@@ -1551,17 +1556,6 @@ impl<'a> FnIndex<'a> {
             }
         }
         ops
-    }
-
-    /// Whether `v` aliases another value in one step ([`Self::alias_sources_of`]).
-    fn is_alias(&self, v: VarId) -> bool {
-        match self.shape.def(v) {
-            Def::Phi(..) => true,
-            Def::Inst(b, k) => {
-                (self.alias_of_operands(&self.f.block(b).insts[k as usize])).is_some()
-            }
-            Def::Param | Def::None => false,
-        }
     }
 
     /// The changes this function itself makes in place: an item store (`xs[k] = v`), a call of
