@@ -1987,6 +1987,22 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     /// comprehensions being lowered (PEP 709 keeps those as cells of this frame).
     fn child_outer_locals(&self) -> OuterLocals {
         let mut out = self.outer_locals.clone();
+        // A name this scope declares `global` is the module's in every scope nested here, whatever
+        // an enclosing function binds.
+        let globals = &self.scope.globals;
+        for names in out
+            .0
+            .iter_mut()
+            .filter(|n| globals.iter().any(|g| n.contains(g)))
+        {
+            *names = Rc::new(
+                names
+                    .iter()
+                    .filter(|n| !globals.contains(*n))
+                    .cloned()
+                    .collect(),
+            );
+        }
         if !self.is_module_body && !self.is_class_body {
             let own = self
                 .own_locals

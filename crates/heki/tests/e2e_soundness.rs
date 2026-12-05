@@ -2474,6 +2474,19 @@ fn a_later_clause_target_is_the_comprehensions() {
 }
 
 #[test]
+fn a_global_declaration_hides_enclosing_locals_from_nested_scopes() {
+    // `middle` declares `x` global, so the class-body comprehension inside it reads the module's
+    // `x`, not `outer`'s: `outer`'s list is no cell, and its rewrite stays safe.
+    let src = "x = [0]\n\n\ndef outer(a):\n    x = []\n    for i in a:\n        x = x + [i]\n\n    def middle():\n        global x\n\n        class C:\n            global x\n            kept = [x for _ in (1,)]\n\n        return C.kept\n\n    return x, middle()\n\n\nprint(outer([1, 2]))\n";
+    check_module(
+        "sound_global_hides_enclosing_local",
+        &[("cases.py", src)],
+        &[("outer", &[("OPT101", V::Fix(&["x.append(i)"]))])],
+        true,
+    );
+}
+
+#[test]
 fn the_last_operand_of_a_chained_comparison_is_its_own() {
     // `i in keys == keys` would become `i in keys_set == keys`, which changes the second
     // comparison; the last operand of `0 < i in keys` belongs to one comparison only.
