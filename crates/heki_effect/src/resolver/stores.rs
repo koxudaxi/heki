@@ -11,10 +11,10 @@
 //! joined where the type is read ([`ModuleDecls::stores_elsewhere`], [`Elsewhere`]).
 
 use super::{
-    Asker, AttrStore, ClassBinding, ClassDecl, ModuleDecls, ProjectDecls, StoreDependency,
-    StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx,
-    aliases_of, is_any_callable, is_summarized_function, kept_in_declarations, note, of_any_class,
-    own_class_swap, self_aliases,
+    ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, HookSite, ModuleDecls, ProjectDecls,
+    StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere,
+    Table, TypeCtx, aliases_of, is_any_callable, is_summarized_function, kept_in_declarations,
+    note, of_any_class, own_class_swap, self_aliases,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -762,6 +762,7 @@ struct Foreign {
     on_classes: BTreeSet<StoredName>,
     unnamed_on_classes: BTreeSet<String>,
     handed_on: BTreeSet<String>,
+    hook_sites: Vec<HookSite>,
 }
 
 /// What the stores of a function do to one name of another module.
@@ -840,6 +841,7 @@ impl Foreign {
             on_classes: self.on_classes,
             unnamed_on_classes: self.unnamed_on_classes,
             handed_on: self.handed_on,
+            hook_sites: self.hook_sites,
         };
         let any = !(out.globals.is_empty()
             && out.attrs.is_empty()
@@ -850,7 +852,8 @@ impl Foreign {
             && out.untyped_deleted.is_empty()
             && out.on_classes.is_empty()
             && out.unnamed_on_classes.is_empty()
-            && out.handed_on.is_empty());
+            && out.handed_on.is_empty()
+            && out.hook_sites.is_empty());
         any.then_some(out)
     }
 }
@@ -3125,7 +3128,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
-                self.on_class(&mut out, *obj, name);
+                self.on_class(&mut out, *obj, name, inst.span.start);
             }
             // A store giving the method's `self` a new subclass of its own class binds the names
             // its namespace binds on that class, which the class's facts keep
@@ -3494,8 +3497,31 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// namespace or a mapping, a value read from data) is noted only for the project classes
     /// `obj` is known to be the class object of ([`StoresElsewhere::unnamed_on_classes`]), as
     /// R1 takes a special method to be bound under its own name.
-    fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>) {
+    fn on_class(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>, start: u32) {
         if !self.may_be_class(obj) {
+            return;
+        }
+        // A store through the class object of known project classes binds the name on those
+        // classes alone, which their own facts and the stores filed under them keep
+        // ([`ProjectDecls::bound_on_class`]): it is not one on any class.
+        let known = self.known_class_objects(obj);
+        let names: Vec<&str> = match name {
+            AttrName::Named(n) => vec![n.as_ref()],
+            AttrName::OneOf(names) => names.iter().map(String::as_str).collect(),
+            _ => Vec::new(),
+        };
+        for n in names.iter().filter(|n| ATTR_HOOKS.contains(n)) {
+            out.foreign.hook_sites.push(HookSite {
+                name: n.to_string(),
+                start,
+                classes: if known {
+                    self.class_objects(obj)
+                } else {
+                    Vec::new()
+                },
+            });
+        }
+        if !names.is_empty() && known {
             return;
         }
         let foreign = &mut out.foreign;
@@ -3535,6 +3561,22 @@ impl<'c, 'f> Classifier<'c, 'f> {
             Some(Ty::Ref(c) | Ty::Class(c)) => class(c).into_iter().collect(),
             Some(Ty::OneOf(names)) => names.iter().filter_map(|c| class(c)).collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// Whether the receiver `obj` is established as the class object of project classes, or of
+    /// their subclasses, and of nothing else ([`Self::class_objects`]): a class's name, `cls`
+    /// of a class method, or `self` of a method Python hands a class first.
+    fn known_class_objects(&self, obj: VarId) -> bool {
+        let selfs = self.s.selfs.as_ref();
+        if selfs.is_some_and(|(_, selfs)| selfs.contains(&obj)) {
+            return true;
+        }
+        let project = self.cx.project;
+        match self.types.ty(obj) {
+            Some(Ty::Ref(c) | Ty::Class(c)) => project.is_project_class(c),
+            Some(Ty::OneOf(names)) => names.iter().all(|c| project.is_project_class(c)),
+            _ => false,
         }
     }
 
@@ -4841,7 +4883,7 @@ impl ProjectDecls {
     /// `name` itself, or under a name built at run time that starts and ends as `name` does, with
     /// room for both ends. A store under a name of unknown value binds none of the names asked
     /// about here (`Classifier::on_class`).
-    fn bound_on_classes(&self, name: &str, asker: Asker) -> bool {
+    pub(super) fn bound_on_classes(&self, name: &str, asker: Asker) -> bool {
         self.read(|k| note(&mut k.grown_globals, &on_classes_key(name)));
         self.read(|k| note(&mut k.grown_globals, ON_CLASSES_BUILT_KEY));
         let built = |((head, tail), by): (&(String, String), &Asker)| {

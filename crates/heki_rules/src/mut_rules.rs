@@ -20,7 +20,7 @@ use heki_effect::{
     CallSite, CallTarget, Callee, Construction, ContractClass, ContractSharing, DeclKeys, Delivery,
     ELEMENTS_PATH, EffectSummary, ExternalAccess, Facts, FuncKey, ITEMS_ATTR, ProjectDecls,
     ProjectIndex, ResultCache, ReturnStep, SelfAttrWrite, Shared, SiteRole, TypeCtx,
-    TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteKind, attr_writes,
+    TypedFieldReadSite, TypedFieldWriteSite, Unresolved, Val, WriteHook, WriteKind, attr_writes,
     container_mutator, initializes_own_self, is_initializer, self_attr_writes,
 };
 use heki_env::flags;
@@ -250,6 +250,9 @@ struct StaleWrite<'m, 'a> {
     writer: &'m Method<'a>,
     attr: &'a str,
     span: Span,
+    /// The write rebinds or deletes the attribute (`SelfAttrWrite::rebinds`), not changing its
+    /// object in place.
+    rebinds: bool,
     /// The write establishes every premise of `MUT101`'s exact claim ([`kept_values`]) for the
     /// instances the writer's code may hold.
     exact: bool,
@@ -350,8 +353,15 @@ fn stale_writes<'m, 'a>(
                     .iter()
                     .filter(|w| w.attr == attr)
                     .collect();
-                // The write is a plain store.
-                if writes.is_empty() || decls.attr_write_runs_code(&receiver, attr) {
+                // The write is a plain store, as far as the code of the writer's module sees:
+                // a hook a store binds on a class along the receiver's MRO drops the write, one
+                // bound through a receiver that may be any class only keeps the exact claim
+                // from being made (`kept_values::plain_write`).
+                let writer_asker = kept_values::asker_of(decls, &m.key);
+                if writes.is_empty()
+                    || decls.attr_write_hook(&receiver, attr, writer_asker)
+                        == Some(WriteHook::OnClass)
+                {
                     continue;
                 }
                 let first = flows.iter().zip(&invalidations).enumerate().find_map(
@@ -413,6 +423,7 @@ fn stale_writes<'m, 'a>(
                     writer: m,
                     attr,
                     span: write.span,
+                    rebinds: write.rebinds,
                     exact,
                     exact_in_tests,
                 });
@@ -477,8 +488,10 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                     &w.writer.key.qualname,
                     format!("{class_qualname}.{}->{p_name}", w.attr),
                     format!(
-                        "`{}` mutates `self.{}`, read by `@cached_property` `{p_name}`, without invalidating it",
-                        w.writer.key.qualname, w.attr
+                        "`{}` {} `self.{}`, read by `@cached_property` `{p_name}`, without invalidating it",
+                        w.writer.key.qualname,
+                        if w.rebinds { "rebinds" } else { "mutates" },
+                        w.attr
                     ),
                     Some(format!(
                         "invalidate it after the change with `del self.{p_name}`, or `self.__dict__.pop(\"{p_name}\", None)` when it may not be computed yet"
@@ -7679,3 +7692,66 @@ pub(crate) use call_owners::{
     CallTargets, FunctionMatchers, Subclasses, any_receiver_member, call_verb, group_texts,
     is_position, mut204, names_every_callee, parse_call_targets, site_callee, split_arguments,
 };
+
+/// A store binding `__setattr__` or `__delattr__` after a class body, and what it does to the
+/// cached-property rules ([`attr_hook_notes`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AttrHookNote {
+    /// The file and the byte offset of the store.
+    pub path: PathBuf,
+    pub start: u32,
+    /// `__setattr__` or `__delattr__`.
+    pub name: String,
+    /// The project classes it binds the hook on, with their subclasses; empty when the receiver
+    /// may be any class object.
+    pub classes: Vec<String>,
+    /// The classes with a `@cached_property` that inherit the hook: `MUT101` and `MUT111` drop
+    /// the writes of their attributes.
+    pub dropped_for: Vec<String>,
+    /// The store is in a test module: only the writes of test modules see it.
+    pub in_tests: bool,
+}
+
+/// The stores binding an attribute hook after a class body
+/// ([`heki_effect::ProjectDecls::attr_hook_sites`]), each with the classes holding a
+/// `@cached_property` whose writes `MUT101` and `MUT111` drop for it: those along whose MRO it
+/// binds the hook ([`heki_effect::WriteHook::OnClass`]). A store through a receiver that may be
+/// any class drops none: it only keeps the writes' reports heuristic.
+pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
+    let mut sites: Vec<(&Path, bool, &heki_effect::HookSite)> = (index.files.values())
+        .flat_map(|f| {
+            let stores = f.decls.stores_elsewhere.as_deref();
+            let sites = stores.map_or(&[][..], |s| &s.hook_sites[..]);
+            (sites.iter()).map(move |s| (f.path.as_path(), f.decls.test_module, s))
+        })
+        .collect();
+    if sites.is_empty() {
+        return Vec::new();
+    }
+    sites.sort_by_key(|(path, _, s)| (*path, s.start));
+    let decls = index.project_decls();
+    let mut cached: Vec<String> = (index.files.values())
+        .flat_map(|f| f.functions.iter())
+        .filter(|(_, s)| s.is_cached_property)
+        .filter_map(|(k, s)| {
+            let owner = s.owner_class_qualname.as_deref()?;
+            Some(decls.canonical(&format!("{}.{owner}", k.module)))
+        })
+        .collect();
+    cached.sort();
+    cached.dedup();
+    let mros: Vec<(&String, Vec<String>)> = cached.iter().map(|c| (c, decls.mro_of(c))).collect();
+    (sites.into_iter())
+        .map(|(path, in_tests, site)| AttrHookNote {
+            path: path.to_path_buf(),
+            start: site.start,
+            name: site.name.clone(),
+            classes: site.classes.clone(),
+            dropped_for: (mros.iter())
+                .filter(|(_, mro)| mro.iter().any(|c| site.classes.contains(c)))
+                .map(|(c, _)| (*c).clone())
+                .collect(),
+            in_tests,
+        })
+        .collect()
+}

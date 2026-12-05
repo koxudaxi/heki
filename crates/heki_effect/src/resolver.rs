@@ -755,6 +755,28 @@ pub struct StoresElsewhere {
     /// type is left as its own module's stores decide it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub handed_on: BTreeSet<String>,
+    /// Where it binds an attribute hook ([`ATTR_HOOKS`]) through a receiver that may be a
+    /// class object, here or in its own module: the places `heki_rules::attr_hook_notes`
+    /// lists. The decisions read [`Self::on_classes`] and the stores filed under the classes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_sites: Vec<HookSite>,
+}
+
+/// The names of the special methods a store on an instance runs
+/// ([`ProjectDecls::attr_write_hook`]).
+pub const ATTR_HOOKS: [&str; 2] = ["__setattr__", "__delattr__"];
+
+/// A store binding an attribute hook after a class body ([`StoresElsewhere::hook_sites`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookSite {
+    /// `__setattr__` or `__delattr__`.
+    pub name: String,
+    /// The byte offset of the store in its module.
+    pub start: u32,
+    /// The project classes, by fqn, the receiver is the class object of or of a subclass of;
+    /// empty when it may be any class (a parameter).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<String>,
 }
 
 /// A name a store binds ([`StoresElsewhere::on_classes`]), as far as heki reads it.
@@ -765,6 +787,19 @@ pub enum StoredName {
     /// One built at run time that starts with `head` and ends with `tail`, which do not overlap
     /// and are not both empty (`stores::AttrName::Built`).
     Built { head: String, tail: String },
+}
+
+/// What may run code on a store into an instance's attribute
+/// ([`ProjectDecls::attr_write_hook`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteHook {
+    /// The class binds it: a property, `__setattr__` or `__delattr__` along its MRO, in a body
+    /// or stored on one of those classes after it, or a metaclass.
+    OnClass,
+    /// Only a store through a receiver that may be any class object may bind `__setattr__` or
+    /// `__delattr__` (`target.__setattr__ = hook` with `target` a parameter): which classes it
+    /// binds them on is not decided.
+    Open,
 }
 
 /// What a module's stores bind one name of another module to.
@@ -6971,20 +7006,34 @@ impl ProjectDecls {
     /// descriptor; or `__setattr__` or `__delattr__` may be bound on a class along it after its
     /// body ([`Self::bound_after_body`]).
     pub fn attr_write_runs_code(&self, class: &str, attr: &str) -> bool {
-        let names = ["__setattr__", "__delattr__"];
-        self.has_custom_metaclass(class)
-            || self.mro(class).iter().any(|c| {
+        self.attr_write_hook(class, attr, EVERY_STORE).is_some()
+    }
+
+    /// What may run code when the code `asker` names stores or deletes `attr` on an instance of
+    /// the project class `class` ([`Self::attr_write_runs_code`]): [`WriteHook::OnClass`] when
+    /// the class's metaclass, a class along its MRO, or a store on one after its body that
+    /// `asker` sees ([`Self::bound_on_class`]) binds it, [`WriteHook::Open`] when only a store
+    /// through a receiver that may be any class object does ([`Self::bound_on_classes`]): a
+    /// parameter, which the callers may hand any class.
+    pub fn attr_write_hook(&self, class: &str, attr: &str, asker: Asker) -> Option<WriteHook> {
+        let names = ATTR_HOOKS;
+        let mro = self.mro(class);
+        let on_class = self.has_custom_metaclass(class)
+            || mro.iter().any(|c| {
                 self.read(|k| note(&mut k.class_facts, c));
                 self.class(c).is_some_and(|decl| {
-                    let one = std::slice::from_ref(c);
                     decl.properties.contains(attr)
-                        || decl.members.contains("__setattr__")
-                        || decl.members.contains("__delattr__")
                         || names
                             .iter()
-                            .any(|n| self.bound_after_body(one, n, EVERY_STORE))
+                            .any(|n| decl.members.contains(*n) || self.bound_on_class(c, n, asker))
                 })
-            })
+            });
+        if on_class {
+            return Some(WriteHook::OnClass);
+        }
+        let open = mro.iter().any(|c| self.class(c).is_some())
+            && names.iter().any(|n| self.bound_on_classes(n, asker));
+        open.then_some(WriteHook::Open)
     }
 
     /// Whether `class` is a project class and every class a value of it may be under R2

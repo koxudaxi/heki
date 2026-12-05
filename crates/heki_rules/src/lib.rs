@@ -50,10 +50,10 @@ pub use imp_rules::{
     walking_importers, walks_imports,
 };
 pub use mut_rules::{
-    CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, MemberName, SentinelTestKey,
-    StaleWriteKey, chain_facts, class_member_names, deep_copy_files, example_digest,
-    example_digests, family_readers, kept_removals_in, lazy_setup_files, reads_class_members,
-    sentinel_tests_in, stale_writes_by_file,
+    AttrHookNote, CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, MemberName,
+    SentinelTestKey, StaleWriteKey, attr_hook_notes, chain_facts, class_member_names,
+    deep_copy_files, example_digest, example_digests, family_readers, kept_removals_in,
+    lazy_setup_files, reads_class_members, sentinel_tests_in, stale_writes_by_file,
 };
 pub use run_texts::{FileText, RunTexts};
 pub use selection::{
