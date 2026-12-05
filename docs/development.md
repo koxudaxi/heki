@@ -197,8 +197,8 @@ an instance, is of exactly the row's class, that each `[[held_classes]]` row's a
 row's class itself, that pytest passes each `[[fixtures]]` row's fixture to a generated test as
 an instance of the row's class (and an `[[attributes]]` row of a class only a fixture makes is
 read on the fixture's value), that each `[[patches]]` row names positional parameters of its
-callable in the roles it gives them, that each `async_safe` method is a coroutine function
-and each blocking one is not, and that each `return_type = "Self"` method returns an instance of
+callable in the roles it gives them, that each `async_safe` method is a coroutine function (or returns an
+awaitable) and each blocking one is not, and that each `return_type = "Self"` method returns an instance of
 the receiver's class, also on a subclass. The clients and builders run with the network refused.
 It needs `uv` and PyPI, so it runs in its own workflow (`sentinel.yml`): when the catalog or the
 script changes, and weekly, so that a new release that breaks a row fails there first.

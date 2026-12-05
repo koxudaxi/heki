@@ -8576,6 +8576,16 @@ distribution = "discord.py"
 modules = ["discord"]
 
 [[distributions]]
+name = "anyio"
+packages = ["anyio"]
+verified = ">=4.15,<5"
+
+[[distributions]]
+name = "trio"
+packages = ["trio"]
+verified = ">=0.22,<1"
+
+[[distributions]]
 name = "openai"
 packages = ["openai"]
 verified = ">=1.66,<4"
