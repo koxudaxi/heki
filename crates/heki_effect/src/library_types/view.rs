@@ -49,6 +49,11 @@ impl<'k> LibraryTypes<'k> {
         }
     }
 
+    /// Whether these layers record the answers resting on the environment ([`Self::recording`]).
+    pub(crate) fn records(&self) -> bool {
+        self.used.is_some()
+    }
+
     /// Whether the environment's rows answer for any name here.
     pub(crate) fn reads_environment(&self) -> bool {
         self.read.is_some()
