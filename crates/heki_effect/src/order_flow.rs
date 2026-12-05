@@ -66,6 +66,9 @@ pub const KEEPING_BUILTINS: &[&str] = &[
     "builtins.reversed",
     "builtins.bytes",
     "builtins.bytearray",
+    // `convert(value, conversion)` is `str()`, `repr()`, or `ascii()` of the value, or the
+    // value itself without a conversion (PEP 750).
+    "string.templatelib.convert",
 ];
 
 /// Builtins whose result does not depend on the order of their arguments, or restores one.
@@ -1018,7 +1021,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 kind: BuiltinKind::List | BuiltinKind::Tuple | BuiltinKind::Dict,
                 ..
             }
-            | InstKind::DictLiteral { dst, .. } => out.push(Step::To(*dst, Kind::Ordered)),
+            | InstKind::DictLiteral { dst, .. } => {
+                out.push(Step::To(*dst, Kind::Ordered));
+                // A template holds the tuple of its values (`Template.values`), and its text
+                // and `repr` show them in that order.
+                if let Some(template) = self.f.template_holding(*dst) {
+                    out.push(Step::To(template, Kind::Ordered));
+                }
+            }
             InstKind::Format { dst, .. } | InstKind::Convert { dst, .. } => out.push(derived(*dst)),
             InstKind::BuildString { dst, parts } => {
                 out.push(self.concatenated(*dst, parts, v, kind));

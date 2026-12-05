@@ -957,6 +957,53 @@ def show_single_of_many(paths: set[str], count: int, flag: bool) -> None:
     print(single_of_many(paths, count, flag))
 "#;
 
+/// Template strings (PEP 750): a template holds the values of its replacement fields, and its
+/// `repr` shows them in order, so a template built from a set's order carries it, returned up or
+/// handed down to a writer, also from a template nested in another, and
+/// `string.templatelib.convert` keeps it as `repr` does. A sorted value in a template is silent.
+const TEMPLATES: &str = r#"from string.templatelib import Template, convert
+
+
+def listed(names: set[str]) -> Template:
+    return t"names={[name for name in names]}"
+
+
+def show_listed(names: set[str]) -> None:
+    print(listed(names))
+
+
+def show(template: Template) -> None:
+    print(template)
+
+
+def show_handed(names: set[str]) -> None:
+    show(t"{list(names)}")
+
+
+def converted(names: set[str]) -> str:
+    return convert(list(names), "r")
+
+
+def show_converted(names: set[str]) -> None:
+    print(converted(names))
+
+
+def nested(names: set[str], other: set[str]) -> Template:
+    return t"{sorted(other)} {t'inner={list(names)}'}"
+
+
+def show_nested(names: set[str], other: set[str]) -> None:
+    print(nested(names, other))
+
+
+def sorted_listed(names: set[str]) -> Template:
+    return t"names={sorted(names)}"
+
+
+def show_sorted(names: set[str]) -> None:
+    print(sorted_listed(names))
+"#;
+
 fn project(name: &str) -> Project {
     let p = Project::new(name);
     p.write("pkg/__init__.py", "")
@@ -1209,6 +1256,46 @@ fn set_orders_reaching_an_output_across_a_call_are_reported() {
         );
         assert_eq!(found(&diags), expected(), "{version}");
     }
+}
+
+#[test]
+fn a_template_carries_the_order_of_its_values() {
+    let p = Project::new("eff112_templates");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/templates.py", TEMPLATES);
+    let diags = diagnostics(
+        &p,
+        &["--extend-select", "EFF112", "--target-version", "py314"],
+    );
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/templates.py",
+                9,
+                "show_listed",
+                "listed:5->builtins.print"
+            ),
+            d(
+                "pkg/templates.py",
+                17,
+                "show_handed",
+                "show_handed:17->builtins.print"
+            ),
+            d(
+                "pkg/templates.py",
+                25,
+                "show_converted",
+                "converted:21->builtins.print"
+            ),
+            d(
+                "pkg/templates.py",
+                33,
+                "show_nested",
+                "nested:29->builtins.print"
+            ),
+        ]
+    );
 }
 
 #[test]

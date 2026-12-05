@@ -138,6 +138,8 @@ extend-select = ["EFF105", "EFF107"]
 | [`EFF114`](rules/recursion-error-as-value.md) | an `except` around a recursion that takes the `RecursionError` and goes on, so the result depends on the stack depth | heuristic, experimental, opt-in |
 | [`EFF115`](rules/async-def-as-sync-callback.md) | an `async def` handed to a library call that does not await it (a thread target, an executor function, a signal handler), so the body never runs | heuristic, experimental, opt-in |
 
+`EFF112` follows the order through formatting, string concatenation, and template strings: a template holds the values of its replacement fields in order, and `string.templatelib.convert` formats one as `repr()` does. Tier: heuristic, experimental, opt-in.
+
 Experimental rules can change or go away between releases. [Experimental Features](experimental.md) says why each one is marked.
 
 ## 🔒 Exclusive use and lock safety

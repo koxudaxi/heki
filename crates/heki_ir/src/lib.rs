@@ -922,6 +922,13 @@ pub struct IrFunction {
     /// it builds and `ALTER TABLE ` of `f"ALTER TABLE {name}"`, in the order of the variables.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub str_heads: Vec<(VarId, String)>,
+    /// The templates the function's t-strings build (PEP 750), each with the tuple of the values
+    /// of its replacement fields (`Template.values`), in the order of the templates. A template
+    /// holds those values themselves, unconverted and unformatted, so a later change of one is
+    /// seen through it. The builder makes each tuple just before its template, after the
+    /// templates nested in its fields, so both columns are in increasing order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<(VarId, VarId)>,
     /// The class patterns of the function's `match` statements, by the test each lowers to:
     /// the test is true when the subject is an instance of the class, as `isinstance` decides
     /// it (PEP 634), in the order of the tests.
@@ -1173,6 +1180,16 @@ impl IrFunction {
             }
         }
         reads
+    }
+
+    /// The template that holds the tuple `values` as its `Template.values`
+    /// ([`Self::templates`]).
+    pub fn template_holding(&self, values: VarId) -> Option<VarId> {
+        let i = self
+            .templates
+            .binary_search_by_key(&values, |(_, v)| *v)
+            .ok()?;
+        Some(self.templates[i].0)
     }
 
     /// The text the f-string `var` holds ends with ([`Self::str_tails`]): `""` for one that

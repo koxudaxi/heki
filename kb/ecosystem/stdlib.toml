@@ -4091,6 +4091,12 @@ values = [{ arg = 0, methods = ["__str__", "__repr__"] }]
 symbol = "builtins.repr"
 values = [{ arg = 0, methods = ["__repr__"] }]
 
+# `convert(obj, conversion)` runs `str()` (`"s"`), `repr()` (`"r"`), or `ascii()` (`"a"`) on the
+# value, and returns it unchanged for `None` (PEP 750).
+[[invokes]]
+symbol = "string.templatelib.convert"
+values = [{ arg = 0, methods = ["__str__", "__repr__"] }]
+
 [[invokes]]
 symbol = "builtins.format"
 values = [{ arg = 0, methods = ["__format__"] }]

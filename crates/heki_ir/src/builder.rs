@@ -250,6 +250,7 @@ fn release_spare_capacity(f: &mut IrFunction) {
     f.shape_patterns.shrink_to_fit();
     f.str_heads.shrink_to_fit();
     f.str_tails.shrink_to_fit();
+    f.templates.shrink_to_fit();
     f.class_patterns.shrink_to_fit();
     f.raises.shrink_to_fit();
     f.except_star.shrink_to_fit();
@@ -502,6 +503,7 @@ impl<'a> ModuleLowerer<'a> {
             shape_patterns: Vec::new(),
             str_heads: Vec::new(),
             str_tails: Vec::new(),
+            templates: Vec::new(),
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
             raises: Vec::new(),
@@ -821,6 +823,8 @@ struct FnBuilder<'m, 'a> {
     str_heads: Vec<(VarId, String)>,
     /// `IrFunction::str_tails`.
     str_tails: Vec<(VarId, String)>,
+    /// `IrFunction::templates`.
+    templates: Vec<(VarId, VarId)>,
     /// `IrFunction::class_patterns`.
     class_patterns: Vec<ClassPattern>,
     /// `IrFunction::finally_bodies`.
@@ -934,6 +938,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             class_bases: Vec::new(),
             str_heads: Vec::new(),
             str_tails: Vec::new(),
+            templates: Vec::new(),
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
             raises: Vec::new(),
@@ -3579,8 +3584,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 dst
             }
             // A template keeps the values of its replacement fields (`Template.values`, a tuple)
-            // unconverted and unformatted, and is otherwise opaque; a format specification's
-            // fields are formatted into its text.
+            // unconverted and unformatted (`IrFunction::templates`), and is otherwise opaque; a
+            // format specification's fields are formatted into its text.
             Expr::TString(ts) => {
                 let mut values = Vec::new();
                 for field in ts.value.iter().flat_map(|t| t.elements.interpolations()) {
@@ -3598,7 +3603,9 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     },
                     span,
                 );
-                self.emit_const(ConstLiteral::Other, span)
+                let dst = self.emit_const(ConstLiteral::Other, span);
+                self.templates.push((dst, held));
+                dst
             }
         }
     }
@@ -4295,6 +4302,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.class_bases.clear();
         self.str_heads.clear();
         self.str_tails.clear();
+        self.templates.clear();
         self.shape_patterns.clear();
         self.class_patterns.clear();
         self.finally_bodies.clear();
@@ -4416,6 +4424,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             shape_patterns: self.shape_patterns,
             str_heads: self.str_heads,
             str_tails: self.str_tails,
+            templates: self.templates,
             class_patterns: self.class_patterns,
             finally_bodies: self.finally_bodies,
             raises: self.raises,
