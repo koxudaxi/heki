@@ -1143,11 +1143,14 @@ FAMILIES = [
     ),
     Family("cycle_of_functions", project=cycle_of_functions, placements=("project",), size=4000),
     Family("lattice_above_a_cycle", project=lattice_above_a_cycle, placements=("project",), size=30),
+    # The `--watch` engine takes 3.7 to 3.9 s for it on a slower Linux laptop, where the default
+    # limit comes to about 3.8 s, with the same heap as on a CI runner. The limit leaves room for it.
     Family(
         "package_paths_merged_in_functions",
         project=package_paths_merged_in_functions,
         placements=("project",),
         size=2000,
+        limit_seconds=2.5,
     ),
     Family("sentinel_subclasses", project=sentinel_subclasses, placements=("project",), size=2000),
     Family(
