@@ -509,6 +509,27 @@ def rebinds_the_bound(field: Field) -> None:
     inner(Added())
 
 
+def outer_binds_the_name[O: Removed](field: Field) -> None:
+    O = Added
+
+    def inner(operation: O) -> None:
+        operation.apply_to(field)  # unknown
+
+    inner(Added())
+
+
+def a_function_between_sees_the_name_bound[M: Removed](field: Field) -> None:
+    M = Added
+
+    def middle() -> None:
+        def inner(operation: M) -> None:
+            operation.apply_to(field)  # unknown
+
+        inner(Added())
+
+    middle()
+
+
 class Pack[K, *Ts]:
     first: K
 
@@ -520,8 +541,8 @@ def through_a_pack(field: Field, pack: Pack[Added, int, str]) -> None:
 /// A PEP 695 type parameter names, in the annotations of its definition and of the definitions
 /// inside it, a subtype of its bound or of one of its constraints, as a module's bound
 /// `TypeVar` does, and shadows a module-level class of its name. One without a bound, with a
-/// bound that may be `None`, with a default only, or one a class body binds again names no
-/// class. The parameters of a class before a `TypeVarTuple` keep their positions.
+/// bound that may be `None`, with a default only, or one a class body or a function between
+/// its definition and the use binds again names no class. The parameters of a class before a `TypeVarTuple` keep their positions.
 #[test]
 fn a_type_parameter_names_its_bound_where_its_definition_declares_it() {
     let p = Project::new("type_parameter_bounds");

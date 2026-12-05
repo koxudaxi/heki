@@ -1954,20 +1954,27 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
 
     /// [`IrFunction::type_params`] of a definition here declaring `params`: those this scope's
     /// annotations read, then its own. A function's annotations are evaluated in the class
-    /// body around it (in its namespace first, from 3.14 too), so a name that body binds is
-    /// no longer the type parameter of the class or of a definition around it. A bound that
-    /// reads a name a scope around the definition binds is left out.
+    /// body or function around it (in its namespace first, from 3.14 too), so a name that
+    /// scope binds, or declares `global` or `nonlocal`, is no longer the type parameter of a
+    /// definition around it, and keeps no bound. Each nested definition inherits the cleared
+    /// parameter, so a scope binding the name anywhere between the parameter's definition and
+    /// the use clears it. A bound that reads a name a scope around the definition binds is
+    /// left out.
     fn nested_type_params(&self, params: Option<&ast::TypeParams>) -> Vec<TypeParamDecl> {
+        let binds = |name: &str| {
+            !self.is_module_body
+                && (self.scope.locals.contains(name)
+                    || self.scope.globals.contains(name)
+                    || self.scope.nonlocals.contains(name))
+        };
         let mut out: Vec<TypeParamDecl> = (self.type_params.iter())
-            .map(
-                |tp| match self.is_class_body && self.scope.locals.contains(&tp.name) {
-                    true => TypeParamDecl {
-                        name: tp.name.clone(),
-                        bounds: Vec::new(),
-                    },
-                    false => tp.clone(),
+            .map(|tp| match binds(&tp.name) {
+                true => TypeParamDecl {
+                    name: tp.name.clone(),
+                    bounds: Vec::new(),
                 },
-            )
+                false => tp.clone(),
+            })
             .collect();
         for param in params.into_iter().flat_map(|tp| &tp.type_params) {
             let (name, bounds) = match param {
