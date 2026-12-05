@@ -2227,12 +2227,13 @@ type SwapCase<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [(&'a str, &'a str)
 /// Every other `__class__` store keeps every member open: a fixed base (a `Sleeper` made with a
 /// name becomes a subclass of `Skill`, whose lookups miss `Sleeper.helper`), several bases, a
 /// namespace naming the method, a key or value heki cannot read, a namespace that is no dict
-/// display (a dict comprehension included), a display changed after it is built (an item
-/// store, `update`, `setdefault`, a call it is handed to), a namespace naming a special method
-/// that changes every lookup (`__getattribute__`, `__getattr__`) or binds another name
-/// (`__eq__` unbinds `__hash__`), another call, a `type` the module binds itself, and a family whose classes may run
-/// code when the subclass is made or the class is stored: `__init_subclass__` (also in another
-/// module), `__setattr__`, a metaclass, or a base outside the project.
+/// display (a dict comprehension included), a display changed after it is built (an item store,
+/// `update`, `setdefault`, a call it is handed to) or read otherwise (`d or ns` branches on it), a
+/// namespace naming a special method that changes every lookup (`__getattribute__`, `__getattr__`)
+/// or binds another name (`__eq__` unbinds `__hash__`), another call, a `type` the module binds
+/// itself, and a family whose classes may run code when the subclass is made or the class is
+/// stored: `__init_subclass__` (also in another module), `__setattr__`, a metaclass, or a base
+/// outside the project.
 #[test]
 fn other_class_stores_keep_every_member_open() {
     let hooked = "from pkg.skills import Skill\n\n\nclass Hooked(Skill):\n    def __init_subclass__(cls, **kwargs) -> None:\n        super().__init_subclass__(**kwargs)\n";
@@ -2323,6 +2324,13 @@ fn other_class_stores_keep_every_member_open() {
             "",
             "d = {}; fill(d); self.__class__ = type(name, (type(self),), d)",
             &[("pkg/fill.py", "def fill(d):\n    d[\"helper\"] = print\n")],
+        ),
+        (
+            "branch_read",
+            "",
+            "",
+            "d = {}; e = d or ns; self.__class__ = type(name, (type(self),), d)",
+            &[],
         ),
         (
             "getattribute",
