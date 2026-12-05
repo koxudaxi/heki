@@ -25,12 +25,21 @@ the `scripts/` folder went from 6 files to 100, and a scheduled run of the test 
 jobs and about half an hour of runner time to 203 jobs and about 13 hours. Each new invariant was
 one more script to write, test, and keep running.
 
+Projects outside code generation needed the same kind of checks, for unwritten rules that have
+nothing to do with a program's logic and that linters and type checkers do not see. In
+production, bugs with locks, `async` code, and threads caused outages, and the guard against a
+repeat was again a check in every review and a set of AST scripts and unit tests.
+
 From that came the idea of heki: instead of one more script for each invariant, one fast, general
 tool that checks state ownership, side effects, and architecture walls. datamodel-code-generator
 now runs heki in its CI, and heki contracts have replaced its 929-line architecture checker.
 
-Now that coding agents write much of the code, not only people, the same mechanism works as a
-guardrail: a wall in `heki.toml` holds for an agent's change as it does for a person's.
+Coding agents now write much of the code, and they did not make these checks unnecessary. An agent
+makes the same mistakes. An AI reviewer catches some of them, but each catch is one more review
+round for a problem that should be fixed before the commit. Rules written for an agent in natural
+language are not always followed, and as they grow they take up more of its context. heki checks the
+code before the commit, and a wall in `heki.toml` holds for an agent's change as it does for a
+person's.
 
 ## Design principles
 

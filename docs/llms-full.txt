@@ -16,7 +16,7 @@ Source: https://heki.koxudaxi.dev/
 heki (壁, Japanese for "wall") is a static checker for Python, written in Rust. It follows calls
 across files to find shared state changed in place, database queries in loops, and blocking calls
 in `async` code, and it enforces the boundaries your project declares. It runs alongside Ruff and
-your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code.
+your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code. heki does not check types or style.
 
 <p><a class="md-button md-button--primary" href="getting-started/">Quickstart</a> <a class="md-button" href="rules/">Rules</a> <a class="md-button" href="configuration/#contracts">Contracts</a> <a class="md-button" href="coding-agents/">Coding Agents</a></p>
 
@@ -32,7 +32,7 @@ your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code.
   - It has no Python dependencies and checks a 100,000-line project in a few seconds. A run over unchanged files prints its [cached result](https://heki.koxudaxi.dev/configuration/#the-cache).
 - [CI, editors, and coding agents](https://heki.koxudaxi.dev/coding-agents/)
   - It runs in CI, in editors through its LSP server, and for coding agents as JSON. In [our agent runs](https://heki.koxudaxi.dev/coding-agents/#what-agents-did-with-heki-measurements), it found an N+1 query that had passed the tests, Ruff, and strict mypy.
-- [Optional contracts](https://heki.koxudaxi.dev/contracts/)
+- [Optional contracts](https://heki.koxudaxi.dev/configuration/#contracts)
   - Contracts in `heki.toml` say who may change, read, or call what, where I/O may happen, and which imports are allowed.
 
 ## Quick start
@@ -42,11 +42,7 @@ $ uvx heki check     # check the project in its root, with no install and no con
 $ uvx heki init      # write heki.toml and a Ratchet baseline, and set up coding agents if you ask
 ```
 
-The baseline holds today's reports, so only new ones fail. heki is pre-release, so pin the version
-in CI with `uvx heki==0.20.0 check`. The release notes list every change, and
-[Adopting heki](https://heki.koxudaxi.dev/adoption/#before-10) says what to do before 1.0.
-[Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix, and
-[Installation](https://heki.koxudaxi.dev/installation/) lists the other ways to install heki.
+The baseline holds today's reports, so only new ones fail. A first run on mature code often reports nothing. `heki recommend` then lists the rules, types, and contracts that fit the project. [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix.
 
 ## Example
 
@@ -78,6 +74,20 @@ reports `MUT114`.
 
 ![heki check in a terminal reports MUT114, with no configuration, for a dict that an lru_cache function returned and another file changes in place](https://heki.koxudaxi.dev/assets/example-check.svg)
 
+## Why heki
+
+Every Python project has unwritten rules that have nothing to do with its logic, and linters and
+type checkers cannot catch some of them. I am embarrassed to say that bugs with locks, `async` code,
+and threads have caused outages in production projects I have worked on. To avoid making the same
+mistakes again, I watched for them as I wrote code, checked for them in every review, and maintained
+a lot of AST-based scripts and unit tests.
+
+Having AI write the code did not solve this. An AI reviewer can point out some of these bugs, but
+the review rounds still pile up, and these problems should be fixed before a commit in the first
+place. An LLM does not always follow rules written in natural language, and the more rules there
+are, the more context they take up. I built heki to catch these problems before a commit
+([Why heki exists](https://heki.koxudaxi.dev/philosophy/#why-heki-exists)).
+
 ## Contracts (optional)
 
 Contracts are rules only your project knows, and heki enforces them through helpers and aliases.
@@ -92,9 +102,52 @@ message = "change Order.items through app.store"
 fail = true
 ```
 
-A write through a helper in another file is then reported as `MUT201` ([the whole example](https://heki.koxudaxi.dev/ownership/#only-the-store-changes-the-order)). [Contracts](https://heki.koxudaxi.dev/contracts/) describes all eight contract tables.
+A write through a helper in another file is then reported as `MUT201` ([the whole example](https://heki.koxudaxi.dev/ownership/#only-the-store-changes-the-order)). [Contracts](https://heki.koxudaxi.dev/configuration/#contracts) describes all eight contract tables.
 
-[Scope and limitations](https://heki.koxudaxi.dev/scope/) · [Design philosophy](https://heki.koxudaxi.dev/philosophy/) · [Changelog](https://github.com/koxudaxi/heki/blob/main/CHANGELOG.md)
+## Installation and CI
+
+Install heki with `uv tool install heki`, `pipx install heki`, or `pip install heki`. The prebuilt
+wheels for Linux, macOS, and Windows need no Rust toolchain ([Installation](https://heki.koxudaxi.dev/installation/)).
+heki is pre-release, so pin the version in CI with `uvx heki==0.20.0 check` and in the pre-commit hook.
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/koxudaxi/heki-pre-commit
+    rev: v0.20.0
+    hooks:
+      - id: heki
+```
+
+heki is pre-1.0 and can change in any release. The release notes say how to upgrade, and `heki baseline upgrade` moves a Ratchet baseline to the new release. [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines and CI.
+
+## Where heki fits
+
+### With no configuration
+
+| If you know | It gives you | heki adds, with no configuration |
+| --- | --- | --- |
+| Ruff | style and syntax, one file at a time | what a call does across files |
+| mypy, Pyright, Pyrefly, ty | declared types | parameters typed read-only changed through helpers |
+| Tests, profilers, monitoring | problems on the paths that ran | `async def` reaching blocking calls, queries and new clients in loops, and locks taken again while held, before the code runs |
+| Borrowing (Rust) | a shared borrow cannot change the value | a shared cached result changed in place by its caller |
+
+### With heki.toml
+
+Each of these takes a contract. `heki init` writes the contracts it can propose from the code, commented out.
+
+| If you know | It gives you | heki adds, with `heki.toml` |
+| --- | --- | --- |
+| tach, import-linter | which module may import which | writes, calls, and I/O that cross a layer even through allowed imports (a contract) |
+| Code review, `AGENTS.md` | rules people and agents have to remember | the same rules, checked on every run (contracts) |
+| Ownership (Rust) | one owner decides who may change a value | who may change, read, or call what (a contract) |
+| Haskell IO, Effect-TS | the type marks the functions that do I/O | any scope you mark pure, checked for I/O through helpers without rewriting your code (a contract) |
+
+## Documentation
+
+The documentation is at [heki.koxudaxi.dev](https://heki.koxudaxi.dev/), with an index for language models at [llms.txt](https://heki.koxudaxi.dev/llms.txt). [Design philosophy](https://heki.koxudaxi.dev/philosophy/) says why heki works the way it does and where its name comes from, and the [Changelog](https://github.com/koxudaxi/heki/blob/main/CHANGELOG.md) lists every release.
+
+heki is licensed under the [MIT license](https://github.com/koxudaxi/heki/blob/main/LICENSE).
 
 
 ---
@@ -9032,12 +9085,21 @@ the `scripts/` folder went from 6 files to 100, and a scheduled run of the test 
 jobs and about half an hour of runner time to 203 jobs and about 13 hours. Each new invariant was
 one more script to write, test, and keep running.
 
+Projects outside code generation needed the same kind of checks, for unwritten rules that have
+nothing to do with a program's logic and that linters and type checkers do not see. In
+production, bugs with locks, `async` code, and threads caused outages, and the guard against a
+repeat was again a check in every review and a set of AST scripts and unit tests.
+
 From that came the idea of heki: instead of one more script for each invariant, one fast, general
 tool that checks state ownership, side effects, and architecture walls. datamodel-code-generator
 now runs heki in its CI, and heki contracts have replaced its 929-line architecture checker.
 
-Now that coding agents write much of the code, not only people, the same mechanism works as a
-guardrail: a wall in `heki.toml` holds for an agent's change as it does for a person's.
+Coding agents now write much of the code, and they did not make these checks unnecessary. An agent
+makes the same mistakes. An AI reviewer catches some of them, but each catch is one more review
+round for a problem that should be fixed before the commit. Rules written for an agent in natural
+language are not always followed, and as they grow they take up more of its context. heki checks the
+code before the commit, and a wall in `heki.toml` holds for an agent's change as it does for a
+person's.
 
 ## Design principles
 

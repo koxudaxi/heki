@@ -80,6 +80,15 @@ impl DocsTree {
                 let rel = format!("docs/{}", path.file_name().unwrap().to_str().unwrap());
                 p.write(&rel, &std::fs::read_to_string(&path).unwrap());
             }
+            // The home page links to the pages of the directories by their index.
+            let index = path.join("index.md");
+            if index.is_file() {
+                let rel = format!(
+                    "docs/{}/index.md",
+                    path.file_name().unwrap().to_str().unwrap()
+                );
+                p.write(&rel, &std::fs::read_to_string(&index).unwrap());
+            }
         }
         Self(p)
     }
