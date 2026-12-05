@@ -1649,7 +1649,8 @@ unmatched-contract-entries = "warning"
 /// reads its parameter counts too, since heki does not follow what a callee does with it. A
 /// test module's change runs only under the test runner, and a change of another name, of the
 /// replacement a function binds on every path before the change, or of a copy the body binds
-/// to the name, and a read by a builtin, leave the table read.
+/// to the name (in the body, or in a function once the body has bound the copy on every path),
+/// and a read by a builtin, leave the table read.
 #[test]
 fn a_table_another_module_changes_is_no_table_heki_reads() {
     let contract = r#"
@@ -1745,6 +1746,30 @@ fields = ["owner", "name"]
             "pkg/plugins.py",
             "from pkg.rows import ROWS\n\nROWS = list(ROWS)\nROWS.append((\"pkg.model.Node\", \"_state\"))\n",
             true,
+        ),
+        (
+            "copied_in_the_body_then_handed_on_in_a_function",
+            "pkg/plugins.py",
+            "from pkg.registry import register\nfrom pkg.rows import ROWS\n\nROWS = list(ROWS)\n\n\ndef setup() -> None:\n    register(ROWS)\n",
+            true,
+        ),
+        (
+            "copied_in_the_body_then_appended_in_a_function",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nROWS = list(ROWS)\n\n\ndef add() -> None:\n    ROWS.append((\"pkg.model.Node\", \"_state\"))\n",
+            true,
+        ),
+        (
+            "copied_in_the_body_on_some_paths_then_handed_on_in_a_function",
+            "pkg/plugins.py",
+            "import os\n\nfrom pkg.registry import register\nfrom pkg.rows import ROWS\n\nif os.environ.get(\"COPY\"):\n    ROWS = list(ROWS)\n\n\ndef setup() -> None:\n    register(ROWS)\n",
+            false,
+        ),
+        (
+            "augmented_in_the_body_then_appended_in_a_function",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nROWS += []\n\n\ndef add() -> None:\n    ROWS.append((\"pkg.model.Node\", \"_state\"))\n",
+            false,
         ),
         (
             "handed_to_a_function_that_appends",

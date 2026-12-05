@@ -1766,9 +1766,31 @@ fn replacing_stores<'f>(
         .collect()
 }
 
+/// Whether the module body `body` binds the global `name` again, on every path to its end,
+/// to a value no load of the name gave (`from pkg.rows import ROWS`, then
+/// `ROWS = list(ROWS)`): the module's functions then read that value by the name, never the
+/// imported object. An in-place operator (`ROWS += more`) may give the object it changes,
+/// which replaces nothing ([`holds_load_of`]).
+fn replaced_by_the_body(body: &IrFunction, name: &str) -> bool {
+    let shape = FnShape::new(body);
+    let imports: FxHashSet<VarId> = insts(body)
+        .filter_map(|inst| match inst.kind {
+            InstKind::Import { dst, .. } => Some(dst),
+            _ => None,
+        })
+        .collect();
+    let replacing = replacing_stores(&shape, &imports, [(name, BlockId(0), 0)]);
+    replacing.get(name).is_some_and(|stores| {
+        (body.blocks.iter())
+            .filter(|bb| matches!(bb.terminator, Terminator::Return(_)))
+            .all(|bb| stores.replace(&shape, bb.id, bb.insts.len()))
+    })
+}
+
 /// Whether `value` may be what a load of the global `name` in the function gave, through
-/// copies and phis (`ROWS = ROWS or []`): storing it binds the name to the object it held,
-/// which replaces nothing.
+/// copies, phis and in-place operators (`ROWS = ROWS or []`, `ROWS += more`, whose result may
+/// be the object it changes): storing it binds the name to the object it held, which replaces
+/// nothing.
 fn holds_load_of(budget: &Budget, shape: &FnShape<'_>, value: VarId, name: &str) -> bool {
     let held = reach(
         budget,
@@ -1777,6 +1799,14 @@ fn holds_load_of(budget: &Budget, shape: &FnShape<'_>, value: VarId, name: &str)
             if let Def::Phi(b, i) = shape.def(v) {
                 let phi = &shape.f.block(b).phis[i as usize];
                 out.extend(phi.incoming.iter().map(|&(_, v)| shape.copy_root(v)));
+            }
+            if let Some(InstKind::BinOp {
+                lhs,
+                in_place: true,
+                ..
+            }) = shape.inst(v).map(|inst| &inst.kind)
+            {
+                out.push(shape.copy_root(*lhs));
             }
         },
         |v| match shape.inst(v).map(|inst| &inst.kind) {
@@ -1817,10 +1847,22 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
             imports.entry(&imp.bound_name).or_default().push(target);
         }
     }
+    // The other functions run once the body has bound each name: a name the body binds again
+    // to another object on every path holds that object there, never the import.
+    let mut fn_imports = imports.clone();
+    if let Some(body) = input.ir.functions.iter().find(|f| f.is_module_body) {
+        fn_imports.retain(|name, _| !replaced_by_the_body(body, name));
+    }
     let imports = Rc::new(imports);
     let imported: FxHashSet<&str> = imports.keys().copied().collect();
+    let fn_imports = Rc::new(fn_imports);
+    let fn_imported: FxHashSet<&str> = fn_imports.keys().copied().collect();
     let mut out = Vec::new();
     for f in &input.ir.functions {
+        let (imports, imported) = match f.is_module_body {
+            true => (&imports, &imported),
+            false => (&fn_imports, &fn_imported),
+        };
         let shape = FnShape::new(f);
         let budget = Budget::of_function("store targets", f);
         let calls = Calls {
@@ -1829,7 +1871,7 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
             budget: &budget,
             names_builtin: &names_builtin,
         };
-        let (changed, changes) = changed_loads(input, f, &shape, &imported);
+        let (changed, changes) = changed_loads(input, f, &shape, imported);
         if changed.is_empty() && !insts(f).any(|inst| calls.may_store(&inst.kind)) {
             continue;
         }
@@ -1840,7 +1882,7 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
             shape,
             changed,
             changes,
-            imports: Rc::clone(&imports),
+            imports: Rc::clone(imports),
             at_init: method && (f.name == "__init__" || f.name == "__post_init__"),
             state: (method && f.name == "__setstate__")
                 .then(|| f.params.get(1).map(|p| p.var))
