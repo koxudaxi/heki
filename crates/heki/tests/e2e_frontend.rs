@@ -1876,7 +1876,7 @@ fn assumptions_lists_a1_hazards_as_text_and_json() {
     );
     assert!(
         stderr.contains("Checked 4 file(s)")
-            && stderr.contains("18 A1 hazard(s), 2 parse/read error(s)"),
+            && stderr.contains("18 A1 hazard(s), 0 attribute hook(s), 2 parse/read error(s)"),
         "{stderr}"
     );
     assert!(
