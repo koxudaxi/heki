@@ -467,6 +467,214 @@ CONFIG = _init()
     );
 }
 
+/// From Python 3.14 a class or function statement evaluates no annotation, but a decorator or a
+/// base that reads them reads them as it runs: `@dataclass`, `NamedTuple` and `TypedDict` read
+/// the fields when the class is created, and the `register` of a `singledispatch` function, applied
+/// without a type, the annotations of the function it decorates. A lazy import such an annotation
+/// names loads there, while the module loads: in the module body, in a class body it runs, or,
+/// where heki does not place the read, in a function the module body calls (open). A plain class,
+/// the methods of a data class, a string nested in a field annotation, and `register(int)` read
+/// none, and a reader the catalog does not say reads them when it is applied may (open).
+#[test]
+fn a_lazy_import_an_annotation_reader_reads_loads_while_the_module_loads() {
+    let p = Project::new("imports_lazy_annotation_readers");
+    p.write(
+        "readers.py",
+        "\
+from dataclasses import dataclass
+from functools import singledispatch, singledispatchmethod
+from typing import NamedTuple, TypedDict
+from typeguard import typechecked
+lazy import json
+lazy import csv
+lazy import pathlib
+lazy import decimal
+lazy import fractions
+lazy import textwrap
+lazy import queue
+lazy import string
+lazy import ipaddress
+lazy import zipfile
+lazy import shlex
+lazy import uuid
+lazy from difflib import SequenceMatcher
+
+
+@dataclass
+class Record:
+    data: json.JSONDecoder
+    matcher: \"SequenceMatcher\"
+    pending: list[\"queue.Queue\"]
+
+    def method(self, wrapper: textwrap.TextWrapper) -> None: ...
+
+
+class Row(NamedTuple):
+    dialect: csv.Dialect
+
+
+class Payload(TypedDict):
+    path: pathlib.Path
+
+
+class Plain:
+    value: fractions.Fraction
+
+
+@singledispatch
+def show(value): ...
+
+
+@show.register
+def _(value: decimal.Decimal): ...
+
+
+@show.register(int)
+def _(value: shlex.shlex): ...
+
+
+@typechecked
+def checked(value: string.Template): ...
+
+
+def local(f):
+    return f
+
+
+class _App:
+    def route(self, f):
+        return f
+
+
+app = _App()
+
+
+@local
+@app.route
+def endpoint(value: fractions.Fraction): ...
+
+
+class Outer:
+    @dataclass
+    class Inner:
+        address: ipaddress.IPv4Address
+
+    @singledispatchmethod
+    def handle(self, value): ...
+
+    @handle.register
+    def _(self, value: zipfile.ZipFile): ...
+
+
+def _make():
+    @dataclass
+    class Made:
+        id: uuid.UUID
+
+    return Made
+
+
+MADE = _make()
+",
+    );
+    let (code, report, err) = imports(&p, "readers", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "readers")[6..],
+        strings(&[
+            "5 import body always -> json",
+            "6 import body always -> csv",
+            "7 import body always -> pathlib",
+            "8 import body always -> decimal",
+            "9 import lazy always -> fractions",
+            "10 import lazy always -> textwrap",
+            "11 import lazy always -> queue",
+            "12 import open always -> string",
+            "13 import body -> ipaddress",
+            "14 import body -> zipfile",
+            "15 import lazy always -> shlex",
+            "16 import open always -> uuid",
+            "17 from SequenceMatcher body always -> difflib | difflib.SequenceMatcher",
+        ])
+    );
+}
+
+/// Under `from __future__ import annotations` every annotation is a string. Of a string the
+/// standard library `dataclass` reads the leading name only (`json` of `json.JSONDecoder`, none
+/// of `type[csv.Dialect] | None`), `register` evaluates it, a named tuple keeps it, and a reader
+/// whose handling of strings the catalog does not say may read any name it spells (open).
+#[test]
+fn string_annotations_load_what_their_reader_reads_of_them() {
+    let p = Project::new("imports_lazy_string_annotations");
+    p.write(
+        "readers_future.py",
+        "\
+from __future__ import annotations
+import typing
+from dataclasses import dataclass
+from functools import singledispatch
+from typing import NamedTuple
+from attrs import define
+lazy import json
+lazy import csv
+lazy import decimal
+lazy import fractions
+lazy import textwrap
+
+
+@dataclass
+class Record:
+    data: json.JSONDecoder
+    dialect: type[csv.Dialect] | None
+    limit: typing.ClassVar[int] = 0
+
+
+@singledispatch
+def show(value): ...
+
+
+@show.register
+def _(value: decimal.Decimal): ...
+
+
+class Row(NamedTuple):
+    value: fractions.Fraction
+
+
+@define
+class Wrapped:
+    wrapper: textwrap.TextWrapper
+    broken: \"V[\"
+",
+    );
+    let (code, report, err) = imports(&p, "readers_future", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "readers_future")[6..],
+        strings(&[
+            "7 import body always -> json",
+            "8 import lazy always -> csv",
+            "9 import body always -> decimal",
+            "10 import lazy always -> fractions",
+            "11 import open always -> textwrap",
+        ])
+    );
+    let (_, text, _) = p.heki(&[
+        "inspect",
+        "--imports",
+        "readers_future",
+        "--target-version",
+        "py315",
+        ".",
+    ]);
+    for line in [
+        "    7:13  import: json (stdlib)  [body, unconditional]",
+        "    8:13  import: csv (stdlib)  [lazy, unconditional]",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+}
+
 /// A `del` of a name a class body binds, or of a local of a function the module body calls,
 /// reads nothing: the lazy import of the name stays lazy. A read of the name after the `del`
 /// falls back to the global, which loads the module there.

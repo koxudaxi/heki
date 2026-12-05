@@ -4855,11 +4855,35 @@ decorators = ["functools.singledispatch", "functools.singledispatchmethod"]
 reads = "functions"
 versions = "CPython 3.11, 3.14"
 
-# Data classes build `__init__`, `__eq__`, and the rest from the class-body annotations only.
+# The `register` of a `singledispatch` function, applied without a type, evaluates the
+# annotations of the function it decorates there (`get_type_hints`), string ones included.
+[[annotation_readers]]
+decorators = ["functools.singledispatch.register", "functools.singledispatchmethod.register"]
+reads = "functions"
+strings = "evaluated"
+versions = "CPython 3.14, 3.15"
+
+# Data classes build `__init__`, `__eq__`, and the rest from the class-body annotations only,
+# read when the decorator runs. Of a string annotation it looks up only the leading name, to
+# tell a `ClassVar` or an `InitVar` field.
 [[annotation_readers]]
 decorators = ["dataclasses.dataclass"]
 reads = "fields"
-versions = "CPython 3.11, 3.14"
+strings = "leading_name"
+versions = "CPython 3.11, 3.14, 3.15"
+
+# A named tuple or a typed dict reads its fields when the class is created, and keeps a string
+# annotation as a forward reference.
+[[annotation_readers]]
+bases = ["typing.NamedTuple", "typing.TypedDict"]
+reads = "fields"
+strings = "kept"
+versions = "CPython 3.14, 3.15"
+
+[[annotation_readers]]
+bases = ["typing_extensions.NamedTuple", "typing_extensions.TypedDict"]
+reads = "fields"
+versions = "typing_extensions 4.16.0"
 
 # --- Calls replacing an attribute or an item (`[[patches]]`) ---
 # `unittest.mock.patch` and its attributes make patchers: each replaces its target where it is

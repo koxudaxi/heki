@@ -2,11 +2,15 @@
 //! ([`super::ImportSite::read_while_loading`]).
 
 use super::{ANY_NAME, ImportForm, ImportSite, Named, ReadTime, Statement, Timing, class_bodies};
+use crate::resolver::TypeCtx;
 use crate::resolver::stores::exported_names;
 use crate::{CallSite, CallTarget, ModuleInput};
 use heki_ast::Span;
+use heki_ast::raw_ast::Expr;
+use heki_ast::raw_ast::visitor::{Visitor, walk_expr};
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, Terminator, VarId};
+use heki_kb::{AnnotationsRead, StringAnnotations};
 use heki_semantic::{ModuleImport, NameResolution, Scope, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
@@ -14,7 +18,8 @@ use std::collections::BTreeMap;
 
 /// The module globals that code running while the module loads may read: the module body with
 /// the class bodies, comprehensions and type-parameter scopes it runs, where its decorators,
-/// defaults, bases, and the annotations the target version evaluates in place are read (from
+/// defaults, bases, the annotations the target version evaluates in place, and those a
+/// decorator or base reads as it defines a class or function ([`AnnotationLoads`]) are read (from
 /// the semantic model, and the target of an augmented assignment, which the model counts as a
 /// binding only, from the IR); the module's functions that run meanwhile
 /// ([`called_while_loading`], from their IR); and a star import of the module, which reads
@@ -41,7 +46,11 @@ pub(super) struct LoadReads<'s> {
 
 impl<'s> LoadReads<'s> {
     /// Of `input`, whose call sites are `calls`.
-    pub(super) fn of(input: &'s ModuleInput<'_>, calls: &'s [CallSite]) -> Self {
+    pub(super) fn of(
+        input: &'s ModuleInput<'_>,
+        calls: &'s [CallSite],
+        annotations: &'s AnnotationLoads,
+    ) -> Self {
         let scopes = &input.semantic.scopes;
         let mut children: Vec<Vec<usize>> = vec![Vec::new(); scopes.len()];
         for (i, scope) in scopes.iter().enumerate() {
@@ -110,6 +119,18 @@ impl<'s> LoadReads<'s> {
                             in_place: true,
                             ..
                         } if body.is_module_body => names.extend(body.var_name(*dst)),
+                        // A definition whose decorator or base reads its annotations.
+                        InstKind::MakeClosure {
+                            func_id: Some(made),
+                            ..
+                        } => {
+                            for read in annotations.read_by(*made) {
+                                names.insert(read.name.as_str());
+                                if !body.is_module_body {
+                                    outside_body.insert(read.name.as_str());
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -554,4 +575,281 @@ fn called_while_loading<'c>(
     .open_means(None);
     called.remove("<module>");
     called
+}
+
+/// A module global that the annotations of one definition may read when a decorator or base
+/// reads them as the definition runs ([`AnnotationLoads`]).
+pub(super) struct AnnotationRead {
+    pub(super) name: String,
+    /// The reader reads the name there: the catalog says when it reads the annotations and,
+    /// for a string one, how. Otherwise it only may.
+    pub(super) certain: bool,
+}
+
+/// The annotations that library code reads while a definition runs, by the definition (its
+/// function or class body), from the catalog ([`heki_kb::AnnotationReaders`]): the fields of a
+/// class a decorator or a library base of its MRO reads when the class is created
+/// (`@dataclass`, `NamedTuple`, `TypedDict`, a pydantic model), and the parameter and return
+/// annotations of a function a decorator reads where it is applied (`register` of a
+/// `singledispatch` function), or may read (one whose row does not say when it reads them).
+/// From 3.14 no annotation runs where it is written, so these reads run only through the
+/// reader: a lazy import such an annotation names loads there (PEP 810). By name, as
+/// [`LoadReads`] counts.
+#[derive(Default)]
+pub(super) struct AnnotationLoads {
+    by_definition: FxHashMap<FunctionId, Vec<AnnotationRead>>,
+}
+
+/// When a reader reads the annotations of a definition ([`AnnotationLoads`]), and how it reads a
+/// string one (`None`: the catalog does not say).
+#[derive(Clone, Copy)]
+enum Reader {
+    AsDefined(Option<StringAnnotations>),
+    Maybe,
+}
+
+impl AnnotationLoads {
+    pub(super) fn of(cx: &TypeCtx<'_>) -> Self {
+        let ir = cx.ir();
+        let mut out = Self::default();
+        // The functions by qualified name, for the decorators that are an attribute of one.
+        let functions = std::cell::OnceCell::new();
+        let functions = || {
+            functions.get_or_init(|| {
+                let mut by_name: FxHashMap<&str, Vec<&IrFunction>> = FxHashMap::default();
+                for g in (ir.functions.iter()).filter(|g| !g.is_class_body) {
+                    by_name.entry(g.qualname.as_str()).or_default().push(g);
+                }
+                by_name
+            })
+        };
+        for g in (ir.functions.iter()).filter(|g| !g.is_module_body) {
+            let readers = if g.is_class_body {
+                field_readers(cx, g)
+            } else {
+                function_readers(cx, g, functions)
+            };
+            if readers.is_empty() {
+                continue;
+            }
+            let texts: Vec<&str> = if g.is_class_body {
+                // The annotations of the names the class body binds: its fields.
+                let fields = g.local_annotations.iter();
+                let fields = fields.filter(|a| !a.target.contains(['.', '[', '(']));
+                fields.map(|a| a.annotation.as_str()).collect()
+            } else {
+                let params = g.params.iter().filter_map(|p| p.annotation.as_deref());
+                params.chain(g.return_annotation.as_deref()).collect()
+            };
+            let mut read: BTreeMap<String, bool> = BTreeMap::new();
+            for reader in readers {
+                for text in &texts {
+                    for (name, certain) in
+                        annotation_reads(cx, text, ir.has_future_annotations, reader)
+                    {
+                        *read.entry(name).or_default() |= certain;
+                    }
+                }
+            }
+            if !read.is_empty() {
+                let reads = read
+                    .into_iter()
+                    .map(|(name, certain)| AnnotationRead { name, certain });
+                out.by_definition.insert(g.id, reads.collect());
+            }
+        }
+        out
+    }
+
+    /// What the annotations of the definition `made` (its function or class body) read when it
+    /// runs.
+    pub(super) fn read_by(&self, made: FunctionId) -> &[AnnotationRead] {
+        self.by_definition.get(&made).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The readers of the fields of the class body `body`: its decorators and the library classes of
+/// its MRO the catalog lists as reading the fields when the class is created.
+fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction) -> Vec<Reader> {
+    let fields = |read: Option<AnnotationsRead>| read == Some(AnnotationsRead::Fields);
+    let decorators = body
+        .decorators
+        .iter()
+        .filter_map(|d| cx.module.decorator_symbol(d));
+    let decorators = decorators.filter(|s| fields(cx.kb.decorator_reads_annotations(s)));
+    let class = format!("{}.{}", cx.module.module_name, body.qualname);
+    let bases = cx.project.mro_of(&class).into_iter();
+    let bases = bases.filter(|c| cx.project.class_decl(c).is_none());
+    let bases = bases.filter(|c| fields(cx.kb.base_reads_annotations(c)));
+    (decorators.chain(bases))
+        .map(|s| Reader::AsDefined(cx.kb.annotation_strings(&s)))
+        .collect()
+}
+
+/// The readers of the annotations of the function `f`: its decorators the catalog lists as
+/// reading a function's annotations, as it is applied where the row says how it reads a string
+/// one, else at a time heki does not know.
+fn function_readers<'m>(
+    cx: &TypeCtx<'_>,
+    f: &IrFunction,
+    functions: impl Fn() -> &'m FxHashMap<&'m str, Vec<&'m IrFunction>>,
+) -> Vec<Reader> {
+    let symbols = f
+        .decorators
+        .iter()
+        .filter_map(|d| decorator_symbol(cx, f, d, &functions));
+    let symbols = symbols
+        .filter(|s| cx.kb.decorator_reads_annotations(s) == Some(AnnotationsRead::Functions));
+    symbols
+        .map(|s| match cx.kb.annotation_strings(&s) {
+            Some(strings) => Reader::AsDefined(Some(strings)),
+            None => Reader::Maybe,
+        })
+        .collect()
+}
+
+/// The symbol of the decorator `text` of the function `f`: for an attribute applied without a
+/// call of a function the same scope defines (`@f.register` after `@singledispatch def f`), that
+/// attribute of the symbol of the function's decorator (`functools.singledispatch.register`),
+/// else [`crate::resolver::ModuleDecls::decorator_symbol`].
+fn decorator_symbol<'m>(
+    cx: &TypeCtx<'_>,
+    f: &IrFunction,
+    text: &str,
+    functions: impl Fn() -> &'m FxHashMap<&'m str, Vec<&'m IrFunction>>,
+) -> Option<String> {
+    // An attribute of a function the scope defines: the module's names do not bind it.
+    let attribute = || {
+        let (owner, attr) = text
+            .trim()
+            .rsplit_once('.')
+            .filter(|_| !text.contains('('))?;
+        let owner = match f.qualname.rsplit_once('.') {
+            Some((scope, _)) => format!("{scope}.{owner}"),
+            None => owner.to_owned(),
+        };
+        let defined = functions().get(owner.as_str())?;
+        let decorators = defined.iter().flat_map(|g| &g.decorators);
+        let symbol = decorators
+            .filter_map(|d| cx.module.decorator_symbol(d))
+            .next()?;
+        Some(format!("{symbol}.{attr}"))
+    };
+    attribute().or_else(|| cx.module.decorator_symbol(text))
+}
+
+/// The names the annotation `text` (its source) reads when `reader` reads it, each with whether
+/// it certainly does ([`AnnotationRead::certain`]). Under `from __future__ import annotations`
+/// (`future`) the annotation is the string of its source, as is one that does not parse as an
+/// expression.
+fn annotation_reads(
+    cx: &TypeCtx<'_>,
+    text: &str,
+    future: bool,
+    reader: Reader,
+) -> Vec<(String, bool)> {
+    let expr = (!future)
+        .then(|| heki_ast::parse_expression(text))
+        .flatten();
+    let string = match &expr {
+        Some(Expr::StringLiteral(s)) => Some(s.value.to_str().to_owned()),
+        Some(_) => None,
+        None => Some(text.to_owned()),
+    };
+    let mut out = Vec::new();
+    match (reader, string) {
+        (Reader::AsDefined(strings), None) => {
+            let names = expr.as_ref().map(AnnotationNames::of).unwrap_or_default();
+            out.extend(names.names.into_iter().map(|n| (n, true)));
+            // A string nested in the annotation stays a string, unless the reader evaluates it.
+            let nested = strings.map(|s| s == StringAnnotations::Evaluated);
+            for string in names.strings {
+                out.extend(string_reads(&string, nested));
+            }
+        }
+        (Reader::AsDefined(Some(StringAnnotations::Kept)), Some(_)) => {}
+        (Reader::AsDefined(Some(StringAnnotations::LeadingName)), Some(string)) => {
+            out.extend(leading_names(cx, &string).into_iter().map(|n| (n, true)));
+        }
+        (Reader::AsDefined(Some(StringAnnotations::Evaluated)), Some(string)) => {
+            out.extend(string_reads(&string, Some(true)));
+        }
+        (Reader::AsDefined(None), Some(string)) => out.extend(string_reads(&string, None)),
+        (Reader::Maybe, string) => {
+            out.extend(string_reads(string.as_deref().unwrap_or(text), None));
+        }
+    }
+    out
+}
+
+/// The names the string annotation `string` spells, the strings nested in it included, read
+/// certainly (`Some(true)`), not at all (`Some(false)`), or maybe (`None`).
+fn string_reads(string: &str, certain: Option<bool>) -> Vec<(String, bool)> {
+    if certain == Some(false) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut pending = vec![string.to_owned()];
+    // Each string is parsed once: a nested string is shorter than the one holding it.
+    while let Some(text) = pending.pop() {
+        let Some(expr) = heki_ast::parse_expression(&text) else {
+            continue;
+        };
+        let names = AnnotationNames::of(&expr);
+        out.extend(names.names.into_iter().map(|n| (n, certain == Some(true))));
+        pending.extend(names.strings);
+    }
+    out
+}
+
+/// The names the standard library `dataclass` looks up of the string annotation `string`
+/// ([`StringAnnotations::LeadingName`]): it matches `^(?:\s*(\w+)\s*\.)?\s*(\w+)` and reads the
+/// first name, and the second where the first is the module `typing` or `dataclasses`.
+fn leading_names(cx: &TypeCtx<'_>, string: &str) -> Vec<String> {
+    let word = |s: &str| -> (String, usize) {
+        let s = s.trim_start();
+        let end = s
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(s.len());
+        (s[..end].to_owned(), end)
+    };
+    let rest = string.trim_start();
+    let (first, end) = word(rest);
+    let second = rest[end..]
+        .trim_start()
+        .strip_prefix('.')
+        .map(|after| word(after).0);
+    let module = cx.module.imports.get(&first).map(String::as_str);
+    let mut out = vec![first];
+    if matches!(module, Some("typing" | "dataclasses")) {
+        out.extend(second);
+    }
+    // No word where the pattern needs one: it matches nothing there.
+    out.retain(|name| !name.is_empty());
+    out
+}
+
+/// The names an expression reads, and the strings it holds.
+#[derive(Default)]
+struct AnnotationNames {
+    names: Vec<String>,
+    strings: Vec<String>,
+}
+
+impl AnnotationNames {
+    fn of(expr: &Expr) -> Self {
+        let mut out = Self::default();
+        out.visit_expr(expr);
+        out
+    }
+}
+
+impl<'a> Visitor<'a> for AnnotationNames {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Name(n) => self.names.push(n.id.to_string()),
+            Expr::StringLiteral(s) => self.strings.push(s.value.to_str().to_owned()),
+            _ => walk_expr(self, expr),
+        }
+    }
 }

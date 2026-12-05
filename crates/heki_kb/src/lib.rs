@@ -1512,8 +1512,30 @@ pub struct AnnotationReaders {
     #[serde(default)]
     pub functions: Vec<String>,
     pub reads: AnnotationsRead,
+    /// How the decorators and bases read a string annotation (one written as a string, or any
+    /// under `from __future__ import annotations`), on the rows whose readers read the
+    /// annotations when they are applied or the class is created: absent where the catalog
+    /// does not say, and then any name the string spells may be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strings: Option<StringAnnotations>,
     /// The versions whose source the row was checked against.
     pub versions: String,
+}
+
+/// How a row of [`AnnotationReaders`] reads a string annotation ([`AnnotationReaders::strings`]),
+/// from the reader that reads least to the one that reads most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StringAnnotations {
+    /// Not at all: it keeps the string, or a forward reference to it (`NamedTuple`,
+    /// `TypedDict`).
+    Kept,
+    /// The leading name only (`V` of `"V"` and `"V[int]"`, `mod` of `"mod.V"`), and the name
+    /// after it when that leading name is `typing` or `dataclasses`: what the standard library
+    /// `dataclass` looks up to tell a `ClassVar` or an `InitVar` field.
+    LeadingName,
+    /// As an expression, the strings nested in it included (`typing.get_type_hints`).
+    Evaluated,
 }
 
 /// Which annotations a row of [`AnnotationReaders`] reads.
@@ -1523,7 +1545,8 @@ pub enum AnnotationsRead {
     /// Those of functions: the decorated function, the methods of the classes deriving from a
     /// base or built by a decorator, the function passed to a function.
     Functions,
-    /// Only the class-body annotations of the classes (their fields), none of their methods'.
+    /// Only the class-body annotations of the classes (their fields), none of their methods',
+    /// read when the class is created.
     Fields,
 }
 
@@ -2114,6 +2137,15 @@ impl EffectiveEcosystemKb {
     /// it decorates at run time, when the catalog lists it ([`AnnotationReaders`]).
     pub fn decorator_reads_annotations(&self, decorator: &str) -> Option<AnnotationsRead> {
         self.annotations_read(|row| row.decorators.iter().any(|d| d == decorator))
+    }
+
+    /// How the library decorator or base `symbol` reads a string annotation, when the catalog
+    /// says ([`AnnotationReaders::strings`]): the most any row listing it reads.
+    pub fn annotation_strings(&self, symbol: &str) -> Option<StringAnnotations> {
+        (self.annotation_readers.iter())
+            .filter(|row| row.decorators.iter().chain(&row.bases).any(|s| s == symbol))
+            .filter_map(|row| row.strings)
+            .max()
     }
 
     /// Whether the library function `symbol` reads the annotations of what it is passed
@@ -8668,6 +8700,20 @@ mod tests {
         assert_eq!(kb.decorator_reads_annotations("functools.lru_cache"), None);
         assert_eq!(kb.base_reads_annotations("pydantic.BaseModel"), fields);
         assert_eq!(kb.base_reads_annotations("builtins.object"), None);
+        assert_eq!(kb.base_reads_annotations("typing.NamedTuple"), fields);
+        // How the readers that read annotations as they are applied read a string one.
+        let strings = |symbol| kb.annotation_strings(symbol);
+        assert_eq!(
+            strings("dataclasses.dataclass"),
+            Some(StringAnnotations::LeadingName)
+        );
+        assert_eq!(strings("typing.TypedDict"), Some(StringAnnotations::Kept));
+        assert_eq!(
+            strings("functools.singledispatch.register"),
+            Some(StringAnnotations::Evaluated)
+        );
+        assert_eq!(strings("typing_extensions.TypedDict"), None);
+        assert_eq!(strings("attrs.define"), None);
         assert!(kb.reads_passed_annotations("typing.get_type_hints"));
         assert!(kb.reads_passed_annotations("fastapi.Depends"));
         assert!(!kb.reads_passed_annotations("builtins.map"));

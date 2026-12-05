@@ -14019,6 +14019,48 @@ fn lsp_diagnostics_equal_a_full_check_through_bound_values_across_modules() {
 
 // ------------------------------------------------------------------------------ import cycles
 
+const LAZY_CYCLES_CONFIG: &str = "[project]\nname = \"t\"\nrequires-python = \">=3.15\"\n\n[tool.heki.lint]\nselect = [\"IMP101\"]\n";
+const LAZY_READ_A: &str = "from dataclasses import dataclass\nlazy from pkg import b\n\n\n@dataclass\nclass A:\n    other: b.B\n";
+
+/// A lazy import that a data class field annotation reads loads while its module loads
+/// (`@dataclass` reads the annotation as it creates the class): an edit of the annotation in one
+/// module closes or breaks the cycle `IMP101` reports in another.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_lazy_imports_annotations_read() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/a.py", LAZY_READ_A.to_owned()),
+        (
+            "pkg/b.py",
+            "from pkg import a\n\nNAME = a.__name__\n\n\nclass B:\n    pass\n".to_owned(),
+        ),
+    ];
+    let s = Session::start_with(
+        "lsp_oracle_lazy_annotation_cycles",
+        LAZY_CYCLES_CONFIG,
+        files,
+        false,
+    );
+    let steps = [
+        Step::new(
+            "a data class field annotation reads the lazy import",
+            Vec::new(),
+        )
+        .present(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "the field annotation no longer reads it",
+            vec![save("pkg/a.py", &LAZY_READ_A.replace("b.B", "object"))],
+        )
+        .absent(&[("pkg/b.py", "IMP101")]),
+        Step::new(
+            "the field annotation reads it again",
+            vec![save("pkg/a.py", LAZY_READ_A)],
+        )
+        .present(&[("pkg/b.py", "IMP101")]),
+    ];
+    run_steps(s, &steps);
+}
+
 const CYCLES_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"IMP101\"]\n";
 const TYPED_F: &str = "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.g\n";
 
