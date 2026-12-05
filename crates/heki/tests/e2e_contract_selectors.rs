@@ -2028,6 +2028,54 @@ fn the_other_function_lists_take_the_methods_a_source_names() {
     );
 }
 
+/// A `call-owners` target may be a table reading a source: each method its rows name is a
+/// target, as a `Class.method` entry is. With `unresolved = "report"`, a call of such a name on
+/// an object of unknown class is reported. A row naming no method leaves the entry unmatched.
+#[test]
+fn a_call_owners_target_takes_the_methods_a_source_names() {
+    let check = |name: &str, target: &str| {
+        let keys = format!(
+            "allowed-writers = [\"pkg.store:*\"]\n\n[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [{target}]\nallowed-callers = [\"pkg.store:*\"]\nunresolved = \"report\"\n"
+        );
+        let p = store_sources_project(name, &keys);
+        p.write(
+            "pkg/use.py",
+            "from pkg.store import Store\n\n\ndef use(s: Store) -> None:\n    s.append(\"x\")\n    s.rename(\"y\")\n    s.lookup(\"z\")\n\n\ndef other(x) -> None:\n    x.append(1)\n    x.lookup(2)\n",
+        );
+        let (_, stdout, stderr) = p.check(&["--select", "MUT204,MUT207"]);
+        let lines = |code: &str| {
+            (reports_lines(&p, code).into_iter())
+                .map(|(file, line)| (file.rsplit('/').next().unwrap().to_owned(), line))
+                .collect::<Vec<_>>()
+        };
+        (
+            lines("MUT204"),
+            lines("MUT207"),
+            unmatched_said(&stderr),
+            stdout,
+        )
+    };
+    let effects =
+        r#"{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }"#;
+    let (calls, unresolved, unmatched, out) = check("selectors_source_call_targets", effects);
+    assert_eq!(calls, [("use.py".to_owned(), 5)], "{out}");
+    assert_eq!(unresolved, [("use.py".to_owned(), 11)], "{out}");
+    assert_eq!(unmatched, Vec::<String>::new());
+    let rows =
+        r#"{ source = "writers", classes = { field = "owner" }, methods = { field = "name" } }"#;
+    let (calls, _, unmatched, out) = check("selectors_source_call_targets_gone", rows);
+    assert_eq!(
+        calls,
+        [("use.py".to_owned(), 5), ("use.py".to_owned(), 6)],
+        "{out}"
+    );
+    assert_eq!(unmatched.len(), 1, "{unmatched:#?}");
+    assert!(
+        unmatched[0].contains("selects no function for the rows naming `gone`"),
+        "{unmatched:#?}"
+    );
+}
+
 #[test]
 fn a_method_source_the_reader_cannot_read_is_an_error() {
     let cases = [

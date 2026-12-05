@@ -3,8 +3,8 @@
 //! callers and importers are re-analyzed only when a summary or declaration changed).
 //!
 //! Files are polled (no platform watcher dependency). A change to the configuration, the
-//! summary snapshot, or the Ratchet baseline, or a switch of the module layout, reloads the whole
-//! workspace. A reload that fails, and a path that disappears, are reported while the watch goes
+//! summary snapshot, or the Ratchet baseline, a switch of the module layout, or an edit that moves
+//! the rows of a source a contract judged in the summaries reads, reloads the whole workspace. A reload that fails, and a path that disappears, are reported while the watch goes
 //! on.
 
 use crate::{CheckArgs, OutputFormat};
@@ -418,9 +418,12 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
         // `src/__init__.py` or a root `__init__.py` appearing or disappearing switches the module
         // layout (`ModuleLayout`): every module name under `src/`, or every relative import that
         // climbs to the root, changes with it.
-        let relayout = ws
-            .as_ref()
-            .is_some_and(|ws| ModuleLayout::detect(&ws.env.root, &ws.env.cfg) != ws.env.layout);
+        // So does an edit that moved the rows of a source a summary-side function table read
+        // (`Workspace::rows_moved`), as in the language server: the summaries of the files left
+        // unchanged keep the old rows.
+        let relayout = ws.as_ref().is_some_and(|ws| {
+            ModuleLayout::detect(&ws.env.root, &ws.env.cfg) != ws.env.layout || ws.rows_moved()
+        });
         if reconfigured || relayout {
             match w.load((&files, &config)) {
                 Ok(loaded) => {
@@ -478,6 +481,10 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
             report.failure = None;
             report.apply(ws, &files, &now_files);
             files = now_files;
+            if ws.rows_moved() {
+                // The next poll reloads the workspace and reports.
+                continue;
+            }
         } else {
             continue;
         }

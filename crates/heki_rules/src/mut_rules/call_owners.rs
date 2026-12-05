@@ -1191,7 +1191,8 @@ pub(crate) fn mut204<'c>(
             reports_unresolved(rule.unresolved.as_deref(), "call-owners", &rule.name)?;
         let context = "call-owners.targets";
         let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
-        let targets = parse_call_targets(cx, &all_classes, &rule.targets, context, subclasses)?;
+        let texts = super::call_owner_targets(cx, &rule.targets, context)?;
+        let targets = parse_call_targets(cx, &all_classes, &texts, context, subclasses)?;
         // The targets may call each other: a call of the guarded operation is checked where it
         // is made, so what the operation does inside is part of it.
         let guarded = Arc::clone(&targets.functions);

@@ -61,7 +61,7 @@ const CLASS_LISTS: [(&str, &str); 5] = [
 ];
 
 /// The keys of the contracts whose entries are functions, by contract kind.
-const FUNCTION_LISTS: [(&str, &str); 12] = [
+const FUNCTION_LISTS: [(&str, &str); 13] = [
     ("write-owners", "allowed-writers"),
     ("write-owners", "forbidden-writers"),
     ("write-owners", "exempt-methods"),
@@ -69,6 +69,7 @@ const FUNCTION_LISTS: [(&str, &str); 12] = [
     ("read-owners", "allowed-readers"),
     ("read-owners", "forbidden-readers"),
     ("read-owners", "exempt-methods"),
+    ("call-owners", "targets"),
     ("call-owners", "allowed-callers"),
     ("call-owners", "forbidden-callers"),
     ("call-owners", "exempt-methods"),

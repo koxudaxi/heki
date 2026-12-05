@@ -444,7 +444,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
         let lists = [
             (
                 "call-owners.targets",
-                Listed::Texts(&r.targets),
+                Listed::Functions(&r.targets),
                 Def(CallTarget),
             ),
             (

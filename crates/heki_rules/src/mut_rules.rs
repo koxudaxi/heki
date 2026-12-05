@@ -1472,7 +1472,7 @@ pub fn reads_class_members(config: &HekiConfig) -> bool {
     let calls = |r: &'_ heki_env::CallOwnerRule| {
         strict_glob(
             r.unresolved.as_deref(),
-            r.targets.iter().map(String::as_str),
+            r.targets.iter().map(summary_call_target),
         )
     };
     config.read_owners.iter().any(reads) || config.call_owners.iter().any(calls)
@@ -2036,6 +2036,37 @@ fn is_public_underscore_name(name: &str) -> bool {
         ["_asdict", "_field_defaults", "_fields", "_make", "_replace"];
     let inner = name.strip_prefix('_').and_then(|n| n.strip_suffix('_'));
     inner.is_some_and(|n| !n.is_empty()) || NAMEDTUPLE_API.contains(&name)
+}
+
+/// The texts of `call-owners` targets: a pattern as written, and for a selector table each
+/// function it selects by its dotted name. A method a table selects is then a `Class.method`
+/// target (its overrides included), on the one path of families, constructors, and reports.
+pub(crate) fn call_owner_targets(
+    cx: &CheckContext<'_>,
+    entries: &[FunctionEntry],
+    context: &'static str,
+) -> Result<Vec<String>, RuleConfigError> {
+    let all: Vec<&FuncKey> = (cx.index.files.values())
+        .flat_map(|f| f.local_functions.keys())
+        .collect();
+    let mut texts = Vec::new();
+    for entry in entries {
+        let FunctionEntry::Table(table) = entry else {
+            texts.push(entry.text().to_owned());
+            continue;
+        };
+        let selector = FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
+        let mut keys: Vec<FuncKey> = selector.selected(cx.decls, &all).into_iter().collect();
+        keys.sort();
+        texts.extend(keys.iter().map(|k| format!("{}.{}", k.module, k.qualname)));
+    }
+    Ok(texts)
+}
+
+/// A `call-owners` target as the summaries read it, before the project's functions are listed:
+/// the methods of a selector table are known with the project only, so any name may be one.
+pub(crate) fn summary_call_target(entry: &FunctionEntry) -> &str {
+    entry.pattern().unwrap_or("*")
 }
 
 impl FunctionMatcher {
