@@ -27,7 +27,7 @@ opaque_packages = [
     "pandas", "numpy", "pydantic", "anyio", "trio", "starlette", "fastapi", "asgiref", "asyncer",
     "channels", "asyncpg", "websockets", "yaml", "motor", "duckdb", "celery", "openai",
     "anthropic", "google", "polars", "torch", "psutil", "fsspec", "xinference_client", "supabase",
-    "postgrest", "curl_cffi", "playwright", "loguru", "rich",
+    "postgrest", "curl_cffi", "playwright", "loguru", "rich", "async_timeout",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -2679,6 +2679,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "anyio.create_task_group"
 async_safe = true
+task_scope = true
 return_type = "anyio.abc.TaskGroup"
 opaque_to_layer3 = true
 
@@ -2702,6 +2703,10 @@ opaque_to_layer3 = true
 # A cancel scope (`cancel_scope`) made with `shield=True` shields what runs inside a `with` over
 # it from the cancellation of the scopes around it. `move_on_after(delay, shield=False)` and
 # its siblings take `shield` second; Trio's and `CancelScope` take it by keyword only.
+#
+# Every cancel scope, task group, nursery, and timeout (`task_scope`) belongs to the task that
+# enters it: while the `with` is open, a cancellation of the scope (its deadline, a failing
+# child task) cancels that task. `anyio.create_task_group` has its row above.
 
 [[entries]]
 symbol = "anyio.sleep"
@@ -2956,26 +2961,31 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "anyio.CancelScope"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.move_on_after"
 cancel_scope = { arg = 1, param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.fail_after"
 cancel_scope = { arg = 1, param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.move_on_at"
 cancel_scope = { arg = 1, param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.fail_at"
 cancel_scope = { arg = 1, param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 # The same shields by the module that defines them (`anyio` re-exports these names from
@@ -2984,26 +2994,31 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "anyio._core._tasks.CancelScope"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio._core._tasks.move_on_after"
 cancel_scope = { arg = 1, param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio._core._tasks.fail_after"
 cancel_scope = { arg = 1, param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio._core._tasks.move_on_at"
 cancel_scope = { arg = 1, param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio._core._tasks.fail_at"
 cancel_scope = { arg = 1, param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
@@ -3141,26 +3156,31 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "trio.CancelScope"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.move_on_after"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.fail_after"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.move_on_at"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.fail_at"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 # Trio's, by their defining modules (`trio._core` re-exports the class).
@@ -3168,31 +3188,153 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "trio._core._run.CancelScope"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._core.CancelScope"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._timeouts.move_on_after"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._timeouts.fail_after"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._timeouts.move_on_at"
 cancel_scope = { param = "shield" }
+task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._timeouts.fail_at"
 cancel_scope = { param = "shield" }
+task_scope = true
+opaque_to_layer3 = true
+
+# The releases the sentinel checks these rows against (`tests/sentinel/verify_ecosystem_kb.py`):
+# each `task_scope` row is entered and cancelled there, each `wraps_generator` row is handed a
+# generator function and driven (a request, the lifespan protocol).
+
+[[distributions]]
+name = "trio"
+packages = ["trio"]
+verified = ">=0.25,<1"
+
+[[distributions]]
+name = "async-timeout"
+packages = ["async_timeout"]
+verified = ">=4.0,<6"
+
+[[distributions]]
+name = "starlette"
+packages = ["starlette"]
+verified = ">=0.37,<2"
+
+[[distributions]]
+name = "fastapi"
+packages = ["fastapi"]
+verified = ">=0.110,<1"
+
+# Task groups and nurseries: a child task that fails cancels the scope, so the task inside the
+# `async with` is cancelled at its next checkpoint. `anyio` re-exports `create_task_group` from
+# `anyio._core._tasks`, `trio` re-exports `open_nursery` from `trio._core._run`.
+
+[[entries]]
+symbol = "anyio._core._tasks.create_task_group"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "trio.open_nursery"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "trio._core.open_nursery"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "trio._core._run.open_nursery"
+task_scope = true
+opaque_to_layer3 = true
+
+# `async_timeout.timeout(delay)` and `timeout_at(deadline)` cancel the task that entered them when
+# the deadline passes, as `asyncio.timeout` does.
+
+[[entries]]
+symbol = "async_timeout.timeout"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "async_timeout.timeout_at"
+task_scope = true
+opaque_to_layer3 = true
+
+# Calls that turn a generator function into a context manager (`wraps_generator`): FastAPI runs a
+# dependency with `yield` up to the `yield` before the endpoint and resumes it after the response
+# (`Depends(dependency)`, `Security(dependency)`), and Starlette's router wraps a generator
+# function passed as `lifespan` (FastAPI's application and router hand theirs to it).
+
+[[entries]]
+symbol = "fastapi.Depends"
+wraps_generator = { arg = 0, param = "dependency" }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastapi.Security"
+wraps_generator = { arg = 0, param = "dependency" }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastapi.param_functions.Depends"
+wraps_generator = { arg = 0, param = "dependency" }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastapi.param_functions.Security"
+wraps_generator = { arg = 0, param = "dependency" }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "starlette.applications.Starlette"
+wraps_generator = { param = "lifespan" }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "starlette.routing.Router"
+wraps_generator = { param = "lifespan" }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastapi.FastAPI"
+wraps_generator = { param = "lifespan" }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastapi.applications.FastAPI"
+wraps_generator = { param = "lifespan" }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastapi.APIRouter"
+wraps_generator = { param = "lifespan" }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "fastapi.routing.APIRouter"
+wraps_generator = { param = "lifespan" }
 opaque_to_layer3 = true
 
 # --- DB: asyncpg ---

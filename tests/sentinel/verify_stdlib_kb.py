@@ -20,6 +20,9 @@ Each is checked on instances this script builds
      it is passed an instance of each class the case names.
   6. `[[patches]]`: the positions a row names are positional parameters of the callable, and its
      value keyword is a parameter (`patch_rows.py`).
+  7. `task_scope`: cancelling the scope a `with` over the call's result enters cancels the task
+     inside; `wraps_generator`: the call makes a context manager of a generator function, run to
+     its `yield` on entry and resumed on exit (`task_scope_rows.py`).
 A function whose result may be an instance of a subclass (`SUBCLASSES`) gives an instance of the
 class or of one of its subclasses.
 Every row of kinds 1, 4, and `"Self"` has receivers here, or the check fails; a row of kinds 2 and
@@ -54,6 +57,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from patch_rows import patch_row_failures
+from task_scope_rows import task_scope_failures, wraps_generator_failures
 
 KB = Path(__file__).resolve().parents[2] / "kb" / "ecosystem" / "stdlib.toml"
 
@@ -434,6 +438,15 @@ def run() -> int:
             entries += 1
         if "returns_held" in entry:
             failures += checked(symbol, lambda: check_held(symbol, entry["returns_held"]))
+            entries += 1
+        if entry.get("task_scope"):
+            failures += checked(symbol, lambda: task_scope_failures(symbol, resolve(symbol)))
+            entries += 1
+        if "wraps_generator" in entry:
+            failures += checked(
+                symbol,
+                lambda: wraps_generator_failures(symbol, resolve(symbol), entry["wraps_generator"]),
+            )
             entries += 1
     patches = data.get("patches", [])
     for row in patches:

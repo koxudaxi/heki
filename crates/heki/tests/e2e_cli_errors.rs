@@ -411,6 +411,38 @@ fn contract_errors_point_at_the_value() {
             "configuration/#ecosystem-knowledge-toolhekiecosystem",
         ),
         (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\ntask-scope = \"yes\"\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:14: invalid `task-scope` in [[tool.heki.ecosystem]]: invalid type: string \"yes\", expected a boolean",
+                "  = help: `task-scope` takes `true` or `false`, for example: `task-scope = true`",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\nwraps-generator = 0\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:19: invalid `wraps-generator` in [[tool.heki.ecosystem]]: invalid type: integer `0`, expected struct ArgSlotSetting",
+                "  = help: `wraps-generator` takes a table, for example: `wraps-generator = { arg = 0, param = \"dependency\" }`",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\nwraps-generator = { arg = \"x\" }\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:27: invalid `arg` in [tool.heki.ecosystem.wraps-generator]: invalid type: string \"x\", expected u8",
+                "  = help: `arg` takes an integer, for example: `arg = 0`",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\nwraps-generator = { args = 0 }\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:21: unknown key `args` in [tool.heki.ecosystem.wraps-generator]",
+                "  = help: did you mean `arg`?",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
             "[[tool.heki.ecosystem]]\nsymbol = \"m.C.client\"\nattribute-type = \"m.Chat\"\neffects = [\"blocking_net\"]\n".to_owned(),
             vec![
                 "error: pyproject.toml:5:10: `attribute-type` in the user ecosystem override of `m.C.client` takes no other key: it describes reading an attribute, not calling it",

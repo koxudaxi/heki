@@ -2024,6 +2024,53 @@ symbol = "contextlib.suppress"
 exit_suppresses = true
 opaque_to_layer3 = true
 
+# --- Cancel scopes of the running task ---
+# A `with` over a task group or a timeout holds a scope of the task that enters it until it
+# exits (`task_scope`): a child task that fails, or a deadline that passes, cancels that task.
+
+[[entries]]
+symbol = "asyncio.TaskGroup"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.taskgroups.TaskGroup"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.timeout"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.timeout_at"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.timeouts.timeout"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.timeouts.timeout_at"
+task_scope = true
+opaque_to_layer3 = true
+
+# --- Calls that turn a generator function into a context manager (`wraps_generator`) ---
+# The context manager runs the generator to its first `yield` on entry and resumes it on exit.
+
+[[entries]]
+symbol = "contextlib.contextmanager"
+wraps_generator = { arg = 0, param = "func" }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "contextlib.asynccontextmanager"
+wraps_generator = { arg = 0, param = "func" }
+opaque_to_layer3 = true
+
 # --- Async-safe ---
 
 [[entries]]

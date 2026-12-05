@@ -2998,6 +2998,8 @@ const HANDED_ON_DEFS: &str = r#"import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import pytest
+
 from pkg.model import Field, noop, require
 
 REGISTRY: list = []
@@ -3068,6 +3070,12 @@ class _Sub(_Plugin):
 
 @register
 class _Decorated:
+    def __init__(self, hook: Callable[[Field], bool]) -> None:
+        self.hook = hook
+
+
+@pytest.fixture
+class _Fixtured:
     def __init__(self, hook: Callable[[Field], bool]) -> None:
         self.hook = hook
 
@@ -3164,6 +3172,7 @@ ITEMS = (
     _Classy(require),
     _Sub(require),
     _Decorated(require),
+    _Fixtured(require),
     _Typed(require),
     _Paired(require),
     _Checked(require),
@@ -3187,6 +3196,7 @@ from pkg.defs import (
     _Data,
     _Decorated,
     _Defaulted,
+    _Fixtured,
     _Listed,
     _Mapped,
     _Partial,
@@ -3240,6 +3250,10 @@ def decorated(item: _Decorated, field: Field) -> None:
     item.hook(field)  # unresolved
 
 
+def fixtured(item: _Fixtured, field: Field) -> None:
+    item.hook(field)  # unresolved
+
+
 def type_of(item: _Typed, field: Field) -> None:
     item.hook(field)  # unresolved
 
@@ -3276,7 +3290,8 @@ def dataclass_field(item: _Data, field: Field) -> None:
 /// positions no construction in view passes: passed to a function that calls it (also under a
 /// private alias), to `map` or `functools.partial`, held in a display (a dict, a stored
 /// tuple), a parameter default, returned, returned as `cls` by a class method, registered by a
-/// base's `__init_subclass__`, received by a class decorator, or as `type(obj)`. A class only
+/// base's `__init_subclass__`, received by a class decorator (a pytest fixture too), or as
+/// `type(obj)`. A class only
 /// tested (`isinstance` with a tuple, `issubclass`, `is`, `super`), annotated, subclassed,
 /// called through a class method, or built by `@dataclass` keeps the join.
 #[test]

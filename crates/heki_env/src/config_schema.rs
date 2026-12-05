@@ -163,6 +163,7 @@ mod tests {
         "non-reentrant-lock",
         "one-at-a-time",
         "attribute-type",
+        "task-scope",
         "arg",
         "param",
         "sorted-by",

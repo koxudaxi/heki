@@ -1256,12 +1256,13 @@ fn may_hand_on_classes(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>)
 
 /// Record that code heki does not see may reach each private project class of the module
 /// `decls` a decorator receives ([`reached_outside`]): one other than a decorator of the table
-/// ([`crate::decorators`]: `dataclass`, `total_ordering`, ...) or a project function carrying a
-/// `dataclass_transform`, which build the class and keep it to themselves.
+/// ([`crate::decorators`]: `dataclass`, `total_ordering`, ...) that does not hand it on, or a
+/// project function carrying a `dataclass_transform`, which build the class and keep it to
+/// themselves.
 fn decorated_reached_outside(cx: &TypeCtx<'_>, decls: &ModuleDecls, out: &mut FieldValues) {
     let project = cx.project;
     let builds = |dec: &super::ClassDecorator| {
-        crate::decorators::of_symbol(&dec.head).is_some()
+        crate::decorators::of_symbol(&dec.head).is_some_and(|d| !d.hands_on)
             || matches!(
                 project.symbol(&project.canonical(&dec.head)),
                 Symbol::Function(_, d) if d.transform.is_some()
