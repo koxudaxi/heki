@@ -432,6 +432,11 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
                 Def(Function),
             ),
             (
+                "read-owners.guarded-by",
+                Listed::Texts(r.guarded_by.as_slice()),
+                Attribute,
+            ),
+            (
                 "read-owners.exempt-methods",
                 Listed::Functions(&r.exempt_methods),
                 Def(Exempt),

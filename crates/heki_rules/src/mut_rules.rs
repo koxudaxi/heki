@@ -933,8 +933,8 @@ mod stale_reads;
 
 use allowed_examples::{AllowedExamples, ExampleTable, contract_help, place_functions};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
-pub(crate) use guarded_by::guards_writes;
 use guarded_by::{HeldLocks, LockSpec};
+pub(crate) use guarded_by::{guards_reads, guards_writes};
 pub(crate) use held_by_callers::{CALLER_DEPTH, HeldLock, LockedCall, every_call_holds};
 pub use kept_values::{kept_removals_in, lazy_setup_files};
 pub(crate) use lost_changes::mut119;
@@ -4763,7 +4763,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
             )?)
             .with_guarded_by(
                 (rule.guarded_by.as_deref())
-                    .map(|lock| LockSpec::new(lock, &all_classes, &rule.name))
+                    .map(|lock| LockSpec::new(lock, &all_classes, ("write-owners", &rule.name)))
                     .transpose()?,
             )
             .with_protocols(named_protocols(
@@ -7199,6 +7199,11 @@ pub(crate) fn mut203<'c>(
                 "read-owners",
                 &rule.name,
             )?)
+            .with_guarded_by(
+                (rule.guarded_by.as_deref())
+                    .map(|lock| LockSpec::new(lock, &all_classes, ("read-owners", &rule.name)))
+                    .transpose()?,
+            )
             .with_protocols(named_protocols(
                 cx,
                 &all_classes,
@@ -7225,6 +7230,8 @@ pub(crate) fn mut203<'c>(
     }
     let sites = cx.sites_by_caller();
     let read_targets = ReadTargets::new(&rules);
+    let held_locks = std::cell::OnceCell::new();
+    let locks = || held_locks.get_or_init(|| HeldLocks::new(cx));
     let mut reports = MergedReports::default();
     let mut inside: Vec<Vec<InsideAllowed<'_>>> = rules
         .iter()
@@ -7245,6 +7252,16 @@ pub(crate) fn mut203<'c>(
                 if (rule.allowance).allows_protocol(cx.decls, &read.class_qualname, &read.attr) {
                     continue;
                 }
+                // A contract naming a lock allows a read holding it, there or along the calls
+                // the read is reported through. The object is the reader's `self` alike for every
+                // read of a group (`obj_params`).
+                let lock = rule.allowance.guarded_by();
+                let through_self = read.obj_params & 1 != 0;
+                if lock
+                    .is_some_and(|l| locks().holds_at_read(cx, l, (key, read.span), through_self))
+                {
+                    continue;
+                }
                 let named = read_member(t, read);
                 let owner = cx.index.owner_at(key, read.span);
                 let walk = || {
@@ -7257,6 +7274,11 @@ pub(crate) fn mut203<'c>(
                     )
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
+                    if lock
+                        .is_some_and(|l| locks().holds_along(l, through_self, (&r.func, &r.chain)))
+                    {
+                        return;
+                    }
                     let made = ReadMade {
                         reader: key,
                         span: read.span,
@@ -7274,6 +7296,10 @@ pub(crate) fn mut203<'c>(
         // as a typed read is.
         for (_, a) in cx.external_accesses(key).filter(|(_, a)| a.kind.reads()) {
             for (contract, (rule, inside)) in rules.iter().zip(&mut inside).enumerate() {
+                let lock = rule.allowance.guarded_by();
+                if lock.is_some_and(|l| locks().holds_at_read(cx, l, (key, a.span), false)) {
+                    continue;
+                }
                 for k in access_hits(&rule.targets, &rule.external, a, false) {
                     let (t, inside) = (&rule.targets[k], &mut inside[k]);
                     let named = matched_name(&t.text, || a.shown());
@@ -7287,17 +7313,22 @@ pub(crate) fn mut203<'c>(
                             inside,
                         )
                     };
-                    let add =
-                        |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                            let read = ReadMade {
-                                reader: key,
-                                span: a.span,
-                                kind: a.kind.describe(),
-                                target: (contract, k, &t.text),
-                                named: &named,
-                            };
-                            add_read_report(cx, reports, rule, &read, r, sites);
+                    let add = |reports: &mut MergedReports<'c, usize>,
+                               r: &DelegatedReport,
+                               sites| {
+                        if lock.is_some_and(|l| locks().holds_along(l, false, (&r.func, &r.chain)))
+                        {
+                            return;
+                        }
+                        let read = ReadMade {
+                            reader: key,
+                            span: a.span,
+                            kind: a.kind.describe(),
+                            target: (contract, k, &t.text),
+                            named: &named,
                         };
+                        add_read_report(cx, reports, rule, &read, r, sites);
+                    };
                     let group = (owner, 0, contract, k, named.clone());
                     groups.report(&mut reports, group, (reader.clone(), a.span), walk, add);
                 }
@@ -7372,6 +7403,7 @@ fn add_read_report<'c>(
     sites: Sites,
 ) {
     let file = r.file(cx.index, read.reader);
+    let lock = rule.allowance.guarded_by();
     let (contract, rank, target) = read.target;
     let quoted = format!("`{}`", read.named);
     let name = Named {
@@ -7386,20 +7418,24 @@ fn add_read_report<'c>(
         } else {
             format!(" via `{}`", read.reader.fqn())
         };
-        let place = (rule.allowance).where_text("read owners", "forbidden readers", &rule.label);
+        let place = match lock {
+            Some(lock) => format!("holding no `{}`, the lock of {}", lock.text, rule.label),
+            None => (rule.allowance).where_text("read owners", "forbidden readers", &rule.label),
+        };
         format!(
             "`{}` reads {quoted} ({}){via} {place}",
             r.func.qualname, read.kind
         )
     };
     let chain = || r.chain.clone();
+    let hold = lock.map(|l| format!("hold `{}`", l.text));
     reports.add(
         file,
         &r.func,
         r.span(read.span),
         (contract, name),
         sites,
-        rule.note,
+        rule.note.or(hold.as_deref()),
         message,
         chain,
     );

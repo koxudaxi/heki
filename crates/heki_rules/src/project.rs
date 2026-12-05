@@ -1887,8 +1887,10 @@ impl IndexFacts {
                 .any(|b| b.unresolved.as_deref() == Some("report"));
         // `IMP201` and `IMP202` read the import facts of every file once a contract is declared.
         opt_in.imports |= crate::judges_imports(config, selection);
-        // A `write-owners` contract naming a lock reads the locks held at writes and calls.
-        opt_in.guarded |= crate::mut_rules::guards_writes(config, selection);
+        // A `write-owners` or `read-owners` contract naming a lock reads the locks held at its
+        // accesses and at calls.
+        opt_in.guarded |= crate::mut_rules::guards_writes(config, selection)
+            || crate::mut_rules::guards_reads(config, selection);
         // The contracts naming owners judge the code of a class statement in its class.
         opt_in.class_owners |= crate::declares_ownership(config) || !config.call_owners.is_empty();
 

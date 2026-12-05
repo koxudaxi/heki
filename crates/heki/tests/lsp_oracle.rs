@@ -10187,6 +10187,72 @@ fn steps_guarded_by() -> Vec<Step> {
     ]
 }
 
+// A cache whose entries a `guarded-by` contract on `read-owners` guards with its lock (`MUT203`):
+// its own module reads them holding the lock, and a subclass in another module calls the private
+// sizing method holding the lock, a lock of its own, or none.
+const GBR_CACHE: &str = "import threading\n\n\nclass Cache:\n    def __init__(self) -> None:\n        self._lock = threading.Lock()\n        self._other = threading.Lock()\n        self.entries: dict[str, int] = {}\n\n    def get(self, key: str) -> int | None:\n        with self._lock:\n            return self.entries.get(key)\n\n    def _size(self) -> int:\n        return len(self.entries)\n";
+const GBR_USE: &str = "from pkg.gbr_cache import Cache\n\n\nclass Store(Cache):\n    def size(self) -> int:\n        with self._lock:\n            return self._size()\n";
+
+/// `guarded-by` on `read-owners`: whether the private sizing method's read is reported comes from
+/// the module calling it, whose call holds the contract's lock, a lock of its own, or none; and
+/// whether the class's own read holds the lock comes from the attribute the class file binds it
+/// to, renamed away from the contract's lock and back.
+fn steps_guarded_by_reads() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"gbr\"\ntargets = [\"pkg.gbr_cache.Cache.entries\"]\nguarded-by = \"pkg.gbr_cache.Cache._lock\"\n"
+    );
+    let other_use = GBR_USE.replace("with self._lock:", "with self._other:");
+    let unheld_use = GBR_USE.replace(
+        "        with self._lock:\n            return self._size()",
+        "        return self._size()",
+    );
+    let renamed = GBR_CACHE.replace("self._lock", "self._mutex");
+    vec![
+        Step::new(
+            "the subclass calls the sizing method holding the contract's lock",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/gbr_cache.py", GBR_CACHE.to_owned()),
+                Action::Create("pkg/gbr_use.py", GBR_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/gbr_cache.py", "MUT203"), ("pkg/gbr_use.py", "MUT203")]),
+        Step::new(
+            "the call holds a lock of the subclass's own instead",
+            vec![save("pkg/gbr_use.py", &other_use)],
+        )
+        .present(&[("pkg/gbr_use.py", "MUT203")]),
+        Step::new(
+            "the call holds no lock",
+            vec![save("pkg/gbr_use.py", &unheld_use)],
+        )
+        .present(&[("pkg/gbr_use.py", "MUT203")]),
+        Step::new(
+            "the call holds the contract's lock again",
+            vec![save("pkg/gbr_use.py", GBR_USE)],
+        )
+        .absent(&[("pkg/gbr_use.py", "MUT203")]),
+        Step::new(
+            "the class file renames the lock attribute: its own read holds no lock of the contract",
+            vec![save("pkg/gbr_cache.py", &renamed)],
+        )
+        .present(&[("pkg/gbr_cache.py", "MUT203")]),
+        Step::new(
+            "the lock attribute gets its name back",
+            vec![save("pkg/gbr_cache.py", GBR_CACHE)],
+        )
+        .absent(&[("pkg/gbr_cache.py", "MUT203"), ("pkg/gbr_use.py", "MUT203")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/gbr_use.py"),
+                Action::Delete("pkg/gbr_cache.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// `EFF116`: whether a call's callees are generator functions comes from their declarations in
 /// other modules, a function's and a method's and its override's, which change between a
 /// generator function and a plain one; a call that may run a plain override is no report.
@@ -13074,6 +13140,7 @@ sessions!(editing, Session::start, {
     kept_values: steps_kept_values,
     guarded_effects: steps_guarded_effects,
     guarded_by: steps_guarded_by,
+    guarded_by_reads: steps_guarded_by_reads,
     mut108: steps_mut108,
     mut110_chains: steps_mut110_chains,
     mut110_reexports: steps_mut110_reexports,

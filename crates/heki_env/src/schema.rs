@@ -210,6 +210,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("read-owners.allowed-readers", r#"["*GenerationStore*"]"#),
     ("read-owners.forbidden-readers", r#"["pkg.views.*"]"#),
+    ("read-owners.guarded-by", r#""pkg.cache.Cache._lock""#),
     ("call-owners.targets", r#"["pkg.db.Session.commit"]"#),
     ("call-owners.allowed-callers", r#"["pkg.db.*"]"#),
     ("call-owners.forbidden-callers", r#"["pkg.views.*"]"#),

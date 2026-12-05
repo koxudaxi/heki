@@ -138,6 +138,11 @@ pub trait Contracts: Debug + Send + Sync {
     /// an unresolved access (`MUT206`, `EFF201`).
     fn unresolved_read(&self, attr: &str) -> bool;
 
+    /// Whether a `read-owners` contract with `guarded-by` names the attribute or module name
+    /// `name` among its targets: the summaries then keep the locks held at each read of it
+    /// (`guarded::GuardFacts::locked_reads`).
+    fn guarded_read(&self, name: &str) -> bool;
+
     /// Whether an effect boundary with `unresolved = "report"` judges reads: the summaries then
     /// keep the reads under a name heki cannot read (`EffectSummary::computed_reads`).
     fn computed_reads(&self) -> bool;

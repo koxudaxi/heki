@@ -576,6 +576,10 @@ pub struct ReadOwnerRule {
     /// classes, as for `WriteOwnerRule`.
     pub targets: Vec<AttributeEntry>,
     pub allowed_readers: Vec<FunctionEntry>,
+    /// The thread lock the reads of the targets hold, as `WriteOwnerRule::guarded_by` names
+    /// it. A read holding it is allowed, and `allowed-readers` then names the functions that
+    /// may read without it.
+    pub guarded_by: Option<String>,
     /// When set, only reads by these functions are reported (see `WriteOwnerRule`).
     pub forbidden_readers: Vec<FunctionEntry>,
     /// Methods allowed to read the targets: a method name or a dotted pattern.
@@ -2227,6 +2231,7 @@ import-probes = "report"
                 name: "reference-children".into(),
                 targets: vec!["Reference.children".into()],
                 allowed_readers: vec!["*GenerationIndex*".into()],
+                guarded_by: None,
                 forbidden_readers: vec!["pkg.parser.*".into()],
                 exempt_methods: vec!["__deepcopy__".into()],
                 message: Some("read children through GenerationIndex instead".into()),

@@ -11397,10 +11397,12 @@ impl<'a> Extractor<'a> {
                 (!locks.is_empty()).then_some(guarded::LockedFieldWrite { locks, span })
             })
             .collect();
+        let locked_reads = self.locked_reads(points);
         let facts = guarded::GuardFacts {
             returns_holding: points.returns_holding().clone(),
             locked_writes,
             locked_field_writes,
+            locked_reads,
             returns_alive,
             self_stores,
             conditions,
@@ -11408,6 +11410,41 @@ impl<'a> Extractor<'a> {
         if !facts.is_empty() {
             self.summary.guarded = Some(Box::new(facts));
         }
+    }
+
+    /// [`guarded::GuardFacts::locked_reads`]: the function's reads of the attributes and module
+    /// names a `read-owners` contract with `guarded-by` names, made holding a named thread lock.
+    /// A read is found at the first instruction of its span.
+    fn locked_reads(&self, points: &guarded::LockPoints) -> Vec<guarded::LockedRead> {
+        let Some(contracts) = self.contracts.filter(|_| !points.is_empty()) else {
+            return Vec::new();
+        };
+        let last_name = |name: &str| name.rsplit(['.', ':']).next().unwrap_or(name).to_owned();
+        let typed = (self.summary.typed_field_read_sites.iter())
+            .filter(|r| contracts.guarded_read(&r.attr))
+            .map(|r| r.span);
+        let named = (self.external.iter())
+            .filter(|a| a.kind.reads() && contracts.guarded_read(&last_name(&a.name)))
+            .map(|a| a.span);
+        let spans: BTreeSet<Span> = typed.chain(named).collect();
+        if spans.is_empty() {
+            return Vec::new();
+        }
+        let mut at_span: FxHashMap<Span, Position> = FxHashMap::default();
+        for bb in &self.f.blocks {
+            for (i, inst) in bb.insts.iter().enumerate() {
+                if spans.contains(&inst.span) {
+                    at_span.entry(inst.span).or_insert((bb.id, i));
+                }
+            }
+        }
+        (spans.into_iter())
+            .filter_map(|span| {
+                let &(b, i) = at_span.get(&span)?;
+                let locks = points.named_at(b, i);
+                (!locks.is_empty()).then_some(guarded::LockedRead { span, locks })
+            })
+            .collect()
     }
 
     /// [`guarded::GuardFacts::self_stores`] of a method.
