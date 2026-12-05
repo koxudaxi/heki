@@ -556,6 +556,7 @@ pub fn condition_bindings(
     types: &FxHashMap<VarId, Val>,
 ) -> BTreeMap<LockKey, Option<LockKey>> {
     let f = shape.f;
+    let globals = std::cell::OnceCell::new();
     let mut found: BTreeMap<LockKey, Vec<Option<LockKey>>> = BTreeMap::new();
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
         let (target, value) = match &inst.kind {
@@ -570,7 +571,7 @@ pub fn condition_bindings(
             }
             _ => continue,
         };
-        let lock = condition_lock(tcx, shape, types, value);
+        let lock = condition_lock(tcx, shape, types, value, &globals);
         found.entry(target).or_default().push(lock);
     }
     (found.into_iter())
@@ -587,12 +588,14 @@ pub fn condition_bindings(
 }
 
 /// The named thread lock `var` holds a `threading.Condition` made on: the value of
-/// `threading.Condition(lock)` with `lock` a thread lock [`lock_key`] names.
-fn condition_lock(
+/// `threading.Condition(lock)` with `lock` a thread lock [`lock_key`] names. `globals`: the
+/// module body's [`BodyGlobals`], indexed at its first use.
+fn condition_lock<'f>(
     tcx: &TypeCtx<'_>,
-    shape: &FnShape<'_>,
+    shape: &FnShape<'f>,
     types: &FxHashMap<VarId, Val>,
     var: VarId,
+    globals: &std::cell::OnceCell<BodyGlobals<'f>>,
 ) -> Option<LockKey> {
     let made = shape.inst(shape.copy_root(var))?;
     let (_, _, args) =
@@ -604,27 +607,48 @@ fn condition_lock(
         return None;
     }
     match lock_key(tcx, shape, types, lock) {
-        LockKey::Unnamed if shape.f.is_module_body => {
-            body_global(shape, lock).map(|name| LockKey::Global(tcx.global_fqn(name)))
-        }
+        LockKey::Unnamed if shape.f.is_module_body => (globals
+            .get_or_init(|| BodyGlobals::of(shape)))
+        .bound_once(shape, lock)
+        .map(|name| LockKey::Global(tcx.global_fqn(name))),
         LockKey::Unnamed => None,
         key => Some(key),
     }
 }
 
-/// The global a module body binds once to the object `var` holds: the body reads a global it
-/// has bound as the value it stored (`_COND = threading.Condition(_LOCK)` hands the
-/// `threading.Lock()` the body bound to `_LOCK`).
-fn body_global<'f>(shape: &FnShape<'f>, var: VarId) -> Option<&'f str> {
-    let root = shape.copy_root(var);
-    let stores = || {
-        (shape.f.blocks.iter().flat_map(|b| &b.insts)).filter_map(|i| match &i.kind {
-            InstKind::StoreGlobal { name, value } => Some((name.as_str(), *value)),
-            _ => None,
-        })
-    };
-    let (name, _) = stores().find(|(_, value)| shape.copy_root(*value) == root)?;
-    (stores().filter(|(n, _)| *n == name).count() == 1).then_some(name)
+/// The globals a module body binds, indexed once per body: a body binding many conditions
+/// looks up each one's lock here instead of scanning its stores again.
+struct BodyGlobals<'f> {
+    /// By the object a store binds (its copy root), the first global bound to it.
+    first: FxHashMap<VarId, &'f str>,
+    /// How many stores bind each global.
+    stores: FxHashMap<&'f str, usize>,
+}
+
+impl<'f> BodyGlobals<'f> {
+    fn of(shape: &FnShape<'f>) -> Self {
+        let mut out = Self {
+            first: FxHashMap::default(),
+            stores: FxHashMap::default(),
+        };
+        for inst in shape.f.blocks.iter().flat_map(|b| &b.insts) {
+            if let InstKind::StoreGlobal { name, value } = &inst.kind {
+                out.first
+                    .entry(shape.copy_root(*value))
+                    .or_insert(name.as_str());
+                *out.stores.entry(name.as_str()).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    /// The global the body binds once to the object `var` holds: the body reads a global it
+    /// has bound as the value it stored (`_COND = threading.Condition(_LOCK)` hands the
+    /// `threading.Lock()` the body bound to `_LOCK`).
+    fn bound_once(&self, shape: &FnShape<'f>, var: VarId) -> Option<&'f str> {
+        let name = *self.first.get(&shape.copy_root(var))?;
+        (self.stores[&name] == 1).then_some(name)
+    }
 }
 
 /// The conditions of the project's classes and modules ([`GuardFacts::conditions`], joined by
