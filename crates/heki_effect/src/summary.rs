@@ -4183,6 +4183,13 @@ impl<'a> Extractor<'a> {
     /// ([`EffectSummary::task_scopes`]; [`EffectSummary::holds_task_scope`] before the calls of
     /// project context managers are joined).
     fn task_scope_facts(&mut self) {
+        if self.f.owner_class.is_some()
+            && matches!(self.f.name.as_str(), "__aenter__" | "__enter__")
+        {
+            self.summary.enters_task_scope =
+                task_scopes::enters_task_scope(self.cx, self.shape, &self.types);
+            return;
+        }
         if !crate::decorators::makes_context_manager(self.f, self.cx.module) {
             return;
         }

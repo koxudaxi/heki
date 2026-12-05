@@ -37,6 +37,11 @@ pub enum ScopeSource {
     /// An instance of a catalog task scope class the function did not make (an attribute, a
     /// parameter): it may be entered already, or be another scope.
     Elsewhere,
+    /// An instance of a project class with its own `__aenter__` / `__enter__`, made in the
+    /// function ([`ScopeHeld::classes`] at this place): it holds a scope when its enter method
+    /// enters one by hand ([`enters_task_scope`]), which heki does not follow across the
+    /// `with`; a class the configuration marks `task-scope` is [`Self::Catalog`].
+    ProjectClass(u32),
 }
 
 /// One `with` over a task scope.
@@ -60,6 +65,8 @@ pub struct YieldPoint {
 #[derive(Debug, Default)]
 pub struct ScopeHeld {
     pub yields: Vec<YieldPoint>,
+    /// The project classes of [`ScopeSource::ProjectClass`], by fqn.
+    pub classes: Vec<String>,
 }
 
 impl ScopeHeld {
@@ -77,11 +84,14 @@ impl ScopeHeld {
         let mut changes: FxHashMap<(BlockId, usize), held::Change> = FxHashMap::default();
         let mut exits: Vec<((BlockId, usize), VarId)> = Vec::new();
         let mut yields: Vec<((BlockId, usize), Span)> = Vec::new();
+        let mut classes: Vec<String> = Vec::new();
         for bb in f.blocks.iter().filter(|b| live.block(b.id)) {
             for (i, inst) in bb.insts.iter().enumerate() {
                 match &inst.kind {
                     InstKind::EnterWith { mgr, .. } => {
-                        if let Some(source) = scope_source(tcx, types, shape, *mgr, &project_call) {
+                        if let Some(source) =
+                            scope_source(tcx, types, shape, *mgr, &project_call, &mut classes)
+                        {
                             let scope = HeldScope {
                                 source,
                                 entered_at: inst.span,
@@ -106,6 +116,7 @@ impl ScopeHeld {
             });
             return Self {
                 yields: yields.collect(),
+                classes,
             };
         }
         for (at, mgr) in exits {
@@ -136,6 +147,7 @@ impl ScopeHeld {
         });
         Self {
             yields: yields.collect(),
+            classes,
         }
     }
 
@@ -174,25 +186,103 @@ fn scope_source(
     shape: &FnShape<'_>,
     mgr: VarId,
     project_call: &impl Fn((BlockId, usize)) -> Option<Span>,
+    classes: &mut Vec<String>,
 ) -> Option<ScopeSource> {
     let mgr = shape.copy_root(mgr);
+    let task_scope = |symbol: &str| tcx.catalog(symbol).is_some_and(|e| e.task_scope);
+    let class = match types.get(&mgr) {
+        Some(Val::Inst(class, _)) => Some(class.as_str()),
+        _ => None,
+    };
     if let Def::Inst(b, i) = shape.def(mgr)
         && let kind = &shape.f.block(b).insts[i as usize].kind
         && matches!(kind, InstKind::Call { .. } | InstKind::MethodCall { .. })
     {
+        // A project class made here: one the configuration marks `task-scope`, or one entering
+        // a scope in its own enter method, which heki does not follow across the `with`.
+        if let Some(class) = class.filter(|c| tcx.project.is_project_class(c)) {
+            if task_scope(class) {
+                return Some(ScopeSource::Catalog);
+            }
+            let enters = ["__aenter__", "__enter__"];
+            if enters
+                .iter()
+                .any(|m| tcx.project.mro_method(class, m).is_some())
+            {
+                let k = match classes.iter().position(|c| c == class) {
+                    Some(k) => k,
+                    None => {
+                        classes.push(class.to_owned());
+                        classes.len() - 1
+                    }
+                };
+                return Some(ScopeSource::ProjectClass(k as u32));
+            }
+        }
         match resolve_inst(tcx, types, kind) {
-            Callee::External(symbol) if tcx.catalog(&symbol).is_some_and(|e| e.task_scope) => {
+            Callee::External(symbol) if task_scope(&symbol) => return Some(ScopeSource::Catalog),
+            // A project function the configuration marks `task-scope`.
+            Callee::Project(keys, _)
+                if !keys.is_empty() && keys.iter().all(|k| task_scope(&k.fqn())) =>
+            {
                 return Some(ScopeSource::Catalog);
             }
             Callee::Project(..) => return project_call((b, i as usize)).map(ScopeSource::Project),
             _ => {}
         }
     }
-    let elsewhere = match types.get(&mgr) {
-        Some(Val::Inst(class, _)) => tcx.catalog(class).is_some_and(|e| e.task_scope),
-        _ => false,
+    class
+        .is_some_and(task_scope)
+        .then_some(ScopeSource::Elsewhere)
+}
+
+/// Whether the enter method `f` (`__aenter__` / `__enter__` of a project class) enters a catalog
+/// task scope by hand: it calls `__aenter__` / `__enter__` on one, or hands one to
+/// `enter_async_context` / `enter_context` (an `AsyncExitStack`), where the scope is made by a
+/// call of a catalog task scope in `f` or is an instance of a catalog task scope class (an
+/// attribute set in `__init__`). Read by `EFF119`'s `class-enter` cause.
+pub fn enters_task_scope(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+) -> bool {
+    let insts = || shape.f.blocks.iter().flat_map(|b| &b.insts);
+    let made_here = |v: VarId| {
+        let v = shape.copy_root(v);
+        if let Some(Val::Inst(class, _)) = types.get(&v)
+            && tcx.catalog(class).is_some_and(|e| e.task_scope)
+        {
+            return true;
+        }
+        let Def::Inst(b, i) = shape.def(v) else {
+            return false;
+        };
+        let kind = &shape.f.block(b).insts[i as usize].kind;
+        matches!(kind, InstKind::Call { .. } | InstKind::MethodCall { .. })
+            && matches!(resolve_inst(tcx, types, kind),
+                Callee::External(s) if tcx.catalog(&s).is_some_and(|e| e.task_scope))
     };
-    elsewhere.then_some(ScopeSource::Elsewhere)
+    // A scope stored in an attribute of the instance and entered through it
+    // (`self._tg = anyio.create_task_group()`, then `await self._tg.__aenter__()`).
+    let is_scope = |v: VarId| {
+        made_here(v)
+            || matches!(shape.def(shape.copy_root(v)), Def::Inst(b, i) if matches!(
+                &shape.f.block(b).insts[i as usize].kind,
+                InstKind::AttrLoad { attr, .. } if insts().any(|s| matches!(&s.kind,
+                    InstKind::AttrStore { attr: stored, value, .. }
+                        if stored == attr && made_here(*value)))
+            ))
+    };
+    insts().any(|inst| match &inst.kind {
+        InstKind::MethodCall {
+            recv, method, args, ..
+        } => match method.as_str() {
+            "__aenter__" | "__enter__" => is_scope(*recv),
+            "enter_async_context" | "enter_context" => args.first().is_some_and(|a| is_scope(*a)),
+            _ => false,
+        },
+        _ => false,
+    })
 }
 
 /// Whether a context-manager generator holds a task scope across its yields
@@ -280,5 +370,32 @@ impl<'a> HandedOn<'a> {
             return Answer::Open;
         }
         Answer::Known(self.by_function.get(func).map_or(&[][..], Vec::as_slice))
+    }
+}
+
+/// What the decorators of a generator function make of it (`EFF119`'s Plain generator premise).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneratorDecorators {
+    /// None, or every one keeps the call: calling the function makes its generator.
+    Plain,
+    /// A decorator of the table that does not keep the call (`contextmanager`,
+    /// `asynccontextmanager`, a pytest fixture, `trio.as_safe_channel`): something else runs it.
+    Wrapped,
+    /// A decorator outside the table: it may do either.
+    Unknown,
+}
+
+impl GeneratorDecorators {
+    /// Of `f`, a function of the module `module` describes.
+    pub fn of(f: &heki_ir::IrFunction, module: &crate::ModuleDecls) -> Self {
+        let mut out = Self::Plain;
+        for d in &f.decorators {
+            match crate::decorators::entry_keeps_call(d, module) {
+                Some(true) => {}
+                Some(false) => return Self::Wrapped,
+                None => out = Self::Unknown,
+            }
+        }
+        out
     }
 }

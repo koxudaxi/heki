@@ -296,6 +296,17 @@ heki reports: `run` awaits `app.m.delete_group` in a `finally` body, which reach
         log_deleted(name)
 ```
 
+A generator that yields inside a cancel scope of the running task (a task group, a nursery, `asyncio.timeout`, a cancel scope) leaves the scope open in the consumer's task while it is suspended: a timeout firing or a child task failing cancels the code iterating the generator, and a consumer that stops iterating leaves the scope to be exited from the finalizer, in another task. `EFF119` reports such a `yield`, also through project context managers that hold a scope across their own `yield`, across modules. A `contextmanager`, `asynccontextmanager`, fixture, or `trio.as_safe_channel` generator is no report, nor is a generator the project only hands to `fastapi.Depends` or another call the catalog says makes a context manager of it (`wraps-generator`). Tier: heuristic, opt-in (`extend-select = ["EFF119"]`) ([`EFF119`](rules/yield-in-cancel-scope.md)).
+
+```python
+async def watch(stream):
+    async with asyncio.timeout(30):
+        async for event in stream:
+            yield event  # EFF119
+```
+
+heki reports: `watch` yields while the `asyncio.timeout` scope, entered at line 2, is open: a cancellation of the scope while the generator is suspended lands in the code iterating it. Bound only the wait for the next item, and yield outside the scope.
+
 ## 📜 Contracts for execution effects
 
 `effect-boundaries` marks code that must stay free of an effect: a render function that makes no blocking call, a decision pass that writes no model state, a generator that does not read the environment. Any function in scope that reaches the effect, directly or through calls, is reported as [`EFF201`](rules/effect-boundary-violation.md) (heuristic, contract).

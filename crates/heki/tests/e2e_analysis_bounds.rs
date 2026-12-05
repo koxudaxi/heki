@@ -14032,3 +14032,199 @@ fn calls_into_many_environment_packages_cost_linear_steps() {
         p
     });
 }
+
+/// A project selecting `EFF119`, whose task-scope facts run only while the rule does.
+fn eff119_project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF119\"]\n",
+    );
+    p
+}
+
+/// One generator with `n` task scopes one after another and `n / 16` nests of 8, a `yield` in
+/// each: one must-held dataflow with a bit per scope.
+fn scoped_yields(n: usize) -> Project {
+    let mut lines = vec![
+        "import asyncio".to_owned(),
+        String::new(),
+        String::new(),
+        "async def gen():".to_owned(),
+    ];
+    for i in 0..n {
+        lines.push("    async with asyncio.timeout(1):".to_owned());
+        lines.push(format!("        yield {i}"));
+    }
+    for _ in 0..n / 16 {
+        for depth in 0..8 {
+            let pad = "    ".repeat(depth + 1);
+            lines.push(format!("{pad}async with asyncio.timeout(1):"));
+            lines.push(format!("{pad}    yield {depth}"));
+        }
+    }
+    let p = eff119_project(&format!("bounds_scoped_yields_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+#[test]
+fn scoped_yields_take_linear_steps() {
+    let n = 800;
+    let found = check_linear(n, scoped_yields);
+    let reported = found.iter().filter(|d| d["rule_code"] == "EFF119").count();
+    assert_eq!(reported, n + n / 16 * 8);
+}
+
+/// `n` project context managers, each entering the next, the last a task group, and a
+/// generator yielding inside the first: the scope is joined down the chain once per manager.
+fn cm_chain(n: usize) -> Project {
+    let mut lines = vec![
+        "import asyncio".to_owned(),
+        "from contextlib import asynccontextmanager".to_owned(),
+    ];
+    for i in 0..n {
+        let inner = if i + 1 == n {
+            "asyncio.TaskGroup()".to_owned()
+        } else {
+            format!("cm{}()", i + 1)
+        };
+        lines.extend([
+            String::new(),
+            String::new(),
+            "@asynccontextmanager".to_owned(),
+            format!("async def cm{i}():"),
+            format!("    async with {inner}:"),
+            "        yield".to_owned(),
+        ]);
+    }
+    lines.extend(
+        [
+            "",
+            "",
+            "async def stream():",
+            "    async with cm0():",
+            "        yield 1",
+        ]
+        .map(str::to_owned),
+    );
+    let p = eff119_project(&format!("bounds_cm_chain_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+#[test]
+fn cm_chain_takes_linear_steps() {
+    let found = check_linear(800, cm_chain);
+    let reports: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF119")
+        .collect();
+    assert_eq!(reports.len(), 1);
+    // The `with` here, then at most seven managers down the chain.
+    assert_eq!(reports[0]["related"].as_array().unwrap().len(), 8);
+}
+
+/// `n` project context managers entering each other in a ring with no task scope, and a
+/// generator yielding inside one: the least fixpoint holds none, so no report.
+fn cm_cycle(n: usize) -> Project {
+    let mut lines = vec!["from contextlib import asynccontextmanager".to_owned()];
+    for i in 0..n {
+        lines.extend([
+            String::new(),
+            String::new(),
+            "@asynccontextmanager".to_owned(),
+            format!("async def cm{i}():"),
+            format!("    async with cm{}():", (i + 1) % n),
+            "        yield".to_owned(),
+        ]);
+    }
+    lines.extend(
+        [
+            "",
+            "",
+            "async def stream():",
+            "    async with cm0():",
+            "        yield 1",
+        ]
+        .map(str::to_owned),
+    );
+    let p = eff119_project(&format!("bounds_cm_cycle_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+#[test]
+fn cm_cycle_ends_in_linear_steps() {
+    let found = check_linear(800, cm_cycle);
+    assert!(found.iter().all(|d| d["rule_code"] != "EFF119"));
+}
+
+/// `n` generators holding a task scope, each listed in a registry of one of `n / 10` modules:
+/// the references handing them on are indexed once per check, not scanned per generator.
+fn handed_generators(n: usize) -> Project {
+    let mut gens = vec!["import asyncio".to_owned()];
+    for i in 0..n {
+        gens.extend([
+            String::new(),
+            String::new(),
+            format!("async def gen{i}():"),
+            "    async with asyncio.timeout(1):".to_owned(),
+            "        yield 1".to_owned(),
+        ]);
+    }
+    let p = eff119_project(&format!("bounds_handed_generators_{n}"));
+    p.write("pkg/__init__.py", "")
+        .write("pkg/gens.py", &(gens.join("\n") + "\n"));
+    let modules = (n / 10).max(1);
+    for m in 0..modules {
+        let names: Vec<String> = (0..n)
+            .filter(|i| i % modules == m)
+            .map(|i| format!("gens.gen{i}"))
+            .collect();
+        p.write(
+            &format!("pkg/reg{m}.py"),
+            &format!(
+                "from pkg import gens\n\nREGISTRY = [{}]\n",
+                names.join(", ")
+            ),
+        );
+    }
+    p
+}
+
+#[test]
+fn handed_generators_take_linear_steps() {
+    let n = 400;
+    let found = check_linear(n, handed_generators);
+    let reported = found.iter().filter(|d| d["rule_code"] == "EFF119").count();
+    assert_eq!(reported, n);
+}
+
+/// A module whose references passed their budget may hand any generator on: the Plain generator
+/// premise of every report stays open (`handed-on`), established within the budget.
+#[test]
+fn a_module_past_its_reference_budget_leaves_every_generator_handed_on() {
+    let lint = "extend-select = [\"EFF119\"]\n";
+    let shape = |n| references_past_their_budget(n, "eff119", lint);
+    let n = 400;
+    // The path facts `EFF119` reads walk the same branches.
+    let owners = [
+        "heki_effect::summary::Extractor::path_facts",
+        "summary::reference_sites",
+    ];
+    check_past_budgets(n, &owners, shape);
+    let open = |p: &Project| -> Vec<String> {
+        let out = heki_json(p, &["dump-open-premises", "--select", "EFF119", "."]);
+        (out["reports"].as_array().unwrap().iter())
+            .map(|r| {
+                let causes: Vec<&str> = (r["open_premises"].as_array().unwrap().iter())
+                    .map(|o| o["cause"].as_str().unwrap())
+                    .collect();
+                format!("{}:{} {causes:?}", r["path"].as_str().unwrap(), r["line"])
+            })
+            .collect()
+    };
+    assert_eq!(open(&shape(n / SCALE)), ["pkg/m.py:6 []"]);
+    assert_eq!(open(&shape(n)), ["pkg/m.py:6 [\"handed-on\"]"]);
+}
