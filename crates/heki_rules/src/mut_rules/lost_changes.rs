@@ -158,11 +158,11 @@ fn changed(
             Some(tcx.resolve_method(types.get(recv), method))
         }
         InstKind::Call { callee_var, .. } => {
-            Some(tcx.resolve_call(callee_var.and_then(|v| types.get(&v))))
+            Some(tcx.resolve_held_call(*callee_var, (shape, types), |v| types.get(&v)))
         }
         _ => None,
     };
-    let complete = tcx.inst_targets_complete(made, |v| types.get(&v));
+    let complete = tcx.inst_targets_complete(made, (shape, types), |v| types.get(&v));
     let (by_name, method) = match change.method {
         Some(m) => (true, m),
         None if matches!(change.inst.kind, InstKind::SubscriptStore { .. }) => {

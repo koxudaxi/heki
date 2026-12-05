@@ -226,9 +226,8 @@ fn mut114_states_its_claim_only_where_every_premise_holds() {
         at(35)["message"],
         "`use` mutates the shared object returned by cached function `producers.entry_points` through `producers.wrapper`"
     );
-    // A cached method called through a bound-method alias, whose targets are not established
-    // to be every implementation the call can run (`TypeCtx::inst_targets_complete` judges no
-    // held method), and a method keyed by `self` alone.
+    // A cached method called through a bound-method alias is the call of the method on its
+    // receiver, exact as the direct call is. A method keyed by `self` alone stays heuristic.
     let formatter: Vec<Value> = diags
         .iter()
         .filter(|d| d["path"] == "producers.py")
@@ -236,7 +235,7 @@ fn mut114_states_its_claim_only_where_every_premise_holds() {
         .collect();
     assert_eq!(
         claims(&formatter),
-        vec![(79, false), (80, false)],
+        vec![(79, true), (80, false)],
         "{formatter:#?}"
     );
 }
@@ -1342,5 +1341,93 @@ def add(repo: Repo, k: str) -> list[str]:
     assert_eq!(
         open_premise_reports(&p),
         vec![("add".to_owned(), "heuristic".to_owned(), open)]
+    );
+}
+
+/// A call through a variable bound once to a bound method of a receiver of a known class
+/// (`f = self.parts`, `getattr(p, "parts")`) runs what the direct call runs: exact where the
+/// direct call is. A variable bound on two paths, a receiver of unknown class, an attribute
+/// another method rebinds, `getattr` with a default, and a subclass overriding the method give
+/// what they give today: no exact claim.
+#[test]
+fn mut114_through_a_bound_method_alias_is_as_exact_as_the_direct_call() {
+    let p = Project::new("mut114_bound_alias");
+    p.write(
+        "aliases.py",
+        r#"from functools import lru_cache
+
+
+class Parser:
+    @lru_cache
+    def parts(self, v: str) -> list[str]:
+        return v.split()
+
+    def direct(self, v: str) -> None:
+        self.parts(v).append("x")
+
+    def alias(self, v: str) -> None:
+        f = self.parts
+        f(v).append("x")
+
+    def named(self, v: str) -> None:
+        f = getattr(self, "parts")
+        f(v).append("x")
+
+    def with_default(self, v: str) -> None:
+        f = getattr(self, "parts", None)
+        f(v).append("x")
+
+    def rebound(self, v: str, c: bool, other) -> None:
+        f = self.parts
+        if c:
+            f = other.parts
+        f(v).append("x")
+
+    def stored(self, v: str) -> None:
+        self.f = self.parts
+        self.reset()
+        self.f(v).append("x")
+
+    def reset(self) -> None:
+        self.f = lambda v: []
+
+
+def typed(p: Parser, v: str) -> None:
+    f = p.parts
+    f(v).append("x")
+
+
+def unknown(p, v: str) -> None:
+    f = p.parts
+    f(v).append("x")
+
+
+class Base:
+    @lru_cache
+    def parts(self, v: str) -> list[str]:
+        return v.split()
+
+    def alias(self, v: str) -> None:
+        f = self.parts
+        f(v).append("x")
+
+
+class Fresh(Base):
+    def parts(self, v: str) -> list[str]:
+        return [v]
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    assert_eq!(
+        claims(&diags),
+        vec![
+            (10, true),
+            (14, true),
+            (18, true),
+            (22, false),
+            (41, true),
+            (56, false),
+        ],
+        "{diags:#?}"
     );
 }

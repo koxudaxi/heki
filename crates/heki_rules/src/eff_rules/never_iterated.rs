@@ -76,10 +76,10 @@ fn calls(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>
             {
                 continue;
             }
-            let Callee::Project(keys, _) = call.parts.callee(&tcx, &types) else {
+            let Callee::Project(keys, _) = call.parts.held_callee(&tcx, &shape, &types) else {
                 continue;
             };
-            let complete = tcx.inst_targets_complete(&call.inst.kind, read);
+            let complete = tcx.inst_targets_complete(&call.inst.kind, (&shape, &types), read);
             let Some(generator) = Generators::of(cx, &keys, complete) else {
                 continue;
             };

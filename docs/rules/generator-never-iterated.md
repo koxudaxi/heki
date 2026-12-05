@@ -12,7 +12,8 @@ with `yield` in its body (a `def` or an `async def`) only creates a generator: t
 where the generator is iterated, step by step. A generator that is never iterated never runs
 its body, and nothing warns about it at run time.
 
-It reports a call of a project generator function:
+It reports a call of a project generator function, also through a name bound once to a bound
+method (`load = self.load_rows`, then `load()`), which calls the method on its receiver:
 
 - as a statement: `self.load_rows()`, `cleanup(path)`.
 - whose value only a truth test reads: `if gen():`, `while gen():`, `assert gen()`,

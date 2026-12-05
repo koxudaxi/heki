@@ -1327,14 +1327,15 @@ const CORO_JOBS: &str = "def flush(n):\n    return n\n";
 const CORO_JOBS_ASYNC: &str = "async def flush(n):\n    return n\n";
 const CORO_USE: &str = "import threading\n\nfrom pkg.coro_jobs import flush\n\n\ndef start(items):\n    threading.Thread(target=flush, args=(1,)).start()\n    return list(filter(flush, items))\n";
 // Generators nothing iterates (`EFF116`): a function of another module changes between a plain
-// function and a generator function, and so do a method and its override in a third module.
+// function and a generator function, and so do a method and its override in a third module,
+// called directly and through a name bound to the bound method.
 const GEN_JOBS: &str = "def rows(n):\n    return [n]\n";
 const GEN_JOBS_GENERATOR: &str = "def rows(n):\n    yield n\n";
 const GEN_BASE: &str = "class Source:\n    def rows(self):\n        yield 1\n";
 const GEN_BASE_PLAIN: &str = "class Source:\n    def rows(self):\n        return [1]\n";
 const GEN_SUB: &str = "from pkg.gen_base import Source\n\n\nclass Cached(Source):\n    def rows(self):\n        yield 2\n";
 const GEN_SUB_PLAIN: &str = "from pkg.gen_base import Source\n\n\nclass Cached(Source):\n    def rows(self):\n        return [2]\n";
-const GEN_USE: &str = "import threading\n\nfrom pkg.gen_base import Source\nfrom pkg.gen_jobs import rows\n\n\ndef start(n, source: Source):\n    rows(n)\n    threading.Thread(target=rows, args=(n,)).start()\n    source.rows()\n    if not rows(n):\n        return 0\n    return 1\n";
+const GEN_USE: &str = "import threading\n\nfrom pkg.gen_base import Source\nfrom pkg.gen_jobs import rows\n\n\ndef start(n, source: Source):\n    rows(n)\n    threading.Thread(target=rows, args=(n,)).start()\n    source.rows()\n    rows_of = source.rows\n    rows_of()\n    if not rows(n):\n        return 0\n    return 1\n";
 
 // State a thread writes holding a lock (`EFF117`): the thread's writer, the helper taking the
 // lock, and the start of the thread are in the base class's module; a subclass in another module

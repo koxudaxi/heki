@@ -3537,6 +3537,21 @@ impl<'i> CallInst<'i> {
             None => tcx.resolve_call(self.callee_var.and_then(|v| types.get(&v))),
         }
     }
+
+    /// [`Self::callee`], a bound method a variable of the function of `shape` holds
+    /// (`m = obj.method; m()`) resolved as the call of the method on its receiver
+    /// ([`TypeCtx::resolve_held_call`]).
+    pub(crate) fn held_callee(
+        &self,
+        tcx: &TypeCtx<'_>,
+        shape: &FnShape<'_>,
+        types: &FxHashMap<VarId, Val>,
+    ) -> Callee {
+        match self.recv {
+            Some(_) => self.callee(tcx, types),
+            None => tcx.resolve_held_call(self.callee_var, (shape, types), |v| types.get(&v)),
+        }
+    }
 }
 
 /// The arguments of a call of the project function `decl` by the callee's parameter positions:
@@ -5931,7 +5946,7 @@ impl<'a> Mut202Fn<'a> {
         let complete = callees.is_empty()
             || self
                 .tcx
-                .inst_targets_complete(&inst.kind, |v| self.types.get(&v));
+                .inst_targets_complete(&inst.kind, (shape, &self.types), |v| self.types.get(&v));
         match callees {
             [bc] if self.cx.index.summary(&bc.callee).is_some() => MustResult::Of {
                 callee: &bc.callee,

@@ -671,3 +671,67 @@ fn functions_whose_every_return_is_a_new_container_nothing_else_holds() {
         "`append` changes the new `list` that `through` returns, which nothing else holds and no name keeps: the change is lost when the statement ends"
     );
 }
+
+/// A change of what a call through a variable bound once to a bound method returns is the change
+/// of what the direct call returns (`f = self.fresh; f().append(3)`). A variable bound on two
+/// paths, a receiver of unknown class, and a subclass returning a kept list give no report.
+#[test]
+fn a_call_through_a_bound_method_alias_is_the_direct_call() {
+    let p = Project::new("mut119_bound_alias");
+    p.write(
+        "aliases.py",
+        r#"class Box:
+    def fresh(self) -> list[int]:
+        return [1, 2]
+
+    def direct(self) -> None:
+        self.fresh().append(3)
+
+    def alias(self) -> None:
+        f = self.fresh
+        f().append(3)
+
+    def named(self) -> None:
+        f = getattr(self, "fresh")
+        f().append(3)
+
+    def rebound(self, c: bool, other) -> None:
+        f = self.fresh
+        if c:
+            f = other.fresh
+        f().append(3)
+
+
+def unknown(b) -> None:
+    f = b.fresh
+    f().append(3)
+
+
+KEPT: list[int] = []
+
+
+class Base:
+    def fresh(self) -> list[int]:
+        return [1, 2]
+
+    def alias(self) -> None:
+        f = self.fresh
+        f().append(3)
+
+
+class Kept(Base):
+    def fresh(self) -> list[int]:
+        return KEPT
+"#,
+    );
+    let diags = diagnostics(&p);
+    assert_eq!(
+        tiers(&diags),
+        vec![
+            (6, "exact".to_owned()),
+            (10, "exact".to_owned()),
+            (14, "exact".to_owned()),
+        ],
+        "{diags:#?}"
+    );
+}
