@@ -7274,9 +7274,9 @@ pub(crate) fn mut203<'c>(
                     )
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                    if lock
-                        .is_some_and(|l| locks().holds_along(l, through_self, (&r.func, &r.chain)))
-                    {
+                    if lock.is_some_and(|l| {
+                        locks().holds_along(cx, l, (key, through_self), (&r.func, &r.chain))
+                    }) {
                         return;
                     }
                     let made = ReadMade {
@@ -7313,22 +7313,22 @@ pub(crate) fn mut203<'c>(
                             inside,
                         )
                     };
-                    let add = |reports: &mut MergedReports<'c, usize>,
-                               r: &DelegatedReport,
-                               sites| {
-                        if lock.is_some_and(|l| locks().holds_along(l, false, (&r.func, &r.chain)))
-                        {
-                            return;
-                        }
-                        let read = ReadMade {
-                            reader: key,
-                            span: a.span,
-                            kind: a.kind.describe(),
-                            target: (contract, k, &t.text),
-                            named: &named,
+                    let add =
+                        |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
+                            if lock.is_some_and(|l| {
+                                locks().holds_along(cx, l, (key, false), (&r.func, &r.chain))
+                            }) {
+                                return;
+                            }
+                            let read = ReadMade {
+                                reader: key,
+                                span: a.span,
+                                kind: a.kind.describe(),
+                                target: (contract, k, &t.text),
+                                named: &named,
+                            };
+                            add_read_report(cx, reports, rule, &read, r, sites);
                         };
-                        add_read_report(cx, reports, rule, &read, r, sites);
-                    };
                     let group = (owner, 0, contract, k, named.clone());
                     groups.report(&mut reports, group, (reader.clone(), a.span), walk, add);
                 }

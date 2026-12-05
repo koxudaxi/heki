@@ -6,8 +6,9 @@
 //! holding the lock, under nested locks, under a condition made on the lock, after a helper
 //! returning holding it, in a private helper every caller of which holds it, by an
 //! `allowed-readers` function, in the constructor, and a module's name read holding its lock,
-//! itself or through the call of a private helper. A lock naming nothing, a malformed one, and
-//! a malformed target.
+//! itself or through the call of a private helper. A contract naming a condition, held under the
+//! condition and under the lock it is made on, and a symbol outside the project read holding a
+//! module lock. A lock naming nothing, a malformed one, and a malformed target.
 
 mod common;
 
@@ -278,5 +279,51 @@ fn a_read_lock_that_is_no_attribute_or_module_name_is_a_configuration_error() {
     assert!(
         stderr.contains("invalid read-owners `registry` guarded-by `_LOCK`"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn a_lock_named_as_its_condition_is_held_under_the_lock_and_under_the_condition() {
+    // `Cache._cond` is made on `Cache._lock`: holding either holds the condition's lock.
+    let pyproject = CONTRACTS.replace("\"pkg.cache.Cache._lock\"", "\"pkg.cache.Cache._cond\"");
+    let p = project("guarded_by_reads_condition", &pyproject);
+    let diags = diagnostics(&p, &["--select", "MUT203"]);
+    let in_cache: Vec<u64> = (found(&diags).into_iter())
+        .filter(|(_, path, _, _)| path == "pkg/cache.py")
+        .map(|(_, _, line, _)| line)
+        .collect();
+    assert_eq!(in_cache, [18, 52, 56, 60, 68], "{diags:#?}");
+}
+
+const FRAMES: &str = r#"import sys
+
+from pkg import state
+
+
+def locked() -> object:
+    with state._LOCK:
+        frame = sys._getframe
+    return frame
+
+
+def unlocked() -> object:
+    frame = sys._getframe
+    return frame
+"#;
+
+#[test]
+fn a_symbol_outside_the_project_read_holding_a_module_lock_is_allowed() {
+    let pyproject = "[project]\nname = \"pkg\"\n\n[[tool.heki.read-owners]]\nname = \"frames\"\n\
+                     targets = [\"<external>._*\"]\nguarded-by = \"pkg.state:_LOCK\"\n";
+    let p = Project::new("guarded_by_reads_external");
+    p.write("pyproject.toml", pyproject)
+        .write("pkg/__init__.py", "")
+        .write("pkg/state.py", STATE)
+        .write("pkg/frames.py", FRAMES);
+    let diags = diagnostics(&p, &["--select", "MUT203"]);
+    assert_eq!(
+        found(&diags),
+        [d("MUT203", "pkg/frames.py", 13, "unlocked")],
+        "{diags:#?}"
     );
 }
