@@ -1326,6 +1326,522 @@ fn a_method_call_on_a_global_keeps_its_object_for_test_code() {
     assert_eq!(found(&p), eff101(&reported[..1]));
 }
 
+/// What a method production code binds again (`Tools._resolve = other`) returns may be another
+/// value than it declares: a call on that result, on an attribute of it, on an item of it or on a
+/// local holding it may run another implementation, so its report is heuristic, as the direct
+/// call of a method bound again is. The result passed to a parameter declared `Path` is read as
+/// the declaration says, and an undeclared one holds no known type. A class-object call of the
+/// method has no known result. Without the binding, or with it in a test alone, production
+/// reports stay exact, whether tests relax async rules or not.
+#[test]
+fn a_production_rebinding_of_a_method_leaves_what_it_returns_open() {
+    const TOOLS: &str = r#"from pathlib import Path
+
+
+def _write(p, text: str) -> None:
+    p.write_text(text)
+
+
+def _write_declared(p: Path, text: str) -> None:
+    p.write_text(text)
+
+
+class Tools:
+    def _resolve(self, path: str) -> Path:
+        return Path(path)
+
+    def _all(self) -> list[Path]:
+        return [Path("a")]
+
+    async def write(self, path: str, text: str) -> None:
+        self._resolve(path).write_text(text)
+
+    async def write_direct(self, path: str, text: str) -> None:
+        self._touch(path)
+
+    def _touch(self, path: str) -> None:
+        Path(path).write_text("")
+
+    async def write_parent(self, path: str, text: str) -> None:
+        self._resolve(path).parent.write_text(text)
+
+    async def write_local(self, path: str, text: str) -> None:
+        p = self._resolve(path)
+        p.write_text(text)
+
+    async def write_each(self) -> None:
+        for p in self._all():
+            p.write_text("")
+
+    async def write_passed(self, path: str, text: str) -> None:
+        _write(self._resolve(path), text)
+
+    async def write_passed_declared(self, path: str, text: str) -> None:
+        _write_declared(self._resolve(path), text)
+
+    async def write_on_class(self, path: str, text: str) -> None:
+        Tools._resolve(self, path).write_text(text)
+
+
+class Sub(Tools):
+    async def write_super(self, path: str, text: str) -> None:
+        super()._resolve(path).write_text(text)
+"#;
+    const PATCH: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, path):
+    return path
+
+
+def install() -> None:
+    Tools._resolve = _other
+    Tools._touch = _other
+    Tools._all = _other
+"#;
+    const TEST: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, path):
+    return path
+
+
+def test_write() -> None:
+    Tools._resolve = _other
+
+
+async def test_call() -> None:
+    Tools()._resolve("x").write_text("t")
+"#;
+    let expected = |lines: &[(u64, &str)]| {
+        (lines.iter())
+            .map(|(line, certainty)| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), (*certainty).to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let exact = expected(&[
+        (20, "exact"),
+        (23, "exact"),
+        (29, "exact"),
+        (33, "exact"),
+        (37, "exact"),
+        (43, "exact"),
+        (46, "exact"),
+        (51, "exact"),
+    ]);
+    let installed = tests_project(
+        "open_result_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/patch.py", PATCH)],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected(&[
+            (20, "heuristic"),
+            (23, "heuristic"),
+            (29, "heuristic"),
+            (33, "heuristic"),
+            (37, "heuristic"),
+            (43, "exact"),
+            (51, "heuristic"),
+        ])
+    );
+    let kept = tests_project("open_result_not_installed", &[("pkg/tools.py", TOOLS)]);
+    assert_eq!(found_with(&kept, &["--select", "EFF105"]), exact);
+    let in_tests = [("pkg/tools.py", TOOLS), ("tests/test_tools.py", TEST)];
+    let strict = tests_project("open_result_test_only", &in_tests);
+    assert_eq!(found_with(&strict, &["--select", "EFF105"]), exact);
+    let relaxed = tests_project("open_result_test_only_relaxed", &in_tests);
+    relaxed.write(
+        "pyproject.toml",
+        "[project]\nname = \"rebinds\"\nversion = \"0\"\ndependencies = [\"pytest\"]\n",
+    );
+    assert_eq!(found_with(&relaxed, &["--select", "EFF105"]), exact);
+}
+
+/// What a method production code binds again returns stays open in every shape a declaration
+/// gives it: awaited from an `async def`, as a class object (`-> type[Writer]`, constructed or
+/// asked for a class method), as a module, and called through a stored bound method of an open
+/// receiver (`m = r.next; m()`), whose own call is heuristic too. Without the binding all stay
+/// exact.
+#[test]
+fn a_rebound_method_leaves_awaited_class_object_module_and_stored_method_results_open() {
+    const TOOLS: &str = r#"from pathlib import Path
+
+
+class Writer:
+    def write(self) -> None:
+        Path("w").write_text("")
+
+    @classmethod
+    def create(cls) -> "Writer":
+        return cls()
+
+
+class Reader:
+    def next(self) -> Path:
+        return Path("n")
+
+    def touch(self) -> None:
+        Path("x").write_text("")
+
+
+class Tools:
+    async def _resolve(self, path: str) -> Path:
+        return Path(path)
+
+    def _next(self, path: str) -> Path:
+        return Path(path)
+
+    def kind(self) -> type[Writer]:
+        return Writer
+
+    def _reader(self) -> Reader:
+        return Reader()
+
+    async def write_awaited(self, path: str) -> None:
+        (await self._resolve(path)).write_text("t")
+
+    async def write_awaited_local(self, path: str) -> None:
+        p = await self._resolve(path)
+        p.write_text("t")
+
+    async def write_stored(self, path: str) -> None:
+        m = self._next
+        m(path).write_text("t")
+
+    async def write_open_receiver(self) -> None:
+        r = self._reader()
+        m = r.next
+        m().write_text("t")
+
+    async def touch_open_receiver(self) -> None:
+        r = self._reader()
+        m = r.touch
+        m()
+
+    async def write_kind(self) -> None:
+        self.kind()().write()
+
+    async def write_kind_local(self) -> None:
+        k = self.kind()
+        k().write()
+
+    async def write_kind_create(self) -> None:
+        self.kind().create().write()
+
+    async def touch_direct(self) -> None:
+        self._reader().touch()
+
+    def fs(self):
+        import shutil
+
+        return shutil
+
+    async def copy(self) -> None:
+        self.fs().copyfile("a", "b")
+"#;
+    const PATCH: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, *args):
+    return args
+
+
+def install() -> None:
+    Tools._resolve = _other
+    Tools._next = _other
+    Tools.kind = _other
+    Tools._reader = _other
+    Tools.fs = _other
+"#;
+    let lines = [35, 39, 43, 48, 53, 56, 60, 63, 66, 74];
+    let expected = |certainty: &str| {
+        (lines.iter())
+            .map(|line| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), certainty.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let installed = tests_project(
+        "open_result_shapes_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/patch.py", PATCH)],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected("heuristic")
+    );
+    let kept = tests_project(
+        "open_result_shapes_not_installed",
+        &[("pkg/tools.py", TOOLS)],
+    );
+    assert_eq!(
+        found_with(&kept, &["--select", "EFF105"]),
+        expected("exact")
+    );
+}
+
+/// What is read from a rebound method's open result stays open when it is the result of another
+/// rebound method, and a partial object holding it stays open however many partial objects
+/// wrap it (`partial(partial(self.factory()))` of a function another module defines). Without
+/// the binding all stay exact.
+#[test]
+fn a_rebound_method_result_stays_open_through_reopened_reads() {
+    const TOOLS: &str = r#"import functools
+from collections.abc import Callable
+from pathlib import Path
+
+from pkg.lib import build
+
+
+def blocking(path):
+    Path(path).write_text("")
+
+
+class Writer:
+    def write(self) -> None:
+        Path("w").write_text("")
+
+
+class Reader:
+    handler = functools.partial(blocking, "x")
+
+    def next(self) -> Writer:
+        return Writer()
+
+
+class Tools:
+    def reader(self) -> Reader:
+        return Reader()
+
+    def kind(self) -> type[Writer]:
+        return Writer
+
+    async def run_reopened(self) -> None:
+        self.reader().next().write()
+
+    def factory(self) -> Callable[[], Path]:
+        return build
+
+    async def write_nested_partial(self) -> None:
+        made = functools.partial(functools.partial(self.factory()))
+        made().write_text("")
+"#;
+    const PATCH: &str = r#"from pkg.tools import Reader, Tools
+
+
+def _other(self, *args):
+    return args
+
+
+def install() -> None:
+    Tools.reader = _other
+    Tools.kind = _other
+    Tools.factory = _other
+    Reader.next = _other
+"#;
+    let lines = [32, 39];
+    let expected = |certainty: &str| {
+        (lines.iter())
+            .map(|line| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), certainty.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    const LIB: &str =
+        "from pathlib import Path\n\n\ndef build() -> Path:\n    return Path(\"b\")\n";
+    let installed = tests_project(
+        "open_result_partial_installed",
+        &[
+            ("pkg/tools.py", TOOLS),
+            ("pkg/patch.py", PATCH),
+            ("pkg/lib.py", LIB),
+        ],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected("heuristic")
+    );
+    let kept = tests_project(
+        "open_result_partial_not_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/lib.py", LIB)],
+    );
+    assert_eq!(
+        found_with(&kept, &["--select", "EFF105"]),
+        expected("exact")
+    );
+}
+
+/// A rebound method's open result keeps its type where four readers used to lose it: a
+/// module's member called through it (`self.paths().Path(...)`), a returned callable whose
+/// result is a class object (`Callable[[], type[Writer]]`), a class object joined with a read
+/// of the class's name, and the items of a list holding it and another class object of the
+/// same class. Each call is heuristic with the binding and exact without it.
+#[test]
+fn a_rebound_method_result_keeps_its_type_through_a_module_a_callable_and_a_join() {
+    const TOOLS: &str = r#"from collections.abc import Callable
+from pathlib import Path
+
+
+class Writer:
+    def write(self) -> None:
+        Path("w").write_text("")
+
+
+class Tools:
+    def paths(self):
+        import pathlib
+
+        return pathlib
+
+    def factory(self) -> Callable[[], type[Writer]]:
+        return lambda: Writer
+
+    def kind(self) -> type[Writer]:
+        return Writer
+
+    async def write_module_made(self) -> None:
+        self.paths().Path("p").write_text("t")
+
+    async def write_factory(self) -> None:
+        self.factory()()().write()
+
+    async def write_joined(self, flag: bool) -> None:
+        k = Writer
+        if flag:
+            k = self.kind()
+        k().write()
+
+    def stable_kind(self) -> type[Writer]:
+        return Writer
+
+    async def write_listed(self, i: int) -> None:
+        [self.kind(), self.stable_kind()][i]().write()
+"#;
+    const PATCH: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, *args):
+    return args
+
+
+def install() -> None:
+    Tools.paths = _other
+    Tools.factory = _other
+    Tools.kind = _other
+"#;
+    let lines = [23, 26, 32, 38];
+    let expected = |certainty: &str| {
+        (lines.iter())
+            .map(|line| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), certainty.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let kept = tests_project(
+        "open_result_typed_not_installed",
+        &[("pkg/tools.py", TOOLS)],
+    );
+    assert_eq!(
+        found_with(&kept, &["--select", "EFF105"]),
+        expected("exact")
+    );
+    let installed = tests_project(
+        "open_result_typed_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/patch.py", PATCH)],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected("heuristic")
+    );
+}
+
+/// A rebound method's open result keeps its type, open, through a read of a member that is
+/// not called at once: an attribute of a module (`self.paths().Path.cwd()`), `getattr` on a
+/// module or on an instance, an entry of `sys.modules`, and `type()` of an instance (`type(self._writer())()`). Each
+/// call is heuristic with the binding and exact without it.
+#[test]
+fn a_rebound_method_result_stays_open_through_attribute_subscript_getattr_and_type() {
+    const TOOLS: &str = r#"import sys
+from pathlib import Path
+
+
+class Writer:
+    def write(self) -> None:
+        Path("w").write_text("")
+
+
+class Tools:
+    def paths(self):
+        import pathlib
+
+        return pathlib
+
+    def mods(self):
+        return sys
+
+    def _resolve(self, p: Path) -> Path:
+        return p
+
+    def _writer(self) -> Writer:
+        return Writer()
+
+    async def write_attribute(self) -> None:
+        self.paths().Path.cwd().write_text("t")
+
+    async def write_getattr_module(self) -> None:
+        getattr(self.paths(), "Path")("p").write_text("t")
+
+    async def write_getattr_value(self, p: Path) -> None:
+        getattr(self._resolve(p), "parent").write_text("t")
+
+    async def write_loaded(self) -> None:
+        self.mods().modules["pathlib"].Path("p").write_text("t")
+
+    async def write_type(self) -> None:
+        type(self._writer())().write()
+"#;
+    const PATCH: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, *args):
+    return args
+
+
+def install() -> None:
+    Tools.paths = _other
+    Tools.mods = _other
+    Tools._resolve = _other
+    Tools._writer = _other
+"#;
+    let lines = [26, 29, 32, 35, 38];
+    let expected = |certainty: &str| {
+        (lines.iter())
+            .map(|line| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), certainty.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let kept = tests_project("open_member_not_installed", &[("pkg/tools.py", TOOLS)]);
+    assert_eq!(
+        found_with(&kept, &["--select", "EFF105"]),
+        expected("exact")
+    );
+    let installed = tests_project(
+        "open_member_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/patch.py", PATCH)],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected("heuristic")
+    );
+}
+
 /// A project of test modules alone, whose tests report `EFF101` too.
 fn tests_project(name: &str, files: &[(&str, &str)]) -> Project {
     let p = Project::new(name);
@@ -1409,8 +1925,10 @@ fn a_property_mock_patch_leaves_the_getter_open_for_test_code() {
 }
 
 /// A test module without imports patches by a dotted name, which needs none. A production
-/// module's store of the same method leaves both kinds of code as they were: what a test stores
-/// is the only rebinding that test code sees and production code does not.
+/// module's store of the same method makes the call on what the method returns heuristic for
+/// both kinds of code, since the method may return another value than it declares, and changes
+/// nothing else: what a test stores is the only rebinding that test code sees and production
+/// code does not.
 #[test]
 fn a_dotted_patch_in_a_module_without_imports_rebinds_for_test_code() {
     let cases: &[(&str, &str, &[u64])] = &[
@@ -1433,7 +1951,15 @@ fn a_dotted_patch_in_a_module_without_imports_rebinds_for_test_code() {
         "pass",
         &[("pkg/patching.py", install)],
     );
-    assert_eq!(found(&p), reads_found(&[], false));
+    let mut open = reads_found(&[], false);
+    for (file, line, _, certainty) in &mut open {
+        if (file.as_str(), *line) == ("pkg/api.py", 53)
+            || (file.as_str(), *line) == ("tests/test_api.py", 23)
+        {
+            *certainty = "heuristic".to_owned();
+        }
+    }
+    assert_eq!(found(&p), open);
 }
 
 /// `super().first()` calls a base's method, whatever a test binds on the class that calls it: a

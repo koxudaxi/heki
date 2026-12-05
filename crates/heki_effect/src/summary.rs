@@ -10970,39 +10970,43 @@ impl<'a> Extractor<'a> {
         if self.alternative_calls.contains(&(bb, index)) {
             return Targets::Incomplete;
         }
+        let inst = self.f.block(bb).insts.get(index);
+        // A receiver or callable of an open type may be another value than its call declares
+        // ([`Ty::is_open`]): the call may run another implementation, as a call of a rebound
+        // method does. A held callable too (`m = obj.method; m()` goes through `obj`).
+        let through = inst.and_then(|i| self.resolved_through(&i.kind));
+        if through.is_some_and(Ty::is_open) {
+            return Targets::Incomplete;
+        }
         if let Some(&complete) = self.held_calls_complete.get(&(bb, index)) {
             return Targets::of(complete, false);
         }
         // A read that runs property getters ([`Self::property_read`]) runs the getter each class
         // the object may be finds for the name (more than CHA follows are none).
-        let inst = self.f.block(bb).insts.get(index);
         let complete = inst.is_some_and(|i| {
             self.cx
                 .inst_targets_complete(&i.kind, |v| self.val_in(bb, v))
         });
-        Targets::of(
-            complete,
-            complete && inst.is_some_and(|i| self.resolved_unpinned(&i.kind)),
-        )
+        Targets::of(complete, complete && through.is_some_and(Ty::is_unlocked))
     }
 
-    /// Whether the call `kind` was resolved through a declaration the Python environment holds:
-    /// its receiver or callable has an [`Obj::unlocked`] type.
+    /// The type of the receiver or the callable the call `kind` was resolved through. An
+    /// [`Obj::unlocked`] one was typed by a declaration the Python environment holds.
     ///
     /// [`Obj::unlocked`]: crate::types::Obj::unlocked
-    fn resolved_unpinned(&self, kind: &InstKind) -> bool {
+    fn resolved_through(&self, kind: &InstKind) -> Option<&Ty> {
         let resolved_through = match kind {
             InstKind::MethodCall { recv, .. } => *recv,
+            // A bound method (`m = obj.method; m()`) calls through its receiver, as
+            // `obj.method()` does.
             InstKind::Call {
                 callee_var: Some(callee),
                 ..
-            } => *callee,
+            } => self.bound_method(*callee).map_or(*callee, |(recv, _)| recv),
             InstKind::AttrLoad { obj, .. } | InstKind::SubscriptLoad { obj, .. } => *obj,
-            _ => return false,
+            _ => return None,
         };
-        self.inferred
-            .ty(resolved_through)
-            .is_some_and(Ty::is_unlocked)
+        self.inferred.ty(resolved_through)
     }
 
     /// Whether `v` is a phi, with its inputs pushed on `next`.

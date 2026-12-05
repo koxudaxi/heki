@@ -1188,6 +1188,10 @@ const ST_CONN_USE: &str =
 // Method lookups (`ProjectDecls::method_read_runs_no_code`): a helper looks up a method before it
 // sleeps, inside a `try` whose handler goes on; a subclass in another module comes and goes.
 const ML_BASE: &str = "class Steady:\n    def ready(self):\n        return True\n";
+const RB_TOOLS: &str = "from pathlib import Path\n\n\nclass Tools:\n    def _resolve(self, path: str) -> Path:\n        return Path(path)\n\n    async def write(self, path: str, text: str) -> None:\n        self._resolve(path).write_text(text)\n";
+const RB_PATCH: &str = "from pkg.rb_tools import Tools\n\n\ndef _other(self, path):\n    return path\n\n\ndef install() -> None:\n    Tools._resolve = _other\n";
+const RB_PATCH_PLAIN: &str = "from pkg.rb_tools import Tools\n\n\ndef _other(self, path):\n    return path\n\n\ndef install() -> None:\n    pass\n";
+
 const ML_USE: &str = "import time\n\nfrom pkg.ml_base import Steady\n\n\ndef wait_ready(s: Steady):\n    try:\n        s.ready\n        time.sleep(1)\n    except ValueError:\n        pass\n\n\nasync def serve(s: Steady):\n    wait_ready(s)\n";
 const ML_SHADOW_GETTER: &str = "from pkg.ml_base import Steady\n\n\nclass Shadow(Steady):\n    @property\n    def ready(self):\n        raise ValueError(\"not ready\")\n";
 const ML_SHADOW_METHOD: &str = "from pkg.ml_base import Steady\n\n\nclass Shadow(Steady):\n    def ready(self):\n        return False\n";
@@ -11985,7 +11989,10 @@ struct Diag {
 impl Diag {
     /// The code with its tier, as a step names it ([`common::with_tier`]).
     fn tiered_code(&self) -> &str {
-        common::with_tier(&self.code, &self.certainty)
+        match (self.code.as_str(), self.certainty.as_str()) {
+            ("EFF105", "heuristic") => "EFF105 [heuristic]",
+            _ => common::with_tier(&self.code, &self.certainty),
+        }
     }
 }
 
@@ -13448,6 +13455,41 @@ fn queue_drain(extended_by: &str) -> String {
     format!(
         "class Sized:\n    def __iter__(self):\n        return iter([1])\n\n    def __len__(self):\n        return 1\n\n\ndef drain(items):\n    q = list(items)\n    out = []\n    while q:\n        out.append(q.pop(0))\n        if not out[-1]:\n            q.extend({extended_by})\n    return out\n"
     )
+}
+
+const OPEN_RESULTS_CONFIG: &str =
+    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n";
+
+/// What a method's call returns stays open while another file binds the method again: a call
+/// on that result is a heuristic report, and exact once the binding is gone.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_as_another_file_binds_a_method_again() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/rb_tools.py", RB_TOOLS.to_owned()),
+        ("pkg/rb_patch.py", RB_PATCH.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_open_results", OPEN_RESULTS_CONFIG, files, false);
+    let exact: &[(&str, &str)] = &[("pkg/rb_tools.py", "EFF105")];
+    let heuristic: &[(&str, &str)] = &[("pkg/rb_tools.py", "EFF105 [heuristic]")];
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(heuristic)
+            .absent(exact),
+        Step::new(
+            "the binding of the method is removed",
+            vec![save("pkg/rb_patch.py", RB_PATCH_PLAIN)],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "the binding is put back",
+            vec![save("pkg/rb_patch.py", RB_PATCH)],
+        )
+        .present(heuristic)
+        .absent(exact),
+    ];
+    run_steps(s, &steps);
 }
 
 #[test]

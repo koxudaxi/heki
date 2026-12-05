@@ -33,7 +33,7 @@ use crate::ownership::CASTS;
 use crate::partial::Partial;
 use crate::resolver::stores::Read;
 use crate::resolver::{
-    self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames,
+    self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
     ProjectDecls, TypeCtx, Val,
 };
 use crate::stub_types::{self, Index, Overloads};
@@ -1565,6 +1565,7 @@ fn instance_of(class: &str) -> Obj {
         class: class.to_owned(),
         args: Args::None,
         unlocked: false,
+        open: false,
         excluded: Excluded::EMPTY,
     }
 }
@@ -2867,17 +2868,24 @@ impl<'e, 'a> Engine<'e, 'a> {
         )
     }
 
-    /// `t`, the type [`Self::step`] gives `inst`, marked [`Obj::unlocked`] when `inst` reads,
-    /// calls, iterates, or awaits a value of an unlocked type: the result rests on the
-    /// declaration that typed the value.
+    /// `t`, the type [`Self::step`] gives `inst`, marked [`Obj::unlocked`] or [`Obj::open`]
+    /// when `inst` reads, calls, iterates, or awaits a value of an unlocked or open type: the
+    /// result rests on the declaration or the call that typed the value.
     fn unlocked_from(&self, inst: &Inst, t: Option<Ty>) -> Option<Ty> {
-        let from_unlocked = read_from(&inst.kind)
-            .is_some_and(|v| self.need(v).ok().flatten().is_some_and(Ty::is_unlocked));
+        let read = self
+            .read_through(&inst.kind)
+            .and_then(|v| self.need(v).ok().flatten());
+        let from_unlocked = read.is_some_and(Ty::is_unlocked);
+        let from_open = read.is_some_and(Ty::is_open);
         if from_unlocked {
             self.cx.library.note_environment_use();
         }
-        match t {
+        let t = match t {
             Some(t) if from_unlocked => Some(t.unlocked()),
+            t => t,
+        };
+        match t {
+            Some(t) if from_open => Some(t.opened()),
             t => t,
         }
     }
@@ -2971,7 +2979,9 @@ impl<'e, 'a> Engine<'e, 'a> {
                     None => manager.cloned(),
                 }
             }
-            InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)? {
+            // An open receiver is read as the value it holds, its result open again
+            // ([`Self::unlocked_from`]), as for `obj[index]` and `getattr(obj, name)`.
+            InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)?.map(Ty::through_open) {
                 recv @ Some(Ty::Ref(fqn)) => match self.followed(recv, attr) {
                     Some(declared) => return self.member(&declared, attr),
                     None => Some(self.named_attribute(fqn, false, attr)),
@@ -3161,7 +3171,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     fn subscript(&self, span: Span, obj: VarId, index: VarId, is_slice: bool) -> Step {
-        let container = self.need(obj)?;
+        let container = self.need(obj)?.map(Ty::through_open);
         if !is_slice && let Some(item) = self.table_item(obj, index) {
             return Ok(item);
         }
@@ -3379,6 +3389,16 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
     }
 
+    /// The value `kind` reads, calls, iterates or awaits ([`read_from`]): for a call of a bound
+    /// method (`m = obj.method; m()`) its receiver, which `obj.method()` calls through.
+    fn read_through(&self, kind: &InstKind) -> Option<VarId> {
+        let v = read_from(kind)?;
+        match kind {
+            InstKind::Call { .. } => Some(self.bound_method(v).map_or(v, |(recv, _)| recv)),
+            _ => Some(v),
+        }
+    }
+
     /// What calling the value `callable` holds returns, when it is no `functools.partial` object
     /// made here: a bound method (`m = obj.method`) what `obj.method(...)` does, a lambda the
     /// value of its body; any other value what calling its type returns.
@@ -3401,7 +3421,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             };
         }
-        Ok(match self.need(callable)? {
+        Ok(match self.need(callable)?.map(Ty::through_open) {
             Some(Ty::Ref(fqn)) if fqn == "builtins.super" && call.args.is_empty() => {
                 self.owner.clone().map(Ty::Super)
             }
@@ -3483,6 +3503,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         class: o.class.clone(),
                         args: Args::None,
                         unlocked: o.unlocked,
+                        open: o.open,
                         excluded: Default::default(),
                     })
                 });
@@ -3620,7 +3641,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 _ => return Ok(None),
             },
             "builtins.type" if args.len() == 1 && call.star_from.is_none() => {
-                return Ok(self.need(args[0])?.and_then(|t| self.class_of(t)));
+                let t = self.need(args[0])?;
+                return Ok(Self::opened_by(t, t.and_then(|t| self.class_of(t))));
             }
             // `getattr(m, "name")` on a module or another named object outside the project
             // reads `m.name`, as the methods called on such a value are its members
@@ -3632,7 +3654,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             {
                 let recv = self.need(args[0])?;
                 let name = || (self.cx).str_constant_in(self.shape, args[1], &FxHashMap::default());
-                return match recv {
+                return match recv.map(Ty::through_open) {
                     Some(Ty::Ref(fqn))
                         if args.len() == 2 && !self.cx.project.is_project_class(fqn) =>
                     {
@@ -3644,7 +3666,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     },
                     _ => Ok(None),
                 }
-                .map(|t| t.or_else(result));
+                .map(|t| Self::opened_by(recv, t.or_else(result)));
             }
             // A call importing a module by a constant name gives the module.
             _ if let Some(module) =
@@ -3854,11 +3876,21 @@ impl<'e, 'a> Engine<'e, 'a> {
             .map(Ty::Inst)
     }
 
+    /// `t`, what a builtin gives by reading its argument `read` (`getattr(obj, name)`,
+    /// `type(obj)`), open when `read` is: [`Self::unlocked_from`] reads only the callee of a call.
+    fn opened_by(read: Option<&Ty>, t: Option<Ty>) -> Option<Ty> {
+        match t {
+            Some(t) if read.is_some_and(Ty::is_open) => Some(t.opened()),
+            t => t,
+        }
+    }
+
     /// The member `name` of the module or library class `recv` names (`os.listdir`), by its
-    /// canonical name.
+    /// canonical name. An open module is read as the module it holds: what the call gives is
+    /// open again ([`Self::unlocked_from`]).
     fn module_member(&self, recv: Option<&Ty>, name: &str) -> Option<String> {
         let project = &self.cx.project;
-        match recv? {
+        match recv?.through_open() {
             Ty::Ref(fqn) if !project.is_project_class(fqn) => {
                 Some((self.cx).outside_object(project.canonical(&format!("{fqn}.{name}"))))
             }
@@ -3932,7 +3964,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             | Ty::Partial(..)
             | Ty::Coroutine(_)
             | Ty::Union(_)
-            | Ty::OneOf(_) => None,
+            | Ty::OneOf(_)
+            | Ty::Open(_) => None,
         }
     }
 
@@ -3971,6 +4004,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// library class. The members of a union no store has bound a value of yet
     /// (`resolver::stores`) add nothing.
     fn member(&self, recv: &Ty, attr: &str) -> Step {
+        // What is read from an open value is open ([`Self::unlocked_from`]).
+        let recv = recv.through_open();
         if let Ty::Union(os) = recv {
             let bound: Vec<Option<Ty>> = os
                 .iter()
@@ -4110,6 +4145,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// method of the first external base: a copy (`model_copy`, `list.copy`) and a fluent
     /// builder (`return_type = "Self"`) have their receiver's type.
     fn member_call(&self, recv: &Ty, method: &str, call: Passed<'_>) -> Option<Ty> {
+        // What a call on an open value gives is open ([`Self::unlocked_from`]).
+        let recv = recv.through_open();
         if let Ty::Union(os) = recv {
             return join_all(
                 os.iter()
@@ -4166,33 +4203,46 @@ impl<'e, 'a> Engine<'e, 'a> {
             {
                 return None;
             }
+            // Code that binds the method again past the class bodies may make the call run
+            // another object: what the definition returns is one candidate, the result open.
+            let on = match recv {
+                Ty::Inst(_) => LookupOn::Instance,
+                _ => LookupOn::Class,
+            };
+            let open = (cx.project).rebound_on((class, on), skip_self, method, cx.asker());
             let decl = cx.project.function_decl(&key)?;
-            // Calling what a property returns is calling its value, not the getter; a class
-            // object holds the property object itself, which raises when called.
-            if decl.reads_as_property() {
-                let on_instance = matches!(recv, Ty::Inst(_) | Ty::Super(_));
-                let value = on_instance
-                    .then(|| self.member(recv, method).ok().flatten())
-                    .flatten();
-                return value.and_then(|v| self.called(&v, call));
-            }
-            if decl.returned_import.is_some() {
-                return decl
-                    .declared_return(cx.project, cx.asker())
-                    .map(|t| decl.call_type(t));
-            }
-            if !skip_self
-                && matches!(recv, Ty::Inst(_))
-                && let Some(t) = cx.dispatched_return(class, method, decl, &self_ty)
-            {
-                return Some(t);
-            }
-            return decl
-                .return_type
-                .as_ref()
-                .and_then(|t| cx.project.declared_ty(t))
-                .and_then(|t| t.bind_self(Some(&self_ty)))
-                .map(|t| decl.call_type(t));
+            let result = 'definition: {
+                // Calling what a property returns is calling its value, not the getter; a class
+                // object holds the property object itself, which raises when called.
+                if decl.reads_as_property() {
+                    let on_instance = matches!(recv, Ty::Inst(_) | Ty::Super(_));
+                    let value = on_instance
+                        .then(|| self.member(recv, method).ok().flatten())
+                        .flatten();
+                    break 'definition value.and_then(|v| self.called(&v, call));
+                }
+                if decl.returned_import.is_some() {
+                    break 'definition decl
+                        .declared_return(cx.project, cx.asker())
+                        .map(|t| decl.call_type(t));
+                }
+                if !skip_self
+                    && matches!(recv, Ty::Inst(_))
+                    && let Some(t) = cx.dispatched_return(class, method, decl, &self_ty)
+                {
+                    break 'definition Some(t);
+                }
+                decl.return_type
+                    .as_ref()
+                    .and_then(|t| cx.project.declared_ty(t))
+                    .and_then(|t| t.bind_self(Some(&self_ty)))
+                    .map(|t| decl.call_type(t))
+            };
+            return if open {
+                result.map(|t| t.opened())
+            } else {
+                result
+            };
         }
         // An attribute of an instance that no class of its MRO defines a method of holds a value
         // of its declared type, and the call calls that value as a call of a parameter declared
@@ -4269,6 +4319,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `Callable[..., T]` gives the `T` it names ([`Args::Returns`]), any other instance calls
     /// its `__call__`.
     fn called(&self, callee: &Ty, call: Passed<'_>) -> Option<Ty> {
+        // What calling an open value gives is open ([`Self::unlocked_from`]).
+        let callee = callee.through_open();
         if let Some(result) = callee.returned() {
             return Some(result.clone());
         }

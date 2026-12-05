@@ -4863,6 +4863,27 @@ impl ProjectDecls {
         false
     }
 
+    /// Whether a call of `method` looked up `on` an instance or a class object of `class` may
+    /// run another object than the class bodies bind ([`Self::instance_lookup_rebound`],
+    /// [`Self::lookup_rebound`]): its targets are then not every implementation it can run,
+    /// and what it returns is open ([`crate::types::Obj::open`]). The MRO is read from `class`,
+    /// or from past `class` itself with `skip_self` (`super()`). For a call in the code `asker`
+    /// names.
+    pub(crate) fn rebound_on(
+        &self,
+        (class, on): (&str, LookupOn),
+        skip_self: bool,
+        method: &str,
+        asker: Asker,
+    ) -> bool {
+        let mro = self.mro(&self.canonical(class));
+        let mro = &mro[usize::from(skip_self).min(mro.len())..];
+        match on {
+            LookupOn::Instance => self.instance_lookup_rebound(mro, method, asker),
+            LookupOn::Class => self.lookup_rebound(mro, method, asker),
+        }
+    }
+
     /// [`Self::lookup_rebound`] for a lookup on an instance: also when code binds the name on an
     /// instance through a receiver typed with a class of `mro`, which may hold it, and the lookup
     /// finds a plain method under it ([`Self::bound_on_instances`], [`Self::plain_method`]).
@@ -8039,6 +8060,7 @@ impl ProjectDecls {
             class: format!("builtins.{}", k.name()),
             args: Args::None,
             unlocked: false,
+            open: false,
             excluded: Default::default(),
         };
         keeps_bound_values
@@ -8369,6 +8391,7 @@ impl ProjectDecls {
                 class,
                 args,
                 unlocked: o.unlocked,
+                open: o.open,
                 excluded: Default::default(),
             })
         };
@@ -9540,14 +9563,10 @@ impl ProjectDecls {
         if self.protocol(class).is_some() {
             return false;
         }
-        let mro = self.mro(class);
-        let rebound = match on {
-            LookupOn::Instance => self.instance_lookup_rebound(&mro, method, asker),
-            LookupOn::Class => self.lookup_rebound(&mro, method, asker),
-        };
-        if rebound {
+        if self.rebound_on((class, on), false, method, asker) {
             return false;
         }
+        let mro = self.mro(class);
         match self.first_definition(class, method, false, Chase::Reexports) {
             Some(found) => matches!(callee, Callee::Project(keys, _) if keys.contains(&found)),
             None => match self.inherited_external(&mro, method, false, kb) {
@@ -14419,7 +14438,8 @@ impl Ty {
     /// The value consumers see: the class of an instance (the classes of a union), the fqn of a
     /// named object (none for a partial object).
     pub(crate) fn val(&self) -> Option<Val> {
-        match self {
+        // What calls through an open value resolve to; `targets_at` reads them as one candidate.
+        match self.through_open() {
             Ty::Ref(f) => Some(Val::Ref(f.clone())),
             Ty::Class(c) => Some(Val::Class(c.clone())),
             Ty::Inst(o) => Some(Val::Inst(
@@ -14433,7 +14453,8 @@ impl Ty {
                     .then(|| os.iter().map(|o| o.excluded.clone()).collect()),
             })),
             Ty::OneOf(fqns) => Some(Val::OneOf(fqns.clone())),
-            Ty::SelfType | Ty::Partial(..) | Ty::Coroutine(_) => None,
+            // An open value holds no other open value ([`Ty::opened`]).
+            Ty::SelfType | Ty::Partial(..) | Ty::Coroutine(_) | Ty::Open(_) => None,
         }
     }
 }
@@ -14920,9 +14941,13 @@ impl<'a> TypeCtx<'a> {
     /// The least type covering `a` and `b` ([`Ty::join`]). A read of a class's name joined with
     /// a class object of that class (`factory or Base`) is the class object only while the name
     /// holds the class ([`ProjectDecls::holds_definition`]): the class object covers neither an
-    /// object another binding puts in the name nor one heki cannot name.
+    /// object another binding puts in the name nor one heki cannot name. An open value joins as
+    /// the type it holds, and the result is open ([`Ty::opened`]).
     pub(crate) fn join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
         match (a, b) {
+            (Ty::Open(_), _) | (_, Ty::Open(_)) => self
+                .join(a.through_open(), b.through_open())
+                .map(|t| t.opened()),
             (Ty::Ref(name), Ty::Class(class)) | (Ty::Class(class), Ty::Ref(name))
                 if name == class && self.project.holds_definition(name, self.asker()) =>
             {

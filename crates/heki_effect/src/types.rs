@@ -57,6 +57,10 @@ pub enum Ty {
     /// One of two to [`MAX_NAMED`] named objects, by fqn (sorted): what several paths bind, or
     /// an item of a table of functions (`HANDLERS[kind]`). Calling it calls one of them.
     OneOf(Arc<[String]>),
+    /// A named object, class object or `super()` object a call that may run another object
+    /// than its definitions gave ([`Ty::opened`]): what calls through it resolve to is what they
+    /// resolve to through the type it holds, one candidate of what they may run.
+    Open(Box<Ty>),
 }
 
 /// What a `functools.partial` object passes its callable besides the call's own arguments
@@ -212,6 +216,11 @@ pub struct Obj {
     /// holds another version of the package.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unlocked: bool,
+    /// A call whose targets code may bind again past the class bodies (`Tools.resolve = other`)
+    /// gave the instance its class, directly or through the value it was read from. The
+    /// declared result is one candidate only, so a call on the instance may run other code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
     /// Project subclasses of the class the instance is known not to be an instance of.
     #[serde(default, skip_serializing_if = "Excluded::is_empty")]
     pub excluded: Excluded,
@@ -500,6 +509,7 @@ impl Ty {
             class: class.into(),
             args: Args::None,
             unlocked: false,
+            open: false,
             excluded: Excluded::default(),
         })
     }
@@ -510,6 +520,7 @@ impl Ty {
             class: class.to_owned(),
             args: args.within_depth(),
             unlocked: false,
+            open: false,
             excluded: Excluded::default(),
         })
     }
@@ -526,7 +537,8 @@ impl Ty {
             | Ty::Partial(..)
             | Ty::Coroutine(_)
             | Ty::Union(_)
-            | Ty::OneOf(_) => None,
+            | Ty::OneOf(_)
+            | Ty::Open(_) => None,
         }
     }
 
@@ -550,7 +562,8 @@ impl Ty {
             | Ty::SelfType
             | Ty::Partial(..)
             | Ty::Coroutine(_)
-            | Ty::OneOf(_) => &[],
+            | Ty::OneOf(_)
+            | Ty::Open(_) => &[],
         }
     }
 
@@ -563,6 +576,7 @@ impl Ty {
                 class: o.class.clone(),
                 args: o.args.map_elems(|t| Some(t.unlocked())),
                 unlocked: true,
+                open: o.open,
                 excluded: o.excluded.clone(),
             })
         })
@@ -573,6 +587,55 @@ impl Ty {
     /// may be is [`Obj::unlocked`].
     pub(crate) fn is_unlocked(&self) -> bool {
         self.members().iter().any(|o| o.unlocked)
+    }
+
+    /// The type marked open: what a call that may run another object than its definitions
+    /// gives, and what is read from a value of such a type. It keeps what calls through it
+    /// resolve to and carries the mark where those calls look: awaiting a coroutine reaches the
+    /// value it holds, which carries it as [`Self::open_value`] says.
+    pub(crate) fn opened(&self) -> Ty {
+        match self {
+            Ty::Coroutine(t) => Ty::Coroutine(Box::new(t.open_value())),
+            _ => self.open_value(),
+        }
+    }
+
+    /// The value marked open: an instance on its [`Obj::open`] (its type arguments too), a
+    /// value of any other shape in a [`Ty::Open`].
+    fn open_value(&self) -> Ty {
+        match self {
+            // An open value is opened once: its own value is wrapped again.
+            _ if self.members().is_empty() => Ty::Open(Box::new(self.through_open().clone())),
+            _ => self
+                .map_members(|o| {
+                    Some(Obj {
+                        args: o.args.map_elems(|t| Some(t.open_value())),
+                        open: true,
+                        ..o.clone()
+                    })
+                })
+                .unwrap_or_else(|| self.clone()),
+        }
+    }
+
+    /// Whether a call through the value resolves through a result its call may not give
+    /// ([`Self::opened`]).
+    /// A coroutine or partial object is open when what it holds is, through every wrapper.
+    pub(crate) fn is_open(&self) -> bool {
+        match self {
+            Ty::Open(_) => true,
+            Ty::Coroutine(t) | Ty::Partial(t, ..) => t.is_open(),
+            _ => self.members().iter().any(|o| o.open),
+        }
+    }
+
+    /// The type calls through the value resolve on: the one a [`Ty::Open`] holds, any other as
+    /// it is.
+    pub(crate) fn through_open(&self) -> &Ty {
+        match self {
+            Ty::Open(t) => t,
+            _ => self,
+        }
     }
 
     /// The type of a value that is one of `objs` (joined by class) as stores or paths collect
@@ -608,6 +671,7 @@ impl Ty {
                 Ok(i) => {
                     out[i].args = out[i].args.join(&o.args);
                     out[i].unlocked |= o.unlocked;
+                    out[i].open |= o.open;
                     out[i].excluded = out[i].excluded.shared_with(&o.excluded);
                 }
                 Err(i) => out.insert(i, o),
@@ -631,7 +695,8 @@ impl Ty {
             | Ty::SelfType
             | Ty::Partial(..)
             | Ty::Coroutine(_)
-            | Ty::OneOf(_) => Some(self.clone()),
+            | Ty::OneOf(_)
+            | Ty::Open(_) => Some(self.clone()),
         }
     }
 
@@ -647,6 +712,7 @@ impl Ty {
                     other => other.clone(),
                 },
                 unlocked: o.unlocked,
+                open: o.open,
                 excluded: Excluded::default(),
             })
         })
@@ -677,6 +743,7 @@ impl Ty {
                 class: o.class.clone(),
                 args: Args::None,
                 unlocked: o.unlocked,
+                open: o.open,
                 excluded: o.excluded.clone(),
             })
         })
@@ -701,6 +768,7 @@ impl Ty {
                 class: o.class.clone(),
                 args: args.within_depth(),
                 unlocked: o.unlocked,
+                open: o.open,
                 excluded: o.excluded.clone(),
             })
         })
@@ -717,6 +785,7 @@ impl Ty {
                     class: o.class.clone(),
                     args: o.args.map_elems(|t| t.bind_self(recv)),
                     unlocked: o.unlocked,
+                    open: o.open,
                     excluded: Excluded::default(),
                 })
             }),
@@ -736,6 +805,7 @@ impl Ty {
                 class: a.class.clone(),
                 args: a.args.join(&b.args),
                 unlocked: a.unlocked || b.unlocked,
+                open: a.open || b.open,
                 excluded: a.excluded.shared_with(&b.excluded),
             })),
             (Ty::Ref(_) | Ty::OneOf(_), Ty::Ref(_) | Ty::OneOf(_)) => {
@@ -751,6 +821,8 @@ impl Ty {
                 let keywords = keywords.join(&HeldKeywords::default());
                 Ty::partial_of_either(a, named, *held, keywords)
             }
+            // A value either may be, open when one is (the items of `[self.kind(), Writer]`).
+            (Ty::Open(a), b) | (b, Ty::Open(a)) => a.join(b.through_open()).map(|t| t.opened()),
             // Either coroutine may be awaited: the result is either declared result.
             (Ty::Coroutine(a), Ty::Coroutine(b)) => a.join(b).map(|t| Ty::Coroutine(Box::new(t))),
             // Catalog awaitables carry their awaited result: join by it (EFF107 only misses).
@@ -771,7 +843,7 @@ impl Ty {
         match self {
             Ty::Inst(o) => 1 + o.args.depth(),
             Ty::Union(os) => 1 + os.iter().map(|o| o.args.depth()).max().unwrap_or(0),
-            Ty::Partial(t, ..) | Ty::Coroutine(t) => 1 + t.depth(),
+            Ty::Partial(t, ..) | Ty::Coroutine(t) | Ty::Open(t) => 1 + t.depth(),
             Ty::Ref(_) | Ty::Class(_) | Ty::Super(_) | Ty::SelfType | Ty::OneOf(_) => 1,
         }
     }
@@ -836,12 +908,16 @@ impl Args {
     }
 
     /// `Returns(result)` when calling the value gives an instance of one class or one class
-    /// object: a union, `Any`, `object`, and an unknown result say nothing of the class (the
-    /// annotation leaves a result that may be `None` unknown, `resolver::ModuleDecls::admits_none`).
+    /// object, open or not ([`Ty::opened`]): a union, `Any`, `object`, and an unknown result say
+    /// nothing of the class (the annotation leaves a result that may be `None` unknown,
+    /// `resolver::ModuleDecls::admits_none`).
     pub(crate) fn returns(result: Option<Ty>) -> Self {
         match result {
             Some(Ty::Inst(o)) if crate::resolver::of_any_class(&o.class) => Args::None,
             Some(t @ (Ty::Inst(_) | Ty::Class(_) | Ty::SelfType)) => Args::Returns(Box::new(t)),
+            Some(t @ Ty::Open(_)) if matches!(t.through_open(), Ty::Class(_)) => {
+                Args::Returns(Box::new(t))
+            }
             _ => Args::None,
         }
     }
@@ -1421,6 +1497,7 @@ mod tests {
                 class: "builtins.tuple".into(),
                 args: Args::Tuple(Vec::new()),
                 unlocked: false,
+                open: false,
                 excluded: Excluded::default(),
             })
         );
