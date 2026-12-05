@@ -446,6 +446,11 @@ pub struct ModuleConstants {
     /// (`RECORDS = (OTHER, "_number")`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub imported: BTreeSet<String>,
+    /// Names fixed as those of the tables above are, bound to a tuple, list, or dict display
+    /// (`FACTS = (Fact("a", 1), Fact("b", 2))`) that nothing in the module grows: the display's
+    /// items are what the name holds (`ModuleDecls::literal_rows` reads them as rows).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub tables: BTreeSet<String>,
     /// Names of the builtins the module may rebind: those it stores or deletes as globals, and
     /// all of them when it has a star import.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -3707,6 +3712,9 @@ fn module_constants(
     let mut imported = BTreeSet::new();
     let mut shared = SharedTexts::default();
     let mut candidates: Vec<(String, SmallDisplay)> = Vec::new();
+    // Tables by name, with the value stored and whether the display is a list or dict, which
+    // the module may grow.
+    let mut tables: Vec<(String, VarId, bool)> = Vec::new();
     for bb in &module.blocks {
         if ix.shape.loop_depth(bb.id) > 0 {
             continue;
@@ -3751,8 +3759,46 @@ fn module_constants(
             } else if let Some(d) = ix.stored_display(*value, (bb.id, i)) {
                 candidates.push((name.clone(), d));
             }
+            if let Some(grows) = table_display(&ix, *value) {
+                tables.push((name.clone(), *value, grows));
+            }
         }
     }
+    let grown_in_body = (tables.iter().any(|(_, _, grows)| *grows)).then(|| ix.grown_vars());
+    let grown_tables: FxHashSet<&str> = match &grown_in_body {
+        Some(grown) => {
+            // The names whose loads in the body give an object the body grows.
+            let grown_loads: FxHashSet<&str> = (module.blocks.iter().flat_map(|b| &b.insts))
+                .filter_map(|inst| match &inst.kind {
+                    InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
+                        if grown.contains(dst) =>
+                    {
+                        Some(name.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            (tables.iter())
+                .filter(|(name, value, grows)| {
+                    *grows && (grown.contains(value) || grown_loads.contains(name.as_str()))
+                })
+                .map(|(name, _, _)| name.as_str())
+                .collect()
+        }
+        None => FxHashSet::default(),
+    };
+    let mutable: FxHashSet<&str> = (tables.iter())
+        .filter(|(name, _, grows)| *grows && !grown_tables.contains(name.as_str()))
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    let changed = match mutable.is_empty() {
+        true => FxHashSet::default(),
+        false => grown_by_functions(functions, module_fn, &out, &mutable),
+    };
+    out.tables = (tables.iter())
+        .filter(|(name, _, _)| !grown_tables.contains(name.as_str()) && !changed.contains(name))
+        .map(|(name, _, _)| name.clone())
+        .collect();
     out.ints = ints;
     out.strs = strs;
     out.str_tuples = str_tuples;
@@ -3814,6 +3860,23 @@ pub fn grown_by_functions(
         }
     }
     changed
+}
+
+/// Whether `value` is a tuple, list, or dict display ([`ModuleConstants::tables`]), and if so
+/// whether it is a list or dict, which code may grow.
+fn table_display(ix: &FnIndex<'_>, value: VarId) -> Option<bool> {
+    match &ix.source(value)?.kind {
+        InstKind::AllocBuiltin {
+            kind: BuiltinKind::Tuple,
+            ..
+        } => Some(false),
+        InstKind::AllocBuiltin {
+            kind: BuiltinKind::List,
+            ..
+        }
+        | InstKind::DictLiteral { .. } => Some(true),
+        _ => None,
+    }
 }
 
 /// Whether `value` holds what another module binds ([`ModuleConstants::imported`]): an import

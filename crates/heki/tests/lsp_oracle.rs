@@ -4730,6 +4730,54 @@ fn steps_constant_keys() -> Vec<Step> {
     ]
 }
 
+/// A target read from the rows of a source follows the source's table: an edit of the table's
+/// module changing a row moves the target, and one binding the table twice makes the entry
+/// select nothing.
+fn steps_table_sources() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ts-rows\"\ntargets = [{{ source = \"ts\", classes = {{ field = \"owner\" }}, attributes = {{ field = \"name\" }} }}]\nallowed-writers = [\"pkg.ts_model:*\"]\n\n[tool.heki.sources.ts]\ntable = \"pkg.ts_facts.TS_FACTS\"\nfields = [\"owner\", \"name\"]\n"
+    );
+    let facts = |name: &str| format!("TS_FACTS = ((\"pkg.ts_model.TsField\", \"{name}\"),)\n");
+    vec![
+        Step::new(
+            "the table names another member",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/ts_facts.py", facts("_cache")),
+                Action::Create("pkg/ts_model.py", "class TsField:\n    pass\n".to_owned()),
+                Action::Create(
+                    "pkg/ts_poke.py",
+                    "from pkg.ts_model import TsField\n\n\ndef poke(f: TsField) -> None:\n    f._other = 1\n"
+                        .to_owned(),
+                ),
+            ],
+        )
+        .absent(&[("pkg/ts_poke.py", "MUT201")]),
+        Step::new(
+            "a row of the table changes to the written member",
+            vec![save("pkg/ts_facts.py", &facts("_other"))],
+        )
+        .present(&[("pkg/ts_poke.py", "MUT201")]),
+        Step::new(
+            "the table is bound twice",
+            vec![save(
+                "pkg/ts_facts.py",
+                &format!("{}{}", facts("_other"), facts("_other")),
+            )],
+        )
+        .absent(&[("pkg/ts_poke.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/ts_poke.py"),
+                Action::Delete("pkg/ts_model.py"),
+                Action::Delete("pkg/ts_facts.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// A helper over a dispatch keeps every implementation's wait (`MustExec::alternatives`, compared
 /// by Early Cutoff): the report through it names and relates each, and follows an edit of the
 /// wait that is not on the helper's shortest chain.
@@ -12653,6 +12701,7 @@ sessions!(editing, Session::start, {
     function_tables: steps_function_tables,
     attribute_tables: steps_attribute_tables,
     constant_keys: steps_constant_keys,
+    table_sources: steps_table_sources,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
     contract_extensions: steps_contract_extensions,

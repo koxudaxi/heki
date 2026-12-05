@@ -3199,6 +3199,55 @@ fn aliased_schema(bytes: usize, aliases: usize) -> String {
     lines.join("\n") + "\n"
 }
 
+/// A source table of thousands of rows naming members of hundreds of classes, read by 20
+/// contracts, each keeping the rows of one kind, with a write of each row's member: each
+/// contract reads the rows once, and the class family a row names is found once per name, so
+/// ten times the rows cost about ten times the check.
+#[test]
+fn a_source_of_thousands_of_rows_read_by_many_contracts_is_read_linearly() {
+    const CONTRACTS: usize = 20;
+    let project = |name: &str, rows: usize| {
+        let classes = rows / 10;
+        let model: String = (0..classes).map(|c| format!("class C{c}:\n    pass\n\n\n")).collect();
+        let mut facts = "FACTS = (\n".to_owned();
+        let mut pokes = "import m\n\n\n".to_owned();
+        for r in 0..rows {
+            let (c, kind) = (r % classes, r % CONTRACTS);
+            facts.push_str(&format!("    (\"m.C{c}\", \"_a{r}\", \"k{kind}\"),\n"));
+            pokes.push_str(&format!("def p{r}(o: m.C{c}) -> None:\n    o._a{r} = 1\n\n\n"));
+        }
+        facts.push_str(")\n");
+        let mut config = "[project]\nname = \"t\"\n".to_owned();
+        for k in 0..CONTRACTS {
+            config.push_str(&format!(
+                "\n[[tool.heki.write-owners]]\nname = \"c{k}\"\ntargets = [{{ source = \"facts\", where = {{ kind = [\"k{k}\"] }}, classes = {{ field = \"owner\" }}, attributes = {{ field = \"name\" }} }}]\nallowed-writers = [\"m:*\"]\n"
+            ));
+        }
+        config.push_str("\n[tool.heki.sources.facts]\ntable = \"facts.FACTS\"\nfields = [\"owner\", \"name\", \"kind\"]\n");
+        let p = Project::new(name);
+        p.write("pyproject.toml", &config)
+            .write("m.py", &model)
+            .write("facts.py", &facts)
+            .write("pokes.py", &pokes);
+        p
+    };
+    let timed = |name: &str, rows: usize| {
+        let p = project(name, rows);
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.check(&["--select", "MUT201", "--output-format", "json"]);
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        (diags.len(), started.elapsed())
+    };
+    let (small_reports, small) = timed("bounds_source_rows_small", 400);
+    let (big_reports, big) = timed("bounds_source_rows_big", 4_000);
+    // Every row's write is one of exactly one contract's targets.
+    assert_eq!((small_reports, big_reports), (400, 4_000));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+}
+
 /// The module's string constants keep one copy of each text, however many names alias it: a
 /// 1 MiB schema with 1,000 aliases is no gigabyte of copies.
 #[test]

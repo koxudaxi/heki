@@ -1238,6 +1238,14 @@ pub enum RuleConfigError {
         target: String,
         context: &'static str,
     },
+    /// An entry reading the rows of a source the configuration does not define, or a field the
+    /// source does not list.
+    #[error("invalid {context} entry `{target}`: {why}")]
+    Source {
+        target: String,
+        context: &'static str,
+        why: String,
+    },
     /// A `module:qualname` pattern with more than one colon or an empty part.
     #[error(
         "invalid pattern `{pattern}` in {context} (expected `module:qualname`, one colon with a name on each side)"
@@ -1378,6 +1386,10 @@ impl Explain for RuleConfigError {
             ),
             Self::AnyReceiver { target, context } => (
                 problem.help("write `<any>.`, the attribute's name, and the arguments in `call-owners.targets` or a boundary's `call-targets`: `\"<any>.split(\\\"#\\\")\"`"),
+                Setting::of_context(context, Some(target)),
+            ),
+            Self::Source { target, context, .. } => (
+                problem.help("define the source under `[sources]`, and read only the fields its `fields` lists"),
                 Setting::of_context(context, Some(target)),
             ),
             Self::ModulePattern { pattern, context } => (

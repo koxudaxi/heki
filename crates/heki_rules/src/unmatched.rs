@@ -21,7 +21,9 @@ use crate::mut_rules::{
     names_namespace, parse_targets, project_classes, split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
-use crate::selector::{FunctionSelector, TableSelector, constant_text, no_constant};
+use crate::selector::{
+    FunctionSelector, KeptRows, ReadSource, TableSelector, constant_text, no_constant,
+};
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
     has_glob_syntax, last_name, split_last_dot,
@@ -1321,6 +1323,40 @@ fn unmatched_classes(
         .collect())
 }
 
+/// Why a selector table reading a source may select less than its rows name: its source's
+/// `table` is no table heki reads, some rows are none heki reads for the fields the table reads
+/// (never guessed), or its `where` keeps no row.
+fn source_unmatched(read: &ReadSource<'_>, table: &AttributeTable) -> Option<String> {
+    let name = table.source.as_deref().unwrap_or_default();
+    let held_by = &read.source.table;
+    let Some(rows) = &read.rows else {
+        return Some(format!(
+            "selects nothing: the source `{name}` reads `{held_by}`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module grows)"
+        ));
+    };
+    let KeptRows { kept, unreadable } = read.kept(table);
+    let mut why = Vec::new();
+    if !unreadable.is_empty() {
+        let numbers: Vec<String> = unreadable.iter().map(usize::to_string).collect();
+        why.push(format!(
+            "heki cannot read {} of the {} rows of `{held_by}` for the fields the entry reads ({}), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
+            unreadable.len(),
+            rows.len(),
+            listed(&numbers, |n| format!("row {n}")),
+        ));
+    }
+    if kept.is_empty() && unreadable.len() < rows.len() {
+        why.push(format!(
+            "`where` keeps none of the rows of `{held_by}` heki reads"
+        ));
+    }
+    match (why.is_empty(), kept.is_empty()) {
+        (true, _) => None,
+        (false, true) => Some(format!("selects nothing: {}", why.join("; "))),
+        (false, false) => Some(format!("may select less than its rows name: {}", why.join("; "))),
+    }
+}
+
 /// Why a selector table of attributes (`entry`) selects no attribute of the analyzed files:
 /// it names its member or key through a string constant heki cannot read, or its `classes`
 /// entry selects no class, or (for a table there) one of its `exclude` entries
@@ -1343,6 +1379,10 @@ fn unmatched_attributes<'a>(
         };
         vec![(None, missing)]
     };
+    if table.source.is_some() {
+        let read = ReadSource::of(cx, table, entry.text(), context)?;
+        return Ok(source_unmatched(&read, table).map(found).unwrap_or_default());
+    }
     let section = context.split_once('.').map_or(context, |(kind, _)| kind);
     let targets = parse_targets(
         cx,

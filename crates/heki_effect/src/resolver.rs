@@ -22,6 +22,7 @@ use crate::patches;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
 use crate::types::{Added, Args, Elem, Excluded, Held, HeldKeywords, Ty, generic, typing_generic};
 use crate::{FuncKey, ModuleInput};
+pub use literal_rows::{Cell, LiteralRow, RowFields, RowValue};
 use heki_ast::Span;
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Use, Visit, reach};
@@ -56,6 +57,7 @@ mod forwarded;
 mod getattr_exports;
 mod handed;
 mod init_containers;
+mod literal_rows;
 mod package_paths;
 mod returns;
 mod sentinels;
@@ -1972,6 +1974,12 @@ pub struct ModuleDecls {
     /// `STRICT = False`), as [`Self::str_constants`] holds the strings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub literal_constants: BTreeMap<String, LiteralConstant>,
+    /// The rows of the module-level names bound once to a tuple, list, or dict display that
+    /// nothing in the module grows (`FACTS = (Fact("pkg.Model", "_cache"), ...)`), as the
+    /// display writes them: the tables a configuration's `[sources]` reads
+    /// ([`ProjectDecls::literal_rows`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub literal_rows: BTreeMap<String, Box<[LiteralRow]>>,
     /// Module-level names the module body binds once, outside a loop, to a value that names a
     /// file ([`names_a_file`]: `DB_PATH = Path(__file__).parent / "app.db"`), with the
     /// conditions of a type variable: neither `exec` / `globals()` nor a star import may rebind
@@ -5935,6 +5943,15 @@ impl ProjectDecls {
     /// re-exports and aliases ([`Self::constant_value`]), when each item is a string constant.
     pub fn str_tuple(&self, fqn: &str, asker: Asker) -> Option<Vec<&str>> {
         self.tuple_texts(self.constant_value(fqn, asker)?, asker)
+    }
+
+    /// The rows of the table `fqn` (`pkg.facts.FACTS`, [`ModuleDecls::literal_rows`]), through
+    /// re-exports, unless another module binds the name again.
+    pub fn literal_rows(&self, fqn: &str, asker: Asker) -> Option<&[LiteralRow]> {
+        let fqn = self.canonical_value(fqn)?;
+        let (m, rest) = self.split_module(&fqn)?;
+        let rows = m.literal_rows.get(rest)?;
+        (!self.constant_rebound(&fqn, true, asker)).then_some(&**rows)
     }
 
     /// The texts of the items of `value` when it is a tuple of string constants.
@@ -10766,6 +10783,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     decls.str_constants = str_constants(input, &decls, &stores);
     decls.literal_constants = literal_constants(input, &decls);
+    decls.literal_rows = literal_rows::literal_rows(input, &decls);
     decls.file_constants = file_constants(input, &decls, &stores);
     decls.path_constants = path_constants(input, &decls, &stores);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
@@ -14539,6 +14557,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     path_changes: None,
     str_constants: BTreeMap::new(),
     literal_constants: BTreeMap::new(),
+    literal_rows: BTreeMap::new(),
     file_constants: BTreeSet::new(),
     path_constants: BTreeMap::new(),
     object_sentinels: BTreeSet::new(),

@@ -1200,6 +1200,265 @@ unmatched-contract-entries = "warning"
     );
 }
 
+const FACTS: &str = r#"from dataclasses import dataclass
+
+from pkg.kinds import Kind
+from pkg.model import Field, Node
+
+
+@dataclass(frozen=True)
+class Fact:
+    owner: object
+    name: str
+    kind: Kind
+
+
+def make_name() -> str:
+    return "_made"
+
+
+MORE = (Fact(Node, "_more", Kind.FACT),)
+FACTS = (
+    Fact(Field, "_cache", Kind.FACT),
+    Fact(owner=Node, name="_state", kind=Kind.PRESENTATION),
+    Fact("pkg.model.Field", "_other", Kind.OTHER),
+    Fact(Node, make_name(), Kind.FACT),
+    *MORE,
+)
+PAIRS = (("pkg.model.Field", "_cache"), (Node, "_state"))
+BY_NAME = {"_cache": Field, "_state": Node}
+GROWN = [("pkg.model.Field", "_cache")]
+GROWN.append(("pkg.model.Node", "_state"))
+"#;
+
+const SOURCE_POKES: &str = r#"from pkg.model import Field, Node
+
+
+def poke_cache(f: Field) -> None:
+    f._cache = 1
+
+
+def poke_state(n: Node) -> None:
+    n._state = 2
+
+
+def poke_other(f: Field) -> None:
+    f._other = 3
+"#;
+
+/// A project whose table rows live in `pkg.facts` and whose `pkg.pokes` writes the members of
+/// `pkg.model.Field` and `pkg.model.Node` they name, with the configuration `rest` adds.
+fn sources_project(name: &str, rest: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n{rest}"),
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/kinds.py",
+        "import enum\n\n\nclass Kind(enum.Enum):\n    FACT = \"fact\"\n    PRESENTATION = \"presentation\"\n    OTHER = \"other\"\n",
+    )
+    .write("pkg/model.py", "class Field:\n    pass\n\n\nclass Node:\n    pass\n")
+    .write("pkg/facts.py", FACTS)
+    .write("pkg/pokes.py", SOURCE_POKES);
+    p
+}
+
+#[test]
+fn a_write_owners_target_takes_its_members_from_the_rows_of_a_source() {
+    let contract = |table: &str, rows: &str, fields: &str, entry: &str| {
+        format!(
+            "[[tool.heki.write-owners]]\nname = \"facts\"\ntargets = [{entry}]\nallowed-writers = [\"pkg.model:*\"]\n\n[tool.heki.sources.facts]\ntable = \"{table}\"\n{rows}fields = {fields}\n"
+        )
+    };
+    let reads = r#"classes = { field = "owner" }, attributes = { field = "name" }"#;
+    let cases = [
+        // Calls of the row class, by position and by keyword; `where` keeps the rows of two
+        // enum members, named as the members are.
+        (
+            "calls",
+            contract(
+                "pkg.facts.FACTS",
+                "rows = \"pkg.facts.Fact\"\n",
+                r#"["owner", "name", "kind"]"#,
+                &format!(r#"{{ source = "facts", where = {{ kind = ["FACT", "PRESENTATION"] }}, {reads} }}"#),
+            ),
+        ),
+        // Tuple displays, by position, a class named by its text or by the class itself.
+        (
+            "tuples",
+            contract("pkg.facts.PAIRS", "", r#"["owner", "name"]"#, &format!(r#"{{ source = "facts", {reads} }}"#)),
+        ),
+        // The items of a dict display: the key, then the value.
+        (
+            "dict",
+            contract("pkg.facts.BY_NAME", "", r#"["name", "owner"]"#, &format!(r#"{{ source = "facts", {reads} }}"#)),
+        ),
+    ];
+    for (name, rest) in cases {
+        let p = sources_project(&format!("selectors_source_{name}"), &rest);
+        assert_eq!(
+            reports_lines(&p, "MUT201"),
+            [
+                ("pkg/pokes.py".to_owned(), 5),
+                ("pkg/pokes.py".to_owned(), 9),
+            ],
+            "{name}"
+        );
+    }
+    // Without `where` the row of `Kind.OTHER` names `Field._other` too, and a class entry
+    // holds every row's member.
+    let p = sources_project(
+        "selectors_source_every_row",
+        &contract(
+            "pkg.facts.FACTS",
+            "rows = \"pkg.facts.Fact\"\n",
+            r#"["owner", "name", "kind"]"#,
+            r#"{ source = "facts", classes = "pkg.model.Field", attributes = { field = "name" } }"#,
+        ),
+    );
+    assert_eq!(
+        reports_lines(&p, "MUT201"),
+        [
+            ("pkg/pokes.py".to_owned(), 5),
+            ("pkg/pokes.py".to_owned(), 13),
+        ]
+    );
+}
+
+#[test]
+fn rows_heki_cannot_read_and_a_where_keeping_none_are_named_unmatched() {
+    let p = sources_project(
+        "selectors_source_unmatched",
+        r#"
+[[tool.heki.write-owners]]
+name = "facts"
+targets = [
+  { source = "facts", where = { kind = ["FACT"] }, classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "facts", where = { kind = ["NONE"] }, classes = { field = "owner" }, attributes = "_*" },
+  { source = "grown", classes = { field = "owner" }, attributes = { field = "name" } },
+]
+allowed-writers = ["pkg.model:*"]
+
+[tool.heki.sources.facts]
+table = "pkg.facts.FACTS"
+rows = "pkg.facts.Fact"
+fields = ["owner", "name", "kind"]
+
+[tool.heki.sources.grown]
+table = "pkg.facts.GROWN"
+fields = ["owner", "name"]
+
+[tool.heki.lint]
+unmatched-contract-entries = "warning"
+"#,
+    );
+    let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
+    // The readable row of `Kind.FACT` still names `Field._cache`.
+    assert_eq!(stdout.matches("MUT201").count(), 1, "{stdout}");
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.starts_with("warning: `targets` entry"))
+        .map(|l| l.split_once(") ").unwrap().1)
+        .collect();
+    assert_eq!(
+        warned,
+        [
+            "may select less than its rows name: heki cannot read 2 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (`row 4` and `row 5`), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
+            "selects nothing: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (`row 5`), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape; `where` keeps none of the rows of `pkg.facts.FACTS` heki reads",
+            "selects nothing: the source `grown` reads `pkg.facts.GROWN`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module grows)",
+        ],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_source_the_reader_cannot_read_is_an_error() {
+    let source = "\n[tool.heki.sources.facts]\ntable = \"pkg.facts.PAIRS\"\nfields = [\"owner\", \"name\"]\n";
+    let reads = r#"classes = { field = "owner" }, attributes = { field = "name" }"#;
+    let cases = [
+        (
+            format!(r#"[{{ source = "gone", {reads} }}]"#),
+            source.to_owned(),
+            "no `[sources.gone]` defines the source `gone`",
+        ),
+        (
+            format!(r#"[{{ source = "facts", where = {{ kind = ["FACT"] }}, {reads} }}]"#),
+            source.to_owned(),
+            "the source `facts` lists no field `kind` in its `fields`",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = { field = "name" } }]"#.to_owned(),
+            source.to_owned(),
+            "`attributes = { field = ... }` reads a row of a source",
+        ),
+        (
+            r#"[{ where = { kind = ["FACT"] }, classes = "pkg.model.Field", attributes = "_x" }]"#.to_owned(),
+            source.to_owned(),
+            "`where` keeps rows of a source",
+        ),
+        (
+            format!(r#"[{{ source = "facts", where = {{ kind = "FACT" }}, {reads} }}]"#),
+            source.to_owned(),
+            "`where` keeps rows by fields",
+        ),
+        (
+            format!(r#"[{{ source = 1, {reads} }}]"#),
+            source.to_owned(),
+            "`source` names a table of `[sources]`, a string",
+        ),
+        (
+            r#"[{ source = "facts", classes = { field = "owner", more = 1 }, attributes = "_x" }]"#.to_owned(),
+            source.to_owned(),
+            "names one field of the source's `fields`",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = "_x", exclude = [{ source = "facts", classes = "pkg.model.Field", attributes = "_y" }] }]"#.to_owned(),
+            source.to_owned(),
+            "an `exclude` entry takes no `source`",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\ntable = \"PAIRS\"\nfields = [\"owner\"]\n".to_owned(),
+            "`table` names something of a module as `MODULE.NAME`",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\ntable = \"pkg.facts.PAIRS\"\n".to_owned(),
+            "a source lists the fields its rows give with `fields`",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\nfields = [\"owner\"]\n".to_owned(),
+            "a source names its table with `table`",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\ntable = \"pkg.facts.PAIRS\"\nfields = [\"owner\", \"owner\"]\n".to_owned(),
+            "`fields` lists `owner` twice",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\ntable = \"pkg.facts.PAIRS\"\nfields = [1]\n".to_owned(),
+            "`fields` lists the names of fields, strings",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\ntable = \"pkg.facts.PAIRS\"\nfields = [\"owner\"]\ncolumns = 1\n".to_owned(),
+            "unknown key `columns` in a source",
+        ),
+    ];
+    for (i, (targets, sources, said)) in cases.iter().enumerate() {
+        let p = sources_project(
+            &format!("selectors_source_error_{i}"),
+            &format!("\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = {targets}\nallowed-writers = [\"pkg.model:*\"]\n{sources}"),
+        );
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{targets}: {stdout}{stderr}");
+        assert!(stderr.contains(said), "{targets}: {stderr}");
+    }
+}
+
 #[test]
 fn an_attribute_table_the_reader_cannot_read_is_an_error() {
     let cases = [

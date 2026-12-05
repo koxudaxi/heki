@@ -3,7 +3,7 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
-use crate::selector::{FunctionSelector, attribute_target, selected_by_entry};
+use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, source_targets};
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, NamePart, RuleConfigError, SitesByCaller,
     SitesBySpan, def_spellings, has_glob_syntax, last_name, split_last_dot,
@@ -942,7 +942,7 @@ pub use sentinel_copies::{SentinelTestKey, deep_copy_files, sentinel_tests_in};
 /// instances of a class holding items (`Class[*]`, `Class["key"]`), write targets only, or a
 /// name of a module's namespace (`pkg.api:LIMIT`, `pkg.api:*`; `write-owners` and
 /// `read-owners`).
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct ContractTarget {
     /// The configured text (diagnostic target and baseline key).
     pub text: String,
@@ -1032,7 +1032,7 @@ fn written_names(classes: &FxHashSet<String>, all: &[ContractClass]) -> FxHashSe
 }
 
 /// The name class `c` is written with in its class statement, without its leading underscores.
-fn written_name(c: &ContractClass) -> &str {
+pub(crate) fn written_name(c: &ContractClass) -> &str {
     let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
     let name = qualname.rsplit('.').next().unwrap_or(qualname);
     name.trim_start_matches('_')
@@ -1338,6 +1338,12 @@ impl MemberPattern {
     /// The member named `name` as a whole, held by the classes `classes` (fqns) of `all`: the
     /// text of a string constant, whose glob characters, dots and colons are part of the name.
     pub(crate) fn literal(name: &str, classes: &FxHashSet<String>, all: &[ContractClass]) -> Self {
+        Self::literal_held(name, written_names(classes, all))
+    }
+
+    /// [`Self::literal`], with the names its classes are written with (`holders`) found by the
+    /// caller.
+    pub(crate) fn literal_held(name: &str, holders: FxHashSet<String>) -> Self {
         let name = NamePart {
             text: name.to_owned(),
             glob: None,
@@ -1345,7 +1351,7 @@ impl MemberPattern {
         Self {
             pattern: DottedPattern { module: None, name },
             whole: true,
-            holders: Some(written_names(classes, all)),
+            holders: Some(holders),
         }
     }
 
@@ -1668,6 +1674,11 @@ pub(crate) fn parse_targets(
     for entry in targets {
         let t = match entry {
             AttributeEntry::Pattern(t) => t,
+            AttributeEntry::Table(table) if table.source.is_some() => {
+                let rows = source_targets(cx, all, (entry.text(), table), (section, context));
+                out.extend(rows?);
+                continue;
+            }
             AttributeEntry::Table(table) => {
                 let target = attribute_target(cx, all, (entry.text(), table), (section, context));
                 out.push(target?);
