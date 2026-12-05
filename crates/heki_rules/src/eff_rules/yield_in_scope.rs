@@ -35,6 +35,9 @@ use rustc_hash::FxHashMap;
 
 const CODE: &str = "EFF119";
 
+/// The `with` sites of project context managers down a chain, each in its module.
+type WithSites = Vec<(std::path::PathBuf, Span)>;
+
 /// The most related locations a report lists: the `with`, then each project context manager's
 /// `with` down to the one making the scope.
 const MAX_RELATED: usize = 8;
@@ -136,7 +139,7 @@ enum Holder {
     /// `task-scope`).
     Catalog,
     /// Project context managers, the first named, and the `with` sites down the chain.
-    Project(String, Vec<(std::path::PathBuf, Span)>),
+    Project(String, WithSites),
     /// A project class entering a scope in its enter method, by fqn.
     Class(String),
     /// A task scope the function did not make.
@@ -202,7 +205,7 @@ fn through_project(
     sites: &SitesBySpan<'_>,
     key: &FuncKey,
     site: Span,
-) -> Option<(String, Vec<(std::path::PathBuf, Span)>, HoldsScope)> {
+) -> Option<(String, WithSites, HoldsScope)> {
     let here = sites.at(&key.qualname, site);
     let callees: Vec<&FuncKey> = here
         .iter()
@@ -235,7 +238,7 @@ fn through_project(
 /// The `with` sites of project context managers below `cm` holding its scope: each step the
 /// first call of a project manager holding one at every yield that a yield of the manager above
 /// needs, at most [`MAX_RELATED`] - 1.
-fn chain_below(cx: &CheckContext<'_>, cm: &FuncKey) -> Vec<(std::path::PathBuf, Span)> {
+fn chain_below(cx: &CheckContext<'_>, cm: &FuncKey) -> WithSites {
     let mut out = Vec::new();
     let mut at = cm.clone();
     while out.len() + 1 < MAX_RELATED {

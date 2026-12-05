@@ -29,7 +29,7 @@ const CONFIG: &str = r#"[project]
 name = "t"
 
 [tool.heki.lint]
-extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "MUT115", "MUT118", "MUT119", "MUT120", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130"]
+extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "MUT115", "MUT118", "MUT119", "MUT120", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130"]
 
 [[tool.heki.write-owners]]
 name = "registry"
@@ -1367,6 +1367,17 @@ const LOCKED_LIST_FEED: &str = "from pkg.locked_list import add\nfrom pkg.locked
 const TIMER_BASE: &str = "class Base:\n    def __init__(self):\n        self._timer = None\n\n    def _clear(self):\n        self._timer = None\n";
 const TIMER_THREAD: &str = "import threading\n\nfrom pkg.timer_base import Base\n\n\nclass ThreadTimer(Base):\n    def __init__(self):\n        super().__init__()\n        self._lock = threading.Lock()\n\n    def update(self):\n        with self._lock:\n            self._clear()\n            self._timer = threading.Timer(1.0, self._fired)\n            self._timer.start()\n\n    def _fired(self):\n        with self._lock:\n            self._timer = threading.Timer(1.0, self._fired)\n            self._timer.start()\n";
 const TIMER_LOOP: &str = "from pkg.timer_base import Base\n\n\nclass LoopTimer(Base):\n    async def update(self):\n        self._clear()\n";
+
+// `EFF119`: a generator in one module yielding inside a project context manager of another that
+// holds a task group across its yield, an app module handing the generator to `Depends`, and a
+// project class of a third module entering a task group in its `__aenter__`.
+const SCOPES: &str = "from contextlib import asynccontextmanager\n\nimport anyio\n\n\n@asynccontextmanager\nasync def scoped():\n    async with anyio.create_task_group() as tg:\n        yield tg\n";
+const SCOPES_OUTSIDE: &str = "from contextlib import asynccontextmanager\n\nimport anyio\n\n\n@asynccontextmanager\nasync def scoped():\n    async with anyio.create_task_group() as tg:\n        pass\n    yield tg\n";
+const SCOPED_GEN_USE: &str = "from pkg.scopes import scoped\n\n\nasync def stream():\n    async with scoped():\n        yield 1\n";
+const SCOPED_GEN_APP: &str = "from fastapi import Depends\n\nfrom pkg.scoped_use import stream\n\n\ndef endpoint(s=Depends(stream)):\n    return s\n";
+const SESSION: &str = "import anyio\n\n\nclass Session:\n    async def __aenter__(self):\n        self._tg = anyio.create_task_group()\n        await self._tg.__aenter__()\n        return self\n\n    async def __aexit__(self, *exc):\n        return await self._tg.__aexit__(*exc)\n";
+const SESSION_QUIET: &str = "class Session:\n    async def __aenter__(self):\n        return self\n\n    async def __aexit__(self, *exc):\n        return None\n";
+const SESSION_USE: &str = "from pkg.session import Session\n\n\nasync def events():\n    async with Session():\n        yield 1\n";
 
 // A `finally` body awaiting a helper in another module that sleeps (`EFF118`), and a third module
 // calling the function holding the cleanup.
@@ -10177,6 +10188,61 @@ fn steps_eff118() -> Vec<Step> {
     ]
 }
 
+/// `EFF119`: whether a yield is inside a task scope comes from a project context manager of
+/// another module (whose yield moves out of its task group and back), from the references of
+/// another module (handing the generator to `Depends` makes a context manager of it), and from
+/// the `__aenter__` of a project class in another module (which stops entering a task group).
+fn steps_eff119() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a generator yields inside a project context manager of another module holding a task group",
+            vec![
+                Action::Create("pkg/scopes.py", SCOPES.to_owned()),
+                Action::Create("pkg/scoped_use.py", SCOPED_GEN_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/scoped_use.py", "EFF119")]),
+        Step::new(
+            "the context manager yields after its task group",
+            vec![save("pkg/scopes.py", SCOPES_OUTSIDE)],
+        )
+        .absent(&[("pkg/scoped_use.py", "EFF119")]),
+        Step::new(
+            "it yields inside it again",
+            vec![save("pkg/scopes.py", SCOPES)],
+        )
+        .present(&[("pkg/scoped_use.py", "EFF119")]),
+        Step::new(
+            "another module hands the generator to `Depends`",
+            vec![Action::Create("pkg/scoped_app.py", SCOPED_GEN_APP.to_owned())],
+        )
+        .absent(&[("pkg/scoped_use.py", "EFF119")]),
+        Step::new(
+            "it stops handing it on",
+            vec![save("pkg/scoped_app.py", "")],
+        )
+        .present(&[("pkg/scoped_use.py", "EFF119")]),
+        Step::new(
+            "a generator yields inside a project class of another module entering a task group",
+            vec![
+                Action::Create("pkg/session.py", SESSION.to_owned()),
+                Action::Create("pkg/session_use.py", SESSION_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/session_use.py", "EFF119")]),
+        Step::new(
+            "the class stops entering it",
+            vec![save("pkg/session.py", SESSION_QUIET)],
+        )
+        .absent(&[("pkg/session_use.py", "EFF119")]),
+        Step::new(
+            "it enters it again",
+            vec![save("pkg/session.py", SESSION)],
+        )
+        .present(&[("pkg/session_use.py", "EFF119")]),
+    ]
+}
+
 fn steps_eff116() -> Vec<Step> {
     vec![
         Step::new(
@@ -12993,6 +13059,7 @@ sessions!(editing, Session::start, {
     eff116: steps_eff116,
     eff117: steps_eff117,
     eff118: steps_eff118,
+    eff119: steps_eff119,
     attribute_types: steps_attribute_types,
     builtin_receivers: steps_builtin_receivers,
     receiver_typing: steps_receiver_typing,
