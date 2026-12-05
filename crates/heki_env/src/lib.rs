@@ -1178,6 +1178,10 @@ pub struct EcosystemOverride {
     /// The call turns the generator function passed at this argument into a context manager
     /// (`fastapi.Depends(f)`, `contextlib.contextmanager(f)` called by hand).
     pub wraps_generator: Option<ArgSlotSetting>,
+    /// `true`: a `with` over the result of the call, or over an instance of the class, sets a
+    /// context variable until it exits. `{ reset = ... }`: the call sets a context variable and
+    /// returns a token, and the value stays set until the token is passed to `reset`.
+    pub context_token: Option<ContextTokenSetting>,
     /// The class of what reading the attribute `symbol` names on an instance of a library
     /// class gives (`package.module.Client.chat`); it takes no other key.
     pub attribute_type: Option<String>,
@@ -1203,6 +1207,49 @@ pub struct OrderedOutputSetting {
 pub struct ArgSlotSetting {
     pub arg: Option<u8>,
     pub param: Option<String>,
+}
+
+/// `context-token`: `true` for a context manager whose `with` sets a context variable until it
+/// exits, `false` for none, or a table naming the call that takes back the token the call returns
+/// (`{ reset = "opentelemetry.context.detach" }`, validated by `heki_kb`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum ContextTokenSetting {
+    Flag(bool),
+    Reset(ContextTokenReset),
+}
+
+/// `context-token = { reset = ... }`: what takes the token back, a method of the call's receiver
+/// by its name (`"reset"`) or a function by its dotted path (`"opentelemetry.context.detach"`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ContextTokenReset {
+    pub reset: String,
+}
+
+impl<'de> Deserialize<'de> for ContextTokenSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = ContextTokenSetting;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("`true`, `false`, or a table with `reset`")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(ContextTokenSetting::Flag(v))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let reset = ContextTokenReset::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                Ok(ContextTokenSetting::Reset(reset))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// `copy-sanitizer`: the depth of the copy the call returns (`"shallow"` / `"deep"`, validated
@@ -2432,6 +2479,18 @@ task-scope = true
 [[tool.heki.ecosystem]]
 symbol = "mypkg.web.Provide"
 wraps-generator = { arg = 0, param = "dependency" }
+
+[[tool.heki.ecosystem]]
+symbol = "mypkg.trace.span"
+context-token = true
+
+[[tool.heki.ecosystem]]
+symbol = "mypkg.trace.activate"
+context-token = { reset = "mypkg.trace.deactivate" }
+
+[[tool.heki.ecosystem]]
+symbol = "mypkg.trace.Tracer.span"
+context-token = false
 "#;
         let wrapper: PyProjectWrapper = toml::from_str(raw).unwrap();
         let cfg = wrapper.tool.heki.unwrap();
@@ -2506,6 +2565,23 @@ wraps-generator = { arg = 0, param = "dependency" }
                         arg: Some(0),
                         param: Some("dependency".into()),
                     }),
+                    ..EcosystemOverride::default()
+                },
+                EcosystemOverride {
+                    symbol: "mypkg.trace.span".into(),
+                    context_token: Some(ContextTokenSetting::Flag(true)),
+                    ..EcosystemOverride::default()
+                },
+                EcosystemOverride {
+                    symbol: "mypkg.trace.activate".into(),
+                    context_token: Some(ContextTokenSetting::Reset(ContextTokenReset {
+                        reset: "mypkg.trace.deactivate".into(),
+                    })),
+                    ..EcosystemOverride::default()
+                },
+                EcosystemOverride {
+                    symbol: "mypkg.trace.Tracer.span".into(),
+                    context_token: Some(ContextTokenSetting::Flag(false)),
                     ..EcosystemOverride::default()
                 },
             ]

@@ -435,6 +435,30 @@ fn contract_errors_point_at_the_value() {
             "configuration/#ecosystem-knowledge-toolhekiecosystem",
         ),
         (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\ncontext-token = \"yes\"\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:17: invalid `context-token` in [[tool.heki.ecosystem]]: invalid type: string \"yes\", expected `true`, `false`, or a table with `reset`",
+                "  = help: `context-token` takes `true`, `false`, or a table naming the reset (`{ reset = \"opentelemetry.context.detach\" }`), for example: `context-token = true`",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\ncontext-token = { reset = \"m.detach()\" }\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:27: invalid context-token reset `m.detach()` in user ecosystem override (a method name or a dotted function path)",
+                "  = help: name the method of the same receiver that takes the token (`reset = \"reset\"`), or the function by its module (`reset = \"opentelemetry.context.detach\"`)",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\ncontext-token = { rest = \"reset\" }\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:19: invalid `context-token` in [[tool.heki.ecosystem]]: unknown field `rest`, expected `reset`",
+                "  = help: `context-token` takes `true`, `false`, or a table naming the reset (`{ reset = \"opentelemetry.context.detach\" }`), for example: `context-token = true`",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
             "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\nwraps-generator = { args = 0 }\n".to_owned(),
             vec![
                 "error: pyproject.toml:6:21: unknown key `args` in [tool.heki.ecosystem.wraps-generator]",

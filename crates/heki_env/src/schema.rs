@@ -308,6 +308,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "ecosystem.wraps-generator",
         r#"{ arg = 0, param = "dependency" }"#,
     ),
+    ("ecosystem.context-token", "true"),
     ("ecosystem.attribute-type", r#""mypkg.client.Chat""#),
     ("ecosystem.writes-in-order.arg", "0"),
     ("ecosystem.writes-in-order.param", r#""data""#),
@@ -316,6 +317,13 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("ecosystem.wraps-generator.arg", "0"),
     ("ecosystem.wraps-generator.param", r#""dependency""#),
 ];
+
+/// What a key that takes values of more than one type takes, by `table.key`: its example shows
+/// one of them.
+const FORMS: &[(&str, &str)] = &[(
+    "ecosystem.context-token",
+    "`true`, `false`, or a table naming the reset (`{ reset = \"opentelemetry.context.detach\" }`)",
+)];
 
 /// A line that sets the key `key` of `table` to a value it takes, and what that value is (`a
 /// string`): `select = ["EFF", "MUT101"]`, or the header of a table key (`[tool.heki.lint]`).
@@ -340,6 +348,9 @@ fn example(layout: ConfigLayout, table: &str, key: &str) -> Option<(String, &'st
         .or_else(|| EXAMPLES.iter().find(|(k, _)| *k == format!("{table}.*")))
         .map(|(_, v)| *v)?;
     let parsed: toml::Table = toml::from_str(&format!("v = {value}")).ok()?;
+    if let Some((_, kind)) = FORMS.iter().find(|(k, _)| *k == path) {
+        return Some((format!("{key} = {value}"), kind));
+    }
     let kind = match parsed.get("v")? {
         toml::Value::String(_) => "a string",
         toml::Value::Integer(_) => "an integer",

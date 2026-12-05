@@ -617,3 +617,48 @@ fn counterexamples_of_each_premise_are_not_exact() {
         "{diags:#?}"
     );
 }
+
+const DECORATED: &str = r#"import functools
+
+from opentelemetry.util._decorator import _agnosticcontextmanager
+
+
+def traced(fn):
+    @functools.wraps(fn)
+    def wrapper(*args):
+        yield from fn(*args)
+
+    wrapper(1)
+    return wrapper
+
+
+@_agnosticcontextmanager
+def span(name: str):
+    yield name
+
+
+def run() -> None:
+    span("work")
+"#;
+
+/// `functools.wraps` keeps the call, so the wrapper generator it decorates is judged as written;
+/// OpenTelemetry's `_agnosticcontextmanager` makes a context manager of the generator function,
+/// which a call as a statement enters nowhere but runs nothing either: no report, not even a
+/// heuristic one.
+#[test]
+fn wraps_keeps_the_generator_and_the_agnostic_context_manager_wraps_it() {
+    let p = Project::new("eff116_decorator_rows");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/decorated.py", DECORATED);
+    let diags = diagnostics(&p, &["--select", "EFF116"]);
+    let tiers: Vec<(u64, &str)> = eff116(&diags)
+        .iter()
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["certainty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(tiers, vec![(11, "exact")], "{diags:#?}");
+}

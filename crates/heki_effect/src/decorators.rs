@@ -203,6 +203,33 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         takes_arguments: false,
         hands_on: false,
     },
+    // OpenTelemetry's `_agnosticcontextmanager` is `contextmanager` with a `__call__` that also
+    // wraps a coroutine function: a generator function it decorates makes a context manager.
+    Decorator {
+        name: "_agnosticcontextmanager",
+        modules: Some(&["opentelemetry.util._decorator"]),
+        keeps_call: false,
+        keeps_return: false,
+        getter: false,
+        beside_cache: false,
+        annotations: ReadsAnnotations::Nothing,
+        takes_arguments: false,
+        hands_on: false,
+    },
+    // `functools.wraps(wrapped)` copies the name, the docstring and the annotations of `wrapped`
+    // onto the function it decorates and returns that function: calling it runs its body. What
+    // the annotations become is `wrapped`'s, so the row says nothing of what it reads.
+    Decorator {
+        name: "wraps",
+        modules: Some(&["functools"]),
+        keeps_call: true,
+        keeps_return: true,
+        getter: false,
+        beside_cache: true,
+        annotations: ReadsAnnotations::Unknown,
+        takes_arguments: true,
+        hands_on: false,
+    },
     // A fixture: pytest runs the generator to its `yield` before each test requesting it and
     // resumes it after, so a generator fixture is a context manager. `pytest_asyncio` drives
     // an async one the same way.
@@ -277,22 +304,23 @@ pub(crate) fn keeps_returned_value(decorators: &[String], decls: &ModuleDecls) -
     all_keep(decorators, decls, |d| d.keeps_return)
 }
 
-/// Whether `f` is a generator function `contextlib` turns into a context manager: decorated
-/// once with `contextmanager` (a generator) or `asynccontextmanager` (an async generator), every
-/// other decorator keeping the call, so entering the manager runs the body to its `yield`.
+/// Whether `f` is a generator function decorated into a context manager: once with
+/// `contextmanager` or OpenTelemetry's `_agnosticcontextmanager` (a generator), or with
+/// `asynccontextmanager` (an async generator), every other decorator keeping the call, so
+/// entering the manager runs the body to its `yield`.
 pub(crate) fn makes_context_manager(f: &heki_ir::IrFunction, decls: &ModuleDecls) -> bool {
-    let wrapper = match f.kind {
-        heki_ir::FunctionKind::Generator => "contextmanager",
-        heki_ir::FunctionKind::AsyncGenerator => "asynccontextmanager",
+    let wrappers: &[&str] = match f.kind {
+        heki_ir::FunctionKind::Generator => &["contextmanager", "_agnosticcontextmanager"],
+        heki_ir::FunctionKind::AsyncGenerator => &["asynccontextmanager"],
         _ => return false,
     };
-    let mut wrappers = 0;
+    let mut wrapped = 0;
     for d in &f.decorators {
         match entry(d, decls) {
-            Some(found) if found.name == wrapper => wrappers += 1,
+            Some(found) if wrappers.contains(&found.name) => wrapped += 1,
             Some(found) if found.keeps_call => {}
             _ => return false,
         }
     }
-    wrappers == 1
+    wrapped == 1
 }

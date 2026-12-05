@@ -3004,7 +3004,8 @@ opaque_to_layer3 = true
 # --- Context variables ---
 # `ContextVar[T]` holds a `T` in each context: `get()` returns it (`returns_held`), and
 # `get(default)`, its only argument positional, returns `default` in a context where the
-# variable has no value. `set(value)` returns a `Token` for `reset`.
+# variable has no value. `set(value)` returns a `Token` for `reset`, and the value stays set for
+# the code that runs in the same context until `reset(token)` (`context_token`).
 
 [[entries]]
 symbol = "contextvars.ContextVar.get"
@@ -3014,6 +3015,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "contextvars.ContextVar.set"
 return_type = "contextvars.Token"
+context_token = { reset = "reset" }
 opaque_to_layer3 = true
 
 # --- Result types (MUT114: `html.escape(text).split("\n")` is a list by construction) ---

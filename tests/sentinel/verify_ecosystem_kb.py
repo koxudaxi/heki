@@ -31,6 +31,9 @@ interpreter there:
      inside (a library context manager: the task running the body of its `with` is inside a
      scope the library entered); every `wraps_generator` row: the call runs a generator function it is handed to its
      `yield` before the code it wraps and resumes it after (`task_scope_rows.py`).
+  9. Every `context_token` row: the `with` over the call's result, or the call until its token
+     is reset, sets a value of the current context and puts the earlier one back, in that
+     context only (`context_token_rows.py`).
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -131,6 +134,7 @@ ARGUMENTS: dict[str, object] = {
 # The check of the `[[patches]]` rows, which the child defines first.
 PATCH_ROWS = (Path(__file__).with_name("patch_rows.py")).read_text()
 TASK_SCOPE_ROWS = (Path(__file__).with_name("task_scope_rows.py")).read_text()
+CONTEXT_TOKEN_ROWS = (Path(__file__).with_name("context_token_rows.py")).read_text()
 
 # A row whose name a release renamed: the catalog lists both names (code written for either
 # release reads the row), and a release that has only one of the two is checked through it.
@@ -287,6 +291,8 @@ for symbol, entry in rows["entries"].items():
         failures += task_scope_failures(symbol, obj)
     if "wraps_generator" in entry:
         failures += wraps_generator_failures(symbol, obj, entry["wraps_generator"])
+    if "context_token" in entry:
+        failures += context_token_failures(symbol, obj, entry["context_token"])
     if builder:
         owner, _, method = symbol.rpartition(".")
         if owner not in rows["constructors"] and owner not in rows["chains"]:
@@ -495,7 +501,7 @@ def check_release(name: str, version: str, uploaded: datetime, rows: dict) -> li
         )
         # `-I`: nothing from the working directory is imported.
         child = subprocess.run(
-            [str(python), "-I", "-c", PATCH_ROWS + TASK_SCOPE_ROWS + CHILD],
+            [str(python), "-I", "-c", PATCH_ROWS + TASK_SCOPE_ROWS + CONTEXT_TOKEN_ROWS + CHILD],
             input=json.dumps(rows),
             capture_output=True,
             text=True,

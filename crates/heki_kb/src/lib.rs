@@ -15,7 +15,8 @@
 //! a Layer 1 file (or a Layer 1 field written into a Layer 2 file) fails to load.
 
 use heki_env::{
-    CopySanitizerSetting, Docs, EcosystemOverride, Explain, Problem, PythonVersion, Setting,
+    ContextTokenSetting, CopySanitizerSetting, Docs, EcosystemOverride, Explain, Problem,
+    PythonVersion, Setting,
 };
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,10 @@ pub enum KbError {
         "`attribute-type` in the user ecosystem override of `{0}` takes no other key: it describes reading an attribute, not calling it"
     )]
     AttributeTypeWithCallKeys(String),
+    #[error(
+        "invalid context-token reset `{0}` in user ecosystem override (a method name or a dotted function path)"
+    )]
+    InvalidTokenReset(String),
 }
 
 impl Explain for KbError {
@@ -114,6 +119,14 @@ impl Explain for KbError {
             Self::InvalidOneAtATime(value) => problem
                 .one_of(value, &["always", "when_unbound", "unbinds"])
                 .setting(entry("one-at-a-time", value)),
+            Self::InvalidTokenReset(reset) => problem
+                .help("name the method of the same receiver that takes the token (`reset = \"reset\"`), or the function by its module (`reset = \"opentelemetry.context.detach\"`)")
+                .setting(Setting {
+                    table: "ecosystem.context-token".to_owned(),
+                    key: Some("reset".to_owned()),
+                    value: Some(reset.clone()),
+                    ..Setting::default()
+                }),
             Self::AttributeTypeWithCallKeys(symbol) => problem
                 .help("describe reading the attribute and calling what it gives in two entries: one with `attribute-type`, one with the call's keys for the class it names")
                 .setting(entry("symbol", symbol)),
@@ -433,6 +446,95 @@ pub enum CopyDepth {
     Deep,
 }
 
+/// How a call sets a context variable (a value of the current `contextvars.Context`) for the code
+/// that runs after it in the same context (`context_token`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ContextToken {
+    /// A `with` over the result of the call, or over an instance of the class, sets it on entry,
+    /// and its exit takes it back in the context that runs the exit (`use_span`,
+    /// `start_as_current_span`). Written `true`.
+    Scoped,
+    /// The call sets it and returns a token. The value stays set until the token is handed to
+    /// the reset (`ContextVar.set`, `opentelemetry.context.attach`). Written `{ reset = ... }`.
+    Reset(TokenReset),
+}
+
+/// What takes back the token of a [`ContextToken::Reset`] call.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TokenReset {
+    /// The method of this name on the call's receiver, handed the token (`ContextVar.reset`).
+    Method(String),
+    /// The function at this dotted path, handed the token (`opentelemetry.context.detach`).
+    Function(String),
+}
+
+impl TokenReset {
+    /// The reset `name` names: a method by a bare name, a function by a dotted path. `None` when
+    /// a part of it is no Python identifier.
+    pub fn parse(name: &str) -> Option<Self> {
+        let identifier = |part: &str| {
+            let mut chars = part.chars();
+            chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+                && chars.all(|c| c == '_' || c.is_alphanumeric())
+        };
+        if !name.split('.').all(identifier) {
+            return None;
+        }
+        Some(if name.contains('.') {
+            Self::Function(name.to_owned())
+        } else {
+            Self::Method(name.to_owned())
+        })
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Method(name) | Self::Function(name) => name,
+        }
+    }
+}
+
+/// The catalog's spelling of a [`ContextToken`]: `true`, or a table naming the reset.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ContextTokenText {
+    Scoped(bool),
+    Reset(ResetText),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetText {
+    reset: String,
+}
+
+impl Serialize for ContextToken {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Scoped => ContextTokenText::Scoped(true),
+            Self::Reset(reset) => ContextTokenText::Reset(ResetText {
+                reset: reset.name().to_owned(),
+            }),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ContextToken {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match ContextTokenText::deserialize(deserializer)? {
+            ContextTokenText::Scoped(true) => Ok(Self::Scoped),
+            ContextTokenText::Scoped(false) => Err(D::Error::custom(
+                "`context_token = false` sets nothing in the catalog: leave the key out",
+            )),
+            ContextTokenText::Reset(ResetText { reset }) => TokenReset::parse(&reset)
+                .map(Self::Reset)
+                .ok_or_else(|| D::Error::custom(format!("invalid context_token reset `{reset}`"))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EcosystemEntry {
@@ -561,6 +663,11 @@ pub struct EcosystemEntry {
     /// (`contextlib.contextmanager(f)`, `fastapi.Depends(f)`, `pytest.fixture(f)`, Starlette's
     /// `lifespan=`).
     pub wraps_generator: Option<ArgSlot>,
+    /// The call sets a context variable for the code that runs after it in the same context:
+    /// until a `with` over its result exits (`opentelemetry.trace.use_span`), or until the token
+    /// it returns is handed to its reset (`contextvars.ContextVar.set`, `opentelemetry.context.attach`).
+    /// A generator suspended at a `yield` in between leaves it set for the code iterating it.
+    pub context_token: Option<ContextToken>,
     /// The library API a method of a catalog class is, as reports name it: the class of what a
     /// call returns in one case (`sqlite3.connect(":memory:")`) has the methods of a library
     /// class (`sqlite3.Connection.execute`).
@@ -1317,6 +1424,8 @@ pub struct EcosystemPatch {
     pub writes_in_order: Option<OrderedOutput>,
     pub task_scope: Option<bool>,
     pub wraps_generator: Option<ArgSlot>,
+    /// `Some(None)`: the call sets no context variable.
+    pub context_token: Option<Option<ContextToken>>,
     /// The `[[attributes]]` row of `symbol` ([`AttributeType`]); a patch setting it sets
     /// nothing else.
     pub attribute_type: Option<String>,
@@ -1360,6 +1469,9 @@ impl EcosystemPatch {
         if let Some(v) = &self.wraps_generator {
             entry.wraps_generator = Some(v.clone());
         }
+        if let Some(v) = &self.context_token {
+            entry.context_token.clone_from(v);
+        }
     }
 }
 
@@ -1388,6 +1500,15 @@ impl TryFrom<&EcosystemOverride> for EcosystemPatch {
                 _ => return Err(KbError::InvalidCopyDepth(depth.clone())),
             })),
         };
+        let context_token = match &value.context_token {
+            None => None,
+            Some(ContextTokenSetting::Flag(false)) => Some(None),
+            Some(ContextTokenSetting::Flag(true)) => Some(Some(ContextToken::Scoped)),
+            Some(ContextTokenSetting::Reset(r)) => Some(Some(ContextToken::Reset(
+                TokenReset::parse(&r.reset)
+                    .ok_or_else(|| KbError::InvalidTokenReset(r.reset.clone()))?,
+            ))),
+        };
         let patch = Self {
             symbol: value.symbol.clone(),
             effects,
@@ -1414,6 +1535,7 @@ impl TryFrom<&EcosystemOverride> for EcosystemPatch {
                 arg: w.arg,
                 param: w.param.clone(),
             }),
+            context_token,
             attribute_type: value.attribute_type.clone(),
         };
         let sets_call_keys = Self {
@@ -3613,6 +3735,7 @@ mod tests {
             async_databases(),
             data_libraries(),
             locks_and_transactions(),
+            context_tokens(),
             pandas_url_readers(),
             synchronous_waits(),
             lazy_iterators(),
@@ -3756,6 +3879,51 @@ mod tests {
                 ..entry(&[])
             },
         )]
+    }
+
+    /// The calls that set a context variable for the code after them: until a `with` over their
+    /// result exits, or until their token is reset.
+    fn context_tokens() -> Vec<(Vec<String>, EcosystemEntry)> {
+        let scoped = || EcosystemEntry {
+            context_token: Some(ContextToken::Scoped),
+            ..entry(&[])
+        };
+        let reset = |function: &str| EcosystemEntry {
+            context_token: Some(ContextToken::Reset(TokenReset::Function(function.into()))),
+            ..entry(&[])
+        };
+        vec![
+            (
+                s(&["opentelemetry.context.attach"]),
+                reset("opentelemetry.context.detach"),
+            ),
+            (
+                s(&[
+                    "opentelemetry.trace.use_span",
+                    "opentelemetry.trace.Tracer.start_as_current_span",
+                    "opentelemetry.trace.ProxyTracer.start_as_current_span",
+                    "opentelemetry.trace.NoOpTracer.start_as_current_span",
+                    "opentelemetry.sdk.trace.Tracer.start_as_current_span",
+                    "structlog.contextvars.bound_contextvars",
+                    "sentry_sdk.new_scope",
+                    "sentry_sdk.isolation_scope",
+                    "sentry_sdk.api.new_scope",
+                    "sentry_sdk.api.isolation_scope",
+                    "sentry_sdk.scope.new_scope",
+                    "sentry_sdk.scope.isolation_scope",
+                    "sentry_sdk.scope.use_scope",
+                    "sentry_sdk.scope.use_isolation_scope",
+                    "logfire.span",
+                    "logfire.Logfire.span",
+                    "logfire._internal.main.Logfire.span",
+                ]),
+                scoped(),
+            ),
+            (
+                s(&["structlog.contextvars.bind_contextvars"]),
+                reset("structlog.contextvars.reset_contextvars"),
+            ),
+        ]
     }
 
     /// The calls that turn a generator function they are handed into a context manager.
@@ -5254,7 +5422,10 @@ mod tests {
             ),
             (
                 s(&["contextvars.ContextVar.set"]),
-                returning("contextvars.Token", entry(&[])),
+                EcosystemEntry {
+                    context_token: Some(ContextToken::Reset(TokenReset::Method("reset".into()))),
+                    ..returning("contextvars.Token", entry(&[]))
+                },
             ),
             // What the methods returning the value their receiver holds return is pinned by
             // `RETURNS_HELD`.
@@ -8299,6 +8470,40 @@ mod tests {
         assert!(parse_ecosystem_file("test.toml", text).is_err());
     }
 
+    /// `context_token` is `true` or a table naming the reset; `false`, a reset that is no name,
+    /// and another key fail to load. An entry writes back as it was read.
+    #[test]
+    fn layer2_context_token_reads_true_or_a_reset() {
+        let read = |value: &str| {
+            let text = format!("[[entries]]\nsymbol = \"m.f\"\ncontext_token = {value}\n");
+            parse_ecosystem_file("test.toml", &text).map(|f| f.entries[0].context_token.clone())
+        };
+        assert_eq!(read("true").unwrap(), Some(ContextToken::Scoped));
+        assert_eq!(
+            read(r#"{ reset = "reset" }"#).unwrap(),
+            Some(ContextToken::Reset(TokenReset::Method("reset".into())))
+        );
+        assert_eq!(
+            read(r#"{ reset = "m.detach" }"#).unwrap(),
+            Some(ContextToken::Reset(TokenReset::Function("m.detach".into())))
+        );
+        for bad in [
+            "false",
+            r#"{ reset = "m.detach()" }"#,
+            r#"{ reset = "detach", arg = 0 }"#,
+            "1",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+        for token in [
+            ContextToken::Scoped,
+            ContextToken::Reset(TokenReset::Function("m.detach".into())),
+        ] {
+            let text = serde_json::to_string(&token).unwrap();
+            assert_eq!(serde_json::from_str::<ContextToken>(&text).unwrap(), token);
+        }
+    }
+
     #[test]
     fn builtin_files_have_no_duplicate_symbols() {
         let mut seen = BTreeSet::new();
@@ -8554,9 +8759,33 @@ mod tests {
                 }),
                 ..patch("fastapi.Depends")
             },
+            // A project manager setting a context variable, and a library call taken off the
+            // context tokens.
+            EcosystemPatch {
+                context_token: Some(Some(ContextToken::Scoped)),
+                ..patch("mypkg.trace.span")
+            },
+            EcosystemPatch {
+                context_token: Some(None),
+                ..patch("opentelemetry.context.attach")
+            },
         ];
         let kb = EffectiveEcosystemKb::load_builtin(&overrides).unwrap();
         let got = |symbol: &str| kb.lookup(symbol).cloned().unwrap();
+        assert_eq!(
+            got("mypkg.trace.span").context_token,
+            Some(ContextToken::Scoped)
+        );
+        assert_eq!(
+            got("opentelemetry.context.attach"),
+            EcosystemEntry {
+                context_token: None,
+                ..builtin
+                    .lookup("opentelemetry.context.attach")
+                    .cloned()
+                    .unwrap()
+            }
+        );
         assert!(builtin.lookup("asyncio.timeout").unwrap().task_scope);
         assert_eq!(
             got("asyncio.timeout"),
@@ -8664,7 +8893,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [vec![UnpooledClientAlloc], vec![UnpooledClientAlloc]]
         );
-        assert_eq!(kb.entries.len(), builtin.entries.len() + 6);
+        assert_eq!(kb.entries.len(), builtin.entries.len() + 7);
         assert_eq!(
             kb.attribute_type("vendor.Client", "chat"),
             Some("vendor.Chat")
@@ -8925,6 +9154,7 @@ mod tests {
                 arg: Some(1),
                 param: Some("factory".into()),
             }),
+            context_token: Some(ContextTokenSetting::Flag(true)),
             attribute_type: None,
         };
         assert_eq!(
@@ -8951,6 +9181,7 @@ mod tests {
                     arg: Some(1),
                     param: Some("factory".into()),
                 }),
+                context_token: Some(Some(ContextToken::Scoped)),
                 attribute_type: None,
             }
         );
@@ -9027,6 +9258,51 @@ mod tests {
             EcosystemPatch::try_from(&cfg),
             Err(KbError::InvalidCopyDepth(d)) if d == "full"
         ));
+        // `false` sets none; a reset is a method of the receiver by a bare name, a function by a
+        // dotted path, and nothing else.
+        let reset = |name: &str| {
+            ContextTokenSetting::Reset(heki_env::ContextTokenReset { reset: name.into() })
+        };
+        for (setting, token) in [
+            (ContextTokenSetting::Flag(false), None),
+            (
+                reset("reset"),
+                Some(ContextToken::Reset(TokenReset::Method("reset".into()))),
+            ),
+            (
+                reset("mypkg.trace.détacher"),
+                Some(ContextToken::Reset(TokenReset::Function(
+                    "mypkg.trace.détacher".into(),
+                ))),
+            ),
+        ] {
+            let cfg = EcosystemOverride {
+                symbol: "mypkg.f".into(),
+                context_token: Some(setting),
+                ..EcosystemOverride::default()
+            };
+            assert_eq!(
+                EcosystemPatch::try_from(&cfg).unwrap().context_token,
+                Some(token)
+            );
+        }
+        for bad in [
+            "",
+            "mypkg..detach",
+            "mypkg.detach()",
+            "1reset",
+            "mypkg.trace.",
+        ] {
+            let cfg = EcosystemOverride {
+                symbol: "mypkg.f".into(),
+                context_token: Some(reset(bad)),
+                ..EcosystemOverride::default()
+            };
+            assert!(
+                matches!(EcosystemPatch::try_from(&cfg), Err(KbError::InvalidTokenReset(r)) if r == bad),
+                "{bad}"
+            );
+        }
         // Keys left out stay unset.
         let bare = EcosystemOverride {
             symbol: "mypkg.f".into(),

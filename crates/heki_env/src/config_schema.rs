@@ -165,6 +165,7 @@ mod tests {
         "one-at-a-time",
         "attribute-type",
         "task-scope",
+        "context-token",
         "arg",
         "param",
         "sorted-by",

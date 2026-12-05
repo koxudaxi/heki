@@ -596,6 +596,7 @@ excluded = true               # never reported
 | `writes-in-order` | The call writes an argument to a file or a stream, or serializes it into text, in the order of its elements (`EFF112`): a mapping's keys and a sequence's items in their iteration order. `{ arg = 0, param = "data" }` names the argument (a position not counting the receiver, or a keyword; `{}`: every positional argument, as `print`), `sorted-by = "sort_keys"` the keyword argument that sorts mapping keys first, and `sorted-by-default = true` a call that sorts them unless told otherwise. |
 | `task-scope` | A `with` over the result of this call, or over an instance of this class, holds a cancel scope of the task that enters it until the `with` exits: a task group, a nursery, a timeout, or a cancel scope (`asyncio.timeout`, `anyio.create_task_group`, `trio.open_nursery`). While the `with` is open, a cancellation of the scope (its deadline, a failing child task) cancels that task. |
 | `wraps-generator` | The call turns the generator function passed to it into a context manager, which runs the generator to its first `yield` on entry and resumes it on exit (`fastapi.Depends`, `contextlib.contextmanager(f)` called by hand, Starlette's `lifespan=`). `{ arg = 0, param = "dependency" }` names the argument: a position not counting the receiver, or a keyword. |
+| `context-token` | The call sets a context variable (a value of the current `contextvars.Context`) for the code that runs after it in the same context. `true`: a `with` over the result of this call, or over an instance of this class, sets it on entry and takes it back on exit (`opentelemetry.trace.use_span`, `Tracer.start_as_current_span`, `structlog.contextvars.bound_contextvars`, `sentry_sdk.new_scope`, `logfire.span`). `{ reset = "opentelemetry.context.detach" }`: the call sets it and returns a token, and the value stays set until the token is handed to `reset`, a function by its dotted path, or a method of the same receiver by its name (`contextvars.ContextVar.set` takes `reset = "reset"`). A generator suspended at a `yield` in between leaves the value set for the code iterating it. `false` takes a built-in entry's off. |
 
 - An override sets the keys it lists on the built-in entry for the same symbol. The keys it leaves
   out keep their built-in values; `effects = []` removes every effect.
@@ -611,7 +612,7 @@ For a project function:
 | `async-safe` | keeps the blocking effects of the body from its callers |
 | `return-type` | types its result, over its annotation |
 | `offloads-blocking-arg` | the parameter the body offloads, counted as for a library method |
-| `copy-sanitizer`, `sync-lock-or-tx`, `non-reentrant-lock`, `one-at-a-time`, `writes-in-order`, `task-scope`, `wraps-generator`, `attribute-type` | not read: library symbols only (the project's own declarations type its attributes) |
+| `copy-sanitizer`, `sync-lock-or-tx`, `non-reentrant-lock`, `one-at-a-time`, `writes-in-order`, `task-scope`, `wraps-generator`, `context-token`, `attribute-type` | not read: library symbols only (the project's own declarations type its attributes) |
 
 ## Inline suppressions
 
