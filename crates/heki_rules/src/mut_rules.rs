@@ -3952,13 +3952,13 @@ impl OwnerRule {
         self.report_unlisted_attrs && self.universe.as_ref().is_none_or(|u| u.contains(class))
     }
 
-    /// What `site` writes of the contract: the targets it hits, or a member of an object of a
-    /// class some targets cover that is no listed member ([`NamedMembers::lists`]), when the
-    /// contract reports such writes ([`Self::reports_unlisted`]), once for each family of the
-    /// contract's targets covering the class, or once when the class is in the universe: an
-    /// attribute of a universe class is new to it ([`Written::New`]). Each comes with the index of a target whose family it is. The
-    /// items of an instance are no member, and a copy of a callee's item write with the key a call
-    /// passes is the callee's write of the attribute.
+    /// What `site` writes of the contract: the targets it hits, or a member of an object of a class
+    /// some targets cover that is no listed member ([`NamedMembers::lists`]), when the contract
+    /// reports such writes ([`Self::reports_unlisted`]), once for each family of the contract's
+    /// targets covering the class, or once when the class is in the universe: an attribute of a
+    /// universe class is new to it ([`Written::New`]). Each comes with the index of a target whose
+    /// family it is. The items of an instance are no member, and a copy of a callee's item write
+    /// with the key a call passes is the callee's write of the attribute.
     fn written<'s>(
         &'s self,
         site: &TypedFieldWriteSite,
@@ -4398,10 +4398,11 @@ enum Written<'r> {
     /// An attribute or a `__dict__` key no target names, on an object of this target family's
     /// class, judged as a write of a target is.
     Unlisted(&'r FxHashSet<String>),
-    /// An attribute no target names, on an object of a class in the contract's `universe`,
-    /// whether a target covers the class or not: new to the class, whoever writes it. What the contract allows (its
-    /// allowed writers, exempt methods and decorators, allowed protocols, `own-receiver`,
-    /// `fresh-objects`, and the functions that run only inside them) is a write of the targets.
+    /// An attribute no target names, on an object of a class in the contract's `universe`, whether
+    /// a target covers the class or not: new to the class, whoever writes it. What the contract
+    /// allows (its allowed writers, exempt methods and decorators, allowed protocols,
+    /// `own-receiver`, `fresh-objects`, and the functions that run only inside them) is a write of
+    /// the targets.
     New,
 }
 

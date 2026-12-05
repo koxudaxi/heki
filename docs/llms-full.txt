@@ -3825,7 +3825,7 @@ unresolved = "report"
 | `protocol-subclasses` | `true` | `false`: an `allowed-protocols` pattern names the protocols it matches, not their subprotocols (a protocol deriving from an allowed one stays judged). |
 | `include-overrides` | `false` | `true`: an entry naming a method (`Class.method`, `module:Class.method`) in `allowed-writers`, `forbidden-writers`, and the `exempt-methods` patterns also names the methods of that name in the project subclasses of `Class`. See [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). |
 | `unlisted-dict-keys` | `"ignore"` | `"ignore"` or `"report"`: whether a `__dict__` key of a target's class that no `write-owners` target names is reported when it is written, and with `unresolved = "report"`, also on an object of unknown class (`MUT205`). |
-| `unlisted-attributes` | `"ignore"` | `"ignore"`, `"report"`, or `"inventory"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s), and with `unresolved = "report"`, also on an object of unknown class (`MUT205`). `"inventory"` also reports the attributes the class body declares and the class's own initializers set. A class variable (a name annotated `ClassVar`, on the class or a base) is never an unlisted attribute. |
+| `unlisted-attributes` | `"ignore"` | `"ignore"`, `"report"`, or `"inventory"`: whether an attribute of a target's class that no `write-owners` target names is reported when it is written (any write but a `__dict__` key, which is `unlisted-dict-keys`'s), and with `unresolved = "report"`, also on an object of unknown class (`MUT205`). `"inventory"` also reports the attributes the class body declares and the class's own initializers set. A class variable (a name annotated `ClassVar`, on the class or a base), a name a base outside the project declares, and a special name (`__dict__`) are never unlisted attributes. |
 | `universe` | `[]` | [Selector tables](https://heki.koxudaxi.dev/contracts/#selector-tables) (`{ modules = ["pkg.parser.*"], exclude = ["pkg.parser.Host"] }`) or class patterns (subclasses included, so no `+` suffix): with `unlisted-attributes = "report"` or `"inventory"`, each attribute one of these classes declares itself that no `write-owners` target names is reported (`MUT201`), and unlisted attributes are judged on these classes only, whoever writes them. See [Unlisted attributes of a universe](https://heki.koxudaxi.dev/contracts/ownership/#unlisted-attributes-of-a-universe). |
 
 A container entry (`Class.attr["key"]`):
@@ -4032,6 +4032,14 @@ A class variable is a name the class body, or the body of a base, annotates `Cla
 again without the annotation. No instance sets it, so it is no attribute a table of instance
 attributes lists, and `unlisted-attributes` never reports it: not its declaration, and not a
 store of it (`Node.LIMIT = 4`). A target that names it is judged as any other target.
+
+A name a base outside the project declares is the base's, so `unlisted-attributes` never reports
+it on a project subclass either, `ClassVar` or not: a member the base's stubs declare (the
+standard library's, a bundled library's, or with `--discover-python` the environment's), or one
+the catalog lists (`pydantic.BaseModel.model_config`). A special name (`__dict__`,
+`__pydantic_fields_set__`) is never an unlisted attribute: the interpreter or the library fixes
+it, and the keys of `__dict__` stay with `unlisted-dict-keys`. A base heki knows nothing of
+declares no name it can see, so the attributes written on its subclasses are still reported.
 
 ### Unlisted attributes of a universe
 
