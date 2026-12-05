@@ -6555,6 +6555,13 @@ impl ProjectDecls {
         self.class(&self.canonical(fqn))
     }
 
+    /// The bases the `class` statement of `class` names, chased as [`Self::mro`] chases them.
+    pub fn direct_bases(&self, class: &str) -> Vec<String> {
+        let decl = self.class(&self.canonical(class));
+        let bases = decl.into_iter().flat_map(|d| &d.bases);
+        bases.map(|b| self.chase(b, Chase::Reexports)).collect()
+    }
+
     /// The method resolution order of `class` ([`Self::mro`]): `class` first, then its bases,
     /// each external one standing for itself.
     pub fn mro_of(&self, class: &str) -> Vec<String> {

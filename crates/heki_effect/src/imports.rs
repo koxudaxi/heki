@@ -838,7 +838,7 @@ pub(crate) fn module_imports(
     if is_stub(&input.path) {
         return None;
     }
-    let annotations = AnnotationLoads::of(cx);
+    let annotations = AnnotationLoads::of(cx, input.source);
     let placements = Placements::of(input.ir, &annotations);
     let statements = (input.semantic.imports.iter())
         .map(|imp| (imp.span, Statement::Import(imp)))

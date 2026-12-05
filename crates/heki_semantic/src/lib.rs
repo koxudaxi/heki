@@ -211,13 +211,6 @@ impl Parameters {
         let i = self.0.partition_point(|(end, _)| *end <= at);
         Some(self.0.get(i.checked_sub(1)?)?.1)
     }
-
-    /// The function scope of the first parameter whose name lies in `within`: for the span of
-    /// a `def` from its name, the function's own (its parameters come before its body).
-    pub fn first_within(&self, within: Span) -> Option<ScopeId> {
-        let i = self.0.partition_point(|(end, _)| *end <= within.start);
-        (self.0.get(i)).and_then(|&(end, scope)| (end <= within.end).then_some(scope))
-    }
 }
 
 impl SemanticModel {
@@ -254,6 +247,14 @@ impl SemanticModel {
             .collect();
         ends.sort_unstable_by_key(|(end, _)| *end);
         Parameters(ends)
+    }
+
+    /// The scope of the function whose `def` names it `name` on line `line` (the line of the
+    /// `def` keyword, past its decorators): two `def` statements never start on one line.
+    pub fn function_scope(&self, name: &str, line: u32) -> Option<ScopeId> {
+        (self.scopes.iter())
+            .find(|s| s.kind == ScopeKind::Function && s.line == line && s.name == name)
+            .map(|s| s.id)
     }
 
     /// The scope short of the module that binds `name` where the annotations of the `def` of

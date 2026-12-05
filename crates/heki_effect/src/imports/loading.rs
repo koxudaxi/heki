@@ -609,7 +609,7 @@ enum Reader {
 }
 
 impl AnnotationLoads {
-    pub(super) fn of(cx: &TypeCtx<'_>) -> Self {
+    pub(super) fn of(cx: &TypeCtx<'_>, source: &str) -> Self {
         let ir = cx.ir();
         let mut out = Self::default();
         // The functions by qualified name, for the decorators that are an attribute of one.
@@ -623,7 +623,7 @@ impl AnnotationLoads {
                 by_name
             })
         };
-        let parameters = std::cell::OnceCell::new();
+        let lines = std::cell::OnceCell::new();
         for g in (ir.functions.iter()).filter(|g| !g.is_module_body) {
             let readers = if g.is_class_body {
                 field_readers(cx, g)
@@ -643,14 +643,16 @@ impl AnnotationLoads {
                 params.chain(g.return_annotation.as_deref()).collect()
             };
             // A name the definition's annotation scope sees bound short of the module: the class
-            // body for its fields, the block running a `def` for its annotations, and the
+            // body for its fields, the block running a `def` for its annotations (found from the
+            // function's own scope, by its name and the line of the `def` it shares), and the
             // functions around them.
             let scope = if g.is_class_body {
                 (g.owner_class)
                     .and_then(|c| cx.semantic.classes.get(c.0 as usize))
                     .map(|c| c.scope)
             } else {
-                (parameters.get_or_init(|| cx.semantic.parameters())).first_within(g.undecorated)
+                let lines = lines.get_or_init(|| heki_ast::LineIndex::from_source(source));
+                (cx.semantic).function_scope(&g.name, lines.line(g.undecorated.start))
             };
             let bound = |name: &str| {
                 scope.is_some_and(|scope| {
@@ -692,7 +694,8 @@ impl AnnotationLoads {
 }
 
 /// The readers of the fields of the class body `body`: its decorators and the library classes of
-/// its MRO the catalog lists as reading the fields when the class is created.
+/// its MRO the catalog lists as reading the fields when the class is created. A base whose row
+/// reads only a class naming it among its own bases (`NamedTuple`) counts only there.
 fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction) -> Vec<Reader> {
     let fields = |read: Option<AnnotationsRead>| read == Some(AnnotationsRead::Fields);
     let decorators = body
@@ -701,9 +704,13 @@ fn field_readers(cx: &TypeCtx<'_>, body: &IrFunction) -> Vec<Reader> {
         .filter_map(|d| cx.module.decorator_symbol(d));
     let decorators = decorators.filter(|s| fields(cx.kb.decorator_reads_annotations(s)));
     let class = format!("{}.{}", cx.module.module_name, body.qualname);
+    let direct = cx.project.direct_bases(&class);
     let bases = cx.project.mro_of(&class).into_iter();
     let bases = bases.filter(|c| cx.project.class_decl(c).is_none());
     let bases = bases.filter(|c| fields(cx.kb.base_reads_annotations(c)));
+    // A base whose class keeps no metaclass reading fields (`NamedTuple`) reads only the class
+    // naming it.
+    let bases = bases.filter(|c| direct.contains(c) || !cx.kb.reads_direct_subclasses_only(c));
     (decorators.chain(bases))
         .map(|s| Reader::AsDefined(cx.kb.annotation_strings(&s)))
         .collect()
@@ -733,8 +740,10 @@ fn function_readers<'m>(
 
 /// The symbol of the decorator `text` of the function `f`: for an attribute applied without a
 /// call of a function the same scope defines (`@f.register` after `@singledispatch def f`), that
-/// attribute of the symbol of the function's decorator (`functools.singledispatch.register`),
-/// else [`crate::resolver::ModuleDecls::decorator_symbol`].
+/// attribute of the symbol of the function's decorator whose attribute the catalog lists as
+/// reading annotations (`functools.singledispatch.register`), else
+/// [`crate::resolver::ModuleDecls::decorator_symbol`]. A function bound by an assignment
+/// (`show = singledispatch(f)`) is not followed.
 fn decorator_symbol<'m>(
     cx: &TypeCtx<'_>,
     f: &IrFunction,
@@ -753,10 +762,11 @@ fn decorator_symbol<'m>(
         };
         let defined = functions().get(owner.as_str())?;
         let decorators = defined.iter().flat_map(|g| &g.decorators);
-        let symbol = decorators
-            .filter_map(|d| cx.module.decorator_symbol(d))
-            .next()?;
-        Some(format!("{symbol}.{attr}"))
+        // The decorator whose attribute the catalog lists: another one applied over it (`cache`)
+        // keeps the attribute, but its own `register` names no reader.
+        (decorators.filter_map(|d| cx.module.decorator_symbol(d)))
+            .map(|symbol| format!("{symbol}.{attr}"))
+            .find(|symbol| cx.kb.decorator_reads_annotations(symbol).is_some())
     };
     attribute().or_else(|| cx.module.decorator_symbol(text))
 }

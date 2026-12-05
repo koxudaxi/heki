@@ -1657,6 +1657,12 @@ pub struct AnnotationReaders {
     #[serde(default)]
     pub functions: Vec<String>,
     pub reads: AnnotationsRead,
+    /// The `bases` read the annotations only of a class naming one of them among its own bases,
+    /// none of a class deriving from that class: the class they make keeps no metaclass that
+    /// reads them again (`NamedTuple` makes a plain `tuple` subclass). Without the key, every
+    /// class deriving from a base reads them as it is created (`TypedDict`, a pydantic model).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct_bases_only: bool,
     /// How the decorators and bases read a string annotation (one written as a string, or any
     /// under `from __future__ import annotations`), on the rows whose readers read the
     /// annotations when they are applied or the class is created: absent where the catalog
@@ -2276,6 +2282,15 @@ impl EffectiveEcosystemKb {
     /// at run time, when the catalog lists it ([`AnnotationReaders`]).
     pub fn base_reads_annotations(&self, class: &str) -> Option<AnnotationsRead> {
         self.annotations_read(|row| row.bases.iter().any(|b| b == class))
+    }
+
+    /// Whether the library class `class` reads the annotations only of a class naming it among
+    /// its own bases: every row listing it says so ([`AnnotationReaders::direct_bases_only`]).
+    pub fn reads_direct_subclasses_only(&self, class: &str) -> bool {
+        let mut rows =
+            (self.annotation_readers.iter()).filter(|row| row.bases.iter().any(|b| b == class));
+        let first = rows.next();
+        first.is_some_and(|row| row.direct_bases_only) && rows.all(|row| row.direct_bases_only)
     }
 
     /// What the library decorator `decorator` reads of the annotations of the function or class
@@ -9121,6 +9136,16 @@ mod tests {
             let lists = [&row.bases, &row.decorators, &row.functions];
             lists.iter().any(|l| !l.is_empty()) && !row.versions.is_empty()
         }));
+        // `direct_bases_only` is about bases: a row with it lists only bases.
+        assert!(kb.annotation_readers.iter().all(|row| {
+            !row.direct_bases_only
+                || (!row.bases.is_empty() && row.decorators.is_empty() && row.functions.is_empty())
+        }));
+        assert!(kb.reads_direct_subclasses_only("typing.NamedTuple"));
+        assert!(kb.reads_direct_subclasses_only("typing_extensions.NamedTuple"));
+        assert!(!kb.reads_direct_subclasses_only("typing.TypedDict"));
+        assert!(!kb.reads_direct_subclasses_only("pydantic.BaseModel"));
+        assert!(!kb.reads_direct_subclasses_only("builtins.object"));
         let empty = EffectiveEcosystemKb::materialize(
             kb.entries.values().cloned().collect(),
             kb.opaque_packages.clone(),

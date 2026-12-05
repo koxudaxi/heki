@@ -698,6 +698,146 @@ MADE = make()
     );
 }
 
+/// `NamedTuple` reads the fields only of a class naming it among its bases: the class it makes
+/// is a plain `tuple` subclass, so a class deriving from that one has no fields read (CPython
+/// 3.15 leaves `mod_a` unloaded). A typed dict's metaclass reads those of every class deriving
+/// from it, so `mod_b` loads in the body of `Extra`.
+#[test]
+fn named_tuple_reads_only_the_fields_of_a_class_naming_it() {
+    let p = Project::new("imports_lazy_named_tuple_subclass");
+    p.write(
+        "rows.py",
+        "\
+from typing import NamedTuple, TypedDict
+lazy import mod_a
+lazy import mod_b
+lazy import mod_c
+
+
+class Row(NamedTuple):
+    x: mod_c.T
+
+
+class Derived(Row):
+    y: mod_a.T
+
+
+class Base(TypedDict):
+    x: int
+
+
+class Extra(Base):
+    y: mod_b.T
+",
+    );
+    let (code, report, err) = imports(&p, "rows", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "rows")[2..],
+        strings(&[
+            "2 import lazy always -> mod_a",
+            "3 import body always -> mod_b",
+            "4 import body always -> mod_c",
+        ])
+    );
+}
+
+/// The `register` of a `singledispatch` function applied under another decorator (`cache`)
+/// still reads the annotations of the function it registers: the wrapper keeps the attribute,
+/// and CPython 3.15 loads `mod_a` there. A function an assignment binds is not followed, so
+/// `mod_b`, which CPython also loads, stays lazy in the report.
+#[test]
+fn register_of_a_singledispatch_function_under_another_decorator_reads_annotations() {
+    let p = Project::new("imports_lazy_register_under_cache");
+    p.write(
+        "dispatch.py",
+        "\
+import functools
+from functools import singledispatch
+lazy import mod_a
+lazy import mod_b
+
+
+@functools.cache
+@singledispatch
+def show(value): ...
+
+
+@show.register
+def _(value: mod_a.T): ...
+
+
+def plain(value): ...
+
+
+shown = singledispatch(plain)
+
+
+@shown.register
+def _(value: mod_b.T): ...
+",
+    );
+    let (code, report, err) = imports(&p, "dispatch", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "dispatch")[2..],
+        strings(&[
+            "3 import body always -> mod_a",
+            "4 import lazy always -> mod_b",
+        ])
+    );
+}
+
+/// The annotations of a decorated function without parameters are evaluated in the block that
+/// runs its `def`, not in the function: a nested function's parameters and the function's own
+/// local `mod_a` do not shadow the module's `mod_a` (CPython 3.15 resolves `-> mod_a.T` to the
+/// import). Inside `outer`, its local `mod_b` is what the return annotation of `made` reads.
+#[test]
+fn annotation_scope_of_a_function_without_parameters_is_the_block_running_its_def() {
+    let p = Project::new("imports_lazy_annotation_scope_without_parameters");
+    p.write(
+        "made.py",
+        "\
+from typeguard import typechecked
+lazy import mod_a
+lazy import mod_b
+
+
+@typechecked
+def make() -> mod_a.T:
+    mod_a = 1
+
+    def inner(value): ...
+
+    return inner
+
+
+def outer():
+    mod_b = int
+
+    @typechecked
+    def made() -> mod_b:
+        def inner(value): ...
+
+        return inner
+
+    return made
+
+
+MADE = outer()
+",
+    );
+    let (code, report, err) = imports(&p, "made", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "made")[1..],
+        strings(&[
+            "2 import open always -> mod_a",
+            "3 import lazy always -> mod_b"
+        ])
+    );
+}
+
 /// Under `from __future__ import annotations` every annotation is a string. Of a string the
 /// standard library `dataclass` reads the leading name only (`json` of `json.JSONDecoder`, none
 /// of `type[csv.Dialect] | None`), `register` evaluates it, a named tuple keeps it, and a reader
