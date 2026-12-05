@@ -124,11 +124,16 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             // (`raise ValueError(f"expected one of {choices}")`): it shows only when the error
             // happens, and every such message would be reported.
             let taken_here = matches!(flow.source, OrderSource::Take(_));
+            // A progress line, one per element the loop works on, is left out for an order
+            // taken in the same function and for a directory listing: it logs the work, it is
+            // not a listing of the collection.
+            let progress_quiet = taken_here || origin.take.how == TakeKind::Listed;
             let chain = (flow.ends.iter())
                 .filter(|end| {
                     !taken_here
                         || !matches!(end, OrderEnd::Output { symbol, .. } if is_builtin_exception(symbol))
                 })
+                .filter(|end| !progress_quiet || !matches!(end, OrderEnd::Progress { .. }))
                 .filter_map(|end| resolver.output_chain(key, path, end))
                 .min_by_key(Vec::len);
             if let Some(chain) = chain {

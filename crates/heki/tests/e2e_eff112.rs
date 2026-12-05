@@ -1651,6 +1651,52 @@ def every(directory: Path) -> None:
 def per_file(directory: Path, root: Path) -> None:
     for p in directory.iterdir():
         (root / p.name).write_text(p.read_text())
+
+
+def filtered_listing(directory: Path) -> None:
+    for p in directory.iterdir():
+        if p.is_file() and p.name.startswith("profile_"):
+            print(p.name)
+
+
+def removing(pattern: str) -> None:
+    for name in glob.glob(pattern):
+        print(f"removing {name}")
+        os.remove(name)
+
+
+def convert(path: Path) -> None:
+    path.with_suffix(".bak").write_bytes(path.read_bytes())
+
+
+def converting(directory: Path) -> None:
+    for p in directory.iterdir():
+        print("converting", p.name)
+        convert(p)
+
+
+def creating(names: list[str]) -> None:
+    for name in {n.upper() for n in names}:
+        print("creating", name)
+        os.makedirs(name)
+
+
+def sorted_in_place(directory: Path) -> None:
+    files = list(directory.glob("*.txt"))
+    files.sort(key=lambda p: p.name)
+    print(files)
+
+
+def pids() -> list[str]:
+    return os.listdir("/proc")
+
+
+def show_pids() -> None:
+    print(", ".join(pids()))
+
+
+def show_tasks(pid: str) -> None:
+    print([p.name for p in (Path("/proc") / pid / "task").iterdir()])
 "#;
 
 #[test]
@@ -1719,6 +1765,12 @@ fn directory_listings_reaching_an_output_are_reported() {
                     68,
                     "globbed_path",
                     "globbed_path:68->pathlib.Path.write_text"
+                ),
+                d(
+                    "pkg/listing.py",
+                    101,
+                    "filtered_listing",
+                    "filtered_listing:101->builtins.print"
                 ),
             ],
             "{version}"

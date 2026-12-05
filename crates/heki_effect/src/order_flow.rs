@@ -310,6 +310,10 @@ pub enum OrderEnd {
     /// `attrs` names (`obj.attr = value`), or put in order into the container the attribute
     /// holds (`obj.attr.append(value)`, `obj.attr[key] = value`).
     Stored { span: Span, attrs: Vec<AttrRef> },
+    /// The output call at `span` writes one element at a time as a progress line: the loop
+    /// also works on the element (`print(f"removing {path}")` before `path.unlink()`). Not
+    /// reported for an order taken in the same function, nor for a directory listing.
+    Progress { span: Span, symbol: String },
 }
 
 /// Where a set's order a value has was taken: in `function`, at `take`, reached from the
@@ -717,7 +721,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     InstKind::Call { dst, .. } | InstKind::MethodCall { dst, .. }
                         if self
                             .external_callee(at)
-                            .is_some_and(|s| self.lists_directory(s)) =>
+                            .is_some_and(|s| self.lists_directory(s))
+                            && !self.lists_procfs(&inst.kind) =>
                     {
                         out.push((
                             OrderSource::Take(take(TakeKind::Listed)),
@@ -744,6 +749,151 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 }
             }
         }
+    }
+
+    /// Whether a listing call lists `/proc` or a directory below it (`os.listdir("/proc")`,
+    /// `Path("/proc").iterdir()`): procfs lists its entries (process ids) in a fixed order, not
+    /// in the order a file system keeps.
+    fn lists_procfs(&self, kind: &InstKind) -> bool {
+        match kind {
+            InstKind::Call { args, .. } => args.first().is_some_and(|a| self.procfs_path(*a)),
+            // `os.listdir("/proc")` calls a method of the module, `Path("/proc").iterdir()`
+            // one of the path.
+            InstKind::MethodCall { recv, args, .. } => {
+                self.procfs_path(*recv) || args.first().is_some_and(|a| self.procfs_path(*a))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `v` is the text `/proc` or a path below it, or a path made of one
+    /// (`Path("/proc")`, `Path("/proc") / pid`, `os.path.join("/proc", pid)`).
+    fn procfs_path(&self, v: VarId) -> bool {
+        let root = self.shape.copy_root(v);
+        if (self.shape.str_const(root)).is_some_and(|t| t == "/proc" || t.starts_with("/proc/")) {
+            return true;
+        }
+        match self.shape.inst(root).map(|i| &i.kind) {
+            Some(InstKind::Call { args, .. } | InstKind::MethodCall { args, .. }) => {
+                args.first().is_some_and(|a| self.procfs_path(*a))
+            }
+            Some(InstKind::BinOp {
+                op: BinOpKind::Div,
+                lhs,
+                ..
+            }) => self.procfs_path(*lhs),
+            _ => false,
+        }
+    }
+
+    /// Whether the output at `at` writing `v`, one element at a time, is a progress line: `v`
+    /// is made of a loop's element (`print(f"removing {path}")`) and the loop also hands that
+    /// element to a call working on it (`path.unlink()`, `convert(path)`), a call that is not
+    /// an output, not a builtin but `open`, whose result is neither part of what is written
+    /// nor only tested (`if path.is_file():` filters). A loop that only filters and prints is a
+    /// listing, not a progress line.
+    fn progress_line(&self, v: VarId, at: (BlockId, usize)) -> bool {
+        // What the written value is made of, a few steps back.
+        let mut made_of: Vec<VarId> = vec![v];
+        let mut i = 0;
+        while i < made_of.len() && made_of.len() < 24 {
+            let x = made_of[i];
+            i += 1;
+            let parts: Vec<VarId> = match self.shape.inst(x).map(|i| &i.kind) {
+                Some(InstKind::Copy { src, .. }) => vec![*src],
+                Some(InstKind::Format { value, .. } | InstKind::Convert { value, .. }) => vec![*value],
+                Some(InstKind::BuildString { parts, .. }) => parts.clone(),
+                Some(InstKind::BinOp { lhs, rhs, .. }) => vec![*lhs, *rhs],
+                Some(InstKind::AttrLoad { obj, .. }) => vec![*obj],
+                Some(InstKind::SubscriptLoad { obj, .. }) => vec![*obj],
+                Some(InstKind::MethodCall { recv, args, .. }) => {
+                    std::iter::once(*recv).chain(args.iter().copied()).collect()
+                }
+                Some(InstKind::Call { args, .. }) => args.clone(),
+                _ => Vec::new(),
+            };
+            for part in parts {
+                if !made_of.contains(&part) {
+                    made_of.push(part);
+                }
+            }
+        }
+        let roots: Vec<VarId> = made_of.iter().map(|x| self.shape.copy_root(*x)).collect();
+        let mut elements = (roots.iter()).filter(|x| {
+            matches!(self.shape.inst(**x).map(|i| &i.kind), Some(InstKind::IterNext { .. }))
+        });
+        elements.any(|&e| {
+            // The element and what is read from it (`entry.path`), by their copy roots.
+            let mut held = vec![e];
+            for bb in &self.f.blocks {
+                for inst in &bb.insts {
+                    if let InstKind::AttrLoad { dst, obj, .. } = &inst.kind
+                        && self.shape.copy_root(*obj) == e
+                    {
+                        held.push(*dst);
+                    }
+                }
+            }
+            (self.f.blocks.iter()).any(|bb| {
+                (0..bb.insts.len())
+                    .any(|i| (bb.id, i) != at && self.works_on((bb.id, i), &held, &roots))
+            })
+        })
+    }
+
+    /// Whether the call at `at` works on one of `held` ([`Self::progress_line`]).
+    fn works_on(&self, at: (BlockId, usize), held: &[VarId], written: &[VarId]) -> bool {
+        let on = |x: &VarId| held.contains(&self.shape.copy_root(*x));
+        let (dst, method, operands) = match &self.inst_at(at).kind {
+            InstKind::Call { dst, args, .. } => (*dst, None, args.iter().any(on)),
+            InstKind::MethodCall {
+                dst,
+                recv,
+                method,
+                args,
+                ..
+            } => (*dst, Some(method.as_str()), on(recv) || args.iter().any(on)),
+            _ => return false,
+        };
+        if !operands || written.contains(&self.shape.copy_root(dst)) {
+            return false;
+        }
+        if method.is_some_and(|m| KEEPING_METHODS.contains(&m)) {
+            return false;
+        }
+        if let Some(Callee::External(symbol)) = self.callees.get(&at) {
+            let builtin = symbol.starts_with("builtins.") && symbol != "builtins.open";
+            let output = appends(symbol)
+                || symbol.starts_with("logging.")
+                || symbol.starts_with("warnings.")
+                || (self.cx.catalog(symbol)).is_some_and(|e| e.writes_in_order.is_some());
+            if builtin || output {
+                return false;
+            }
+        }
+        // A result only tested filters the loop (`if path.is_file():`, also as an operand of
+        // `and` / `or` or under `not`).
+        !self.only_tested(dst, 3)
+    }
+
+    /// Whether `v` is only tested: every reader branches on it, negates it, or joins it into a
+    /// value (`a and b`) only tested in turn, `depth` joins deep.
+    fn only_tested(&self, v: VarId, depth: u8) -> bool {
+        let readers = self.shape.readers(v);
+        !readers.is_empty()
+            && readers.iter().all(|u| match *u {
+                Use::Terminator(b) => matches!(
+                    self.f.block(b).terminator,
+                    Terminator::Branch { cond, .. } if cond == v
+                ),
+                Use::Inst(b, i) => match &self.f.block(b).insts[i as usize].kind {
+                    InstKind::UnaryOp { dst, .. } => depth > 0 && self.only_tested(*dst, depth - 1),
+                    _ => false,
+                },
+                Use::Phi(b, i) => {
+                    depth > 0 && self.only_tested(self.f.block(b).phis[i as usize].dst, depth - 1)
+                }
+            })
     }
 
     /// Whether the catalog call `symbol` lists a directory (`path_access` with the `list`
@@ -1506,7 +1656,12 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         Kind::Picked => appends(symbol) || !is_builtin_exception(symbol),
                         Kind::Element => appends(symbol),
                     };
-                    if reaches {
+                    if reaches && kind == Kind::Element && self.progress_line(v, at) {
+                        out.push(Step::End(OrderEnd::Progress {
+                            span,
+                            symbol: symbol.to_owned(),
+                        }));
+                    } else if reaches {
                         out.push(Step::End(output));
                     }
                     // A serializer's text keeps the order too (`json.dumps`).
@@ -1876,12 +2031,14 @@ impl<'i> Resolver<'i> {
     ) -> Option<SharedChain> {
         match end {
             OrderEnd::Return | OrderEnd::Stored { .. } => None,
-            OrderEnd::Output { span, symbol } => Some(vec![Arc::new(CallHop {
-                caller: function.clone(),
-                callee: symbol.clone(),
-                span: *span,
-                path: path.to_path_buf(),
-            })]),
+            OrderEnd::Output { span, symbol } | OrderEnd::Progress { span, symbol } => {
+                Some(vec![Arc::new(CallHop {
+                    caller: function.clone(),
+                    callee: symbol.clone(),
+                    span: *span,
+                    path: path.to_path_buf(),
+                })])
+            }
             OrderEnd::Arg {
                 site,
                 callee,
