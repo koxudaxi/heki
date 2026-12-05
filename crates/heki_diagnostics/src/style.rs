@@ -105,11 +105,6 @@ impl Stylesheet {
         paint(self.rule_code, text)
     }
 
-    /// `text` in the style of a report's severity: a count of errors or of warnings.
-    pub fn severe<T: fmt::Display>(&self, severity: Severity, text: T) -> impl fmt::Display {
-        paint(self.severity(severity), text)
-    }
-
     /// `text` as what to do next, in the style of a report's `help`: a command to run.
     pub fn command<T: fmt::Display>(&self, text: T) -> impl fmt::Display {
         paint(self.help, text)
