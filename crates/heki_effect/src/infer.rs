@@ -1103,7 +1103,8 @@ impl SelfAttrs<'_, '_> {
                 | InstKind::Copy { .. }
                 | InstKind::LoadGlobal { .. }
                 | InstKind::LoadName { .. }
-                | InstKind::LoadDeref { .. } => {}
+                | InstKind::LoadDeref { .. }
+                | InstKind::LoadCell { .. } => {}
                 InstKind::Compare {
                     op: CompareOpKind::Is | CompareOpKind::IsNot,
                     ..
@@ -1216,7 +1217,7 @@ fn through(
 
 /// The variables binding each closure cell of `f`, by the cell's name. A cell holds every value
 /// the function binds to it: its parameter's, and those of the instructions naming it (an
-/// unassigned read, `LoadName`, binds none). A read of the cell in a nested scope is a phi of
+/// unassigned read, `LoadName`, and a read of the cell, `LoadCell`, bind none). A read of the cell in a nested scope is a phi of
 /// them all.
 pub(crate) fn cell_bindings(f: &IrFunction) -> FxHashMap<&str, Vec<VarId>> {
     let mut cell_vars: FxHashMap<&str, Vec<VarId>> = f
@@ -1234,7 +1235,10 @@ pub(crate) fn cell_bindings(f: &IrFunction) -> FxHashMap<&str, Vec<VarId>> {
     }
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
         if let Some(d) = inst.kind.dst()
-            && !matches!(inst.kind, InstKind::LoadName { .. })
+            && !matches!(
+                inst.kind,
+                InstKind::LoadName { .. } | InstKind::LoadCell { .. }
+            )
             && let Some(vars) = f.var_name(d).and_then(|n| cell_vars.get_mut(n))
         {
             vars.push(d);
@@ -1407,17 +1411,23 @@ impl<'a> TypeCtx<'a> {
     pub fn captured(&self, f: &IrFunction, name: &str) -> Option<Captured> {
         let (owner, cell) = self.nesting().visible.get(&f.id)?.get(name)?;
         let g = self.ir().function(*owner);
-        let class = match self.infer_types(g).cell_fact(cell) {
+        Some((
+            format!("{}.{}", self.module_name(), resolver::func_qualname(g)),
+            self.bound_class(g, cell),
+        ))
+    }
+
+    /// The class of the instance every value `g` binds to its cell `cell` is, when that is one
+    /// class. The values nested scopes store there are not among them: a read of the cell in
+    /// `g` (`LoadCell`) holds them too.
+    pub fn bound_class(&self, g: &IrFunction, cell: &str) -> Option<String> {
+        match self.infer_types(g).cell_fact(cell) {
             Fact::Known(t) => match t.val() {
                 Some(Val::Inst(c, _)) => Some(c),
                 _ => None,
             },
             Fact::Unset | Fact::Unknown => None,
-        };
-        Some((
-            format!("{}.{}", self.module_name(), resolver::func_qualname(g)),
-            class,
-        ))
+        }
     }
 
     /// The items iterating a value of type `ty` yields: the arguments of a known container, or
@@ -2948,6 +2958,18 @@ impl<'e, 'a> Engine<'e, 'a> {
                 let outside = self.cells.get(name).cloned().unwrap_or(Fact::Unknown);
                 return outside
                     .join(&self.own_stores.joined(name), self.cx)
+                    .as_step();
+            }
+            // The cell holds what the function binds to it and what the scopes nested in it
+            // store there. Only the stores of the comprehension and generator expression scopes
+            // it creates are known here ([`Nesting::stored_by_children`]).
+            InstKind::LoadCell { name, .. } => {
+                if !(cx.nesting().stored_by_children).contains(&(self.f.id, name.clone())) {
+                    return Fact::Unknown.as_step();
+                }
+                let stored = self.child_stored.borrow().get(name).cloned();
+                return (self.own_cell(name))
+                    .join(&stored.unwrap_or(Fact::Unset), cx)
                     .as_step();
             }
             InstKind::Import { .. } => cx.import_type(inst.span),

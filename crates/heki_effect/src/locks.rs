@@ -624,8 +624,8 @@ pub fn rebound_name<'i>(
                 None => own_cell(name),
             }
         }
-        // Reading a captured variable binds nothing.
-        InstKind::LoadDeref { .. } => None,
+        // Reading a captured variable, or the cell of one of the function's own, binds nothing.
+        InstKind::LoadDeref { .. } | InstKind::LoadCell { .. } => None,
         _ => own_cell(f.var_name(kind.dst()?)?),
     }
 }
@@ -748,6 +748,7 @@ pub fn lock_class<'i>(
         Some(Val::Inst(c, _)) => c.clone(),
         _ => match def(through_copies(def, var)).map(|i| &i.kind) {
             Some(InstKind::LoadDeref { name, .. }) => tcx.captured(f, name)?.1?,
+            Some(InstKind::LoadCell { name, .. }) => tcx.bound_class(f, name)?,
             _ => return None,
         },
     };

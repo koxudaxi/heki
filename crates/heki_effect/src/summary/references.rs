@@ -248,7 +248,8 @@ impl<'a> HandedValues<'a> {
                 match &inst.kind {
                     InstKind::LoadGlobal { dst, .. }
                     | InstKind::LoadName { dst, .. }
-                    | InstKind::LoadDeref { dst, .. } => {
+                    | InstKind::LoadDeref { dst, .. }
+                    | InstKind::LoadCell { dst, .. } => {
                         flow.loads.push((at, *dst, span, false));
                         if binds_names {
                             flow.plain.insert(*dst);

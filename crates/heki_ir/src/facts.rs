@@ -1415,6 +1415,7 @@ impl<'a> FnIndex<'a> {
             | InstKind::Const { .. }
             | InstKind::LoadGlobal { .. }
             | InstKind::LoadDeref { .. }
+            | InstKind::LoadCell { .. }
             | InstKind::LoadName { .. }
             | InstKind::CatchException { .. }
             | InstKind::Import { .. } => {}
@@ -2969,6 +2970,7 @@ impl<'a> FnIndex<'a> {
                     }
                     InstKind::LoadGlobal { .. }
                     | InstKind::LoadDeref { .. }
+                    | InstKind::LoadCell { .. }
                     | InstKind::LoadName { .. }
                     | InstKind::Const { .. } => (true, false),
                     _ => (false, false),

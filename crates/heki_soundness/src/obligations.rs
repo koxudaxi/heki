@@ -480,7 +480,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                     Some(
                         InstKind::LoadName { .. }
                         | InstKind::LoadGlobal { .. }
-                        | InstKind::LoadDeref { .. },
+                        | InstKind::LoadDeref { .. }
+                        | InstKind::LoadCell { .. },
                     )
                     | None => return false,
                     Some(InstKind::Copy { src, .. }) => stack.push(*src),

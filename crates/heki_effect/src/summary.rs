@@ -4393,6 +4393,7 @@ impl<'a> Extractor<'a> {
             | InstKind::DictLiteral { .. }
             | InstKind::LoadGlobal { .. }
             | InstKind::LoadDeref { .. }
+            | InstKind::LoadCell { .. }
             | InstKind::LoadName { .. }
             | InstKind::StoreGlobal { .. }
             | InstKind::StoreDeref { .. }

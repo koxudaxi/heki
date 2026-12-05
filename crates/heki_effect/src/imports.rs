@@ -937,6 +937,7 @@ fn may_run_code(ir: &ModuleIr, kind: &InstKind) -> bool {
         | InstKind::Copy { .. }
         | InstKind::LoadGlobal { .. }
         | InstKind::LoadDeref { .. }
+        | InstKind::LoadCell { .. }
         | InstKind::LoadName { .. }
         | InstKind::StoreGlobal { .. }
         | InstKind::StoreDeref { .. }

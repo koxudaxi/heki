@@ -304,7 +304,8 @@ fn class_body_names(
                 }
                 InstKind::LoadGlobal { .. }
                 | InstKind::LoadName { .. }
-                | InstKind::LoadDeref { .. } => {
+                | InstKind::LoadDeref { .. }
+                | InstKind::LoadCell { .. } => {
                     continue;
                 }
                 InstKind::Copy { src, .. } => Binding::Copy(*src),

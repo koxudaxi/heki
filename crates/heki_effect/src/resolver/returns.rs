@@ -908,6 +908,7 @@ fn may_be_named(decls: &ModuleDecls, shape: &FnShape<'_>, v: VarId) -> bool {
         Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => named(name),
         Some(
             InstKind::LoadDeref { .. }
+            | InstKind::LoadCell { .. }
             | InstKind::MakeClosure {
                 func_id: Some(_), ..
             },

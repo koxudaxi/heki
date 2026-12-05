@@ -405,6 +405,38 @@ fn eff109_reports_direct_retakes_recursion_and_closures() {
     );
 }
 
+/// A lock a nested function may rebind (`nonlocal lock`) is read from its cell, which binds
+/// nothing: taking it again inside its own `with` block is still reported.
+const CELL: &str = r#"import threading
+
+
+def outer() -> None:
+    lock = threading.Lock()
+
+    def reset() -> None:
+        nonlocal lock
+        lock = threading.Lock()
+
+    with lock:
+        lock.acquire()
+    reset()
+"#;
+
+#[test]
+fn eff109_reports_a_lock_read_from_its_cell() {
+    let p = Project::new("eff109_cell");
+    p.write("cell.py", CELL);
+    let found = found(&diagnostics(&p, SELECT));
+    assert!(
+        found
+            .iter()
+            .any(|(path, line, qualname, _)| path == "cell.py"
+                && *line == 12
+                && qualname == "outer"),
+        "{found:?}"
+    );
+}
+
 /// `Lock.acquire(blocking=True, timeout=-1)` waits without limit when `blocking` is true and
 /// `timeout` is -1, each positional, keyword or defaulted; `blocking=False`, a timeout of zero
 /// or more and an argument that is not a literal can return, so they are not reported.

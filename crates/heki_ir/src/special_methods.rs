@@ -327,6 +327,7 @@ impl IrFunction {
             InstKind::Const { .. }
             | InstKind::LoadGlobal { .. }
             | InstKind::LoadDeref { .. }
+            | InstKind::LoadCell { .. }
             | InstKind::LoadName { .. }
             | InstKind::StoreGlobal { .. }
             | InstKind::StoreDeref { .. }

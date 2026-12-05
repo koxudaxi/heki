@@ -483,6 +483,13 @@ impl<'a> ModuleLowerer<'a> {
         for nl in &scope_info.nonlocals {
             scope_info.locals.remove(nl);
         }
+        if !spec.is_module_body && !spec.is_class_body {
+            let comprehension_scopes = !self.profile.pep709_inlined_comprehensions;
+            scope_info.rebound_by_nested = nested_scope_stores(&spec.body, comprehension_scopes)
+                .into_iter()
+                .filter(|name| scope_info.locals.contains(name))
+                .collect();
+        }
         if spec.is_class_body
             && let Some(class) = &spec.private_class
         {
@@ -698,6 +705,9 @@ struct ScopeBindings {
     nonlocals: FxHashSet<String>,
     /// Names bound by `:=`, which a comprehension's own scope does not keep.
     assignment_expression_targets: FxHashSet<String>,
+    /// The function's variables that a scope nested in it may rebind: reads of them load the
+    /// cell ([`InstKind::LoadCell`]).
+    rebound_by_nested: FxHashSet<String>,
     has_yield: bool,
     /// Annotations are evaluated where they stand (before 3.14, without
     /// `from __future__ import annotations`): an assignment expression in one binds its name
@@ -1245,6 +1255,9 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         if self.scope.nonlocals.contains(raw_name) {
             return self.load_deref(raw_name, span);
         }
+        if self.scope.rebound_by_nested.contains(raw_name) {
+            return self.load_cell(raw_name, span);
+        }
         if self.is_true_local(raw_name) {
             // A module-level read of a lazily imported name (PEP 810) may import the module
             // there, and raise: it loads the global.
@@ -1273,6 +1286,19 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     /// a name the comprehension does not bind is an enclosing function's or a global.
     fn in_class_comprehension(&self) -> bool {
         self.is_class_body && !self.comp_target_renames.is_empty()
+    }
+
+    /// A read of the function's own variable `name` that a nested scope may rebind.
+    fn load_cell(&mut self, name: &str, span: Span) -> VarId {
+        let dst = self.fresh_var(Some(name.to_string()));
+        self.emit(
+            InstKind::LoadCell {
+                dst,
+                name: name.to_string(),
+            },
+            span,
+        );
+        dst
     }
 
     /// A read of `name` from an enclosing function scope.
@@ -5633,6 +5659,69 @@ fn collect_expr_bindings(expr: &Expr, out: &mut ScopeBindings) {
     }
 }
 
+/// The names the scopes nested in a function body may store in the function's variables:
+/// every name declared `nonlocal` in it, and the targets of the assignment expressions of its
+/// generator expressions (and of its comprehensions where they are scopes of their own,
+/// `comprehension_scopes`), which bind the enclosing function's name (PEP 572). The caller keeps
+/// the function's locals among them. The set may be larger than what CPython stores there (a
+/// scope in between binding the name again), which makes reads of the name less sure, never
+/// wrong.
+fn nested_scope_stores(body: &FunctionBody<'_>, comprehension_scopes: bool) -> FxHashSet<String> {
+    use heki_ast::raw_ast::visitor::{self, Visitor};
+
+    struct Targets<'o>(&'o mut FxHashSet<String>);
+
+    impl<'e> Visitor<'e> for Targets<'_> {
+        fn visit_expr(&mut self, expr: &'e Expr) {
+            if let Expr::Named(n) = expr {
+                collect_target_names(&n.target, self.0);
+            }
+            visitor::walk_expr(self, expr);
+        }
+    }
+
+    struct Stores {
+        out: FxHashSet<String>,
+        comprehension_scopes: bool,
+    }
+
+    impl<'e> Visitor<'e> for Stores {
+        fn visit_stmt(&mut self, stmt: &'e Stmt) {
+            if let Stmt::Nonlocal(nl) = stmt {
+                self.out.extend(nl.names.iter().map(|n| n.to_string()));
+            }
+            visitor::walk_stmt(self, stmt);
+        }
+
+        fn visit_expr(&mut self, expr: &'e Expr) {
+            match expr {
+                Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_)
+                    if !self.comprehension_scopes =>
+                {
+                    visitor::walk_expr(self, expr);
+                }
+                Expr::Generator(_) | Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) => {
+                    Targets(&mut self.out).visit_expr(expr);
+                }
+                _ => visitor::walk_expr(self, expr),
+            }
+        }
+    }
+
+    let mut stores = Stores {
+        out: FxHashSet::default(),
+        comprehension_scopes,
+    };
+    match body {
+        FunctionBody::Suite(stmts) => stores.visit_body(stmts),
+        FunctionBody::Expr(expr) => stores.visit_expr(expr),
+        // An assignment expression never rebinds an iteration variable (a syntax error), and
+        // the other names they bind are the enclosing function's.
+        FunctionBody::GenExpr(_) | FunctionBody::Comp { .. } => {}
+    }
+    stores.out
+}
+
 /// The bindings of a list, set, or dict comprehension lowered into this scope: everything but
 /// its iteration variables (isolated per PEP 709, a scope of their own before 3.12).
 fn collect_inlined_comprehension(
@@ -5878,6 +5967,7 @@ fn rewrite_inst_vars(kind: &mut InstKind, resolve: impl Fn(VarId) -> VarId) {
         InstKind::Const { .. }
         | InstKind::LoadGlobal { .. }
         | InstKind::LoadDeref { .. }
+        | InstKind::LoadCell { .. }
         | InstKind::LoadName { .. }
         | InstKind::Delete { var: None, .. }
         | InstKind::Yield { value: None, .. }

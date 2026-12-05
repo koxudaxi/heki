@@ -11367,7 +11367,7 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
         // A load names the variable it defines after the name it reads.
         let binds = !matches!(
             inst.kind,
-            InstKind::LoadGlobal { .. } | InstKind::LoadDeref { .. }
+            InstKind::LoadGlobal { .. } | InstKind::LoadDeref { .. } | InstKind::LoadCell { .. }
         );
         if binds && !matches!(inst.kind, InstKind::LoadName { .. }) {
             bound.insert(name.to_owned());
@@ -16497,6 +16497,7 @@ impl<'a> TypeCtx<'a> {
                 // A load names its variable after what it reads: no binding.
                 InstKind::LoadGlobal { .. }
                 | InstKind::LoadDeref { .. }
+                | InstKind::LoadCell { .. }
                 | InstKind::LoadName { .. } => continue,
                 InstKind::StoreDeref { name, .. } => name.as_str(),
                 kind => match kind.dst().and_then(|dst| f.var_name(dst)) {
