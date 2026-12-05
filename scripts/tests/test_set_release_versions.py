@@ -66,10 +66,23 @@ def test_every_version_a_build_reads_is_written(checkout: Path, capsys) -> None:
         name: text for name, text in before.items() if name.startswith("crates/")
     }
     written = (
-        "Cargo.toml, pyproject.toml, Cargo.lock, uv.lock, README.md, adoption.md, index.md, "
+        "Cargo.toml, pyproject.toml, Cargo.lock, uv.lock, README.md, index.md, adoption.md, "
         "coding-agents.md"
     )
     assert capsys.readouterr().out == f"9.8.7: wrote {written}.\n"
+
+
+def test_every_page_with_a_precommit_example_of_heki_is_listed() -> None:
+    """A page that shows heki's hook (`docs/index.md` is made from `README.md`) has its ``rev:``
+    moved by the release, so a page the list misses keeps the old tag after the release."""
+    docs = sorted((ROOT / "docs").rglob("*.md"))
+    pages = ["README.md", *(str(page.relative_to(ROOT)) for page in docs)]
+    shown = {
+        page
+        for page in pages
+        if release.PRECOMMIT_REV.search((ROOT / page).read_text(encoding="utf-8"))
+    }
+    assert shown == set(release.PRECOMMIT_DOCS)
 
 
 def test_the_precommit_examples_pin_the_release_tag(checkout: Path) -> None:

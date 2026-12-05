@@ -17,8 +17,9 @@ CHANGELOG a binary embeds (`heki version --changelog`) has the section `main` ge
   with ``--locked`` accepts the lock file;
 - `uv.lock`: the version of the project itself, so that ``uv run`` under ``UV_LOCKED=1`` accepts
   the lock file;
-- `README.md` and `docs/adoption.md`: the ``rev:`` of each pre-commit example of heki's hook
-  repositories becomes the release tag, and in `README.md`, `docs/index.md`, and
+- `README.md`, `docs/index.md` (made from it), and `docs/adoption.md`: the ``rev:`` of each
+  pre-commit example of heki's hook repositories becomes the release tag, and in `README.md`,
+  `docs/index.md`, and
   `docs/adoption.md` each ``heki==VERSION`` of a command (`uvx heki==0.6.0 check`) becomes the
   version (`build_docs.py --check` fails when one differs from the workspace version, or when
   another page pins ``heki==``);
@@ -65,7 +66,7 @@ RELEASED_HEADING = re.compile(
 UNRELEASED_SECTION = re.compile(r"^## \[Unreleased\]", re.MULTILINE | re.IGNORECASE)
 LINK_DEFINITION = re.compile(r"^\[(?P<label>[^\]]+)\]: (?P<url>\S+)$", re.MULTILINE)
 
-PRECOMMIT_DOCS = ("README.md", "docs/adoption.md")
+PRECOMMIT_DOCS = ("README.md", "docs/index.md", "docs/adoption.md")
 """The pages whose pre-commit examples pin the hook repository's release tag."""
 PRECOMMIT_REV = re.compile(
     r"^ *- repo: https://github\.com/koxudaxi/heki(-pre-commit)?\n +rev: v(?P<value>\S+)$",
