@@ -17,7 +17,7 @@ pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions, Only};
 pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
-use loading::LoadReads;
+use loading::{AnnotationLoads, LoadReads};
 
 use crate::resolver::{FromImport, ProjectDecls, resolve_relative_module};
 use crate::{CallSite, FileSummary, ModuleInput, is_stub, scc};
@@ -423,7 +423,7 @@ struct Placements<'m> {
 }
 
 impl<'m> Placements<'m> {
-    fn of(ir: &'m ModuleIr) -> Self {
+    fn of(ir: &'m ModuleIr, annotations: &'m AnnotationLoads) -> Self {
         let runners: Vec<&IrFunction> =
             (ir.functions.iter()).filter(|f| !f.is_class_body).collect();
         let mut out = Self {
@@ -437,7 +437,7 @@ impl<'m> Placements<'m> {
                 .any(|i| matches!(i.kind, InstKind::Import { is_lazy: true, .. })),
         };
         for (runner, f) in runners.iter().enumerate() {
-            out.place(ir, runner, f);
+            out.place(ir, annotations, runner, f);
         }
         if !out.lazy_reads.is_empty() {
             out.lazy_loads = lazy_loads(ir, &out.lazy_reads);
@@ -447,7 +447,13 @@ impl<'m> Placements<'m> {
     }
 
     /// The imports `f`, the function `runner`, runs in its body and its class bodies.
-    fn place(&mut self, ir: &'m ModuleIr, runner: usize, f: &'m IrFunction) {
+    fn place(
+        &mut self,
+        ir: &'m ModuleIr,
+        annotations: &'m AnnotationLoads,
+        runner: usize,
+        f: &'m IrFunction,
+    ) {
         let shape = FnShape::new(f);
         // Built for the functions holding an import only.
         let ends: OnceCell<LastBindings> = OnceCell::new();
@@ -495,7 +501,22 @@ impl<'m> Placements<'m> {
                             at: (!in_class).then_some((bb.id, index)),
                             unconditional: !in_class && always(bb.id),
                             handled: outer.max(handlers.taken_at(bb.id)),
+                            certain: true,
                         }),
+                        // A definition whose decorator or base reads its annotations reads
+                        // their names where it runs.
+                        InstKind::MakeClosure {
+                            func_id: Some(made),
+                            ..
+                        } if f.is_module_body && self.has_lazy => (self.lazy_reads).extend(
+                            annotations.read_by(*made).iter().map(|read| LazyRead {
+                                name: read.name.as_str(),
+                                at: (!in_class).then_some((bb.id, index)),
+                                unconditional: !in_class && always(bb.id),
+                                handled: outer.max(handlers.taken_at(bb.id)),
+                                certain: read.certain,
+                            }),
+                        ),
                         // A class body reading a name it binds in its own namespace before
                         // binding it reads the global when the namespace lacks it, which may
                         // be the binding of a lazy import. The value a `del` of the name
@@ -511,6 +532,7 @@ impl<'m> Placements<'m> {
                                 at: None,
                                 unconditional: false,
                                 handled: outer.max(handlers.taken_at(bb.id)),
+                                certain: true,
                             })
                         }
                         _ => {}
@@ -556,6 +578,9 @@ struct LazyRead<'m> {
     at: Option<(BlockId, usize)>,
     unconditional: bool,
     handled: Handled,
+    /// The read happens where it is: false for one a reader of annotations only may make
+    /// ([`loading::AnnotationRead::certain`]), which may load the import there.
+    certain: bool,
 }
 
 /// What the module body's reads load of one lazy import. An entry without `read` comes from a
@@ -602,8 +627,8 @@ fn lazy_loads(ir: &ModuleIr, reads: &[LazyRead<'_>]) -> FxHashMap<Span, LazyLoad
                 let only = reached.len() == 1;
                 for import in reached.into_iter().filter_map(|b| name.import(b)) {
                     let load = out.entry(import).or_default();
-                    load.read = true;
-                    load.unconditional |= only && read.unconditional;
+                    load.read |= read.certain;
+                    load.unconditional |= only && read.unconditional && read.certain;
                     load.handled = load.handled.min(read.handled);
                 }
             }
@@ -805,6 +830,7 @@ fn handles(f: &IrFunction, from: BlockId, to: BlockId) -> bool {
 /// `None` for a typing stub, whose imports never run.
 pub(crate) fn module_imports(
     input: &ModuleInput<'_>,
+    cx: &crate::resolver::TypeCtx<'_>,
     mut by_name: Vec<ImportSite>,
     calls: &[CallSite],
     loads_dynamically: bool,
@@ -812,12 +838,13 @@ pub(crate) fn module_imports(
     if is_stub(&input.path) {
         return None;
     }
-    let placements = Placements::of(input.ir);
+    let annotations = AnnotationLoads::of(cx);
+    let placements = Placements::of(input.ir, &annotations);
     let statements = (input.semantic.imports.iter())
         .map(|imp| (imp.span, Statement::Import(imp)))
         .chain((input.semantic.star_imports.iter()).map(|star| (star.span, Statement::Star(star))));
     let reads = OnceCell::new();
-    let reads = || reads.get_or_init(|| LoadReads::of(input, calls));
+    let reads = || reads.get_or_init(|| LoadReads::of(input, calls, &annotations));
     let placed: Vec<(Statement<'_>, ImportSite)> = statements
         .filter_map(|(span, statement)| {
             let at = placements.placed.get(&span)?;

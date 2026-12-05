@@ -423,7 +423,8 @@ cycle-edges = ["body", "lazy"]   # also the lazy imports the module body does no
   module body runs, on any branch or inside `try`. A constant by-name import there
   (`importlib.import_module("pkg.db")`) counts, and so does a lazy import (`lazy import`, or a
   name a literal `__lazy_modules__` lists) whose name the module body or a class body it runs
-  reads.
+  reads, also in an annotation a decorator or base class reads as it defines the class or
+  function (`@dataclass`, `NamedTuple`, `TypedDict`).
 - `"lazy"`: a lazy import whose name no code that runs while its module loads reads (the module
   body, the class bodies it runs, the functions it calls); it runs at its first use.
 - `"function"`: an import inside a function, which runs when the function does.

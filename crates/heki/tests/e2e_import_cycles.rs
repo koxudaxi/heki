@@ -1032,6 +1032,44 @@ fn the_import_on_every_cycle_of_a_group_is_named() {
     assert!(reports(&p, &["--target-version", "py315"]).is_empty());
 }
 
+/// An import that a data class field annotation reads runs while the module loads even when it
+/// is lazy: `@dataclass` reads the annotation as it creates the class. Made lazy, it would still
+/// close the cycle, so the help does not offer it, and the lazy import keeps the cycle.
+#[test]
+fn an_import_a_dataclass_field_reads_is_not_offered_lazy() {
+    let model = "@dataclass\nclass A:\n    other: b.B\n";
+    let p = project(
+        "import_cycles_annotation_reader",
+        &[
+            ("pkg/__init__.py", ""),
+            (
+                "pkg/a.py",
+                &format!("from dataclasses import dataclass\nfrom pkg import b\n\n\n{model}"),
+            ),
+            (
+                "pkg/b.py",
+                "from pkg import a\n\nNAME = a.__name__\n\n\nclass B:\n    pass\n",
+            ),
+        ],
+    );
+    let py315 = ["--target-version", "py315"];
+    assert_eq!(
+        the_help(&p, &py315),
+        "break the cycle at one of its imports: move what the modules share into a module none of \
+         them imports, or import the name only where it is used"
+    );
+    p.write(
+        "pkg/a.py",
+        &format!("from dataclasses import dataclass\nlazy from pkg import b\n\n\n{model}"),
+    );
+    assert_eq!(reports(&p, &py315), ["pkg/b.py:1 <module> [pkg.a, pkg.b]"]);
+    p.write(
+        "pkg/a.py",
+        "from dataclasses import dataclass\nlazy from pkg import b\n\n\n@dataclass\nclass A:\n    other: object\n",
+    );
+    assert!(reports(&p, &py315).is_empty());
+}
+
 /// The import closing the reported cycle is named as this import when every cycle goes through
 /// it; one inside a `try` statement, where Python rejects `lazy`, is only to be moved.
 #[test]

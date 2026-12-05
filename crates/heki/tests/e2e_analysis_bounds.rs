@@ -9130,6 +9130,43 @@ fn import_chain(modules: usize) -> Project {
     p
 }
 
+/// A module of many data classes whose fields read lazy imports, and of many functions
+/// registered on a `singledispatch` function: each definition's annotations are read once, and
+/// the decorator `register` is looked up by name, not by a scan of the functions per definition.
+fn lazy_annotation_readers(n: usize) -> Project {
+    let p = Project::new("bounds_lazy_annotation_readers");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\nrequires-python = \">=3.15\"\n",
+    );
+    let mut lines = vec![
+        "from dataclasses import dataclass".to_owned(),
+        "from functools import singledispatch".to_owned(),
+    ];
+    lines.extend((0..20).map(|k| format!("lazy import dep{k}")));
+    lines.push("\n\n@singledispatch\ndef show(value): ...\n".to_owned());
+    for i in 0..n {
+        lines.push(format!("\n@dataclass\nclass C{i}:"));
+        lines.extend((0..20).map(|k| format!("    f{k}: dep{k}.T")));
+        lines.push(format!(
+            "\n\n@show.register\ndef _(value: dep{}.T): ...",
+            i % 20
+        ));
+    }
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+#[test]
+fn lazy_imports_many_annotation_readers_read_are_placed_in_linear_steps() {
+    let report = past_budgets(500, &[], lazy_annotation_readers, |p| {
+        imports_counted(p, "m")
+    });
+    let sites = report["modules"][0]["imports"].as_array().unwrap();
+    let timings: Vec<&Value> = sites.iter().skip(2).map(|s| &s["timing"]).collect();
+    assert_eq!(timings, vec![&json!("body"); 20]);
+}
+
 /// What a module at the head of a long chain of imports loads, and what every module of it
 /// loads from outside the project (`ImportGraph::import_time`), are walked once.
 #[test]
