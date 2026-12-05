@@ -624,8 +624,8 @@ pub fn rebound_name<'i>(
                 None => own_cell(name),
             }
         }
-        // Reading a captured variable binds nothing.
-        InstKind::LoadDeref { .. } => None,
+        // Reading a captured variable, or the cell of one of the function's own, binds nothing.
+        InstKind::LoadDeref { .. } | InstKind::LoadCell { .. } => None,
         _ => own_cell(f.var_name(kind.dst()?)?),
     }
 }

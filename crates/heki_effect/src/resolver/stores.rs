@@ -2017,7 +2017,8 @@ impl<'f> Calls<'_, 'f> {
                         Some(Ty::Ref(s)) if STORE_BUILTINS.contains(&s.as_str())
                     ),
                     InstKind::AttrLoad { attr, .. } => is_store_builtin_member(attr),
-                    InstKind::LoadDeref { .. } => true,
+                    // A cell holds what a nested scope may store there.
+                    InstKind::LoadDeref { .. } | InstKind::LoadCell { .. } => true,
                     _ => false,
                 },
                 (_, None) => false,
