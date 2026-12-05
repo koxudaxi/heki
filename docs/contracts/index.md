@@ -315,9 +315,11 @@ key then the value of a dict item. heki reads the table as it reads a constant: 
 module level, and a list or dict that no code changes through any name bound to it, in its own
 module or in another (no item added, removed or replaced, the order kept), and that no other
 module binds again or deletes. Code of a test module counts only for tests, so a test that
-changes the table leaves it read. Two changes in another module are not seen yet: an in-place
-operator on the name imported from the table's module (`ROWS += [...]`) and a call handing the
-table to a function. A row heki cannot read (a
+changes the table leaves it read. A call in the table's own module handing it to a function
+counts as a change, whatever the function does. Two changes in another module are not seen yet:
+a change in its module body of the name imported from the table's module once that body binds
+the name again (`ROWS += [...]` binds it again), and a call handing the table to a function. A
+row heki cannot read (a
 value that is no literal or name, an unpacked argument `*args` or `**kwargs`, a splat `*MORE` in
 the table, a dict item a later item of the same key replaces or one before a `**more` in the
 dict, a row of another shape) is never guessed: the entry selects the members of the other

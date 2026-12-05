@@ -2987,14 +2987,22 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let adds = *added != Added::default();
         match load.of {
             LoadOf::Name(name) => {
-                if let Some(fqn) = self.decls.fixed_import(name) {
+                // A name an import binds may give the imported object even where the module
+                // binds it again (`from lib import ITEMS`, then `ITEMS += more`, which changes
+                // the object and binds the name to the result): a change through it may change
+                // the imported global.
+                if let Some(fqn) = self.decls.imports.get(name) {
                     let fqn = self.cx.project.canonical(fqn);
                     out.foreign
                         .globals
                         .entry(fqn)
                         .or_default()
                         .changed_by(added);
-                } else if adds && self.decls.unknown_globals.contains(name) {
+                }
+                if self.decls.fixed_import(name).is_none()
+                    && adds
+                    && self.decls.unknown_globals.contains(name)
+                {
                     // An annotation types the items any change adds, as it types every store.
                     let declared = self.declared_store(name, changed_object);
                     if let Some(value) = declared.as_ref().map(Some).or(value) {

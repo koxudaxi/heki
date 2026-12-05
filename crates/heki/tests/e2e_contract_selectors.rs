@@ -1638,8 +1638,9 @@ unmatched-contract-entries = "warning"
 }
 
 /// A table another module changes in place (in its body through an import, in a function,
-/// through the module object, through an alias, by removing items) or binds again is no table
-/// heki reads, and `unmatched-contract-entries` names it. A test module's change runs only under
+/// through the module object, through an alias, by removing items, by an in-place operator on
+/// the imported name in a function that binds the name again) or binds again, or that its own
+/// module hands to a function changing it, is no table heki reads, and `unmatched-contract-entries` names it. A test module's change runs only under
 /// the test runner, and a change of another name leaves the table read.
 #[test]
 fn a_table_another_module_changes_is_no_table_heki_reads() {
@@ -1693,6 +1694,18 @@ fields = ["owner", "name"]
             "bound_again",
             "pkg/plugins.py",
             "import pkg.rows\n\npkg.rows.ROWS = []\n",
+            false,
+        ),
+        (
+            "augmented_in_a_function",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\n\ndef grow() -> None:\n    global ROWS\n    ROWS += [(\"pkg.model.Node\", \"_state\")]\n",
+            false,
+        ),
+        (
+            "handed_to_a_function_of_its_module",
+            "pkg/rows.py",
+            "ROWS = [(\"pkg.model.Field\", \"_cache\")]\n\n\ndef register(rows: list[tuple[str, str]]) -> None:\n    rows.append((\"pkg.model.Node\", \"_state\"))\n\n\nregister(ROWS)\n",
             false,
         ),
         (
