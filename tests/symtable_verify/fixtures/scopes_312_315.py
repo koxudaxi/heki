@@ -41,6 +41,27 @@ class OuterClass:
                 return 0
 
 
+
+class ClassComprehensionReads:
+    # A comprehension in a class body reads past the class: `GLOBAL_X` is the class's own
+    # outside the comprehension and the module's inside it.
+    GLOBAL_X = 1
+    own = GLOBAL_X
+    comp_reads_module = [GLOBAL_X for _ in range(2)]
+
+
+def class_comprehension_in_function(value: int, other: int) -> tuple[type, type]:
+    class Inner:
+        value = 2
+        own = value
+        reads_function = [value for _ in range(2)]
+
+    class Declares:
+        global other
+        reads_function_too = [other for _ in range(2)]
+
+    return Inner, Declares
+
 def global_mutation() -> None:
     global GLOBAL_X
     GLOBAL_X += 1
