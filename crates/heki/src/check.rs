@@ -5,13 +5,14 @@
 //! unknown rule errors.
 
 use crate::cache::{Cache, Command, Findings, Key};
+use crate::color::{print_part, stderr_styles, stdout_styles};
 use crate::failure;
 use crate::progress::{Spinner, counted};
-use crate::{AnalysisArgs, CheckArgs, ColorChoice, OutputFormat, SnapshotArgs};
+use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BaselineKey, BaselineUpgrade, BaselineVersion, CountUnit, Diagnostic, Groups, KeyCounts,
+    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, CountUnit, Diagnostic, Groups, KeyCounts,
     NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release, RunNotice, StaleEntry,
     Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts,
     fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
@@ -32,7 +33,7 @@ use heki_rules::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{IsTerminal as _, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -1866,7 +1867,12 @@ fn report(
         OutputFormat::Full | OutputFormat::Concise
     );
     let passed = diags.is_empty() && errors.is_empty() && !failed && touched.is_none();
+    let notes = stderr_styles(args.color);
     if text {
+        // The full format ends every report with a blank line, the concise one does not.
+        if !diags.is_empty() && matches!(args.output_format, OutputFormat::Concise) {
+            eprintln!();
+        }
         summary(
             &diags,
             errors.len(),
@@ -1877,6 +1883,7 @@ fn report(
             ),
             baseline_path.as_deref().map(|bp| (bp, held)),
             touched.map(Touched::file_count),
+            &notes,
         );
     }
     // Every format: a JSON array has no place for it.
@@ -1885,21 +1892,24 @@ fn report(
         for note in &analyzed.found.hook_notes {
             eprintln!("{note}");
         }
-        if passed {
-            checked_note(analyzed);
-        }
-        not_failing_hint(&diags, fail_on, baseline_path.is_some());
-        heuristic_hint(
+        let checked = passed.then(|| checked_note(analyzed));
+        let not_failing = not_failing_hint(&diags, fail_on, baseline_path.is_some())
+            .map(|note| notes.dim(note).to_string());
+        let heuristic = heki_rules::heuristic_hint(
             analyzed.heuristic_off,
             &Touched::shown(touched, &analyzed.found.withheld),
         );
         // A file given as a path selects what is shown, as `--touched` does.
-        if passed && baseline_path.is_none() && !project.env.cfg.declares_contracts() {
-            eprintln!("{}", heki_rules::RECOMMEND_HINT);
-        }
+        let next = (passed && baseline_path.is_none() && !project.env.cfg.declares_contracts())
+            .then(|| heki_rules::RECOMMEND_HINT.to_owned());
+        print_part(
+            [checked, not_failing, heuristic, next]
+                .into_iter()
+                .flatten(),
+        );
     }
     if matches!(args.output_format, OutputFormat::Full) {
-        rule_pages(&diags);
+        rule_pages(&diags, &notes);
     }
     let code = if failed || any_failing(&diags, fail_on) {
         ExitCode::from(1)
@@ -2253,6 +2263,7 @@ fn summary(
     (files, unparsed): (usize, usize),
     baseline: Option<(&Path, usize)>,
     touched: Option<usize>,
+    styles: &Stylesheet,
 ) {
     let what = if baseline.is_some() {
         "Ratchet regression(s)"
@@ -2278,12 +2289,30 @@ fn summary(
             "No reports in or through {touched} touched file(s) ({files} file(s) analyzed)."
         ),
         (0, 0, true, _) => format!("Found 0 {what} {scope}; the errors above fail the run."),
-        (found, 0, _, _) => format!("Found {found} {what} {scope}."),
         (found, errors, _, _) => {
-            format!("Found {found} {what} {scope}; {errors} file(s) could not be analyzed.")
+            let unanalyzed = match errors {
+                0 => String::new(),
+                n => format!("; {n} file(s) could not be analyzed"),
+            };
+            let line = format!(
+                "{} {}{unanalyzed}.",
+                styles.heading(format!("Found {found} {what} {scope}:")),
+                styles.severity_counts(
+                    diags
+                        .iter()
+                        .filter(|d| d.severity == Severity::Error)
+                        .count(),
+                    diags
+                        .iter()
+                        .filter(|d| d.severity == Severity::Warning)
+                        .count(),
+                )
+            );
+            eprintln!("{line}");
+            return;
         }
     };
-    eprintln!("{line}");
+    eprintln!("{}", styles.heading(line));
 }
 
 /// The note of a run over touched files without a baseline that leaves out `not_shown` reports
@@ -2297,46 +2326,50 @@ fn not_shown_note(not_shown: usize, fmt: OutputFormat) {
     }
 }
 
-/// After the summary of the full text format: where each reported rule is explained.
-pub(crate) fn rule_pages(diags: &[Diagnostic]) {
+/// After the summary of the full text format: where each reported rule is explained, one aligned
+/// row per rule: its code, its name, the `heki rule` command, and its page.
+pub(crate) fn rule_pages(diags: &[Diagnostic], styles: &Stylesheet) {
     let rules: BTreeMap<&str, &str> = diags
         .iter()
         .map(|d| (d.rule_code.as_str(), d.rule_slug.as_str()))
         .collect();
-    for (code, slug) in rules {
-        let page = heki_env::problem::rule_page(slug);
-        // A report of no rule (`invalid-syntax`, the reports on suppression comments) has no
-        // `heki rule` page: its name, if it has one besides its code, and the page only.
-        let name = if code == slug {
-            code.to_owned()
-        } else {
-            format!("{code} ({slug})")
-        };
-        if heki_rules::find_rule(code).is_some() {
-            eprintln!("{name}: `heki rule {code}`, {page}");
-        } else {
-            eprintln!("{name}: {page}");
-        }
-    }
+    let rows: Vec<Vec<(Cell, String)>> = (rules.into_iter())
+        .map(|(code, slug)| {
+            // A report of no rule (`invalid-syntax`, the reports on suppression comments) has no
+            // `heki rule` page: its name, if it has one besides its code, and the page only.
+            let name = if code == slug { "" } else { slug };
+            let command = match heki_rules::find_rule(code) {
+                Some(_) => format!("heki rule {code}"),
+                None => String::new(),
+            };
+            vec![
+                (Cell::RuleCode, code.to_owned()),
+                (Cell::Plain, name.to_owned()),
+                (Cell::Dim, command),
+                (Cell::Dim, heki_env::problem::rule_page(slug)),
+            ]
+        })
+        .collect();
+    print_part(styles.rows(&rows));
 }
 
 /// After the summary of a text format: the reports it shows that do not fail the run at `fail_on`
 /// ([`heki_rules::not_failing_note`]); `baseline` when the reports shown are Ratchet regressions.
-fn not_failing_hint(diags: &[Diagnostic], fail_on: Severity, baseline: bool) {
+fn not_failing_hint(diags: &[Diagnostic], fail_on: Severity, baseline: bool) -> Option<String> {
     let passing = diags.iter().filter(|d| !d.fails_run(fail_on)).count();
-    if fail_on == Severity::Error && passing > 0 {
+    (fail_on == Severity::Error && passing > 0).then(|| {
         let which = if baseline {
             "regression(s)"
         } else {
             "report(s) shown now"
         };
-        eprintln!("{}", heki_rules::not_failing_note(passing, which));
-    }
+        heki_rules::not_failing_note(passing, which)
+    })
 }
 
 /// After "All checks passed": what the run checked ([`heki_rules::checked_line`]), the functions
 /// of the analyzed files and the rules that ran without a contract.
-fn checked_note(analyzed: &Analyzed) {
+fn checked_note(analyzed: &Analyzed) -> String {
     let rules: Vec<&heki_rules::RuleMeta> = (heki_rules::CORE_RULES.iter())
         .filter(|r| {
             r.activation != heki_rules::Activation::Contract
@@ -2344,17 +2377,7 @@ fn checked_note(analyzed: &Analyzed) {
         })
         .collect();
     let contracts = analyzed.project.env.cfg.declares_contracts();
-    eprintln!(
-        "{}",
-        heki_rules::checked_line(analyzed.found.functions, &rules, contracts)
-    );
-}
-
-/// After the summary of a text format: what `lint.heuristic` would add ([`heki_rules::heuristic_hint`]).
-pub(crate) fn heuristic_hint(rules_off: usize, withheld: &heki_rules::FoldedCount) {
-    if let Some(note) = heki_rules::heuristic_hint(rules_off, withheld) {
-        eprintln!("{note}");
-    }
+    heki_rules::checked_line(analyzed.found.functions, &rules, contracts)
 }
 
 /// Write one line to stderr. GitHub Actions reads every line of a job's log for workflow
@@ -2381,33 +2404,6 @@ pub(crate) fn finish(format: OutputFormat, errors: &[Problem], code: ExitCode) -
     } else {
         ExitCode::from(2)
     })
-}
-
-/// The styles of what `heki check` prints to stdout, colored when Ruff colors: `--color always`
-/// and `never` decide alone. Otherwise `FORCE_COLOR` (not empty) and `CLICOLOR_FORCE` (not `0`)
-/// turn color on, then `NO_COLOR` (set to anything) and `CLICOLOR=0` turn it off, and stdout is
-/// colored when it is a terminal.
-pub(crate) fn stdout_styles(choice: ColorChoice) -> Stylesheet {
-    let var = std::env::var_os;
-    let colored = match choice {
-        ColorChoice::Always => true,
-        ColorChoice::Never => false,
-        ColorChoice::Auto => {
-            var("FORCE_COLOR").is_some_and(|v| !v.is_empty())
-                || var("CLICOLOR_FORCE").is_some_and(|v| v != "0")
-                || (var("NO_COLOR").is_none()
-                    && var("CLICOLOR").is_none_or(|v| v != "0")
-                    && std::io::stdout().is_terminal())
-        }
-    };
-    if !colored {
-        return Stylesheet::plain();
-    }
-    // A Windows console shows escape codes as text until virtual terminal processing is on. As
-    // in Ruff, a stdout that is not a console (color forced into a file or a pipe) is colored
-    // although it cannot be switched on.
-    let _ = anstyle_query::windows::enable_ansi_colors();
-    Stylesheet::styled()
 }
 
 /// `f` as `heki_diagnostics` renders it, `github` with the `fail_on` of the run.

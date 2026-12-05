@@ -8,13 +8,18 @@ use super::contracts::{Confidence, ContractAdvice, ContractKind, MAX_BLOCKS_SHOW
 use super::rules;
 use super::{ISSUES_URL, RecommendReport, TextOptions};
 use crate::Consequence;
+use heki_diagnostics::Stylesheet;
 use std::fmt::Write as _;
 
 /// The reasons an annotation removes: the parameter has none, or it says `Any` or `object`.
 const ANNOTATION_REASONS: [&str; 2] = ["unannotated-parameter", "any-value"];
 
 /// The takeaways, in the order the text prints them, unnumbered.
-pub(super) fn lines(report: &RecommendReport, text: TextOptions) -> Vec<String> {
+pub(super) fn lines(
+    report: &RecommendReport,
+    text: TextOptions,
+    styles: &Stylesheet,
+) -> Vec<String> {
     // A source root renames modules: the other counts, and the contract candidates, come from a
     // run with it.
     let (first, last) = match blind_spot(report) {
@@ -22,16 +27,16 @@ pub(super) fn lines(report: &RecommendReport, text: TextOptions) -> Vec<String> 
         b => (None, b.map(|b| b.line)),
     };
     (first.into_iter())
-        .chain(safety_win(report))
+        .chain(safety_win(report, styles))
         .chain(wall(&report.contracts, text.ask_fail))
-        .chain(types(report))
+        .chain(types(report, styles))
         .chain(last)
         .collect()
 }
 
 /// The rule the block enables with the most exact reports here, with the command showing them;
 /// without one, the exact report of a bug shown now that names the fewest other places.
-fn safety_win(report: &RecommendReport) -> Option<String> {
+fn safety_win(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
     let best = (report.rules.iter().enumerate())
         .filter(|(_, r)| r.in_block && r.exact > 0 && r.consequence == Consequence::Bug)
         .min_by_key(|(i, r)| (std::cmp::Reverse(r.exact), *i))
@@ -44,9 +49,9 @@ fn safety_win(report: &RecommendReport) -> Option<String> {
         return Some(format!(
             "Turn on {}: it finds {} bug(s) here that heki is sure of{regressions}. {} shows \
              them (Rules to turn on)",
-            rule.code,
+            styles.rule_code(&rule.code),
             rule.exact,
-            rules::check_command(&report.analyzed, &[&rule.code])
+            styles.command(rules::check_command(&report.analyzed, &[&rule.code]))
         ));
     }
     let shown = report.reports_now.easiest_exact.as_ref()?;
@@ -62,11 +67,10 @@ fn safety_win(report: &RecommendReport) -> Option<String> {
         ),
     };
     Some(format!(
-        "Fix the bug heki is sure of at {}:{}{function} ({}), {which}. {} shows it (Reports now)",
-        shown.path,
-        shown.line,
-        shown.code,
-        rules::check_command(&report.analyzed, &[])
+        "Fix the bug heki is sure of at {}{function} ({}), {which}. {} shows it (Reports now)",
+        styles.path_line(&shown.path, shown.line),
+        styles.rule_code(&shown.code),
+        styles.command(rules::check_command(&report.analyzed, &[]))
     ))
 }
 
@@ -148,14 +152,15 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
 
 /// The exact type suggestions, with the command that applies them: an edit of the code, never
 /// part of the block, so the line is the way to it.
-fn types(report: &RecommendReport) -> Option<String> {
+fn types(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
     let (exact, _) = report.suggestions.totals();
     (exact > 0).then(|| {
         let recommend = rules::analysis_command(&report.analyzed, "recommend");
+        let apply = styles.command(format!("{recommend} --focus types --diff | git apply"));
         format!(
             "Mark {exact} group(s) of parameters the code never changes as read-only \
-             (`Sequence`, `Mapping`), so that a type checker keeps them so: {recommend} --focus \
-             types --diff | git apply (Read-only parameters)"
+             (`Sequence`, `Mapping`), so that a type checker keeps them so: {apply} (Read-only \
+             parameters)"
         )
     })
 }

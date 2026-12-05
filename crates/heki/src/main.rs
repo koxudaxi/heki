@@ -10,6 +10,7 @@ macro_rules! log {
 mod baseline;
 mod cache;
 mod check;
+mod color;
 mod dump_facts;
 mod dump_recommend_facts;
 mod failure;
@@ -63,7 +64,7 @@ enum OutputFormat {
     Sarif,
 }
 
-/// `--color`: when `heki check` colors what it prints to stdout (Ruff's `--color`).
+/// `--color`: when `heki check` and `heki recommend` color their text output (Ruff's `--color`).
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ColorChoice {
     Auto,
@@ -282,9 +283,9 @@ struct CheckArgs {
         hide_default_value = true
     )]
     output_format: OutputFormat,
-    /// When to color the `full` and `concise` output and `--diff`, as Ruff does: `auto` colors
-    /// them on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color them
-    /// anywhere), `always`, or `never`.
+    /// When to color the `full` and `concise` output, its summary, and `--diff`, as Ruff does:
+    /// `auto` colors them on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or
+    /// `CLICOLOR_FORCE` color them anywhere), `always`, or `never`.
     #[arg(long, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
     color: ColorChoice,
     /// Generate or shrink-update the Ratchet baseline file, from directories: the entries of
@@ -602,6 +603,11 @@ struct RecommendArgs {
     /// method such as `__init__` is as public as its class).
     #[arg(long)]
     only_private: bool,
+    /// When to color the text report, as `heki check --color` decides it: `auto` colors it on a
+    /// terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere),
+    /// `always`, or `never`. JSON output and `--diff` are never colored.
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
+    color: ColorChoice,
     #[command(flatten)]
     analysis: AnalysisArgs,
     #[command(flatten)]

@@ -20,7 +20,7 @@ use crate::project::{Indexed, ParsedFile, parse_source};
 use crate::recommend::{MAX_LISTED, RecommendError};
 use crate::selection::RuleSelection;
 use heki_ast::{LineIndex, Span};
-use heki_diagnostics::Diagnostic;
+use heki_diagnostics::{Diagnostic, Stylesheet};
 use heki_effect::Asker;
 use heki_effect::readonly::ContainerKind;
 use heki_effect::{
@@ -2720,9 +2720,10 @@ pub(super) fn render(
     section: &Section,
     listing: Listing,
     analyzed: &super::Analyzed,
+    styles: &Stylesheet,
 ) {
     let recommend = super::analysis_command(analyzed, "recommend");
-    out.push_str("\nRead-only parameters\n");
+    let _ = writeln!(out, "\n{}", styles.heading("Read-only parameters"));
     let (exact, heuristic) = section.totals();
     let NarrowedOut {
         exact: exact_out,

@@ -9,8 +9,9 @@
 
 use crate::check::{
     add_file_reports, finish, not_written, print_diff, selection, shown_bytes, shown_dir,
-    shown_errors, shown_path, shown_text, stdout_styles,
+    shown_errors, shown_path, shown_text,
 };
+use crate::color::stdout_styles;
 use crate::progress::{Spinner, counted};
 use crate::{ColorChoice, InitArgs, OutputFormat, SkillAgent, failure, on_off, skill};
 use anyhow::Result;

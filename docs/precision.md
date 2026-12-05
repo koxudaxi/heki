@@ -27,7 +27,7 @@ async def handler(url):
 $ heki check .
 app.py:9:12: EFF101 (async-blocking-call) [error] `app.fetch` always runs the waiting call `requests.get` on the event loop (1 call down, on every path)
 ...
-Found 1 diagnostic(s) in 1 file(s).
+Found 1 diagnostic(s) in 1 file(s): 1 error(s).
 ...
 $ echo $?
 1
@@ -52,8 +52,9 @@ Not shown: 1 heuristic report(s) (EFF101 1), which may be wrong about the code. 
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [error, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
 ...
-Found 1 diagnostic(s) in 1 file(s).
-heki check does not fail on 1 report(s) shown now: warnings, and heuristic reports, which can be wrong about the code and count as warnings; `fail-on = "warning"` in the lint settings makes them fail it.
+Found 1 diagnostic(s) in 1 file(s): 1 error(s).
+
+heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. `fail-on = "warning"` in the lint settings makes them fail it.
 ...
 $ echo $?
 0

@@ -9,7 +9,7 @@ use crate::precision::{self, PublishedMeasurement};
 use crate::project::{ParsedFile, regressed};
 use crate::selection::RuleSelection;
 use crate::{Activation, CORE_RULES, Certainty, Consequence, RuleMeta};
-use heki_diagnostics::{Diagnostic, RatchetBaseline};
+use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -387,8 +387,9 @@ pub(super) fn render(
     baseline: bool,
     analyzed: &Analyzed,
     text: super::TextOptions,
+    styles: &Stylesheet,
 ) {
-    out.push_str("\nRules to turn on\n");
+    let _ = writeln!(out, "\n{}", styles.heading("Rules to turn on"));
     let regressions = if baseline { "  regressions" } else { "" };
     let _ = writeln!(
         out,
@@ -423,9 +424,9 @@ pub(super) fn render(
         let reports = r.reports.unwrap_or_default();
         let _ = writeln!(
             out,
-            "  {:<6}  {reports:>7}  {exact:>5}{regressions}  {consequence:<11}  {right:<32}  \
+            "  {}  {reports:>7}  {exact:>5}{regressions}  {consequence:<11}  {right:<32}  \
              {harm:<9}  {block}",
-            r.code
+            styles.rule_code(format_args!("{:<6}", r.code))
         );
     };
     for r in counted.iter().filter(|r| !r.experimental) {
@@ -446,13 +447,14 @@ pub(super) fn render(
         let _ = writeln!(
             out,
             "  see the {} report(s){regressions}: {}",
-            shown.reports, shown.command
+            shown.reports,
+            styles.command(&shown.command)
         );
     }
-    quiet_rules(out, rules, text.all);
+    quiet_rules(out, rules, text.all, styles);
     if text.all || text.snapshot_saved {
         for r in rules.iter().filter(|r| r.reports.is_none()) {
-            let _ = writeln!(out, "  {}: {}.", r.code, r.reason);
+            let _ = writeln!(out, "  {}: {}.", styles.rule_code(&r.code), r.reason);
         }
     }
 }
@@ -460,12 +462,14 @@ pub(super) fn render(
 /// The rules without reports here, on one line: the exact ones by code, the experimental ones
 /// apart, and the heuristic ones counted, or with `all` named. Every one is off: a rule that
 /// runs and withholds nothing is not listed.
-fn quiet_rules(out: &mut String, rules: &[RuleAdvice], all: bool) {
+fn quiet_rules(out: &mut String, rules: &[RuleAdvice], all: bool, styles: &Stylesheet) {
     let mut quiet: Vec<&RuleAdvice> = rules.iter().filter(|r| r.reports == Some(0)).collect();
     quiet.sort_unstable_by(|a, b| a.code.cmp(&b.code));
     let exact = |r: &&&RuleAdvice| r.certainty == Certainty::Exact.word();
     let codes = |rules: Vec<&&RuleAdvice>| -> String {
-        let codes: Vec<&str> = rules.iter().map(|r| r.code.as_str()).collect();
+        let codes: Vec<String> = (rules.iter())
+            .map(|r| styles.rule_code(&r.code).to_string())
+            .collect();
         codes.join(", ")
     };
     let mut parts = vec![format!("{} rule(s)", quiet.len())];
@@ -482,7 +486,8 @@ fn quiet_rules(out: &mut String, rules: &[RuleAdvice], all: bool) {
         parts.push(format!("heuristic: {}", codes(heuristic)));
     } else {
         parts.push(format!(
-            "heki recommend --all names the {} heuristic one(s)",
+            "{} names the {} heuristic one(s)",
+            styles.command("heki recommend --all"),
             heuristic.len()
         ));
     }

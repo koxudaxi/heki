@@ -612,6 +612,37 @@ A change to the IR builder, a walk, a fixpoint, or a rule's state is also run ov
 corpus of real projects before it is merged, every run under a memory cap and a timeout. No
 project may take tens of times more per byte than the rest.
 
+## Text output
+
+Everything heki prints for a person, the `full` and `concise` output of `heki check`, its
+summary on stderr, and the report of `heki recommend`, takes its styles from one stylesheet,
+`Stylesheet` in `crates/heki_diagnostics/src/style.rs`. A command holds no color of its own: it
+calls the stylesheet's parts. `crates/heki/src/color.rs` decides once per stream whether to color
+(`--color`, `NO_COLOR`, `FORCE_COLOR`, a terminal), so a pipe, a file, and every format read by
+programs (JSON, GitHub, SARIF, a `--diff` patch) hold no escape codes.
+
+| Part | Layout | Stylesheet |
+| ---- | ------ | ---------- |
+| A report | Ruff's layout, which heki keeps: `path:line:column: CODE [severity] message`, the source frame, `= help:` | `location`, `rule_code`, the severity |
+| A section | its title alone on a line after a blank line, in bold | `heading` |
+| A summary line | one line in bold, the error and warning counts in the colors of their severity | `heading`, `severity_counts` |
+| The parts of a summary | a blank line between parts, nothing for a part without a line | `print_part` (`color.rs`) |
+| Rows | aligned columns two spaces apart, the code first, no column no row fills | `rows`, `Cell` |
+| A rule code | red and bold, as in a report | `rule_code` |
+| A path, a line | the path in bold, the `:` in cyan | `path_text`, `path_line`, `location` |
+| A command to run next | the bright cyan of a report's `help` | `command` |
+| A numbered line | the number in the blue of the source frame's line numbers | `number` |
+| What a reader may skip: a note, the command and page beside a code | dimmed | `dim` |
+
+- Color adds nothing the text does not say: the uncolored text is complete, and the tests pin
+  it. One end-to-end test of each command pins its `--color always` output.
+- A new kind of part gets a style and a method in `Stylesheet`, which every command printing
+  such a part calls. A command never names a color.
+- The layout follows common practice: a blank line before the summary and a count of errors and
+  warnings in it (ESLint, Biome, rustc, Pyright), rule codes in rows as `ruff check
+  --statistics` aligns them, dimmed rule names and pages (ESLint), bold titles (rustc), and line
+  numbers in blue (Ruff, rustc).
+
 ## Documentation
 
 ```console

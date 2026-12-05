@@ -241,7 +241,7 @@ app/shared.py:4:9: OPT101 (list-quadratic-concat) [warning, heuristic] `rows = r
   |         ^
   = help: append in place with `rows.append(...)` / `rows.extend(...)` [not auto-fixable: Unique(rows): it may be shared: passed to code heki cannot see (line 5)]
 
-Found 1 diagnostic(s) in 1 file(s).
+Found 1 diagnostic(s) in 1 file(s): 1 warning(s).
 ```
 
 [Fixes and Safety](fixes.md) lists which rules are fixed, and what a fix must prove.
@@ -294,8 +294,11 @@ does, and with `/` separators on every platform, Windows included.
 
 On a terminal, the `full` and `concise` output and `--diff` are colored as Ruff colors its
 output: paths in bold, rule codes in red, the severity, the source frame and its caret, and the
-lines a diff removes and adds. The same variables and option as Ruff's decide it, each row over
-the rows above it:
+lines a diff removes and adds. The summary after the reports is colored on a terminal too: the
+count line in bold with the errors and warnings in their colors, the notes that do not fail the
+run dimmed, and the rules reported as rows with their codes in red. The text report of `heki
+recommend` takes the same styles and the same `--color` option. The same variables and option
+as Ruff's decide it, for stdout and stderr each, each row over the rows above it:
 
 | Setting | Colors |
 | ------- | ------ |
@@ -304,8 +307,8 @@ the rows above it:
 | `FORCE_COLOR` set to anything but the empty string, or `CLICOLOR_FORCE` to anything but `0` | on (for a CI log that shows colors) |
 | `--color always` / `--color never` | on / off |
 
-`json`, `github`, and `sarif` output never holds colors, and the summary and the errors heki
-writes to stderr are not colored.
+`json`, `github`, and `sarif` output, `heki recommend --output-format json`, and `heki recommend
+--diff` never hold colors, and the errors heki writes to stderr are not colored.
 
 ## Exit codes
 

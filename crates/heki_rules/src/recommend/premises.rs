@@ -9,7 +9,7 @@
 
 use super::{MAX_EXAMPLES, MAX_LISTED, printed};
 use crate::premises::{self, Closer};
-use heki_diagnostics::{Certainty, Diagnostic, OpenRecord, RelatedLocation};
+use heki_diagnostics::{Certainty, Diagnostic, OpenRecord, RelatedLocation, Stylesheet};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -317,8 +317,17 @@ const MAX_CAUSES_SHOWN: usize = 5;
 
 /// The section as the text prints it: the first [`MAX_CAUSES_SHOWN`] causes, or every one with
 /// `all`; `recommend` is the `heki recommend` command of the run, which `--all` extends.
-pub(super) fn render(out: &mut String, section: &OpenPremises, all: bool, recommend: &str) {
-    out.push_str("\nWhy some reports are heuristic\n");
+pub(super) fn render(
+    out: &mut String,
+    section: &OpenPremises,
+    (all, recommend): (bool, &str),
+    styles: &Stylesheet,
+) {
+    let _ = writeln!(
+        out,
+        "\n{}",
+        styles.heading("Why some reports are heuristic")
+    );
     if section.reports == 0 {
         out.push_str("  No heuristic reports of exact claims here.\n");
         return;
@@ -326,7 +335,7 @@ pub(super) fn render(out: &mut String, section: &OpenPremises, all: bool, recomm
     let per_rule = |rules: &[RuleReports]| {
         rules
             .iter()
-            .map(|r| format!("{} {}", r.rule, r.reports))
+            .map(|r| format!("{} {}", styles.rule_code(&r.rule), r.reports))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -373,7 +382,10 @@ pub(super) fn render(out: &mut String, section: &OpenPremises, all: bool, recomm
             .examples
             .iter()
             .take(MAX_EXAMPLES)
-            .map(|e| format!("{}:{} {}", e.path, e.line, e.rule))
+            .map(|e| {
+                let at = styles.path_line(&e.path, e.line);
+                format!("{at} {}", styles.rule_code(&e.rule))
+            })
             .collect();
         let more = if row.reports > MAX_EXAMPLES {
             ", ..."
@@ -386,8 +398,9 @@ pub(super) fn render(out: &mut String, section: &OpenPremises, all: bool, recomm
     if !rest.is_empty() {
         let _ = writeln!(
             out,
-            "  and {} more cause(s): {recommend} --all lists every one",
-            rest.len()
+            "  and {} more cause(s): {} lists every one",
+            rest.len(),
+            styles.command(format_args!("{recommend} --all"))
         );
     }
     if !section.not_recorded.is_empty() {
@@ -571,7 +584,12 @@ mod tests {
         reports.extend((2..=5).map(|line| report("OPT110", line, &[UNIQUE])));
         let section = aggregate(&reports, &|p| p.display().to_string());
         let mut out = String::new();
-        render(&mut out, &section, false, "heki recommend");
+        render(
+            &mut out,
+            &section,
+            (false, "heki recommend"),
+            &Stylesheet::plain(),
+        );
         assert!(
             out.contains("\n  causes not recorded yet: MUT114 1\n"),
             "{out}"

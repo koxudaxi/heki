@@ -26,7 +26,7 @@ use crate::selection::{RuleSelection, SelectionError, Selectors, not_failing_not
 use crate::{
     CORE_RULES, Certainty, Consequence, RuleConfigError, SummarySnapshot, fold_root_causes,
 };
-use heki_diagnostics::{Diagnostic, RatchetBaseline};
+use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet};
 use heki_effect::ProjectDeclarations;
 use heki_env::{ConfigLayout, HekiConfig, LintConfig, Severity};
 use rustc_hash::FxHashSet;
@@ -163,6 +163,9 @@ pub struct Advice {
     pub edited: Vec<types::EditedFile>,
     /// The keys to add, of which the report holds the TOML and the values.
     pub block: block::Block,
+    /// What the text of the report shows: [`render_text`] of the report with them in other
+    /// styles prints [`RecommendReport::content`] colored.
+    pub text: TextOptions,
 }
 
 /// The JSON object `heki recommend --output-format json` prints.
@@ -635,16 +638,14 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         config_toml: block.toml.clone(),
         content: String::new(),
     };
-    report.content = render_text(
-        &report,
-        TextOptions {
-            all,
-            listing,
-            focus,
-            snapshot_saved,
-            ask_fail: fail_on == Severity::Error,
-        },
-    );
+    let text = TextOptions {
+        all,
+        listing,
+        focus,
+        snapshot_saved,
+        ask_fail: fail_on == Severity::Error,
+    };
+    report.content = render_text(&report, text, &Stylesheet::plain());
     let edited = if diff {
         types::edited_files(&suggestions.groups, &project.files, shown)
     } else {
@@ -654,6 +655,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         report,
         edited,
         block,
+        text,
     })
 }
 
@@ -945,26 +947,35 @@ pub fn analysis_command(analyzed: &Analyzed, subcommand: &str) -> String {
 }
 
 /// The report as the text output prints it.
-pub fn render_text(report: &RecommendReport, text: TextOptions) -> String {
+pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesheet) -> String {
     let mut out = String::new();
     let analyzed = &report.analyzed;
     let _ = writeln!(
         out,
-        "heki recommend (experimental) on {}: {} file(s), {} function(s)",
-        report.root, analyzed.files, analyzed.functions
+        "{} on {}: {} file(s), {} function(s)",
+        styles.heading("heki recommend (experimental)"),
+        styles.path_text(&report.root),
+        analyzed.files,
+        analyzed.functions
     );
     if text.focus == Some(Focus::Types) {
-        types::render(&mut out, &report.suggestions, text.listing, analyzed);
+        types::render(
+            &mut out,
+            &report.suggestions,
+            text.listing,
+            analyzed,
+            styles,
+        );
         // What the analysis takes as the whole project bounds every claim about callers.
         if let Some(note) = left_out_note(&analyzed.left_out) {
-            let _ = write!(out, "\nNotes\n  - {note}\n");
+            let _ = write!(out, "\n{}\n  - {note}\n", styles.heading("Notes"));
         }
         return out;
     }
     out.push('\n');
-    let takeaways = takeaways::lines(report, text);
+    let takeaways = takeaways::lines(report, text, styles);
     for (n, line) in takeaways.iter().enumerate() {
-        let _ = writeln!(out, "{}. {line}", n + 1);
+        let _ = writeln!(out, "{} {line}", styles.number(format_args!("{}.", n + 1)));
     }
     if !takeaways.is_empty() {
         out.push('\n');
@@ -972,9 +983,13 @@ pub fn render_text(report: &RecommendReport, text: TextOptions) -> String {
     let now = &report.reports_now;
     let _ = writeln!(
         out,
-        "Reports now  {} shown ({} exact, {} heuristic), {} heuristic withheld, {} heuristic \
-         rule(s) off",
-        now.shown, now.exact, now.heuristic, now.withheld_heuristic, now.heuristic_rules_off
+        "{}  {} shown ({} exact, {} heuristic), {} heuristic withheld, {} heuristic rule(s) off",
+        styles.heading("Reports now"),
+        now.shown,
+        now.exact,
+        now.heuristic,
+        now.withheld_heuristic,
+        now.heuristic_rules_off
     );
     if let Some(split) = &now.baseline {
         let _ = writeln!(
@@ -983,15 +998,22 @@ pub fn render_text(report: &RecommendReport, text: TextOptions) -> String {
             split.allowed, split.regressions
         );
     }
-    types::render(&mut out, &report.suggestions, text.listing, analyzed);
+    types::render(
+        &mut out,
+        &report.suggestions,
+        text.listing,
+        analyzed,
+        styles,
+    );
     rules::render(
         &mut out,
         &report.rules,
         now.baseline.is_some(),
         &report.analyzed,
         text,
+        styles,
     );
-    blind_spots::render(&mut out, &report.blind_spots);
+    blind_spots::render(&mut out, &report.blind_spots, styles);
     contracts::render(
         &mut out,
         &report.contracts,
@@ -1001,9 +1023,11 @@ pub fn render_text(report: &RecommendReport, text: TextOptions) -> String {
             &report.contracts_not_shown,
         ),
         &report.contract_blockers,
+        styles,
     );
     if !report.unmatched_entries.is_empty() {
-        out.push_str("\nContract entries that match nothing\n");
+        let heading = styles.heading("Contract entries that match nothing");
+        let _ = writeln!(out, "\n{heading}");
         for entry in &report.unmatched_entries {
             let _ = writeln!(out, "  - {}", entry.message());
         }
@@ -1013,20 +1037,28 @@ pub fn render_text(report: &RecommendReport, text: TextOptions) -> String {
     premises::render(
         &mut out,
         &report.open_premises,
-        text.all,
-        &rules::analysis_command(&report.analyzed, "recommend"),
+        (
+            text.all,
+            &rules::analysis_command(&report.analyzed, "recommend"),
+        ),
+        styles,
     );
     if !report.notes.is_empty() {
-        out.push_str("\nNotes\n");
+        let _ = writeln!(out, "\n{}", styles.heading("Notes"));
         for note in &report.notes {
             let _ = writeln!(out, "  - {note}");
         }
     }
     let file = report.config_file.as_deref().unwrap_or(NEW_CONFIG_FILE);
     if report.config_toml.is_empty() {
-        let _ = writeln!(out, "\n{file}: nothing to add");
+        let _ = writeln!(
+            out,
+            "\n{}",
+            styles.heading(format!("{file}: nothing to add"))
+        );
     } else {
-        let _ = writeln!(out, "\n{file}: keys to add or change");
+        let heading = format!("{file}: keys to add or change");
+        let _ = writeln!(out, "\n{}", styles.heading(heading));
         for line in report.config_toml.lines() {
             if line.is_empty() {
                 out.push('\n');

@@ -604,9 +604,8 @@ pub fn checked_line(functions: usize, rules: &[&crate::RuleMeta], contracts: boo
 /// `heki check` ends a text run with it, and `heki recommend` lists it among its notes.
 pub fn not_failing_note(count: usize, which: &str) -> String {
     format!(
-        "heki check does not fail on {count} {which}: warnings, and heuristic reports, which can \
-         be wrong about the code and count as warnings; `fail-on = \"warning\"` in the lint \
-         settings makes them fail it."
+        "heki check does not fail on {count} {which}: warnings and heuristic reports. \
+         `fail-on = \"warning\"` in the lint settings makes them fail it."
     )
 }
 

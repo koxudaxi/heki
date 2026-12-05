@@ -7,7 +7,7 @@ mod style;
 mod suppression;
 
 pub use fix::{PythonFixPass, apply_fixes, fix_python_source, unified_diff};
-pub use style::Stylesheet;
+pub use style::{Cell, Stylesheet};
 pub use suppression::{InlineIgnores, Suppression, SuppressionForm, parse_inline_ignores};
 
 use heki_ast::Span;

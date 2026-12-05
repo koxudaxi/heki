@@ -23,6 +23,10 @@ pub struct Stylesheet {
     pub(crate) deletion: Style,
     /// Added lines of a diff and its `+++` file.
     pub(crate) insertion: Style,
+    /// The title of a part of a summary or a report (`heki recommend`'s sections).
+    pub(crate) heading: Style,
+    /// What a reader may skip: a note, and the command and page beside a rule code.
+    pub(crate) dim: Style,
 }
 
 impl Stylesheet {
@@ -39,6 +43,8 @@ impl Stylesheet {
             help: none,
             deletion: none,
             insertion: none,
+            heading: none,
+            dim: none,
         }
     }
 
@@ -56,6 +62,8 @@ impl Stylesheet {
             help: AnsiColor::BrightCyan.on_default().bold(),
             deletion: AnsiColor::Red.on_default(),
             insertion: AnsiColor::Green.on_default(),
+            heading: Style::new().bold(),
+            dim: Style::new().dimmed(),
         }
     }
 
@@ -65,6 +73,115 @@ impl Stylesheet {
             Severity::Error => self.error,
             Severity::Warning => self.warning,
         }
+    }
+
+    /// Whether every style is empty, as in [`Stylesheet::plain`].
+    pub fn is_plain(&self) -> bool {
+        [
+            self.path,
+            self.separator,
+            self.rule_code,
+            self.error,
+            self.warning,
+            self.gutter,
+            self.related,
+            self.help,
+            self.deletion,
+            self.insertion,
+            self.heading,
+            self.dim,
+        ]
+        .iter()
+        .all(|s| s.is_plain())
+    }
+
+    /// `text` as a title: a section of `heki recommend`, the count line of a summary.
+    pub fn heading<T: fmt::Display>(&self, text: T) -> impl fmt::Display {
+        paint(self.heading, text)
+    }
+
+    /// `text` as a rule code is in a report.
+    pub fn rule_code<T: fmt::Display>(&self, text: T) -> impl fmt::Display {
+        paint(self.rule_code, text)
+    }
+
+    /// `text` in the style of a report's severity: a count of errors or of warnings.
+    pub fn severe<T: fmt::Display>(&self, severity: Severity, text: T) -> impl fmt::Display {
+        paint(self.severity(severity), text)
+    }
+
+    /// `text` as what to do next, in the style of a report's `help`: a command to run.
+    pub fn command<T: fmt::Display>(&self, text: T) -> impl fmt::Display {
+        paint(self.help, text)
+    }
+
+    /// `text` as a number in the gutter of a source frame: the number of a numbered line.
+    pub fn number<T: fmt::Display>(&self, text: T) -> impl fmt::Display {
+        paint(self.gutter, text)
+    }
+
+    /// `text` dimmed, as a note a reader may skip.
+    pub fn dim<T: fmt::Display>(&self, text: T) -> impl fmt::Display {
+        paint(self.dim, text)
+    }
+
+    /// The count part of a summary line: `1 error(s), 2 warning(s)`, each in the color of its
+    /// severity, a severity without reports left out.
+    pub fn severity_counts(&self, errors: usize, warnings: usize) -> String {
+        [(Severity::Error, errors), (Severity::Warning, warnings)]
+            .into_iter()
+            .filter(|&(_, n)| n > 0)
+            .map(|(severity, n)| {
+                let text = format!("{n} {}(s)", severity.word());
+                paint(self.severity(severity), text).to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// `rows` as aligned lines: each column as wide as its widest cell, two spaces between
+    /// columns, a column no row fills left out, and no padding after a row's last cell.
+    pub fn rows(&self, rows: &[Vec<(Cell, String)>]) -> Vec<String> {
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let widths: Vec<usize> = (0..columns)
+            .map(|c| {
+                (rows.iter().filter_map(|r| r.get(c)))
+                    .map(|(_, text)| text.chars().count())
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        (rows.iter())
+            .map(|row| {
+                let cells: Vec<String> = (row.iter().zip(&widths).enumerate())
+                    .filter(|(_, (_, width))| **width > 0)
+                    .map(|(i, ((cell, text), &width))| {
+                        let style = match cell {
+                            Cell::Plain => Style::new(),
+                            Cell::RuleCode => self.rule_code,
+                            Cell::Dim => self.dim,
+                        };
+                        if i + 1 == row.len() {
+                            paint(style, text).to_string()
+                        } else {
+                            paint(style, format_args!("{text:<width$}")).to_string()
+                        }
+                    })
+                    .collect();
+                cells.join("  ")
+            })
+            .collect()
+    }
+
+    /// `path` as a report's location writes it.
+    pub fn path_text<T: fmt::Display>(&self, path: T) -> impl fmt::Display {
+        paint(self.path, path)
+    }
+
+    /// `path:line`, as a report's location without its column.
+    pub fn path_line<'a>(&self, path: &'a str, line: u32) -> impl fmt::Display + 'a {
+        let (path_style, separator) = (self.path, paint(self.separator, ':'));
+        fmt::from_fn(move |f| write!(f, "{}{separator}{line}", paint(path_style, path)))
     }
 
     /// `path:line:column:`, as every text output starts a location.
@@ -83,6 +200,15 @@ impl Stylesheet {
             )
         })
     }
+}
+
+/// The kind of a cell of [`Stylesheet::rows`], which decides its style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cell {
+    Plain,
+    RuleCode,
+    /// A command or a page beside the cell a row is about.
+    Dim,
 }
 
 /// `text` between the code of `style` and its reset; the text alone when `style` is empty.

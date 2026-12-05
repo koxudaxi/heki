@@ -1352,6 +1352,55 @@ fn colored_text_output_has_ruffs_colors_and_the_plain_text() {
     }
 }
 
+/// The summary on stderr takes the same stylesheet: the count line in bold with the errors and
+/// warnings in their colors, the note on reports that do not fail the run dimmed, and the rules as
+/// aligned rows with the code red and the command and page dimmed. Without color it is the same
+/// text, its parts apart by blank lines.
+#[test]
+fn the_summary_is_laid_out_in_parts_and_colored_like_the_reports() {
+    use codes::*;
+    const DIM: &str = "\x1b[2m";
+    let (p, _) = colored_project("summary_colors");
+    let (code, _, plain) = outcome(p.command(&[]));
+    assert_eq!(code, 1);
+    let note = "heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. \
+                `fail-on = \"warning\"` in the lint settings makes them fail it.";
+    let site = "https://heki.koxudaxi.dev/rules";
+    assert_eq!(
+        plain,
+        format!(
+            "Found 2 diagnostic(s) in 2 file(s): 1 error(s), 1 warning(s).\n\
+             \n\
+             {note}\n\
+             \n\
+             EFF101  async-blocking-call    heki rule EFF101  {site}/async-blocking-call/\n\
+             OPT101  list-quadratic-concat  heki rule OPT101  {site}/list-quadratic-concat/\n"
+        )
+    );
+    let (_, _, colored) = outcome(p.command(&["--color", "always"]));
+    assert_eq!(uncolored(&colored), plain);
+    assert_eq!(
+        colored,
+        format!(
+            "{PATH}Found 2 diagnostic(s) in 2 file(s):{RESET} {ERROR}1 error(s){RESET}, \
+             {WARNING}1 warning(s){RESET}.\n\
+             \n\
+             {DIM}{note}{RESET}\n\
+             \n\
+             {RULE_CODE}EFF101{RESET}  async-blocking-call    {DIM}heki rule EFF101{RESET}  \
+             {DIM}{site}/async-blocking-call/{RESET}\n\
+             {RULE_CODE}OPT101{RESET}  list-quadratic-concat  {DIM}heki rule OPT101{RESET}  \
+             {DIM}{site}/list-quadratic-concat/{RESET}\n"
+        )
+    );
+    // The concise format ends its last report without a blank line: the summary adds one.
+    let (_, out, err) = outcome(p.command(&["--output-format", "concise"]));
+    assert!(!out.ends_with("\n\n"), "{out}");
+    assert!(err.starts_with("\nFound 2 diagnostic(s)"), "{err}");
+    let (_, _, err) = outcome(p.command(&["--color", "never"]));
+    assert_eq!(err, plain);
+}
+
 /// Ruff's decision when stdout is not a terminal: `--color always` / `never` decide alone, then
 /// `FORCE_COLOR` (not empty) and `CLICOLOR_FORCE` (not `0`) turn color on, also over
 /// `NO_COLOR`; otherwise the output is plain.
