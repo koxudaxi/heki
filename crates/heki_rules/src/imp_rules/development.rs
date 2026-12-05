@@ -39,10 +39,9 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     for (unit, module, m) in packages {
         let mut reported: FxHashSet<(&str, u32)> = FxHashSet::default();
         for (site, target) in graph.sites(m).into_iter().flatten() {
-            let runs = matches!(
-                site.timing,
-                Answer::Known(Timing::Body | Timing::Lazy | Timing::Function)
-            );
+            // An open timing is a module-level import heki cannot place between loading the
+            // module and the first use of its name, and runs at one of them.
+            let runs = site.timing != Answer::Known(Timing::TypeChecking);
             // A handler taking the missing module gives the package a fallback.
             let falls_back = site.handles(ImportFailure::MissingModule);
             let script_only = unit.input.semantic.in_main_guard(site.span.start);

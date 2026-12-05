@@ -923,6 +923,24 @@ fn imported_queues_are_followed_wherever_a_name_binds_them() {
     );
 }
 
+/// A lazy import under `if TYPE_CHECKING:` never binds the name when the program runs: the
+/// queue module the `else` branch imports is followed as any other import of it.
+#[test]
+fn a_lazy_import_only_type_checkers_see_leaves_the_runtime_import() {
+    assert_eq!(
+        eff101(
+            "queue_lazy_type_checking",
+            &[(
+                "app.py",
+                "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    lazy import queue\n\
+                 else:\n    import queue\n\n\nasync def tp_fill(item):\n    q = \
+                 queue.Queue(maxsize=1)\n    q.put(item)\n",
+            )]
+        ),
+        vec![r("app.py", 11, "tp_fill")]
+    );
+}
+
 const CYCLES: &str = r#"import queue
 
 

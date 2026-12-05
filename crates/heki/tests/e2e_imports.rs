@@ -412,6 +412,106 @@ finally:
     );
 }
 
+/// Code other than the module body that runs while the module loads may read a lazily
+/// imported name first and load it there. A class body that reads the name before binding it
+/// in its own namespace reads the global, and loads it while the module loads. A function the
+/// module body calls may: heki does not place its read, so the timing is open. A
+/// `__lazy_modules__` an annotated assignment binds makes the imports it
+/// lists lazy as a plain one does, and a lazy import under `if TYPE_CHECKING:` does not make
+/// the import the `else` branch runs lazy.
+#[test]
+fn a_lazy_import_code_running_while_the_module_loads_reads_is_open() {
+    let p = Project::new("imports_lazy_loading_code");
+    p.write(
+        "lazy_loading.py",
+        "\
+from typing import TYPE_CHECKING
+lazy import base64
+lazy import json
+lazy import csv
+__lazy_modules__: list[str] = [\"textwrap\"]
+import textwrap
+if TYPE_CHECKING:
+    lazy import queue
+else:
+    import queue
+
+
+def _init():
+    return base64.b64encode(b\"\")
+
+
+def later():
+    return csv.reader([]), textwrap.dedent(\"x\"), queue.Queue()
+
+
+class C:
+    json = json.dumps({})
+
+
+CONFIG = _init()
+",
+    );
+    let (code, report, err) = imports(&p, "lazy_loading", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "lazy_loading")[1..],
+        strings(&[
+            "2 import open always -> base64",
+            "3 import body -> json",
+            "4 import lazy always -> csv",
+            "6 import lazy always -> textwrap",
+            "8 import type-checking -> queue",
+            "10 import body -> queue",
+        ])
+    );
+}
+
+/// A `del` of a name a class body binds, or of a local of a function the module body calls,
+/// reads nothing: the lazy import of the name stays lazy. A read of the name after the `del`
+/// falls back to the global, which loads the module there.
+#[test]
+fn a_deletion_while_the_module_loads_reads_no_lazy_import() {
+    let p = Project::new("imports_lazy_deletions");
+    p.write(
+        "lazy_deleted.py",
+        "\
+lazy import json
+lazy import csv
+lazy import decimal
+
+
+class C:
+    json = 1
+    del json
+
+
+class D:
+    csv = 1
+    del csv
+    READER = csv.reader
+
+
+def _init():
+    decimal = 1
+    del decimal
+
+
+_init()
+",
+    );
+    let (code, report, err) = imports(&p, "lazy_deleted", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "lazy_deleted"),
+        strings(&[
+            "1 import lazy always -> json",
+            "2 import body -> csv",
+            "3 import lazy always -> decimal",
+        ])
+    );
+}
+
 /// A read of a lazily imported name loads the module of the binding it sees: of a name bound
 /// twice, the later one; of a name bound on each branch, or rebound in a `try` body or by a
 /// star import, maybe the lazy one; of a name rebound before any read, none. A read after a

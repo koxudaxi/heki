@@ -50,11 +50,13 @@ pub fn build_module_ir(
     }
     let mut lazy_import_names = FxHashSet::default();
     let mut lazy_import_spans = FxHashSet::default();
-    for imp in &semantic.imports {
-        if imp.is_lazy {
+    for imp in semantic.imports.iter().filter(|i| i.is_lazy) {
+        // A lazy import under `if TYPE_CHECKING:` never binds its name when the program runs,
+        // so a read of the name never loads it there.
+        if !imp.in_type_checking {
             lazy_import_names.insert(imp.bound_name.clone());
-            lazy_import_spans.insert(imp.span);
         }
+        lazy_import_spans.insert(imp.span);
     }
 
     let mut introspection_imports = FxHashMap::default();
@@ -247,6 +249,7 @@ fn release_spare_capacity(f: &mut IrFunction) {
     f.var_names.shrink_to_fit();
     f.captured_vars.shrink_to_fit();
     f.starred.shrink_to_fit();
+    f.deletion_marks.shrink_to_fit();
     f.shape_patterns.shrink_to_fit();
     f.str_heads.shrink_to_fit();
     f.str_tails.shrink_to_fit();
@@ -355,6 +358,8 @@ struct ModuleLowerer<'a> {
     /// name -> module.
     module_aliases: FxHashMap<String, String>,
     class_by_span: FxHashMap<Span, (ClassId, String)>,
+    /// The names a lazy import binds when the program runs (not under `if TYPE_CHECKING:`): a
+    /// read of one may load its module there.
     lazy_import_names: FxHashSet<String>,
     /// The import aliases that bind lazily: a `lazy` statement, or a module `__lazy_modules__`
     /// lists (`ModuleImport::is_lazy`).
@@ -504,6 +509,7 @@ impl<'a> ModuleLowerer<'a> {
             var_names: Vec::new(),
             captured_vars: Vec::new(),
             starred: Vec::new(),
+            deletion_marks: Vec::new(),
             shape_patterns: Vec::new(),
             str_heads: Vec::new(),
             str_tails: Vec::new(),
@@ -824,6 +830,8 @@ struct FnBuilder<'m, 'a> {
     a1_hazards: Vec<A1Hazard>,
     /// `*x` operands of displays and calls (`IrFunction::starred`).
     starred: Vec<(VarId, u32)>,
+    /// The loads `del` statements leave (`IrFunction::deletion_marks`).
+    deletion_marks: Vec<VarId>,
     /// `IrFunction::shape_patterns`.
     shape_patterns: Vec<ShapePattern>,
     /// The class bases of the function (`ModuleIr::class_bases`).
@@ -943,6 +951,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             finished_hints: Vec::new(),
             a1_hazards: Vec::new(),
             starred: Vec::new(),
+            deletion_marks: Vec::new(),
             shape_patterns: Vec::new(),
             class_bases: Vec::new(),
             str_heads: Vec::new(),
@@ -2336,6 +2345,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 },
                 span,
             );
+            self.deletion_marks.push(unbound);
             self.write_local(name, self.cur_bb, unbound);
         }
     }
@@ -4497,6 +4507,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             var_names: self.var_names,
             captured_vars,
             starred: self.starred,
+            deletion_marks: self.deletion_marks,
             shape_patterns: self.shape_patterns,
             str_heads: self.str_heads,
             str_tails: self.str_tails,

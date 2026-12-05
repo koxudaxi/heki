@@ -5,7 +5,7 @@ use super::{ANY_NAME, ImportForm, ImportSite, Named, ReadTime, Statement, Timing
 use crate::resolver::stores::exported_names;
 use crate::{CallSite, CallTarget, ModuleInput};
 use heki_ast::Span;
-use heki_ir::walk::{Answer, Budget, Visit, reach};
+use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use heki_semantic::{ModuleImport, NameResolution, Scope, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -28,6 +28,10 @@ pub(super) struct LoadReads<'s> {
     any: bool,
     /// An import of another scope binds a class attribute.
     module_scope: Option<heki_semantic::ScopeId>,
+    /// The names of `names` that code other than the module body itself reads: the scopes the
+    /// module body runs (class bodies, comprehensions, type-parameter scopes) and the
+    /// functions of `called`.
+    outside_body: FxHashSet<&'s str>,
     /// The functions of the module that may run while it loads ([`called_while_loading`]).
     called: FxHashSet<&'s str>,
     /// The IR functions that may run while the module loads: the module body, the functions
@@ -47,6 +51,7 @@ impl<'s> LoadReads<'s> {
         }
         let module = scopes.iter().position(|s| s.kind == ScopeKind::Module);
         let mut names = FxHashSet::default();
+        let mut outside_body = FxHashSet::default();
         // Unmetered: each scope is visited once, and the walk is never open.
         reach(
             &Budget::unmetered("import_sites"),
@@ -55,15 +60,25 @@ impl<'s> LoadReads<'s> {
             |i| {
                 let scope = &scopes[i];
                 let reads = (scope.reads.iter()).filter(|(_, r)| reads_a_global(scope, *r));
-                names.extend(reads.map(|(name, _)| name.as_str()));
-                names.extend(scope.inlined_comp_only_reads.iter().map(String::as_str));
+                let read = reads.map(|(name, _)| name.as_str());
+                let read = read.chain(scope.inlined_comp_only_reads.iter().map(String::as_str));
+                if Some(i) == module {
+                    names.extend(read);
+                } else {
+                    for name in read {
+                        names.insert(name);
+                        outside_body.insert(name);
+                    }
+                }
                 Visit::<()>::Expand
             },
         )
         .open_means(None);
         // A function reads a global by `LoadGlobal`, and a class body it runs reads one it
-        // does not bind by `LoadGlobal` or `LoadName`. `VALUE += 1` in the module body reads
-        // `VALUE` first, which the semantic model counts as a binding only.
+        // does not bind by `LoadGlobal` or `LoadName`, but not by the value a `del` leaves
+        // where no later read uses it.
+        // `VALUE += 1` in the module body reads `VALUE` first, which the semantic model counts
+        // as a binding only.
         let ir = input.ir;
         let called = called_while_loading(ir, &input.module_name, calls);
         let mut loading = FxHashSet::default();
@@ -75,13 +90,20 @@ impl<'s> LoadReads<'s> {
             let bodies = std::iter::once(f).chain(class_bodies(ir, f).into_iter().map(|c| c.body));
             for body in bodies {
                 loading.insert(body.id);
+                let shape = std::cell::OnceCell::new();
                 let insts = (body.blocks.iter()).flat_map(|b| &b.insts);
                 for inst in insts {
                     match &inst.kind {
+                        InstKind::LoadName { dst, .. }
+                            if body.is_deletion_mark(*dst)
+                                && shape
+                                    .get_or_init(|| FnShape::new(body))
+                                    .is_unread_deletion_mark(*dst) => {}
                         InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }
                             if called_here =>
                         {
                             names.insert(name.as_str());
+                            outside_body.insert(name.as_str());
                         }
                         InstKind::BinOp {
                             dst,
@@ -103,6 +125,7 @@ impl<'s> LoadReads<'s> {
                 .flat_map(|names| names.into_vec())
                 .collect(),
             module_scope: module.map(|m| scopes[m].id),
+            outside_body,
             called,
             loading,
         }
@@ -121,6 +144,15 @@ impl<'s> LoadReads<'s> {
 }
 
 impl LoadReads<'_> {
+    /// Whether code that runs while the module loads, other than the module body itself, may
+    /// read the name the module-level `import` binds: a class body (also one reading the name
+    /// before binding it in its own namespace), a comprehension or type-parameter scope it
+    /// runs, or a function that runs meanwhile. The module body's own reads are placed by
+    /// their bindings ([`super::lazy_loads`]).
+    pub(super) fn read_outside_the_body(&self, import: &ModuleImport) -> bool {
+        self.outside_body.contains(import.bound_name.as_str())
+    }
+
     /// When `statement`, at `site`, reads the module it names: while the module loads for a
     /// statement the module body or a class body it runs holds, one in a function that runs
     /// meanwhile, and a lazy one whose name such code reads; later for the others; never

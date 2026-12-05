@@ -422,12 +422,14 @@ cycle-edges = ["body", "lazy"]   # also the lazy imports the module body does no
 - `"body"`: an import that runs while its module loads: in the module body or a class body the
   module body runs, on any branch or inside `try`. A constant by-name import there
   (`importlib.import_module("pkg.db")`) counts, and so does a lazy import (`lazy import`, or a
-  name a literal `__lazy_modules__` lists) whose name the module body reads.
-- `"lazy"`: a lazy import whose name the module body does not read; it runs at its first use.
+  name a literal `__lazy_modules__` lists) whose name the module body or a class body it runs
+  reads.
+- `"lazy"`: a lazy import whose name no code that runs while its module loads reads (the module
+  body, the class bodies it runs, the functions it calls); it runs at its first use.
 - `"function"`: an import inside a function, which runs when the function does.
 - `"type-checking"`: an import under `if TYPE_CHECKING:`, which never runs.
-- An import whose class heki cannot tell (a lazy import whose reads it cannot place) counts for
-  no class.
+- An import whose class heki cannot tell (a lazy import whose reads it cannot place, such as a
+  read in a function the module body calls) counts for no class.
 
 `IMP301` and `IMP302` compare the modules a package loads with the distributions its
 `pyproject.toml` declares. A distribution provides the modules named like it (PEP 503 names:

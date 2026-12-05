@@ -965,6 +965,12 @@ fn timing_layout() -> Project {
                 "from tests.helpers import helper\n\n\ndef run():\n    from tests.factories import \
                  make\n\n    return make(helper)\n",
             ),
+            // A lazy import a function the module body calls reads: it may load there.
+            (
+                "src/acme/lazy_init.py",
+                "lazy from tests.helpers import helper\n\n\ndef _init():\n    return \
+                 helper()\n\n\nVALUE = _init()\n",
+            ),
             (
                 "src/acme/reversed.py",
                 "if \"__main__\" == __name__:\n    if True:\n        import tests.helpers\n",
@@ -986,6 +992,7 @@ fn a_main_guard_import_gives_no_report_and_a_branch_says_it_may_run() {
         reports(&p),
         [
             "src/acme/branch.py:4 IMP104 [tests.helpers]",
+            "src/acme/lazy_init.py:1 IMP104 [tests.helpers]",
             "src/acme/loader.py:1 IMP104 [tests.helpers]",
             "src/acme/loader.py:5 IMP104 [tests.factories]",
         ]
@@ -1008,6 +1015,7 @@ fn only_imports_that_run_on_load_leave_no_premise_open() {
         imp104_open_premises(&p),
         [
             "src/acme/branch.py:4 [Runs on load: not-run-on-load]",
+            "src/acme/lazy_init.py:1 [Runs on load: not-run-on-load]",
             "src/acme/loader.py:1 []",
             "src/acme/loader.py:5 [Runs on load: not-run-on-load]",
         ]

@@ -721,13 +721,16 @@ impl<'a> Analyzer<'a> {
         if bindings == 0 && !mentioned {
             return;
         }
-        let assigned = suite.iter().find_map(|stmt| match stmt {
-            Stmt::Assign(a)
-                if matches!(a.targets.as_slice(), [Expr::Name(n)] if n.id.as_str() == NAME) =>
-            {
-                Some((stmt.range().end().to_u32(), string_literals(&a.value)))
-            }
-            _ => None,
+        let is_name = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == NAME);
+        // An annotated assignment binds it too (`__lazy_modules__: list[str] = [...]`); an
+        // annotation without a value binds nothing.
+        let assigned = suite.iter().find_map(|stmt| {
+            let value = match stmt {
+                Stmt::Assign(a) if matches!(a.targets.as_slice(), [t] if is_name(t)) => &a.value,
+                Stmt::AnnAssign(a) if is_name(&a.target) => a.value.as_ref()?,
+                _ => return None,
+            };
+            Some((stmt.range().end().to_u32(), string_literals(value)))
         });
         // The listed names and where the list starts to apply; `None`: a list heki cannot read.
         let list = match assigned {
@@ -2167,6 +2170,15 @@ class Child(Base):
     fn lazy_modules_lists_make_later_module_body_imports_lazy() {
         let listed = "__lazy_modules__ = [\"a.b\", \"c\", \"d\", \"e\", \"f\", \"g\"]\n";
         for (src, expected) in [
+            (
+                "__lazy_modules__: list[str] = [\"c\"]\nimport c\nimport d\n".to_owned(),
+                vec![("c", true, false), ("d", false, false)],
+            ),
+            (
+                // The model counts the annotation as a binding it cannot read.
+                "__lazy_modules__: list[str]\nimport c\n".to_owned(),
+                vec![("c", false, true)],
+            ),
             (
                 format!("import c\n{listed}import a.b as ab\nimport a\nfrom c import x\n"),
                 vec![
