@@ -601,7 +601,8 @@ fn a_new_list_grows_only_by_the_items_a_fixed_loop_adds() {
         (f(14), "EFF103"),
         (f(22), "EFF103 [heuristic]"),
         (f(32), "EFF103 [heuristic]"),
-        (f(39), "EFF103 [heuristic]"),
+        // `extend` of data adds the parameter's items: the loop runs once per item of `data`.
+        (f(39), "EFF103"),
         (f(50), "EFF103 [heuristic]"),
         (f(52), "EFF103 [heuristic]"),
         (f(57), "EFF103 [heuristic]"),
@@ -1111,11 +1112,12 @@ fn slices_constructors_and_additions_by_fixed_counts() {
     let p = Project::new("sizes_sliced");
     p.write("sliced.py", SLICED);
     let s = |line: u32| format!("sliced.py:{line}");
-    let expected: Vec<(String, &str)> = [24, 26, 28, 30, 70]
+    // `extend` of data adds the parameter's items (74): the loop runs once per item of `rows`.
+    let expected: Vec<(String, &str)> = [24, 26, 28, 30, 70, 74]
         .into_iter()
         .map(|line| (s(line), "EFF103"))
         .chain(
-            [32, 55, 68, 74]
+            [32, 55, 68]
                 .into_iter()
                 .map(|line| (s(line), "EFF103 [heuristic]")),
         )
