@@ -2520,8 +2520,8 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// The project classes `var` may be an instance of: one, the members of a union, or a
-    /// protocol with the classes implementing it structurally.
+    /// The project classes `var` may be an instance of: one, or a protocol with the classes
+    /// implementing it structurally, alone or as each member of a union.
     fn project_classes(&self, var: VarId) -> Vec<String> {
         self.project_classes_in(self.pos.0, var)
     }
@@ -2529,25 +2529,21 @@ impl<'a> Extractor<'a> {
     /// [`Self::project_classes`] in block `bb`.
     fn project_classes_in(&self, bb: BlockId, var: VarId) -> Vec<String> {
         let project = self.cx.project;
-        match self.val_in(bb, var) {
-            Some(Val::Inst(c, _)) if project.is_project_class(c) => {
-                let mut out = vec![c.clone()];
-                out.extend(
-                    project
-                        .protocol_implementers(c, self.cx.asker())
-                        .into_iter()
-                        .flatten()
-                        .cloned(),
-                );
-                out
+        let classes: &[String] = match self.val_in(bb, var) {
+            Some(Val::Inst(c, _)) => std::slice::from_ref(c),
+            Some(Val::Union(cs)) => cs,
+            _ => &[],
+        };
+        let mut out: Vec<String> = Vec::new();
+        for c in classes.iter().filter(|c| project.is_project_class(c)) {
+            let implementers = project.protocol_implementers(c, self.cx.asker());
+            for class in std::iter::once(c).chain(implementers.into_iter().flatten()) {
+                if !out.contains(class) {
+                    out.push(class.clone());
+                }
             }
-            Some(Val::Union(cs)) => cs
-                .iter()
-                .filter(|c| project.is_project_class(c))
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
         }
+        out
     }
 
     /// Alias maps through `AttrLoad`, copies and in-place container operators

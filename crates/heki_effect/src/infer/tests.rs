@@ -1157,7 +1157,14 @@ class Marker(Protocol):
 #[test]
 fn calls_on_unions_and_protocols_resolve_class_by_class() {
     with_cx(&[("m", DISPATCH)], |cx| {
-        let union = |cs: &[&str]| Val::Union(cs.iter().map(|c| format!("m.{c}")).collect());
+        let union = |cs: &[&str]| {
+            Val::Union(
+                cs.iter()
+                    .map(|c| format!("m.{c}"))
+                    .collect::<Vec<_>>()
+                    .into(),
+            )
+        };
         let method = |v: &Val, m: &str| callee(&cx.resolve_method(Some(v), m));
         // Every class's targets together; a class without the method adds none.
         assert_eq!(
@@ -1184,7 +1191,7 @@ fn calls_on_unions_and_protocols_resolve_class_by_class() {
         );
         assert_eq!(
             method(
-                &Val::Union(vec!["builtins.str".into(), "builtins.list".into()]),
+                &Val::Union(vec!["builtins.str".into(), "builtins.list".into()].into()),
                 "copy"
             ),
             "unresolved"
@@ -1192,7 +1199,7 @@ fn calls_on_unions_and_protocols_resolve_class_by_class() {
         assert_eq!(method(&union(&["A", "M1"]), "run"), "unresolved");
         assert_eq!(
             method(
-                &Val::Union(vec!["m.M1".into(), "builtins.str".into()]),
+                &Val::Union(vec!["m.M1".into(), "builtins.str".into()].into()),
                 "copy"
             ),
             "unresolved"

@@ -964,6 +964,66 @@ fn protocol_tests_on_one_declared_class_share_one_walk() {
     check_linear(SCALE, shape);
 }
 
+/// Calls on a union of three protocols, each implemented by as many classes as a call follows
+/// (`CHA_CANDIDATE_LIMIT`), each implementer overridden by many subclasses, and a fourth
+/// protocol implemented by more: each call dispatches on the implementers of every protocol
+/// member, and on the fourth protocol's own class, as on the protocol alone, never on more
+/// classes than the protocols list.
+#[test]
+fn calls_on_a_union_of_protocols_dispatch_on_the_listed_implementers() {
+    let shape = |k: usize| {
+        let (subclasses, functions) = (5 * k, 125 * k);
+        let mut lines: Vec<String> = ["import time", "from typing import Protocol"]
+            .map(str::to_owned)
+            .to_vec();
+        for p in 0..4 {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class P{p}(Protocol):"),
+                "    def get_stats(self) -> dict: ...".to_owned(),
+                String::new(),
+                format!("    def tag{p}(self) -> None: ..."),
+            ]);
+            let implementers = if p == 3 { 9 } else { 8 };
+            for i in 0..implementers {
+                lines.extend([
+                    String::new(),
+                    String::new(),
+                    format!("class I{p}x{i}:"),
+                    "    def get_stats(self) -> dict:".to_owned(),
+                    "        return {}".to_owned(),
+                    String::new(),
+                    format!("    def tag{p}(self) -> None:"),
+                    "        pass".to_owned(),
+                ]);
+                for j in 0..subclasses {
+                    lines.extend([
+                        String::new(),
+                        String::new(),
+                        format!("class S{p}x{i}x{j}(I{p}x{i}):"),
+                        "    def get_stats(self) -> dict:".to_owned(),
+                        "        time.sleep(1)".to_owned(),
+                        "        return {}".to_owned(),
+                    ]);
+                }
+            }
+        }
+        for i in 0..functions {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("async def use{i}(v: P0 | P1 | P2 | P3) -> None:"),
+                "    v.get_stats()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_union_of_protocols_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(SCALE, shape);
+}
+
 /// [`protocol_tests_on_one_declared_class_share_one_walk`] after a test that rules out the class
 /// every shared subclass derives from, for a protocol and for a class: each test reads no more
 /// of the shared subclasses than one type holds, whatever the value rules out.
