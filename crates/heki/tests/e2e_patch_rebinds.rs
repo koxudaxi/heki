@@ -1460,6 +1460,129 @@ async def test_call() -> None:
     assert_eq!(found_with(&relaxed, &["--select", "EFF105"]), exact);
 }
 
+/// What a method production code binds again returns stays open in every shape a declaration
+/// gives it: awaited from an `async def`, as a class object (`-> type[Writer]`, constructed or
+/// asked for a class method), as a module, and called through a stored bound method of an open
+/// receiver (`m = r.next; m()`), whose own call is heuristic too. Without the binding all stay
+/// exact.
+#[test]
+fn a_rebound_method_leaves_awaited_class_object_module_and_stored_method_results_open() {
+    const TOOLS: &str = r#"from pathlib import Path
+
+
+class Writer:
+    def write(self) -> None:
+        Path("w").write_text("")
+
+    @classmethod
+    def create(cls) -> "Writer":
+        return cls()
+
+
+class Reader:
+    def next(self) -> Path:
+        return Path("n")
+
+    def touch(self) -> None:
+        Path("x").write_text("")
+
+
+class Tools:
+    async def _resolve(self, path: str) -> Path:
+        return Path(path)
+
+    def _next(self, path: str) -> Path:
+        return Path(path)
+
+    def kind(self) -> type[Writer]:
+        return Writer
+
+    def _reader(self) -> Reader:
+        return Reader()
+
+    async def write_awaited(self, path: str) -> None:
+        (await self._resolve(path)).write_text("t")
+
+    async def write_awaited_local(self, path: str) -> None:
+        p = await self._resolve(path)
+        p.write_text("t")
+
+    async def write_stored(self, path: str) -> None:
+        m = self._next
+        m(path).write_text("t")
+
+    async def write_open_receiver(self) -> None:
+        r = self._reader()
+        m = r.next
+        m().write_text("t")
+
+    async def touch_open_receiver(self) -> None:
+        r = self._reader()
+        m = r.touch
+        m()
+
+    async def write_kind(self) -> None:
+        self.kind()().write()
+
+    async def write_kind_local(self) -> None:
+        k = self.kind()
+        k().write()
+
+    async def write_kind_create(self) -> None:
+        self.kind().create().write()
+
+    async def touch_direct(self) -> None:
+        self._reader().touch()
+
+    def fs(self):
+        import shutil
+
+        return shutil
+
+    async def copy(self) -> None:
+        self.fs().copyfile("a", "b")
+"#;
+    const PATCH: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, *args):
+    return args
+
+
+def install() -> None:
+    Tools._resolve = _other
+    Tools._next = _other
+    Tools.kind = _other
+    Tools._reader = _other
+    Tools.fs = _other
+"#;
+    let lines = [35, 39, 43, 48, 53, 56, 60, 63, 66, 74];
+    let expected = |certainty: &str| {
+        (lines.iter())
+            .map(|line| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), certainty.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let installed = tests_project(
+        "open_result_shapes_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/patch.py", PATCH)],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected("heuristic")
+    );
+    let kept = tests_project(
+        "open_result_shapes_not_installed",
+        &[("pkg/tools.py", TOOLS)],
+    );
+    assert_eq!(
+        found_with(&kept, &["--select", "EFF105"]),
+        expected("exact")
+    );
+}
+
 /// A project of test modules alone, whose tests report `EFF101` too.
 fn tests_project(name: &str, files: &[(&str, &str)]) -> Project {
     let p = Project::new(name);

@@ -2872,7 +2872,9 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// when `inst` reads, calls, iterates, or awaits a value of an unlocked or open type: the
     /// result rests on the declaration or the call that typed the value.
     fn unlocked_from(&self, inst: &Inst, t: Option<Ty>) -> Option<Ty> {
-        let read = read_from(&inst.kind).and_then(|v| self.need(v).ok().flatten());
+        let read = self
+            .read_through(&inst.kind)
+            .and_then(|v| self.need(v).ok().flatten());
         let from_unlocked = read.is_some_and(Ty::is_unlocked);
         let from_open = read.is_some_and(Ty::is_open);
         if from_unlocked {
@@ -3385,6 +3387,16 @@ impl<'e, 'a> Engine<'e, 'a> {
         }
     }
 
+    /// The value `kind` reads, calls, iterates or awaits ([`read_from`]): for a call of a bound
+    /// method (`m = obj.method; m()`) its receiver, which `obj.method()` calls through.
+    fn read_through(&self, kind: &InstKind) -> Option<VarId> {
+        let v = read_from(kind)?;
+        match kind {
+            InstKind::Call { .. } => Some(self.bound_method(v).map_or(v, |(recv, _)| recv)),
+            _ => Some(v),
+        }
+    }
+
     /// What calling the value `callable` holds returns, when it is no `functools.partial` object
     /// made here: a bound method (`m = obj.method`) what `obj.method(...)` does, a lambda the
     /// value of its body; any other value what calling its type returns.
@@ -3407,7 +3419,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 }
             };
         }
-        Ok(match self.need(callable)? {
+        Ok(match self.need(callable)?.map(Ty::through_open) {
             Some(Ty::Ref(fqn)) if fqn == "builtins.super" && call.args.is_empty() => {
                 self.owner.clone().map(Ty::Super)
             }
@@ -3939,7 +3951,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             | Ty::Partial(..)
             | Ty::Coroutine(_)
             | Ty::Union(_)
-            | Ty::OneOf(_) => None,
+            | Ty::OneOf(_)
+            | Ty::Open(_) => None,
         }
     }
 
@@ -3978,6 +3991,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// library class. The members of a union no store has bound a value of yet
     /// (`resolver::stores`) add nothing.
     fn member(&self, recv: &Ty, attr: &str) -> Step {
+        // What is read from an open value is open ([`Self::unlocked_from`]).
+        let recv = recv.through_open();
         if let Ty::Union(os) = recv {
             let bound: Vec<Option<Ty>> = os
                 .iter()
@@ -4117,6 +4132,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// method of the first external base: a copy (`model_copy`, `list.copy`) and a fluent
     /// builder (`return_type = "Self"`) have their receiver's type.
     fn member_call(&self, recv: &Ty, method: &str, call: Passed<'_>) -> Option<Ty> {
+        // What a call on an open value gives is open ([`Self::unlocked_from`]).
+        let recv = recv.through_open();
         if let Ty::Union(os) = recv {
             return join_all(
                 os.iter()
@@ -4289,6 +4306,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `Callable[..., T]` gives the `T` it names ([`Args::Returns`]), any other instance calls
     /// its `__call__`.
     fn called(&self, callee: &Ty, call: Passed<'_>) -> Option<Ty> {
+        // What calling an open value gives is open ([`Self::unlocked_from`]).
+        let callee = callee.through_open();
         if let Some(result) = callee.returned() {
             return Some(result.clone());
         }

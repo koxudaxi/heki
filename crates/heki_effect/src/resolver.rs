@@ -14384,7 +14384,8 @@ impl Ty {
     /// The value consumers see: the class of an instance (the classes of a union), the fqn of a
     /// named object (none for a partial object).
     pub(crate) fn val(&self) -> Option<Val> {
-        match self {
+        // What calls through an open value resolve to; `targets_at` reads them as one candidate.
+        match self.through_open() {
             Ty::Ref(f) => Some(Val::Ref(f.clone())),
             Ty::Class(c) => Some(Val::Class(c.clone())),
             Ty::Inst(o) => Some(Val::Inst(
@@ -14398,7 +14399,8 @@ impl Ty {
                     .then(|| os.iter().map(|o| o.excluded.clone()).collect()),
             })),
             Ty::OneOf(fqns) => Some(Val::OneOf(fqns.clone())),
-            Ty::SelfType | Ty::Partial(..) | Ty::Coroutine(_) => None,
+            // An open value holds no other open value ([`Ty::opened`]).
+            Ty::SelfType | Ty::Partial(..) | Ty::Coroutine(_) | Ty::Open(_) => None,
         }
     }
 }

@@ -57,6 +57,10 @@ pub enum Ty {
     /// One of two to [`MAX_NAMED`] named objects, by fqn (sorted): what several paths bind, or
     /// an item of a table of functions (`HANDLERS[kind]`). Calling it calls one of them.
     OneOf(Arc<[String]>),
+    /// A named object, class object or `super()` object a call that may run another object
+    /// than its definitions gave ([`Ty::opened`]): what calls through it resolve to is what they
+    /// resolve to through the type it holds, one candidate of what they may run.
+    Open(Box<Ty>),
 }
 
 /// What a `functools.partial` object passes its callable besides the call's own arguments
@@ -533,7 +537,8 @@ impl Ty {
             | Ty::Partial(..)
             | Ty::Coroutine(_)
             | Ty::Union(_)
-            | Ty::OneOf(_) => None,
+            | Ty::OneOf(_)
+            | Ty::Open(_) => None,
         }
     }
 
@@ -557,7 +562,8 @@ impl Ty {
             | Ty::SelfType
             | Ty::Partial(..)
             | Ty::Coroutine(_)
-            | Ty::OneOf(_) => &[],
+            | Ty::OneOf(_)
+            | Ty::Open(_) => &[],
         }
     }
 
@@ -583,24 +589,58 @@ impl Ty {
         self.members().iter().any(|o| o.unlocked)
     }
 
-    /// The type with every instance in it marked [`Obj::open`], also those of its type
-    /// arguments: what a call that may run another object than its definitions gives, and what
-    /// is read from a value of such a type.
+    /// The type marked open: what a call that may run another object than its definitions
+    /// gives, and what is read from a value of such a type. It keeps what calls through it
+    /// resolve to and carries the mark where those calls look: awaiting a coroutine and calling a
+    /// partial object reach the value it holds, which carries it as [`Self::open_value`] says.
     pub(crate) fn opened(&self) -> Ty {
-        self.map_members(|o| {
-            Some(Obj {
-                args: o.args.map_elems(|t| Some(t.opened())),
-                open: true,
-                ..o.clone()
-            })
-        })
-        .unwrap_or_else(|| self.clone())
+        match self {
+            Ty::Coroutine(t) => Ty::Coroutine(Box::new(t.open_value())),
+            Ty::Partial(t, held, keywords) => {
+                Ty::Partial(Box::new(t.open_value()), *held, keywords.clone())
+            }
+            _ => self.open_value(),
+        }
     }
 
-    /// Whether a call on the value resolves through a result its call may not give: an instance
-    /// it may be is [`Obj::open`].
+    /// The value marked open: an instance on its [`Obj::open`] (its type arguments too), a
+    /// value of any other shape in a [`Ty::Open`].
+    fn open_value(&self) -> Ty {
+        match self {
+            Ty::Open(_) => self.clone(),
+            _ if self.members().is_empty() => Ty::Open(Box::new(self.clone())),
+            _ => self
+                .map_members(|o| {
+                    Some(Obj {
+                        args: o.args.map_elems(|t| Some(t.open_value())),
+                        open: true,
+                        ..o.clone()
+                    })
+                })
+                .unwrap_or_else(|| self.clone()),
+        }
+    }
+
+    /// Whether a call through the value resolves through a result its call may not give
+    /// ([`Self::opened`]).
     pub(crate) fn is_open(&self) -> bool {
-        self.members().iter().any(|o| o.open)
+        let held = match self {
+            Ty::Coroutine(t) | Ty::Partial(t, ..) => t,
+            _ => self,
+        };
+        match held {
+            Ty::Open(_) => true,
+            _ => held.members().iter().any(|o| o.open),
+        }
+    }
+
+    /// The type calls through the value resolve on: the one a [`Ty::Open`] holds, any other as
+    /// it is.
+    pub(crate) fn through_open(&self) -> &Ty {
+        match self {
+            Ty::Open(t) => t,
+            _ => self,
+        }
     }
 
     /// The type of a value that is one of `objs` (joined by class) as stores or paths collect
@@ -660,7 +700,8 @@ impl Ty {
             | Ty::SelfType
             | Ty::Partial(..)
             | Ty::Coroutine(_)
-            | Ty::OneOf(_) => Some(self.clone()),
+            | Ty::OneOf(_)
+            | Ty::Open(_) => Some(self.clone()),
         }
     }
 
@@ -785,6 +826,8 @@ impl Ty {
                 let keywords = keywords.join(&HeldKeywords::default());
                 Ty::partial_of_either(a, named, *held, keywords)
             }
+            // A value either may be, open when one is.
+            (Ty::Open(a), b) | (b, Ty::Open(a)) => a.join(b.through_open()).map(|t| t.opened()),
             // Either coroutine may be awaited: the result is either declared result.
             (Ty::Coroutine(a), Ty::Coroutine(b)) => a.join(b).map(|t| Ty::Coroutine(Box::new(t))),
             // Catalog awaitables carry their awaited result: join by it (EFF107 only misses).
@@ -805,7 +848,7 @@ impl Ty {
         match self {
             Ty::Inst(o) => 1 + o.args.depth(),
             Ty::Union(os) => 1 + os.iter().map(|o| o.args.depth()).max().unwrap_or(0),
-            Ty::Partial(t, ..) | Ty::Coroutine(t) => 1 + t.depth(),
+            Ty::Partial(t, ..) | Ty::Coroutine(t) | Ty::Open(t) => 1 + t.depth(),
             Ty::Ref(_) | Ty::Class(_) | Ty::Super(_) | Ty::SelfType | Ty::OneOf(_) => 1,
         }
     }
