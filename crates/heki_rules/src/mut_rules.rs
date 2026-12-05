@@ -1572,19 +1572,55 @@ impl FamilyMembers<'_> {
 /// ([`TypedFieldWriteSite::passed`]) hits item targets only: the callee's own site is the write
 /// of the attribute.
 pub(crate) fn write_hits<'t>(
+    decls: &ProjectDecls,
     targets: &'t [ContractTarget],
     site: &TypedFieldWriteSite,
 ) -> Vec<(usize, &'t ContractTarget)> {
+    let Some(site) = attributed(decls, site) else {
+        return Vec::new();
+    };
     let hits: Vec<(usize, &ContractTarget)> = targets
         .iter()
         .enumerate()
-        .filter(|(_, t)| t.matches_write(site) && (t.key.is_some() || !site.passed))
+        .filter(|(_, t)| t.matches_write(&site) && (t.key.is_some() || !site.passed))
         .collect();
     if hits.iter().any(|(_, t)| t.key.is_some()) {
         hits.into_iter().filter(|(_, t)| t.key.is_some()).collect()
     } else {
         hits
     }
+}
+
+/// The write the ownership attribution charges `site` to. A property is no attribute. Where a
+/// function changes in place what a property returns, its summary already charges the attribute
+/// of `self` the getter hands out, wherever every read runs that getter; a site that still names
+/// the property is a write heki cannot tie to an attribute (an abstract getter, a computed
+/// value, a generator, a read some class answers otherwise), which no target and no inventory
+/// takes (`None`). A helper that never sees the class records the attribute path alone, and its
+/// caller ties it to the class it hands over: there the attribute the getter hands out
+/// ([`ProjectDecls::property_hands_out`]) is the one written, or none. The site itself stays for
+/// every other rule (`MUT120` judges the property). Rebinding a property runs its setter, whose
+/// own writes are recorded where it runs, and a helper's write on a property with a setter may
+/// be such a rebinding: both stay the property's.
+pub(crate) fn attributed<'s>(
+    decls: &ProjectDecls,
+    site: &'s TypedFieldWriteSite,
+) -> Option<Cow<'s, TypedFieldWriteSite>> {
+    let read = (!site.kind.rebinds())
+        .then(|| decls.property_hands_out(&site.class_qualname, &site.attr, Asker::Tests))
+        .flatten();
+    let Some((getter, handed)) = read else {
+        return Some(Cow::Borrowed(site));
+    };
+    let helper = site.kind.through_helper();
+    if helper && !getter.is_property {
+        return Some(Cow::Borrowed(site));
+    }
+    let handed = handed.filter(|_| helper)?;
+    Some(Cow::Owned(TypedFieldWriteSite {
+        attr: handed.to_owned(),
+        ..site.clone()
+    }))
 }
 
 /// The class pattern and the key of a target naming the items of the instances of a class:
@@ -4068,7 +4104,10 @@ impl OwnerRule {
         site: &TypedFieldWriteSite,
         named: &NamedMembers<'_>,
     ) -> Vec<(usize, Written<'s>)> {
-        let hits = write_hits(&self.targets, site);
+        let Some(site) = attributed(named.decls, site) else {
+            return Vec::new();
+        };
+        let hits = write_hits(named.decls, &self.targets, &site);
         if !hits.is_empty()
             || site.attr == ITEMS_ATTR
             || site.passed
@@ -4701,7 +4740,7 @@ fn write_examples<'a>(
                 {
                     continue;
                 }
-                for (ti, t) in write_hits(&rule.targets, site) {
+                for (ti, t) in write_hits(cx.decls, &rule.targets, site) {
                     let named = format!("`{}`", written_member(t, site));
                     let name = Named {
                         target: &t.text,

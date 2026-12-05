@@ -250,6 +250,19 @@ again without the annotation. No instance sets it, so it is no attribute a table
 attributes lists, and `unlisted-attributes` never reports it: not its declaration, and not a
 store of it (`Node.LIMIT = 4`). A target that names it is judged as any other target.
 
+A property is no attribute either. A change in place of what a property returns is a write of
+the attribute its getter returns (`self.kids.append(n)` where `kids` returns `self.children`
+writes `children`), also when a helper that never sees the class makes it. When heki cannot
+tell what the getter returns (`return self.data["options"]`, an abstract getter, a generator
+property whose objects a helper changes in a loop), the change is a write it cannot tie to an
+attribute, which no table reports as a write of the property. Assigning a property with a
+setter runs the setter, whose own writes are judged where it runs, so a target naming such a
+property keeps judging its assignments. Other rules that judge properties, such as `MUT120`,
+still see the change as one of the property. A write on `self` in a method of a class is a
+write of that class's attribute, also where a caller reaches the method through a parameter
+typed with a union of project classes or a constrained type variable and hands it an instance
+of a base class.
+
 A name a base outside the project declares is the base's, so `unlisted-attributes` never reports
 it on a project subclass either, `ClassVar` or not: a member the base's stubs declare (the
 standard library's, a bundled library's, or with `--discover-python` the environment's), or one

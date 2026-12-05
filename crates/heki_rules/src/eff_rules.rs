@@ -3157,14 +3157,14 @@ impl<'a> Reach<'a> {
         let mut buckets: Vec<(WriteBucket, Option<(&'static str, usize)>)> = Vec::new();
         if b.writes_targets {
             buckets.extend(
-                write_hits(&b.write_targets, w)
+                write_hits(cx.decls, &b.write_targets, w)
                     .into_iter()
                     .filter(|(_, t)| !own_init(t))
                     .map(|(ti, _)| (WriteBucket::Target(ti), None)),
             );
         }
         if buckets.is_empty()
-            && let Some((ui, t)) = write_hits(&b.write_universe, w)
+            && let Some((ui, t)) = write_hits(cx.decls, &b.write_universe, w)
                 .into_iter()
                 .find(|(_, t)| !own_init(t))
         {

@@ -183,7 +183,7 @@ pub(super) fn mut205(
                 for &(contract, rule) in &strict {
                     if rule.allowance.names_place(key)
                         && !(rule.allow_fresh && w.construction == Construction::Yes)
-                        && !write_hits(&rule.targets, w).is_empty()
+                        && !write_hits(cx.decls, &rule.targets, w).is_empty()
                     {
                         add_example(examples, contract, &w.attr, (key, path));
                     }

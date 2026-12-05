@@ -9909,6 +9909,41 @@ impl ProjectDecls {
         (mask != 0 && !named_outside()).then_some((mask, qualname.as_str(), decl.as_ref()))
     }
 
+    /// The getter an instance of `class` runs reading `attr`, when the function it takes `attr`
+    /// from ([`Self::function_taken`]) is a property's getter, with what the read hands out: the
+    /// attribute of `self` that getter and every overriding project subclass's getter return
+    /// ([`FunctionDecl::returns_param`], [`Self::property_targets`]), or `None` when they return
+    /// anything else or differ. `None` overall when the read runs no getter (a plain attribute
+    /// first along the MRO, one stored on a class outside its body, a method).
+    pub fn property_hands_out(
+        &self,
+        class: &str,
+        attr: &str,
+        asker: Asker,
+    ) -> Option<(&FunctionDecl, Option<&str>)> {
+        if !self.names_property(attr) {
+            return None;
+        }
+        let taken = self.function_taken(class, attr, asker)?;
+        let getter = self
+            .function_decl(&taken)
+            .filter(|d| d.reads_as_property())?;
+        let handed = match self.property_targets(class, attr, false, false, asker) {
+            Some(Callee::Project(keys, _)) if keys.contains(&taken) => {
+                let mut returned = keys.iter().map(|k| {
+                    match self.function_decl(k).and_then(|d| d.returns_param.as_ref()) {
+                        Some((0, Some(a))) => Some(a.as_str()),
+                        _ => None,
+                    }
+                });
+                let first = returned.next().flatten();
+                first.filter(|a| returned.all(|r| r == Some(a)))
+            }
+            _ => None,
+        };
+        Some((getter, handed))
+    }
+
     /// Resolve reading `instance_of(class).attr` as calls of the property getters it may run
     /// (`FunctionDecl::is_property`), found like [`Self::method_targets`]' candidates: the MRO
     /// definition when it is a getter, plus (unless `skip_self` or `exact`, an instance of exactly
