@@ -240,6 +240,12 @@ fn entry(decorator: &str, decls: &ModuleDecls) -> Option<&'static Decorator> {
     (!decorator.contains('(') || found.takes_arguments).then_some(found)
 }
 
+/// Whether `decorator` (its source text, on a function of the module `decls` describes) keeps
+/// the call; `None` for a decorator outside the table.
+pub(crate) fn entry_keeps_call(decorator: &str, decls: &ModuleDecls) -> Option<bool> {
+    entry(decorator, decls).map(|d| d.keeps_call)
+}
+
 /// The decorator of the table the object `symbol` names (`dataclasses.dataclass`).
 pub(crate) fn of_symbol(symbol: &str) -> Option<&'static Decorator> {
     let (module, name) = symbol.rsplit_once('.')?;

@@ -1730,6 +1730,11 @@ pub struct EffectSummary {
     /// managers counts when every implementation they run holds one at every yield.
     #[serde(default, skip_serializing_if = "task_scopes::HoldsScope::is_none")]
     pub holds_task_scope: task_scopes::HoldsScope,
+    /// This `__aenter__` / `__enter__` of a project class enters a catalog task scope by hand
+    /// (`EFF119`'s `class-enter` cause; computed only while the rule runs,
+    /// [`task_scopes::enters_task_scope`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enters_task_scope: bool,
     /// The local facts [`Self::holds_task_scope`] is joined from (a context-manager generator
     /// only, [`task_scopes::ScopeHeld::facts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4270,9 +4275,10 @@ impl OptInFacts {
     };
 
     /// Whether the call sites carry [`CallSite::complete`] and [`CallSite::on_every_return`]
-    /// (`EFF114` builds its cycles over complete calls).
+    /// (`EFF114` builds its cycles over complete calls; `EFF119`'s scope held through a project
+    /// context manager asks every implementation the call runs to hold it).
     pub fn site_paths(self) -> bool {
-        self.must_effects || self.kept_values || self.call_cycles
+        self.must_effects || self.kept_values || self.call_cycles || self.task_scopes
     }
 }
 

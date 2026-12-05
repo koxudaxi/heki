@@ -1,0 +1,482 @@
+//! `EFF119` (`yield-in-cancel-scope`) end to end: a `yield` of a plain generator while a cancel
+//! scope of the running task is open. Each arm of the rule and of its facts through the binary:
+//! catalog scopes (task group, timeout, nursery, cancel scope in a sync generator, `yield from`),
+//! a local copy and a module alias, project context managers holding a scope at every yield (two
+//! levels, across modules), at some (`some-yields`), at none, a scope made elsewhere, a project
+//! class entering one by hand (`class-enter`, closed by `task-scope = true`), the Plain generator
+//! causes (`unknown-decorator`, `handed-on`, `bound-twice`), what is not reported (context
+//! managers, fixtures, `as_safe_channel`, a generator handed to `Depends` or
+//! `asynccontextmanager` by hand, a lock, a yield after the scope or in a handler after it, test
+//! code), and that selecting the rule leaves the contract rules' output unchanged.
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+
+const SELECT: &[&str] = &["--select", "EFF119"];
+
+/// Each `EFF119` report as `path:line [premise: cause, ...]` (`heki dump-open-premises`): a
+/// report with none open has its premises established (the rule caps every report heuristic
+/// until it is certified).
+fn open_premises(p: &Project, extra: &[&str]) -> Vec<String> {
+    let mut args = vec!["dump-open-premises", "--select", "EFF119"];
+    args.extend_from_slice(extra);
+    args.push(".");
+    let (code, stdout, stderr) = p.heki(&args);
+    assert_eq!(code, 0, "{stderr}");
+    let out: Value = serde_json::from_str(&stdout).unwrap();
+    let mut found: Vec<String> = (out["reports"].as_array().unwrap().iter())
+        .filter(|r| r["rule_code"] == "EFF119" || r.get("rule_code").is_none())
+        .map(|r| {
+            let open: Vec<String> = (r["open_premises"].as_array().unwrap().iter())
+                .map(|o| {
+                    format!(
+                        "{}: {}",
+                        o["premise"].as_str().unwrap(),
+                        o["cause"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            format!(
+                "{}:{} [{}]",
+                r["path"].as_str().unwrap(),
+                r["line"],
+                open.join(", ")
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
+    let mut all = vec!["--output-format", "json"];
+    all.extend_from_slice(args);
+    let (code, stdout, stderr) = p.check(&all);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    serde_json::from_str(&stdout).unwrap()
+}
+
+fn eff119(diags: &[Value]) -> Vec<&Value> {
+    diags
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF119")
+        .collect()
+}
+
+const CATALOG: &str = r#"import asyncio
+
+import anyio
+import trio
+
+
+async def in_task_group(items):
+    async with asyncio.TaskGroup() as tg:
+        for item in items:
+            tg.create_task(asyncio.sleep(0))
+            yield item
+
+
+async def in_timeout(stream):
+    async with asyncio.timeout(30):
+        async for event in stream:
+            yield event
+
+
+async def in_nursery():
+    async with trio.open_nursery():
+        yield 1
+
+
+def sync_cancel_scope(rows):
+    with anyio.CancelScope():
+        yield from rows
+
+
+async def timeout_via_local(stream):
+    deadline = asyncio.timeout(5)
+    async with deadline:
+        async for event in stream:
+            yield event
+"#;
+
+const ALIAS: &str = r#"import asyncio
+
+_timeout = asyncio.timeout
+
+
+async def pages(queue):
+    while True:
+        async with _timeout(15):
+            page = await queue.get()
+            yield page
+"#;
+
+const CMS: &str = r#"import asyncio
+from contextlib import asynccontextmanager
+
+import anyio
+
+
+@asynccontextmanager
+async def scoped():
+    async with anyio.create_task_group() as tg:
+        yield tg
+
+
+@asynccontextmanager
+async def maybe_timeout(seconds):
+    if seconds is None:
+        yield
+    else:
+        async with asyncio.timeout(seconds):
+            yield
+
+
+@asynccontextmanager
+async def plain():
+    yield
+
+
+@asynccontextmanager
+async def outer():
+    async with scoped():
+        yield
+"#;
+
+const USERS: &str = r#"from pkg.cms import maybe_timeout, outer, plain, scoped
+
+
+async def use_scoped():
+    async with scoped():
+        yield 1
+
+
+async def use_maybe(limit):
+    async with maybe_timeout(limit):
+        yield 1
+
+
+async def use_plain():
+    async with plain():
+        yield 1
+
+
+async def use_outer():
+    async with outer():
+        yield 1
+"#;
+
+const NOT_REPORTED: &str = r#"import asyncio
+from contextlib import asynccontextmanager
+
+import pytest
+import trio
+
+
+async def under_lock(lock: asyncio.Lock):
+    async with asyncio.Lock():
+        yield 1
+
+
+async def after_scope():
+    async with asyncio.timeout(1):
+        await asyncio.sleep(0)
+    yield 1
+
+
+async def in_handler_after_scope():
+    try:
+        async with asyncio.timeout(1):
+            await asyncio.sleep(0)
+    except TimeoutError:
+        yield 0
+
+
+@asynccontextmanager
+async def holding():
+    async with asyncio.timeout(1):
+        yield
+
+
+@pytest.fixture
+async def fixture_scope():
+    async with asyncio.timeout(1):
+        yield
+
+
+@trio.as_safe_channel
+async def channel():
+    async with trio.open_nursery():
+        yield 1
+"#;
+
+const OPEN: &str = r#"import asyncio
+import sys
+
+
+def traced(f):
+    return f
+
+
+@traced
+async def decorated():
+    async with asyncio.timeout(1):
+        yield 1
+
+
+async def registered():
+    async with asyncio.timeout(1):
+        yield 1
+
+
+HANDLERS = [registered]
+
+
+if sys.version_info >= (3, 11):
+    async def twice():
+        async with asyncio.timeout(1):
+            yield 1
+else:
+    async def twice():
+        async with asyncio.timeout(2):
+            yield 2
+
+
+class Runner:
+    def __init__(self):
+        self._tg = asyncio.TaskGroup()
+
+    async def stream(self):
+        async with self._tg:
+            yield 1
+"#;
+
+const WRAPPED: &str = r#"import asyncio
+from contextlib import asynccontextmanager
+
+from fastapi import Depends
+
+
+async def session():
+    async with asyncio.timeout(10):
+        yield "session"
+
+
+def endpoint(s=Depends(session)):
+    return s
+
+
+async def by_hand():
+    async with asyncio.timeout(10):
+        yield 1
+
+
+managed = asynccontextmanager(by_hand)
+"#;
+
+const CLASSES: &str = r#"import anyio
+
+
+class Session:
+    async def __aenter__(self):
+        self._tg = anyio.create_task_group()
+        await self._tg.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc):
+        return await self._tg.__aexit__(*exc)
+
+
+class Quiet:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return None
+
+
+async def in_session():
+    async with Session():
+        yield 1
+
+
+async def in_quiet():
+    async with Quiet():
+        yield 1
+"#;
+
+const TEST_MODULE: &str = r#"import asyncio
+
+
+async def stream():
+    async with asyncio.timeout(1):
+        yield 1
+"#;
+
+fn project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("pkg/__init__.py", "")
+        .write("pkg/catalog.py", CATALOG)
+        .write("pkg/alias.py", ALIAS)
+        .write("pkg/cms.py", CMS)
+        .write("pkg/users.py", USERS)
+        .write("pkg/not_reported.py", NOT_REPORTED)
+        .write("pkg/open.py", OPEN)
+        .write("pkg/wrapped.py", WRAPPED)
+        .write("pkg/classes.py", CLASSES)
+        .write("tests/test_stream.py", TEST_MODULE);
+    p
+}
+
+#[test]
+fn reports_each_yield_inside_a_task_scope_with_its_open_premises() {
+    let p = project("eff119_arms");
+    assert_eq!(
+        open_premises(&p, &[]),
+        vec![
+            "pkg/alias.py:10 []",
+            "pkg/catalog.py:11 []",
+            "pkg/catalog.py:17 []",
+            "pkg/catalog.py:22 []",
+            "pkg/catalog.py:27 []",
+            "pkg/catalog.py:34 []",
+            "pkg/classes.py:24 [Holds across its yield: class-enter]",
+            "pkg/open.py:12 [Plain generator: unknown-decorator]",
+            "pkg/open.py:17 [Plain generator: handed-on]",
+            "pkg/open.py:26 [Plain generator: bound-twice]",
+            "pkg/open.py:30 [Plain generator: bound-twice]",
+            "pkg/open.py:39 [Scope held: made-elsewhere]",
+            "pkg/users.py:11 [Holds across its yield: some-yields]",
+            "pkg/users.py:21 []",
+            "pkg/users.py:6 []",
+        ]
+    );
+}
+
+#[test]
+fn reports_are_heuristic_and_name_the_scope_and_the_with() {
+    let p = project("eff119_message");
+    let diags = diagnostics(&p, SELECT);
+    let found = eff119(&diags);
+    assert!(
+        found.iter().all(|d| d["certainty"] == "heuristic"),
+        "{found:#?}"
+    );
+    let timeout = found
+        .iter()
+        .find(|d| d["path"] == "pkg/catalog.py" && d["line"] == 17)
+        .unwrap();
+    assert_eq!(
+        timeout["message"],
+        "`in_timeout` yields while the `asyncio.timeout` scope, entered at line 15, is open: a \
+         cancellation of the scope while the generator is suspended lands in the code iterating it"
+    );
+    assert_eq!(timeout["related"][0]["line"], 15);
+    // Through two project context managers: the `with` here, then `outer`'s `with scoped()`.
+    let outer = found
+        .iter()
+        .find(|d| d["path"] == "pkg/users.py" && d["line"] == 21)
+        .unwrap();
+    let related: Vec<(String, u64)> = (outer["related"].as_array().unwrap().iter())
+        .map(|r| {
+            (
+                r["path"].as_str().unwrap().to_owned(),
+                r["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        related,
+        vec![("pkg/users.py".into(), 20), ("pkg/cms.py".into(), 29)]
+    );
+    assert!(
+        outer["message"]
+            .as_str()
+            .unwrap()
+            .contains("the task scope `outer` holds across its `yield`"),
+        "{outer:#?}"
+    );
+}
+
+#[test]
+fn runs_only_when_selected() {
+    let p = project("eff119_selection");
+    assert!(eff119(&diagnostics(&p, &[])).is_empty());
+    assert!(eff119(&diagnostics(&p, &["--extend-select", "EFF119"])).len() > 5);
+}
+
+#[test]
+fn task_scope_on_a_project_class_closes_class_enter() {
+    let p = project("eff119_config_class");
+    p.write(
+        "heki.toml",
+        "[[ecosystem]]\nsymbol = \"pkg.classes.Session\"\ntask-scope = true\n",
+    );
+    let found = open_premises(&p, &["--config", "heki.toml"]);
+    assert!(
+        found.contains(&"pkg/classes.py:24 []".to_owned()),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_generator_handed_to_a_configured_wrapper_is_no_report() {
+    let p = Project::new("eff119_config_wrapper");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/chat.py",
+        "import asyncio\n\nimport gradio\n\n\nasync def respond(message):\n    async with \
+         asyncio.timeout(10):\n        yield message\n\n\napp = gradio.ChatInterface(fn=respond)\n",
+    );
+    assert_eq!(
+        open_premises(&p, &[]),
+        vec!["pkg/chat.py:8 [Plain generator: handed-on]"]
+    );
+    p.write(
+        "heki.toml",
+        "[[ecosystem]]\nsymbol = \"gradio.ChatInterface\"\nwraps-generator = { param \
+         = \"fn\" }\n",
+    );
+    assert!(open_premises(&p, &["--config", "heki.toml"]).is_empty());
+}
+
+/// Selecting `EFF119` turns on the reference sites of every module, which the contract rules read
+/// too: their reports stay the same.
+#[test]
+fn selecting_the_rule_leaves_contract_reports_unchanged() {
+    let p = project("eff119_contracts");
+    p.write(
+        "pkg/state.py",
+        "COUNTS = {}\n\n\ndef bump(key):\n    COUNTS[key] = COUNTS.get(key, 0) + 1\n\n\ndef \
+         handler(key):\n    bump(key)\n\n\nCALLBACKS = [bump]\n",
+    )
+    .write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"counts\"\ntargets = [\"pkg.state.COUNTS\"]\n\
+         allowed-writers = [\"pkg.state.handler\"]\n\n[[call-owners]]\nname = \"bump\"\n\
+         targets = [\"pkg.state.bump\"]\nallowed-callers = [\"pkg.state.other\"]\n",
+    );
+    let contracts = |extra: &[&str]| -> Vec<String> {
+        let mut args = vec!["--config", "heki.toml"];
+        args.extend_from_slice(extra);
+        let mut out: Vec<String> = diagnostics(&p, &args)
+            .iter()
+            .filter(|d| d["rule_code"] != "EFF119")
+            .map(|d| {
+                format!(
+                    "{} {}:{} {}",
+                    d["rule_code"], d["path"], d["line"], d["message"]
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let without = contracts(&[]);
+    assert!(
+        without.iter().any(|r| r.starts_with("\"MUT2")),
+        "{without:#?}"
+    );
+    assert_eq!(without, contracts(&["--extend-select", "EFF119"]));
+}

@@ -927,6 +927,78 @@ pub const NEVER_ITERATED: Premise = Premise {
     ],
 };
 
+pub const PLAIN_GENERATOR: Premise = Premise {
+    name: "Plain generator",
+    states: "the function is a generator function, outside test code, whose every decorator keeps the call, its name is bound to one definition, and the project only calls it: no reference hands the function on, so no code turns it into a context manager, a fixture, or a dependency (R1); a reference handing it to a call the catalog says makes a context manager of it (`wraps-generator`: `fastapi.Depends`, `contextlib.asynccontextmanager(f)`) makes it no plain generator",
+    decided_in: &[
+        "heki_effect::decorators::all_keep",
+        "heki_effect::MustExec::bound_twice",
+        "heki_effect::ProjectIndex::hand_ons",
+        "heki_rules::eff_rules::yield_in_scope::plain_generator",
+    ],
+};
+
+pub const UNKNOWN_DECORATOR: OpenCause = OpenCause {
+    id: "unknown-decorator",
+    premise: &PLAIN_GENERATOR,
+    states: "a decorator of the generator function is not one heki knows to keep the call: it may turn the function into a context manager or run it elsewhere",
+    closer: Closer::None,
+};
+
+pub const HANDED_ON: OpenCause = OpenCause {
+    id: "handed-on",
+    premise: &PLAIN_GENERATOR,
+    states: "the project hands the function on (passes or stores it) to a call the catalog does not say makes a context manager of it, or a module's references passed their budget: the code it reaches may wrap the generator",
+    closer: Closer::None,
+};
+
+pub const BOUND_TWICE: OpenCause = OpenCause {
+    id: "bound-twice",
+    premise: &PLAIN_GENERATOR,
+    states: "the name of the generator function is bound to more than one definition",
+    closer: Closer::Code,
+};
+
+pub const SCOPE_HELD: Premise = Premise {
+    name: "Scope held",
+    states: "on every path into the `yield` the function entered a `with` over a task scope it made (a call of a catalog symbol marked `task-scope`, through local copies and module aliases, or of project context managers) and has not exited it",
+    decided_in: &[
+        "heki_effect::task_scopes::ScopeHeld::of",
+        "heki_effect::held::at_entry",
+    ],
+};
+
+pub const MADE_ELSEWHERE: OpenCause = OpenCause {
+    id: "made-elsewhere",
+    premise: &SCOPE_HELD,
+    states: "the `with` enters a task scope the function did not make (an attribute such as `self._tg`, a parameter, a name bound to several values): it may be entered already, or be another scope",
+    closer: Closer::Code,
+};
+
+pub const HOLDS_ACROSS_ITS_YIELD: Premise = Premise {
+    name: "Holds across its yield",
+    states: "a project context manager the `with` enters holds a task scope at every one of its yields: a `contextmanager` or `asynccontextmanager` generator whose every yield is under a catalog scope or under project context managers that do (R2: every implementation the call can run), or a project class or function the configuration marks `task-scope` (R2)",
+    decided_in: &[
+        "heki_effect::task_scopes::ScopeHeld::facts",
+        "heki_effect::callgraph::holds_task_scope",
+        "heki_effect::task_scopes::enters_task_scope",
+    ],
+};
+
+pub const SOME_YIELDS: OpenCause = OpenCause {
+    id: "some-yields",
+    premise: &HOLDS_ACROSS_ITS_YIELD,
+    states: "a project context manager the `with` enters holds a task scope at some of its yields only, or one of the implementations the call can run holds none",
+    closer: Closer::Code,
+};
+
+pub const CLASS_ENTER: OpenCause = OpenCause {
+    id: "class-enter",
+    premise: &HOLDS_ACROSS_ITS_YIELD,
+    states: "the `with` enters a project class whose `__aenter__` or `__enter__` enters a task scope by hand, which heki does not follow to the class's exit; `task-scope = true` on the class in `[[tool.heki.ecosystem]]` declares that it holds one",
+    closer: Closer::Annotation,
+};
+
 pub const PACKAGE_CODE: Premise = Premise {
     name: "Package code",
     states: "the module of the import is code of a package the project distributes: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
@@ -1166,6 +1238,9 @@ pub const ALL: &[&Premise] = &[
     &SAME_LOCK,
     &GENERATOR_FUNCTION,
     &NEVER_ITERATED,
+    &PLAIN_GENERATOR,
+    &SCOPE_HELD,
+    &HOLDS_ACROSS_ITS_YIELD,
     &PACKAGE_CODE,
     &DEVELOPMENT_CODE,
     &IMPORTED_MODULE,
@@ -1250,6 +1325,12 @@ pub const CAUSES: &[&OpenCause] = &[
     &ADVANCING_RUNS_CODE,
     &COLLECTION_MAY_CHANGE,
     &KEYS_MAY_CHANGE,
+    &UNKNOWN_DECORATOR,
+    &HANDED_ON,
+    &BOUND_TWICE,
+    &MADE_ELSEWHERE,
+    &SOME_YIELDS,
+    &CLASS_ENTER,
     &NOT_RUN_ON_LOAD,
     &NOT_INSTALLED_NAMES,
     &MAY_LOAD_DYNAMICALLY,
@@ -1416,6 +1497,7 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &EVERY_RETURN,
         ],
         "EFF116" => &[&GENERATOR_FUNCTION, &EVERY_IMPLEMENTATION, &NEVER_ITERATED],
+        "EFF119" => &[&PLAIN_GENERATOR, &SCOPE_HELD, &HOLDS_ACROSS_ITS_YIELD],
         "EFF103" => &[
             &ORIGIN,
             &EVERY_ITERATION,
@@ -1514,9 +1596,11 @@ mod tests {
     fn every_exact_rule_has_premises_and_every_premise_a_rule() {
         for rule in CORE_RULES {
             let exact = rule.certainty == Certainty::Exact;
-            // An experimental rule decides the tier of the claim it awaits its certification
-            // for (docs/precision.md): its reports stay heuristic until then.
-            let awaiting = crate::experimental::experimental_rule(rule.code).is_some();
+            // An experimental rule, or a select-only rule built heuristic first, decides the tier
+            // of the claim it awaits its certification for (docs/precision.md): its reports stay
+            // heuristic until then.
+            let awaiting = crate::experimental::experimental_rule(rule.code).is_some()
+                || crate::precision::AWAITING_CERTIFICATION.contains(&rule.code);
             let premises = !of_rule(rule.code).is_empty();
             assert!(
                 exact <= premises && premises <= (exact || awaiting),

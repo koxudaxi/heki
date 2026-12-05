@@ -4,7 +4,7 @@
 //!   `MUT110`, `MUT111`, `MUT112`, `MUT113`, `MUT114`, `MUT115`, `MUT118`, `MUT119`, `MUT120`,
 //!   `MUT201`, `MUT202`, `MUT203`, `MUT204`, `MUT205`, `MUT206`, `MUT207`, `MUT208`)
 //! - Family 2 (`EFF` / `DATA`): Execution Effect (`EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF106`,
-//!   `EFF107`, `EFF109`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF116`, `EFF117`, `EFF118`,
+//!   `EFF107`, `EFF109`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF116`, `EFF117`, `EFF118`, `EFF119`,
 //!   `EFF201`, `DATA101`)
 //! - Family 3 (`OPT`): Complexity Rewrite (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
 //!   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`); `OPT112` / `OPT113` are Advisory-lane
@@ -787,6 +787,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         resolved_code: None,
         summary: "A cleanup (a `finally` body, an `except` taking the cancellation, an `__aexit__`) that awaits a call reaching an AnyIO or Trio cancellation checkpoint with no shield on the way: in a cancelled scope the cleanup stops there.",
         doc: include_str!("../rule-docs/EFF118.md"),
+    },
+    RuleMeta {
+        code: "EFF119",
+        slug: "yield-in-cancel-scope",
+        family: RuleFamily::Eff,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "Opt-in: a `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed.",
+        doc: include_str!("../rule-docs/EFF119.md"),
     },
     RuleMeta {
         code: "EFF201",
@@ -1935,12 +1949,18 @@ pub fn check_project(
         ReadLog::replay(cx.decls, Arc::clone(reads));
         view
     });
+    // The references handing project functions on, by function: one pass over the index per
+    // check, read by `EFF119` per generator function.
+    let hand_ons = (cx.selection.is_enabled("EFF119")).then(|| cx.index.hand_ons());
     let check_unit = |u: &ModuleUnit<'_>| {
         let mut d = Vec::new();
         if let Some(view) = guarded {
             eff_rules::eff117(&cx, view, u, &mut d);
         }
         eff_rules::eff118(&cx, u, &mut d);
+        if let Some(hand_ons) = &hand_ons {
+            eff_rules::eff119(&cx, hand_ons, u, &mut d);
+        }
         project::exemption_without_reason(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);
