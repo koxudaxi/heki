@@ -774,6 +774,160 @@ class Wrapped:
     }
 }
 
+/// CPython applies `__lazy_modules__` to a relative import by the absolute name it resolves
+/// to, and reads a `frozenset` / `set` / `tuple` / `list` call on a display, and f-strings of
+/// `__spec__.parent`, `__package__` and `__name__`. Whatever else the list holds leaves the
+/// imports open: an unknown placeholder, a relative import climbing past the top package, a
+/// module run as `__main__`.
+#[test]
+fn lazy_modules_entries_resolve_relative_names_calls_and_f_strings() {
+    let p = Project::new("imports_lazy_modules_entries");
+    p.write("pkg/__init__.py", "");
+    for m in ["x", "y", "z", "w", "v", "u"] {
+        p.write(&format!("pkg/{m}.py"), "n = 1\n");
+    }
+    p.write(
+        "pkg/main.py",
+        "\
+__lazy_modules__ = frozenset({\"pkg.x\", f\"{__spec__.parent}.y\", f\"{__package__}.w\", __name__ + \"\", \"pkg\"})
+from .x import n
+from .y import n as ny
+from .z import n as nz
+from .w import n as nw
+from ..up import n as nup
+from . import u
+",
+    );
+    p.write(
+        "pkg/tupled.py",
+        "__lazy_modules__ = tuple([\"pkg.x\"])\nfrom .x import n\nfrom .z import n as nz\n",
+    );
+    p.write(
+        "pkg/unknown.py",
+        "__lazy_modules__ = [f\"{other}.x\"]\nfrom .x import n\nimport pkg.y\n",
+    );
+    p.write(
+        "pkg/__main__.py",
+        "__lazy_modules__ = [f\"{__name__}.x\", \"pkg.y\"]\nimport pkg.x\nimport pkg.y\n",
+    );
+    p.write(
+        "top.py",
+        "__lazy_modules__ = [f\"{__spec__.parent}.x\", \"x\"]\nimport x\nimport pkg\n",
+    );
+    let py315 = ["--target-version", "py315"];
+    let (code, report, err) = imports(&p, "pkg.main", &py315);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "pkg.main"),
+        strings(&[
+            "2 from n lazy always -> pkg.x",
+            "3 from n lazy always -> pkg.y",
+            "4 from n body always -> pkg.z",
+            "5 from n lazy always -> pkg.w",
+            "6 from n open always -> - ! ",
+            "7 from u lazy always -> pkg.u",
+        ])
+    );
+    let (_, report, _) = imports(&p, "pkg.tupled", &py315);
+    assert_eq!(
+        sites(&report, "pkg.tupled"),
+        strings(&[
+            "2 from n lazy always -> pkg.x",
+            "3 from n body always -> pkg.z"
+        ])
+    );
+    let (_, report, _) = imports(&p, "pkg.unknown", &py315);
+    assert_eq!(
+        sites(&report, "pkg.unknown"),
+        strings(&[
+            "2 from n open always -> pkg.x",
+            "3 import open always -> pkg.y"
+        ])
+    );
+    let (_, report, _) = imports(&p, "pkg.__main__", &py315);
+    assert_eq!(
+        sites(&report, "pkg.__main__"),
+        strings(&[
+            "2 import open always -> pkg.x",
+            "3 import open always -> pkg.y"
+        ])
+    );
+    let (_, report, _) = imports(&p, "top", &py315);
+    assert_eq!(
+        sites(&report, "top"),
+        strings(&["2 import lazy always -> x", "3 import body always -> pkg"])
+    );
+}
+
+/// An f-string joined to a plain literal is read as one string. A call on an attribute (the
+/// builtins reached through a module), a constructor call on another call, and a `%` format
+/// are values heki does not read: the imports stay open.
+#[test]
+fn lazy_modules_read_joined_literals_and_leave_other_values_open() {
+    let p = Project::new("imports_lazy_modules_other_values");
+    p.write("pkg/__init__.py", "").write("pkg/x.py", "n = 1\n");
+    p.write(
+        "pkg/joined.py",
+        "__lazy_modules__ = [f\"{__package__}\" \".x\"]\nfrom .x import n\n",
+    );
+    p.write(
+        "pkg/attr.py",
+        "import builtins\n__lazy_modules__ = builtins.frozenset([\"pkg.x\"])\nfrom .x import n\n",
+    );
+    p.write(
+        "pkg/nested.py",
+        "__lazy_modules__ = frozenset(list([\"pkg.x\"]))\nfrom .x import n\n",
+    );
+    p.write(
+        "pkg/formatted.py",
+        "__lazy_modules__ = [\"pkg.%s\" % \"x\"]\nfrom .x import n\n",
+    );
+    let py315 = ["--target-version", "py315"];
+    let (code, report, err) = imports(&p, "pkg.joined", &py315);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "pkg.joined"),
+        strings(&["2 from n lazy always -> pkg.x"])
+    );
+    let (_, report, _) = imports(&p, "pkg.attr", &py315);
+    assert_eq!(
+        sites(&report, "pkg.attr"),
+        strings(&[
+            "1 import open always -> builtins",
+            "3 from n open always -> pkg.x"
+        ])
+    );
+    for name in ["pkg.nested", "pkg.formatted"] {
+        let (_, report, _) = imports(&p, name, &py315);
+        assert_eq!(
+            sites(&report, name),
+            strings(&["2 from n open always -> pkg.x"])
+        );
+    }
+    // A class body or a function declaring the constructor or `__package__` `global` and binding
+    // it rebinds the module's: the call or the name may not give what CPython's would.
+    p.write(
+        "pkg/rebound.py",
+        "class Patch:\n    global frozenset\n    frozenset = lambda xs: ()\n\n\n\
+         __lazy_modules__ = frozenset([\"pkg.x\"])\nfrom .x import n\n",
+    );
+    p.write(
+        "pkg/renamed.py",
+        "def rename():\n    global __package__\n    __package__ = \"other\"\n\n\nrename()\n\
+         __lazy_modules__ = [f\"{__package__}.x\"]\nimport pkg.x\n",
+    );
+    let (_, report, _) = imports(&p, "pkg.rebound", &py315);
+    assert_eq!(
+        sites(&report, "pkg.rebound"),
+        strings(&["7 from n open always -> pkg.x"])
+    );
+    let (_, report, _) = imports(&p, "pkg.renamed", &py315);
+    assert_eq!(
+        sites(&report, "pkg.renamed"),
+        strings(&["8 import open always -> pkg.x"])
+    );
+}
+
 /// A `del` of a name a class body binds, or of a local of a function the module body calls,
 /// reads nothing: the lazy import of the name stays lazy. A read of the name after the `del`
 /// falls back to the global, which loads the module there.
