@@ -1405,7 +1405,7 @@ pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
                 // An exact report states its claim: what a pair that does not match runs.
                 let message = if exact {
                     format!(
-                        "for each item of `{outer_iter}`, the loop over `{inner_iter}` compares `{lhs} == {rhs}` and does nothing else for an item that does not match"
+                        "each time the loop over `{inner_iter}` runs inside the loop over `{outer_iter}`, it compares `{lhs} == {rhs}` and does nothing else for an item that does not match"
                     )
                 } else {
                     format!(
