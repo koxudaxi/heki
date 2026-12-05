@@ -648,3 +648,164 @@ fn selecting_the_rule_leaves_contract_reports_unchanged() {
     );
     assert_eq!(without, contracts(&["--extend-select", "EFF119"]));
 }
+
+const LIBRARY_ROWS: &str = r#"import trio_websocket
+from mcp import ClientSession, StdioServerParameters, stdio_client
+from mcp.client import session, sse, streamable_http
+from pydantic_ai import Agent
+from pydantic_ai.agent import Agent as InnerAgent
+
+agent = Agent("test")
+
+
+async def agent_iter(prompt):
+    async with agent.iter(prompt) as run:
+        async for node in run:
+            yield node
+
+
+async def agent_run_stream(prompt):
+    async with agent.run_stream(prompt) as result:
+        async for text in result.stream_text():
+            yield text
+
+
+async def inner_agent(prompt):
+    async with InnerAgent("test").iter(prompt) as run:
+        yield run
+
+
+async def stdio(params):
+    async with stdio_client(params) as (read, write):
+        yield read
+
+
+async def client_session(read, write):
+    async with ClientSession(read, write) as opened:
+        yield opened
+
+
+async def client_session_module(read, write):
+    async with session.ClientSession(read, write) as opened:
+        yield opened
+
+
+async def sse_transport(url):
+    async with sse.sse_client(url) as (read, write):
+        yield read
+
+
+async def http_transport(url):
+    async with streamable_http.streamablehttp_client(url) as (read, write, _):
+        yield read
+
+
+async def http_transport_renamed(url):
+    async with streamable_http.streamable_http_client(url) as streams:
+        yield streams
+
+
+async def websocket_url(url):
+    async with trio_websocket.open_websocket_url(url) as connection:
+        yield await connection.get_message()
+
+
+async def websocket(host):
+    async with trio_websocket.open_websocket(host, 80, "/") as connection:
+        yield connection
+"#;
+
+const LIBRARY_THROUGH_CMS: &str = r#"from contextlib import asynccontextmanager
+
+from mcp import stdio_client
+from pydantic_ai import Agent
+
+agent = Agent("test")
+
+
+@asynccontextmanager
+async def transport(params):
+    async with stdio_client(params) as streams:
+        yield streams
+
+
+@asynccontextmanager
+async def after_the_run(prompt):
+    async with agent.iter(prompt) as run:
+        pass
+    yield run
+
+
+async def through_a_manager(params):
+    async with transport(params) as streams:
+        yield streams
+
+
+async def after_the_scope(prompt):
+    async with after_the_run(prompt) as run:
+        yield run
+
+
+async def closed_before_the_yield(prompt):
+    async with agent.iter(prompt) as run:
+        node = await run.next()
+    yield node
+"#;
+
+/// The library context managers of the catalog (`pydantic_ai.Agent.iter` and `run_stream`, the MCP
+/// clients and `ClientSession`, `trio_websocket.open_websocket*`) hold a scope across their
+/// `yield` (their sentinel: `tests/sentinel/task_scope_rows.py`), by every name the catalog lists,
+/// and a project context manager entering one holds it too.
+#[test]
+fn library_context_managers_hold_a_scope_across_their_yields() {
+    let p = Project::new("eff119_library_rows");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/rows.py", LIBRARY_ROWS)
+        .write("pkg/through.py", LIBRARY_THROUGH_CMS);
+    let diags = diagnostics(&p, SELECT);
+    let found: Vec<(String, u64, String)> = eff119(&diags)
+        .iter()
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            let scope = message.split('`').nth(3).unwrap().to_owned();
+            (
+                d["path"].as_str().unwrap().to_owned(),
+                d["line"].as_u64().unwrap(),
+                scope,
+            )
+        })
+        .collect();
+    let rows = |line: u64, scope: &str| ("pkg/rows.py".to_owned(), line, scope.to_owned());
+    assert_eq!(
+        found
+            .iter()
+            .filter(|f| f.0 == "pkg/rows.py")
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
+            rows(13, "pydantic_ai.Agent.iter"),
+            rows(19, "pydantic_ai.Agent.run_stream"),
+            rows(24, "pydantic_ai.agent.Agent.iter"),
+            rows(29, "mcp.stdio_client"),
+            rows(34, "mcp.ClientSession"),
+            rows(39, "mcp.client.session.ClientSession"),
+            rows(44, "mcp.client.sse.sse_client"),
+            rows(49, "mcp.client.streamable_http.streamablehttp_client"),
+            rows(54, "mcp.client.streamable_http.streamable_http_client"),
+            rows(59, "trio_websocket.open_websocket_url"),
+            rows(64, "trio_websocket.open_websocket"),
+        ],
+        "{found:#?}"
+    );
+    // Through a project context manager that enters `stdio_client` (`transport`), and not through
+    // one that leaves the run before its `yield` or a `with` closed before the `yield`.
+    assert_eq!(
+        found
+            .iter()
+            .filter(|f| f.0 == "pkg/through.py")
+            .map(|f| f.1)
+            .collect::<Vec<_>>(),
+        vec![24],
+        "{found:#?}"
+    );
+}
