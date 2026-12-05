@@ -2358,6 +2358,10 @@ const IR_COUNTEREXAMPLES: &[Expect] = &[
     ("cx_class_annotation_keeps_value", CAPTURED),
     ("cx_type_parameter_bound_keeps_value", CAPTURED),
     ("cx_type_alias_keeps_value", CAPTURED),
+    // A name an annotation's comprehension or the type parameters bind is not the function's
+    // list, but the function's other annotation reads it.
+    ("cx_annotation_local_beside_read", CAPTURED),
+    ("cx_type_parameter_beside_read", CAPTURED),
     ("cx_class_keyword_reaches_user_code", CAPTURED),
     // `3 < 2` stops the chain before the assignment expression runs.
     ("cx_chained_comparison_short_circuits", &[]),
@@ -2457,6 +2461,37 @@ fn string_annotations_keep_nothing() {
         &[("cases.py", src)],
         &[("tagged", &[("OPT101", V::Fix(&["acc.append(x)"]))])],
         true,
+    );
+}
+
+#[test]
+fn lazy_annotations_close_over_only_the_names_they_read_from_the_function() {
+    // From 3.14 `__annotate__` reads the function's `acc` only where neither a comprehension in
+    // the annotation nor a type parameter binds the name: the list is not captured, and the
+    // rewrite keeps behaviour.
+    let src = "def comprehension_target(items):\n    acc = []\n    def tag() -> [acc for acc in ((),)]:\n        pass\n    old = tag.__annotations__[\"return\"]\n    for x in items:\n        acc = acc + [x]\n    return old, acc\n\n\ndef type_parameter(items):\n    acc = []\n    def tag[acc]() -> acc:\n        pass\n    old = tag.__annotations__[\"return\"]\n    for x in items:\n        acc = acc + [x]\n    return old.__name__, acc\n\n\nprint(comprehension_target([1]))\nprint(type_parameter([1]))\n";
+    let expect: &[Expect] = &[
+        (
+            "comprehension_target",
+            &[("OPT101", V::Fix(&["acc.append(x)"]))],
+        ),
+        ("type_parameter", &[("OPT101", V::Fix(&["acc.append(x)"]))]),
+    ];
+    let p = Project::new("sound_lazy_annotation_names");
+    p.write("cases.py", src);
+    for version in ["py314", "py315"] {
+        let args = ["--target-version", version];
+        assert_verdicts(&opt_json(&p, &args), expect);
+    }
+    let before = run_python(&p.dir, "cases.py");
+    let args = ["--select", "OPT", "--fix", "--target-version", "py315"];
+    let (_, _, stderr) = p.check(&args);
+    assert!(stderr.contains("Fixed 2 issue(s)"), "{stderr}");
+    assert_eq!(
+        before,
+        run_python(&p.dir, "cases.py"),
+        "{}",
+        p.read("cases.py")
     );
 }
 
