@@ -3153,7 +3153,7 @@ impl<'a> Extractor<'a> {
     }
 
     /// [`Self::reach`]: the parameters and module / closure state (a summarized function reads
-    /// globals with `LoadGlobal`, closure cells with `LoadDeref`), then a monotone fixpoint over
+    /// globals as [`Self::global_load`] gives them, closure cells with `LoadDeref`), then a monotone fixpoint over
     /// copies, phis (any input), attribute and item loads, iteration, and the methods that return
     /// an element of their receiver. Calls reach nothing: their result is new or of unknown origin.
     fn build_reach(&mut self) {
@@ -3166,10 +3166,15 @@ impl<'a> Extractor<'a> {
                 },
             );
         }
-        for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
-            if let InstKind::LoadGlobal { dst, .. } | InstKind::LoadDeref { dst, .. } = &inst.kind {
+        let f = self.f;
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            let cell = match &inst.kind {
+                InstKind::LoadDeref { dst, .. } => Some(*dst),
+                _ => None,
+            };
+            if let Some(dst) = self.global_load(&inst.kind).map(|(dst, _)| dst).or(cell) {
                 self.reach.insert(
-                    *dst,
+                    dst,
                     Reach {
                         params: 0,
                         globals: true,
@@ -3200,6 +3205,25 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The value and the name of the module global `inst` reads: a `LoadGlobal`, or in a class
+    /// body a `LoadName` whose value is used. A class body reads a name it binds later, or one
+    /// after its `del`, from the module's globals, then the builtins, never from an enclosing
+    /// function's variable of the same name. In a function a `LoadName` is a local read before
+    /// its binding or the unbound value a `del` of the local leaves, in the module body the name
+    /// before its binding or after its `del`. The value a `del` leaves is read only where a later
+    /// load uses it.
+    fn global_load<'i>(&self, inst: &'i InstKind) -> Option<(VarId, &'i str)> {
+        match inst {
+            InstKind::LoadGlobal { dst, name, .. } => Some((*dst, name)),
+            InstKind::LoadName { dst, name }
+                if self.f.is_class_body && !self.shape.readers(*dst).is_empty() =>
+            {
+                Some((*dst, name))
+            }
+            _ => None,
+        }
+    }
+
     /// [`Self::reach`] of `var`.
     fn reach_of(&self, var: VarId) -> Reach {
         self.reach.get(&var).copied().unwrap_or_default()
@@ -3214,14 +3238,12 @@ impl<'a> Extractor<'a> {
         let shape = self.shape;
         let own = |v: VarId| {
             let mut roots = KeySet::new();
-            match shape.inst(v).map(|inst| &inst.kind) {
-                Some(InstKind::LoadGlobal { name, .. }) => {
+            if let Some(inst) = shape.inst(v) {
+                if let Some((_, name)) = self.global_load(&inst.kind) {
                     roots.insert(Root::Global(name));
-                }
-                Some(InstKind::LoadDeref { name, .. }) => {
+                } else if let InstKind::LoadDeref { name, .. } = &inst.kind {
                     roots.insert(Root::Cell(name));
                 }
-                _ => {}
             }
             if f.is_module_body {
                 for u in shape.readers(v) {
@@ -5236,21 +5258,10 @@ impl<'a> Extractor<'a> {
     fn imported_namespace_read(&mut self, inst: &InstKind, span: Span) {
         let imported = match inst {
             InstKind::Import { .. } => self.cx.import_target(span),
-            InstKind::LoadGlobal { dst, name, .. } if !self.only_called(*dst) => {
-                self.cx.module.fixed_import(name).map(String::as_str)
-            }
-            // Only a class body falls back from its own names to the module's. In a function a
-            // `LoadName` is a local read before its binding or the unbound value a `del` of the
-            // local leaves, in the module body the name before its import or after its `del`.
-            // The value a `del` leaves is read only where a later load uses it.
-            InstKind::LoadName { dst, name }
-                if self.f.is_class_body
-                    && !self.shape.readers(*dst).is_empty()
-                    && !self.only_called(*dst) =>
-            {
-                self.cx.module.fixed_import(name).map(String::as_str)
-            }
-            _ => None,
+            _ => self
+                .global_load(inst)
+                .filter(|(dst, _)| !self.only_called(*dst))
+                .and_then(|(_, name)| self.cx.module.fixed_import(name).map(String::as_str)),
         };
         let Some(imported) = imported else {
             return;
@@ -5268,11 +5279,11 @@ impl<'a> Extractor<'a> {
     /// and an effect boundary's read entry names it. A name only its import binds is read at its
     /// definition ([`Self::imported_namespace_read`]); an import the module rebinds is its own.
     fn own_global_read(&mut self, inst: &InstKind, span: Span) {
-        let InstKind::LoadGlobal { dst, name, .. } = inst else {
+        let Some((dst, name)) = self.global_load(inst) else {
             return;
         };
         let module = self.cx.module;
-        if self.only_called(*dst) || module.fixed_import(name).is_some() || !module.binds(name) {
+        if self.only_called(dst) || module.fixed_import(name).is_some() || !module.binds(name) {
             return;
         }
         if (self.contracts).is_some_and(|c| c.names_own_global(&module.module_name, name)) {

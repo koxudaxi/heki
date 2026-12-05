@@ -105,7 +105,9 @@ GATES = (
   through the module object, and an import of the name with each load of what it binds. A load
   of the name in a function or lambda of the module binding it reads it too, which
   `read-owners` does not count: the boundary keeps its scope from the module's state wherever
-  the scope is. A name loaded only to be called there (`run_pass(name)`) is a call, and a local
+  the scope is. So does a class body's load of a name the body binds later, or after its `del`:
+  Python looks it up in the module's globals, never in an enclosing function's variable of the
+  same name. A name loaded only to be called there (`run_pass(name)`) is a call, and a local
   of the same name is no read.
 - A report names the entry as configured, or for a glob the name read
   (`gate:reads:pkg.tables.REGISTRY` for `pkg.tables:*`).
@@ -206,8 +208,8 @@ allowed-callees = ["app.proc:run_child"]
   `pkg.gen:*` keep naming the functions only. The body is checked as a scope function is (its
   module-level reads, calls, import probes, and writes), and the bodies of its classes, which
   run with it, count for what they take from outside the project (environment reads and
-  writes, import probes, and the external `call-targets` and `read-targets`), not for their
-  other effects.
+  writes, import probes, and the external `call-targets` and `read-targets`) and for their reads
+  of the project's globals that `read-universe` names, not for their other effects.
   Reports name it `<module>`.
 - A violation inside another scope function is reported there only, once.
 - One report per scope function and forbidden kind (or target) stands for every distinct site of
