@@ -5,10 +5,13 @@
 //! locks, under a condition made on the lock, after a helper returning holding it, in a private
 //! helper every caller of which holds it, by an `allowed-writers` function, in the constructor.
 //! Reported too: private helpers no call of which heki sees, and a write in a generator a helper
-//! iterates, through the call of the helper. `EFF117` leaves the state to the contract, a class attribute written
-//! through its class too, and keeps the writes a target of one entry leaves out. A write through a
-//! typed parameter holding a module lock, and a contract naming a condition held through the lock it
-//! is made on. A lock naming nothing and malformed ones.
+//! iterates, through the call of the helper, holding no lock there. Allowed: the same holding the
+//! lock there, a generator a plain function returns iterated holding it, and of two generators
+//! one helper call iterates the one made on `self` (the one made on another object is reported). `EFF117` leaves the
+//! state to the contract, a class attribute written through its class too, and keeps the writes a
+//! target of one entry leaves out. A write through a typed parameter holding a module lock, and a
+//! contract naming a condition held through the lock it is made on. A lock naming nothing and
+//! malformed ones.
 
 mod common;
 
@@ -283,6 +286,183 @@ fn a_write_in_a_generator_a_helper_iterates_without_the_lock_is_reported() {
         found(&diags),
         [
             d("MUT201", "pkg/cache.py", 20, "Cache.count"),
+            d("MUT201", "pkg/state.py", 15, "clear"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A write in a generator that a helper iterates runs in the helper's call, inside the `with`
+/// of the function making it: the lock held at that call covers the write.
+#[test]
+fn a_write_in_a_generator_a_helper_iterates_inside_the_lock_is_allowed() {
+    let p = Project::new("guarded_by_iterated_locked");
+    p.write("pyproject.toml", CONTRACTS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/state.py", STATE)
+        .write(
+            "pkg/cache.py",
+            r#"import threading
+from collections.abc import Iterator
+
+
+def consume(items: Iterator[int]) -> None:
+    for _ in items:
+        pass
+
+
+class Cache:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, int] = {}
+        self._hits = 0
+
+    def _count(self) -> Iterator[int]:
+        self._hits += 1
+        yield self._hits
+
+    def locked(self) -> None:
+        with self._lock:
+            consume(self._count())
+"#,
+        );
+    assert_eq!(
+        found(&diagnostics(&p, &["--select", "MUT201"])),
+        [d("MUT201", "pkg/state.py", 15, "clear")]
+    );
+}
+
+/// A generator a plain function returns runs where the function's result is iterated: the
+/// lock held there covers its writes, a lock of `self` only when the returned call passes the
+/// function's own `self` and the function is called on the caller's. Reported: the generator
+/// of another object, and the ones whose calls heki does not follow up to the `with` (returned
+/// through two plain functions, or through a helper relaying it).
+#[test]
+fn a_write_in_a_generator_a_plain_function_returns_holds_the_lock_where_it_is_iterated() {
+    let p = Project::new("guarded_by_returned_generator");
+    p.write("pyproject.toml", CONTRACTS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/state.py", STATE)
+        .write(
+            "pkg/util.py",
+            "def drain(items):\n    for _ in items:\n        pass\n\n\n\
+             def relay(items):\n    for item in items:\n        yield item\n",
+        )
+        .write(
+            "pkg/cache.py",
+            r#"import threading
+
+from pkg.util import drain, relay
+
+
+class Cache:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, int] = {}
+        self._hits = 0
+        self._peer = Cache()
+
+    def _count(self):
+        self._hits += 1
+        yield self._hits
+
+    def _made(self):
+        return self._count()
+
+    def _made_twice(self):
+        return self._made()
+
+    def _of_peer(self):
+        return self._peer._count()
+
+    def _relayed(self):
+        return relay(self._count())
+
+    def drained(self) -> None:
+        with self._lock:
+            drain(self._made())
+
+    def looped(self) -> None:
+        with self._lock:
+            for _ in self._made():
+                pass
+
+    def peer(self) -> None:
+        with self._lock:
+            drain(self._of_peer())
+
+    def twice(self) -> None:
+        with self._lock:
+            drain(self._made_twice())
+
+    def relayed(self) -> None:
+        with self._lock:
+            for _ in self._relayed():
+                pass
+"#,
+        );
+    let diags = diagnostics(&p, &["--select", "MUT201"]);
+    assert_eq!(
+        found(&diags),
+        [
+            d("MUT201", "pkg/cache.py", 40, "Cache.peer"),
+            d("MUT201", "pkg/cache.py", 44, "Cache.twice"),
+            d("MUT201", "pkg/cache.py", 48, "Cache.relayed"),
+            d("MUT201", "pkg/state.py", 15, "clear"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// Two generators one helper call iterates are made by two calls at that call, which the chain
+/// of their writes names alike: the lock of `self` held there covers the write of the one made
+/// on `self`, and the write of the one made on `peer` is reported once, in either order.
+#[test]
+fn generators_one_helper_call_iterates_hold_the_lock_of_their_own_receivers() {
+    let p = Project::new("guarded_by_iterated_pair");
+    p.write("pyproject.toml", CONTRACTS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/state.py", STATE)
+        .write(
+            "pkg/util.py",
+            "def drain(first, second):\n    for _ in first:\n        pass\n    for _ in second:\n        pass\n",
+        )
+        .write(
+            "pkg/cache.py",
+            r#"import threading
+
+from pkg.util import drain
+
+
+class Cache:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, int] = {}
+        self._hits = 0
+
+    def _count(self):
+        self._hits += 1
+        yield self._hits
+
+    def own(self) -> None:
+        with self._lock:
+            drain(self._count(), self._count())
+
+    def both(self, peer: "Cache") -> None:
+        with self._lock:
+            drain(self._count(), peer._count())
+
+    def swapped(self, peer: "Cache") -> None:
+        with self._lock:
+            drain(peer._count(), self._count())
+"#,
+        );
+    let diags = diagnostics(&p, &["--select", "MUT201"]);
+    assert_eq!(
+        found(&diags),
+        [
+            d("MUT201", "pkg/cache.py", 22, "Cache.both"),
+            d("MUT201", "pkg/cache.py", 26, "Cache.swapped"),
             d("MUT201", "pkg/state.py", 15, "clear"),
         ],
         "{diags:#?}"

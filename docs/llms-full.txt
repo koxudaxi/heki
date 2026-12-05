@@ -3999,6 +3999,16 @@ guarded-by = "pkg.state:_LOCK"
   write comes through, or when every project call of the helper holds it (two calls up). A
   public function, and a function handed on as a value, have callers heki does not see: they
   hold the lock themselves.
+- A generator's write runs where the generator is iterated, and holds the locks held there: a
+  generator a helper call iterates (`consume(self._count())` inside `with self._lock:`) holds
+  the locks held at that call, and a generator a plain function returns
+  (`return self._count()`) holds the locks held where the function's result is iterated
+  (`drain(self._made())` or `for _ in self._made():` inside the `with`). A lock of `self` covers it
+  only when the generator is made on the caller's `self`: through a plain function, when the
+  returned call passes the function's own `self` and the function is called on the caller's.
+  Of several generators one call iterates (`drain(self._count(), peer._count())`), the write
+  of the one made on the caller's `self` holds the lock of `self`; the write of the one made
+  on `peer` holds no lock of `peer` and is reported.
 - With `guarded-by`, `allowed-writers` names the functions that may write without the lock. An
   empty list allows every function holding it, so such a table does not report every writer as a
   plain `write-owners` table does. The class's own initialization (`__init__` through `self`)
@@ -4014,7 +4024,8 @@ guarded-by = "pkg.state:_LOCK"
 - Open, reported as not holding the lock: a lock taken in a project context manager's
   `__enter__`, a lock taken through a helper whose call heki sees only as a call, a receiver heki
   cannot tie to the lock's object (two names bound to the same object), a chain of more than two
-  private helpers. A timed `acquire()` that may fail counts as holding the lock.
+  private helpers, a generator returned through two plain functions or relayed by another
+  generator (`return relay(self._count())`) before the call holding the lock. A timed `acquire()` that may fail counts as holding the lock.
 - A `guarded-by` entry that names no attribute of its class and no name of its module is an
   entry that matches nothing, reported with the others (`lint.unmatched-contract-entries`). heki
   does not check that the attribute holds a lock: a write never holds a name that is no lock, so
@@ -4042,6 +4053,7 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
 - A private helper's read is reported at the calls of the first non-private functions above it,
   as without a lock; it holds the lock when one of the calls between that function and the
   helper holds it.
+- A read in a generator holds the locks held where it is iterated, as a write does.
 - A read in a lambda, nested function, comprehension, or generator expression runs when that
   scope is called, not where it is written: a lambda made inside `with self._lock:` holds no lock
   of its own, and its read is reported. List such a function in `allowed-readers` when every

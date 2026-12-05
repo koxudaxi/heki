@@ -3230,7 +3230,7 @@ pub(crate) fn site_hop(site: &CallSite, path: &Path, callee: String) -> CallHop 
 
 /// The hops a delivery adds in front of the callee's chains: the site's caller calls the
 /// callee, or (`via`) calls the project function that iterates the callee's result inside its
-/// own body.
+/// own body. [`CallHop::relocated_after`] tells the second hop of the latter.
 pub(crate) fn lead_hops(
     site: &CallSite,
     path: &Path,

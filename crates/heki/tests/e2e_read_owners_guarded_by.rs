@@ -6,9 +6,10 @@
 //! holding the lock, under nested locks, under a condition made on the lock, after a helper
 //! returning holding it, in a private helper every caller of which holds it, by an
 //! `allowed-readers` function, in the constructor, and a module's name read holding its lock,
-//! itself or through the call of a private helper. A contract naming a condition, held under the
-//! condition and under the lock it is made on, and a symbol outside the project read holding a
-//! module lock. A lock naming nothing, a malformed one, and a malformed target.
+//! itself or through the call of a private helper, and a read in a generator a helper iterates
+//! (or a plain function returns) holding the lock where it runs. A contract naming a condition,
+//! held under the condition and under the lock it is made on, and a symbol outside the project
+//! read holding a module lock. A lock naming nothing, a malformed one, and a malformed target.
 
 mod common;
 
@@ -205,6 +206,56 @@ fn a_read_holding_no_lock_of_the_contract_is_reported() {
         "`unlocked` reads `pkg.state:_REGISTRY` (by attribute) holding no `pkg.state:_LOCK`, \
          the lock of `registry`",
         "{unlocked:#?}"
+    );
+}
+
+/// A read in a generator that a helper in another module iterates runs in the helper's call:
+/// allowed when that call holds the lock, reported when it holds none.
+#[test]
+fn a_read_in_a_generator_a_helper_iterates_holds_the_lock_of_the_helpers_call() {
+    let p = Project::new("guarded_by_reads_iterated");
+    p.write("pyproject.toml", CONTRACTS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/state.py", STATE)
+        .write(
+            "pkg/util.py",
+            "def drain(items):\n    for _ in items:\n        pass\n",
+        )
+        .write(
+            "pkg/cache.py",
+            r#"import threading
+
+from pkg.util import drain
+
+
+class Cache:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, int] = {}
+
+    def _keys(self):
+        yield from self._entries
+
+    def _made(self):
+        return self._keys()
+
+    def locked(self) -> None:
+        with self._lock:
+            drain(self._keys())
+
+    def made_locked(self) -> None:
+        with self._lock:
+            drain(self._made())
+
+    def unlocked(self) -> None:
+        drain(self._keys())
+"#,
+        );
+    let diags = diagnostics(&p, &["--select", "MUT203"]);
+    assert_eq!(
+        found(&diags),
+        [d("MUT203", "pkg/cache.py", 26, "Cache.unlocked")],
+        "{diags:#?}"
     );
 }
 

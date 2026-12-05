@@ -6,7 +6,7 @@ use super::is_private;
 use crate::{CheckContext, ContractClass, DottedPattern, RuleConfigError};
 use heki_ast::Span;
 use heki_effect::guarded::{self, Conditions, LockKey, StateKey};
-use heki_effect::{CallHop, CallSite, FuncKey, TypedFieldWriteSite};
+use heki_effect::{CallHop, CallSite, FuncKey, SiteRole, TypedFieldWriteSite};
 use heki_env::HekiConfig;
 use heki_ir::walk::Budget;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -106,6 +106,8 @@ pub(crate) struct HeldLocks<'k> {
     calls: Vec<HeldCall<'k>>,
     /// The calls by their span (`CallHop`s name a call by its caller and span).
     at: FxHashMap<Span, Vec<usize>>,
+    /// The calls whose result their caller returns ([`SiteRole::Return`]), by caller.
+    returns: FxHashMap<&'k FuncKey, Vec<usize>>,
     /// The project functions handed on as values: callers heki does not see may run them
     /// holding nothing ([`CheckContext::escaping_functions`]).
     escaping: FxHashSet<FuncKey>,
@@ -118,6 +120,7 @@ impl<'k> HeldLocks<'k> {
     pub(crate) fn new(cx: &CheckContext<'k>) -> Self {
         let conditions = Conditions::of(cx.index);
         let (mut calls, mut at) = (Vec::new(), FxHashMap::default());
+        let mut returns: FxHashMap<&'k FuncKey, Vec<usize>> = FxHashMap::default();
         for file in cx.index.files.values() {
             for site in &file.call_sites {
                 let caller_is_method = (cx.index.summary(&site.caller))
@@ -129,6 +132,9 @@ impl<'k> HeldLocks<'k> {
                 at.entry(site.span)
                     .or_insert_with(Vec::new)
                     .push(calls.len());
+                if site.role == SiteRole::Return {
+                    returns.entry(&site.caller).or_default().push(calls.len());
+                }
                 calls.push(HeldCall {
                     site,
                     caller_is_method,
@@ -139,6 +145,7 @@ impl<'k> HeldLocks<'k> {
         Self {
             calls,
             at,
+            returns,
             escaping: cx.escaping_functions(),
             conditions,
             held: RefCell::default(),
@@ -270,23 +277,31 @@ impl<'k> HeldLocks<'k> {
     fn held_along<'h>(
         &self,
         mut wanted: Vec<LockKey>,
-        chain: impl DoubleEndedIterator<Item = &'h CallHop>,
+        chain: impl Iterator<Item = &'h CallHop>,
         top: &FuncKey,
     ) -> bool {
-        for hop in chain.rev() {
-            let found = self.at(&hop.caller, hop.span).find_map(|call| {
-                let bc = (call.site.project_callees().iter())
-                    .find(|bc| bc.callee.fqn() == hop.callee)?;
-                Some((call, guarded::passes_own_self(call.caller_is_method, bc)))
-            });
-            let Some((call, passes_self)) = found else {
+        let chain: Vec<&CallHop> = chain.collect();
+        let mut i = chain.len();
+        while let Some(last) = i.checked_sub(1) {
+            let hop = chain[last];
+            i = last;
+            // A hop a function iterating a generator adds stands for the call creating the
+            // generator, in the caller of the hop before it, which it also stands for.
+            let caller = match last.checked_sub(1).map(|p| chain[p]) {
+                Some(prev) if hop.relocated_after(prev) => {
+                    i = last - 1;
+                    &prev.caller
+                }
+                _ => &hop.caller,
+            };
+            let Some((locks, passes_self)) = self.call_of(caller, hop) else {
                 return false;
             };
             wanted = (wanted.iter())
                 .map(|w| w.across_call(passes_self))
                 .filter(|w| *w != LockKey::Unnamed)
                 .collect();
-            if wanted.iter().any(|w| call.locks.contains(w)) {
+            if wanted.iter().any(|w| locks.contains(w)) {
                 return true;
             }
         }
@@ -295,6 +310,67 @@ impl<'k> HeldLocks<'k> {
             && wanted
                 .iter()
                 .any(|w| self.every_call_holds(w).contains(top))
+    }
+
+    /// The locks held at the call `hop` stands for, which `caller` makes at the hop's span, and
+    /// whether that call binds the callee's `self` to the caller's own. A plain function
+    /// returning a generator has its hop replaced by one to the generator
+    /// (`callgraph::extend_chain`): the call there is then of a callee returning a call of the
+    /// generator, which binds the generator's `self` to the caller's only when the call
+    /// passes the caller's `self` and every such return passes the callee's own. Any other
+    /// call there holds the same locks and passes no `self`. The generators one helper call
+    /// iterates (`drain(self._count(), peer._count())`) each give a call at the helper call's
+    /// span that the hop names alike: calls disagreeing leave the hop ambiguous, which claims
+    /// no missing lock. The hop holds the locks held at any of them, and binds the caller's
+    /// `self` when one of them does. A write through another object (`peer`) asks for no lock
+    /// of `self` (`obj_params`), so it is judged without the binding.
+    fn call_of(&self, caller: &FuncKey, hop: &CallHop) -> Option<(Vec<LockKey>, bool)> {
+        let calls: Vec<&HeldCall<'k>> = self.at(caller, hop.span).collect();
+        let binding = |call: &HeldCall<'k>, returned: bool| {
+            call.site.project_callees().iter().find_map(|bc| {
+                let callee = bc.callee.fqn() == hop.callee;
+                let passes = guarded::passes_own_self(call.caller_is_method, bc);
+                if returned {
+                    (self.returning(&bc.callee, &hop.callee)).map(|own| passes && own)
+                } else {
+                    callee.then_some(passes)
+                }
+            })
+        };
+        let found = [false, true].into_iter().find_map(|returned| {
+            let bound = (calls.iter()).filter_map(|call| Some((call, binding(call, returned)?)));
+            bound.fold(
+                None,
+                |found: Option<(Vec<LockKey>, bool)>, (call, passes)| {
+                    Some(match found {
+                        None => (call.locks.to_vec(), passes),
+                        Some((mut locks, any)) => {
+                            let more = call.locks.iter().filter(|l| !locks.contains(l));
+                            let more: Vec<LockKey> = more.cloned().collect();
+                            locks.extend(more);
+                            (locks, any || passes)
+                        }
+                    })
+                },
+            )
+        });
+        found.or_else(|| Some((calls.first()?.locks.to_vec(), false)))
+    }
+
+    /// Whether `function` returns the result of a call of `callee`, and if so whether each
+    /// such call passes `function`'s own `self`.
+    fn returning(&self, function: &FuncKey, callee: &str) -> Option<bool> {
+        let calls = (self.returns.get(function).into_iter().flatten()).map(|&i| &self.calls[i]);
+        let mut found = None;
+        for call in calls {
+            for bc in call.site.project_callees() {
+                if bc.callee.fqn() == callee {
+                    let own = guarded::passes_own_self(call.caller_is_method, bc);
+                    found = Some(found.unwrap_or(true) && own);
+                }
+            }
+        }
+        found
     }
 
     /// The calls `caller` makes at `span`.

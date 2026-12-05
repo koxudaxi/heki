@@ -337,9 +337,12 @@ Its premises:
 - **Holding no lock** (with `guarded-by`): the write holds the contract's lock on no path heki
   follows: neither at the write (`with`, `acquire()`, a helper returning holding it, a
   `threading.Condition` made on it), nor at a call of the helpers it comes through, nor at every
-  call of a private function (two calls up). Open: a lock taken in a project context manager's
+  call of a private function (two calls up). A generator's write holds the locks held where the
+  generator is iterated: at the call of the helper iterating it, or where the result of a plain
+  function returning it is iterated. Open: a lock taken in a project context manager's
   `__enter__`, a lock a helper takes for a call heki sees only as a call, a receiver heki cannot
-  tie to the lock's object, and a longer chain of private helpers count as not holding it.
+  tie to the lock's object, a longer chain of private helpers, and a generator returned through
+  two plain functions or relayed by another generator count as not holding it.
 - **Through helpers**: a helper's write, read, or call counts at its caller (with
   `attribution = "lexical"`: only a helper changing a typed object it is handed without knowing
   its class). Open: one path of the helper is enough.

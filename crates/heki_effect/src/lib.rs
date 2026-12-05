@@ -203,6 +203,17 @@ pub struct CallHop {
     pub path: PathBuf,
 }
 
+impl CallHop {
+    /// Whether this hop, following `prev` in a chain, stands for a call `prev`'s caller makes:
+    /// the hop a function that iterates a generator it is handed adds to the generator's
+    /// chains (`callgraph::lead_hops` with `via`) sits at the span of the call handing it the
+    /// generator, in the function making that call. The generator's body runs inside the
+    /// function iterating it, but it was created, and its arguments bound, by that call.
+    pub fn relocated_after(&self, prev: &CallHop) -> bool {
+        self.span == prev.span && self.path == prev.path && prev.callee == self.caller.fqn()
+    }
+}
+
 /// A call chain kept in a summary. Propagation copies a callee's chains into its callers, so
 /// the hops are shared: a chain through a call points to the hop that call made, and extending
 /// a chain copies pointers. `Arc` compares, orders, and hashes by value, so the chains do too.
