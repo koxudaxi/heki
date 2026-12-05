@@ -9,7 +9,7 @@ use crate::lambdas::dotted_name;
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
 use heki_ir::{BuiltinKind, ConstLiteral, DictEntry, InstKind, VarId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,8 +24,11 @@ pub enum LiteralRow {
         args: Box<[Cell]>,
         kwargs: Box<[(String, Cell)]>,
     },
-    /// A tuple display's items, or a dict item's key and value, by position.
+    /// A tuple display's items, by position.
     Items(Box<[Cell]>),
+    /// A dict item's key and value. A later item of the same key, or an unpacked mapping after
+    /// it, may replace it ([`ProjectDecls::source_rows`]).
+    Entry(Box<[Cell]>),
     /// A row heki does not read: an unpacked one (`*MORE`, `**more`), a call with an unpacked
     /// argument, or any other value (a comprehension, a variable, a call of a method).
     Unreadable,
@@ -142,7 +145,7 @@ pub(super) fn literal_rows(
             _ => (entries.iter())
                 .map(|entry| match entry {
                     DictEntry::KeyValue { key, value } => {
-                        LiteralRow::Items(Box::new([cell(*key), cell(*value)]))
+                        LiteralRow::Entry(Box::new([cell(*key), cell(*value)]))
                     }
                     DictEntry::Unpack { .. } => LiteralRow::Unreadable,
                 })
@@ -152,7 +155,7 @@ pub(super) fn literal_rows(
             LiteralRow::Call { args, kwargs, .. } => {
                 args.iter().any(Cell::readable) || kwargs.iter().any(|(_, c)| c.readable())
             }
-            LiteralRow::Items(cells) => cells.iter().any(Cell::readable),
+            LiteralRow::Items(cells) | LiteralRow::Entry(cells) => cells.iter().any(Cell::readable),
             LiteralRow::Unreadable => false,
         };
         if rows.iter().any(readable) {
@@ -232,7 +235,7 @@ impl ProjectDecls {
                         }
                     }
                 }
-                (LiteralRow::Items(cells), None) => {
+                (LiteralRow::Items(cells) | LiteralRow::Entry(cells), None) => {
                     for (k, cell) in cells.iter().take(fields.len()).enumerate() {
                         values[k] = value(cell);
                     }
@@ -243,6 +246,25 @@ impl ProjectDecls {
                 }
             }
             out.push(Some(values.into_boxed_slice()));
+        }
+        // Python keeps the last item of a key in a dict display, so an item a later one of the
+        // same key replaces is no row. A key heki cannot read, or an unpacked mapping (a dict's
+        // unreadable row), may be any key: the items before it are not read either.
+        let mut later: FxHashSet<RowValue> = FxHashSet::default();
+        let mut any_later = false;
+        for (i, row) in literal.iter().enumerate().rev() {
+            let key = match row {
+                LiteralRow::Entry(cells) => cells.first().and_then(value),
+                LiteralRow::Unreadable => None,
+                LiteralRow::Items(_) | LiteralRow::Call { .. } => continue,
+            };
+            if any_later || key.as_ref().is_some_and(|k| later.contains(k)) {
+                out[i] = None;
+            }
+            match key {
+                Some(key) => _ = later.insert(key),
+                None => any_later = true,
+            }
         }
         Some(out)
     }

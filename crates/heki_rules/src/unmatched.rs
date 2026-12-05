@@ -1339,7 +1339,7 @@ fn source_unmatched(read: &ReadSource<'_>, table: &AttributeTable) -> Option<Str
     if !unreadable.is_empty() {
         let numbers: Vec<String> = unreadable.iter().map(usize::to_string).collect();
         why.push(format!(
-            "heki cannot read {} of the {} rows of `{held_by}` for the fields the entry reads ({}), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
+            "heki cannot read {} of the {} rows of `{held_by}` for the fields the entry reads ({}), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
             unreadable.len(),
             rows.len(),
             listed(&numbers, |n| format!("row {n}")),

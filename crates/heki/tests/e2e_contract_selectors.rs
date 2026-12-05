@@ -1236,6 +1236,7 @@ KW = {"kind": Kind.FACT}
 SPLATS = (Fact(*ARGS), Fact(Field, "_cache", **KW), Fact(Node, "_unused", Kind.FACT))
 EXTRA = {"_other": Field}
 WITH_EXTRA = {"_cache": Field, **EXTRA}
+REPLACED = {"_other": Field, **EXTRA, "_cache": Node, CACHE: Field, "_state": Node}
 LATER = [("pkg.model.Field", "_cache")]
 MEMBER = "_state"
 
@@ -1382,6 +1383,17 @@ fn a_write_owners_target_takes_its_members_from_the_rows_of_a_source() {
             "dict",
             contract(
                 "pkg.facts.BY_NAME",
+                "",
+                r#"["name", "owner"]"#,
+                &format!(r#"{{ source = "facts", {reads} }}"#),
+            ),
+        ),
+        // An item a later item of the same key replaces (`"_cache"` and `CACHE`) is no row, and
+        // one before an unpacked mapping may be replaced by it, so `Field._other` is not read.
+        (
+            "replaced",
+            contract(
+                "pkg.facts.REPLACED",
                 "",
                 r#"["name", "owner"]"#,
                 &format!(r#"{{ source = "facts", {reads} }}"#),
@@ -1597,13 +1609,13 @@ unmatched-contract-entries = "warning"
     assert_eq!(
         warned,
         [
-            "may select less than its rows name: heki cannot read 2 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 4 and row 5), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
-            "selects nothing: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape; `where` keeps none of the rows of `pkg.facts.FACTS` heki reads",
+            "may select less than its rows name: heki cannot read 2 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 4 and row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
+            "selects nothing: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape; `where` keeps none of the rows of `pkg.facts.FACTS` heki reads",
             "selects nothing: the source `grown` reads `pkg.facts.GROWN`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
-            "may select less than its rows name: heki cannot read 2 of the 3 rows of `pkg.facts.SPLATS` for the fields the entry reads (row 1 and row 2), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
-            "may select less than its rows name: heki cannot read 1 of the 2 rows of `pkg.facts.WITH_EXTRA` for the fields the entry reads (row 2), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
+            "may select less than its rows name: heki cannot read 2 of the 3 rows of `pkg.facts.SPLATS` for the fields the entry reads (row 1 and row 2), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
+            "selects nothing: heki cannot read 2 of the 2 rows of `pkg.facts.WITH_EXTRA` for the fields the entry reads (row 1 and row 2), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
             "selects nothing: the source `later` reads `pkg.facts.LATER`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
-            "may select less than its rows name: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
+            "may select less than its rows name: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
             "selects nothing: `pkg.facts.NO_MEMBER` is no string constant (its module binds no such name); `pkg.facts.MEMBER` exists",
             "selects nothing: the source `branched` reads `pkg.facts.BRANCHED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
             // A table is one only if nothing changes its rows: an item removed in the body or in a
