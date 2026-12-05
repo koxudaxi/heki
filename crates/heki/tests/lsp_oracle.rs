@@ -4788,6 +4788,26 @@ fn steps_table_sources() -> Vec<Step> {
         )
         .present(&[("pkg/ts_poke.py", "MUT201")]),
         Step::new(
+            "another file hands the table to a function of a third module",
+            vec![
+                Action::Create(
+                    "pkg/ts_registry.py",
+                    "def register(rows: list[tuple[str, str]]) -> None:\n    rows.append((\"pkg.ts_model.TsField\", \"_more\"))\n"
+                        .to_owned(),
+                ),
+                save(
+                    "pkg/ts_plugins.py",
+                    "from pkg.ts_facts import TS_FACTS\nfrom pkg.ts_registry import register\n\nregister(TS_FACTS)\n",
+                ),
+            ],
+        )
+        .absent(&[("pkg/ts_poke.py", "MUT201")]),
+        Step::new(
+            "the other file stops handing it on",
+            vec![save("pkg/ts_plugins.py", &plugin("print(len(TS_FACTS))\n"))],
+        )
+        .present(&[("pkg/ts_poke.py", "MUT201")]),
+        Step::new(
             "the table is bound twice",
             vec![save(
                 "pkg/ts_facts.py",
@@ -4864,6 +4884,7 @@ fn steps_table_sources() -> Vec<Step> {
                 Action::Delete("pkg/ts_store.py"),
                 Action::Delete("pkg/ts_poke.py"),
                 Action::Delete("pkg/ts_plugins.py"),
+                Action::Delete("pkg/ts_registry.py"),
                 Action::Delete("pkg/ts_model.py"),
                 Action::Delete("pkg/ts_facts.py"),
                 Action::Configure(CONFIG.to_owned()),

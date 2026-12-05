@@ -706,6 +706,9 @@ struct StoringFn<'f> {
     changed: Box<[ChangedLoad<'f>]>,
     /// The changes in place of the function, [`Answer::Open`] when heki cannot list them all.
     changes: Answer<InPlaceChanges<'f>>,
+    /// What each module-scope runtime import binds, by the name it binds, also one a later
+    /// statement binds again ([`ModuleDecls::imports`] leaves those out).
+    imports: Rc<FxHashMap<&'f str, Vec<String>>>,
     /// The class whose instance the function stores into as `self` (qualname), and the
     /// variables holding it ([`self_of`]).
     selfs: Option<(&'f str, FxHashSet<VarId>)>,
@@ -724,6 +727,12 @@ struct ChangedLoad<'f> {
     /// every path before it, to a value no load of the name gave (`global ROWS`, `ROWS = []`,
     /// then `ROWS.append(row)`): it gives the replacement, never what an import bound.
     replaced: bool,
+    /// Whether the function changes nothing of the load's object itself but hands it to code
+    /// that may change it ([`heki_ir::FnIndex::changed_vars`]: a call, a store into another
+    /// name, container or attribute, a return), for a load of a name or an attribute an import
+    /// binds. What it hands on counts only for another module's global
+    /// ([`Classifier::handed_on`]).
+    handed_on: bool,
 }
 
 /// What a [`ChangedLoad`] reads.
@@ -749,6 +758,7 @@ struct Foreign {
     untyped_deleted: BTreeSet<String>,
     on_classes: BTreeSet<StoredName>,
     unnamed_on_classes: BTreeSet<String>,
+    handed_on: BTreeSet<String>,
 }
 
 /// What the stores of a function do to one name of another module.
@@ -826,6 +836,7 @@ impl Foreign {
             untyped_deleted: self.untyped_deleted,
             on_classes: self.on_classes,
             unnamed_on_classes: self.unnamed_on_classes,
+            handed_on: self.handed_on,
         };
         let any = !(out.globals.is_empty()
             && out.attrs.is_empty()
@@ -835,7 +846,8 @@ impl Foreign {
             && !out.untyped_unnamed
             && out.untyped_deleted.is_empty()
             && out.on_classes.is_empty()
-            && out.unnamed_on_classes.is_empty());
+            && out.unnamed_on_classes.is_empty()
+            && out.handed_on.is_empty());
         any.then_some(out)
     }
 }
@@ -1610,10 +1622,17 @@ fn insts(f: &IrFunction) -> impl Iterator<Item = &Inst> {
 /// when heki cannot list them all, and every load may be changed). The module body uses the
 /// object an import binds without loading the name (`from lib import ITEMS`, then
 /// `ITEMS.append(x)`): its store of the import into the name counts as a load of it.
+///
+/// A load of a name the module binds by an import (`imported`), or of an attribute of one
+/// (`rows.ITEMS`), whose object the function hands to code that may change it
+/// (`register(ITEMS)`, `holder.items = ITEMS`, the same test the module of a table uses on
+/// its own loads, [`heki_ir::FnIndex::changed_vars`]) is listed too, as
+/// [`ChangedLoad::handed_on`].
 fn changed_loads<'f>(
     input: &'f ModuleInput<'_>,
     f: &'f IrFunction,
     shape: &FnShape<'f>,
+    imported: &FxHashSet<&str>,
 ) -> (Box<[ChangedLoad<'f>]>, Answer<InPlaceChanges<'f>>) {
     let changes = insts(f).any(|inst| {
         matches!(
@@ -1624,13 +1643,24 @@ fn changed_loads<'f>(
                 | InstKind::BinOp { in_place: true, .. }
         )
     });
-    if !changes {
-        return (Box::default(), Answer::Known(InPlaceChanges::default()));
-    }
-    let changes = heki_ir::FnIndex::new(f, &input.ir.constants).changes_in_place();
+    let index = heki_ir::FnIndex::new(f, &input.ir.constants);
+    let changes = match changes {
+        true => index.changes_in_place(),
+        false => Answer::Known(InPlaceChanges::default()),
+    };
     let changed = |dst: &VarId| {
         let aliased = changes.as_ref().map(|c| c.aliased_by.contains_key(dst));
         aliased.open_means(true)
+    };
+    // Another module's object, by the name of an import or an attribute of one.
+    let from_import = |of: &LoadOf<'_>| match of {
+        LoadOf::Name(name) => imported.contains(name),
+        LoadOf::Attr(obj, _) => (crate::lambdas::dotted_name(shape, true, *obj))
+            .is_some_and(|dotted| imported.contains(dotted.split('.').next().unwrap_or(""))),
+    };
+    let handed = std::cell::OnceCell::new();
+    let handed_on = |dst: &VarId| {
+        (handed.get_or_init(|| index.changed_vars(true, heki_ir::Change::Contents))).contains(dst)
     };
     let imports: FxHashSet<VarId> = (insts(f).filter(|_| f.is_module_body))
         .filter_map(|inst| match inst.kind {
@@ -1654,19 +1684,31 @@ fn changed_loads<'f>(
                 InstKind::AttrLoad { dst, obj, attr } => (*dst, LoadOf::Attr(*obj, attr), None),
                 _ => return None,
             };
-            changed(&dst).then_some((dst, of, name.map(|name| (name, block, i))))
+            let handed_on = match changed(&dst) {
+                true => false,
+                false if from_import(&of) && handed_on(&dst) => true,
+                false => return None,
+            };
+            Some((dst, of, name.map(|name| (name, block, i)), handed_on))
         })
         .collect();
-    let replacing = replacing_stores(shape, loads.iter().filter_map(|(.., load)| *load));
-    let loads = loads.into_iter().map(|(dst, of, load)| ChangedLoad {
-        dst,
-        of,
-        replaced: load.is_some_and(|(name, block, i)| {
-            replacing
-                .get(name)
-                .is_some_and(|stores| stores.replace(shape, block, i))
-        }),
-    });
+    let replacing = replacing_stores(
+        shape,
+        &imports,
+        loads.iter().filter_map(|(_, _, load, _)| *load),
+    );
+    let loads = loads
+        .into_iter()
+        .map(|(dst, of, load, handed_on)| ChangedLoad {
+            dst,
+            of,
+            handed_on,
+            replaced: load.is_some_and(|(name, block, i)| {
+                replacing
+                    .get(name)
+                    .is_some_and(|stores| stores.replace(shape, block, i))
+            }),
+        });
     (loads.collect(), changes)
 }
 
@@ -1690,10 +1732,12 @@ impl Replacing {
 /// The stores that replace what a later load of their global reads ([`ChangedLoad::replaced`]),
 /// for the globals of `loads` (name, block, index): a store that runs on every path before a
 /// load of the name, of a value no load of the name gave. A store on some paths only leaves the
-/// load either object. Each store's value is walked once, on one budget for the function: past
-/// it a store replaces nothing.
+/// load either object. A store of the module body binding an import (`imports`) binds the
+/// imported object, which replaces nothing. Each store's value is walked once, on one budget
+/// for the function: past it a store replaces nothing.
 fn replacing_stores<'f>(
     shape: &FnShape<'f>,
+    imports: &FxHashSet<VarId>,
     loads: impl IntoIterator<Item = (&'f str, heki_ir::BlockId, usize)>,
 ) -> FxHashMap<&'f str, Replacing> {
     let names: FxHashSet<&str> = loads.into_iter().map(|(name, ..)| name).collect();
@@ -1706,6 +1750,7 @@ fn replacing_stores<'f>(
         for (i, inst) in bb.insts.iter().enumerate() {
             if let InstKind::StoreGlobal { name, value } = &inst.kind
                 && let Some(&name) = names.get(name.as_str())
+                && !imports.contains(value)
                 && !holds_load_of(&budget, shape, *value, name)
             {
                 first.entry(name).or_default().entry(bb.id).or_insert(i);
@@ -1721,9 +1766,31 @@ fn replacing_stores<'f>(
         .collect()
 }
 
+/// Whether the module body `body` binds the global `name` again, on every path to its end,
+/// to a value no load of the name gave (`from pkg.rows import ROWS`, then
+/// `ROWS = list(ROWS)`): the module's functions then read that value by the name, never the
+/// imported object. An in-place operator (`ROWS += more`) may give the object it changes,
+/// which replaces nothing ([`holds_load_of`]).
+fn replaced_by_the_body(body: &IrFunction, name: &str) -> bool {
+    let shape = FnShape::new(body);
+    let imports: FxHashSet<VarId> = insts(body)
+        .filter_map(|inst| match inst.kind {
+            InstKind::Import { dst, .. } => Some(dst),
+            _ => None,
+        })
+        .collect();
+    let replacing = replacing_stores(&shape, &imports, [(name, BlockId(0), 0)]);
+    replacing.get(name).is_some_and(|stores| {
+        (body.blocks.iter())
+            .filter(|bb| matches!(bb.terminator, Terminator::Return(_)))
+            .all(|bb| stores.replace(&shape, bb.id, bb.insts.len()))
+    })
+}
+
 /// Whether `value` may be what a load of the global `name` in the function gave, through
-/// copies and phis (`ROWS = ROWS or []`): storing it binds the name to the object it held,
-/// which replaces nothing.
+/// copies, phis and in-place operators (`ROWS = ROWS or []`, `ROWS += more`, whose result may
+/// be the object it changes): storing it binds the name to the object it held, which replaces
+/// nothing.
 fn holds_load_of(budget: &Budget, shape: &FnShape<'_>, value: VarId, name: &str) -> bool {
     let held = reach(
         budget,
@@ -1732,6 +1799,14 @@ fn holds_load_of(budget: &Budget, shape: &FnShape<'_>, value: VarId, name: &str)
             if let Def::Phi(b, i) = shape.def(v) {
                 let phi = &shape.f.block(b).phis[i as usize];
                 out.extend(phi.incoming.iter().map(|&(_, v)| shape.copy_root(v)));
+            }
+            if let Some(InstKind::BinOp {
+                lhs,
+                in_place: true,
+                ..
+            }) = shape.inst(v).map(|inst| &inst.kind)
+            {
+                out.push(shape.copy_root(*lhs));
             }
         },
         |v| match shape.inst(v).map(|inst| &inst.kind) {
@@ -1760,8 +1835,34 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
             || matches!(cx.global(name), Ty::Ref(s) if STORE_BUILTINS.contains(&s.as_str())),
         )
     };
+    // What the module's runtime imports bind, by name (`from pkg.facts import ROWS`,
+    // `from pkg import facts`, `import pkg.facts`), also those a later statement binds again.
+    let scope = super::module_scope(input.semantic);
+    let mut imports: FxHashMap<&'f str, Vec<String>> = FxHashMap::default();
+    for imp in &input.semantic.imports {
+        if Some(imp.scope) == scope
+            && !imp.in_type_checking
+            && let Some(target) = super::import_target(imp, input)
+        {
+            imports.entry(&imp.bound_name).or_default().push(target);
+        }
+    }
+    // The other functions run once the body has bound each name: a name the body binds again
+    // to another object on every path holds that object there, never the import.
+    let mut fn_imports = imports.clone();
+    for body in input.ir.functions.iter().filter(|f| f.is_module_body) {
+        fn_imports.retain(|name, _| !replaced_by_the_body(body, name));
+    }
+    let imports = Rc::new(imports);
+    let imported: FxHashSet<&str> = imports.keys().copied().collect();
+    let fn_imports = Rc::new(fn_imports);
+    let fn_imported: FxHashSet<&str> = fn_imports.keys().copied().collect();
     let mut out = Vec::new();
     for f in &input.ir.functions {
+        let (imports, imported) = match f.is_module_body {
+            true => (&imports, &imported),
+            false => (&fn_imports, &fn_imported),
+        };
         let shape = FnShape::new(f);
         let budget = Budget::of_function("store targets", f);
         let calls = Calls {
@@ -1770,7 +1871,7 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
             budget: &budget,
             names_builtin: &names_builtin,
         };
-        let (changed, changes) = changed_loads(input, f, &shape);
+        let (changed, changes) = changed_loads(input, f, &shape, imported);
         if changed.is_empty() && !insts(f).any(|inst| calls.may_store(&inst.kind)) {
             continue;
         }
@@ -1781,6 +1882,7 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
             shape,
             changed,
             changes,
+            imports: Rc::clone(imports),
             at_init: method && (f.name == "__init__" || f.name == "__post_init__"),
             state: (method && f.name == "__setstate__")
                 .then(|| f.params.get(1).map(|p| p.var))
@@ -3024,6 +3126,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let budget = Budget::of_function("store additions", f);
         let additions: Closure<VarId, Added> = Closure::new();
         for load in &self.s.changed {
+            if load.handed_on {
+                self.handed_on(&mut out, load);
+                continue;
+            }
             let added = self.s.changes.as_ref().and_then(|changes| {
                 additions.ask(
                     &budget,
@@ -3049,6 +3155,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
             (self.holders(obj).iter()).any(|h| matches!(h, Holder::Module(m) if m == module))
         };
         (self.s.changed.iter())
+            .filter(|load| !load.handed_on)
             .filter_map(|load| match load.of {
                 LoadOf::Name(name) => Some(name),
                 LoadOf::Attr(obj, attr) => own_module(obj).then_some(attr),
@@ -3096,6 +3203,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
                         .entry(fqn)
                         .or_default()
                         .changed_by(added);
+                } else {
+                    // A name a later statement binds again holds the import or what that
+                    // statement binds: the imported table is fixed no longer, while its type is
+                    // left as it is.
+                    self.handed_on(out, load);
                 }
                 if self.decls.fixed_import(name).is_none()
                     && adds
@@ -3143,6 +3255,40 @@ impl<'c, 'f> Classifier<'c, 'f> {
                             let attrs = out.foreign.attrs.entry(class).or_default();
                             attrs.entry(attr.to_owned()).or_default().changed_by(added);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A load whose object the function hands to code that may change it
+    /// ([`ChangedLoad::handed_on`]): another module's global it reads, by the name of an
+    /// import or through the module's object, is one whose object may change
+    /// ([`StoresElsewhere::handed_on`]). The function's own names, and what the code it hands
+    /// them to adds, are not followed, as the module of a table fixes its own tables
+    /// ([`heki_ir::ModuleConstants::tables`]). Only a project module's global can hold a table,
+    /// so a name of another package (`Mapping` from `collections.abc`) is left out.
+    fn handed_on(&self, out: &mut Sink<'_>, load: &ChangedLoad<'_>) {
+        let module = self.cx.module_name();
+        let project = self.cx.project;
+        let in_project = |m: &str| project.module(m).is_some();
+        match load.of {
+            LoadOf::Name(name) if !load.replaced => {
+                for fqn in self.s.imports.get(name).into_iter().flatten() {
+                    let fqn = project.canonical(fqn);
+                    if fqn.rsplit_once('.').is_some_and(|(m, _)| in_project(m)) {
+                        out.foreign.handed_on.insert(fqn);
+                    }
+                }
+            }
+            LoadOf::Name(_) => {}
+            LoadOf::Attr(obj, attr) => {
+                for holder in self.holders(obj) {
+                    if let Holder::Module(m) = holder
+                        && m != module
+                        && in_project(&m)
+                    {
+                        out.foreign.handed_on.insert(format!("{m}.{attr}"));
                     }
                 }
             }
@@ -4091,6 +4237,10 @@ pub(super) struct Elsewhere {
     /// The modules a test module stores into under a name heki cannot read: a rebinding for the
     /// code of test modules alone ([`ProjectDecls::global_rebound_by_store`]).
     unnamed_in_tests: FxHashSet<String>,
+    /// The globals of other modules whose object a module hands to code that may change it
+    /// ([`StoresElsewhere::handed_on`]), with the code that sees the change ([`seen_by`]):
+    /// their tables are fixed no longer ([`ProjectDecls::table_changed_elsewhere`]).
+    handed_on: FxHashMap<String, Asker>,
     held: FxHashMap<String, FxHashSet<StoreTarget>>,
     /// The attributes some module stores through a receiver of no class heki knows
     /// ([`StoresElsewhere::untyped_attrs`]).
@@ -4225,6 +4375,11 @@ impl Elsewhere {
         );
         out.extend(self.unnamed.symmetric_difference(&after.unnamed).cloned());
         out.extend(
+            changed_keys(&self.handed_on, &after.handed_on)
+                .into_iter()
+                .cloned(),
+        );
+        out.extend(
             (self.unnamed_in_tests)
                 .symmetric_difference(&after.unnamed_in_tests)
                 .cloned(),
@@ -4335,6 +4490,12 @@ impl ProjectDecls {
             }
             for class in &stores.unnamed_on_classes {
                 seen_by(&mut out.unnamed_on_classes, self.canonical(class), by);
+            }
+            for fqn in &stores.handed_on {
+                let fqn = self.canonical(fqn);
+                if owner(&fqn, m).is_some() {
+                    seen_by(&mut out.handed_on, fqn, by);
+                }
             }
             for (fqn, t) in &stores.globals {
                 let fqn = self.canonical(fqn);
@@ -4472,7 +4633,18 @@ impl ProjectDecls {
     /// ([`Self::global_stored_elsewhere`]), deletes it, or binds it again
     /// ([`Self::rebound_elsewhere`]). A display its own module fixes is then fixed no longer.
     pub(super) fn table_changed_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
-        self.global_stored_elsewhere(m, fqn, asker) || self.rebound_elsewhere(fqn, asker)
+        self.global_stored_elsewhere(m, fqn, asker)
+            || self.rebound_elsewhere(fqn, asker)
+            || self.handed_on_elsewhere(fqn, asker)
+    }
+
+    /// Whether another project module hands the object the global `fqn` (canonical) holds to
+    /// code that may change it (`register(ROWS)` after `from pkg.facts import ROWS`,
+    /// [`StoresElsewhere::handed_on`]). A test module's counts only for the code of test
+    /// modules (`asker`).
+    fn handed_on_elsewhere(&self, fqn: &str, asker: Asker) -> bool {
+        self.read(|k| note(&mut k.grown_globals, fqn));
+        (self.elsewhere.handed_on.get(fqn)).is_some_and(|&by| sees(by, asker))
     }
 
     /// Whether another project module stores into the global `fqn` of `m`, by name in any

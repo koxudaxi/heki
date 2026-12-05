@@ -777,6 +777,13 @@ pub struct StoresElsewhere {
     /// object holds ([`ProjectDecls::bound_on_class`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unnamed_on_classes: BTreeSet<String>,
+    /// The globals of other project modules, by fqn, whose object it hands to code that may
+    /// change it without changing it itself (`register(ROWS)`, `holder.rows = ROWS`,
+    /// `return ROWS` after `from pkg.facts import ROWS`): the table such a global holds is
+    /// fixed no longer ([`ProjectDecls::table`], [`ProjectDecls::literal_rows`]), while its
+    /// type is left as its own module's stores decide it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handed_on: BTreeSet<String>,
 }
 
 /// A name a store binds ([`StoresElsewhere::on_classes`]), as far as heki reads it.

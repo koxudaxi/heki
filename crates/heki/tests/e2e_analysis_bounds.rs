@@ -6476,6 +6476,32 @@ fn a_global_rebound_from_itself_before_each_change_takes_linear_steps() {
     check_linear(2_000, global_rebound_before_changes);
 }
 
+/// A function handing an imported table to a call `n` times, each through a new load of the
+/// name.
+fn imported_table_handed_on(n: usize) -> Project {
+    let mut lines = vec![
+        "from lib import ROWS, register".to_owned(),
+        String::new(),
+        String::new(),
+        "def setup():".to_owned(),
+    ];
+    lines.extend((0..n).map(|_| "    register(ROWS)".to_owned()));
+    let p = Project::new(&format!("bounds_imported_table_handed_on_{n}"));
+    p.write(
+        "lib.py",
+        "ROWS = []\n\n\ndef register(rows):\n    rows.append(1)\n",
+    )
+    .write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Thousands of loads of an imported table, each handed to a call: what the function hands on
+/// is walked once for the function, not once per load.
+#[test]
+fn an_imported_table_handed_on_thousands_of_times_takes_linear_steps() {
+    check_linear(2_000, imported_table_handed_on);
+}
+
 /// Thousands of entries of one cancel scope, each through the next of a chain of as many names:
 /// the copy root of each name is read from the function's shared table, not walked per entry.
 #[test]

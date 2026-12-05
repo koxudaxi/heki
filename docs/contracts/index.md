@@ -321,10 +321,14 @@ display, or the dict a mapping proxy shows, that no code changes through any nam
 in its own
 module or in another (no item added, removed or replaced, the order kept), and that no other
 module binds again or deletes. Code of a test module counts only for tests, so a test that
-changes the table leaves it read. A call in the table's own module handing it to a function
-counts as a change, whatever the function does. Two changes in another module are not seen yet:
-a change in its module body of the name imported from the table's module once that body binds
-the name again (`ROWS += [...]` binds it again), and a call handing the table to a function. A
+changes the table leaves it read. Code in any module that hands the table on counts as a
+change, whatever the code it reaches does: a call that passes it by position, keyword or star
+argument (`register(ROWS)`, also a function heki cannot resolve or one that only reads it), a
+store into another name, container or attribute, a return, a bound method (`ROWS.append`). A
+builtin that only reads its argument (`len(ROWS)`) and a loop over the table leave it read. In
+another module this holds for the imported name (`from pkg.facts import ROWS`, also once the
+module binds the name again, as `ROWS += [...]` does) and for the module's attribute
+(`facts.ROWS`). An import inside a function is not seen yet. A
 row heki cannot read (a
 value that is no literal or name, an unpacked argument `*args` or `**kwargs`, a splat `*MORE` in
 the table, a dict item a later item of the same key replaces or one before a `**more` in the

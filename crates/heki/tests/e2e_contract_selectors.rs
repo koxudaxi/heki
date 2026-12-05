@@ -1642,9 +1642,15 @@ unmatched-contract-entries = "warning"
 /// the imported name in a function that binds the name again, by a change after a replacement
 /// on some paths only or by one that may keep the imported object) or binds again, or that its
 /// own module hands to a function changing it, is no table heki reads, and
-/// `unmatched-contract-entries` names it. A test module's change runs only under the test
-/// runner, and a change of another name, or of the replacement a function binds on every path
-/// before the change, leaves the table read.
+/// `unmatched-contract-entries` names it. So is one another module changes by an in-place
+/// operator in its body, or hands to code that may change it (a call by position, keyword or
+/// star argument, a call heki cannot resolve, a store into another name, container or
+/// attribute, a return, a bound method), as its own module's code does: a function that only
+/// reads its parameter counts too, since heki does not follow what a callee does with it. A
+/// test module's change runs only under the test runner, and a change of another name, of the
+/// replacement a function binds on every path before the change, or of a copy the body binds
+/// to the name (in the body, or in a function once the body has bound the copy on every path),
+/// and a read by a builtin, leave the table read.
 #[test]
 fn a_table_another_module_changes_is_no_table_heki_reads() {
     let contract = r#"
@@ -1724,6 +1730,126 @@ fields = ["owner", "name"]
             false,
         ),
         (
+            "augmented_in_the_body",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nROWS += [(\"pkg.model.Node\", \"_state\")]\n",
+            false,
+        ),
+        (
+            "appended_then_bound_again_in_the_body",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nROWS.append((\"pkg.model.Node\", \"_state\"))\nROWS = []\n",
+            false,
+        ),
+        (
+            "copied_then_appended_in_the_body",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nROWS = list(ROWS)\nROWS.append((\"pkg.model.Node\", \"_state\"))\n",
+            true,
+        ),
+        (
+            "copied_in_the_body_then_handed_on_in_a_function",
+            "pkg/plugins.py",
+            "from pkg.registry import register\nfrom pkg.rows import ROWS\n\nROWS = list(ROWS)\n\n\ndef setup() -> None:\n    register(ROWS)\n",
+            true,
+        ),
+        (
+            "copied_in_the_body_then_appended_in_a_function",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nROWS = list(ROWS)\n\n\ndef add() -> None:\n    ROWS.append((\"pkg.model.Node\", \"_state\"))\n",
+            true,
+        ),
+        (
+            "copied_in_the_body_on_some_paths_then_handed_on_in_a_function",
+            "pkg/plugins.py",
+            "import os\n\nfrom pkg.registry import register\nfrom pkg.rows import ROWS\n\nif os.environ.get(\"COPY\"):\n    ROWS = list(ROWS)\n\n\ndef setup() -> None:\n    register(ROWS)\n",
+            false,
+        ),
+        (
+            "augmented_in_the_body_then_appended_in_a_function",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nROWS += []\n\n\ndef add() -> None:\n    ROWS.append((\"pkg.model.Node\", \"_state\"))\n",
+            false,
+        ),
+        (
+            "handed_to_a_function_that_appends",
+            "pkg/plugins.py",
+            "from pkg.registry import register\nfrom pkg.rows import ROWS\n\nregister(ROWS)\n",
+            false,
+        ),
+        (
+            "handed_by_keyword_in_a_function",
+            "pkg/plugins.py",
+            "from pkg.registry import register\nfrom pkg.rows import ROWS\n\n\ndef setup() -> None:\n    register(rows=ROWS)\n",
+            false,
+        ),
+        (
+            "handed_in_a_star_argument",
+            "pkg/plugins.py",
+            "from pkg.registry import register\nfrom pkg.rows import ROWS\n\nregister(*[ROWS])\n",
+            false,
+        ),
+        (
+            "handed_to_a_function_heki_cannot_resolve",
+            "pkg/plugins.py",
+            "import somelib\nfrom pkg.rows import ROWS\n\nsomelib.register(ROWS)\n",
+            false,
+        ),
+        (
+            "handed_to_a_function_that_reads",
+            "pkg/plugins.py",
+            "from pkg.registry import show\nfrom pkg.rows import ROWS\n\nCOUNT = show(ROWS)\n",
+            false,
+        ),
+        (
+            "read_by_a_builtin",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nCOUNT = len(ROWS)\nNAMES = [name for _, name in ROWS]\n",
+            true,
+        ),
+        (
+            "handed_through_the_module",
+            "pkg/plugins.py",
+            "from pkg import rows\nfrom pkg.registry import register\n\n\ndef setup() -> None:\n    register(rows.ROWS)\n",
+            false,
+        ),
+        (
+            "stored_into_an_attribute_then_changed",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\n\nclass Holder:\n    def __init__(self) -> None:\n        self.rows = ROWS\n\n    def add(self) -> None:\n        self.rows.append((\"pkg.model.Node\", \"_state\"))\n",
+            false,
+        ),
+        (
+            "stored_into_a_container_then_changed",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nBOX = {\"rows\": ROWS}\nBOX[\"rows\"].append((\"pkg.model.Node\", \"_state\"))\n",
+            false,
+        ),
+        (
+            "aliased_to_a_global_a_function_changes",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nMORE = ROWS\n\n\ndef add() -> None:\n    MORE.append((\"pkg.model.Node\", \"_state\"))\n",
+            false,
+        ),
+        (
+            "returned_then_changed",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\n\ndef rows() -> list[tuple[str, str]]:\n    return ROWS\n\n\nrows().append((\"pkg.model.Node\", \"_state\"))\n",
+            false,
+        ),
+        (
+            "a_bound_method",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nadd = ROWS.append\nadd((\"pkg.model.Node\", \"_state\"))\n",
+            false,
+        ),
+        (
+            "a_test_module_hands_it_on",
+            "tests/test_register.py",
+            "from pkg.registry import register\nfrom pkg.rows import ROWS\n\n\ndef test_register() -> None:\n    register(ROWS)\n",
+            true,
+        ),
+        (
             "handed_to_a_function_of_its_module",
             "pkg/rows.py",
             "ROWS = [(\"pkg.model.Field\", \"_cache\")]\n\n\ndef register(rows: list[tuple[str, str]]) -> None:\n    rows.append((\"pkg.model.Node\", \"_state\"))\n\n\nregister(ROWS)\n",
@@ -1741,6 +1867,10 @@ fields = ["owner", "name"]
         p.write(
             "pkg/rows.py",
             "ROWS = [(\"pkg.model.Field\", \"_cache\")]\n",
+        )
+        .write(
+            "pkg/registry.py",
+            "def register(rows: list[tuple[str, str]]) -> None:\n    rows.append((\"pkg.model.Node\", \"_state\"))\n\n\ndef show(rows: list[tuple[str, str]]) -> int:\n    return len(rows)\n",
         )
         .write(file, code);
         let (_, stdout, stderr) = p.check(&[]);
