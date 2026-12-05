@@ -3037,3 +3037,242 @@ fn hand_ons_are_open_where_a_module_lists_references_past_their_budget() {
         heki_ir::walk::Answer::Open
     ));
 }
+
+/// The data value flows of `module.qualname` in a project whose ecosystem rows are `patches`,
+/// one line per flow: its source and the ends it reaches.
+fn data_flows(
+    files: &[(&str, &str)],
+    patches: &[heki_kb::EcosystemPatch],
+    module: &str,
+    qualname: &str,
+) -> Vec<String> {
+    use data_values::{DataEnd, DataSource, SiteKind};
+    let built: Vec<Built> = files.iter().map(|(rel, src)| build(rel, src)).collect();
+    let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
+    let kb = EffectiveEcosystemKb::load_builtin(patches).unwrap();
+    let index = analyze_project_for(
+        &inputs,
+        &[],
+        &kb,
+        None,
+        None,
+        TypedWrites::default(),
+        OptInFacts::ALL,
+    );
+    let Some(facts) = summary(&index, module, qualname).data_values.as_deref() else {
+        return Vec::new();
+    };
+    (facts.flows.iter())
+        .map(|flow| {
+            let source = match &flow.source {
+                DataSource::Load {
+                    symbol, container, ..
+                } => format!(
+                    "load {symbol}{}",
+                    if *container { " (container)" } else { "" }
+                ),
+                DataSource::Typed { holder, .. } => {
+                    format!("typed{}", if *holder { " (holder)" } else { "" })
+                }
+                DataSource::Param(i) => format!("param {i}"),
+                DataSource::Result { callees, .. } => format!("result {}", callees[0].qualname),
+            };
+            let ends: Vec<String> = (flow.ends.iter())
+                .map(|end| match end {
+                    DataEnd::Return => "return".to_owned(),
+                    DataEnd::Arg { callee, param, .. } => {
+                        format!("arg {}#{param}", callee.qualname)
+                    }
+                    DataEnd::Site(site) => {
+                        let kind = match site.kind {
+                            SiteKind::Hashed => "hashed",
+                            SiteKind::Compared { literal: true } => "compared literal",
+                            SiteKind::Compared { literal: false } => "compared",
+                            SiteKind::Truth => "truth",
+                        };
+                        format!("{kind}{}", if site.holder { " (holder)" } else { "" })
+                    }
+                })
+                .collect();
+            format!("{source}: {}", ends.join(", "))
+        })
+        .collect()
+}
+
+/// A loader's result reaches hashing, equality, and truthiness sites through items, iteration,
+/// and the sequences built of it; constants that cannot merge with a boolean are no site.
+#[test]
+fn data_values_flow_from_a_loader_to_its_sites() {
+    let src = r#"import json
+import tomllib
+
+
+def sites(text):
+    doc = json.loads(text)
+    enum = doc["enum"]
+    members = set(enum)
+    zero = enum[0] == 0
+    big = enum[0] == 200
+    named = enum[1] in ("a", "b")
+    flags = enum[1] in (True, 2)
+    for v in enum:
+        if v:
+            pass
+    shown = not doc.get("x")
+    told = bool(doc["y"])
+    return members, zero, big, named, flags, shown, told
+
+
+def held(text):
+    doc = tomllib.loads(text)
+    pair = [doc["a"], 1]
+    keys = {doc["a"]: 1}
+    holder = {"k": doc["c"]}
+    copied = list(doc["d"])
+    return set(pair), keys, dict(holder), frozenset(copied), doc["e"] == doc["f"]
+
+
+def returned(text):
+    return json.loads(text)
+"#;
+    let files = [("pkg/__init__.py", ""), ("pkg/m.py", src)];
+    let sites = data_flows(&files, &[], "pkg.m", "sites");
+    let loaded: Vec<&String> = sites.iter().filter(|s| s.starts_with("load")).collect();
+    assert_eq!(
+        loaded,
+        ["load json.loads: hashed, compared literal, compared literal, truth, truth, truth"],
+        "{sites:#?}"
+    );
+    let held = data_flows(&files, &[], "pkg.m", "held");
+    assert_eq!(
+        held,
+        ["load tomllib.loads: hashed, hashed (holder), hashed (holder), hashed (holder), compared"],
+        "{held:#?}"
+    );
+    let returned = data_flows(&files, &[], "pkg.m", "returned");
+    assert!(
+        returned.contains(&"load json.loads: return".to_owned()),
+        "{returned:#?}"
+    );
+}
+
+/// A test of the value's kind on every path to a site keeps the kinds apart, and so does a
+/// function a row says keeps them apart; a declared attribute and a declared mixed union are
+/// sources; a project function's result and parameters are resolved through its facts.
+#[test]
+fn data_values_end_at_kind_tests_and_key_functions_and_cross_calls() {
+    let kinds = r#"import json
+from typing import Any
+
+Scalar = bool | int | float | str | None
+
+
+class Schema:
+    default: Any
+    enum: list[Any]
+
+
+def key(v):
+    return (type(v).__name__, v)
+
+
+def guarded(text):
+    v = json.loads(text)
+    a = not isinstance(v, bool) and v == 0
+    b = type(v) is int and v == 1
+    return a, b, {key(v)}
+
+
+def declared(schema: Schema, x: Scalar, xs: list[Scalar], n: int | float):
+    return schema.default or schema.enum, x == 1, set(xs), n == 1
+
+
+def load(text):
+    return json.loads(text)["enum"]
+
+
+def ident(x):
+    return x
+
+
+def hashes(x):
+    return {x}
+"#;
+    let use_ = r#"from pkg.kinds import load, ident, hashes
+import json
+
+
+def members(text):
+    return set(load(text)), set(ident(json.loads(text))), hashes(json.loads(text))
+"#;
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/kinds.py", kinds),
+        ("pkg/use.py", use_),
+    ];
+    let patch = |symbol: &str| heki_kb::EcosystemPatch {
+        symbol: symbol.into(),
+        ..heki_kb::EcosystemPatch::default()
+    };
+    let patches = [
+        heki_kb::EcosystemPatch {
+            data_value: Some(Some(heki_kb::DataKind::Json)),
+            ..patch("pkg.kinds.Schema.default")
+        },
+        heki_kb::EcosystemPatch {
+            data_value: Some(Some(heki_kb::DataKind::Json)),
+            ..patch("pkg.kinds.Schema.enum")
+        },
+        heki_kb::EcosystemPatch {
+            data_key: Some(true),
+            ..patch("pkg.kinds.key")
+        },
+    ];
+    let guarded = data_flows(&files, &patches, "pkg.kinds", "guarded");
+    assert!(
+        guarded.iter().all(|f| !f.starts_with("load")),
+        "{guarded:#?}"
+    );
+    let declared = data_flows(&files, &patches, "pkg.kinds", "declared");
+    for flow in [
+        "load pkg.kinds.Schema.default: return, truth",
+        "load pkg.kinds.Schema.enum (container): return",
+        "typed: compared literal",
+        "typed (holder): hashed (holder)",
+    ] {
+        assert!(declared.contains(&flow.to_owned()), "{flow}: {declared:#?}");
+    }
+    assert_eq!(
+        declared.iter().filter(|f| f.starts_with("typed")).count(),
+        2
+    );
+    let built: Vec<Built> = files.iter().map(|(rel, src)| build(rel, src)).collect();
+    let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
+    let index = analyze_project_for(
+        &inputs,
+        &[],
+        &kb(),
+        None,
+        None,
+        TypedWrites::default(),
+        OptInFacts::ALL,
+    );
+    let facts = |q: &str, m: &str| summary(&index, m, q).data_values.as_deref().unwrap();
+    assert!(facts("load", "pkg.kinds").returns);
+    assert_eq!(facts("ident", "pkg.kinds").returns_params, 1);
+    assert_eq!(facts("hashes", "pkg.kinds").site_params, 1);
+    assert!(!facts("ident", "pkg.kinds").returns);
+    let resolved = data_values::resolve(&|k| index.summary(k), facts("members", "pkg.use"), &|s| {
+        matches!(s, data_values::DataSource::Load { .. })
+    });
+    assert_eq!(resolved.sites.len(), 2, "{resolved:#?}");
+    assert!(resolved.reaches_callee_site);
+    // Without the callee rows nothing is reached.
+    let none = data_values::resolve(&|_| None, facts("members", "pkg.use"), &|s| {
+        matches!(s, data_values::DataSource::Load { .. })
+    });
+    assert!(
+        none.sites.is_empty() && !none.reaches_callee_site,
+        "{none:#?}"
+    );
+}
