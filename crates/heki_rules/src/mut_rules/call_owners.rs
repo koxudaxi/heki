@@ -11,7 +11,7 @@ use super::{
     FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides, References,
     Sites, allows_own_receiver, attribution, binds_receiver, counts_references, decorated_for,
     delegated_reports, escaping_for, implemented_within, matched_name, named_protocols,
-    place_functions, project_classes, reports_unresolved, targets_call_each_other,
+    placed_functions, project_classes, reports_unresolved, targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::patterns::{ModuleIndex, PartIndex};
@@ -1408,15 +1408,15 @@ pub(crate) fn mut204<'c>(
         }
     }
     reports.emit(cx, ("MUT204", "allowed callers"), out, |examples| {
-        let owners = |k: &FuncKey| rules.iter().any(|r| r.allowance.names_place(k));
-        for (key, path, _) in place_functions(cx, owners) {
+        let allowances = rules.iter().map(|r| &r.allowance).enumerate();
+        for (key, path, _, placed) in placed_functions(cx, allowances, |c| examples.wants(c)) {
             for (_, a) in cx.external_accesses(key) {
                 if a.kind != AccessKind::Call {
                     continue;
                 }
                 for (c, t) in contracts.naming_external(a) {
                     let rule = &rules[c];
-                    if !rule.allowance.names_place(key) {
+                    if placed.binary_search(&c).is_err() {
                         continue;
                     }
                     let target = rule.targets.patterns[t].text.as_str();
@@ -1433,7 +1433,7 @@ pub(crate) fn mut204<'c>(
             for &(_, site) in sites.get(key).into_iter().flatten() {
                 for (c, groups) in contracts.called(cx.decls, site) {
                     let rule = &rules[c];
-                    if !rule.allowance.names_place(key) {
+                    if placed.binary_search(&c).is_err() {
                         continue;
                     }
                     for group in groups {

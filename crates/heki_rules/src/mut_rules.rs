@@ -949,7 +949,9 @@ mod lost_changes;
 mod sentinel_copies;
 mod stale_reads;
 
-use allowed_examples::{AllowedExamples, ExampleTable, contract_help, place_functions};
+use allowed_examples::{
+    AllowedExamples, ExampleTable, contract_help, place_functions, placed_functions,
+};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
 use guarded_by::{HeldLocks, LockSpec};
 pub(crate) use guarded_by::{guards_reads, guards_writes};
@@ -1217,12 +1219,24 @@ impl ContractTarget {
     /// protocol when all of them are of the target's class family ([`implemented_within`]) and
     /// the exclusions leave the attribute of one of them.
     pub(crate) fn matches_read(&self, decls: &ProjectDecls, read: &TypedFieldReadSite) -> bool {
+        self.matches_read_through(decls, read, &std::cell::OnceCell::new())
+    }
+
+    /// [`Self::matches_read`], keeping in `through` the answer of the protocol test, which is
+    /// the same for every target the read is tried against.
+    pub(crate) fn matches_read_through(
+        &self,
+        decls: &ProjectDecls,
+        read: &TypedFieldReadSite,
+        through: &std::cell::OnceCell<bool>,
+    ) -> bool {
         let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
         // The protocol test first: it is a lookup, and the attribute pattern a glob.
         self.matches(class, attr)
-            || (!read.class_object || read.implementer_class)
-                && decls.protocol_declares(class, attr)
-                && self.matches_attr(attr)
+            || *through.get_or_init(|| {
+                (!read.class_object || read.implementer_class)
+                    && decls.protocol_declares(class, attr)
+            }) && self.matches_attr(attr)
                 && implemented_within(decls, class, &self.classes)
                 && (decls.protocol_implementers(class, Asker::Tests))
                     .is_some_and(|found| found.iter().any(|c| !self.excludes(c, attr, None)))
@@ -5022,13 +5036,11 @@ fn write_examples<'a>(
     rules: &[OwnerRule],
     examples: &mut AllowedExamples<'a, usize>,
 ) {
-    let owners = |k: &FuncKey| rules.iter().any(|r| r.allowance.names_place(k));
-    for (key, path, s) in place_functions(cx, owners) {
+    let allowances = rules.iter().map(|r| &r.allowance).enumerate();
+    for (key, path, s, placed) in placed_functions(cx, allowances, |r| examples.wants(r)) {
         for (_, a) in cx.external_accesses(key) {
-            for (r, rule) in rules.iter().enumerate() {
-                if !rule.allowance.names_place(key) {
-                    continue;
-                }
+            for &r in &placed {
+                let rule = &rules[r];
                 for ti in access_hits(&rule.targets, &rule.external, a, true) {
                     let t = &rule.targets[ti];
                     let named = format!("`{}`", matched_name(&t.text, || a.shown()));
@@ -5047,10 +5059,9 @@ fn write_examples<'a>(
             .iter()
             .filter(|w| w.via_chain.is_empty())
         {
-            for (r, rule) in rules.iter().enumerate() {
-                if !rule.allowance.names_place(key)
-                    || rule.allow_fresh && site.construction == Construction::Yes
-                {
+            for &r in &placed {
+                let rule = &rules[r];
+                if rule.allow_fresh && site.construction == Construction::Yes {
                     continue;
                 }
                 let (charged, hits) = write_hits(cx.decls, key, &rule.targets, site);
@@ -7320,9 +7331,10 @@ impl ReadTargets {
         if !through_protocol {
             return named;
         }
+        let through = std::cell::OnceCell::from(true);
         (rules.iter().enumerate())
             .flat_map(|(c, rule)| (0..rule.targets.len()).map(move |k| (c, k)))
-            .filter(|&(c, k)| rules[c].targets[k].matches_read(decls, read))
+            .filter(|&(c, k)| rules[c].targets[k].matches_read_through(decls, read, &through))
             .collect()
     }
 }
@@ -7516,13 +7528,11 @@ pub(crate) fn mut203<'c>(
         }
     }
     reports.emit(cx, ("MUT203", "allowed readers"), out, |examples| {
-        let owners = |k: &FuncKey| rules.iter().any(|r| r.allowance.names_place(k));
-        for (key, path, s) in place_functions(cx, owners) {
+        let allowances = rules.iter().map(|r| &r.allowance).enumerate();
+        for (key, path, s, placed) in placed_functions(cx, allowances, |c| examples.wants(c)) {
             for (_, a) in cx.external_accesses(key) {
-                for (contract, rule) in rules.iter().enumerate() {
-                    if !rule.allowance.names_place(key) {
-                        continue;
-                    }
+                for &contract in &placed {
+                    let rule = &rules[contract];
                     for k in access_hits(&rule.targets, &rule.external, a, false) {
                         let t = &rule.targets[k];
                         let named = format!("`{}`", matched_name(&t.text, || a.shown()));
@@ -7538,12 +7548,15 @@ pub(crate) fn mut203<'c>(
             }
             let own = s.typed_field_read_sites.iter();
             for read in own.filter(|r| r.counts_for_contracts()) {
-                for (contract, rule) in rules.iter().enumerate() {
-                    if !rule.allowance.names_place(key) {
-                        continue;
-                    }
+                // Whether a protocol the read goes through declares the attribute: asked once
+                // per read, when a target first asks it ([`ContractTarget::matches_read`]).
+                let through = std::cell::OnceCell::new();
+                for &contract in &placed {
+                    let rule = &rules[contract];
                     let hits = rule.targets.iter().enumerate();
-                    for (k, t) in hits.filter(|(_, t)| t.matches_read(cx.decls, read)) {
+                    let hits =
+                        hits.filter(|(_, t)| t.matches_read_through(cx.decls, read, &through));
+                    for (k, t) in hits {
                         let named = format!("`{}`", read_member(t, read));
                         let name = Named {
                             target: &t.text,

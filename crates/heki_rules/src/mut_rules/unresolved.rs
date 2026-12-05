@@ -13,7 +13,7 @@
 use super::call_owners::CallOwnerRule;
 use super::{
     Allowance, AllowedExamples, ClassMembers, ContractTarget, FamilyMembers, MergedReports, Named,
-    NamedMembers, OwnerRule, ReadOwnerRule, place_functions, project_classes, runs_inside_allowed,
+    NamedMembers, OwnerRule, ReadOwnerRule, placed_functions, project_classes, runs_inside_allowed,
     write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
@@ -180,17 +180,16 @@ pub(super) fn mut205(
         }
     }
     reports.emit(cx, ("MUT205", "allowed writers"), out, |examples| {
-        let owners = |k: &FuncKey| strict.iter().any(|(_, r)| r.allowance.names_place(k));
-        for (key, path, s) in place_functions(cx, owners) {
+        let allowances = strict.iter().map(|&(c, r)| (c, &r.allowance));
+        for (key, path, s, placed) in placed_functions(cx, allowances, |_| true) {
             for w in s
                 .typed_field_write_sites
                 .iter()
                 .filter(|w| w.via_chain.is_empty())
             {
-                for &(contract, rule) in &strict {
-                    if !rule.allowance.names_place(key)
-                        || rule.allow_fresh && w.construction == Construction::Yes
-                    {
+                for &contract in &placed {
+                    let rule = &rules[contract];
+                    if rule.allow_fresh && w.construction == Construction::Yes {
                         continue;
                     }
                     // Named as the attribution charges the write.
@@ -339,13 +338,16 @@ pub(super) fn mut206(
         }
     }
     reports.emit(cx, ("MUT206", "allowed readers"), out, |examples| {
-        let owners = |k: &FuncKey| strict.iter().any(|(_, r)| r.allowance.names_place(k));
-        for (key, path, s) in place_functions(cx, owners) {
+        let allowances = strict.iter().map(|&(c, r)| (c, &r.allowance));
+        for (key, path, s, placed) in placed_functions(cx, allowances, |_| true) {
             let own = s.typed_field_read_sites.iter();
             for read in own.filter(|r| r.counts_for_contracts()) {
-                for &(contract, rule) in &strict {
-                    let hits = |t: &ContractTarget| t.matches_read(cx.decls, read);
-                    if rule.allowance.names_place(key) && rule.targets.iter().any(hits) {
+                // The protocol test of the read, asked once ([`ContractTarget::matches_read`]).
+                let through = std::cell::OnceCell::new();
+                for &contract in &placed {
+                    let hits =
+                        |t: &ContractTarget| t.matches_read_through(cx.decls, read, &through);
+                    if rules[contract].targets.iter().any(hits) {
                         add_example(examples, contract, &read.attr, (key, path));
                     }
                 }
@@ -466,13 +468,11 @@ pub(super) fn mut207(
         }
     }
     reports.emit(cx, ("MUT207", "allowed callers"), out, |examples| {
-        let owners = |k: &FuncKey| strict.iter().any(|(_, r)| r.allowance.names_place(k));
-        for (key, path, _) in place_functions(cx, owners) {
+        let allowances = strict.iter().map(|&(c, r)| (c, &r.allowance));
+        for (key, path, _, placed) in placed_functions(cx, allowances, |_| true) {
             for &(_, site) in sites.get(key).into_iter().flatten() {
-                for &(contract, rule) in &strict {
-                    if !rule.allowance.names_place(key) {
-                        continue;
-                    }
+                for &contract in &placed {
+                    let rule = &rules[contract];
                     let called = rule.targets.called(cx.decls, site).into_iter().flatten();
                     for callee in called.flat_map(|i| rule.targets.called_at(i, site)) {
                         let method = callee.rsplit('.').next().unwrap_or(&callee);
