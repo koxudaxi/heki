@@ -623,7 +623,8 @@ $ uv run --only-group docs --isolated zensical serve
 
 - Landing pages. A new feature, command, option, contract key, rule, or knowledge-base detail goes
   only into the reference or guide page that covers it, never as a new bullet or table row on the
-  landing pages (`README.md`, `docs/index.md`).
+  landing pages (`README.md`, `docs/index.md`). `docs/index.md` is generated from `README.md`: edit
+  the README, then run `scripts/build_docs.py`.
 - `llms.txt` holds a quick reference (the commands, the exit codes, and the contract tables, each
   with the first sentence of its section in `cli-reference.md` or `configuration.md`), every page
   of the navigation, and the exact rules that run by default. `llms-full.txt` holds the text of

@@ -18,6 +18,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 RULES_DIRECTORY = "docs/rules/"
+HOME_PAGE = "docs/index.md"
 CLI_REFERENCE = "docs/cli-reference.md"
 EXPERIMENTAL_PAGE = "docs/experimental.md"
 EXAMPLE_IMAGE = "docs/assets/example-check.svg"
@@ -63,6 +64,7 @@ def schema_file(name: str) -> str:
 GENERATED_DIRECTORIES = (RULES_DIRECTORY,)
 GENERATED_FILES = frozenset(
     {
+        HOME_PAGE,
         CLI_REFERENCE,
         EXPERIMENTAL_PAGE,
         EXAMPLE_IMAGE,

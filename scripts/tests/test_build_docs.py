@@ -193,10 +193,10 @@ def test_a_command_must_pin_the_workspace_version(monkeypatch) -> None:
 
 
 def test_a_pin_in_a_page_the_release_does_not_rewrite_fails(monkeypatch) -> None:
-    listed = tuple(n for n in set_release_versions.PACKAGE_PIN_DOCS if n != "docs/index.md")
+    listed = tuple(n for n in set_release_versions.PACKAGE_PIN_DOCS if n != "docs/coding-agents.md")
     monkeypatch.setattr(set_release_versions, "PACKAGE_PIN_DOCS", listed)
     assert build_docs.stale_release_pins() == [
-        "docs/index.md: pins `heki==`, which a release does not rewrite (add the page to "
+        "docs/coding-agents.md: pins `heki==`, which a release does not rewrite (add the page to "
         "PACKAGE_PIN_DOCS in scripts/set_release_versions.py)"
     ]
 
@@ -294,3 +294,51 @@ def test_python_comments_are_comments_and_docstrings() -> None:
 def test_python_comments_read_syntax_newer_than_the_running_python() -> None:
     source = 'lazy import json  # one\n\n\ndef g():\n    """Two."""\n    return [*x for x in y]\n'
     assert build_docs.python_comments(source) == [(1, "# one"), (5, "Two.")]
+
+
+LINK_LINES = (
+    "📚 [Documentation](https://heki.koxudaxi.dev/) · 🚀 [Getting started](https://heki.koxudaxi.dev/getting-started/)\n"
+    "\n"
+    "[![PyPI](https://img.shields.io/pypi/v/heki)](https://pypi.org/project/heki/)\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("readme", "home"),
+    [
+        (f"intro\n\n{LINK_LINES}\nafter\n", f"intro\n\n{build_docs.HOME_BUTTONS}\nafter\n"),
+        (
+            f'{LINK_LINES}<img src="{build_docs.README_ASSETS_URL}banner.png">\n',
+            f'{build_docs.HOME_BUTTONS}<img src="assets/banner.png">\n',
+        ),
+        (
+            f"{LINK_LINES}[a](https://heki.koxudaxi.dev/page/)\n",
+            f"{build_docs.HOME_BUTTONS}[a](page.md)\n",
+        ),
+        (
+            f"{LINK_LINES}[a](https://heki.koxudaxi.dev/page/#part)\n",
+            f"{build_docs.HOME_BUTTONS}[a](page.md#part)\n",
+        ),
+        (
+            f"{LINK_LINES}[a](https://heki.koxudaxi.dev/guide/)\n",
+            f"{build_docs.HOME_BUTTONS}[a](guide/index.md)\n",
+        ),
+        (
+            f"{LINK_LINES}[a](https://heki.koxudaxi.dev/guide/#part)\n",
+            f"{build_docs.HOME_BUTTONS}[a](guide/index.md#part)\n",
+        ),
+        (
+            f"{LINK_LINES}[a](https://heki.koxudaxi.dev/nowhere/#part) "
+            "[b](https://heki.koxudaxi.dev/) [c](https://heki.koxudaxi.dev/llms.txt) "
+            "[d](https://example.org/page/)\n",
+            f"{build_docs.HOME_BUTTONS}[a](https://heki.koxudaxi.dev/nowhere/#part) "
+            "[b](https://heki.koxudaxi.dev/) [c](https://heki.koxudaxi.dev/llms.txt) "
+            "[d](https://example.org/page/)\n",
+        ),
+    ],
+)
+def test_home_page(tmp_path: Path, readme: str, home: str) -> None:
+    (tmp_path / "guide").mkdir()
+    (tmp_path / "page.md").write_text("", encoding="utf-8")
+    (tmp_path / "guide" / "index.md").write_text("", encoding="utf-8")
+    assert build_docs.home_page(readme, tmp_path) == build_docs.GENERATED + home

@@ -81,7 +81,8 @@ python3.15 scripts/build_llms_txt.py --check
   `coding-agents.md`) in the same change, with the tier `heki rule --all` prints. Regenerate
   `docs/rules/` and the llms files with `scripts/build_docs.py` and `scripts/build_llms_txt.py`.
 - A new detail goes into the page that covers it, never onto the landing pages (`README.md`,
-  `docs/index.md`). A new page is in `zensical.toml` (`build_docs.py --check`) and opens with the
+  `docs/index.md`). `docs/index.md` is generated from `README.md`: edit the README, then run
+  `scripts/build_docs.py`. A new page is in `zensical.toml` (`build_docs.py --check`) and opens with the
   sentence that becomes its line in `llms.txt`.
 
 ## 6. Names, structure, and comments

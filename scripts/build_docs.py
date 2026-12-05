@@ -15,6 +15,8 @@
   versions 1 and 2).
 - `docs/schemas/<name>.json`: the JSON Schema of every other JSON format heki writes
   (`heki check --output-format-json-schema <name>`), listed in `docs/output-formats.md`.
+- `docs/index.md`: the README, with its link line and badges turned into the site's buttons and
+  its links to the site and to its images turned into links between the pages.
 - `docs/assets/example-check.svg`: `heki check --color always` on the README's example, drawn
   as a terminal shows it (`scripts/ansi_svg.py`).
 
@@ -65,6 +67,20 @@ RECOMMEND_SCHEMA = ROOT / generated_files.RECOMMEND_SCHEMA
 # The command the example of `docs/recommend.md` runs in the project of its Python blocks.
 RECOMMEND_EXAMPLE = ("recommend", "app")
 README = ROOT / "README.md"
+HOME_PAGE = ROOT / generated_files.HOME_PAGE
+# The README's line of links to the site and the line of badges after it, which the site's home
+# page shows as buttons.
+README_LINK_LINES = re.compile(r"^📚 \[Documentation\].*\n\n\[!\[.*\n", re.MULTILINE)
+HOME_BUTTONS = (
+    '<p><a class="md-button md-button--primary" href="getting-started/">Quickstart</a> '
+    '<a class="md-button" href="rules/">Rules</a> '
+    '<a class="md-button" href="configuration/#contracts">Contracts</a> '
+    '<a class="md-button" href="coding-agents/">Coding Agents</a></p>\n'
+)
+README_ASSETS_URL = "https://raw.githubusercontent.com/koxudaxi/heki/main/docs/assets/"
+SITE_PAGE_LINK = re.compile(
+    r"https://heki\.koxudaxi\.dev/(?P<path>[\w-]+(?:/[\w-]+)*)/(?P<anchor>#[\w-]*)?"
+)
 EXAMPLE_IMAGE = ROOT / generated_files.EXAMPLE_IMAGE
 # The example of the README, as `crates/heki/tests/e2e_readme_examples.rs` reads it: from its
 # heading to the sentence after its files, which comes before the image of `heki check` on them.
@@ -538,9 +554,28 @@ def with_generated_parts(page: Path, parts: dict[str, str]) -> str:
     return GENERATED_PART.sub(replace, text)
 
 
+def home_page(readme: str, docs: Path = DOCS) -> str:
+    """The text of `docs/index.md`: the README with the site's buttons for its link line and
+    badges, its images as the pages' own, and its links to the site's pages as links between the
+    files of `docs`."""
+    text, count = README_LINK_LINES.subn(lambda _: HOME_BUTTONS, readme)
+    if count != 1:
+        sys.exit("README.md: expected one line of links to the site followed by a line of badges")
+
+    def page_link(m: re.Match[str]) -> str:
+        path = m["path"]
+        for file in (f"{path}.md", f"{path}/index.md"):
+            if (docs / file).is_file():
+                return file + (m["anchor"] or "")
+        return m[0]
+
+    return GENERATED + SITE_PAGE_LINK.sub(page_link, text.replace(README_ASSETS_URL, "assets/"))
+
+
 def outputs(heki: Path, rules: list[dict], registry: dict, precision: dict) -> dict[Path, str]:
     files = {
         RULES_DIR / "index.md": rules_index(rules, registry["policy"]),
+        HOME_PAGE: home_page(README.read_text(encoding="utf-8")),
         CLI_PAGE: cli_page(heki),
         EXPERIMENTAL_PAGE: experimental_page(registry, rules),
         PRECISION_PAGE: with_generated_parts(
