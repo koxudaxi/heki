@@ -923,6 +923,7 @@ fn private_methods_called_from_init(
 }
 
 mod allowed_examples;
+mod held_by_callers;
 mod kept_values;
 mod lost_changes;
 mod sentinel_copies;
@@ -930,6 +931,7 @@ mod stale_reads;
 
 use allowed_examples::{AllowedExamples, ExampleTable, contract_help, place_functions};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
+pub(crate) use held_by_callers::{CALLER_DEPTH, HeldLock, LockedCall, every_call_holds};
 pub use kept_values::{kept_removals_in, lazy_setup_files};
 pub(crate) use lost_changes::mut119;
 pub(crate) use sentinel_copies::mut118;

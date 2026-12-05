@@ -3234,6 +3234,13 @@ pub struct CallSite {
     /// them runs).
     #[serde(default, skip_serializing_if = "LockHeld::is_none")]
     pub locks: LockHeld,
+    /// The named thread locks the caller certainly holds at the call, in the caller's names, the
+    /// outermost first and at most [`guarded::NAMED_LOCKS`] of them (only computed while
+    /// `EFF117` runs, `None` when none is; boxed: few calls are made holding one). A callee
+    /// names a lock of `self` the same only where the call passes the caller's `self`
+    /// ([`guarded::LockKey::across_call`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_locks: Option<Box<[guarded::LockKey]>>,
     /// Whether the call runs shielded from the cancellation of the AnyIO or Trio scopes around
     /// the caller (only computed while `EFF118` runs, [`cancellation::ShieldPoints`]).
     #[serde(default, skip_serializing_if = "ShieldAt::is_unshielded")]

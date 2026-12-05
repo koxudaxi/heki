@@ -1356,6 +1356,8 @@ const LOCKED_LIST_CLEAR: &str =
     "from pkg import locked_list\n\n\ndef clear() -> None:\n    locked_list.seen.clear()\n";
 const LOCKED_LIST_RUN: &str =
     "from pkg.locked_list import add\n\n\ndef run(line: str) -> None:\n    add(line)\n";
+// A module calling the clearing function holding the list's lock, and a lock of its own.
+const LOCKED_LIST_RESET: &str = "import threading\n\nfrom pkg.locked_list import _lock\nfrom pkg.locked_list_clear import clear\n\n_other = threading.Lock()\n\n\ndef reset() -> None:\n    with _lock:\n        clear()\n";
 // A thread class, and its subclass in another module whose `run` calls the appending function.
 const LOCKED_LIST_BASE: &str = "import threading\n\n\nclass Worker(threading.Thread):\n    pass\n";
 const LOCKED_LIST_FEED: &str = "from pkg.locked_list import add\nfrom pkg.locked_list_base import Worker\n\n\nclass Feeder(Worker):\n    def run(self):\n        add(\"fed\")\n";
@@ -9715,7 +9717,9 @@ fn steps_eff115() -> Vec<Step> {
 /// once the base class's module stops testing the thread, the manager's module starts it
 /// without the test, another module starts a second thread running the unlocked writer, the
 /// manager's constructor runs the unlocked writer after it starts the thread, or the scheduler's
-/// class body binds the container its constructor no longer binds.
+/// class body binds the container its constructor no longer binds. Whether the module list's
+/// clearing function is reported comes from the module calling it, whose call holds the list's
+/// lock, a lock of its own, or none.
 fn steps_eff117() -> Vec<Step> {
     let unlocked = LOCKED_BASE.replace(
         "        with self._lock:\n            self.count += 1\n",
@@ -9771,6 +9775,9 @@ fn steps_eff117() -> Vec<Step> {
             "class Scheduler:\n",
             "class Scheduler:\n    waiting: dict = {}\n\n",
         );
+    let unheld_reset =
+        LOCKED_LIST_RESET.replace("    with _lock:\n        clear()\n", "    clear()\n");
+    let other_reset = LOCKED_LIST_RESET.replace("    with _lock:\n", "    with _other:\n");
     let unfed = LOCKED_LIST_FEED.replace("        add(\"fed\")\n", "        print(\"fed\")\n");
     let on_thread = format!(
         "import threading\n\n{}",
@@ -10017,6 +10024,34 @@ fn steps_eff117() -> Vec<Step> {
             vec![save("pkg/one_scheduler.py", ONE_SCHEDULER)],
         )
         .absent(&[("pkg/one_scheduler.py", "EFF117")]),
+        Step::new(
+            "the thread's `run` calls the locked writer again",
+            vec![save("pkg/locked_list_feed.py", LOCKED_LIST_FEED)],
+        )
+        .present(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "the only call of the clearing function, in another module, holds the list's lock",
+            vec![Action::Create(
+                "pkg/locked_list_reset.py",
+                LOCKED_LIST_RESET.to_owned(),
+            )],
+        )
+        .absent(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "the call stops holding the lock",
+            vec![save("pkg/locked_list_reset.py", &unheld_reset)],
+        )
+        .present(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "the call holds a lock of the calling module, which counts as any lock",
+            vec![save("pkg/locked_list_reset.py", &other_reset)],
+        )
+        .absent(&[("pkg/locked_list_clear.py", "EFF117")]),
+        Step::new(
+            "the call holds the list's lock again",
+            vec![save("pkg/locked_list_reset.py", LOCKED_LIST_RESET)],
+        )
+        .absent(&[("pkg/locked_list_clear.py", "EFF117")]),
     ]
 }
 

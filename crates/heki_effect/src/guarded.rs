@@ -56,6 +56,23 @@ impl LockKey {
             Self::Unnamed => None,
         }
     }
+
+    /// The lock in the names of the function on the other side of a call: a lock of `self` is
+    /// the same lock there only when the call binds the callee's `self` to the caller's
+    /// (`passes_self`, [`passes_own_self`]); a global is the same lock everywhere.
+    pub fn across_call(&self, passes_self: bool) -> Self {
+        match self {
+            Self::SelfAttr(_) if passes_self => self.clone(),
+            Self::Global(_) => self.clone(),
+            _ => Self::Unnamed,
+        }
+    }
+}
+
+/// Whether a call binds the callee's first parameter to the caller's own `self`: the caller is
+/// a method (`caller_is_method`) and passes its first parameter itself there.
+pub fn passes_own_self(caller_is_method: bool, bc: &crate::BoundCallee) -> bool {
+    caller_is_method && bc.params.first().and_then(|p| p.param.as_ref()) == Some(&(0, None))
 }
 
 /// State that outlives the calls of the functions writing it.
@@ -195,15 +212,16 @@ pub fn calls_after(
         .collect()
 }
 
-/// How many of the named thread locks held at a write [`LockedWrite::locks`] keeps: the
-/// outermost ones. A lock past them counts as not held there.
-pub const WRITE_LOCKS: usize = 8;
+/// How many of the named thread locks held at a write ([`LockedWrite::locks`]) or a call
+/// (`CallSite::held_locks`) the facts keep: the outermost ones. A lock past them counts as not
+/// held there.
+pub const NAMED_LOCKS: usize = 8;
 
 /// A write of shared state made holding a lock heki names ([`GuardFacts::locked_writes`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LockedWrite {
     pub state: StateKey,
-    /// The named thread locks held at the write, the outermost first, at most [`WRITE_LOCKS`]
+    /// The named thread locks held at the write, the outermost first, at most [`NAMED_LOCKS`]
     /// of them; never empty. Nested `with a: with b:` holds both.
     pub locks: Vec<LockKey>,
     pub kind: WriteKind,
@@ -876,6 +894,16 @@ impl LockPoints {
     /// first; empty when none is.
     pub fn held_at(&self, b: BlockId, i: usize) -> &[LockKey] {
         self.held.get(&(b, i)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The named thread locks certainly held while instruction `i` of block `b` runs, the
+    /// outermost first, at most [`NAMED_LOCKS`] of them.
+    pub fn named_at(&self, b: BlockId, i: usize) -> Vec<LockKey> {
+        (self.held_at(b, i).iter())
+            .filter(|k| k.name().is_some())
+            .take(NAMED_LOCKS)
+            .cloned()
+            .collect()
     }
 
     /// Whether instruction `i` of block `b` runs after every path gave back a lock the function

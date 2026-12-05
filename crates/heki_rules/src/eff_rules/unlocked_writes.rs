@@ -26,6 +26,7 @@
 //! has at most one live thread for the state ([`GuardedView::single`]), and only where one can
 //! lose the other's update ([`guarded::may_lose_update`]).
 
+use crate::mut_rules::{CALLER_DEPTH, HeldLock, LockedCall, every_call_holds};
 use crate::{CheckContext, ModuleUnit, SitesBySpan, project};
 use heki_diagnostics::Diagnostic;
 use heki_effect::Runner;
@@ -45,10 +46,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
-
-/// How many calls above a function [`GuardedView::entry_held`] and
-/// [`GuardedView::setup_only`] look.
-pub const CALLER_DEPTH: usize = 2;
 
 /// The names of the methods that build an object before anything else holds it.
 const CONSTRUCTORS: &[&str] = &["__init__", "__new__", "__post_init__", "__init_subclass__"];
@@ -292,10 +289,16 @@ impl GuardedView {
                         })
                     }),
                 };
+                let caller_is_method =
+                    (index.summary(&site.caller)).is_some_and(|s| s.owner_class_qualname.is_some());
                 for bc in site.project_callees() {
                     callers.entry(&bc.callee).or_default().push(CallOf {
-                        caller: &site.caller,
-                        held: site.locks.thread(),
+                        call: LockedCall {
+                            caller: &site.caller,
+                            held: site.locks.thread(),
+                            locks: site.held_locks.as_deref().unwrap_or_default(),
+                            passes_self: guarded::passes_own_self(caller_is_method, bc),
+                        },
                         on_self: site.recv_is_self,
                         after_start,
                     });
@@ -303,10 +306,13 @@ impl GuardedView {
             }
         }
         let is_setup = |f: &FuncKey| forks.contains(f) || is_constructor(f);
-        let (setup, held) = (Walk::Setup(&is_setup, &entries), Walk::Held(&entries));
+        let setup = Walk {
+            setup: &is_setup,
+            entries: &entries,
+        };
         let (setup_callers, held_callers) = (
             setup.by_callers(&callers, &steps),
-            held.by_callers(&callers, &steps),
+            every_call_holds(&callers, &entries, HeldLock::Any, &steps),
         );
         let (mut setup_only, mut entry_held) = (BTreeSet::new(), BTreeSet::new());
         for file in index.files.values() {
@@ -315,7 +321,7 @@ impl GuardedView {
                 if !is_constructor(f) && setup.answers(f, &setup_callers) {
                     setup_only.insert(f.clone());
                 }
-                if held.answers(f, &held_callers) {
+                if held_callers.contains(f) {
                     entry_held.insert(f.clone());
                 }
             }
@@ -723,7 +729,7 @@ fn started_in<'k>(
 ) -> (BTreeMap<FuncKey, Runs>, BTreeMap<FuncKey, FuncKey>) {
     let closure: Closure<&'k FuncKey, Reached> = Closure::new();
     let (mut runs, mut started_in) = (BTreeMap::new(), BTreeMap::new());
-    let in_setup = |c: &CallOf<'_>| c.on_self && built(c.caller) && !c.after_start;
+    let in_setup = |c: &CallOf<'_>| c.on_self && built(c.caller()) && !c.after_start;
     for f in functions {
         let own = |g: &FuncKey| {
             let calls = callers.get(g).map_or(&[][..], Vec::as_slice);
@@ -745,7 +751,7 @@ fn started_in<'k>(
         };
         let next = |g: &'k FuncKey, out: &mut Vec<&'k FuncKey>| {
             let calls = callers.get(g).into_iter().flatten();
-            out.extend(calls.filter(|c| !in_setup(c)).map(|c| c.caller));
+            out.extend(calls.filter(|c| !in_setup(c)).map(CallOf::caller));
         };
         // An open answer leaves where the threads start unknown, and which run it: the writes
         // stay reported.
@@ -868,23 +874,19 @@ fn single(made: Vec<Option<OneStart<'_>>>) -> Option<Single> {
     made.into_iter().map(|s| s.single).max()
 }
 
-/// What a walk up the callers of a function asks ([`Walk::by_callers`]).
-enum Walk<'w, 'k> {
-    /// Whether it runs only while objects are built: a function `setup` accepts, or one every
-    /// call of which is made there before a thread start; a thread entry (among the second) does
-    /// not, whoever else calls it.
-    Setup(&'w dyn Fn(&FuncKey) -> bool, &'w FxHashSet<&'k FuncKey>),
-    /// Whether every call of it is made holding a thread lock, or in a function that runs so;
-    /// a thread entry (among these) runs holding nothing of its callers'.
-    Held(&'w FxHashSet<&'k FuncKey>),
+/// The walk up the callers of a function asking whether it runs only while objects are built
+/// ([`Walk::by_callers`]): a function `setup` accepts, or one every call of which is made there
+/// before a thread start; a thread entry (among `entries`) does not, whoever else calls it.
+struct Walk<'w, 'k> {
+    setup: &'w dyn Fn(&FuncKey) -> bool,
+    entries: &'w FxHashSet<&'k FuncKey>,
 }
 
 /// A call of a project function, as the walks up its callers read it.
 #[derive(Debug, Clone, Copy)]
 struct CallOf<'k> {
-    caller: &'k FuncKey,
-    /// Made holding a thread lock.
-    held: bool,
+    /// The caller and the locks it holds at the call ([`every_call_holds`]).
+    call: LockedCall<'k>,
     /// The receiver is the calling method's `self`: the callee runs on the instance the caller
     /// runs on.
     on_self: bool,
@@ -893,14 +895,25 @@ struct CallOf<'k> {
     after_start: bool,
 }
 
+impl<'k> AsRef<LockedCall<'k>> for CallOf<'k> {
+    fn as_ref(&self) -> &LockedCall<'k> {
+        &self.call
+    }
+}
+
+impl<'k> CallOf<'k> {
+    fn caller(&self) -> &'k FuncKey {
+        self.call.caller
+    }
+}
+
 impl<'k> Walk<'_, 'k> {
     /// The answer of `f` whatever its callers are.
     fn own(&self, f: &FuncKey) -> Option<bool> {
-        match self {
-            Self::Setup(setup, entries) if entries.contains(f) => Some(false),
-            Self::Setup(setup, _) => setup(f).then_some(true),
-            Self::Held(entries) => entries.contains(f).then_some(false),
+        if self.entries.contains(f) {
+            return Some(false);
         }
+        (self.setup)(f).then_some(true)
     }
 
     /// Whether `f` answers the walk: by its own answer, or by its callers' (`by_callers`).
@@ -909,10 +922,10 @@ impl<'k> Walk<'_, 'k> {
     }
 
     /// The functions without an answer of their own that answer the walk by their callers,
-    /// looking at most [`CALLER_DEPTH`] calls above: each has callers, and each call answers
-    /// (made holding a lock, for [`Walk::Held`]) or is made in a function answering one call
-    /// further up. The depth grows by one with each call up, so the answers are found one depth
-    /// at a time from the deepest, a step per call site and depth.
+    /// looking at most [`CALLER_DEPTH`] calls above: each has callers, and each call is made
+    /// before every thread start of a function answering one call further up. The depth grows
+    /// by one with each call up, so the answers are found one depth at a time from the deepest,
+    /// a step per call site and depth.
     fn by_callers(
         &self,
         callers: &FxHashMap<&'k FuncKey, Vec<CallOf<'k>>>,
@@ -923,10 +936,7 @@ impl<'k> Walk<'_, 'k> {
         for _ in 0..CALLER_DEPTH {
             let call_answers = |call: &CallOf<'_>| {
                 steps.take(1);
-                match self {
-                    Self::Held(_) => call.held || self.answers(call.caller, &above),
-                    Self::Setup(..) => !call.after_start && self.answers(call.caller, &above),
-                }
+                !call.after_start && self.answers(call.caller(), &above)
             };
             above = (callers.iter())
                 .filter(|(f, calls)| self.own(f).is_none() && calls.iter().all(call_answers))
@@ -1012,12 +1022,12 @@ fn held_on<'k>(
         };
         for call in calls {
             steps.take(1);
-            let held_call = call.held || held.contains(call.caller);
-            match class_of(call.caller).filter(|_| call.on_self) {
+            let held_call = call.call.held || held.contains(call.caller());
+            match class_of(call.caller()).filter(|_| call.on_self) {
                 Some(caller_class) => {
                     let unheld = read.on_self.entry(caller_class).or_default();
                     if !held_call {
-                        unheld.push(call.caller);
+                        unheld.push(call.caller());
                     }
                 }
                 None if held_call => read.held_anywhere = true,
@@ -1283,21 +1293,12 @@ fn taken_by_call(
         // The locks every target of the call returns holding, in the order of the first.
         let mut through: Option<Vec<LockKey>> = None;
         for bc in site.project_callees() {
+            let passes_self = guarded::passes_own_self(f.owner_class_qualname.is_some(), bc);
             let returned = (cx.index.summary(&bc.callee))
                 .and_then(|s| s.guarded.as_ref())
                 .into_iter()
                 .flat_map(|facts| &facts.returns_holding)
-                .map(|lock| match lock {
-                    LockKey::SelfAttr(_)
-                        if f.owner_class_qualname.is_some()
-                            && bc.params.first().and_then(|p| p.param.as_ref())
-                                == Some(&(0, None)) =>
-                    {
-                        lock.clone()
-                    }
-                    LockKey::Global(_) => lock.clone(),
-                    _ => LockKey::Unnamed,
-                })
+                .map(|lock| lock.across_call(passes_self))
                 .collect::<Vec<_>>();
             through = Some(match through {
                 Some(held) => held.into_iter().filter(|l| returned.contains(l)).collect(),
