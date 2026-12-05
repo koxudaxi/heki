@@ -42,7 +42,8 @@ pub enum Timing {
     /// While its module loads: in the module body or a class body the module body runs, or a
     /// lazy import whose binding a read of the module body may reach ([`lazy_loads`]).
     Body,
-    /// When the name it binds is first used (PEP 810), which the module body does not do.
+    /// When the name it binds is first used (PEP 810), which no code that runs while the
+    /// module loads does.
     Lazy,
     /// When the function holding it runs.
     Function,
@@ -417,6 +418,8 @@ struct Placements<'m> {
     /// The class bodies with a handler around their class statement that takes a failure of
     /// their imports.
     handled_classes: Vec<(Span, Handled)>,
+    /// Whether the module body holds a lazy import.
+    has_lazy: bool,
 }
 
 impl<'m> Placements<'m> {
@@ -429,6 +432,9 @@ impl<'m> Placements<'m> {
             lazy_reads: Vec::new(),
             lazy_loads: FxHashMap::default(),
             handled_classes: Vec::new(),
+            has_lazy: (ir.function(ir.module_fn).blocks.iter())
+                .flat_map(|b| &b.insts)
+                .any(|i| matches!(i.kind, InstKind::Import { is_lazy: true, .. })),
         };
         for (runner, f) in runners.iter().enumerate() {
             out.place(ir, runner, f);
@@ -490,6 +496,19 @@ impl<'m> Placements<'m> {
                             unconditional: !in_class && always(bb.id),
                             handled: outer.max(handlers.taken_at(bb.id)),
                         }),
+                        // A class body reading a name it binds in its own namespace before
+                        // binding it reads the global when the namespace lacks it, which may
+                        // be the binding of a lazy import.
+                        InstKind::LoadName { name, .. }
+                            if in_class && f.is_module_body && self.has_lazy =>
+                        {
+                            self.lazy_reads.push(LazyRead {
+                                name,
+                                at: None,
+                                unconditional: false,
+                                handled: outer.max(handlers.taken_at(bb.id)),
+                            })
+                        }
                         _ => {}
                     }
                 }
@@ -798,7 +817,8 @@ pub(crate) fn module_imports(
     let placed: Vec<(Statement<'_>, ImportSite)> = statements
         .filter_map(|(span, statement)| {
             let at = placements.placed.get(&span)?;
-            let mut site = statement_site(input, &placements, span, statement, at);
+            let read = |imp: &heki_semantic::ModuleImport| reads().read_outside_the_body(imp);
+            let mut site = statement_site(input, &placements, span, statement, at, read);
             if let Statement::Import(imp) = statement
                 && site.timing == Answer::Known(Timing::Body)
                 && !site.lazy
@@ -1002,6 +1022,7 @@ fn statement_site(
     span: Span,
     statement: Statement<'_>,
     at: &Placed,
+    read_outside_the_body: impl Fn(&heki_semantic::ModuleImport) -> bool,
 ) -> ImportSite {
     let runner = placements.runners[at.runner];
     let (level, module, form, in_type_checking) = match statement {
@@ -1033,8 +1054,11 @@ fn statement_site(
         _ if in_type_checking => Answer::Known(Timing::TypeChecking),
         _ if !runner.is_module_body => Answer::Known(Timing::Function),
         Statement::Import(imp) if imp.lazy_open => Answer::Open,
-        // A lazy import loads where the module body first reads its binding.
-        Statement::Import(_) if is_lazy => match placements.lazy_loads.get(&span) {
+        // A lazy import loads where the module body first reads its binding. Other code that
+        // runs while the module loads may read it first and load it there, which heki does
+        // not place: a function the module body calls, a comprehension or type-parameter
+        // scope ([`LoadReads::read_outside_the_body`]).
+        Statement::Import(imp) if is_lazy => match placements.lazy_loads.get(&span) {
             Some(load) if load.read => {
                 unconditional = load.unconditional;
                 handled = load.handled;
@@ -1042,6 +1066,7 @@ fn statement_site(
                 Answer::Known(Timing::Body)
             }
             Some(_) => Answer::Open,
+            None if read_outside_the_body(imp) => Answer::Open,
             None => Answer::Known(Timing::Lazy),
         },
         _ => Answer::Known(Timing::Body),

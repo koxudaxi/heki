@@ -50,11 +50,13 @@ pub fn build_module_ir(
     }
     let mut lazy_import_names = FxHashSet::default();
     let mut lazy_import_spans = FxHashSet::default();
-    for imp in &semantic.imports {
-        if imp.is_lazy {
+    for imp in semantic.imports.iter().filter(|i| i.is_lazy) {
+        // A lazy import under `if TYPE_CHECKING:` never binds its name when the program runs,
+        // so a read of the name never loads it there.
+        if !imp.in_type_checking {
             lazy_import_names.insert(imp.bound_name.clone());
-            lazy_import_spans.insert(imp.span);
         }
+        lazy_import_spans.insert(imp.span);
     }
 
     let mut introspection_imports = FxHashMap::default();
@@ -355,6 +357,8 @@ struct ModuleLowerer<'a> {
     /// name -> module.
     module_aliases: FxHashMap<String, String>,
     class_by_span: FxHashMap<Span, (ClassId, String)>,
+    /// The names a lazy import binds when the program runs (not under `if TYPE_CHECKING:`): a
+    /// read of one may load its module there.
     lazy_import_names: FxHashSet<String>,
     /// The import aliases that bind lazily: a `lazy` statement, or a module `__lazy_modules__`
     /// lists (`ModuleImport::is_lazy`).
