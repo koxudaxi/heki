@@ -14167,3 +14167,31 @@ fn handed_generators_take_linear_steps() {
     let reported = found.iter().filter(|d| d["rule_code"] == "EFF119").count();
     assert_eq!(reported, n);
 }
+
+/// A module whose references passed their budget may hand any generator on: the Plain generator
+/// premise of every report stays open (`handed-on`), established within the budget.
+#[test]
+fn a_module_past_its_reference_budget_leaves_every_generator_handed_on() {
+    let lint = "extend-select = [\"EFF119\"]\n";
+    let shape = |n| references_past_their_budget(n, "eff119", lint);
+    let n = 400;
+    // The path facts `EFF119` reads walk the same branches.
+    let owners = [
+        "heki_effect::summary::Extractor::path_facts",
+        "summary::reference_sites",
+    ];
+    check_past_budgets(n, &owners, shape);
+    let open = |p: &Project| -> Vec<String> {
+        let out = heki_json(p, &["dump-open-premises", "--select", "EFF119", "."]);
+        (out["reports"].as_array().unwrap().iter())
+            .map(|r| {
+                let causes: Vec<&str> = (r["open_premises"].as_array().unwrap().iter())
+                    .map(|o| o["cause"].as_str().unwrap())
+                    .collect();
+                format!("{}:{} {causes:?}", r["path"].as_str().unwrap(), r["line"])
+            })
+            .collect()
+    };
+    assert_eq!(open(&shape(n / SCALE)), ["pkg/m.py:6 []"]);
+    assert_eq!(open(&shape(n)), ["pkg/m.py:6 [\"handed-on\"]"]);
+}

@@ -241,13 +241,11 @@ fn through_project(
 fn chain_below(cx: &CheckContext<'_>, cm: &FuncKey) -> WithSites {
     let mut out = Vec::new();
     let mut at = cm.clone();
-    while out.len() + 1 < MAX_RELATED {
-        let Some(facts) = cx.index.summary(&at).and_then(|s| s.task_scopes.as_deref()) else {
-            break;
-        };
-        let Some(path) = cx.index.file_of(&at) else {
-            break;
-        };
+    // A manager on the chain holds a scope, so it has its facts and its module.
+    while out.len() + 1 < MAX_RELATED
+        && let Some(facts) = cx.index.summary(&at).and_then(|s| s.task_scopes.as_deref())
+        && let Some(path) = cx.index.file_of(&at)
+    {
         let file = &cx.index.files[path];
         let next = (facts.needs.iter().flatten()).find_map(|span| {
             file.call_sites
@@ -342,19 +340,19 @@ fn report(
         }
     }
     let at = Some(related[0].clone());
-    let Some(d) = cx.emit(
-        out,
-        CODE,
-        unit,
-        span,
-        &key.qualname,
-        target,
-        message,
-        Some(help.into()),
-        &[],
-    ) else {
-        return;
-    };
+    let d = cx
+        .emit(
+            out,
+            CODE,
+            unit,
+            span,
+            &key.qualname,
+            target,
+            message,
+            Some(help.into()),
+            &[],
+        )
+        .expect("`run` checked that EFF119 runs on the unit");
     d.related = related;
     d.certainty = premises::tier(CODE, open.is_empty()).at_most(d.certainty);
     if cx.open_premises {

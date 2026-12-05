@@ -421,6 +421,174 @@ fn task_scope_on_a_project_class_closes_class_enter() {
     );
 }
 
+const SCOPES: &str = r#"import asyncio
+import contextlib
+
+
+def deadline(seconds):
+    return asyncio.timeout(seconds)
+
+
+async def with_deadline(items):
+    async with deadline(1):
+        for item in items:
+            yield item
+
+
+class Session:
+    def __init__(self, first):
+        self._first = first
+        self._a = asyncio.TaskGroup()
+        self._b = asyncio.TaskGroup()
+
+    async def __aenter__(self):
+        tg = asyncio.TaskGroup()
+        await tg.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc):
+        return None
+
+
+class Picked:
+    def __init__(self, first, a, b):
+        self._first = first
+        self._a = a
+        self._b = b
+
+    async def __aenter__(self):
+        scope = self._a if self._first else self._b
+        await scope.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc):
+        return None
+
+
+class Exits(contextlib.AsyncExitStack):
+    pass
+
+
+async def twice(items):
+    async with Session(True):
+        yield 1
+    async with Session(False):
+        yield 2
+
+
+async def picked(items):
+    async with Picked(True, None, None):
+        yield 1
+
+
+async def exits(items):
+    async with Exits():
+        async with asyncio.timeout(1):
+            yield 1
+
+
+class Feed:
+    @staticmethod
+    async def rows(items):
+        async with asyncio.timeout(1):
+            for item in items:
+                yield item
+
+
+
+def scoped(factory):
+    return factory()
+
+
+async def with_scoped(items, make):
+    async with scoped(make):
+        yield 1
+"#;
+
+/// Context managers entering each other while a flag says so, the inner one holding a scope at
+/// every yield through `deadline` and back through `outer`.
+const RING: &str = r#"import asyncio
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def outer(nested):
+    async with inner(nested):
+        async with deadline():
+            yield
+
+
+@asynccontextmanager
+async def inner(nested):
+    if nested:
+        async with outer(False):
+            yield
+    else:
+        async with deadline():
+            yield
+
+
+@asynccontextmanager
+async def deadline():
+    async with asyncio.timeout(1):
+        yield
+
+
+async def stream():
+    async with outer(True):
+        yield 1
+"#;
+
+/// `task-scope = true` on a project function makes a `with` over its result a task scope, whose
+/// name the report takes from the class of the result when heki types it (`deadline`) and gives
+/// as `task` when not (`scoped`). Also: a project class entered twice in one generator, one whose
+/// enter method enters a scope it makes (and one entering a value heki does not know), a
+/// subclass of a library context manager, a `staticmethod` generator, and a chain of context
+/// managers entering each other, whose related locations stop where the chain comes back.
+#[test]
+fn task_scope_on_a_project_function_and_other_scope_holders() {
+    let p = Project::new("eff119_holders");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/scopes.py", SCOPES)
+        .write("pkg/ring.py", RING)
+        .write(
+            "scopes.toml",
+            "[[ecosystem]]\nsymbol = \"pkg.scopes.deadline\"\ntask-scope = true\n\n[[ecosystem]]\n\
+             symbol = \"pkg.scopes.scoped\"\ntask-scope = true\n",
+        );
+    let always = [
+        "pkg/ring.py:30 []",
+        "pkg/scopes.py:51 [Holds across its yield: class-enter]",
+        "pkg/scopes.py:53 [Holds across its yield: class-enter]",
+        "pkg/scopes.py:64 []",
+        "pkg/scopes.py:72 []",
+    ];
+    assert_eq!(open_premises(&p, &[]), always);
+    let mut configured = always.to_vec();
+    configured.extend(["pkg/scopes.py:12 []", "pkg/scopes.py:82 []"]);
+    configured.sort_unstable();
+    assert_eq!(open_premises(&p, &["--config", "scopes.toml"]), configured);
+    let diags = diagnostics(&p, &["--select", "EFF119", "--config", "scopes.toml"]);
+    let at = |path: &str, line: u64| {
+        (eff119(&diags).into_iter())
+            .find(|d| d["path"] == path && d["line"] == line)
+            .unwrap_or_else(|| panic!("{diags:#?}"))
+    };
+    let message = |d: &Value| d["message"].as_str().unwrap().to_owned();
+    assert!(
+        message(at("pkg/scopes.py", 12)).contains("the `asyncio.timeouts.Timeout` scope"),
+        "{diags:#?}"
+    );
+    assert!(
+        message(at("pkg/scopes.py", 82)).contains("the `task` scope, entered at line 81"),
+        "{diags:#?}"
+    );
+    let related: Vec<u64> = (at("pkg/ring.py", 30)["related"].as_array().unwrap().iter())
+        .map(|r| r["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(related, [29, 7, 15, 7]);
+}
+
 #[test]
 fn a_generator_handed_to_a_configured_wrapper_is_no_report() {
     let p = Project::new("eff119_config_wrapper");
