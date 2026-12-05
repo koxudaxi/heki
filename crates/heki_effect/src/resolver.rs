@@ -13148,12 +13148,9 @@ pub(crate) fn own_class_swap(
             )
         )
     };
+    // `{}` is a display without entries. A dict comprehension builds its dict otherwise, from
+    // an accumulator its loop fills, and is no display.
     match def(namespace)? {
-        InstKind::AllocBuiltin {
-            kind: BuiltinKind::Dict,
-            elems,
-            ..
-        } if elems.is_empty() => Some(Vec::new()),
         InstKind::DictLiteral { entries, .. } => (entries.iter())
             .map(|entry| match entry {
                 DictEntry::KeyValue { key, value } if plain_value(*value) => match def(*key) {

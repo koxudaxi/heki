@@ -2224,7 +2224,7 @@ type SwapCase<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [(&'a str, &'a str)
 /// Every other `__class__` store keeps every member open: a fixed base (a `Sleeper` made with a
 /// name becomes a subclass of `Skill`, whose lookups miss `Sleeper.helper`), several bases, a
 /// namespace naming the method, a key or value heki cannot read, a namespace that is no dict
-/// display, another call, a `type` the module binds itself, and a family whose classes may run
+/// display (a dict comprehension included), another call, a `type` the module binds itself, and a family whose classes may run
 /// code when the subclass is made or the class is stored: `__init_subclass__` (also in another
 /// module), `__setattr__`, a metaclass, or a base outside the project.
 #[test]
@@ -2281,6 +2281,13 @@ fn other_class_stores_keep_every_member_open() {
             "",
             "",
             "type(name, (type(self),), dict())",
+            &[],
+        ),
+        (
+            "comprehension",
+            "",
+            "",
+            "type(name, (type(self),), {k: None for k in (ns or {})})",
             &[],
         ),
         ("one_argument", "", "", "type(self)", &[]),
