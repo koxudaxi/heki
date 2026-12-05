@@ -195,6 +195,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"["pkg.parser.generation.*"]"#,
     ),
     ("write-owners.forbidden-writers", r#"["pkg.views.*"]"#),
+    ("write-owners.guarded-by", r#""pkg.cache.Cache._lock""#),
     ("write-owners.forbid-cached-property-on", r#"["DataModel"]"#),
     ("write-owners.unlisted-dict-keys", r#""report""#),
     ("write-owners.unlisted-attributes", r#""inventory""#),

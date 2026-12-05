@@ -25,6 +25,7 @@ unresolved = "report"
 | `allowed-writers` | `[]` | Functions allowed to write the targets. A [function table](index.md#function-tables) can take the methods from the rows of a table in the code that a `[sources.NAME]` table names (`{ source = "writers", classes = { field = "owner" }, methods = { field = "name" } }`, [Members named by the rows of a table](index.md#members-named-by-the-rows-of-a-table)). |
 | `allowed-writers-marked-by` | `[]` | Function patterns and tables, as `allowed-writers` takes them, so the methods the rows of a table in the code name can mark the writers (`{ source = "effects", classes = "pkg.store.Store", methods = { field = "key" } }`). With this or `allowed-writers-decorated-by`, `heki check` over the whole project reports an `allowed-writers` entry that names no function one of them marks, with the entries that match nothing: only store operations can be allowed writers. See [Restricting the allowed writers](#restricting-the-allowed-writers). |
 | `allowed-writers-decorated-by` | `[]` | Decorators that mark the functions `allowed-writers` may name, written as `exempt-decorators` entries are (the object the decorator is bound to, `pkg.store.store_operation`). See [Restricting the allowed writers](#restricting-the-allowed-writers). |
+| `guarded-by` | none | The thread lock every write of the targets holds: `Class.attr` for the lock an attribute holds on the object the write goes through, or `module:NAME` for a module's lock. A write holding it is allowed, and `allowed-writers` names the functions that may write without it. See [Locks](#locks). |
 | `forbidden-writers` | `[]` | When set, only writes by these functions are reported: see [Allowed and forbidden functions](#allowed-and-forbidden-functions). |
 | `exempt-methods` | `[]` | Construction and copy methods allowed to write the targets. A plain name (`__deepcopy__`) matches any method of that name. A name with a dot or a glob (`DataModel.copy_deep`, `create_*`) is a pattern, as in `allowed-writers`. |
 | `forbid-cached-property-on` | `[]` | [Selector tables](index.md#selector-tables) or class patterns (subclasses included): classes on which defining a `@cached_property` is itself reported. |
@@ -54,6 +55,60 @@ A container entry (`Class.attr["key"]`):
 - is reported once, under the entry, when its container is a target too.
 - in an effect boundary, makes a write of the container under a key heki cannot tell a report of
   its own ("under a key heki cannot tell"), unless the boundary allows the whole container.
+
+## Locks
+
+`guarded-by` names the lock that guards the targets. A write holding it is allowed, a write
+holding none of it is reported (`MUT201`), whatever thread runs it: the contract declares the
+state shared, so no thread start needs to be found.
+
+```toml
+[[tool.heki.write-owners]]
+name = "cache-entries"
+targets = ["pkg.cache.Cache._entries", "pkg.cache.Cache._hits"]
+guarded-by = "pkg.cache.Cache._lock"
+allowed-writers = ["Cache.close"]        # may write without the lock (after the threads stop)
+fail = true
+
+[[tool.heki.write-owners]]
+targets = ["pkg.state:_REGISTRY"]
+guarded-by = "pkg.state:_LOCK"
+```
+
+- A `Class.attr` lock is the lock of the object the write goes through: `self._entries` needs
+  `self._lock`. A lock of another object does not count, and neither does another lock of the
+  same object.
+- A write holds the lock when it is made inside `with self._lock:`, after `self._lock.acquire()`
+  until the `release()`, under a helper that returns holding it, or under a
+  `threading.Condition` made on it (`self._cond = threading.Condition(self._lock)`). Nested locks
+  hold each. A `guarded-by` naming such a condition names the lock it is made on: `with
+  self._lock:` holds it too.
+- A `module:NAME` lock is held by a write through any object, a typed parameter too
+  (`def reset(cache: Cache)` writing `cache._entries` inside `with _LOCK:`).
+- A private helper's write holds the lock when the call reaching it holds it, up the helpers the
+  write comes through, or when every project call of the helper holds it (two calls up). A
+  public function, and a function handed on as a value, have callers heki does not see: they
+  hold the lock themselves.
+- With `guarded-by`, `allowed-writers` names the functions that may write without the lock. An
+  empty list allows every function holding it, so such a table does not report every writer as a
+  plain `write-owners` table does. The class's own initialization (`__init__` through `self`)
+  and `fresh-objects` allow writes as in any contract.
+- `MUT201` reports a write holding no lock of the contract as
+  ``Cache.reset` writes `pkg.cache.Cache._entries` (by attribute) holding no
+  `pkg.cache.Cache._lock`, the lock of `cache-entries``, with the help "hold
+  `pkg.cache.Cache._lock`" or the contract's `message`.
+- [`EFF117`](../rules/unlocked-write-of-guarded-state.md) leaves the writes a `guarded-by`
+  contract covers to the contract. A target of one entry (`Cache._entries["a"]`) covers the
+  writes of that entry only: `EFF117` still judges the writes of other entries and of the whole
+  container.
+- Open, reported as not holding the lock: a lock taken in a project context manager's
+  `__enter__`, a lock taken through a helper whose call heki sees only as a call, a receiver heki
+  cannot tie to the lock's object (two names bound to the same object), a chain of more than two
+  private helpers. A timed `acquire()` that may fail counts as holding the lock.
+- A `guarded-by` entry that names no attribute of its class and no name of its module is an
+  entry that matches nothing, reported with the others (`lint.unmatched-contract-entries`). heki
+  does not check that the attribute holds a lock: a write never holds a name that is no lock, so
+  each write is reported.
 
 ## Items of a container class
 

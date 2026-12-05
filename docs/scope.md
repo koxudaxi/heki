@@ -717,6 +717,13 @@ claim.
 - `CancelledError` swallowed: 466 sites in 62 packages, none harmful as judged; flake8-async
   `ASYNC103` and `ASYNC104` cover the shape.
 - `BytesIO` read without a seek: 69 sites in 7 packages, 57 of them one test suite; too rare.
+- A write of locked state holding only another lock (`EFF117` comparing locks): 24 sites in 9
+  packages after its thread checks, none harmful; 19 were nested locks or a condition made on the
+  lock, which heki now reads, and the other 5 are benign. A declared lock is a
+  [`guarded-by` contract](contracts/ownership.md#locks).
+- Captured variables of a closure handed to a thread: 67 sites in 27 packages, almost all
+  distinct result slots or appends read after `join()`; 2 of them hold a lock on one write and
+  not on another, 1 plausibly harmful, and no fixed bug was found.
 - Opposite lock orders: 106 ordered pairs of named locks in 31 packages, no pair in opposite order.
 - An `except` clause that nothing in its `try` body raises, through its calls: 2,730 clauses in 157 packages
   for project exceptions and 3,597 in 153 for library ones; of 60 judged, one was harmful, and that one is a

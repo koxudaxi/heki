@@ -1458,6 +1458,9 @@ struct Extractor<'a> {
     /// Allocations, escapes, and construction queries (`construction`).
     rec: Recorder,
     pending_sites: Vec<PendingSite>,
+    /// The instruction of each of the function's own typed write sites, by the site's span, while
+    /// `EFF117`'s facts are computed ([`guarded::GuardFacts::locked_field_writes`]).
+    typed_write_at: Vec<(Span, (BlockId, usize))>,
     /// `(call site, callee, parameter, query)`: arguments waiting for `ArgOrigin::new_object`.
     pending_args: Vec<(usize, usize, usize, usize)>,
     /// The origins of a callee's parameters while a call binds them, kept from call to call:
@@ -2000,6 +2003,7 @@ impl<'a> Extractor<'a> {
             entries: ElementWalks::new(scopes),
             rec: Recorder::default(),
             pending_sites: Vec::new(),
+            typed_write_at: Vec::new(),
             pending_args: Vec::new(),
             param_origins: Vec::new(),
             pending_unresolved: Vec::new(),
@@ -8000,6 +8004,9 @@ impl<'a> Extractor<'a> {
             && obj.holder.and_then(|v| self.val(v)).is_some_and(
                 |v| matches!(v, Val::Inst(p, _) if self.cx.project.protocol_declares(p, attr)),
             );
+        if self.opt_in.guarded {
+            self.typed_write_at.push((span, self.pos));
+        }
         let site = TypedFieldWriteSite {
             class_qualname: class,
             attr: attr.to_owned(),
@@ -11372,9 +11379,18 @@ impl<'a> Extractor<'a> {
                 })
                 .collect()
         };
+        let mut seen: FxHashSet<Span> = locked_writes.iter().map(|w| w.span).collect();
+        let locked_field_writes: Vec<guarded::LockedFieldWrite> = (self.typed_write_at.iter())
+            .filter(|(span, _)| seen.insert(*span))
+            .filter_map(|&(span, (b, i))| {
+                let locks = points.named_at(b, i);
+                (!locks.is_empty()).then_some(guarded::LockedFieldWrite { locks, span })
+            })
+            .collect();
         let facts = guarded::GuardFacts {
             returns_holding: points.returns_holding().clone(),
             locked_writes,
+            locked_field_writes,
             returns_alive,
             self_stores,
             conditions,

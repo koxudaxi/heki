@@ -31,10 +31,6 @@ pub(crate) enum HeldLock<'l> {
     /// Any thread lock.
     Any,
     /// One named lock, in the names of the functions asked about.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no rule asks for one named lock yet")
-    )]
     Named(&'l LockKey),
 }
 

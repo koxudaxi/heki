@@ -1,0 +1,287 @@
+//! `guarded-by` of a `write-owners` contract: the thread lock the writes of its targets hold
+//! ([`LockSpec`]), and whether a write holds it ([`HeldLocks::holds`]).
+use super::held_by_callers::{HeldLock, LockedCall, every_call_holds};
+use super::is_private;
+use crate::{CheckContext, ContractClass, DottedPattern, RuleConfigError};
+use heki_ast::Span;
+use heki_effect::guarded::{self, Conditions, LockKey, StateKey};
+use heki_effect::{CallHop, CallSite, FuncKey, TypedFieldWriteSite};
+use heki_env::HekiConfig;
+use heki_ir::walk::Budget;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
+
+/// Whether the check runs a `write-owners` contract naming a lock (`MUT201` with `guarded-by`):
+/// the locks held at writes and calls are then computed ([`heki_effect::OptInFacts::guarded`]).
+pub(crate) fn guards_writes(config: &HekiConfig, selection: &crate::RuleSelection) -> bool {
+    selection.is_enabled("MUT201") && config.write_owners.iter().any(|r| r.guarded_by.is_some())
+}
+
+/// The lock a `guarded-by` entry names.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LockSpec {
+    /// The entry as written, which reports quote.
+    pub(crate) text: String,
+    /// `Class.attr`: the attribute holding the lock on the object a write goes through.
+    attr: Option<String>,
+    /// The lock as a module global or a class attribute read through its class, fully qualified.
+    globals: Vec<String>,
+}
+
+impl LockSpec {
+    /// The lock `text` names: `module:NAME`, or `Class.attr` with the project classes `all` the
+    /// class part names.
+    pub(crate) fn new(
+        text: &str,
+        all: &[ContractClass],
+        contract: &str,
+    ) -> Result<Self, RuleConfigError> {
+        let invalid = || RuleConfigError::InvalidLock {
+            contract: contract.to_owned(),
+            lock: text.to_owned(),
+        };
+        if let Some((module, name)) = text.split_once(':') {
+            if module.is_empty() || name.is_empty() || name.contains('.') {
+                return Err(invalid());
+            }
+            return Ok(Self {
+                text: text.to_owned(),
+                attr: None,
+                globals: vec![format!("{module}.{name}")],
+            });
+        }
+        let Some((class, attr)) = text
+            .rsplit_once('.')
+            .filter(|(c, a)| !c.is_empty() && !a.is_empty())
+        else {
+            return Err(invalid());
+        };
+        let pattern = DottedPattern::new(class, "write-owners.guarded-by")?;
+        let globals = (all.iter())
+            .filter(|c| pattern.matches_class(c))
+            .map(|c| format!("{}.{attr}", c.fqn))
+            .collect();
+        Ok(Self {
+            text: text.to_owned(),
+            attr: Some(attr.to_owned()),
+            globals,
+        })
+    }
+
+    /// The lock in the names of the function making a write, written through its own `self`
+    /// (`through_self`) or not: the attribute of `self`, or the global.
+    fn keys(&self, through_self: bool) -> impl Iterator<Item = LockKey> + '_ {
+        let attr = (self.attr.as_ref())
+            .filter(|_| through_self)
+            .map(|a| LockKey::SelfAttr(a.clone()));
+        attr.into_iter()
+            .chain(self.globals.iter().cloned().map(LockKey::Global))
+    }
+}
+
+/// A call site with the locks held at it in the names of the locks they take (a condition by
+/// the lock it is made on, [`Conditions::lock_of`]).
+struct HeldCall<'k> {
+    site: &'k CallSite,
+    caller_is_method: bool,
+    locks: Box<[LockKey]>,
+}
+
+/// The locks held at the project's writes and calls, as the `guarded-by` contracts compare them:
+/// built once per check, when one is declared.
+pub(crate) struct HeldLocks<'k> {
+    calls: Vec<HeldCall<'k>>,
+    /// The calls by their span (`CallHop`s name a call by its caller and span).
+    at: FxHashMap<Span, Vec<usize>>,
+    /// The project functions handed on as values: callers heki does not see may run them
+    /// holding nothing ([`CheckContext::escaping_functions`]).
+    escaping: FxHashSet<FuncKey>,
+    conditions: Conditions,
+    /// The functions every call of which holds each lock asked about ([`every_call_holds`]).
+    held: RefCell<FxHashMap<LockKey, FxHashSet<FuncKey>>>,
+}
+
+impl<'k> HeldLocks<'k> {
+    pub(crate) fn new(cx: &CheckContext<'k>) -> Self {
+        let conditions = Conditions::of(cx.index);
+        let (mut calls, mut at) = (Vec::new(), FxHashMap::default());
+        for file in cx.index.files.values() {
+            for site in &file.call_sites {
+                let caller_is_method = (cx.index.summary(&site.caller))
+                    .is_some_and(|s| s.owner_class_qualname.is_some());
+                let class = guarded::defining_class(&site.caller);
+                let locks = (site.held_locks.iter().flatten())
+                    .map(|l| conditions.lock_of(cx.decls, class.as_deref(), l))
+                    .collect();
+                at.entry(site.span)
+                    .or_insert_with(Vec::new)
+                    .push(calls.len());
+                calls.push(HeldCall {
+                    site,
+                    caller_is_method,
+                    locks,
+                });
+            }
+        }
+        Self {
+            calls,
+            at,
+            escaping: cx.escaping_functions(),
+            conditions,
+            held: RefCell::default(),
+        }
+    }
+
+    /// Whether the write `site` of `key`'s summary holds `lock`: the function making it holds
+    /// the lock at the write, or a call of the chain the write came up through holds it (a lock
+    /// of `self` only along calls passing the caller's `self`), or `key` is a private function
+    /// heki sees every call of, each holding it ([`every_call_holds`]). `writer` is the function
+    /// making the write: `key`, or the callee of the chain's last hop.
+    pub(crate) fn holds(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        (key, writer): (&'k FuncKey, Option<&FuncKey>),
+        site: &TypedFieldWriteSite,
+    ) -> bool {
+        let class = writer.and_then(guarded::defining_class);
+        let named = |l: &LockKey| self.conditions.lock_of(cx.decls, class.as_deref(), l);
+        let facts = writer.and_then(|w| cx.index.summary(w)?.guarded.as_deref());
+        let locked = facts.and_then(|g| g.locked_writes.iter().find(|w| w.span == site.span));
+        // A write of the method's own state goes through its `self`; a write through another
+        // object (a typed parameter) holds the locks held there, and the change a helper makes
+        // to an object it is handed holds the locks of the call handing it.
+        let (through_self, held): (bool, Vec<LockKey>) = match locked {
+            Some(w) => (
+                matches!(w.state, StateKey::Attr { .. }),
+                w.locks.iter().map(named).collect(),
+            ),
+            None => {
+                let at_write = (facts.into_iter())
+                    .flat_map(|g| &g.locked_field_writes)
+                    .filter(|w| w.span == site.span)
+                    .flat_map(|w| w.locks.iter().map(named));
+                let at_call = (writer.into_iter())
+                    .flat_map(|w| self.at(w, site.span))
+                    .flat_map(|c| c.locks.iter().cloned());
+                (false, at_write.chain(at_call).collect())
+            }
+        };
+        // The object written is the summary owner's own `self`: a lock of `self` held up the
+        // chain is the object's own along calls passing `self`.
+        let owner_self = site.obj_params & 1 != 0;
+        let at_write = through_self || site.via_chain.is_empty() && owner_self;
+        if (self.keys(cx, lock, class.as_deref(), at_write)).any(|w| held.contains(&w)) {
+            return true;
+        }
+        let wanted = self.keys(cx, lock, class.as_deref(), at_write || owner_self);
+        self.held_along(wanted.collect(), site.via_chain.iter().map(|h| &**h), key)
+    }
+
+    /// Whether the write of a name of a module's namespace `key` makes at `span` holds `lock`,
+    /// itself or through the calls of `chain` (from the function a report names down to `key`),
+    /// as for [`Self::holds`]; `top` is the function the chain starts in.
+    pub(crate) fn holds_named(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        (key, span): (&FuncKey, Span),
+        (top, chain): (&FuncKey, &[CallHop]),
+    ) -> bool {
+        let class = guarded::defining_class(key);
+        let facts = cx.index.summary(key).and_then(|s| s.guarded.as_deref());
+        let locked = facts.and_then(|g| g.locked_writes.iter().find(|w| w.span == span));
+        let held = locked.map_or(&[][..], |w| &w.locks[..]);
+        let held = held
+            .iter()
+            .map(|l| self.conditions.lock_of(cx.decls, class.as_deref(), l));
+        let held: Vec<LockKey> = held.collect();
+        if (self.keys(cx, lock, class.as_deref(), false)).any(|w| held.contains(&w)) {
+            return true;
+        }
+        let wanted = self.keys(cx, lock, class.as_deref(), false);
+        self.held_along(wanted.collect(), chain.iter(), top)
+    }
+
+    /// The keys of `lock` ([`LockSpec::keys`]) in the names of a method of `class` (`None`
+    /// outside a class), each as the lock it takes, as the held locks are named: a condition
+    /// the contract names is the lock it is made on ([`Conditions::lock_of`]).
+    fn keys<'s>(
+        &'s self,
+        cx: &'s CheckContext<'k>,
+        lock: &'s LockSpec,
+        class: Option<&'s str>,
+        through_self: bool,
+    ) -> impl Iterator<Item = LockKey> + 's {
+        (lock.keys(through_self)).map(move |k| self.conditions.lock_of(cx.decls, class, &k))
+    }
+
+    /// Whether a call of `chain` (from `top` down, walked up from its last hop) holds a lock of
+    /// `wanted` (in the names of the chain's last callee), or `top` is a private function heki
+    /// sees every call of, each holding it ([`every_call_holds`]): a lock of `self` passes up
+    /// only along calls passing the caller's `self`.
+    fn held_along<'h>(
+        &self,
+        mut wanted: Vec<LockKey>,
+        chain: impl DoubleEndedIterator<Item = &'h CallHop>,
+        top: &FuncKey,
+    ) -> bool {
+        for hop in chain.rev() {
+            let found = self.at(&hop.caller, hop.span).find_map(|call| {
+                let bc = (call.site.project_callees().iter())
+                    .find(|bc| bc.callee.fqn() == hop.callee)?;
+                Some((call, guarded::passes_own_self(call.caller_is_method, bc)))
+            });
+            let Some((call, passes_self)) = found else {
+                return false;
+            };
+            wanted = (wanted.iter())
+                .map(|w| w.across_call(passes_self))
+                .filter(|w| *w != LockKey::Unnamed)
+                .collect();
+            if wanted.iter().any(|w| call.locks.contains(w)) {
+                return true;
+            }
+        }
+        is_private(&top.qualname)
+            && !self.escaping.contains(top)
+            && wanted
+                .iter()
+                .any(|w| self.every_call_holds(w).contains(top))
+    }
+
+    /// The calls `caller` makes at `span`.
+    fn at<'s>(
+        &'s self,
+        caller: &'s FuncKey,
+        span: Span,
+    ) -> impl Iterator<Item = &'s HeldCall<'k>> + 's {
+        let found = self.at.get(&span).into_iter().flatten();
+        found
+            .map(|&i| &self.calls[i])
+            .filter(move |c| c.site.caller == *caller)
+    }
+
+    /// The functions every call of which holds `lock`, in their names.
+    fn every_call_holds(&self, lock: &LockKey) -> std::cell::Ref<'_, FxHashSet<FuncKey>> {
+        if !self.held.borrow().contains_key(lock) {
+            let mut callers: FxHashMap<&FuncKey, Vec<LockedCall<'_>>> = FxHashMap::default();
+            for call in &self.calls {
+                for bc in call.site.project_callees() {
+                    callers.entry(&bc.callee).or_default().push(LockedCall {
+                        caller: &call.site.caller,
+                        held: !call.locks.is_empty(),
+                        locks: &call.locks,
+                        passes_self: guarded::passes_own_self(call.caller_is_method, bc),
+                    });
+                }
+            }
+            let entries: FxHashSet<&FuncKey> = self.escaping.iter().collect();
+            let steps = Budget::unmetered("heki_rules::mut_rules::guarded_by::every_call_holds");
+            let held = every_call_holds(&callers, &entries, HeldLock::Named(lock), &steps);
+            let held = held.into_iter().cloned().collect();
+            self.held.borrow_mut().insert(lock.clone(), held);
+        }
+        std::cell::Ref::map(self.held.borrow(), |h| &h[lock])
+    }
+}

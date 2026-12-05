@@ -1116,6 +1116,11 @@ pub enum RuleConfigError {
         section: &'static str,
         target: String,
     },
+    /// A `guarded-by` lock that names no attribute of a class and no name of a module.
+    #[error(
+        "invalid write-owners `{contract}` guarded-by `{lock}` (expected `Class.attr` or `module:NAME`)"
+    )]
+    InvalidLock { contract: String, lock: String },
     /// A container entry (`Class.attr["key"]`) or items (`Class[*]`) among read targets.
     #[error(
         "invalid {section} target `{target}`: a container entry (`Class.attr[\"key\"]`) or the items of a class (`Class[*]`) is a write target only; reads are of `Class.attr`"
@@ -1304,6 +1309,10 @@ impl Explain for RuleConfigError {
             Self::InvalidTarget { section, target } => (
                 problem.help("write a target as a class and its attribute: `\"pkg.model.DataModel.fields\"`, `\"DataModel.*\"`"),
                 in_table(section, "", None, Some(target)),
+            ),
+            Self::InvalidLock { contract, lock } => (
+                problem.help("name the lock as the attribute holding it, `\"pkg.cache.Cache._lock\"`, or as a module's name, `\"pkg.state:_LOCK\"`"),
+                in_table("write-owners", contract, Some("guarded-by"), Some(lock)),
             ),
             Self::ItemTarget { section, target, items } => (
                 problem.help(if *items {

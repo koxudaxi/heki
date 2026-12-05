@@ -320,7 +320,8 @@ field.
 A report states that the function writes a target of a `write-owners` contract (an attribute, or the
 container it holds) outside the contract's write owners, directly, through an alias, or through the
 helpers shown; with `unlisted-dict-keys = "report"`, also that it writes a `__dict__` key of a
-target's class that no `write-owners` target names.
+target's class that no `write-owners` target names. With `guarded-by`, it states that the function
+writes a target holding no lock of the contract.
 
 Its premises:
 
@@ -333,6 +334,12 @@ Its premises:
   not allowed, nor runs only inside a class's own initialization; with `own-receiver =
   "allow"`, the written object is not the receiver of the method judging it). Established from
   the contract.
+- **Holding no lock** (with `guarded-by`): the write holds the contract's lock on no path heki
+  follows: neither at the write (`with`, `acquire()`, a helper returning holding it, a
+  `threading.Condition` made on it), nor at a call of the helpers it comes through, nor at every
+  call of a private function (two calls up). Open: a lock taken in a project context manager's
+  `__enter__`, a lock a helper takes for a call heki sees only as a call, a receiver heki cannot
+  tie to the lock's object, and a longer chain of private helpers count as not holding it.
 - **Through helpers**: a helper's write, read, or call counts at its caller (with
   `attribution = "lexical"`: only a helper changing a typed object it is handed without knowing
   its class). Open: one path of the helper is enough.

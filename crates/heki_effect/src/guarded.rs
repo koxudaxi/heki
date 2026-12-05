@@ -230,6 +230,17 @@ pub struct LockedWrite {
     pub span: Span,
 }
 
+/// A write of a project class's attribute through an object that is no shared state heki names
+/// (`cache._entries = {}` of a parameter `cache: Cache`), made holding a named thread lock
+/// ([`GuardFacts::locked_field_writes`]): `guarded-by` of a `write-owners` contract compares the
+/// lock it names with these.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LockedFieldWrite {
+    /// The named thread locks held at the write, as in [`LockedWrite::locks`].
+    pub locks: Vec<LockKey>,
+    pub span: Span,
+}
+
 /// A function's `EFF117` facts (`EffectSummary::guarded`; computed only while the rule runs,
 /// `OptInFacts::guarded`). Local facts: callers read them at their calls of the function.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +253,10 @@ pub struct GuardFacts {
     /// the named locks held there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_writes: Vec<LockedWrite>,
+    /// The function's own writes of project class attributes ([`crate::TypedFieldWriteSite`])
+    /// that are no write of [`Self::locked_writes`], made holding a named thread lock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_field_writes: Vec<LockedFieldWrite>,
     /// The locks the function binds to a `threading.Condition` made on a named thread lock
     /// ([`condition_bindings`]), each with that lock, or `None` where it also binds the name to
     /// something else. Taking such a condition takes its lock ([`Conditions::lock_of`]).
@@ -261,6 +276,7 @@ impl GuardFacts {
     pub fn is_empty(&self) -> bool {
         self.returns_holding.is_empty()
             && self.locked_writes.is_empty()
+            && self.locked_field_writes.is_empty()
             && self.returns_alive.is_none()
             && self.self_stores.is_empty()
             && self.conditions.is_empty()
@@ -270,6 +286,9 @@ impl GuardFacts {
     pub(crate) fn without_locations(&self) -> Self {
         let mut out = self.clone();
         for w in &mut out.locked_writes {
+            w.span = Span { start: 0, end: 0 };
+        }
+        for w in &mut out.locked_field_writes {
             w.span = Span { start: 0, end: 0 };
         }
         out
