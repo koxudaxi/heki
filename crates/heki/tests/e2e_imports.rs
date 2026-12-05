@@ -537,6 +537,70 @@ ARCHIVE = tarfile.TarFile
     assert_eq!(loads(&report, "optional"), (vec![], strings(&["tarfile"])));
 }
 
+/// The classes of an `except` clause are its expression's: a comment inside a clause written
+/// over several lines names no class, nor does an argument of a call in the clause, and a
+/// clause that may not take the failure does not hide the later one that does. Each element of
+/// a tuple counts, written with or without parentheses (Python 3.14).
+#[test]
+fn the_classes_of_an_except_clause_are_read_from_its_expression() {
+    let p = Project::new("imports_clause_classes");
+    p.write(
+        "optional.py",
+        "\
+try:
+    import commented
+except (
+    OSError,  # see notes, ImportError
+):
+    raise
+except ImportError:
+    pass
+try:
+    import called
+except pick(OSError, ImportError):
+    raise
+except ImportError:
+    pass
+try:
+    import taken
+except OSError, ImportError:
+    raise
+except ImportError:
+    pass
+try:
+    import taken_star
+except* OSError, ImportError:
+    raise
+except* ImportError:
+    pass
+try:
+    import mixed
+except (OSError,  # fallback
+        ImportError):
+    pass
+try:
+    import other
+except (
+    OSError,  # ImportError, ModuleNotFoundError
+):
+    pass
+",
+    );
+    let (code, report, err) = imports(&p, "optional", &["--target-version", "py314"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "optional"),
+        strings(&[
+            "2 import body guarded always -> commented",
+            "10 import body guarded always -> called",
+            "16 import body always -> taken",
+            "22 import body always -> taken_star",
+            "28 import body guarded always -> mixed",
+            "33 import body always -> other",
+        ])
+    );
+}
+
 /// A module body past its IR budget is left unmodeled, star imports on a branch included.
 #[test]
 fn a_star_import_in_a_module_body_past_its_budget_is_not_placed() {

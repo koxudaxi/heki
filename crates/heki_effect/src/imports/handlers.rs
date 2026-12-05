@@ -4,7 +4,7 @@
 //! reaches when no clause takes it or a clause raises again.
 
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
-use heki_ir::{BlockId, InstKind, Terminator};
+use heki_ir::{BlockId, CaughtTypes, InstKind, Terminator};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
@@ -134,7 +134,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
                 then_bb, else_bb, ..
             } => match f.block(then_bb).insts.first().map(|i| &i.kind) {
                 Some(InstKind::CatchException { exc_types, .. }) => {
-                    Some((then_bb, else_bb, exc_types))
+                    Some((then_bb, else_bb, exc_types.as_ref()))
                 }
                 _ => None,
             },
@@ -212,7 +212,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             && let Some(InstKind::CatchException { exc_types, .. }) =
                 f.block(then_bb).insts.first().map(|i| &i.kind)
         {
-            let matched = matches(exc_types, raised, self.shadowed);
+            let matched = matches(exc_types.as_ref(), raised, self.shadowed);
             if matched != Match::Always {
                 to.push((else_bb, raised));
             }
@@ -341,37 +341,32 @@ fn keep(raises: &mut Vec<RaiseOut>, raise: RaiseOut) {
     }
 }
 
-/// How an `except` clause whose types are the source texts `types` (none for a bare
-/// `except`) matches `raised`. `shadowed` are the builtins the module may rebind.
-fn matches(types: &[String], raised: Raised, shadowed: &BTreeSet<String>) -> Match {
-    let Some(text) = types.first() else {
+/// How an `except` clause whose classes are `types` (none for a bare `except`) matches
+/// `raised`. `shadowed` are the builtins the module may rebind.
+fn matches(types: Option<&CaughtTypes>, raised: Raised, shadowed: &BTreeSet<String>) -> Match {
+    let Some(types) = types else {
         return Match::Always;
     };
     let failure = match raised {
         Raised::Failure(failure) => Some(failure),
         Raised::Other => None,
     };
-    (clause_classes(text))
-        .map(|class| class_matches(class, failure, shadowed))
+    (types.classes.iter())
+        .map(|class| match class {
+            Some(class) => class_matches(class, failure, shadowed),
+            None => Match::May,
+        })
         .max()
         .unwrap_or(Match::May)
 }
 
-/// The class names of an `except` clause's source text: `A` of `A`, `A` and `B` of `(A, B)`.
-fn clause_classes(text: &str) -> impl Iterator<Item = &str> {
-    let classes = (text.trim().strip_prefix('('))
-        .and_then(|t| t.strip_suffix(')'))
-        .unwrap_or(text);
-    (classes.split(',').map(str::trim)).filter(|t| !t.is_empty())
-}
-
-/// Whether an `except` clause whose types are the source texts `types` names a class of an
-/// import failure itself: `ImportError` or `ModuleNotFoundError` of the builtins.
-fn names_import_failure(types: &[String], shadowed: &BTreeSet<String>) -> bool {
-    (types.iter().take(1).flat_map(|text| clause_classes(text))).any(|class| {
+/// Whether an `except` clause whose classes are `types` names a class of an import failure
+/// itself: `ImportError` or `ModuleNotFoundError` of the builtins.
+fn names_import_failure(types: Option<&CaughtTypes>, shadowed: &BTreeSet<String>) -> bool {
+    (types.iter().flat_map(|t| t.classes.iter().flatten())).any(|class| {
         let (name, qualified) = match class.strip_prefix("builtins.") {
             Some(name) => (name, true),
-            None => (class, false),
+            None => (class.as_str(), false),
         };
         ["ImportError", "ModuleNotFoundError"].contains(&name)
             && (qualified || !shadowed.contains(name))
@@ -418,53 +413,62 @@ fn class_matches(
 #[cfg(test)]
 mod tests {
     use super::{ImportFailure, Match, Raised, matches};
+    use heki_ir::CaughtTypes;
     use std::collections::BTreeSet;
+
+    /// The classes of a clause naming `classes` (`?` for an element that is no name).
+    fn clause(classes: &[&str]) -> CaughtTypes {
+        CaughtTypes {
+            text: classes.join(", "),
+            classes: (classes.iter())
+                .map(|c| (*c != "?").then(|| (*c).to_owned()))
+                .collect(),
+        }
+    }
 
     #[test]
     fn except_clauses_matching_import_failures() {
         let shadowed: BTreeSet<String> = ["KeyError".to_owned()].into();
         use ImportFailure::{AnyImportError as Any, MissingModule as Missing};
         use Match::{Always, May, Never};
-        for (types, failure, matched) in [
-            ("ImportError", Any, Always),
-            ("ImportError", Missing, Always),
-            ("ModuleNotFoundError", Any, Never),
-            ("ModuleNotFoundError", Missing, Always),
-            ("builtins.ModuleNotFoundError", Missing, Always),
-            ("(KeyError, ModuleNotFoundError)", Any, May),
-            ("(KeyError, ModuleNotFoundError)", Missing, Always),
-            ("(ModuleNotFoundError, OSError)", Any, Never),
-            (
-                "(\n    OSError,\n    ModuleNotFoundError,\n)",
-                Missing,
-                Always,
-            ),
-            ("(ValueError, builtins.KeyError)", Any, Never),
-            ("(\n    OSError,\n    StopIteration,\n)", Missing, Never),
-            ("SystemExit", Any, Never),
-            ("Exception", Missing, Always),
-            ("BaseException", Any, Always),
-            ("(OSError, ImportError)", Missing, Always),
-            ("ExceptionGroup", Any, May),
-            ("MyError", Missing, May),
-            ("errors.TimeoutError", Any, May),
-            ("int", Missing, May),
+        for (classes, failure, matched) in [
+            (&["ImportError"][..], Any, Always),
+            (&["ImportError"], Missing, Always),
+            (&["ModuleNotFoundError"], Any, Never),
+            (&["ModuleNotFoundError"], Missing, Always),
+            (&["builtins.ModuleNotFoundError"], Missing, Always),
+            (&["KeyError", "ModuleNotFoundError"], Any, May),
+            (&["KeyError", "ModuleNotFoundError"], Missing, Always),
+            (&["ModuleNotFoundError", "OSError"], Any, Never),
+            (&["ValueError", "builtins.KeyError"], Any, Never),
+            (&["OSError", "StopIteration"], Missing, Never),
+            (&["SystemExit"], Any, Never),
+            (&["Exception"], Missing, Always),
+            (&["BaseException"], Any, Always),
+            (&["OSError", "ImportError"], Missing, Always),
+            (&["OSError", "?"], Missing, May),
+            (&[], Missing, May),
+            (&["ExceptionGroup"], Any, May),
+            (&["MyError"], Missing, May),
+            (&["errors.TimeoutError"], Any, May),
+            (&["int"], Missing, May),
         ] {
             assert_eq!(
-                matches(&[types.to_owned()], Raised::Failure(failure), &shadowed),
+                matches(Some(&clause(classes)), Raised::Failure(failure), &shadowed),
                 matched,
-                "{types} {failure:?}"
+                "{classes:?} {failure:?}"
             );
         }
-        for (types, matched) in [
-            (&[][..], Always),
-            (&["OSError".to_owned()][..], May),
-            (&["BaseException".to_owned()][..], Always),
+        for (classes, matched) in [
+            (None, Always),
+            (Some(&["OSError"][..]), May),
+            (Some(&["BaseException"]), Always),
         ] {
+            let types = classes.map(clause);
             assert_eq!(
-                matches(types, Raised::Other, &shadowed),
+                matches(types.as_ref(), Raised::Other, &shadowed),
                 matched,
-                "{types:?}"
+                "{classes:?}"
             );
         }
     }

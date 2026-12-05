@@ -229,7 +229,8 @@ fn catches_import_error(shape: &FnShape<'_>, handler: BlockId) -> bool {
                     else {
                         return false;
                     };
-                    if exc_types.iter().any(|t| names_import_error(t)) {
+                    let classes = exc_types.iter().flat_map(|t| t.classes.iter().flatten());
+                    if classes.into_iter().any(|class| names_import_error(class)) {
                         return true;
                     }
                     clause = f.block(*else_bb);
@@ -243,16 +244,11 @@ fn catches_import_error(shape: &FnShape<'_>, handler: BlockId) -> bool {
     false
 }
 
-/// Whether the source text of an `except` clause's types names `ImportError` or
-/// `ModuleNotFoundError` (`ImportError`, `(ImportError, OSError)`, `builtins.ImportError`).
-fn names_import_error(types: &str) -> bool {
-    types
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')')
-        .split(',')
-        .map(|t| t.trim().rsplit('.').next().unwrap_or(t))
-        .any(|name| name == "ImportError" || name == "ModuleNotFoundError")
+/// Whether the dotted name of a class an `except` clause names is `ImportError` or
+/// `ModuleNotFoundError` (`ImportError`, `builtins.ImportError`).
+fn names_import_error(class: &str) -> bool {
+    let name = class.rsplit('.').next().unwrap_or(class);
+    name == "ImportError" || name == "ModuleNotFoundError"
 }
 
 #[cfg(test)]
@@ -292,14 +288,10 @@ mod tests {
             ("ImportError", true),
             ("ModuleNotFoundError", true),
             ("builtins.ImportError", true),
-            ("(ImportError, OSError)", true),
-            ("(\n    OSError,\n    ModuleNotFoundError,\n)", true),
-            ("(ImportError,)", true),
             ("OSError", false),
             ("Exception", false),
             ("MyImportError", false),
             ("ImportErrors", false),
-            ("", false),
         ] {
             assert_eq!(names_import_error(types), named, "{types}");
         }
