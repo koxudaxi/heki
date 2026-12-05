@@ -2169,3 +2169,236 @@ fn a_test_patch_of_a_method_leaves_super_calls_of_the_base_exact() {
     .write("tests/test_patch.py", patch);
     assert_eq!(found(&p), eff101(&[("tests/test_child.py", 9, "exact")]));
 }
+
+/// A project whose `Skill.__init__` stores `value` as the `__class__` of `self` (line 8), with
+/// `imports` on line 2, the bases `bases` of `Skill`, and the further modules `extra`:
+/// `Sleeper.run` reaches `time.sleep` through `self.helper()` (line 16). With `value` empty
+/// the line stores nothing; a `value` holding the store itself is the line as written (the
+/// statements building a namespace before it).
+fn class_swap_project(
+    name: &str,
+    imports: &str,
+    bases: &str,
+    value: &str,
+    extra: &[(&str, &str)],
+) -> Project {
+    let store = if value.is_empty() {
+        "pass".to_owned()
+    } else if value.contains("self.__class__ = ") {
+        value.to_owned()
+    } else {
+        format!("self.__class__ = {value}")
+    };
+    let skills = format!(
+        "import time\n{imports}\n\n\nclass Skill{bases}:\n    def __init__(self, name: str | None = None, ns: dict | None = None) -> None:\n        if name is not None:\n            {store}\n\n\nclass Sleeper(Skill):\n    def helper(self) -> None:\n        time.sleep(1)\n\n    async def run(self) -> None:\n        self.helper()\n"
+    );
+    let p = Project::new(name);
+    p.write("pkg/__init__.py", "")
+        .write("pkg/skills.py", &skills);
+    for (file, text) in extra {
+        p.write(file, text);
+    }
+    p
+}
+
+/// A store giving `self` a new subclass of its own class (`type(name, (type(self),), {})`, or
+/// with `self.__class__` and a namespace of string keys and constant values) binds only the
+/// names its namespace binds: `self.helper()` stays exact, as without the store.
+#[test]
+fn a_subclass_of_the_own_class_with_a_literal_namespace_rebinds_no_method() {
+    let values = [
+        "type(name, (type(self),), {})",
+        "type(name, (self.__class__,), {\"__doc__\": \"text\", \"__module__\": f\"{name}.skills\", \"__annotations__\": {}})",
+        "",
+    ];
+    for (i, value) in values.iter().enumerate() {
+        let p = class_swap_project(&format!("class_swap_exact_{i}"), "", "", value, &[]);
+        assert_eq!(
+            found(&p),
+            eff101(&[("pkg/skills.py", 16, "exact")]),
+            "{value}"
+        );
+    }
+}
+
+/// `(name, imports, bases, value, extra modules)` of a [`class_swap_project`].
+type SwapCase<'a> = (&'a str, &'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+/// Every other `__class__` store keeps every member open: a fixed base (a `Sleeper` made with a
+/// name becomes a subclass of `Skill`, whose lookups miss `Sleeper.helper`), several bases, a
+/// namespace naming the method, a key or value heki cannot read, a namespace that is no dict
+/// display (a dict comprehension included), a display changed after it is built (an item store,
+/// `update`, `setdefault`, a call it is handed to) or read otherwise (`d or ns` branches on it), a
+/// namespace naming a special method that changes every lookup (`__getattribute__`, `__getattr__`)
+/// or binds another name (`__eq__` unbinds `__hash__`), another call, a `type` the module binds
+/// itself, and a family whose classes may run code when the subclass is made or the class is
+/// stored: `__init_subclass__` (also in another module), `__setattr__`, a metaclass, or a base
+/// outside the project.
+#[test]
+fn other_class_stores_keep_every_member_open() {
+    let hooked = "from pkg.skills import Skill\n\n\nclass Hooked(Skill):\n    def __init_subclass__(cls, **kwargs) -> None:\n        super().__init_subclass__(**kwargs)\n";
+    let guarded = "from pkg.skills import Skill\n\n\nclass Guarded(Skill):\n    def __setattr__(self, name: str, value: object) -> None:\n        object.__setattr__(self, name, value)\n";
+    let swap = "type(name, (type(self),), {})";
+    let wide: &[SwapCase] = &[
+        ("fixed_base", "", "", "type(name, (Skill,), {})", &[]),
+        (
+            "two_bases",
+            "",
+            "",
+            "type(name, (type(self), Skill), {})",
+            &[],
+        ),
+        (
+            "names_member",
+            "",
+            "",
+            "type(name, (type(self),), {\"helper\": None})",
+            &[],
+        ),
+        (
+            "computed_key",
+            "",
+            "",
+            "type(name, (type(self),), {name: None})",
+            &[],
+        ),
+        (
+            "unpacked",
+            "",
+            "",
+            "type(name, (type(self),), {**(ns or {})})",
+            &[],
+        ),
+        (
+            "unread_value",
+            "",
+            "",
+            "type(name, (type(self),), {\"__doc__\": name})",
+            &[],
+        ),
+        (
+            "namespace_variable",
+            "",
+            "",
+            "type(name, (type(self),), ns or {})",
+            &[],
+        ),
+        (
+            "namespace_call",
+            "",
+            "",
+            "type(name, (type(self),), dict())",
+            &[],
+        ),
+        (
+            "comprehension",
+            "",
+            "",
+            "type(name, (type(self),), {k: None for k in (ns or {})})",
+            &[],
+        ),
+        (
+            "item_store",
+            "",
+            "",
+            "d = {}; d[\"helper\"] = lambda self: None; self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+        (
+            "update",
+            "",
+            "",
+            "d = {}; d.update(ns or {}); self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+        (
+            "setdefault",
+            "",
+            "",
+            "d = {\"__doc__\": \"text\"}; d.setdefault(\"helper\", print); self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+        (
+            "handed_on",
+            "from pkg.fill import fill",
+            "",
+            "d = {}; fill(d); self.__class__ = type(name, (type(self),), d)",
+            &[("pkg/fill.py", "def fill(d):\n    d[\"helper\"] = print\n")],
+        ),
+        (
+            "branch_read",
+            "",
+            "",
+            "d = {}; e = d or ns; self.__class__ = type(name, (type(self),), d)",
+            &[],
+        ),
+        (
+            "getattribute",
+            "",
+            "",
+            "type(name, (type(self),), {\"__getattribute__\": None})",
+            &[],
+        ),
+        (
+            "getattr",
+            "",
+            "",
+            "type(name, (type(self),), {\"__getattr__\": None})",
+            &[],
+        ),
+        (
+            "eq",
+            "",
+            "",
+            "type(name, (type(self),), {\"__eq__\": None})",
+            &[],
+        ),
+        ("one_argument", "", "", "type(self)", &[]),
+        ("other_base", "", "", "type(name, (Sleeper,), {})", &[]),
+        ("no_call", "", "", "Sleeper", &[]),
+        ("type_bound", "from builtins import type", "", swap, &[]),
+        ("init_subclass", "", "", swap, &[("pkg/hooked.py", hooked)]),
+        ("setattr", "", "", swap, &[("pkg/guarded.py", guarded)]),
+        (
+            "metaclass",
+            "from pkg.meta import Meta",
+            "(metaclass=Meta)",
+            swap,
+            &[("pkg/meta.py", "class Meta(type):\n    pass\n")],
+        ),
+        (
+            "library_base",
+            "import json",
+            "(json.JSONEncoder)",
+            swap,
+            &[],
+        ),
+    ];
+    for (name, imports, bases, value, extra) in wide {
+        let p = class_swap_project(
+            &format!("class_swap_wide_{name}"),
+            imports,
+            bases,
+            value,
+            extra,
+        );
+        assert_eq!(
+            found(&p),
+            eff101(&[("pkg/skills.py", 16, "heuristic")]),
+            "{name}"
+        );
+        // Without the store the report is exact: the store alone opens the method.
+        let p = class_swap_project(
+            &format!("class_swap_none_{name}"),
+            imports,
+            bases,
+            "",
+            extra,
+        );
+        assert_eq!(
+            found(&p),
+            eff101(&[("pkg/skills.py", 16, "exact")]),
+            "{name} without the store"
+        );
+    }
+}

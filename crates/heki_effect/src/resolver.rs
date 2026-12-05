@@ -26,8 +26,9 @@ use heki_ast::Span;
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Use, Visit, reach};
 use heki_ir::{
-    BinOpKind, BlockId, BuiltinKind, ConstLiteral, FnIndex, FunctionId, FunctionKind, GlobalStores,
-    Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator, VarId,
+    BinOpKind, BlockId, BuiltinKind, ConstLiteral, DictEntry, FnIndex, FunctionId, FunctionKind,
+    GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator,
+    VarId,
 };
 use heki_kb::StubLayers;
 use heki_kb::sqlite::part_names_file;
@@ -1077,6 +1078,12 @@ pub struct ClassDecl {
     /// the name from then on, which no string constant of the class or its bases fixes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rebound_attrs: BTreeSet<String>,
+    /// The names bound by the namespaces of the stores in its methods that give the receiver a
+    /// new subclass of its own class (`self.__class__ = type(name, (type(self),), {})`,
+    /// [`own_class_swap`]), `__class__` included: empty when there is none. Such a subclass
+    /// binds nothing else ([`ProjectDecls::swap_rebinds`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub own_class_swaps: BTreeSet<String>,
     /// The methods of its body named in some catalog class's `effect_methods` that call the
     /// next definition along the MRO (`super().save(...)`) on every path to a return, each the
     /// only binding of its name in the body (`chained_methods`).
@@ -4961,12 +4968,72 @@ impl ProjectDecls {
                     || (elsewhere
                         && self.rebound_elsewhere_canonical(&format!("{c}.{name}.__code__"), asker))
             };
-            if (!found && rebinds_name()) || stored("__bases__") || stored("__class__") {
+            if (!found && rebinds_name())
+                || stored("__bases__")
+                || stored("__class__")
+                || self.swap_rebinds(c, decl, name, asker)
+            {
                 return true;
             }
             found |= decl.members.contains(name);
         }
         false
+    }
+
+    /// Whether a store in a method of the project class `class` (canonical, `decl`) giving the
+    /// receiver a new subclass of its own class ([`ClassDecl::own_class_swaps`]) may bind `name`
+    /// for a lookup on the receiver, for a read in the code `asker` names. The new class
+    /// derives from the receiver's class alone, so its MRO is that class's MRO behind it: it
+    /// binds only the names its namespace binds, and `__class__`, unless creating it may run
+    /// code that binds more. Creating it runs the `__init_subclass__` found along the
+    /// receiver's MRO and the receiver's metaclass, so every name stays bound when a class the
+    /// receiver may be (`class`, a subclass, or a class along the MRO of one) defines
+    /// `__init_subclass__` in its body or code binds it after the body, has a metaclass heki
+    /// does not know, or has a base outside the project other than a plain one. So does one
+    /// defining or binding `__setattr__` or `__class__`, which run on the store instead of
+    /// setting the class, and a family past [`DISPATCH_CLASS_LIMIT`].
+    fn swap_rebinds(&self, class: &str, decl: &ClassDecl, name: &str, asker: Asker) -> bool {
+        if decl.own_class_swaps.is_empty() {
+            return false;
+        }
+        if decl.own_class_swaps.contains(name) {
+            return true;
+        }
+        self.swap_runs_code(class, asker)
+    }
+
+    /// Whether giving an instance of the project class `class` (canonical) a new subclass of its
+    /// own class may run code that binds names on the new class, as [`Self::swap_rebinds`]
+    /// lists, for a read in the code `asker` names: a walk over `class` and its subclasses that
+    /// reads the MRO of each, and stops at the first class past [`DISPATCH_CLASS_LIMIT`], so each
+    /// lookup asking it costs at most that many classes.
+    fn swap_runs_code(&self, class: &str, asker: Asker) -> bool {
+        let hooks = ["__init_subclass__", "__setattr__", "__class__"];
+        let runs_code = |c: &String| {
+            if !self.is_project_class(c) {
+                return !PLAIN_BASES.contains(&c.as_str());
+            }
+            self.class(c).is_none_or(|d| {
+                d.custom_metaclass
+                    || (hooks.iter())
+                        .any(|h| d.code_attrs.contains(*h) || self.bound_on_class(c, h, asker))
+            })
+        };
+        let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::swap_runs_code");
+        let mut visited = 0;
+        let found = reach(
+            &budget,
+            [class],
+            |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
+            |c| {
+                visited += 1;
+                match visited > DISPATCH_CLASS_LIMIT || self.mro(c).iter().any(runs_code) {
+                    true => Visit::Stop(()),
+                    false => Visit::Expand,
+                }
+            },
+        );
+        found != Answer::Known(None)
     }
 
     /// Whether a call of `method` looked up `on` an instance or a class object of `class` may
@@ -10966,9 +11033,15 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
     class_body_facts(input, &mut decls);
-    for (class, attr) in class_attrs_rebound(input, &decls, &import_targets, kb) {
+    let rebinding = class_attrs_rebound(input, &decls, &import_targets, kb);
+    for (class, attr) in rebinding.rebound {
         if let Some(c) = decls.classes.get_mut(&class) {
             c.rebound_attrs.insert(attr);
+        }
+    }
+    for (class, names) in rebinding.swaps {
+        if let Some(c) = decls.classes.get_mut(&class) {
+            c.own_class_swaps = names;
         }
     }
     decls.str_constants = str_constants(input, &decls, &stores);
@@ -12927,12 +13000,13 @@ fn class_attrs_rebound(
     decls: &ModuleDecls,
     import_targets: &FxHashMap<Span, String>,
     kb: &EffectiveEcosystemKb,
-) -> FxHashSet<(String, String)> {
+) -> RebindingStores {
     let imports = ImportNames {
         globals: &decls.imports,
         statements: import_targets,
     };
-    let mut out = FxHashSet::default();
+    let mut rebound = FxHashSet::default();
+    let mut swaps: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
     for f in &input.ir.functions {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         let defs: FxHashMap<VarId, &InstKind> = insts()
@@ -12969,18 +13043,190 @@ fn class_attrs_rebound(
                 &inst.kind
                 && let Some(class) = class_of(*obj)
             {
-                out.insert((class, attr.clone()));
+                let swap = match &inst.kind {
+                    InstKind::AttrStore { obj, value, .. }
+                        if receiver
+                            .as_ref()
+                            .is_some_and(|(_, selfs)| selfs.contains(obj)) =>
+                    {
+                        own_class_swap(decls, shape, *obj, attr, *value)
+                    }
+                    _ => None,
+                };
+                match swap {
+                    Some(keys) => {
+                        let names = swaps.entry(class).or_default();
+                        names.insert("__class__".to_owned());
+                        names.extend(keys);
+                    }
+                    None => {
+                        rebound.insert((class, attr.clone()));
+                    }
+                }
             }
         }
         for (holder, attr) in attr_calls(input, &ix, &imports, decls, kb) {
             if let CallHolder::Var(obj) = holder
                 && let Some(class) = class_of(obj)
             {
-                out.insert((class, attr));
+                rebound.insert((class, attr));
             }
         }
     }
-    out
+    RebindingStores { rebound, swaps }
+}
+
+/// The names the namespace binds when `value`, stored in the attribute `attr` of the receiver
+/// `obj` (through copies) as its `__class__`, gives it a new subclass of its own class: a call
+/// of the builtin `type` with a name, the one base `type(obj)` or `obj.__class__`, and a dict
+/// display whose keys are string constants and whose values are constants, strings built from
+/// parts, or displays (`type(name, (type(self),), {"__doc__": text})`), which nothing changes
+/// after it is built and which binds no special name but [`INERT_CLASS_NAMES`]. Such a value
+/// has no `__set_name__` the new class would run. `None` for any other store.
+pub(crate) fn own_class_swap(
+    decls: &ModuleDecls,
+    shape: &FnShape<'_>,
+    obj: VarId,
+    attr: &str,
+    value: VarId,
+) -> Option<Vec<String>> {
+    if attr != "__class__" {
+        return None;
+    }
+    let def = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
+    let is_obj = |v: VarId| shape.copy_root(v) == shape.copy_root(obj);
+    let calls_type = |f: Option<VarId>| {
+        matches!(
+            f.and_then(def),
+            Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. })
+                if name == "type"
+        ) && !decls.binds("type")
+    };
+    let Some(InstKind::Call {
+        callee_var,
+        args,
+        kwargs,
+        star_from: None,
+        ..
+    }) = def(value)
+    else {
+        return None;
+    };
+    let [_, bases, namespace] = args[..] else {
+        return None;
+    };
+    let own_class = |v: VarId| match def(v) {
+        Some(InstKind::Call {
+            callee_var,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        }) => calls_type(*callee_var) && kwargs.is_empty() && matches!(args[..], [a] if is_obj(a)),
+        Some(InstKind::AttrLoad { obj, attr, .. }) => attr == "__class__" && is_obj(*obj),
+        _ => false,
+    };
+    let one_own_base = matches!(
+        def(bases),
+        Some(InstKind::AllocBuiltin { kind: BuiltinKind::Tuple, elems, .. }) if matches!(elems[..], [b] if own_class(b))
+    );
+    if !calls_type(*callee_var) || !kwargs.is_empty() || !one_own_base {
+        return None;
+    }
+    let plain_value = |v: VarId| {
+        matches!(
+            def(v),
+            Some(
+                InstKind::Const { .. }
+                    | InstKind::BuildString { .. }
+                    | InstKind::Format { .. }
+                    | InstKind::AllocBuiltin { .. }
+                    | InstKind::DictLiteral { .. }
+            )
+        )
+    };
+    // The display holds the names only while nothing else reads it: an item store, `update`,
+    // `setdefault` or a call it is handed to may add any name before the class is made.
+    let call = shape.inst(shape.copy_root(value))?;
+    if !read_only_by(shape, shape.copy_root(namespace), call) {
+        return None;
+    }
+    // `{}` is a display without entries. A dict comprehension builds its dict otherwise, from
+    // an accumulator its loop fills, and is no display.
+    let keys: Vec<String> = match def(namespace)? {
+        InstKind::DictLiteral { entries, .. } => (entries.iter())
+            .map(|entry| match entry {
+                DictEntry::KeyValue { key, value } if plain_value(*value) => match def(*key) {
+                    Some(InstKind::Const {
+                        literal: ConstLiteral::Str(k),
+                        ..
+                    }) => Some(k.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Option<_>>()?,
+        _ => return None,
+    };
+    // A special name changes more than its own lookup (`__getattribute__`, `__getattr__` and
+    // the descriptor methods change every lookup, `__eq__` unbinds `__hash__`), apart from the
+    // ones the class only keeps.
+    let special = |k: &String| k.starts_with("__") && k.ends_with("__") && k.len() > 4;
+    if keys
+        .iter()
+        .any(|k| special(k) && !INERT_CLASS_NAMES.contains(&k.as_str()))
+    {
+        return None;
+    }
+    Some(keys)
+}
+
+/// The special names a class namespace may bind that change no lookup but their own.
+const INERT_CLASS_NAMES: [&str; 4] = ["__doc__", "__module__", "__qualname__", "__annotations__"];
+
+/// Whether every read of `root` and of the copies of it is a copy or the instruction `call`:
+/// a walk over the copies, each value read once.
+fn read_only_by(shape: &FnShape<'_>, root: VarId, call: &Inst) -> bool {
+    let reader = |read: &Use| match *read {
+        Use::Inst(b, i) => Some(&shape.f.block(b).insts[i as usize]),
+        Use::Phi(..) | Use::Terminator(_) => None,
+    };
+    let budget = Budget::unmetered("heki_effect::resolver::read_only_by");
+    let other = reach(
+        &budget,
+        [root],
+        |v, out| {
+            out.extend(
+                shape
+                    .readers(v)
+                    .iter()
+                    .filter_map(|r| match reader(r)?.kind {
+                        InstKind::Copy { dst, .. } => Some(dst),
+                        _ => None,
+                    }),
+            );
+        },
+        |v| {
+            let other = |r: &Use| {
+                reader(r).is_none_or(|inst| {
+                    !std::ptr::eq(inst, call) && !matches!(inst.kind, InstKind::Copy { .. })
+                })
+            };
+            match shape.readers(v).iter().any(other) {
+                true => Visit::Stop(()),
+                false => Visit::Expand,
+            }
+        },
+    );
+    other == Answer::Known(None)
+}
+
+/// What [`class_attrs_rebound`] finds: the attributes a module's code binds on its classes or
+/// their instances, and the stores giving an instance a new subclass of its own class
+/// ([`own_class_swap`]), with the names their namespaces bind, `__class__` included.
+struct RebindingStores {
+    rebound: FxHashSet<(String, String)>,
+    swaps: FxHashMap<String, BTreeSet<String>>,
 }
 
 /// What a module-level constant is bound to, behind `var` (through copies): a string literal

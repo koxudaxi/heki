@@ -869,6 +869,42 @@ fn the_classes_storing_into_a_deep_subclass_chain_are_walked_once() {
     assert_eq!(blocking(check_linear(SCALE, shape)), 1);
 }
 
+/// A base whose `__init__` gives `self` a new subclass of its own class, with many subclasses
+/// whose async methods each call a method of their own through `self`: whether making the new
+/// class may run code binding the method walks at most a bounded number of the subclasses per
+/// lookup (`ProjectDecls::swap_runs_code`), not every subclass for every lookup.
+#[test]
+fn the_family_of_a_class_swap_is_walked_once() {
+    let shape = |k: usize| {
+        let n = 50 * k;
+        let mut lines = vec![
+            "import time".to_owned(),
+            String::new(),
+            String::new(),
+            "class Skill:".to_owned(),
+            "    def __init__(self, name: str) -> None:".to_owned(),
+            "        self.__class__ = type(name, (type(self),), {})".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{i}(Skill):"),
+                "    def helper(self) -> None:".to_owned(),
+                "        time.sleep(1)".to_owned(),
+                String::new(),
+                "    async def run(self) -> None:".to_owned(),
+                "        self.helper()".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_class_swap_family_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let blocking = |found: Vec<Value>| found.iter().filter(|d| d["rule_code"] == "EFF101").count();
+    assert_eq!(blocking(check_linear(SCALE, shape)), 50 * SCALE);
+}
+
 /// A base whose method many subclasses override, and as many functions that each rule out a
 /// different subclass with a failed `isinstance` test before calling the method: the subclasses
 /// are walked once per method (`ProjectDecls::overriding_definitions`), and each call filters

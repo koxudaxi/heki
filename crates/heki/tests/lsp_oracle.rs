@@ -13920,6 +13920,62 @@ fn lsp_diagnostics_equal_a_full_check_as_another_file_binds_a_method_again() {
     run_steps(s, &steps);
 }
 
+const SW_BASE: &str = "class Skill:\n    def __init__(self, name: str) -> None:\n        self.__class__ = type(name, (type(self),), {})\n";
+const SW_BASE_FIXED: &str = "class Skill:\n    def __init__(self, name: str) -> None:\n        self.__class__ = type(name, (Skill,), {})\n";
+const SW_SUB: &str = "import time\n\nfrom pkg.sw_base import Skill\n\n\nclass Sleeper(Skill):\n    def helper(self) -> None:\n        time.sleep(1)\n\n    async def run(self) -> None:\n        self.helper()\n";
+const SW_HOOKED: &str = "from pkg.sw_base import Skill\n\n\nclass Hooked(Skill):\n    def __init_subclass__(cls, **kwargs) -> None:\n        super().__init_subclass__(**kwargs)\n";
+const SW_HOOKED_PLAIN: &str = "from pkg.sw_base import Skill\n\n\nclass Hooked(Skill):\n    pass\n";
+
+/// A store in a base's `__init__` giving `self` a new subclass of its own class keeps a
+/// subclass's call in another file exact, while a store of a fixed base opens it, and so does a
+/// class of the family in a third file defining `__init_subclass__`.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_as_a_class_swap_changes_in_another_file() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/sw_base.py", SW_BASE.to_owned()),
+        ("pkg/sw_sub.py", SW_SUB.to_owned()),
+    ];
+    let s = Session::start_with(
+        "lsp_oracle_class_swap",
+        "[project]\nname = \"t\"\n",
+        files,
+        false,
+    );
+    let exact: &[(&str, &str)] = &[("pkg/sw_sub.py", "EFF101")];
+    let heuristic: &[(&str, &str)] = &[("pkg/sw_sub.py", "EFF101 [heuristic]")];
+    let steps = [
+        Step::new("initial index", Vec::new())
+            .present(exact)
+            .absent(heuristic),
+        Step::new(
+            "the store takes a fixed base",
+            vec![save("pkg/sw_base.py", SW_BASE_FIXED)],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "the store takes the own class again",
+            vec![save("pkg/sw_base.py", SW_BASE)],
+        )
+        .present(exact)
+        .absent(heuristic),
+        Step::new(
+            "a subclass in a third file defines __init_subclass__",
+            vec![Action::Create("pkg/sw_hooked.py", SW_HOOKED.to_owned())],
+        )
+        .present(heuristic)
+        .absent(exact),
+        Step::new(
+            "the subclass drops __init_subclass__",
+            vec![save("pkg/sw_hooked.py", SW_HOOKED_PLAIN)],
+        )
+        .present(exact)
+        .absent(heuristic),
+    ];
+    run_steps(s, &steps);
+}
+
 #[test]
 fn lsp_diagnostics_equal_a_full_check_as_a_queue_changes_its_extend_argument() {
     let files = vec![
