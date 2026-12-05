@@ -2006,7 +2006,13 @@ fn rule_and_explain_commands() {
     let (code, all, _) = heki(&["rule", "--all"]);
     assert_eq!(code, 0);
     let lines: Vec<&str> = all.lines().collect();
-    assert_eq!(lines.len(), 57, "{all}");
+    // 57 rules, a blank line, and the legend of the third column.
+    assert_eq!(lines.len(), 59, "{all}");
+    assert_eq!(lines[57], "", "{all}");
+    assert_eq!(
+        lines[58],
+        "on: runs by default. off: a heuristic rule, runs with `--heuristic`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it. preview: runs with `--preview`."
+    );
     assert!(lines[0].starts_with("MUT101   cached-property-stale-mutation "));
     // Each rule's certainty and when it runs with no configuration.
     for (code, state) in [
