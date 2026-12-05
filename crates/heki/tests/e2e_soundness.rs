@@ -2553,6 +2553,19 @@ fn a_class_body_reads_a_name_it_binds_later_from_the_module() {
 }
 
 #[test]
+fn a_counter_a_nested_function_rebinds_leaves_the_list_rewrite_safe() {
+    // `bump` rebinds `count`, so the reads of `count` in `tally` go through its cell and hold
+    // what `bump` stored: the list `tally` builds is still its own, and its rewrite stays safe.
+    let src = "def tally(items):\n    count = 0\n\n    def bump():\n        nonlocal count\n        count += 1\n\n    out = []\n    for x in items:\n        bump()\n        out = out + [x]\n    return out, count\n\n\nprint(tally([1, 2]))\n";
+    check_module(
+        "sound_counter_rebound_by_nested",
+        &[("cases.py", src)],
+        &[("tally", &[("OPT101", V::Fix(&["out.append(x)"]))])],
+        true,
+    );
+}
+
+#[test]
 fn the_last_operand_of_a_chained_comparison_is_its_own() {
     // `i in keys == keys` would become `i in keys_set == keys`, which changes the second
     // comparison; the last operand of `0 < i in keys` belongs to one comparison only.
