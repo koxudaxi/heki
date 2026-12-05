@@ -233,6 +233,13 @@ impl ImportPattern {
         }
     }
 
+    /// Whether the pattern cannot break the contract for the importer `by` whatever module a
+    /// site imports: `<private>` names an import by an importer outside the owner, never a test
+    /// module's, and no one on a step of a walk past the judged importer (`None`).
+    fn exempts(&self, by: Option<Importer<'_>>) -> bool {
+        matches!(self, Self::Group(Group::Private)) && by.is_none_or(|i| i.test)
+    }
+
     /// Whether every module whose name starts with `head` matches: a glob ending in its only
     /// `*` after a prefix of `head` (`pkg.plugins.*`, `pkg.*`, `*`).
     fn matches_all_under(&self, head: &str) -> bool {
@@ -415,13 +422,14 @@ impl ImportContract<'_> {
 
     /// Why an import a site may make, of a module some of whose names heki cannot tell, may
     /// break the contract.
-    fn open_why(&self) -> Why {
+    /// `None` when the importer `by` is exempt from every forbidden pattern.
+    fn open_why(&self, by: Option<Importer<'_>>) -> Option<Why> {
         if self.forbidden.is_set() {
-            Why::Forbidden
+            (!self.forbidden.patterns.iter().all(|p| p.exempts(by))).then_some(Why::Forbidden)
         } else if self.lists_allowed() {
-            Why::NotAllowed
+            Some(Why::NotAllowed)
         } else {
-            Why::AllowsNone
+            Some(Why::AllowsNone)
         }
     }
 
@@ -865,7 +873,13 @@ impl<'c> ImportContracts<'c> {
     /// contract `c`, the importer naming it by its full name when `absolute` ([`Self::judge`]):
     /// a name of `relative-imports` written in full, and a module the contract does not allow.
     /// Empty when no such import can.
-    fn may_break_under(&self, c: usize, head: &str, absolute: bool) -> Vec<Why> {
+    fn may_break_under(
+        &self,
+        c: usize,
+        head: &str,
+        absolute: bool,
+        by: Option<Importer<'_>>,
+    ) -> Vec<Why> {
         let contract = &self.contracts[c];
         let (allowed, forbidden, relative) =
             (&contract.allowed, &contract.forbidden, &contract.relative);
@@ -880,8 +894,8 @@ impl<'c> ImportContracts<'c> {
             None
         } else if !covering.is_empty() {
             // An open import is reported only with `unresolved = "report"`.
-            let may_break =
-                !forbidden.is_set() || (forbidden.patterns.iter()).any(|p| p.may_match_under(head));
+            let may_break = !forbidden.is_set()
+                || (forbidden.patterns.iter()).any(|p| !p.exempts(by) && p.may_match_under(head));
             if contract.report_unresolved && may_break {
                 covering.iter().for_each(|&p| contract.marks.allowed.set(p));
             }
@@ -890,7 +904,7 @@ impl<'c> ImportContracts<'c> {
             Some(Why::NotAllowed)
         } else {
             (forbidden.patterns.iter())
-                .any(|p| p.may_match_under(head))
+                .any(|p| !p.exempts(by) && p.may_match_under(head))
                 .then_some(Why::Forbidden)
         };
         spelled
@@ -1385,14 +1399,16 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                         },
                         Target::Missing(_) => Part::Fine,
                         Target::Under(head) => {
-                            let whys = contracts.may_break_under(c, head, absolute(i));
+                            let whys = contracts.may_break_under(c, head, absolute(i), by);
                             if whys.is_empty() {
                                 Part::Fine
                             } else {
                                 Part::Open(whys)
                             }
                         }
-                        _ => Part::Open(vec![contract.open_why()]),
+                        _ => contract
+                            .open_why(by)
+                            .map_or(Part::Fine, |why| Part::Open(vec![why])),
                     })
                     .collect();
                 let broken: Vec<(String, Breach)> = (parts.iter())
@@ -1433,7 +1449,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 Verdict::Open(OpenImport::AnyOf(names), whys)
             }
             Target::Under(head) => {
-                let whys = contracts.may_break_under(c, head, absolute(0));
+                let whys = contracts.may_break_under(c, head, absolute(0), by);
                 if whys.is_empty() {
                     return Verdict::Fine;
                 }
@@ -1442,19 +1458,25 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             // A by-name import takes no name, so a forbidden name never breaks; the rest of the
             // contract (a module of `relative-imports` written in full) may.
             Target::Open if site.form.is_by_name() && contract.forbidden.only_names() => {
-                let whys = contracts.may_break_under(c, "", absolute(0));
+                let whys = contracts.may_break_under(c, "", absolute(0), by);
                 if whys.is_empty() {
                     return Verdict::Fine;
                 }
                 Verdict::Open(OpenImport::Unknown, whys)
             }
             Target::Open if site.form == ImportForm::MaybeByName => {
-                Verdict::Open(OpenImport::MaybeByName, vec![contract.open_why()])
+                contract.open_why(by).map_or(Verdict::Fine, |why| {
+                    Verdict::Open(OpenImport::MaybeByName, vec![why])
+                })
             }
-            Target::Open => Verdict::Open(OpenImport::Unknown, vec![contract.open_why()]),
+            Target::Open => contract.open_why(by).map_or(Verdict::Fine, |why| {
+                Verdict::Open(OpenImport::Unknown, vec![why])
+            }),
             // A relative import climbing past its top-level package names no module and raises.
             Target::Missing(name) if name.is_empty() => {
-                Verdict::Open(OpenImport::BeyondTop, vec![contract.open_why()])
+                contract.open_why(by).map_or(Verdict::Fine, |why| {
+                    Verdict::Open(OpenImport::BeyondTop, vec![why])
+                })
             }
             Target::Missing(_) => Verdict::Fine,
         }
