@@ -3551,7 +3551,9 @@ fn model_setting(
         return quoted(text).map_or(ModelSetting::Open, |v| ModelSetting::Literal(v.into()));
     }
     // Only a class that names the configuration in its text pays for reading it.
-    let text = &source[class.span.start as usize..class.span.end as usize];
+    let Some(text) = source.get(class.span.start as usize..class.span.end as usize) else {
+        return ModelSetting::Unset;
+    };
     if !text.contains("model_config") && !text.contains("Config") {
         return ModelSetting::Unset;
     }
