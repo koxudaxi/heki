@@ -30,7 +30,7 @@ use crate::resolver::Callee;
 use crate::types::{Args, Elem, Ty};
 use crate::{EffectSummary, FuncKey, TypeCtx, Val};
 use heki_ast::Span;
-use heki_ir::walk::{Budget, Closure, Def, FnShape, KeySet, Use};
+use heki_ir::walk::{Budget, Closure, Def, FnShape, KeySet, Use, Visit, reach};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, InstKind, UnaryOpKind,
 };
@@ -904,42 +904,41 @@ pub fn resolve<'a, 'i>(
         Live::Loaded => c.returns_loaded,
         Live::Own | Live::Param(_) => c.returns,
     };
-    let mut on: Vec<bool> = facts.flows.iter().map(|f| live.admits(&f.source)).collect();
-    // The results of calls whose result holds a data value grow monotonically: at most one
-    // round per flow.
-    for _ in 0..=facts.flows.len() {
-        let returning: FxHashSet<Span> = (facts.flows.iter().zip(&on))
-            .filter(|(_, on)| **on)
-            .flat_map(|(f, _)| &f.ends)
-            .filter_map(|end| match end {
-                DataEnd::Arg {
-                    site,
-                    callee: k,
-                    param,
-                    ..
-                } if callee(k).is_some_and(|c| c.returns_params & (1u64 << param) != 0) => {
-                    Some(*site)
-                }
-                _ => None,
-            })
-            .collect();
-        let mut changed = false;
-        for (flow, on) in facts.flows.iter().zip(on.iter_mut()) {
-            if *on {
-                continue;
-            }
-            if let DataSource::Result { span, callees } = &flow.source
-                && (returning.contains(span)
-                    || callees.iter().any(|k| callee(k).is_some_and(returns_one)))
+    // A flow is live when `live` admits its source, or when its source is the result of a call
+    // returning a data value: a callee that returns one of its own, or a live flow handed to a
+    // parameter the callee returns. The second is reached from the live flows over the calls.
+    let returned_at = |i: usize, out: &mut Vec<usize>| {
+        for end in &facts.flows[i].ends {
+            if let DataEnd::Arg {
+                site,
+                callee: k,
+                param,
+                ..
+            } = end
+                && callee(k).is_some_and(|c| c.returns_params & (1u64 << param) != 0)
             {
-                *on = true;
-                changed = true;
+                out.extend((facts.flows.iter().enumerate()).filter_map(|(j, f)| {
+                    matches!(&f.source, DataSource::Result { span, .. } if span == site)
+                        .then_some(j)
+                }));
             }
         }
-        if !changed {
-            break;
-        }
-    }
+    };
+    let starts = (facts.flows.iter().enumerate()).filter_map(|(i, f)| {
+        let returning = (f.source.callees().iter()).any(|k| callee(k).is_some_and(returns_one));
+        (live.admits(&f.source) || returning).then_some(i)
+    });
+    let mut on = vec![false; facts.flows.len()];
+    // Each flow is visited once: the walk ends within the budget of one step per flow and end.
+    let budget = Budget::of_graph(
+        "data value results",
+        facts.flows.iter().map(|f| 1 + f.ends.len()).sum(),
+    );
+    // Past the budget the flows not yet visited stay off: fewer sites, never a wrong one.
+    let _ = reach(&budget, starts, returned_at, |i| {
+        on[i] = true;
+        Visit::<()>::Expand
+    });
     let mut out = Resolved::default();
     for (flow, _) in facts.flows.iter().zip(&on).filter(|(_, on)| **on) {
         for end in &flow.ends {
