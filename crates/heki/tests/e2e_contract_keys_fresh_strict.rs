@@ -5557,6 +5557,93 @@ fn a_universe_leaves_out_class_variables_and_reports_what_allowed_writers_add() 
     );
 }
 
+const LIBRARY_BASES: &str = r#"import threading
+
+from mystery import Mystery
+from pydantic import BaseModel, ConfigDict
+
+
+class Node(BaseModel):
+    model_config = ConfigDict(frozen=False)
+    name: str
+    cache: dict = {}
+
+
+def build(values: dict) -> Node:
+    node = object.__new__(Node)
+    object.__setattr__(node, "__dict__", values)
+    object.__setattr__(node, "__pydantic_fields_set__", set(values))
+    return node
+
+
+class Worker(threading.Thread):
+    def configure(self) -> None:
+        self.daemon = True
+        self.extra = 1
+
+
+class Other(Mystery):
+    def configure(self) -> None:
+        self.kept = 1
+"#;
+
+/// A name a base outside the project declares is no unlisted attribute of a project subclass in
+/// the universe: one the catalog lists (`model_config` of a pydantic model, bound again in the
+/// class body), one the stubs declare (`Thread.daemon`), and a special name (`__dict__`, the
+/// library's `__pydantic_fields_set__`). An attribute only the project declares is reported,
+/// in the class body or a method, and so is one written on a subclass of a base heki knows
+/// nothing of, also when no target covers the class. A table with no target judges the writes
+/// of its universe classes as one with targets does.
+#[test]
+fn a_universe_leaves_out_what_a_base_outside_the_project_declares() {
+    let p = Project::new("universe_library_bases");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"nodes\"\ntargets = [\"pkg.models.Node.name\"]\n\
+         allowed-writers = [\"pkg.models:build\"]\nunlisted-attributes = \"inventory\"\n\
+         universe = [\"pkg.models.Node\", \"pkg.models.Worker\", \"pkg.models.Other\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/models.py", LIBRARY_BASES);
+    let m = "pkg/models.py";
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(m, 10, "MUT201", "Node", "Node.cache"),
+            d(m, 23, "MUT201", "Worker.configure", "Worker.extra"),
+            d(m, 28, "MUT201", "Other.configure", "Other.kept"),
+        ]
+    );
+    assert_eq!(
+        message_at(&diags, m, 10),
+        "`Node` declares `pkg.models.Node.cache` (in the class body), an attribute no target names, of a class in the universe of `nodes`"
+    );
+    let inventory_only = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\"]\n\n\
+         [[tool.heki.write-owners]]\nname = \"nodes\"\nunlisted-attributes = \"inventory\"\n\
+         unresolved = \"ignore\"\n\
+         universe = [\"pkg.models.Node\", \"pkg.models.Worker\", \"pkg.models.Other\"]\n";
+    p.write("pyproject.toml", inventory_only).write(
+        "pkg/loose.py",
+        "def rename(obj, value):\n    obj.label = value\n",
+    );
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(m, 9, "MUT201", "Node", "Node.name"),
+            d(m, 10, "MUT201", "Node", "Node.cache"),
+            d(m, 23, "MUT201", "Worker.configure", "Worker.extra"),
+            d(m, 28, "MUT201", "Other.configure", "Other.kept"),
+        ]
+    );
+    assert_eq!(
+        message_at(&diags, m, 23),
+        "`Worker.configure` writes `pkg.models.Worker.extra` (by attribute), an attribute no target names, of a class in the universe of `nodes`"
+    );
+}
+
 /// A store of a class variable through the class (`Node.LIMIT = 4`) is judged as a write by the
 /// targets that name it: outside their allowed writers it is reported, never as an unlisted
 /// attribute.
@@ -5661,7 +5748,8 @@ fn a_universe_judges_the_targets_of_its_contracts() {
 /// included) only, in its write reports as in its declaration reports. In the defaults form, an
 /// unlisted attribute written on a class a contract's targets cover outside the universe is not
 /// reported (`MUT201`), nor one written on an object of unknown class whose classes it may be new
-/// to are all outside the universe (`MUT205`); a write on a universe class still is. A target
+/// to are all outside the universe (`MUT205`); a write on a universe class still is, also when no
+/// target covers the class. A target
 /// write and a `__dict__` key (`unlisted-dict-keys`) are judged as without a universe, a
 /// declaration report carries the contract's `message`, and `inventory` adds no declaration of a
 /// class outside the universe.
@@ -5693,7 +5781,11 @@ fn a_universe_scopes_the_writes_of_unlisted_attributes() {
         "Other.__init__",
         "Other.alias",
     );
-    assert_eq!(found(&diags), vec![declared, listed.clone(), key.clone()]);
+    let new = d(u, 37, "MUT201", "on_another_class", "Other.alias");
+    assert_eq!(
+        found(&diags),
+        vec![declared, listed.clone(), key.clone(), new]
+    );
     assert_eq!(diags[0]["help"], "List it in the field table.");
     // `inventory` takes no declaration of a class outside the universe either.
     let pyproject = p.read("pyproject.toml");

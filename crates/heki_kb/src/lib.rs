@@ -475,6 +475,11 @@ pub struct EcosystemEntry {
     /// no data descriptor but the names listed (`django.db.models.Model`: its `pk` property).
     /// `None` when the catalog does not say. A name a subclass's body binds is that class's own.
     pub plain_attributes_except: Option<Vec<String>>,
+    /// The names the class annotates `ClassVar` in its body (`pydantic.BaseModel`:
+    /// `model_config`). A subclass that binds one binds the class variable again, and no
+    /// instance sets it, so the name is the base's, not the subclass's own attribute. For a
+    /// package the analysis does not read (`opaque_to_layer3`).
+    pub class_vars: Vec<String>,
     /// The names of an instance that the methods the catalog lists for the class look up on
     /// it, which a subclass may bind (Django's `Manager`: its query methods call
     /// `self.get_queryset()`, which builds `self._queryset_class`); on a method's row, the names
@@ -4568,6 +4573,7 @@ mod tests {
                 s(&["pydantic.BaseModel"]),
                 EcosystemEntry {
                     keeps_hashable_defaults: true,
+                    class_vars: vec!["model_config".to_owned()],
                     ..entry(&[])
                 },
             ),

@@ -6733,19 +6733,27 @@ impl ProjectDecls {
         !carries_transform || self.bound_after_body(&mro, "__call__", Asker::Production)
     }
 
-    /// Whether `attr` is a class variable of the project class `class`: a class along its MRO
-    /// annotates it `ClassVar` in its body ([`ClassDecl::class_vars`]). A type checker keeps an
-    /// inherited class variable one in a subclass that binds the name again, and refuses a
-    /// store of it on an instance, so no instance of `class` sets it.
-    pub fn is_class_var(&self, class: &str, attr: &str) -> bool {
-        self.mro(class).iter().any(|c| {
-            self.read(|k| note(&mut k.class_facts, c));
-            self.class(c).is_some_and(|decl| {
-                (decl.class_vars)
-                    .binary_search_by(|v| (**v).cmp(attr))
-                    .is_ok()
+    /// Whether the class or a base declares `attr` for every instance of the project class
+    /// `class`, so a store of it on an instance adds no attribute of the instance's own: a
+    /// special name (`__dict__`, `__pydantic_fields_set__`), which the interpreter or a library
+    /// fixes; a class variable, which a class along its MRO annotates `ClassVar` in its body
+    /// ([`ClassDecl::class_vars`]); or a name a base outside the project along it declares
+    /// ([`library_declares`]), `ClassVar` or not. A type checker keeps an inherited class
+    /// variable one in a subclass that binds the name again, and refuses a store of it on an
+    /// instance. A base heki knows nothing of declares no name heki can see, so the names
+    /// written on its subclasses stay the subclasses' own.
+    pub fn base_declares(&self, class: &str, attr: &str, kb: &EffectiveEcosystemKb) -> bool {
+        let special = attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__");
+        special
+            || self.mro(class).iter().any(|c| {
+                self.read(|k| note(&mut k.class_facts, c));
+                match self.class(c) {
+                    Some(decl) => (decl.class_vars)
+                        .binary_search_by(|v| (**v).cmp(attr))
+                        .is_ok(),
+                    None => !is_unknown_base(c) && library_declares(kb, c, attr),
+                }
             })
-        })
     }
 
     /// Whether storing or deleting `attr` on an instance of the project class `class` may run
@@ -11607,6 +11615,24 @@ fn literal_constants(
             (name.clone(), LiteralConstant { value, rebindable })
         })
         .collect()
+}
+
+/// Whether `base`, a class outside the project, declares the member `name` for its instances:
+/// its stubs (the environment's rows, a bundled library's, or the standard library's) declare
+/// it on the class or along its MRO, as a method, a property, or an annotated attribute
+/// (`ClassVar` or not), or the ecosystem knowledge base lists it (a method, an attribute it
+/// types, a class variable or a class attribute of the base). A name none of them gives is not
+/// known to be there.
+fn library_declares(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
+    kb.lookup(&format!("{base}.{name}")).is_some()
+        || kb
+            .lookup(base)
+            .is_some_and(|e| e.class_vars.iter().any(|v| v == name))
+        || kb.attribute_type(base, name).is_some()
+        || kb
+            .class_attributes_of(base)
+            .any(|row| row.attribute == name)
+        || LibraryTypes::of(kb).declares(base, name)
 }
 
 /// Whether heki takes `name` to be defined by `base`, a class outside the project: a special
