@@ -4650,26 +4650,35 @@ fn owner_rules(cx: &CheckContext<'_>) -> OwnerRules {
         .clone()
 }
 
-/// Whether a `write-owners` contract naming a lock (`guarded-by`) covers the shared state
-/// `state`: `EFF117` leaves its writes to the contract's `MUT201`, which needs no thread entry.
-/// None does while `MUT201` does not run or its contracts do not parse (`MUT201` reports that).
-pub(crate) fn guarded_by_contract<'c>(cx: &CheckContext<'c>) -> impl Fn(&StateKey) -> bool + 'c {
+/// Whether a `write-owners` contract naming a lock (`guarded-by`) covers a write of the shared
+/// state `state` doing `written`: `EFF117` leaves the write to the contract's `MUT201`, which
+/// needs no thread entry. A target matches as `MUT201` matches the write
+/// ([`ContractTarget::matches_write`]): by the write's own key, so a target of one entry leaves
+/// the writes of other entries and of the whole container to `EFF117`. None does while `MUT201`
+/// does not run or its contracts do not parse (`MUT201` reports that).
+pub(crate) fn guarded_by_contract<'c>(
+    cx: &CheckContext<'c>,
+) -> impl Fn(&StateKey, &heki_effect::guarded::Written) -> bool + 'c {
     let rules = (guards_writes(cx.config, cx.selection))
         .then(|| owner_rules(cx).ok())
         .flatten();
     let decls = cx.decls;
-    move |state: &StateKey| {
+    move |state: &StateKey, written: &heki_effect::guarded::Written| {
         let Some(rules) = rules.as_ref() else {
             return false;
         };
         let guarded = rules.iter().filter(|r| r.allowance.guarded_by().is_some());
         let mut targets = guarded.flat_map(|r| &r.targets);
+        let key = match &written.item {
+            Some(heki_kb::LiteralValue::Str(k)) => Some(k.as_str()),
+            _ => None,
+        };
         match state {
-            StateKey::Attr { class, attr } => targets.any(|t| t.matches(class, attr)),
+            StateKey::Attr { class, attr } => targets.any(|t| t.matches_entry(class, attr, key)),
             StateKey::Global(fqn) => {
                 let (holder, name) = fqn.rsplit_once('.').unwrap_or(("", fqn));
                 if decls.is_project_class(holder) {
-                    targets.any(|t| t.matches(holder, name))
+                    targets.any(|t| t.matches_entry(holder, name, key))
                 } else {
                     targets.any(|t| t.names_module_name(&format!("{holder}:{name}")))
                 }

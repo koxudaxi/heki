@@ -3924,7 +3924,10 @@ guarded-by = "pkg.state:_LOCK"
 - A write holds the lock when it is made inside `with self._lock:`, after `self._lock.acquire()`
   until the `release()`, under a helper that returns holding it, or under a
   `threading.Condition` made on it (`self._cond = threading.Condition(self._lock)`). Nested locks
-  hold each.
+  hold each. A `guarded-by` naming such a condition names the lock it is made on: `with
+  self._lock:` holds it too.
+- A `module:NAME` lock is held by a write through any object, a typed parameter too
+  (`def reset(cache: Cache)` writing `cache._entries` inside `with _LOCK:`).
 - A private helper's write holds the lock when the call reaching it holds it, up the helpers the
   write comes through, or when every project call of the helper holds it (two calls up). A
   public function, and a function handed on as a value, have callers heki does not see: they
@@ -3937,8 +3940,10 @@ guarded-by = "pkg.state:_LOCK"
   ``Cache.reset` writes `pkg.cache.Cache._entries` (by attribute) holding no
   `pkg.cache.Cache._lock`, the lock of `cache-entries``, with the help "hold
   `pkg.cache.Cache._lock`" or the contract's `message`.
-- [`EFF117`](https://heki.koxudaxi.dev/rules/unlocked-write-of-guarded-state/) leaves the state a `guarded-by` contract
-  covers to the contract.
+- [`EFF117`](https://heki.koxudaxi.dev/rules/unlocked-write-of-guarded-state/) leaves the writes a `guarded-by`
+  contract covers to the contract. A target of one entry (`Cache._entries["a"]`) covers the
+  writes of that entry only: `EFF117` still judges the writes of other entries and of the whole
+  container.
 - Open, reported as not holding the lock: a lock taken in a project context manager's
   `__enter__`, a lock taken through a helper whose call heki sees only as a call, a receiver heki
   cannot tie to the lock's object (two names bound to the same object), a chain of more than two

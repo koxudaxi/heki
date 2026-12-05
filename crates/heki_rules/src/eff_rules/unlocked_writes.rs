@@ -1128,7 +1128,7 @@ pub(super) fn run(
                     guards.retain(|(_, g)| guarded::may_lose_update(&w.written, &g.written));
                     (w, guards)
                 })
-                .filter(|(w, g)| !g.is_empty() && !contract_covers(&w.state))
+                .filter(|(w, g)| !g.is_empty() && !contract_covers(&w.state, &w.written))
                 .collect();
         if writes.is_empty() {
             continue;
