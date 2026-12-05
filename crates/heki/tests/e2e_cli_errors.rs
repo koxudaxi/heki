@@ -459,6 +459,34 @@ fn contract_errors_point_at_the_value() {
             "configuration/#ecosystem-knowledge-toolhekiecosystem",
         ),
         (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\ndata-value = \"xml\"\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:14: invalid data-value `xml` in user ecosystem override (`\"json\"` or `false`)",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\ndata-value = true\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:1: invalid data-value `true` in user ecosystem override (`\"json\"` or `false`)",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\ndata-value = 1\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:14: invalid `data-value` in [[tool.heki.ecosystem]]: invalid type: integer `1`, expected a kind of data value (`\"json\"`) or `false`",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
+            "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\ndata-key = \"yes\"\n".to_owned(),
+            vec![
+                "error: pyproject.toml:6:12: invalid `data-key` in [[tool.heki.ecosystem]]: invalid type: string \"yes\", expected a boolean",
+            ],
+            "configuration/#ecosystem-knowledge-toolhekiecosystem",
+        ),
+        (
             "[[tool.heki.ecosystem]]\nsymbol = \"m.f\"\nwraps-generator = { args = 0 }\n".to_owned(),
             vec![
                 "error: pyproject.toml:6:21: unknown key `args` in [tool.heki.ecosystem.wraps-generator]",

@@ -166,6 +166,8 @@ mod tests {
         "attribute-type",
         "task-scope",
         "context-token",
+        "data-value",
+        "data-key",
         "arg",
         "param",
         "sorted-by",

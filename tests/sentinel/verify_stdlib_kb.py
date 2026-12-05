@@ -25,6 +25,8 @@ Each is checked on instances this script builds
      its `yield` on entry and resumed on exit (`task_scope_rows.py`).
   8. `context_token`: the call sets a value of the current context until its token is reset,
      and the reset puts the earlier one back in that context only (`context_token_rows.py`).
+  9. `data_value`: the loader builds a JSON value from a document of its format, `true` and `1`
+     kept apart as a `bool` and an `int` (`data_value_rows.py`).
 A function whose result may be an instance of a subclass (`SUBCLASSES`) gives an instance of the
 class or of one of its subclasses.
 Every row of kinds 1, 4, and `"Self"` has receivers here, or the check fails; a row of kinds 2 and
@@ -60,6 +62,7 @@ from typing import Any, NamedTuple
 
 from patch_rows import patch_row_failures
 from context_token_rows import resolve_path, context_token_failures
+from data_value_rows import data_value_failures
 from task_scope_rows import task_scope_failures, wraps_generator_failures
 
 KB = Path(__file__).resolve().parents[2] / "kb" / "ecosystem" / "stdlib.toml"
@@ -457,6 +460,12 @@ def run() -> int:
                 lambda: context_token_failures(
                     symbol, resolve_path(symbol), entry["context_token"]
                 ),
+            )
+            entries += 1
+        if "data_value" in entry:
+            failures += checked(
+                symbol,
+                lambda: data_value_failures(symbol, resolve_path(symbol), entry["data_value"]),
             )
             entries += 1
     patches = data.get("patches", [])

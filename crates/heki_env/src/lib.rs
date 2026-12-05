@@ -1191,9 +1191,42 @@ pub struct EcosystemOverride {
     /// context variable until it exits. `{ reset = ... }`: the call sets a context variable and
     /// returns a token, and the value stays set until the token is passed to `reset`.
     pub context_token: Option<ContextTokenSetting>,
+    /// The kind of data value the call returns, or reading the attribute `symbol` gives
+    /// (`"json"`: a value a JSON, YAML or TOML loader builds); `false` for none.
+    pub data_value: Option<DataValueSetting>,
+    /// The call's result keeps a data value's kinds apart (a key or comparator function that
+    /// tells `true` from `1`).
+    pub data_key: Option<bool>,
     /// The class of what reading the attribute `symbol` names on an instance of a library
     /// class gives (`package.module.Client.chat`); it takes no other key.
     pub attribute_type: Option<String>,
+}
+
+/// `data-value`: the kind of data value (`"json"`, validated by `heki_kb`), or `false` for none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum DataValueSetting {
+    Flag(bool),
+    Kind(String),
+}
+
+impl<'de> Deserialize<'de> for DataValueSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = DataValueSetting;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a kind of data value (`\"json\"`) or `false`")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(DataValueSetting::Flag(v))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(DataValueSetting::Kind(v.to_owned()))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// `writes-in-order`: the argument written (`arg`, a position not counting the receiver, or
@@ -2501,6 +2534,18 @@ context-token = { reset = "mypkg.trace.deactivate" }
 [[tool.heki.ecosystem]]
 symbol = "mypkg.trace.Tracer.span"
 context-token = false
+
+[[tool.heki.ecosystem]]
+symbol = "mypkg.kinds.Schema.default"
+data-value = "json"
+
+[[tool.heki.ecosystem]]
+symbol = "json.loads"
+data-value = false
+
+[[tool.heki.ecosystem]]
+symbol = "mypkg.kinds.key"
+data-key = true
 "#;
         let wrapper: PyProjectWrapper = toml::from_str(raw).unwrap();
         let cfg = wrapper.tool.heki.unwrap();
@@ -2592,6 +2637,21 @@ context-token = false
                 EcosystemOverride {
                     symbol: "mypkg.trace.Tracer.span".into(),
                     context_token: Some(ContextTokenSetting::Flag(false)),
+                    ..EcosystemOverride::default()
+                },
+                EcosystemOverride {
+                    symbol: "mypkg.kinds.Schema.default".into(),
+                    data_value: Some(DataValueSetting::Kind("json".into())),
+                    ..EcosystemOverride::default()
+                },
+                EcosystemOverride {
+                    symbol: "json.loads".into(),
+                    data_value: Some(DataValueSetting::Flag(false)),
+                    ..EcosystemOverride::default()
+                },
+                EcosystemOverride {
+                    symbol: "mypkg.kinds.key".into(),
+                    data_key: Some(true),
                     ..EcosystemOverride::default()
                 },
             ]

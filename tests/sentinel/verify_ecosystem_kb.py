@@ -34,6 +34,8 @@ interpreter there:
   9. Every `context_token` row: the `with` over the call's result, or the call until its token
      is reset, sets a value of the current context and puts the earlier one back, in that
      context only (`context_token_rows.py`).
+ 10. Every `data_value` row: the loader builds a JSON value from a document of its format,
+     `true` and `1` kept apart as a `bool` and an `int` (`data_value_rows.py`).
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
 
@@ -135,6 +137,7 @@ ARGUMENTS: dict[str, object] = {
 PATCH_ROWS = (Path(__file__).with_name("patch_rows.py")).read_text()
 TASK_SCOPE_ROWS = (Path(__file__).with_name("task_scope_rows.py")).read_text()
 CONTEXT_TOKEN_ROWS = (Path(__file__).with_name("context_token_rows.py")).read_text()
+DATA_VALUE_ROWS = (Path(__file__).with_name("data_value_rows.py")).read_text()
 
 # A row whose name a release renamed: the catalog lists both names (code written for either
 # release reads the row), and a release that has only one of the two is checked through it.
@@ -293,6 +296,8 @@ for symbol, entry in rows["entries"].items():
         failures += wraps_generator_failures(symbol, obj, entry["wraps_generator"])
     if "context_token" in entry:
         failures += context_token_failures(symbol, obj, entry["context_token"])
+    if "data_value" in entry:
+        failures += data_value_failures(symbol, obj, entry["data_value"])
     if builder:
         owner, _, method = symbol.rpartition(".")
         if owner not in rows["constructors"] and owner not in rows["chains"]:
@@ -501,7 +506,12 @@ def check_release(name: str, version: str, uploaded: datetime, rows: dict) -> li
         )
         # `-I`: nothing from the working directory is imported.
         child = subprocess.run(
-            [str(python), "-I", "-c", PATCH_ROWS + TASK_SCOPE_ROWS + CONTEXT_TOKEN_ROWS + CHILD],
+            [
+                str(python),
+                "-I",
+                "-c",
+                PATCH_ROWS + TASK_SCOPE_ROWS + CONTEXT_TOKEN_ROWS + DATA_VALUE_ROWS + CHILD,
+            ],
             input=json.dumps(rows),
             capture_output=True,
             text=True,
