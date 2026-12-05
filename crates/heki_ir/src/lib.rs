@@ -986,7 +986,7 @@ pub struct IrFunction {
 /// part of the exception group runs, also after an earlier one raised, so the exceptions raised
 /// in a clause go on to the next clause's test (the last clause's to the rest block). None of
 /// the clauses takes them: after the last clause they are raised again with what no clause
-/// took ([`IrFunction::raised_into`], [`IrFunction::group_rest`]).
+/// took ([`walk::FnShape::raised_into`], [`walk::FnShape::group_rest`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExceptStar {
     /// The blocks the clauses raise into: the test of each clause after the first, and the
@@ -1112,24 +1112,6 @@ impl IrFunction {
                     lhs == var && right.start < left.end && left.start < right.end
                 })
         })
-    }
-
-    /// Where an exception raised into the handler block `handler` meets its first test: in
-    /// `handler`, except when an `except*` clause raised it, which no clause of the same `try`
-    /// takes: in the block raising the group again ([`ExceptStar`]).
-    pub fn raised_into(&self, handler: BlockId) -> BlockId {
-        (self.except_star.iter())
-            .find(|g| g.entered.contains(&handler))
-            .map_or(handler, |g| g.raise)
-    }
-
-    /// The block raising the group again, when `b` is the rest block of a `try` with `except*`
-    /// clauses ([`ExceptStar`]): an exception reaching `b` past every clause test is raised
-    /// there, whatever its other edge says of a group the clauses took whole.
-    pub fn group_rest(&self, b: BlockId) -> Option<BlockId> {
-        (self.except_star.iter())
-            .find(|g| g.rest == b)
-            .map(|g| g.raise)
     }
 
     /// Whether operand `index` of the display or call defining `dst` is written with `*`.

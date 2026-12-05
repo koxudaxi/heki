@@ -169,7 +169,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
                     .get(&inst.span)
                     .is_some_and(|at| at.iter().any(|site| never_returns(cx, site)))
         };
-        for (dispatch, body_blocks) in handlers.try_bodies(f) {
+        for (dispatch, body_blocks) in handlers.try_bodies(&shape) {
             let Some(Dispatch::TakenBy(k)) = handlers.dispatches.get(&dispatch).copied() else {
                 continue;
             };
@@ -235,14 +235,14 @@ impl<'f> Handlers<'f> {
         // A block an `except*` clause raises into is no dispatch: no clause of its `try` takes
         // what the clause raised.
         let landing: FxHashSet<BlockId> = (f.blocks.iter())
-            .filter_map(|b| b.exc_target.map(|h| f.raised_into(h)))
+            .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
             .collect();
         let mut out = Self {
             clauses: FxHashMap::default(),
             dispatches: FxHashMap::default(),
         };
         for d in landing {
-            let (clauses, end) = clause_chain(f, d);
+            let (clauses, end) = clause_chain(shape, d);
             if clauses.is_empty() {
                 continue;
             }
@@ -271,16 +271,16 @@ impl<'f> Handlers<'f> {
 
     /// The blocks of each `try` body whose `RecursionError` reaches the dispatch block that
     /// takes it ([`Self::taking_dispatch`]), by dispatch block, in block order.
-    fn try_bodies(&self, f: &IrFunction) -> Vec<(BlockId, Vec<BlockId>)> {
+    fn try_bodies(&self, shape: &FnShape<'_>) -> Vec<(BlockId, Vec<BlockId>)> {
         let mut taking: FxHashMap<BlockId, Option<BlockId>> = FxHashMap::default();
         let mut bodies: FxHashMap<BlockId, Vec<BlockId>> = FxHashMap::default();
-        for b in &f.blocks {
+        for b in &shape.f.blocks {
             let Some(landing) = b.exc_target else {
                 continue;
             };
             let dispatch = *taking
                 .entry(landing)
-                .or_insert_with(|| self.taking_dispatch(f, landing));
+                .or_insert_with(|| self.taking_dispatch(shape, landing));
             if let Some(d) = dispatch {
                 bodies.entry(d).or_default().push(b.id);
             }
@@ -295,9 +295,10 @@ impl<'f> Handlers<'f> {
     /// are taken to let it through) and past `try` statements none of whose clauses takes it.
     /// `None` when it reaches no such block heki follows (a `finally` body, which raises it
     /// again after running).
-    fn taking_dispatch(&self, f: &IrFunction, landing: BlockId) -> Option<BlockId> {
+    fn taking_dispatch(&self, shape: &FnShape<'_>, landing: BlockId) -> Option<BlockId> {
+        let f = shape.f;
         // What an `except*` clause raises goes past the clauses of its `try`.
-        let enter = |b: BlockId| match f.raised_into(b) {
+        let enter = |b: BlockId| match shape.raised_into(b) {
             raise if raise != b => f.block(raise).exc_target,
             _ => Some(b),
         };
@@ -324,16 +325,17 @@ impl<'f> Handlers<'f> {
 /// The clauses a dispatch block tests in turn, and the block that raises the exception again
 /// when none takes it (for `except*` clauses, the one raising the group again).
 /// `None` when the chain ends otherwise.
-pub(super) fn clause_chain(
-    f: &IrFunction,
+pub(super) fn clause_chain<'f>(
+    shape: &FnShape<'f>,
     dispatch: BlockId,
-) -> (Vec<Clause<'_>>, Option<BlockId>) {
+) -> (Vec<Clause<'f>>, Option<BlockId>) {
+    let f = shape.f;
     let mut clauses = Vec::new();
     let mut test = dispatch;
     // Each clause's test block comes after the previous one's, so the chain has fewer links
     // than the function has blocks.
     for _ in 0..f.blocks.len() {
-        if let Some(raise) = f.group_rest(test) {
+        if let Some(raise) = shape.group_rest(test) {
             return (clauses, Some(raise));
         }
         match f.block(test).terminator {

@@ -4,6 +4,7 @@ use crate::{
     BlockId, ConstLiteral, DominatorTree, Inst, InstKind, IrFunction, NaturalLoop, Terminator,
     VarId,
 };
+use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
 
 /// Where a value is defined.
@@ -41,6 +42,7 @@ pub struct FnShape<'a> {
     dominators: OnceCell<DominatorTree>,
     loops: OnceCell<Loops>,
     starred: OnceCell<Vec<(VarId, u32)>>,
+    except_star: OnceCell<ExceptStarIndex>,
 }
 
 /// Rows of items by dense index, in one allocation.
@@ -73,6 +75,14 @@ impl<T> Rows<T> {
     }
 }
 
+/// The groups of `IrFunction::except_star` by block, each mapped to the block raising its
+/// group again: by the blocks its clauses raise into, and by its rest block.
+#[derive(Default)]
+struct ExceptStarIndex {
+    entered: FxHashMap<BlockId, BlockId>,
+    rest: FxHashMap<BlockId, BlockId>,
+}
+
 struct Rpo {
     order: Vec<BlockId>,
     /// Position of each block in `order` (`u32::MAX`: no path from the entry reaches it).
@@ -101,6 +111,7 @@ impl<'a> FnShape<'a> {
             dominators: OnceCell::new(),
             loops: OnceCell::new(),
             starred: OnceCell::new(),
+            except_star: OnceCell::new(),
         }
     }
 
@@ -344,6 +355,35 @@ impl<'a> FnShape<'a> {
     /// statement.
     pub fn dominators(&self) -> &DominatorTree {
         self.dominators.get_or_init(|| DominatorTree::of(self))
+    }
+
+    // --------------------------------------------------------------------------- except*
+
+    fn except_star(&self) -> &ExceptStarIndex {
+        self.except_star.get_or_init(|| {
+            let mut index = ExceptStarIndex::default();
+            for g in &self.f.except_star {
+                for &b in &g.entered {
+                    index.entered.entry(b).or_insert(g.raise);
+                }
+                index.rest.entry(g.rest).or_insert(g.raise);
+            }
+            index
+        })
+    }
+
+    /// Where an exception raised into the handler block `handler` meets its first test: in
+    /// `handler`, except when an `except*` clause raised it, which no clause of the same `try`
+    /// takes: in the block raising the group again ([`crate::ExceptStar`]).
+    pub fn raised_into(&self, handler: BlockId) -> BlockId {
+        (self.except_star().entered.get(&handler)).map_or(handler, |&raise| raise)
+    }
+
+    /// The block raising the group again, when `b` is the rest block of a `try` with `except*`
+    /// clauses ([`crate::ExceptStar`]): an exception reaching `b` past every clause test is
+    /// raised there, whatever its other edge says of a group the clauses took whole.
+    pub fn group_rest(&self, b: BlockId) -> Option<BlockId> {
+        self.except_star().rest.get(&b).copied()
     }
 
     // ----------------------------------------------------------------------------- loops

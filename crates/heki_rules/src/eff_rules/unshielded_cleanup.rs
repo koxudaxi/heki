@@ -193,10 +193,10 @@ fn cleanups_of(f: &IrFunction, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Vec<(
     // A block an `except*` clause raises into is no dispatch: no clause of its `try` takes
     // what the clause raised.
     let landing: FxHashSet<BlockId> = (f.blocks.iter())
-        .filter_map(|b| b.exc_target.map(|h| f.raised_into(h)))
+        .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
         .collect();
     for dispatch in landing {
-        let (clauses, _) = clause_chain(f, dispatch);
+        let (clauses, _) = clause_chain(&shape, dispatch);
         for clause in &clauses {
             let takes = takes_cancellation(&shape, tcx, decls, clause);
             match takes {

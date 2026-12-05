@@ -95,7 +95,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// raise` before `except ImportError:`) counts as taking any import error.
     pub(crate) fn taken_at(&self, bb: BlockId) -> Option<ImportFailure> {
         let f = self.shape.f;
-        let handler = f.raised_into(f.block(bb).exc_target?);
+        let handler = self.shape.raised_into(f.block(bb).exc_target?);
         if let Some(&taken) = self.by_handler.borrow().get(&handler) {
             return taken;
         }
@@ -114,7 +114,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// this one, a `with` exit, and a `finally` body are not followed.
     pub(crate) fn raised_again_at(&self, bb: BlockId) -> bool {
         let f = self.shape.f;
-        let Some(handler) = f.block(bb).exc_target.map(|h| f.raised_into(h)) else {
+        let Some(handler) = f.block(bb).exc_target.map(|h| self.shape.raised_into(h)) else {
             return false;
         };
         if let Some(&raised) = self.raised_by_handler.borrow().get(&handler) {
@@ -198,7 +198,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
     /// a clause matched was taken there.
     fn reached(&self, b: BlockId, raised: Raised) -> Reached {
         let f = self.shape.f;
-        if let Some(raise) = f.group_rest(b) {
+        if let Some(raise) = self.shape.group_rest(b) {
             return Reached::PassedOn(vec![(raise, raised)]);
         }
         let block = f.block(b);
@@ -228,7 +228,7 @@ impl<'s, 'f> ImportHandlers<'s, 'f> {
             }
             to.extend((ends.raises[body.0 as usize].iter()).map(|r| {
                 (
-                    f.raised_into(r.to),
+                    self.shape.raised_into(r.to),
                     if r.same { raised } else { Raised::Other },
                 )
             }));
