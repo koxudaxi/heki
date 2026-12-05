@@ -413,7 +413,8 @@ impl ConfigContracts {
         // The read names' error comes before the call names' (the order of the keys).
         let read_names = read_names?;
         let guarded = config.read_owners.iter().filter(|r| r.guarded_by.is_some());
-        let guarded_reads = last_names(
+        // A target outside the project (`<external>._*`) is read by name, its reads judged too.
+        let guarded_reads = distinct_last_names(
             guarded.flat_map(|r| r.targets.iter().map(AttributeEntry::member_text)),
             "read-owners.targets",
         )?;
@@ -561,12 +562,23 @@ fn last_names(
     targets: impl Iterator<Item = impl AsRef<str>>,
     context: &'static str,
 ) -> Result<Vec<MemberPattern>, RuleConfigError> {
+    distinct_last_names(
+        targets.filter(|t| !t.as_ref().starts_with(EXTERNAL)),
+        context,
+    )
+}
+
+/// The patterns of the last dotted names of `targets`, each once, those outside the project
+/// (`<external>._*`) included.
+fn distinct_last_names(
+    targets: impl Iterator<Item = impl AsRef<str>>,
+    context: &'static str,
+) -> Result<Vec<MemberPattern>, RuleConfigError> {
     // Every access of an unknown class is tried against each pattern, and many targets share a
     // last name (`_[!_]*` of each class whose private members a contract owns): each name is
     // kept once.
     let mut seen = FxHashSet::default();
     targets
-        .filter(|t| !t.as_ref().starts_with(EXTERNAL))
         .map(|t| last_name(t.as_ref()).to_owned())
         .filter(|name| seen.insert(name.clone()))
         .map(|name| MemberPattern::new(&name, None, &[], context))

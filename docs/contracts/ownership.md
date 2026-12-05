@@ -137,7 +137,8 @@ allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries
   of its own, and its read is reported. List such a function in `allowed-readers` when every
   call of it holds the lock.
 - A module's name (`pkg.state:_REGISTRY`) is read from the modules importing it, and holds the
-  lock read the same way (`with state._LOCK: list(state._REGISTRY)`).
+  lock read the same way (`with state._LOCK: list(state._REGISTRY)`). So does a symbol outside
+  the project (`targets = ["<external>._*"]` with a `module:NAME` lock).
 - `MUT203` reports a read holding no lock of the contract as
   ``Cache.keys` reads `pkg.cache.Cache._entries` (by attribute) holding no
   `pkg.cache.Cache._lock`, the lock of `cache-entries-reads``, with the help "hold
