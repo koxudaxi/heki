@@ -1850,7 +1850,7 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
     // The other functions run once the body has bound each name: a name the body binds again
     // to another object on every path holds that object there, never the import.
     let mut fn_imports = imports.clone();
-    if let Some(body) = input.ir.functions.iter().find(|f| f.is_module_body) {
+    for body in input.ir.functions.iter().filter(|f| f.is_module_body) {
         fn_imports.retain(|name, _| !replaced_by_the_body(body, name));
     }
     let imports = Rc::new(imports);
