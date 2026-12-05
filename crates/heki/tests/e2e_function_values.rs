@@ -3284,6 +3284,51 @@ fn a_private_class_attribute_stays_unknown_where_the_class_object_is_handed_on()
     check_marks("function_values_handed_on", HANDED_ON_DEFS, HANDED_ON_CALLS);
 }
 
+/// A class object only the annotations of a nested `def` read is not handed on: the function
+/// keeps it for its annotations, evaluated where the `def` stands before 3.14 and lazily from
+/// 3.14, where the class's cell is captured for them. A cell the body reads is a value it may
+/// hand on.
+#[test]
+fn a_private_class_read_only_by_lazy_annotations_keeps_its_attributes() {
+    let source = |helper_body: &str| {
+        format!(
+            r#"import time
+
+
+async def main():
+    class _Priv:
+        def __init__(self, fn):
+            self.fn = fn
+
+        def run(self):
+            self.fn(1)
+
+    def helper(p: _Priv) -> None:
+        {helper_body}
+
+    _Priv(time.sleep).run()
+    return helper
+"#
+        )
+    };
+    let p = Project::new("function_values_lazy_annotation_cell");
+    p.write("pyproject.toml", "[project]\nname = \"p\"\n");
+    for (body, version, reported) in [
+        ("pass", "py313", true),
+        ("pass", "py314", true),
+        ("pass", "py315", true),
+        ("return _Priv", "py314", false),
+    ] {
+        p.write("m.py", &source(body));
+        let (_, out, _) = p.check(&["--target-version", version, "m.py"]);
+        assert_eq!(
+            out.contains("EFF101"),
+            reported,
+            "{body} on {version}: {out}"
+        );
+    }
+}
+
 const RESOLVED_CALLEE_DEFS: &str = r#"from __future__ import annotations
 
 from collections.abc import Callable

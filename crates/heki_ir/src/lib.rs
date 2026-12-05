@@ -1325,7 +1325,9 @@ pub struct ModuleIr {
     /// The annotations a function evaluates when it runs, by function and position (sorted):
     /// the span of each annotation expression of a definition it makes, and of each annotated
     /// name of a module or class body, evaluated eagerly (before 3.14, without `from __future__
-    /// import annotations`). The instructions inside one evaluate an annotation.
+    /// import annotations`). The instructions inside one evaluate an annotation. From 3.14, a
+    /// definition's annotations run lazily: the first read of each cell only they read (no
+    /// instruction is inside it), whose value the `MakeClosure` captures last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<(FunctionId, Span)>,
     /// The value of each `type` statement without type parameters, as written (`A | B` of `type
@@ -1449,6 +1451,111 @@ mod tests {
         let profile = RuntimeProfile::from(PythonVersion::PY315);
         let semantic = analyze_module(&parsed, src, profile);
         build_module_ir(&parsed, src, &semantic, profile)
+    }
+
+    fn build_at(src: &str, version: PythonVersion) -> ModuleIr {
+        let parsed = parse_module(src).expect("valid python");
+        let profile = RuntimeProfile::from(version);
+        let semantic = analyze_module(&parsed, src, profile);
+        build_module_ir(&parsed, src, &semantic, profile)
+    }
+
+    fn captured_by(ir: &ModuleIr, name: &str) -> Vec<String> {
+        let f = ir.functions.iter().find(|f| f.name == name).unwrap();
+        let mut out = f.captured_vars.clone();
+        out.sort();
+        out
+    }
+
+    /// A lazily evaluated annotation, type-parameter bound, or type alias reads no name its own
+    /// lambdas, comprehensions, or type parameters bind, nor (when it is in a class body) a
+    /// name the class binds, from the function around it.
+    #[test]
+    fn lazily_evaluated_scopes_capture_only_what_they_read_from_the_frame() {
+        let src = r#"
+def outer(xs, read):
+    i = []
+    T = []
+    x = []
+    def f[T](a: T, b: [i for i in range(2)], c: (lambda i: i)) -> T:
+        return T
+    class C[T]:
+        x = str
+        y: x
+        def m(self, a: x) -> T: ...
+        type A = x
+        type B[T] = list[T]
+    def g[U: T](a: U): ...
+    def h(a: [j for j in read for m in j if m], b: {k for k in i}, c: {k: k for k in i}): ...
+    def h2(a: (k for k in i), b: (lambda: i)): ...
+    for item in xs:
+        i = i + [item]
+    return f, C, g, h, h2, i, T, x
+"#;
+        let ir = build_at(src, PythonVersion::PY314);
+        assert_eq!(captured_by(&ir, "outer"), vec!["T", "i", "read"]);
+        // Before 3.14 the annotations run in the defining frame: only the lambda kept in one
+        // closes over `i`.
+        let ir = build_at(src, PythonVersion::PY313);
+        assert_eq!(captured_by(&ir, "outer"), vec!["T", "i"]);
+    }
+
+    /// Before 3.14 an annotation runs where the `def` stands: an assignment expression in it
+    /// binds the name there, and a `yield` in it makes the frame a generator.
+    #[test]
+    fn eager_annotations_bind_and_yield_in_the_defining_frame() {
+        let src = r#"
+def binds():
+    def f(x: (y := 1)): pass
+    return y
+
+def unevaluated():
+    x: (y := 1)
+    return y
+
+def gen():
+    def f(x: (yield 5)): pass
+    return f
+"#;
+        let ir = build_at(src, PythonVersion::PY313);
+        let fun = |name: &str| ir.functions.iter().find(|f| f.name == name).unwrap();
+        for name in ["binds", "unevaluated"] {
+            let loads_global = (fun(name).blocks.iter().flat_map(|b| &b.insts))
+                .any(|i| matches!(&i.kind, InstKind::LoadGlobal { name, .. } if name == "y"));
+            assert!(!loads_global, "`y` is a local of `{name}`");
+        }
+        assert_eq!(fun("gen").kind, FunctionKind::Generator);
+    }
+
+    /// From 3.14 a cell only the annotations of a `def` read is a value the function keeps for
+    /// its annotations, last among the captures, as an eagerly evaluated annotation is.
+    #[test]
+    fn cells_only_lazy_annotations_read_are_annotation_values() {
+        let src = r#"
+def make():
+    class _Priv: ...
+    class Used: ...
+    def helper(p: _Priv, q: Used, r: Late) -> None:
+        return Used
+    class Late: ...
+    return helper
+"#;
+        let ir = build_at(src, PythonVersion::PY314);
+        let make = ir.functions.iter().find(|f| f.name == "make").unwrap();
+        let (span, captured) = (make.blocks.iter().flat_map(|b| &b.insts))
+            .find_map(|i| match &i.kind {
+                InstKind::MakeClosure {
+                    func_id: Some(id),
+                    captured,
+                    ..
+                } if ir.function(*id).name == "helper" => Some((i.span, captured.clone())),
+                _ => None,
+            })
+            .unwrap();
+        // `Used` (read by the body) and `_Priv`; `Late` has no value yet.
+        assert_eq!(captured.len(), 2);
+        let annotations = ir.annotation_values(make.id, &captured, span);
+        assert_eq!(annotations, &captured[1..]);
     }
 
     #[test]
