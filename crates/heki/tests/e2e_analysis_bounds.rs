@@ -7578,6 +7578,29 @@ fn many_comprehensions_over_one_set_share_their_flows() {
     assert_eq!(found, n);
 }
 
+/// Two thousand sorts in a row, each by another key that may tie two elements, between a set's
+/// order and the writer: each value of the flow is visited once for the first key on the way,
+/// and each key is named once.
+#[test]
+fn many_tying_sorts_in_a_row_are_followed_once_each() {
+    let found = set_order_outputs("bounds_many_tying_sorts", 2_000, |n| {
+        let mut lines = vec![SET_ORDER_HEAD.to_owned()];
+        lines.extend([
+            "def top(table: dict[str, int], path: Path) -> None:".to_owned(),
+            "    s0 = [k for k in names(table)]".to_owned(),
+        ]);
+        for i in 1..=n {
+            lines.push(format!(
+                "    s{i} = sorted(s{}, key=operator.attrgetter(\"a{i}\"))",
+                i - 1
+            ));
+        }
+        lines.push(format!("    path.write_text(json.dumps(s{n}))"));
+        format!("import operator\n{}\n", lines.join("\n"))
+    });
+    assert_eq!(found, 1);
+}
+
 /// The `EFF114` reports of `heki check` with [`EFF114_CONFIG`] on the module `m.py` of
 /// `source(n)`, after checking that its cost grows about linearly from `source(n / SCALE)`
 /// ([`check_linear`]).

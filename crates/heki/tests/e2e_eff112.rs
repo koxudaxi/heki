@@ -1912,7 +1912,7 @@ def filled_then_sorted(names: list[str]) -> list[str]:
     out = []
     for k in {n.upper() for n in names}:
         out.append(k)
-    out.sort(key=len)
+    out.sort(key=lambda k: (len(k), k))
     return out
 
 
@@ -2070,6 +2070,165 @@ fn sorted_in_place_single_elements_and_keyed_reads_are_not_reported() {
     }
 }
 
+/// Sorts and picks by a key that may give two elements the same key: a stable sort keeps the
+/// ties in the order taken, so the order flows on, for a set and for a directory listing. A key
+/// that tells every pair apart ends it: no key, `key=None`, a tuple ending with the element, the
+/// key of a mapping's items, and the name of an entry of one directory.
+const KEY_TIES: &str = r#"import sys
+from operator import attrgetter, itemgetter
+from pathlib import Path
+
+
+def import_line(module: str, names: set[str]) -> str:
+    return f"from {module} import {', '.join(sorted(names, key=str.lower))}"
+
+
+def import_line_total(module: str, names: set[str]) -> str:
+    return f"from {module} import {', '.join(sorted(names, key=lambda n: (n.lower(), n)))}"
+
+
+def import_line_plain(module: str, names: set[str]) -> str:
+    return f"from {module} import {', '.join(sorted(names, key=None))}"
+
+
+def inputs(directory: Path) -> list[Path]:
+    files = [path for path in directory.rglob("*.json") if path.is_file()]
+    return sorted(files, key=attrgetter("name"))
+
+
+def inputs_total(directory: Path) -> list[Path]:
+    files = [path for path in directory.rglob("*.json") if path.is_file()]
+    return sorted(files, key=lambda path: (path.name, path))
+
+
+def first_name(names: set[str]) -> str:
+    return min(names, key=str.lower)
+
+
+def first_name_total(names: set[str]) -> str:
+    return max(names, key=lambda n: (len(n), n))
+
+
+def last_input(directory: Path) -> Path:
+    return max(directory.glob("*.json"), key=len_of_name)
+
+
+def len_of_name(path: Path) -> int:
+    return len(path.name)
+
+
+def listed_in_place(directory: Path) -> str:
+    files = list(directory.iterdir())
+    files.sort(key=attrgetter("suffix"))
+    return ", ".join(str(f) for f in files)
+
+
+def one_directory(directory: Path) -> str:
+    files = list(directory.glob("*.json"))
+    files.sort(key=lambda p: p.name)
+    return ", ".join(str(f) for f in files)
+
+
+def nested_directories(directory: Path) -> str:
+    files = list(directory.glob("*/x.json"))
+    files.sort(key=lambda p: p.name)
+    return ", ".join(str(f) for f in files)
+
+
+def items_by_key(names: set[str]) -> str:
+    counts = {n: len(n) for n in names}
+    first = sorted(counts.items(), key=lambda kv: kv[0])
+    second = sorted(counts.items(), key=itemgetter(0))
+    return f"{first} {second}"
+
+
+def items_by_value(names: set[str]) -> str:
+    counts = {n: len(n) for n in names}
+    return f"{sorted(counts.items(), key=itemgetter(1))}"
+
+
+def main() -> None:
+    sys.stdout.write(import_line("pkg", {"Foo", "foo"}) + import_line_total("pkg", {"a"}))
+    sys.stdout.write(import_line_plain("pkg", {"a"}))
+    for path in inputs(Path()):
+        sys.stdout.write(f"{path}\n")
+    for path in inputs_total(Path()):
+        sys.stdout.write(f"{path}\n")
+    sys.stdout.write(first_name({"a", "A"}) + first_name_total({"a", "A"}))
+    sys.stdout.write(f"{last_input(Path())}")
+    sys.stdout.write(listed_in_place(Path()) + one_directory(Path()))
+    sys.stdout.write(nested_directories(Path()))
+    sys.stdout.write(items_by_key({"a"}) + items_by_value({"a"}))
+"#;
+
+#[test]
+fn a_sort_key_that_ties_two_elements_keeps_the_order() {
+    let p = Project::new("eff112_key_ties");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/ties.py", KEY_TIES);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d("pkg/ties.py", 75, "main", "import_line:7->sys.stdout.write"),
+                d("pkg/ties.py", 77, "main", "inputs:19->sys.stdout.write"),
+                d("pkg/ties.py", 81, "main", "first_name:29->sys.stdout.write"),
+                d("pkg/ties.py", 82, "main", "last_input:37->sys.stdout.write"),
+                d(
+                    "pkg/ties.py",
+                    83,
+                    "main",
+                    "listed_in_place:45->sys.stdout.write"
+                ),
+                d(
+                    "pkg/ties.py",
+                    84,
+                    "main",
+                    "nested_directories:57->sys.stdout.write"
+                ),
+                d(
+                    "pkg/ties.py",
+                    85,
+                    "main",
+                    "items_by_value:70->sys.stdout.write"
+                ),
+            ],
+            "{version}"
+        );
+    }
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    let message = |line: u64| {
+        let d = (diags.iter())
+            .find(|d| d["rule_code"] == "EFF112" && d["line"] == line)
+            .expect("reported");
+        (d["message"].as_str().unwrap().to_owned(), d["help"].clone())
+    };
+    let (sorted_set, help) = message(75);
+    assert_eq!(
+        sorted_set,
+        "the order of a set of strings, taken by sorting a set at line 7 in `import_line`, reaches `sys.stdout.write` (line 75): ties of `str.lower` keep the set's order, and it changes between runs, as string hashes are randomized per process"
+    );
+    assert!(
+        help.as_str()
+            .unwrap()
+            .contains("`sorted(names, key=lambda n: (n.lower(), n))`"),
+        "{help}"
+    );
+    assert_eq!(
+        message(77).0,
+        "the order of a directory listing, taken by listing a directory at line 19 in `inputs`, reaches `sys.stdout.write` (line 78): ties of `attrgetter(\"name\")` keep the listing's order, and it differs between file systems and machines, as a directory lists its entries in the order the file system keeps them"
+    );
+    assert!(
+        message(85)
+            .0
+            .contains("ties of `itemgetter(1)` keep the set's order")
+    );
+}
+
 const RAISED: &str = r#"import warnings
 
 
@@ -2128,7 +2287,12 @@ fn project_exceptions_and_warnings_under_the_setting_are_outputs() {
             "builtin_sink",
             "_listed:18->builtins.ValueError",
         ),
-        d("pkg/order.py", 26, "project_sink", "_listed:18->pkg.order.Error"),
+        d(
+            "pkg/order.py",
+            26,
+            "project_sink",
+            "_listed:18->pkg.order.Error",
+        ),
         d(
             "pkg/order.py",
             30,
@@ -2210,7 +2374,12 @@ fn a_report_names_where_the_order_is_taken_and_the_calls_to_the_output() {
             (23, "`write_components` writes it with `json.dumps`"),
         ]
     );
-    assert!(components["help"].as_str().unwrap().contains("sorted(...)"));
+    assert!(
+        components["help"]
+            .as_str()
+            .unwrap()
+            .contains("sorted(names, key=lambda n: (n.lower(), n))")
+    );
     // Handed down to a writer: through the call, with the writer's own call.
     let handed = at("pkg/shapes.py", 47, "handed:47->json.dumps");
     assert!(

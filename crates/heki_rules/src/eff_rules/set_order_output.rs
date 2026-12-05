@@ -204,6 +204,20 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
         [first, _, ..] => format!(" through `{}`", first.callee),
         _ => String::new(),
     };
+    // A sort on the way whose key may tie two elements keeps the order of the ties.
+    let why = match origin.take.ties.as_deref() {
+        Some(key) => format!(
+            "ties of {} keep {}, and {}",
+            if key.is_empty() {
+                "the sort's key".to_owned()
+            } else {
+                format!("`{key}`")
+            },
+            origin.take.how.owner(),
+            origin.take.how.varies()
+        ),
+        None => origin.take.how.varies().to_owned(),
+    };
     let kept = store.map_or(",".to_owned(), |(_, attr)| {
         format!(", kept in `{}`,", attr.shown())
     });
@@ -218,14 +232,13 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
                 origin.function.qualname, origin_line, output.callee
             ),
             format!(
-                "the order of {}, taken by {} at line {origin_line} in `{}`{kept} reaches {written} (line {output_line}){through}: {}",
+                "the order of {}, taken by {} at line {origin_line} in `{}`{kept} reaches {written} (line {output_line}){through}: {why}",
                 origin.take.how.subject(),
                 origin.take.how.describe(),
                 origin.function.qualname,
-                origin.take.how.varies(),
             ),
             Some(
-                "sort the elements before they reach the output (`sorted(...)`), or have the writer sort them (`sort_keys=True`)".to_owned(),
+                "sort the elements before they reach the output, with no key or a key that tells every pair apart (`sorted(names, key=lambda n: (n.lower(), n))`), or have the writer sort them (`sort_keys=True`)".to_owned(),
             ),
             &[],
         )
