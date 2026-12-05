@@ -1840,6 +1840,34 @@ def load(flag: bool) -> object:
     );
 }
 
+/// A test module cannot break `<private>` whatever it imports, so an import of a module heki
+/// cannot name (`unresolved = "report"`) is no `IMP202` there: neither an open name nor a name
+/// under a known head, which other code still reports.
+#[test]
+fn private_group_exempts_test_modules_from_open_imports() {
+    let p = project(
+        "imp_private_open",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "private-modules"
+forbidden-imports = ["<private>"]
+unresolved = "report"
+"#,
+    );
+    private_package(&p);
+    let body = "import importlib\n\n\ndef load(name: str) -> object:\n    a = importlib.import_module(name)\n    b = importlib.import_module(f\"pkg.model.{name}\")\n    return a, b\n";
+    p.write("pkg/cli.py", body);
+    p.write("pkg/tests/__init__.py", "");
+    p.write("pkg/tests/test_open.py", body);
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/cli.py:5 IMP202 load *",
+            "pkg/cli.py:6 IMP202 load pkg.model.*",
+        ]
+    );
+}
+
 /// With `reach`, `<private>` judges the importer's own imports: a private module reached through
 /// the owner's public module, or through another package's import, is that module's import.
 #[test]

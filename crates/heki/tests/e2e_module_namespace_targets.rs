@@ -481,6 +481,40 @@ def test_any(other, pairs, name):
     }
 }
 
+/// An effect boundary alone naming a module's name among its `write-targets`: a bulk change of
+/// that module's namespace may write it, an unresolved write of the boundary as with an
+/// ownership target too.
+#[test]
+fn boundary_write_target_alone_judges_bulk_namespace_writes() {
+    let p = api_project(
+        "namespace_bulk_boundary_alone",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["tests.test_f:*"]
+forbid = ["writes-targets"]
+write-targets = ["pkg.api:LIMIT"]
+unresolved = "report"
+"#,
+    );
+    p.write(
+        "tests/test_f.py",
+        "from pkg import api\n\n\ndef test_wipe():\n    vars(api).clear()\n\n\ndef test_set(name):\n    setattr(api, name, 1)\n",
+    );
+    let (diags, _) = found(&p);
+    let dict_item = "as a `__dict__` item";
+    assert_eq!(
+        diags,
+        vec![
+            at(5, "EFF201", "test_wipe", "clear", "`clear`"),
+            at(5, "EFF201", "test_wipe", "pkg.api", dict_item),
+            at(9, "EFF201", "test_set", "pkg.api", "with `setattr`"),
+        ]
+    );
+}
+
 /// `delattr` with a constant name deletes the attribute, as `del obj.attr` does, for a class
 /// target too.
 #[test]

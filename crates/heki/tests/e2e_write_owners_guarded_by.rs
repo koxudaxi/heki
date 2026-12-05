@@ -6,7 +6,8 @@
 //! helper every caller of which holds it, by an `allowed-writers` function, in the constructor.
 //! Reported too: private helpers no call of which heki sees, and a write in a generator a helper
 //! iterates, through the call of the helper, holding no lock there. Allowed: the same holding the
-//! lock there, and a generator a plain function returns iterated holding it. `EFF117` leaves the
+//! lock there, a generator a plain function returns iterated holding it, and of two generators
+//! one helper call iterates the one made on `self` (the one made on another object is reported). `EFF117` leaves the
 //! state to the contract, a class attribute written through its class too, and keeps the writes a
 //! target of one entry leaves out. A write through a typed parameter holding a module lock, and a
 //! contract naming a condition held through the lock it is made on. A lock naming nothing and
@@ -407,6 +408,61 @@ class Cache:
             d("MUT201", "pkg/cache.py", 40, "Cache.peer"),
             d("MUT201", "pkg/cache.py", 44, "Cache.twice"),
             d("MUT201", "pkg/cache.py", 48, "Cache.relayed"),
+            d("MUT201", "pkg/state.py", 15, "clear"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// Two generators one helper call iterates are made by two calls at that call, which the chain
+/// of their writes names alike: the lock of `self` held there covers the write of the one made
+/// on `self`, and the write of the one made on `peer` is reported once, in either order.
+#[test]
+fn generators_one_helper_call_iterates_hold_the_lock_of_their_own_receivers() {
+    let p = Project::new("guarded_by_iterated_pair");
+    p.write("pyproject.toml", CONTRACTS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/state.py", STATE)
+        .write(
+            "pkg/util.py",
+            "def drain(first, second):\n    for _ in first:\n        pass\n    for _ in second:\n        pass\n",
+        )
+        .write(
+            "pkg/cache.py",
+            r#"import threading
+
+from pkg.util import drain
+
+
+class Cache:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, int] = {}
+        self._hits = 0
+
+    def _count(self):
+        self._hits += 1
+        yield self._hits
+
+    def own(self) -> None:
+        with self._lock:
+            drain(self._count(), self._count())
+
+    def both(self, peer: "Cache") -> None:
+        with self._lock:
+            drain(self._count(), peer._count())
+
+    def swapped(self, peer: "Cache") -> None:
+        with self._lock:
+            drain(peer._count(), self._count())
+"#,
+        );
+    let diags = diagnostics(&p, &["--select", "MUT201"]);
+    assert_eq!(
+        found(&diags),
+        [
+            d("MUT201", "pkg/cache.py", 22, "Cache.both"),
+            d("MUT201", "pkg/cache.py", 26, "Cache.swapped"),
             d("MUT201", "pkg/state.py", 15, "clear"),
         ],
         "{diags:#?}"
