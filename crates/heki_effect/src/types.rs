@@ -604,8 +604,8 @@ impl Ty {
     /// value of any other shape in a [`Ty::Open`].
     fn open_value(&self) -> Ty {
         match self {
-            Ty::Open(_) => self.clone(),
-            _ if self.members().is_empty() => Ty::Open(Box::new(self.clone())),
+            // An open value is opened once: its own value is wrapped again.
+            _ if self.members().is_empty() => Ty::Open(Box::new(self.through_open().clone())),
             _ => self
                 .map_members(|o| {
                     Some(Obj {
