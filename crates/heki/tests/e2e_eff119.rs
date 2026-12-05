@@ -2,12 +2,13 @@
 //! scope of the running task is open. Each arm of the rule and of its facts through the binary:
 //! catalog scopes (task group, timeout, nursery, cancel scope in a sync generator, `yield from`),
 //! a local copy and a module alias, project context managers holding a scope at every yield (two
-//! levels, across modules), at some (`some-yields`), at none, a scope made elsewhere, a project
-//! class entering one by hand (`class-enter`, closed by `task-scope = true`), the Plain generator
-//! causes (`unknown-decorator`, `handed-on`, `bound-twice`), what is not reported (context
-//! managers, fixtures, `as_safe_channel`, a generator handed to `Depends` or
-//! `asynccontextmanager` by hand, a lock, a yield after the scope or in a handler after it, test
-//! code), and that selecting the rule leaves the contract rules' output unchanged.
+//! levels, across modules), at some (`some-yields`), at none (a scope around it still open), a
+//! scope made elsewhere, a project class entering one by hand (`class-enter`, closed by
+//! `task-scope = true`), the Plain generator causes (`unknown-decorator`, `handed-on`,
+//! `bound-twice`; another target of a call handing one to `lifespan=` stays `handed-on`), what
+//! is not reported (context managers, fixtures, `as_safe_channel`, a generator handed to
+//! `Depends` or `asynccontextmanager` by hand, a lock, a yield after the scope or in a handler
+//! after it, test code), and that selecting the rule leaves the contract rules' output unchanged.
 
 mod common;
 
@@ -307,6 +308,44 @@ async def in_quiet():
         yield 1
 "#;
 
+/// A project context manager holding no scope inside a timeout: the timeout is still open at
+/// the yield.
+const NESTED: &str = r#"import asyncio
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def plain():
+    yield
+
+
+async def gen():
+    async with asyncio.timeout(1):
+        async with plain():
+            yield 1
+"#;
+
+/// Generators another module hands on in one call: `stream` to `lifespan=`, which makes a
+/// context manager of it, and `other` elsewhere at the same span (`handed-on`).
+const LIFESPAN_GENS: &str = r#"import asyncio
+
+
+async def stream(app):
+    yield
+
+
+async def other():
+    async with asyncio.timeout(1):
+        yield 2
+"#;
+
+const LIFESPAN_APP: &str = r#"from fastapi import FastAPI
+
+from .lifespan_gens import other, stream
+
+app = FastAPI(lifespan=stream, on_startup=[other])
+"#;
+
 const TEST_MODULE: &str = r#"import asyncio
 
 
@@ -326,6 +365,9 @@ fn project(name: &str) -> Project {
         .write("pkg/open.py", OPEN)
         .write("pkg/wrapped.py", WRAPPED)
         .write("pkg/classes.py", CLASSES)
+        .write("pkg/nested.py", NESTED)
+        .write("pkg/lifespan_gens.py", LIFESPAN_GENS)
+        .write("pkg/lifespan_app.py", LIFESPAN_APP)
         .write("tests/test_stream.py", TEST_MODULE);
     p
 }
@@ -343,6 +385,8 @@ fn reports_each_yield_inside_a_task_scope_with_its_open_premises() {
             "pkg/catalog.py:27 []",
             "pkg/catalog.py:34 []",
             "pkg/classes.py:24 [Holds across its yield: class-enter]",
+            "pkg/lifespan_gens.py:10 [Plain generator: handed-on]",
+            "pkg/nested.py:13 []",
             "pkg/open.py:12 [Plain generator: unknown-decorator]",
             "pkg/open.py:17 [Plain generator: handed-on]",
             "pkg/open.py:26 [Plain generator: bound-twice]",
