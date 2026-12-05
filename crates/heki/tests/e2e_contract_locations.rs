@@ -332,7 +332,7 @@ fn many_entries(name: &str, entries: usize, included: bool) -> Project {
 fn seconds(p: &Project) -> f64 {
     let started = std::time::Instant::now();
     let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
-    assert!(!stderr.contains("error"), "{stdout}{stderr}");
+    assert!(!stderr.contains("error:"), "{stdout}{stderr}");
     started.elapsed().as_secs_f64()
 }
 

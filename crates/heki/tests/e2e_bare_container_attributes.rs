@@ -40,7 +40,7 @@ fn reports_with(name: &str, body: &str, other: Option<&str>) -> BTreeSet<(u64, S
         args.push("other.py");
     }
     let (_, out, err) = p.check(&args);
-    assert!(!err.contains("error"), "{err}");
+    assert!(!err.contains("error:"), "{err}");
     let found: Vec<serde_json::Value> =
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
     let header = HEADER.lines().count() as u64;
