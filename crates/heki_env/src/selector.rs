@@ -392,7 +392,7 @@ fn holding_classes(table: &toml::Table) -> Result<Option<ClassEntry>, String> {
     }
 }
 
-/// The glob of member names at `key` of a member table (`methods`, `attributes`).
+/// The glob of member names at `key` of a member table (`methods`).
 fn member_glob(table: &toml::Table, key: &str, word: &str) -> Result<Option<String>, String> {
     match table.get(key) {
         None => Ok(None),
@@ -445,11 +445,16 @@ impl AttributeEntry {
 impl AttributeEntry {
     /// The text naming the member an access on an object of unknown class is matched by: the
     /// pattern, whose last dotted name names it, or the table's `attributes` glob (a class an
-    /// unknown receiver may be of is not known, so `classes` and `exclude` cannot apply).
+    /// unknown receiver may be of is not known, so `classes` and `exclude` cannot apply). A
+    /// member named through a string constant is `*`: what the constant holds is known only
+    /// with the declarations, so every member is kept for the rules to judge.
     pub fn member_text(&self) -> &str {
         match self {
             Self::Pattern(text) => text,
-            Self::Table(table) => table.attributes.as_deref().unwrap_or_default(),
+            Self::Table(table) => match &table.attributes {
+                Some(NameText::Constant(_)) => "*",
+                _ => table.attributes_glob().unwrap_or_default(),
+            },
         }
     }
 }
@@ -505,14 +510,18 @@ pub struct AttributeTable {
     /// table selecting classes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub classes: Option<ClassEntry>,
-    /// A glob of the attribute names (`_cache`, `_[!_]*`): the members so named.
+    /// A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or
+    /// `{ attr = "MODULE.NAME" }`: the member named by the text of that string constant of the
+    /// code, matched literally.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1))]
-    pub attributes: Option<String>,
+    // `minLength` applies to the text form alone: a validator ignores it on the table form.
+    #[schemars(extend("minLength" = 1))]
+    attributes: Option<NameText>,
     /// The key of the entry the attribute holds, as `Class.attr["key"]` names it: the table
-    /// names that entry only.
+    /// names that entry only. Or `{ attr = "MODULE.NAME" }`: the key that string constant of
+    /// the code holds.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
+    key: Option<NameText>,
     /// Entries of the list (targets or tables) whose attributes the table leaves out. An
     /// `@name` entry stands for the entries of a group.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -522,22 +531,117 @@ pub struct AttributeTable {
     text: String,
 }
 
+impl AttributeTable {
+    /// The table's `attributes` glob, when it gives one.
+    pub fn attributes_glob(&self) -> Option<&str> {
+        self.attributes.as_ref().and_then(NameText::written)
+    }
+
+    /// The string constant (`MODULE.NAME`) whose text names the table's members, when its
+    /// `attributes` names one.
+    pub fn attributes_constant(&self) -> Option<&str> {
+        self.attributes.as_ref().and_then(NameText::constant)
+    }
+
+    /// The key the table's `key` gives as text.
+    pub fn key_text(&self) -> Option<&str> {
+        self.key.as_ref().and_then(NameText::written)
+    }
+
+    /// The string constant (`MODULE.NAME`) whose text is the table's key, when its `key` names
+    /// one.
+    pub fn key_constant(&self) -> Option<&str> {
+        self.key.as_ref().and_then(NameText::constant)
+    }
+}
+
+// A name or key an attribute table gives: as text, or as the text of a string constant of the
+// code, `{ attr = "MODULE.NAME" }` (as setuptools' `attr` reads a module's literal). A plain
+// comment, so the schema describes each key by its field's own words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+enum NameText {
+    Text(String),
+    Constant(ConstantName),
+}
+
+/// `{ attr = "MODULE.NAME" }`: a string constant of the code, by its module and name
+/// (`pkg.keys.KEY`, `pkg.model.Model.KEY` for a class-level one).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+struct ConstantName {
+    /// The module and name of the constant: a name bound once to a string literal (or
+    /// declared `Final`), at module level or as a class's `ClassVar` or `Final`, or a
+    /// re-export of one.
+    #[schemars(extend("pattern" = r"^[^.]+(\.[^.]+)+$"))]
+    attr: String,
+}
+
+impl NameText {
+    fn written(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Constant(_) => None,
+        }
+    }
+
+    fn constant(&self) -> Option<&str> {
+        match self {
+            Self::Text(_) => None,
+            Self::Constant(constant) => Some(&constant.attr),
+        }
+    }
+}
+
+/// The name or key at `key` of an attribute table: a string `text` takes (a glob of member
+/// names, an entry's key), or `{ attr = "MODULE.NAME" }`.
+fn name_text(
+    table: &toml::Table,
+    key: &str,
+    text: impl Fn(&str) -> bool,
+    takes: &str,
+) -> Result<Option<NameText>, String> {
+    let wrong = || {
+        format!(
+            "`{key}` takes {takes}, or `{{ attr = \"MODULE.NAME\" }}` naming a string constant of the code"
+        )
+    };
+    match table.get(key) {
+        None => Ok(None),
+        Some(toml::Value::String(written)) if text(written) => {
+            Ok(Some(NameText::Text(written.clone())))
+        }
+        Some(toml::Value::Table(inner)) if inner.len() == 1 => match inner.get("attr") {
+            Some(toml::Value::String(attr)) => {
+                if attr.contains('.') && attr.split('.').all(|part| !part.is_empty()) {
+                    Ok(Some(NameText::Constant(ConstantName {
+                        attr: attr.clone(),
+                    })))
+                } else {
+                    Err(format!(
+                        "`attr` names a string constant as `MODULE.NAME`, not `{attr}`"
+                    ))
+                }
+            }
+            _ => Err(wrong()),
+        },
+        Some(_) => Err(wrong()),
+    }
+}
+
 /// The attribute table `table` writes, or why it is none.
 fn attribute_table(table: &toml::Table) -> Result<AttributeTable, String> {
     check_keys(Kind::Attribute, table)?;
     let classes = holding_classes(table)?;
-    let attributes = member_glob(table, "attributes", "attribute")?;
+    let glob = |text: &str| !text.is_empty();
+    let attributes = name_text(table, "attributes", glob, "a glob of attribute names")?;
     if classes.is_none() || attributes.is_none() {
         return Err(
             "an attribute table names the classes with `classes` and their members with `attributes`; give it both"
                 .to_owned(),
         );
     }
-    let key = match table.get("key") {
-        None => None,
-        Some(toml::Value::String(key)) => Some(key.clone()),
-        Some(_) => return Err("`key` takes the key of an entry, a string".to_owned()),
-    };
+    let key = name_text(table, "key", |_| true, "the key of an entry, a string")?;
     Ok(AttributeTable {
         classes,
         attributes,

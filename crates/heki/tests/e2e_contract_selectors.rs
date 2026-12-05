@@ -978,6 +978,190 @@ allowed-readers = ["pkg.prot:*"]
     );
 }
 
+const KEYS: &str = r#"from typing import ClassVar, Final
+
+CACHE_KEY = "_cache"
+INIT: Final = "init"
+REBOUND = "_cache"
+REBOUND = "_other"
+SPLIT = f"_{CACHE_KEY}"
+MOVED = "_cache"
+GONE = "_gone"
+PAIR = ("_cache", "_other")
+
+
+class Keys:
+    SLOT: ClassVar[str] = "_slot"
+    PLAIN = "_slot"
+"#;
+
+const POKES: &str = r#"from pkg.keys import CACHE_KEY, INIT
+from pkg.model import Field
+
+
+def by_dict(f: Field) -> None:
+    f.__dict__[CACHE_KEY] = 1
+
+
+def by_setattr(f: Field) -> None:
+    setattr(f, CACHE_KEY, 2)
+
+
+def by_name(f: Field) -> None:
+    f._cache = 3
+
+
+def by_key(f: Field) -> None:
+    f.extras[INIT] = 4
+    f.extras["other"] = 5
+
+
+def by_slot(f: Field) -> None:
+    f._slot = 6
+    f._other = 7
+
+
+def loose(x) -> int:
+    return x._cache + x._other
+
+
+def dotted(f: Field) -> None:
+    setattr(f, "prefix._cache", 8)
+
+
+def computed(obj, name: str) -> None:
+    setattr(obj, name, 9)
+"#;
+
+/// A project whose keys live in `pkg.keys` (re-exported by `pkg.api`) and whose `pkg.pokes`
+/// writes the members of `pkg.model.Field` they name, with the contract `rest` adds.
+fn constants_project(name: &str, rest: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n{rest}"),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/keys.py", KEYS)
+    .write("pkg/api.py", "from pkg.keys import CACHE_KEY as CACHE_KEY\n")
+    .write(
+        "pkg/model.py",
+        "class Field:\n    def __init__(self) -> None:\n        self._cache = 0\n        self._slot = 0\n        self._other = 0\n        self.extras: dict[str, int] = {}\n",
+    )
+    .write("pkg/pokes.py", POKES)
+    .write("pkg/mover.py", "import pkg.keys\n\n\ndef move() -> None:\n    pkg.keys.MOVED = \"_other\"\n");
+    p
+}
+
+#[test]
+fn an_attribute_table_names_members_and_keys_through_string_constants() {
+    let p = constants_project(
+        "selectors_constant_keys",
+        r#"
+[[tool.heki.write-owners]]
+name = "field"
+targets = [
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.api.CACHE_KEY" } },
+  { classes = "pkg.model.Field", attributes = "extras", key = { attr = "pkg.keys.INIT" } },
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.Keys.SLOT" } },
+]
+allowed-writers = ["pkg.model:Field.__init__"]
+"#,
+    );
+    // The re-exported `CACHE_KEY` names `_cache` however a write spells it, the `Final` key
+    // `init` one entry of `extras`, and the class-level `ClassVar` `_slot`.
+    assert_eq!(
+        reports_lines(&p, "MUT201"),
+        [
+            ("pkg/pokes.py".to_owned(), 6),
+            ("pkg/pokes.py".to_owned(), 10),
+            ("pkg/pokes.py".to_owned(), 14),
+            ("pkg/pokes.py".to_owned(), 18),
+            ("pkg/pokes.py".to_owned(), 23),
+        ]
+    );
+    let (_, stdout, _) = p.check(&["--select", "MUT201", "--output-format", "json"]);
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        diags[0]["target"].as_str().unwrap(),
+        r#"{ classes = "pkg.model.Field", attributes = { attr = "pkg.api.CACHE_KEY" } }"#
+    );
+}
+
+#[test]
+fn a_read_table_named_through_a_constant_reports_reads_of_unknown_class() {
+    let p = constants_project(
+        "selectors_constant_unresolved",
+        r#"
+[[tool.heki.read-owners]]
+name = "field"
+targets = [{ classes = "pkg.model.Field", attributes = { attr = "pkg.keys.CACHE_KEY" } }]
+allowed-readers = ["pkg.model:*"]
+unresolved = "report"
+"#,
+    );
+    // `x._cache` may be the target on an object heki cannot type, `x._other` is not.
+    assert_eq!(
+        reports_lines(&p, "MUT206"),
+        [("pkg/pokes.py".to_owned(), 28)]
+    );
+}
+
+#[test]
+fn a_constant_heki_cannot_read_selects_nothing_and_is_named_unmatched() {
+    let p = constants_project(
+        "selectors_constant_unmatched",
+        r#"
+[[tool.heki.write-owners]]
+name = "field"
+targets = [
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.REBOUND" } },
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.SPLIT" } },
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.CACHE_KEYS" } },
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.MOVED" } },
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.nowhere.KEY" } },
+  { classes = "pkg.model.Field", attributes = "extras", key = { attr = "pkg.keys.INITS" } },
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.GONE" } },
+  { classes = "pkg.model.Field", attributes = { attr = "nowhere.KEY" } },
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.PAIR" } },
+  { classes = "pkg.model.Field", attributes = { attr = "pkg.keys.Keys.PLAIN" } },
+]
+allowed-writers = ["pkg.model:Field.__init__"]
+unresolved = "report"
+
+[tool.heki.lint]
+unmatched-contract-entries = "warning"
+"#,
+    );
+    let (_, stdout, stderr) = p.check(&["--select", "MUT201,MUT205"]);
+    // No entry selects a write. A name computed on an object of unknown class (`computed`) may
+    // be the `_gone` of a `Field` that `GONE` names, and none of the constants heki cannot read.
+    assert!(!stdout.contains("MUT201"), "{stdout}");
+    let unresolved: Vec<&str> = (stdout.lines()).filter(|l| l.contains("MUT205")).collect();
+    assert_eq!(unresolved.len(), 1, "{stdout}");
+    assert!(unresolved[0].contains("pkg.keys.GONE"), "{stdout}");
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.starts_with("warning: `targets` entry"))
+        .map(|l| l.split_once(") ").unwrap().1)
+        .collect();
+    assert_eq!(
+        warned,
+        [
+            "selects nothing: `pkg.keys.REBOUND` is no string constant (bound more than once, or to a value that is no string literal)",
+            "selects nothing: `pkg.keys.SPLIT` is no string constant (bound more than once, or to a value that is no string literal)",
+            "selects nothing: `pkg.keys.CACHE_KEYS` is no string constant (its module binds no such name); `pkg.keys.CACHE_KEY` exists",
+            "selects nothing: `pkg.keys.MOVED` is no string constant (another module may bind it again)",
+            "selects nothing: `pkg.nowhere.KEY` is no string constant (no module or class of the analyzed files holds it)",
+            "selects nothing: `pkg.keys.INITS` is no string constant (its module binds no such name); `pkg.keys.INIT` exists",
+            "selects no attribute: `classes` names 1 class, `attributes = pkg.keys.GONE` (`_gone`) none of their members",
+            "selects nothing: `nowhere.KEY` is no string constant (no module or class of the analyzed files holds it)",
+            "selects nothing: `pkg.keys.PAIR` is no string constant (bound to a value that is no string literal)",
+            "selects nothing: `pkg.keys.Keys.PLAIN` is no string constant (no `ClassVar` or `Final` of its class bound once to a string literal); `pkg.keys.Keys.SLOT` exists",
+        ],
+        "{stderr}"
+    );
+}
+
 #[test]
 fn an_attribute_table_the_reader_cannot_read_is_an_error() {
     let cases = [
@@ -1002,11 +1186,31 @@ fn an_attribute_table_the_reader_cannot_read_is_an_error() {
             "`key` takes the key of an entry, a string",
         ),
         (
+            r#"[{ classes = "pkg.model.Field", attributes = { attr = 1 } }]"#,
+            "`attributes` takes a glob of attribute names",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = { attr = "KEY" } }]"#,
+            "`attr` names a string constant as `MODULE.NAME`",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = { name = "pkg.keys.KEY" } }]"#,
+            "`attributes` takes a glob of attribute names",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = "_x", key = { attr = "pkg.keys.KEY", more = 1 } }]"#,
+            "`key` takes the key of an entry, a string",
+        ),
+        (
             r#"[{ classes = "pkg.model.Field", attributes = "_x", exclude = [1] }]"#,
             "an `exclude` entry is an attribute target or a table selecting attributes",
         ),
         (
             r#"[{ classes = "pkg.model.Field", attributes = "_cache", key = "k" }]"#,
+            "a read target is `Class.attr`",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = { attr = "pkg.nowhere.KEY" }, key = "k" }]"#,
             "a read target is `Class.attr`",
         ),
         (

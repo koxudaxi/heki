@@ -356,7 +356,11 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   their members), when an `exclude` entry removes none of those members, and when `exclude`
   removes all of them. The members are those the code declares or writes on the classes and
   their bases, and for `read-owners`, also the `__dict__` keys the code reads on them. When one of the classes may be given names computed at run time, which heki
-  cannot list, it claims no absence unless `unmatched-contract-entries = "error"`.
+  cannot list, it claims no absence unless `unmatched-contract-entries = "error"`. A table
+  naming its member or key through a [string constant](index.md#keys-named-through-a-constant)
+  heki cannot read warns with the reason and the constants with names like it (selects
+  nothing: `pkg.keys.CACHE_KEYS` is no string constant (its module binds no such name);
+  `pkg.keys.CACHE_KEY` exists).
 - The `read-targets`, `call-targets`, and `allowed-callees` of an effect boundary, the
   `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
   `exempt-importers`, `allowed-imports`, `forbidden-imports`, `relative-imports`, and both sides

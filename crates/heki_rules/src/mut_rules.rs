@@ -5,8 +5,8 @@ use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
 use crate::selector::{FunctionSelector, attribute_target, selected_by_entry};
 use crate::{
-    CheckContext, DottedPattern, FnSites, ModuleUnit, RuleConfigError, SitesByCaller, SitesBySpan,
-    def_spellings, has_glob_syntax, last_name, split_last_dot,
+    CheckContext, DottedPattern, FnSites, ModuleUnit, NamePart, RuleConfigError, SitesByCaller,
+    SitesBySpan, def_spellings, has_glob_syntax, last_name, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
@@ -1025,6 +1025,12 @@ fn holder_names(holder: &DottedPattern, all: &[ContractClass]) -> FxHashSet<Stri
         .collect()
 }
 
+/// The names the classes `classes` (fqns) of `all` are written with ([`written_name`]).
+fn written_names(classes: &FxHashSet<String>, all: &[ContractClass]) -> FxHashSet<String> {
+    let held = all.iter().filter(|c| classes.contains(&c.fqn));
+    held.map(|c| written_name(c).to_owned()).collect()
+}
+
 /// The name class `c` is written with in its class statement, without its leading underscores.
 fn written_name(c: &ContractClass) -> &str {
     let qualname = c.qualname.as_deref().unwrap_or(&c.fqn);
@@ -1033,6 +1039,22 @@ fn written_name(c: &ContractClass) -> &str {
 }
 
 impl ContractTarget {
+    /// A target selecting nothing: a selector table naming its member or key through a string
+    /// constant heki cannot read. Its member is a name no attribute has, and a `keyed` table's
+    /// key one no entry has, so a list taking no key still rejects the table.
+    pub(crate) fn selecting_nothing(text: String, keyed: bool) -> Self {
+        let none = FxHashSet::default();
+        Self::members(
+            text,
+            (
+                FxHashSet::default(),
+                MemberPattern::literal(TABLE_TEXT, &none, &[]),
+            ),
+            keyed.then(|| TABLE_TEXT.to_owned()),
+            Vec::new(),
+        )
+    }
+
     /// A target naming the members `attr` of the classes `classes` (fqns), apart from those
     /// `exclude` names: a selector table's.
     pub(crate) fn members(
@@ -1083,7 +1105,13 @@ impl ContractTarget {
             Unresolved::Name(class) | Unresolved::Existing(class) => {
                 !self.names_items() && self.classes.contains(class)
             }
-            Unresolved::Anything => !self.names_items(),
+            // A write of a computed name on an object of unknown class is one of the target only
+            // when some class may hold it: a namespace target names any object's, and a target
+            // whose classes are none (a table naming its member through a constant heki cannot
+            // read, or a class pattern matching no class) is no project object's.
+            Unresolved::Anything => {
+                !self.names_items() && (self.namespace.is_some() || !self.classes.is_empty())
+            }
             Unresolved::Items(key) => {
                 self.names_items()
                     && match (&self.key, key) {
@@ -1226,6 +1254,9 @@ pub(crate) fn implemented_within(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MemberPattern {
     pattern: DottedPattern,
+    /// The text of a string constant, compared with the whole name: a pattern otherwise also
+    /// matches a dot-separated suffix of it.
+    whole: bool,
     /// The names of the classes the target names, without their leading underscores; `None`
     /// when it names no class.
     holders: Option<FxHashSet<String>>,
@@ -1242,6 +1273,7 @@ impl MemberPattern {
         let holders = holder.map(|holder| holder_names(holder, all));
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
+            whole: false,
             holders,
         })
     }
@@ -1253,18 +1285,35 @@ impl MemberPattern {
         all: &[ContractClass],
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
-        let held = all.iter().filter(|c| classes.contains(&c.fqn));
         Ok(Self {
             pattern: DottedPattern::new(text, context)?,
-            holders: Some(held.map(|c| written_name(c).to_owned()).collect()),
+            whole: false,
+            holders: Some(written_names(classes, all)),
         })
     }
 
+    /// The member named `name` as a whole, held by the classes `classes` (fqns) of `all`: the
+    /// text of a string constant, whose glob characters, dots and colons are part of the name.
+    pub(crate) fn literal(name: &str, classes: &FxHashSet<String>, all: &[ContractClass]) -> Self {
+        let name = NamePart {
+            text: name.to_owned(),
+            glob: None,
+        };
+        Self {
+            pattern: DottedPattern { module: None, name },
+            whole: true,
+            holders: Some(written_names(classes, all)),
+        }
+    }
+
     pub(crate) fn matches(&self, attr: &str) -> bool {
-        self.pattern.matches(attr)
+        let named = |name: &str| match self.whole {
+            true => name == self.pattern.name().text(),
+            false => self.pattern.matches(name),
+        };
+        named(attr)
             || mangling::unmangled(attr).any(|(class, written)| {
-                self.holders.as_ref().is_none_or(|h| h.contains(class))
-                    && self.pattern.matches(written)
+                self.holders.as_ref().is_none_or(|h| h.contains(class)) && named(written)
             })
     }
 
@@ -1645,6 +1694,7 @@ pub(crate) fn parse_targets(
             text: t.clone(),
             attr: Some(MemberPattern {
                 pattern: DottedPattern::new(attr, context)?,
+                whole: false,
                 holders: Some(holders.clone()),
             }),
             key,
