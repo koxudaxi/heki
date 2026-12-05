@@ -730,7 +730,8 @@ pub struct CallOwnerRule {
 
 /// `[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of
 /// `importers` may import. Module patterns are whole module names or globs; `<stdlib>`,
-/// `<project>`, and `<third-party>` name groups.
+/// `<project>`, and `<third-party>` name groups, and `<private>` (in `forbidden-imports`) the
+/// private modules of another package.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ImportBoundaryRule {
