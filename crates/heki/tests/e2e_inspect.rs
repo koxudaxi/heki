@@ -114,7 +114,7 @@ fn users_project(name: &str) -> Project {
 /// `text` with the runs of spaces inside each line collapsed, the indentation kept: the text form
 /// aligns its columns.
 fn flat(text: &str) -> String {
-    let mut out: Vec<String> = (text.split('\n'))
+    let out: Vec<String> = (text.split('\n'))
         .map(|line| {
             let rest = line.trim_start();
             let indent = &line[..line.len() - rest.len()];
@@ -3558,7 +3558,12 @@ fn changes_land_on_the_object_the_call_hands_over() {
 #[test]
 fn the_text_form_is_colored_as_heki_check_colors() {
     let p = users_project("inspect_color");
-    let function = ["inspect", "--heuristic", "pkg.users.Loader.load", "--callers"];
+    let function = [
+        "inspect",
+        "--heuristic",
+        "pkg.users.Loader.load",
+        "--callers",
+    ];
     for args in [&function[..], &["inspect", "--imports", "pkg.users"]] {
         let (_, plain, _) = p.heki(args);
         let colored = [args, &["--color", "always"]].concat();
