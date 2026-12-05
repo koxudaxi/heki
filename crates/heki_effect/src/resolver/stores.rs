@@ -3299,15 +3299,16 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 }
             }
             LoadOf::Import(span) => {
-                if let Some(fqn) = self.cx.import_target(span) {
-                    let own = (self.cx.project.split_module(fqn))
-                        .is_some_and(|(m, _)| m.module_name == module);
-                    if own {
-                        // The module's own global, which its own stores type, is fixed no
-                        // longer ([`Self::handed_on`]).
-                        self.handed_on(out, load);
-                    } else {
-                        let fqn = self.cx.project.canonical(fqn);
+                // An import load is listed only with its target ([`changed_loads`]).
+                let fqn = self.cx.import_target(span);
+                let own = (fqn.and_then(|fqn| self.cx.project.split_module(fqn)))
+                    .is_some_and(|(m, _)| m.module_name == module);
+                if own {
+                    // The module's own global, which its own stores type, is fixed no
+                    // longer ([`Self::handed_on`]).
+                    self.handed_on(out, load);
+                } else {
+                    for fqn in fqn.into_iter().map(|fqn| self.cx.project.canonical(fqn)) {
                         out.foreign
                             .globals
                             .entry(fqn)
@@ -3330,14 +3331,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
         let module = self.cx.module_name();
         let project = self.cx.project;
         let in_project = |m: &str| project.module(m).is_some();
+        let project_global =
+            |fqn: &String| fqn.rsplit_once('.').is_some_and(|(m, _)| in_project(m));
         match load.of {
             LoadOf::Name(name) if !load.replaced => {
-                for fqn in self.s.imports.get(name).into_iter().flatten() {
-                    let fqn = project.canonical(fqn);
-                    if fqn.rsplit_once('.').is_some_and(|(m, _)| in_project(m)) {
-                        out.foreign.handed_on.insert(fqn);
-                    }
-                }
+                let fqns = self.s.imports.get(name).into_iter().flatten();
+                let fqns = fqns.map(|fqn| project.canonical(fqn));
+                out.foreign.handed_on.extend(fqns.filter(project_global));
             }
             LoadOf::Name(_) => {}
             LoadOf::Attr(obj, attr) => {
@@ -3351,9 +3351,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 }
             }
             LoadOf::Import(span) => {
-                if let Some(fqn) = self.cx.import_target(span) {
-                    out.foreign.handed_on.insert(self.cx.project.canonical(fqn));
-                }
+                let fqn = self
+                    .cx
+                    .import_target(span)
+                    .map(|fqn| project.canonical(fqn));
+                out.foreign.handed_on.extend(fqn.filter(project_global));
             }
         }
     }
