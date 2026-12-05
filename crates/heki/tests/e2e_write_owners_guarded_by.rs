@@ -4,7 +4,9 @@
 //! an alias of the container, a module global. Allowed: a write holding the lock, under nested
 //! locks, under a condition made on the lock, after a helper returning holding it, in a private
 //! helper every caller of which holds it, by an `allowed-writers` function, in the constructor.
-//! `EFF117` leaves the state to the contract. A lock naming nothing and a malformed one.
+//! Reported too: private helpers no call of which heki sees, and a write in a generator a helper
+//! iterates, through the call of the helper. `EFF117` leaves the state to the contract, a class attribute written
+//! through its class too. A lock naming nothing and malformed ones.
 
 mod common;
 
@@ -214,12 +216,101 @@ fn a_lock_naming_nothing_is_an_entry_that_matches_nothing() {
 
 #[test]
 fn a_lock_that_is_no_attribute_or_module_name_is_a_configuration_error() {
-    let pyproject = CONTRACTS.replace("\"pkg.state:_LOCK\"", "\"_LOCK\"");
-    let p = project("guarded_by_invalid", &pyproject);
-    let (code, stdout, stderr) = p.check(&["--select", "MUT201"]);
-    assert_eq!(code, 2, "{stdout}{stderr}");
-    assert!(
-        stderr.contains("invalid write-owners `registry` guarded-by `_LOCK`"),
-        "{stderr}"
+    for lock in ["_LOCK", "pkg.state:", ":_LOCK", "pkg.state:LOCKS.main"] {
+        let pyproject = CONTRACTS.replace("\"pkg.state:_LOCK\"", &format!("\"{lock}\""));
+        let p = project("guarded_by_invalid", &pyproject);
+        let (code, stdout, stderr) = p.check(&["--select", "MUT201"]);
+        assert_eq!(code, 2, "{lock}: {stdout}{stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "invalid write-owners `registry` guarded-by `{lock}`"
+            )),
+            "{stderr}"
+        );
+    }
+}
+
+/// A private helper heki sees no call of has no caller holding the lock for it: each such
+/// helper's write holding none is reported, the second asking for the same lock as the first.
+/// One every call of which holds the lock is allowed.
+#[test]
+fn private_helpers_with_no_call_holding_the_lock_are_reported() {
+    let p = Project::new("guarded_by_uncalled");
+    p.write("pyproject.toml", CONTRACTS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/state.py", STATE)
+        .write(
+            "pkg/cache.py",
+            "import threading\n\n\nclass Cache:\n    def __init__(self) -> None:\n\
+             \x20       self._lock = threading.Lock()\n        self._entries: dict[str, int] = {}\n\
+             \x20       self._hits = 0\n\n    def _clear_hits(self) -> None:\n        self._hits = 0\n\n\
+             \x20   def _clear_entries(self) -> None:\n        self._entries = {}\n\n    def _bump(self) -> \
+             None:\n        self._hits += 1\n\n    def hit(self) -> None:\n        with self._lock:\n\
+             \x20           self._bump()\n",
+        );
+    let diags = diagnostics(&p, &["--select", "MUT201"]);
+    assert_eq!(
+        found(&diags),
+        [
+            d("MUT201", "pkg/cache.py", 11, "Cache._clear_hits"),
+            d("MUT201", "pkg/cache.py", 14, "Cache._clear_entries"),
+            d("MUT201", "pkg/state.py", 15, "clear"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A write in a generator that a helper iterates runs in the helper's call: with no lock held
+/// at that call it is reported, in the function making the call.
+#[test]
+fn a_write_in_a_generator_a_helper_iterates_without_the_lock_is_reported() {
+    let p = Project::new("guarded_by_iterated");
+    p.write("pyproject.toml", CONTRACTS)
+        .write("pkg/__init__.py", "")
+        .write("pkg/state.py", STATE)
+        .write(
+            "pkg/cache.py",
+            "import threading\n\n\ndef consume(items):\n    for _ in items:\n        pass\n\n\n\
+             class Cache:\n    def __init__(self) -> None:\n        self._lock = threading.Lock()\n\
+             \x20       self._entries: dict[str, int] = {}\n        self._hits = 0\n\n    def \
+             _count(self):\n        self._hits += 1\n        yield 1\n\n    def count(self) -> None:\n\
+             \x20       consume(self._count())\n",
+        );
+    let diags = diagnostics(&p, &["--select", "MUT201"]);
+    assert_eq!(
+        found(&diags),
+        [
+            d("MUT201", "pkg/cache.py", 20, "Cache.count"),
+            d("MUT201", "pkg/state.py", 15, "clear"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A class attribute written through its class is a name of the class's namespace: `EFF117`
+/// leaves it to the lock contract on it, which reports the write holding no lock.
+#[test]
+fn eff117_leaves_a_class_attribute_of_a_lock_contract_to_it() {
+    let p = Project::new("guarded_by_class_attribute");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\n\n[[tool.heki.write-owners]]\nname = \"stats\"\n\
+         targets = [\"pkg.stats.Stats.count\"]\nguarded-by = \"pkg.stats:_LOCK\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/stats.py",
+        "import threading\n\n_LOCK = threading.Lock()\n\n\nclass Stats:\n    count = 0\n\n\n\
+         def work() -> None:\n    Stats.count += 1\n\n\ndef reset() -> None:\n    with _LOCK:\n\
+         \x20       Stats.count = 0\n\n\ndef start() -> None:\n    \
+         threading.Thread(target=work).start()\n    threading.Thread(target=reset).start()\n",
+    );
+    assert_eq!(
+        found(&diagnostics(&p, &["--select", "EFF117"])),
+        [d("EFF117", "pkg/stats.py", 11, "work")]
+    );
+    assert_eq!(
+        found(&diagnostics(&p, &["--select", "MUT201,EFF117"])),
+        [d("MUT201", "pkg/stats.py", 11, "work")]
     );
 }
