@@ -1405,7 +1405,8 @@ fn unmatched_attributes<'a>(
         std::slice::from_ref(entry),
         section,
         context,
-    )?;
+    );
+    let targets = targets?;
     if let Some(ClassEntry::Table(classes)) = &table.classes
         && let Some(why) =
             TableSelector::new(classes, context)?.unmatched(cx, &names.classes, Subclasses::Covered)
