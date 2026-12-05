@@ -53,8 +53,15 @@ The outputs are:
 - serializers: `json.dumps` / `json.dump` unless `sort_keys=True`, `yaml.dump` /
   `yaml.safe_dump` with `sort_keys=False`, `pprint.pprint` / `pprint.pformat` with
   `sort_dicts=False`, and `pprint.pp`.
-- the message of a raised builtin exception built from the whole value
-  (`ValueError("unknown: " + ", ".join(names))`).
+- the message of a raised exception built from the whole value: of a builtin class
+  (`ValueError("unknown: " + ", ".join(names))`), or of a project class whose bases reach a
+  builtin exception and that defines no `__str__` (`class Error(Exception)`, then
+  `raise Error(...)`), whose message shows as a builtin exception's does.
+- with `set-order-output-warnings = true` in `[tool.heki.lint]`, the text of `warnings.warn`.
+
+A flow inside one function is reported too: `out.write_text(", ".join(names))` for a set
+`names`, or a set formatted into a written message. Linters and type checkers do not follow the
+order of a set to the output it reaches.
 
 Add your own writers with `writes-in-order` in `[[tool.heki.ecosystem]]`. The report is placed
 where the ordered value meets the output: the call whose result is written, the attribute read
@@ -66,8 +73,18 @@ It does not report:
 
 - a set of other values (`set[int]` iterates in the same order in every run), or of values whose
   type heki does not know.
-- a value sorted on the way (`sorted(...)`), turned back into a set, measured (`len`), compared,
-  or only tested for membership.
+- a value sorted on the way (`sorted(...)`, or the list sorted in place: `items.sort()`,
+  `self.items.sort()`), turned back into a set, measured (`len`), compared, or only tested for
+  membership. A list sorted in place anywhere in the function counts as sorted, also where it
+  is written before the sort.
+- one element picked from the value (`items[0]`, `next(iter(items))`, `set.pop()`, or the
+  element a loop raises for) in the message of a raised exception: it names one element. A
+  pick printed or written is reported.
+- a progress line: a loop printing one line per element while it works on the element
+  (`print(f"removing {path}")`, then `path.unlink()`; a call taking the element that is not an
+  output and whose result is neither written nor only tested), for an order taken in the same
+  function and for a directory listing. A loop that only filters and prints is a listing and
+  is reported.
 - a set holding at most one element on every path to where its order is taken
   (`if len(s) > 1: return None`, then `s.pop()`, also as one operand of `or` / `and`:
   `if len(s) != 1 or not ok: return None`), or a sequence copied from it holding at most one
@@ -84,7 +101,7 @@ It does not report:
   iterating it is a take of its own. `insert`, `update`, and `setdefault` on a value heki does
   not know as a list or a mapping.
 - a writer whose sorting switch heki cannot evaluate (`json.dumps(data, sort_keys=flag)`), and
-  `logging` and `warnings.warn`.
+  `logging`, and `warnings.warn` unless `set-order-output-warnings` is set.
 - a value passed through code heki does not follow: a template engine, a call it cannot
   resolve, an attribute of an object whose class heki does not know, an attribute copied into
   another attribute (`self.b = self.a`).
@@ -95,7 +112,13 @@ It does not report:
   set), and a value stored in an attribute by a call further down than the function the caller
   hands it to.
 - a directory listing sorted (`sorted(path.glob("*.json"))`), only tested for membership,
-  reduced without order (`any`, `all`, `len`, `sum`), or written one entry per file.
+  reduced without order (`any`, `all`, `len`, `sum`), or written one entry per file, and a
+  listing of `/proc` or a path below it (procfs lists process ids in a fixed order).
+- an item of an attribute's container read at a computed key that is not a number
+  (`self.mapping[name]`), a value stored at a constant key (`self.db["names"] = names`, which
+  does not put the whole container in order), and an attribute a base-class method returns
+  (`self._kinds`) read on an object of a class that is not the storing class, one it derives
+  from, or one derived from it (a sibling class).
 - a list filtered by a set (`", ".join(n for n in names if n in wanted)`): the order is the
   list's.
 
