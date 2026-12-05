@@ -3657,13 +3657,20 @@ member by its name. With `rows`, a field is the parameter a call binds, named as
 it (by its alias when the class's field has one), whether the row passes it by keyword or by
 position. Without `rows`, the fields name the items of a tuple display in order, or the
 key then the value of a dict item. heki reads the table as it reads a constant: bound once at
-module level, and a list or dict that nothing in its module changes through any name bound to it
-(no item added, removed or replaced, the order kept). A row heki cannot read (a
+module level, and a list or dict that no code changes through any name bound to it, in its own
+module or in another (no item added, removed or replaced, the order kept), and that no other
+module binds again or deletes. Code of a test module counts only for tests, so a test that
+changes the table leaves it read. A call in the table's own module handing it to a function
+counts as a change, whatever the function does. Two changes in another module are not seen yet:
+a change in its module body of the name imported from the table's module once that body binds
+the name again (`ROWS += [...]` binds it again), and a call handing the table to a function. A
+row heki cannot read (a
 value that is no literal or name, an unpacked argument `*args` or `**kwargs`, a splat `*MORE` in
 the table, a dict item a later item of the same key replaces or one before a `**more` in the
 dict, a row of another shape) is never guessed: the entry selects the members of the other
 rows, and [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names the rows
-it left out. An edit of the table's module reloads the contracts.
+it left out. An edit of the table's module, or of a module that starts or stops changing the
+table, reloads the contracts.
 
 ## Defaults for the tables of a kind
 
@@ -4135,7 +4142,7 @@ typed with it included (see [How contracts report](https://heki.koxudaxi.dev/con
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | `""` | The contract's name in reports. |
-| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api:LIMIT`, [below](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). [Attribute tables](https://heki.koxudaxi.dev/contracts/#attribute-tables) are taken as for `write-owners`, without `key`. |
+| `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api:LIMIT`, [below](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). [Attribute tables](https://heki.koxudaxi.dev/contracts/#attribute-tables) are taken as for `write-owners`, without `key`. A table can take its classes and members from the rows of a table in the code, as a `write-owners` target does (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](https://heki.koxudaxi.dev/contracts/#members-named-by-the-rows-of-a-table)), without a `key`. |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
 | `exempt-methods` | `[]` | Methods allowed to read the targets, matched as in `write-owners`. |

@@ -6449,6 +6449,33 @@ fn aliased_cancel_scope_entries(n: usize) -> Project {
     p
 }
 
+/// A function that binds a global `n` times from its own value (`ROWS = ROWS or []`), each time
+/// followed by a change of it.
+fn global_rebound_before_changes(n: usize) -> Project {
+    let mut lines = vec![
+        "ROWS = []".to_owned(),
+        String::new(),
+        String::new(),
+        "def add(row):".to_owned(),
+        "    global ROWS".to_owned(),
+    ];
+    for _ in 0..n {
+        lines.push("    ROWS = ROWS or []".to_owned());
+        lines.push("    ROWS.append(row)".to_owned());
+    }
+    let p = Project::new(&format!("bounds_global_rebound_before_changes_{n}"));
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// Thousands of changes of a global, each after a store of the global from its own value: each
+/// store's value is walked once, and whether a store runs before a change is read from the
+/// dominator tree, not searched per change.
+#[test]
+fn a_global_rebound_from_itself_before_each_change_takes_linear_steps() {
+    check_linear(2_000, global_rebound_before_changes);
+}
+
 /// Thousands of entries of one cancel scope, each through the next of a chain of as many names:
 /// the copy root of each name is read from the function's shared table, not walked per entry.
 #[test]

@@ -6794,7 +6794,7 @@
             "type": "string"
           },
           "table": {
-            "description": "The table, by module and name (`pkg.facts.FACTS`): a module-level name bound once to a\ntuple, list, or dict display that nothing in its module changes.",
+            "description": "The table, by module and name (`pkg.facts.FACTS`): a module-level name bound once to a\ntuple, list, or dict display that no module changes in place or binds again.",
             "pattern": "^[^.]+(\\.[^.]+)+$",
             "type": "string"
           }

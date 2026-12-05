@@ -1331,7 +1331,7 @@ fn source_unmatched(read: &ReadSource<'_>, table: &AttributeTable) -> Option<Str
     let held_by = &read.source.table;
     let Some(rows) = &read.rows else {
         return Some(format!(
-            "selects nothing: the source `{name}` reads `{held_by}`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)"
+            "selects nothing: the source `{name}` reads `{held_by}`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)"
         ));
     };
     let KeptRows { kept, unreadable } = read.kept(table);

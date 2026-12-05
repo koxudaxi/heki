@@ -990,7 +990,7 @@ classes = { modules = ["@d"] }"#,
 #[schemars(deny_unknown_fields, extend("required" = ["table", "fields"]))]
 pub struct SourceTable {
     /// The table, by module and name (`pkg.facts.FACTS`): a module-level name bound once to a
-    /// tuple, list, or dict display that nothing in its module changes.
+    /// tuple, list, or dict display that no module changes in place or binds again.
     #[schemars(extend("pattern" = r"^[^.]+(\.[^.]+)+$"))]
     pub table: String,
     /// The class whose calls are the rows (`pkg.facts.Fact`), each value read by keyword or by
