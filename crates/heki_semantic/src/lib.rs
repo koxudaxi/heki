@@ -709,9 +709,12 @@ impl<'a> Analyzer<'a> {
     /// binds it once, at its top level, to a list, tuple, or set of string literals, and
     /// nothing else in the module reads, binds, or deletes it (`__lazy_modules__.append(...)`
     /// changes it). An import is listed by its full module name (`import a.b` by `a.b`, `from
-    /// a.b import c` by `a.b`); the name of a relative import is the package's, which this
-    /// model does not know. Whatever heki cannot read leaves the import's laziness open.
-    fn mark_lazy_modules(&mut self, suite: &[Stmt]) {
+    /// a.b import c` by `a.b`; a relative import by the absolute name it resolves to, which
+    /// needs the module's [`ModuleIdentity`]). The list may also be a `frozenset`, `set`,
+    /// `tuple` or `list` call on such a display, and its strings f-strings and `+` of
+    /// literals and the module's `__name__`, `__package__` and `__spec__.parent`. Whatever
+    /// heki cannot read leaves the import's laziness open.
+    fn mark_lazy_modules(&mut self, suite: &[Stmt], identity: Option<ModuleIdentity<'_>>) {
         const NAME: &str = LAZY_MODULES;
         if !self.profile.pep810_lazy_imports {
             return;
@@ -723,6 +726,26 @@ impl<'a> Analyzer<'a> {
             return;
         }
         let is_name = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == NAME);
+        let bound = |n: &str| self.scopes[0].bound_names.contains(n);
+        // A project whose root is a package names its modules without it, so no real package
+        // name is known there.
+        let known = identity.filter(|i| !i.root_is_package);
+        let package = known.map(|i| match (i.is_package, i.name.rsplit_once('.')) {
+            (true, _) => i.name.to_owned(),
+            (false, Some((parent, _))) => parent.to_owned(),
+            (false, None) => String::new(),
+        });
+        let names = LazyNames {
+            package: package.filter(|_| !bound("__package__") && !bound("__spec__")),
+            // `python -m pkg.mod` and a `__main__` module run under the name `__main__`.
+            name: (known.filter(|i| i.name.rsplit('.').next() != Some("__main__")))
+                .map(|i| i.name.to_owned())
+                .filter(|_| !bound("__name__")),
+            builtins: !self.has_star_import
+                && !["frozenset", "set", "tuple", "list"]
+                    .iter()
+                    .any(|n| bound(n)),
+        };
         // An annotated assignment binds it too (`__lazy_modules__: list[str] = [...]`); an
         // annotation without a value binds nothing.
         let assigned = suite.iter().find_map(|stmt| {
@@ -731,7 +754,7 @@ impl<'a> Analyzer<'a> {
                 Stmt::AnnAssign(a) if is_name(&a.target) => a.value.as_ref()?,
                 _ => return None,
             };
-            Some((stmt.range().end().to_u32(), string_literals(value)))
+            Some((stmt.range().end().to_u32(), string_literals(value, &names)))
         });
         // The listed names and where the list starts to apply; `None`: a list heki cannot read.
         let list = match assigned {
@@ -742,7 +765,7 @@ impl<'a> Analyzer<'a> {
             if *listing == LazyListing::Never {
                 continue;
             }
-            let Some((after, names)) = &list else {
+            let Some((after, listed_names)) = &list else {
                 imp.lazy_open = true;
                 continue;
             };
@@ -750,13 +773,30 @@ impl<'a> Analyzer<'a> {
                 continue;
             }
             let module = if imp.is_from {
-                imp.module.as_deref().unwrap_or_default()
+                imp.module.as_deref()
             } else {
-                imp.imported_name.as_str()
+                Some(imp.imported_name.as_str())
             };
-            let listed = imp.level > 0 || names.iter().any(|n| n == module);
+            let resolved = if imp.level == 0 {
+                module.map(str::to_owned)
+            } else {
+                // Relative: the resolved name, or open when it is not known (no identity, a
+                // root package, a level climbing past the top).
+                let Some(id) = known else {
+                    imp.lazy_open = true;
+                    continue;
+                };
+                let Some(m) =
+                    resolve_relative_module(id.name, id.is_package, imp.level, module, false)
+                else {
+                    imp.lazy_open = true;
+                    continue;
+                };
+                Some(m)
+            };
+            let listed = resolved.is_some_and(|m| listed_names.contains(&m));
             match listing {
-                LazyListing::Applies if imp.level == 0 => imp.is_lazy |= listed,
+                LazyListing::Applies => imp.is_lazy |= listed,
                 _ => imp.lazy_open |= listed,
             }
         }
@@ -2032,11 +2072,65 @@ pub fn analyze_module(
     source: &str,
     profile: RuntimeProfile,
 ) -> SemanticModel {
+    analyze_module_as(module, source, profile, None)
+}
+
+/// Where a module sits in its project: what relative imports and the module's own
+/// `__name__` / `__package__` resolve to.
+#[derive(Debug, Clone, Copy)]
+pub struct ModuleIdentity<'a> {
+    pub name: &'a str,
+    pub is_package: bool,
+    /// The project root is itself a package, so its modules are named without it.
+    pub root_is_package: bool,
+}
+
+/// [`analyze_module`] for a module whose place in the project is known. Without it
+/// `__lazy_modules__` leaves relative imports and `__name__` / `__package__` entries open.
+pub fn analyze_module_as(
+    module: &ParsedModule,
+    source: &str,
+    profile: RuntimeProfile,
+    identity: Option<ModuleIdentity<'_>>,
+) -> SemanticModel {
     let mut analyzer = Analyzer::new(source, profile, module.suite());
     analyzer.visit_suite(module.suite());
     analyzer.mark_overridden_imports(module.suite());
-    analyzer.mark_lazy_modules(module.suite());
+    analyzer.mark_lazy_modules(module.suite(), identity);
     analyzer.resolve_all()
+}
+
+/// Resolve the module part of `from <level dots><module> import ...` inside `current`.
+/// A package `__init__` is its own base; a plain module's base is its parent package. `None`
+/// when the level climbs past the top-level package, where Python raises `ImportError`; when
+/// `root_is_package`, the import root is that package (heki names its modules top-level), and
+/// `""` is the root package itself.
+pub fn resolve_relative_module(
+    current: &str,
+    current_is_package: bool,
+    level: u32,
+    module: Option<&str>,
+    root_is_package: bool,
+) -> Option<String> {
+    if level == 0 {
+        return module.map(str::to_owned);
+    }
+    let mut package: Vec<&str> = current.split('.').collect();
+    if !current_is_package {
+        package.pop();
+    }
+    // Each dot after the first climbs one package; at least the top-level one must remain.
+    let keep = (package.len() + 1).checked_sub(usize::try_from(level).ok()?)?;
+    if keep == 0 && !root_is_package {
+        return None;
+    }
+    package.truncate(keep);
+    let base = package.join(".");
+    Some(match module {
+        None => base,
+        Some(m) if base.is_empty() => m.to_owned(),
+        Some(m) => format!("{base}.{m}"),
+    })
 }
 
 /// The module global listing the modules whose imports are lazy (PEP 810).
@@ -2055,20 +2149,86 @@ fn string_keyed_entries(value: &Expr) -> Option<Vec<(&str, &Expr)>> {
         .collect()
 }
 
-/// The strings of a list, tuple, or set display of string literals only.
-fn string_literals(value: &Expr) -> Option<Vec<String>> {
+/// What the module's own name globals hold when it is imported, and whether the builtin
+/// constructors are the builtins, for reading a `__lazy_modules__` value.
+struct LazyNames {
+    /// `__spec__.parent` and `__package__`: `""` for a top-level module.
+    package: Option<String>,
+    /// `__name__`.
+    name: Option<String>,
+    /// `frozenset`, `set`, `tuple` and `list` are not rebound by the module.
+    builtins: bool,
+}
+
+/// The strings of a list, tuple, or set display, or of a `frozenset` / `set` / `tuple` /
+/// `list` call on one, whose elements are string expressions ([`lazy_string`]).
+fn string_literals(value: &Expr, names: &LazyNames) -> Option<Vec<String>> {
     let elts = match value {
         Expr::List(l) => &l.elts,
         Expr::Tuple(t) => &t.elts,
         Expr::Set(s) => &s.elts,
+        Expr::Call(c) if names.builtins && c.arguments.keywords.is_empty() => {
+            let Expr::Name(f) = &*c.func else {
+                return None;
+            };
+            if !matches!(f.id.as_str(), "frozenset" | "set" | "tuple" | "list") {
+                return None;
+            }
+            return match &*c.arguments.args {
+                [] => Some(Vec::new()),
+                [one] if !matches!(one, Expr::Call(_)) => string_literals(one, names),
+                _ => None,
+            };
+        }
         _ => return None,
     };
-    elts.iter()
-        .map(|e| match e {
-            Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
+    elts.iter().map(|e| lazy_string(e, names)).collect()
+}
+
+/// The value of a string expression a module can know when it is imported: literals, the
+/// module's name globals, f-strings of those, and `+` of them.
+fn lazy_string(expr: &Expr, names: &LazyNames) -> Option<String> {
+    use heki_ast::raw_ast::{FStringPartRef as FStringPart, InterpolatedStringElement};
+    match expr {
+        Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
+        Expr::Name(n) => match n.id.as_str() {
+            "__name__" => names.name.clone(),
+            "__package__" => names.package.clone(),
             _ => None,
-        })
-        .collect()
+        },
+        Expr::Attribute(a) if a.attr.as_str() == "parent" => {
+            matches!(&*a.value, Expr::Name(n) if n.id.as_str() == "__spec__")
+                .then(|| names.package.clone())?
+        }
+        Expr::BinOp(b) if b.op == ast::Operator::Add => {
+            Some(lazy_string(&b.left, names)? + &lazy_string(&b.right, names)?)
+        }
+        Expr::FString(f) => {
+            let mut out = String::new();
+            for part in &f.value {
+                match part {
+                    FStringPart::Literal(lit) => out.push_str(&lit.value),
+                    FStringPart::FString(f) => {
+                        for element in &f.elements {
+                            match element {
+                                InterpolatedStringElement::Literal(lit) => out.push_str(&lit.value),
+                                InterpolatedStringElement::Interpolation(i)
+                                    if i.conversion == ast::ConversionFlag::None
+                                        && i.format_spec.is_none()
+                                        && i.debug_text.is_none() =>
+                                {
+                                    out.push_str(&lazy_string(&i.expression, names)?);
+                                }
+                                InterpolatedStringElement::Interpolation(_) => return None,
+                            }
+                        }
+                    }
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    }
 }
 
 /// The names a module-body statement always binds when it runs (not those of its nested
@@ -2307,6 +2467,104 @@ def make(x, count):
                     && i.is_lazy == (i.bound_name == "d" && src.contains("lazy import d"))),
                 "{src}"
             );
+        }
+    }
+
+    /// `__lazy_modules__` entries that need the module's place in its project: relative
+    /// imports by their resolved name, calls on displays, f-strings of the name globals. The
+    /// tuples are `(is_lazy, lazy_open)` by bound name.
+    #[test]
+    fn lazy_modules_entries_use_the_modules_identity() {
+        let id = |name, is_package, root_is_package| ModuleIdentity {
+            name,
+            is_package,
+            root_is_package,
+        };
+        let pkg_mod = id("pkg.mod", false, false);
+        for (src, identity, expected) in [
+            (
+                "__lazy_modules__ = frozenset({\"pkg.x\", f\"{__spec__.parent}.y\"})\nfrom .x import a\nfrom .y import b\nfrom .z import c\nfrom . import d\n",
+                Some(pkg_mod),
+                vec![
+                    ("a", true, false),
+                    ("b", true, false),
+                    ("c", false, false),
+                    ("d", false, false),
+                ],
+            ),
+            (
+                "__lazy_modules__ = [\"pkg\", f\"{__package__}.y\", __name__ + \"\"]\nfrom . import a\nfrom ..x import b\nimport pkg.mod\n",
+                Some(pkg_mod),
+                vec![("a", true, false), ("b", false, true), ("pkg", true, false)],
+            ),
+            (
+                "__lazy_modules__ = set((\"pkg\",))\nfrom . import a\n",
+                Some(id("pkg", true, false)),
+                vec![("a", true, false)],
+            ),
+            (
+                "__lazy_modules__ = list([f\"{__name__}.q\"])\nimport pkg.q\nimport pkg.r\n",
+                Some(id("pkg", true, false)),
+                vec![("pkg", true, false), ("pkg", false, false)],
+            ),
+            (
+                "__lazy_modules__ = tuple()\nimport q\nfrom .x import a\n",
+                Some(id("top", false, false)),
+                vec![("q", false, false), ("a", false, true)],
+            ),
+            (
+                "__lazy_modules__ = [f\"{__spec__.parent}.x\", \"q\"]\nimport q\nimport x\n",
+                Some(id("top", false, false)),
+                vec![("q", true, false), ("x", false, false)],
+            ),
+            // Unknown placeholders, formatting, `__main__`, a package root, no identity.
+            (
+                "__lazy_modules__ = [f\"{other}.x\"]\nimport q\n",
+                Some(pkg_mod),
+                vec![("q", false, true)],
+            ),
+            (
+                "__lazy_modules__ = [f\"{__name__!r}\"]\nimport q\n",
+                Some(pkg_mod),
+                vec![("q", false, true)],
+            ),
+            (
+                "__lazy_modules__ = [f\"{__name__}\"]\nimport q\n",
+                Some(id("pkg.__main__", false, false)),
+                vec![("q", false, true)],
+            ),
+            (
+                "__lazy_modules__ = [\"x\"]\nfrom .x import a\nimport x\n",
+                Some(id("mod", false, true)),
+                vec![("a", false, true), ("x", true, false)],
+            ),
+            (
+                "__lazy_modules__ = [f\"{__package__}.x\"]\nimport q\n",
+                None,
+                vec![("q", false, true)],
+            ),
+            (
+                "frozenset = f\n__lazy_modules__ = frozenset([\"q\"])\nimport q\n",
+                Some(pkg_mod),
+                vec![("q", false, true)],
+            ),
+            (
+                "__lazy_modules__ = frozenset(x for x in [\"q\"])\nimport q\n",
+                Some(pkg_mod),
+                vec![("q", false, true)],
+            ),
+        ] {
+            let parsed = parse_module(src).unwrap();
+            let model = analyze_module_as(
+                &parsed,
+                src,
+                RuntimeProfile::from(PythonVersion::PY315),
+                identity,
+            );
+            let got: Vec<(&str, bool, bool)> = (model.imports.iter())
+                .map(|i| (i.bound_name.as_str(), i.is_lazy, i.lazy_open))
+                .collect();
+            assert_eq!(got, expected, "{src}");
         }
     }
 }

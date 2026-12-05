@@ -1057,7 +1057,13 @@ impl ProjectFile<()> {
     fn parse(self, runtime: RuntimeProfile) -> Result<ParsedFile, FileError> {
         let parsed = heki_ast::parse_module(&self.source)
             .map_err(|errs| FileError::syntax(&self.path, &self.source, &errs))?;
-        let semantic = heki_semantic::analyze_module(&parsed, &self.source, runtime);
+        let identity = heki_semantic::ModuleIdentity {
+            name: &self.module_name,
+            is_package: self.is_package,
+            root_is_package: self.root_is_package,
+        };
+        let semantic =
+            heki_semantic::analyze_module_as(&parsed, &self.source, runtime, Some(identity));
         let ir = heki_ir::build_module_ir(&parsed, &self.source, &semantic, runtime);
         Ok(self.map_analysis(|()| ParsedModule {
             semantic,

@@ -557,38 +557,7 @@ pub fn module_prefix(name: &str, mut is_module: impl FnMut(&str) -> bool) -> Opt
     }
 }
 
-/// Resolve the module part of `from <level dots><module> import ...` inside `current`.
-/// A package `__init__` is its own base; a plain module's base is its parent package. `None`
-/// when the level climbs past the top-level package, where Python raises `ImportError`; when
-/// `root_is_package`, the import root is that package (heki names its modules top-level), and
-/// `""` is the root package itself.
-pub fn resolve_relative_module(
-    current: &str,
-    current_is_package: bool,
-    level: u32,
-    module: Option<&str>,
-    root_is_package: bool,
-) -> Option<String> {
-    if level == 0 {
-        return module.map(str::to_owned);
-    }
-    let mut package: Vec<&str> = current.split('.').collect();
-    if !current_is_package {
-        package.pop();
-    }
-    // Each dot after the first climbs one package; at least the top-level one must remain.
-    let keep = (package.len() + 1).checked_sub(usize::try_from(level).ok()?)?;
-    if keep == 0 && !root_is_package {
-        return None;
-    }
-    package.truncate(keep);
-    let base = package.join(".");
-    Some(match module {
-        None => base,
-        Some(m) if base.is_empty() => m.to_owned(),
-        Some(m) => format!("{base}.{m}"),
-    })
-}
+pub use heki_semantic::resolve_relative_module;
 
 /// The module the star import `star` of the module `input` names (`from ._utils import *`).
 fn star_import_module(input: &ModuleInput<'_>, star: &StarImport) -> Option<String> {
