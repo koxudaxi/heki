@@ -1682,11 +1682,14 @@ fn changed_loads<'f>(
     };
     // A class body binds its names as attributes of the class, which any code may change
     // (`class P: from pkg.rows import ROWS`, then `P.ROWS.append(x)`): an import there binds
-    // one, and a copy binds its source to one (`R = ROWS`).
+    // one, and a copy into a name binds its source to one (`R = ROWS`). The copy a starred
+    // element is lowered to binds nothing (`[*ROWS]` is a new list).
     let class_bound: FxHashSet<VarId> = (insts(f).filter(|_| f.is_class_body))
         .filter_map(|inst| match inst.kind {
             InstKind::Import { dst, .. } => Some(dst),
-            InstKind::Copy { src, .. } => Some(src),
+            InstKind::Copy { dst, src } if f.var_name(dst).is_some_and(|n| !n.starts_with('.')) => {
+                Some(src)
+            }
             _ => None,
         })
         .collect();

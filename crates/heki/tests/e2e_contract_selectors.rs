@@ -1958,6 +1958,12 @@ fields = ["owner", "name"]
             false,
         ),
         (
+            "unpacked_into_a_list_in_a_class_body",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\n\nclass Plugin:\n    copied = [*ROWS]\n\n\nPlugin.copied.append((\"pkg.model.Node\", \"_state\"))\n",
+            true,
+        ),
+        (
             "read_in_a_class_body",
             "pkg/plugins.py",
             "from pkg.rows import ROWS\n\n\nclass Plugin:\n    count = len(ROWS)\n",
