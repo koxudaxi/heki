@@ -6469,6 +6469,39 @@ fn calls_under_many_locks_keep_a_few_each() {
     assert_eq!(reported, ["C.reset"]);
 }
 
+/// A module binding thousands of `threading.Condition`s, each made on a lock the module binds
+/// once: the lock of each condition is looked up in an index of the module's stores built once,
+/// not found by a scan of them per condition. Timed against the same module binding locks only,
+/// which a scan per condition would leave quadratically behind.
+#[test]
+fn many_module_conditions_index_the_stores_once() {
+    let n = 6_000;
+    let timed = |name: &str, made: &dyn Fn(usize) -> String| {
+        let mut source = String::from("import threading\n");
+        for i in 0..n {
+            source.push_str(&format!("_L{i} = threading.Lock()\n_C{i} = {}\n", made(i)));
+        }
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF117\"]\n",
+        )
+        .write("m.py", &source);
+        let started = std::time::Instant::now();
+        let (code, stdout, stderr) = p.check(&["--no-cache", "--select", "EFF117", "."]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        started.elapsed()
+    };
+    let locks = timed("bounds_module_locks", &|_| "threading.Lock()".to_owned());
+    let conditions = timed("bounds_module_conditions", &|i| {
+        format!("threading.Condition(_L{i})")
+    });
+    assert!(
+        conditions < locks * 3 / 2 + std::time::Duration::from_secs(1),
+        "{locks:?} {conditions:?}"
+    );
+}
+
 /// `n` attributes a thread writes holding a lock; a method taking the lock through a helper,
 /// writing them all with a call each in between and as many private helpers writing them too,
 /// then releasing it at the end; and a method writing them all with no lock.

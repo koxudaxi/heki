@@ -148,30 +148,34 @@ impl<'k> HeldLocks<'k> {
         let named = |l: &LockKey| self.conditions.lock_of(cx.decls, class.as_deref(), l);
         let facts = writer.and_then(|w| cx.index.summary(w)?.guarded.as_deref());
         let locked = facts.and_then(|g| g.locked_writes.iter().find(|w| w.span == site.span));
-        // A write of the method's own state goes through its `self`; the change a helper makes
+        // A write of the method's own state goes through its `self`; a write through another
+        // object (a typed parameter) holds the locks held there, and the change a helper makes
         // to an object it is handed holds the locks of the call handing it.
         let (through_self, held): (bool, Vec<LockKey>) = match locked {
             Some(w) => (
                 matches!(w.state, StateKey::Attr { .. }),
                 w.locks.iter().map(named).collect(),
             ),
-            None => (
-                false,
-                (writer.into_iter())
+            None => {
+                let at_write = (facts.into_iter())
+                    .flat_map(|g| &g.locked_field_writes)
+                    .filter(|w| w.span == site.span)
+                    .flat_map(|w| w.locks.iter().map(named));
+                let at_call = (writer.into_iter())
                     .flat_map(|w| self.at(w, site.span))
-                    .flat_map(|c| c.locks.iter().cloned())
-                    .collect(),
-            ),
+                    .flat_map(|c| c.locks.iter().cloned());
+                (false, at_write.chain(at_call).collect())
+            }
         };
         // The object written is the summary owner's own `self`: a lock of `self` held up the
         // chain is the object's own along calls passing `self`.
         let owner_self = site.obj_params & 1 != 0;
         let at_write = through_self || site.via_chain.is_empty() && owner_self;
-        if lock.keys(at_write).any(|w| held.contains(&w)) {
+        if (self.keys(cx, lock, class.as_deref(), at_write)).any(|w| held.contains(&w)) {
             return true;
         }
-        let wanted = lock.keys(at_write || owner_self).collect();
-        self.held_along(wanted, site.via_chain.iter().map(|h| &**h), key)
+        let wanted = self.keys(cx, lock, class.as_deref(), at_write || owner_self);
+        self.held_along(wanted.collect(), site.via_chain.iter().map(|h| &**h), key)
     }
 
     /// Whether the write of a name of a module's namespace `key` makes at `span` holds `lock`,
@@ -192,10 +196,24 @@ impl<'k> HeldLocks<'k> {
             .iter()
             .map(|l| self.conditions.lock_of(cx.decls, class.as_deref(), l));
         let held: Vec<LockKey> = held.collect();
-        if lock.keys(false).any(|w| held.contains(&w)) {
+        if (self.keys(cx, lock, class.as_deref(), false)).any(|w| held.contains(&w)) {
             return true;
         }
-        self.held_along(lock.keys(false).collect(), chain.iter(), top)
+        let wanted = self.keys(cx, lock, class.as_deref(), false);
+        self.held_along(wanted.collect(), chain.iter(), top)
+    }
+
+    /// The keys of `lock` ([`LockSpec::keys`]) in the names of a method of `class` (`None`
+    /// outside a class), each as the lock it takes, as the held locks are named: a condition
+    /// the contract names is the lock it is made on ([`Conditions::lock_of`]).
+    fn keys<'s>(
+        &'s self,
+        cx: &'s CheckContext<'k>,
+        lock: &'s LockSpec,
+        class: Option<&'s str>,
+        through_self: bool,
+    ) -> impl Iterator<Item = LockKey> + 's {
+        (lock.keys(through_self)).map(move |k| self.conditions.lock_of(cx.decls, class, &k))
     }
 
     /// Whether a call of `chain` (from `top` down, walked up from its last hop) holds a lock of

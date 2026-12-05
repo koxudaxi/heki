@@ -6,7 +6,9 @@
 //! helper every caller of which holds it, by an `allowed-writers` function, in the constructor.
 //! Reported too: private helpers no call of which heki sees, and a write in a generator a helper
 //! iterates, through the call of the helper. `EFF117` leaves the state to the contract, a class attribute written
-//! through its class too. A lock naming nothing and malformed ones.
+//! through its class too, and keeps the writes a target of one entry leaves out. A write through a
+//! typed parameter holding a module lock, and a contract naming a condition held through the lock it
+//! is made on. A lock naming nothing and malformed ones.
 
 mod common;
 
@@ -312,5 +314,150 @@ fn eff117_leaves_a_class_attribute_of_a_lock_contract_to_it() {
     assert_eq!(
         found(&diagnostics(&p, &["--select", "MUT201,EFF117"])),
         [d("MUT201", "pkg/stats.py", 11, "work")]
+    );
+}
+
+/// A one-file project `pkg/cache.py` with `source` under the contract `cache` on `targets`
+/// guarded by `lock`.
+fn cache_project(name: &str, source: &str, targets: &str, lock: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"pkg\"\n\n[[tool.heki.write-owners]]\nname = \"cache\"\ntargets = [{targets}]\nguarded-by = \"{lock}\"\n"
+        ),
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/cache.py", source);
+    p
+}
+
+const KEYED: &str = r#"import threading
+
+
+class Cache:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, int] = {}
+
+    def start(self) -> None:
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self) -> None:
+        with self._lock:
+            self._entries["a"] = 1
+            self._entries["b"] = 1
+
+    def put_a(self) -> None:
+        self._entries["a"] = 2
+
+    def put_b(self) -> None:
+        self._entries["b"] = 2
+
+    def close(self) -> None:
+        self._entries.clear()
+"#;
+
+#[test]
+fn eff117_keeps_the_writes_a_keyed_target_of_a_lock_contract_leaves_out() {
+    let p = cache_project(
+        "guarded_by_keyed",
+        KEYED,
+        r#"'pkg.cache.Cache._entries["a"]'"#,
+        "pkg.cache.Cache._lock",
+    );
+    let diags = diagnostics(&p, &["--select", "MUT201,EFF117"]);
+    assert_eq!(
+        found(&diags),
+        [
+            d("EFF117", "pkg/cache.py", 21, "Cache.put_b"),
+            d("EFF117", "pkg/cache.py", 24, "Cache.close"),
+            d("MUT201", "pkg/cache.py", 18, "Cache.put_a"),
+        ],
+        "{diags:#?}"
+    );
+}
+
+const TYPED: &str = r#"import threading
+
+_LOCK = threading.Lock()
+
+
+class Cache:
+    def __init__(self) -> None:
+        self._entries: dict[str, int] = {}
+
+
+def reset(cache: Cache) -> None:
+    with _LOCK:
+        cache._entries = {}
+
+
+def put(cache: Cache) -> None:
+    with _LOCK:
+        cache._entries["a"] = 1
+
+
+def bare(cache: Cache) -> None:
+    cache._entries = {}
+"#;
+
+#[test]
+fn a_write_through_a_typed_parameter_holding_the_module_lock_is_allowed() {
+    let p = cache_project(
+        "guarded_by_typed",
+        TYPED,
+        "\"pkg.cache.Cache._entries\"",
+        "pkg.cache:_LOCK",
+    );
+    let diags = diagnostics(&p, &["--select", "MUT201"]);
+    assert_eq!(
+        found(&diags),
+        [d("MUT201", "pkg/cache.py", 22, "bare")],
+        "{diags:#?}"
+    );
+}
+
+const CONDITION: &str = r#"import threading
+
+
+class Cache:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._entries: dict[str, int] = {}
+
+    def wait_put(self, key: str) -> None:
+        with self._cond:
+            self._entries[key] = 0
+
+    def put(self, key: str) -> None:
+        with self._lock:
+            self._entries[key] = 0
+
+    def _bump(self, key: str) -> None:
+        self._entries[key] = 1
+
+    def bump(self, key: str) -> None:
+        with self._cond:
+            self._bump(key)
+
+    def bare(self, key: str) -> None:
+        self._entries[key] = 2
+"#;
+
+#[test]
+fn a_contract_naming_a_condition_is_held_by_the_lock_it_is_made_on() {
+    let p = cache_project(
+        "guarded_by_condition",
+        CONDITION,
+        "\"pkg.cache.Cache._entries\"",
+        "pkg.cache.Cache._cond",
+    );
+    let diags = diagnostics(&p, &["--select", "MUT201"]);
+    assert_eq!(
+        found(&diags),
+        [d("MUT201", "pkg/cache.py", 26, "Cache.bare")],
+        "{diags:#?}"
     );
 }
