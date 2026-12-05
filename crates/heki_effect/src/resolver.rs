@@ -5943,12 +5943,14 @@ impl ProjectDecls {
     }
 
     /// The rows of the table `fqn` (`pkg.facts.FACTS`, [`ModuleDecls::literal_rows`]), through
-    /// re-exports, unless another module binds the name again.
+    /// re-exports, unless another module changes the table in place (`FACTS.append(row)`,
+    /// `del FACTS[0]`), stores into the name, deletes it, or binds it again
+    /// ([`Self::table_changed_elsewhere`]), for a read in the code `asker` names.
     pub fn literal_rows(&self, fqn: &str, asker: Asker) -> Option<&[LiteralRow]> {
         let fqn = self.canonical_value(fqn)?;
         let (m, rest) = self.split_module(&fqn)?;
         let rows = m.literal_rows.get(rest)?;
-        (!self.constant_rebound(&fqn, true, asker)).then_some(&**rows)
+        (!self.table_changed_elsewhere(m, &fqn, asker)).then_some(&**rows)
     }
 
     /// The texts of the items of `value` when it is a tuple of string constants.

@@ -1611,19 +1611,19 @@ unmatched-contract-entries = "warning"
         [
             "may select less than its rows name: heki cannot read 2 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 4 and row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
             "selects nothing: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape; `where` keeps none of the rows of `pkg.facts.FACTS` heki reads",
-            "selects nothing: the source `grown` reads `pkg.facts.GROWN`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            "selects nothing: the source `grown` reads `pkg.facts.GROWN`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
             "may select less than its rows name: heki cannot read 2 of the 3 rows of `pkg.facts.SPLATS` for the fields the entry reads (row 1 and row 2), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
             "selects nothing: heki cannot read 2 of the 2 rows of `pkg.facts.WITH_EXTRA` for the fields the entry reads (row 1 and row 2), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
-            "selects nothing: the source `later` reads `pkg.facts.LATER`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            "selects nothing: the source `later` reads `pkg.facts.LATER`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
             "may select less than its rows name: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
             "selects nothing: `pkg.facts.NO_MEMBER` is no string constant (its module binds no such name); `pkg.facts.MEMBER` exists",
-            "selects nothing: the source `branched` reads `pkg.facts.BRANCHED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            "selects nothing: the source `branched` reads `pkg.facts.BRANCHED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
             // A table is one only if nothing changes its rows: an item removed in the body or in a
             // function, through a local alias, or a row added through another name bound to it.
-            "selects nothing: the source `cleared` reads `pkg.facts.CLEARED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
-            "selects nothing: the source `popped` reads `pkg.facts.POPPED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
-            "selects nothing: the source `chained` reads `pkg.facts.CHAINED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
-            "selects nothing: the source `removed` reads `pkg.facts.REMOVED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            "selects nothing: the source `cleared` reads `pkg.facts.CLEARED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
+            "selects nothing: the source `popped` reads `pkg.facts.POPPED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
+            "selects nothing: the source `chained` reads `pkg.facts.CHAINED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
+            "selects nothing: the source `removed` reads `pkg.facts.REMOVED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that no module changes in place or binds again)",
             // Readable rows still select a class and a member for each member they name, and
             // each `exclude` entry removes something of one of them (the first `pairs` exclusion
             // removes all of `Field._cache`, which is no warning).
@@ -1633,6 +1633,129 @@ unmatched-contract-entries = "warning"
             "has an `exclude` entry, `pkg.model.Field._state`, that excludes nothing of this table's selection",
             "selects nothing after `exclude`",
         ],
+        "{stderr}"
+    );
+}
+
+/// A table another module changes in place (in its body through an import, in a function,
+/// through the module object, through an alias, by removing items) or binds again is no table
+/// heki reads, and `unmatched-contract-entries` names it. A test module's change runs only under
+/// the test runner, and a change of another name leaves the table read.
+#[test]
+fn a_table_another_module_changes_is_no_table_heki_reads() {
+    let contract = r#"
+[tool.heki.lint]
+unmatched-contract-entries = "warning"
+
+[[tool.heki.write-owners]]
+name = "rows"
+targets = [{ source = "rows", classes = { field = "owner" }, attributes = { field = "name" } }]
+allowed-writers = ["pkg.model:*"]
+
+[tool.heki.sources.rows]
+table = "pkg.rows.ROWS"
+fields = ["owner", "name"]
+"#;
+    let unread =
+        "selects nothing: the source `rows` reads `pkg.rows.ROWS`, which is no table heki reads";
+    let cases = [
+        (
+            "another_name",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nOTHER = [1]\nOTHER.append(2)\n",
+            true,
+        ),
+        (
+            "append_in_the_body",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\nROWS.append((\"pkg.model.Node\", \"_state\"))\n",
+            false,
+        ),
+        (
+            "remove_in_a_function",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\n\ndef drop() -> None:\n    ROWS.remove((\"pkg.model.Field\", \"_cache\"))\n",
+            false,
+        ),
+        (
+            "del_through_the_module",
+            "pkg/plugins.py",
+            "from pkg import rows\n\ndel rows.ROWS[0]\n",
+            false,
+        ),
+        (
+            "an_item_replaced_through_an_alias",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\n\ndef swap() -> None:\n    held = ROWS\n    held[0] = (\"pkg.model.Node\", \"_state\")\n",
+            false,
+        ),
+        (
+            "bound_again",
+            "pkg/plugins.py",
+            "import pkg.rows\n\npkg.rows.ROWS = []\n",
+            false,
+        ),
+        (
+            "a_test_modules_change",
+            "tests/test_rows.py",
+            "from pkg.rows import ROWS\n\n\ndef test_rows() -> None:\n    ROWS.clear()\n",
+            true,
+        ),
+    ];
+    for (case, file, code, read) in cases {
+        let p = sources_project(&format!("selectors_source_elsewhere_{case}"), contract);
+        p.write(
+            "pkg/rows.py",
+            "ROWS = [(\"pkg.model.Field\", \"_cache\")]\n",
+        )
+        .write(file, code);
+        let (_, stdout, stderr) = p.check(&[]);
+        let out = format!("{stdout}{stderr}");
+        assert_eq!(
+            out.contains("writes `pkg.model.Field._cache` (by attribute)"),
+            read,
+            "{case}: {out}"
+        );
+        assert_eq!(out.contains(unread), !read, "{case}: {out}");
+    }
+}
+
+/// A `read-owners` target reads the rows of a source as a `write-owners` target does, and a
+/// read has no key it could name.
+#[test]
+fn a_read_owners_target_takes_its_members_from_the_rows_of_a_source() {
+    let contract = |key: &str| {
+        format!(
+            r#"
+[[tool.heki.read-owners]]
+name = "facts"
+targets = [{{ source = "facts", where = {{ kind = ["FACT"] }}, classes = {{ field = "owner" }}, attributes = {{ field = "name" }}{key} }}]
+allowed-readers = ["pkg.model:*"]
+
+[tool.heki.sources.facts]
+table = "pkg.facts.FACTS"
+rows = "pkg.facts.Fact"
+fields = ["owner", "name", "kind"]
+"#
+        )
+    };
+    let p = sources_project("selectors_source_read", &contract(""));
+    p.write(
+        "pkg/peeks.py",
+        "from pkg.model import Field, Node\n\n\ndef peek(f: Field, n: Node) -> object:\n    return (f._cache, n._state, f._other)\n",
+    );
+    let lines: Vec<(String, u64)> = (reports_lines(&p, "MUT203").into_iter())
+        .map(|(file, line)| (file.rsplit('/').next().unwrap().to_owned(), line))
+        .collect();
+    assert_eq!(lines, vec![("peeks.py".to_owned(), 5)]);
+    let p = sources_project(
+        "selectors_source_read_keyed",
+        &contract(r#", key = { field = "name" }"#),
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("invalid read-owners target `{ source = \"facts\""),
         "{stderr}"
     );
 }

@@ -312,13 +312,18 @@ member by its name. With `rows`, a field is the parameter a call binds, named as
 it (by its alias when the class's field has one), whether the row passes it by keyword or by
 position. Without `rows`, the fields name the items of a tuple display in order, or the
 key then the value of a dict item. heki reads the table as it reads a constant: bound once at
-module level, and a list or dict that nothing in its module changes through any name bound to it
-(no item added, removed or replaced, the order kept). A row heki cannot read (a
+module level, and a list or dict that no code changes through any name bound to it, in its own
+module or in another (no item added, removed or replaced, the order kept), and that no other
+module binds again or deletes. Code of a test module counts only for tests, so a test that
+changes the table leaves it read. Two changes in another module are not seen yet: an in-place
+operator on the name imported from the table's module (`ROWS += [...]`) and a call handing the
+table to a function. A row heki cannot read (a
 value that is no literal or name, an unpacked argument `*args` or `**kwargs`, a splat `*MORE` in
 the table, a dict item a later item of the same key replaces or one before a `**more` in the
 dict, a row of another shape) is never guessed: the entry selects the members of the other
 rows, and [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names the rows
-it left out. An edit of the table's module reloads the contracts.
+it left out. An edit of the table's module, or of a module that starts or stops changing the
+table, reloads the contracts.
 
 ## Defaults for the tables of a kind
 

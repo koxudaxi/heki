@@ -1601,8 +1601,11 @@ fn insts(f: &IrFunction) -> impl Iterator<Item = &Inst> {
 
 /// The loads of `f` of a global or an attribute whose object `f` changes in place itself
 /// ([`heki_ir::FnIndex::changes_in_place`]: `HANDLERS[kind] = run`, `self.items.append(x)`,
-/// `self.items += more`), in the order of the function's instructions, and the changes
-/// ([`Answer::Open`] when heki cannot list them all, and every load may be changed).
+/// `self.items += more`, and `del HANDLERS[kind]` or `self.items.remove(x)`, which add
+/// nothing), in the order of the function's instructions, and the changes ([`Answer::Open`]
+/// when heki cannot list them all, and every load may be changed). The module body uses the
+/// object an import binds without loading the name (`from lib import ITEMS`, then
+/// `ITEMS.append(x)`): its store of the import into the name counts as a load of it.
 fn changed_loads<'f>(
     input: &'f ModuleInput<'_>,
     f: &'f IrFunction,
@@ -1611,6 +1614,7 @@ fn changed_loads<'f>(
         matches!(
             inst.kind,
             InstKind::SubscriptStore { .. }
+                | InstKind::SubscriptDelete { .. }
                 | InstKind::MethodCall { .. }
                 | InstKind::BinOp { in_place: true, .. }
         )
@@ -1618,15 +1622,25 @@ fn changed_loads<'f>(
     if !changes {
         return (Box::default(), Answer::Known(InPlaceChanges::default()));
     }
-    let changes = heki_ir::FnIndex::new(f, &input.ir.constants).changes_in_place();
+    let changes =
+        heki_ir::FnIndex::new(f, &input.ir.constants).changes_in_place(heki_ir::Change::Contents);
     let changed = |dst: &VarId| {
         let aliased = changes.as_ref().map(|c| c.aliased_by.contains_key(dst));
         aliased.open_means(true)
     };
+    let imports: FxHashSet<VarId> = (insts(f).filter(|_| f.is_module_body))
+        .filter_map(|inst| match inst.kind {
+            InstKind::Import { dst, .. } => Some(dst),
+            _ => None,
+        })
+        .collect();
     let loads = insts(f).filter_map(|inst| {
         let (dst, of) = match &inst.kind {
             InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name } => {
                 (*dst, LoadOf::Name(name))
+            }
+            InstKind::StoreGlobal { name, value } if imports.contains(value) => {
+                (*value, LoadOf::Name(name))
             }
             InstKind::AttrLoad { dst, obj, attr } => (*dst, LoadOf::Attr(*obj, attr)),
             _ => return None,
@@ -2966,6 +2980,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
         // A load typed by a name says nothing of the object the name holds.
         let changed_object = with_added.as_ref().or(loaded).filter(|t| t.obj().is_some());
         let module = self.cx.module_name();
+        // A change that adds nothing (`del ITEMS[k]`, `ITEMS.remove(x)`) leaves the module's own
+        // names their types (an instance's attribute keeps its type, `value` is `None`): it
+        // counts only for another module's name, whose table heki then reads no longer
+        // (`ProjectDecls::table`, `ProjectDecls::literal_rows`).
+        let adds = *added != Added::default();
         match load.of {
             LoadOf::Name(name) => {
                 if let Some(fqn) = self.decls.fixed_import(name) {
@@ -2975,7 +2994,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                         .entry(fqn)
                         .or_default()
                         .changed_by(added);
-                } else if self.decls.unknown_globals.contains(name) {
+                } else if adds && self.decls.unknown_globals.contains(name) {
                     // An annotation types the items any change adds, as it types every store.
                     let declared = self.declared_store(name, changed_object);
                     if let Some(value) = declared.as_ref().map(Some).or(value) {
@@ -2996,11 +3015,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
                         }
                         Holder::Module(m) if m == module => {
                             let target = StoreTarget::Global(attr.to_owned());
-                            let declared = self.declared_store(attr, changed_object);
+                            let declared = adds
+                                .then(|| self.declared_store(attr, changed_object))
+                                .flatten();
                             let named_only = loaded.is_none_or(|t| matches!(t, Ty::Ref(_)));
                             if let Some(value) = declared.as_ref().map(Some).or(value) {
                                 out.own.store(target, false, Some(value));
-                            } else if named_only {
+                            } else if named_only && adds {
                                 out.own.add(target, added);
                             }
                         }
@@ -4337,9 +4358,15 @@ impl ProjectDecls {
         let fqn = self.canonical_value(fqn)?;
         let (m, name) = self.split_module(&fqn)?;
         let entries = m.tables.get(name)?;
-        let touched =
-            self.global_stored_elsewhere(m, &fqn, asker) || self.rebound_elsewhere(&fqn, asker);
-        (!touched).then_some(&**entries)
+        (!self.table_changed_elsewhere(m, &fqn, asker)).then_some(&**entries)
+    }
+
+    /// Whether another project module may change what the global `fqn` (canonical) of `m`
+    /// holds: it stores into the name or changes its object in place
+    /// ([`Self::global_stored_elsewhere`]), deletes it, or binds it again
+    /// ([`Self::rebound_elsewhere`]). A display its own module fixes is then fixed no longer.
+    pub(super) fn table_changed_elsewhere(&self, m: &ModuleDecls, fqn: &str, asker: Asker) -> bool {
+        self.global_stored_elsewhere(m, fqn, asker) || self.rebound_elsewhere(fqn, asker)
     }
 
     /// Whether another project module stores into the global `fqn` of `m`, by name in any

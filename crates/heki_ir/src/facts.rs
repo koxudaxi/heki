@@ -650,7 +650,9 @@ pub struct InPlaceChanges<'a> {
     /// step (a copy of it, a phi it enters) whose object a change may change too: a change of
     /// one of those changes the variable's object.
     pub aliased_by: FxHashMap<VarId, Vec<VarId>>,
-    /// The changes, by the variable each changes the object of.
+    /// The changes that may add items, by the variable each changes the object of. A change
+    /// that adds none ([`Change::Contents`]: `del xs[k]`, `xs.remove(x)`) makes its variable
+    /// one of `aliased_by` and is listed under no variable here.
     pub by_receiver: FxHashMap<VarId, Vec<&'a Inst>>,
 }
 
@@ -662,6 +664,21 @@ pub enum Change {
     /// Any change of the items, one that removes or reorders them too: what the rows of a
     /// table ([`ModuleConstants::tables`]) must survive.
     Contents,
+}
+
+/// The operand a change that adds no item changes: the container of a deleted item
+/// (`del xs[k]`), the receiver of a method that removes or reorders items (`clear`, `pop`,
+/// `sort`).
+fn shrunk_operand(inst: &Inst) -> Option<VarId> {
+    match &inst.kind {
+        InstKind::SubscriptDelete { obj, .. } => Some(*obj),
+        InstKind::MethodCall { recv, method, .. }
+            if SHRINKING_METHODS.contains(&method.as_str()) =>
+        {
+            Some(*recv)
+        }
+        _ => None,
+    }
 }
 
 /// Methods that add at most one item to the builtin container they are called on.
@@ -1508,15 +1525,7 @@ impl<'a> FnIndex<'a> {
         if change == Change::Growth {
             return;
         }
-        match &inst.kind {
-            InstKind::SubscriptDelete { obj, .. } => out.push(*obj),
-            InstKind::MethodCall { recv, method, .. }
-                if SHRINKING_METHODS.contains(&method.as_str()) =>
-            {
-                out.push(*recv);
-            }
-            _ => {}
-        }
+        out.extend(shrunk_operand(inst));
     }
 
     /// `v` is an integer literal (an item store `xs[0] = v` keeps a list's size).
@@ -1612,9 +1621,11 @@ impl<'a> FnIndex<'a> {
     /// The changes this function itself makes in place: an item store (`xs[k] = v`), a call of
     /// a method that may add items (`append`, `update`, `setdefault`), or an in-place operator
     /// (`xs += ys`, which also binds its result again), on a variable or on an alias of it
-    /// (copies and phis). What code the object is handed to or returned to does is not
-    /// followed. `Open` past the budget: any change may change any variable.
-    pub fn changes_in_place(&self) -> Answer<InPlaceChanges<'a>> {
+    /// (copies and phis). For [`Change::Contents`] a change that adds no item changes its
+    /// variable too (`del xs[k]`, `xs.remove(x)`, [`InPlaceChanges::by_receiver`]). What code
+    /// the object is handed to or returned to does is not followed. `Open` past the budget: any
+    /// change may change any variable.
+    pub fn changes_in_place(&self, change: Change) -> Answer<InPlaceChanges<'a>> {
         let mut by_receiver: FxHashMap<VarId, Vec<&'a Inst>> = FxHashMap::default();
         for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
             let recv = match &inst.kind {
@@ -1629,12 +1640,18 @@ impl<'a> FnIndex<'a> {
             };
             by_receiver.entry(recv).or_default().push(inst);
         }
+        let shrunk: Vec<VarId> = match change {
+            Change::Growth => Vec::new(),
+            Change::Contents => (self.f.blocks.iter().flat_map(|b| &b.insts))
+                .filter_map(shrunk_operand)
+                .collect(),
+        };
         let budget = Budget::of_function("heki_ir::facts::FnIndex::changes_in_place", self.f);
         let mut aliased_by: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
         let mut sources = Vec::new();
         let walked = reach(
             &budget,
-            by_receiver.keys().copied(),
+            by_receiver.keys().copied().chain(shrunk),
             |v, out| self.alias_sources_of(v, out),
             |v| {
                 aliased_by.entry(v).or_default();

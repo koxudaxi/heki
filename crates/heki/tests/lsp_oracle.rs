@@ -4731,13 +4731,14 @@ fn steps_constant_keys() -> Vec<Step> {
 }
 
 /// A target read from the rows of a source follows the source's table: an edit of the table's
-/// module changing a row moves the target, and one binding the table twice makes the entry
-/// select nothing.
+/// module changing a row moves the target, a store of another file into the table makes the
+/// entry select nothing until it goes away, and so does binding the table twice.
 fn steps_table_sources() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"ts-rows\"\ntargets = [{{ source = \"ts\", classes = {{ field = \"owner\" }}, attributes = {{ field = \"name\" }} }}]\nallowed-writers = [\"pkg.ts_model:*\"]\n\n[tool.heki.sources.ts]\ntable = \"pkg.ts_facts.TS_FACTS\"\nfields = [\"owner\", \"name\"]\n"
     );
-    let facts = |name: &str| format!("TS_FACTS = ((\"pkg.ts_model.TsField\", \"{name}\"),)\n");
+    let facts = |name: &str| format!("TS_FACTS = [(\"pkg.ts_model.TsField\", \"{name}\")]\n");
+    let plugin = |change: &str| format!("from pkg.ts_facts import TS_FACTS\n\n{change}");
     vec![
         Step::new(
             "the table names another member",
@@ -4759,6 +4760,19 @@ fn steps_table_sources() -> Vec<Step> {
         )
         .present(&[("pkg/ts_poke.py", "MUT201")]),
         Step::new(
+            "another file changes the table in place",
+            vec![Action::Create(
+                "pkg/ts_plugins.py",
+                plugin("TS_FACTS.append((\"pkg.ts_model.TsField\", \"_more\"))\n"),
+            )],
+        )
+        .absent(&[("pkg/ts_poke.py", "MUT201")]),
+        Step::new(
+            "the other file stops changing it",
+            vec![save("pkg/ts_plugins.py", &plugin("print(len(TS_FACTS))\n"))],
+        )
+        .present(&[("pkg/ts_poke.py", "MUT201")]),
+        Step::new(
             "the table is bound twice",
             vec![save(
                 "pkg/ts_facts.py",
@@ -4770,6 +4784,7 @@ fn steps_table_sources() -> Vec<Step> {
             "the files and the contract are removed",
             vec![
                 Action::Delete("pkg/ts_poke.py"),
+                Action::Delete("pkg/ts_plugins.py"),
                 Action::Delete("pkg/ts_model.py"),
                 Action::Delete("pkg/ts_facts.py"),
                 Action::Configure(CONFIG.to_owned()),
