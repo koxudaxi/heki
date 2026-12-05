@@ -3661,8 +3661,9 @@ the value of a dict item, or the member of a set display: a dict's keys and a se
 both the first field (`fields = ["key"]` reads the keys of a dict). heki reads the table as it
 reads a constant: bound once at module level to a display, or to `frozenset({...})` of a set
 display or `types.MappingProxyType({...})` of a dict display (the builtin and the import as
-Python resolves them), and a list, set or dict display that no code changes through any name
-bound to it, in its own
+Python resolves them, the proxy also read from the module `types`), and a list, set or dict
+display, or the dict a mapping proxy shows, that no code changes through any name bound to it,
+in its own
 module or in another (no item added, removed or replaced, the order kept), and that no other
 module binds again or deletes. Code of a test module counts only for tests, so a test that
 changes the table leaves it read. A call in the table's own module handing it to a function

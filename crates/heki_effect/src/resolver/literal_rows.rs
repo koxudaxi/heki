@@ -129,10 +129,10 @@ pub(super) fn literal_rows(
             continue;
         }
         // `tables` holds only names bound to a tuple, list, set or dict display, or to a call of
-        // `frozenset` or `types.MappingProxyType` around one, its one argument
+        // `frozenset` or `types.MappingProxyType` (also on the module) around one, its one argument
         // ([`heki_ir::ModuleConstants::tables`]): the items of a dict, the elements of the others.
         let display = match shape.inst(shape.copy_root(*value)).map(|i| &i.kind) {
-            Some(InstKind::Call { args, .. }) => args[0],
+            Some(InstKind::Call { args, .. } | InstKind::MethodCall { args, .. }) => args[0],
             _ => *value,
         };
         let root = shape.inst(shape.copy_root(display)).map(|i| &i.kind);

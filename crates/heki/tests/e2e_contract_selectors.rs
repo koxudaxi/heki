@@ -1827,6 +1827,12 @@ GROWN = {"rename"}
 GROWN.add("reset")
 COPIED = dict({"rename": 1})
 LISTED = frozenset(["rename"])
+
+import types
+
+VIEWED = types.MappingProxyType({"rename": 1})
+SHOWN = MappingProxyType(backing := {"rename": 1})
+backing.clear()
 "#;
 
 /// [`sources_project`] with `pkg.store`, whose `Store` methods write `name` and whose tables
@@ -1864,6 +1870,14 @@ fields = ["key"]
 [tool.heki.sources.listed]
 table = "pkg.store.LISTED"
 fields = ["member"]
+
+[tool.heki.sources.viewed]
+table = "pkg.store.VIEWED"
+fields = ["key"]
+
+[tool.heki.sources.shown]
+table = "pkg.store.SHOWN"
+fields = ["key"]
 
 [tool.heki.lint]
 unmatched-contract-entries = "warning"
@@ -1930,13 +1944,15 @@ fn allowed_writers_marked_by_takes_the_keys_and_members_a_source_reads() {
     );
 }
 
-/// A set the module changes, and a call of another name or around another display, are no
-/// tables heki reads; a row naming a method no class it names has is named too.
+/// A set the module changes, a call of another name or around another display, and a mapping
+/// proxy of a dict the module changes through another name are no tables heki reads; a row
+/// naming a method no class it names has is named too. A mapping proxy called on the module
+/// `types` is read.
 #[test]
 fn a_method_source_heki_cannot_read_is_named_unmatched() {
     let p = store_sources_project(
         "selectors_source_writers_unmatched",
-        r#"allowed-writers = [{ source = "grown", methods = { field = "member" } }, { source = "copied", methods = { field = "key" } }, { source = "listed", methods = { field = "member" } }, { source = "writers", classes = { field = "owner" }, methods = { field = "name" } }, { source = "quiet", classes = "pkg.model.Field", methods = { field = "member" } }]"#,
+        r#"allowed-writers = [{ source = "grown", methods = { field = "member" } }, { source = "copied", methods = { field = "key" } }, { source = "listed", methods = { field = "member" } }, { source = "shown", methods = { field = "key" } }, { source = "writers", classes = { field = "owner" }, methods = { field = "name" } }, { source = "quiet", classes = "pkg.model.Field", methods = { field = "member" } }, { source = "viewed", classes = "pkg.store.Store", methods = { field = "key" } }]"#,
     );
     let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
     let no_table = |name: &str, table: &str| {
@@ -1950,6 +1966,7 @@ fn a_method_source_heki_cannot_read_is_named_unmatched() {
             no_table("grown", "GROWN"),
             no_table("copied", "COPIED"),
             no_table("listed", "LISTED"),
+            no_table("shown", "SHOWN"),
             "selects no function for the rows naming `gone`".to_owned(),
             "selects no function: `classes` names none".to_owned(),
         ],
