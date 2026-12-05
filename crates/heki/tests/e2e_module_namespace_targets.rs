@@ -515,6 +515,76 @@ unresolved = "report"
     );
 }
 
+/// An effect boundary allowing a module's every name (`pkg.api:*`) allows a bulk change of that
+/// module's namespace and a `setattr` with a computed name, and the allowance counts as used,
+/// as `Box.*` allows a computed name of a `Box`. One naming a single name (`pkg.other:LIMIT`)
+/// leaves a computed name of the module judged, as a `Class.attr` allowance leaves one of the
+/// class, and so does an object of unknown class, which may be a module no allowance covers.
+#[test]
+fn boundary_namespace_allowance_allows_bulk_namespace_writes() {
+    let p = api_project(
+        "namespace_bulk_boundary_allowed",
+        r#"[tool.heki.lint]
+select = ["EFF201"]
+
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["tests.test_f:*"]
+write-universe = ["pkg.api:*", "pkg.other:*", "pkg.box.Box.*"]
+allow-writes = ["pkg.api:*", "pkg.other:LIMIT", "pkg.box.Box.*"]
+unresolved = "report"
+unused-allowances = "warning"
+"#,
+    );
+    p.write("pkg/other.py", "LIMIT = 1\n")
+        .write("pkg/box.py", "class Box:\n    pass\n")
+        .write(
+            "tests/test_f.py",
+            r#"from pkg import api, other
+from pkg.box import Box
+
+
+def test_wipe():
+    vars(api).clear()
+
+
+def test_set(name):
+    setattr(api, name, 1)
+
+
+def test_other():
+    vars(other).clear()
+
+
+def test_box(box: Box, name):
+    setattr(box, name, 1)
+
+
+def test_unknown(obj, name):
+    setattr(obj, name, 1)
+"#,
+        );
+    let (diags, warnings) = found(&p);
+    let dict_item = "as a `__dict__` item";
+    assert_eq!(
+        diags,
+        vec![
+            at(6, "EFF201", "test_wipe", "clear", "`clear`"),
+            at(14, "EFF201", "test_other", "clear", "`clear`"),
+            at(14, "EFF201", "test_other", "pkg.other", dict_item),
+            at(22, "EFF201", "test_unknown", "setattr", "with `setattr`"),
+        ]
+    );
+    let unused: Vec<&str> = (warnings.lines())
+        .filter(|l| l.contains("allowed no access"))
+        .collect();
+    assert_eq!(unused.len(), 1, "{warnings}");
+    assert!(
+        unused[0].contains("`allow-writes` entry `pkg.other:LIMIT`"),
+        "{warnings}"
+    );
+}
+
 /// `delattr` with a constant name deletes the attribute, as `del obj.attr` does, for a class
 /// target too.
 #[test]
