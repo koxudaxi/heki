@@ -4095,7 +4095,9 @@ store of it (`Node.LIMIT = 4`). A target that names it is judged as any other ta
 
 A property is no attribute either. A change in place of what a property returns is a write of
 the attribute its getter returns (`self.kids.append(n)` where `kids` returns `self.children`
-writes `children`), also when a helper that never sees the class makes it. When heki cannot
+writes `children`, and the report names `children`), also when a helper that never sees the
+class makes it. The getters are those the writing code may run: a subclass in a test module
+that overrides the property changes nothing for production code. When heki cannot
 tell what the getter returns (`return self.data["options"]`, an abstract getter, a generator
 property whose objects a helper changes in a loop), the change is a write it cannot tie to an
 attribute, which no table reports as a write of the property. Assigning a property with a

@@ -309,6 +309,53 @@ fn an_inventory_charges_a_write_to_the_attribute_it_changes() {
     );
 }
 
+const HANDED_OUT: &str = r#"from __future__ import annotations
+
+
+class Node:
+    def __init__(self) -> None:
+        self.children: list[Node] = []
+
+    @property
+    def kids(self) -> list[Node]:
+        return self.children
+
+
+def grow_kids(model) -> None:
+    model.kids.append(Node())
+
+
+def via_kids(node: Node) -> None:
+    grow_kids(node)
+"#;
+
+const TEST_OVERRIDE: &str = r#"from pkg.model import Node
+
+
+class FakeNode(Node):
+    @property
+    def kids(self) -> list[Node]:
+        return []
+"#;
+
+#[test]
+fn a_write_through_a_property_is_named_as_the_attribute_it_is_charged_to() {
+    // The report names the attribute the getter hands out (`Node.children`), also under a
+    // wildcard target, never the property the code reads (`Node.kids`). A subclass in a test
+    // module overriding the property runs only under the test runner: the production write is
+    // still charged to `Node.children`.
+    let p = Project::new("selectors_property_charged_name");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Node.*\"]\nallowed-writers = [\"pkg.model:Node.*\"]\nunresolved = \"ignore\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", HANDED_OUT)
+    .write("tests/__init__.py", "")
+    .write("tests/test_model.py", TEST_OVERRIDE);
+    assert_eq!(declared(&p), ["pkg/model.py:pkg.model.Node.children"]);
+}
+
 #[test]
 fn groups_hold_tables_and_expand_inside_modules_and_exclude() {
     let p = universe_project(

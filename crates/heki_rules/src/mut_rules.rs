@@ -1571,18 +1571,38 @@ impl FamilyMembers<'_> {
 /// once, under its most specific target. A copy of a callee's write with the key a call passes
 /// ([`TypedFieldWriteSite::passed`]) hits item targets only: the callee's own site is the write
 /// of the attribute.
-pub(crate) fn write_hits<'t>(
+///
+/// The write is judged as the ownership attribution charges it ([`attributed`]) in the code of
+/// `function`, whose summary holds `site`: the site charged comes back with the hits, so a report
+/// names what was written.
+pub(crate) fn write_hits<'s, 't>(
     decls: &ProjectDecls,
+    function: &FuncKey,
+    targets: &'t [ContractTarget],
+    site: &'s TypedFieldWriteSite,
+) -> (
+    Cow<'s, TypedFieldWriteSite>,
+    Vec<(usize, &'t ContractTarget)>,
+) {
+    match attributed(decls, function, site) {
+        Some(site) => {
+            let hits = target_hits(targets, &site);
+            (site, hits)
+        }
+        None => (Cow::Borrowed(site), Vec::new()),
+    }
+}
+
+/// The targets a write the ownership attribution already charged ([`attributed`]) hits
+/// ([`write_hits`]).
+fn target_hits<'t>(
     targets: &'t [ContractTarget],
     site: &TypedFieldWriteSite,
 ) -> Vec<(usize, &'t ContractTarget)> {
-    let Some(site) = attributed(decls, site) else {
-        return Vec::new();
-    };
     let hits: Vec<(usize, &ContractTarget)> = targets
         .iter()
         .enumerate()
-        .filter(|(_, t)| t.matches_write(&site) && (t.key.is_some() || !site.passed))
+        .filter(|(_, t)| t.matches_write(site) && (t.key.is_some() || !site.passed))
         .collect();
     if hits.iter().any(|(_, t)| t.key.is_some()) {
         hits.into_iter().filter(|(_, t)| t.key.is_some()).collect()
@@ -1601,13 +1621,19 @@ pub(crate) fn write_hits<'t>(
 /// ([`ProjectDecls::property_hands_out`]) is the one written, or none. The site itself stays for
 /// every other rule (`MUT120` judges the property). Rebinding a property runs its setter, whose
 /// own writes are recorded where it runs, and a helper's write on a property with a setter may
-/// be such a rebinding: both stay the property's.
+/// be such a rebinding: both stay the property's. The getters are those the code of `function`
+/// may run ([`kept_values::asker_of`]): a test subclass overriding the property changes no
+/// production write.
 pub(crate) fn attributed<'s>(
     decls: &ProjectDecls,
+    function: &FuncKey,
     site: &'s TypedFieldWriteSite,
 ) -> Option<Cow<'s, TypedFieldWriteSite>> {
     let read = (!site.kind.rebinds())
-        .then(|| decls.property_hands_out(&site.class_qualname, &site.attr, Asker::Tests))
+        .then(|| {
+            let asker = kept_values::asker_of(decls, function);
+            decls.property_hands_out(&site.class_qualname, &site.attr, asker)
+        })
         .flatten();
     let Some((getter, handed)) = read else {
         return Some(Cow::Borrowed(site));
@@ -4098,16 +4124,29 @@ impl OwnerRule {
     /// targets covering the class, or once when the class is in the universe: an attribute of a
     /// universe class is new to it ([`Written::New`]). Each comes with the index of a target whose
     /// family it is. The items of an instance are no member, and a copy of a callee's item write
-    /// with the key a call passes is the callee's write of the attribute.
-    fn written<'s>(
+    /// with the key a call passes is the callee's write of the attribute. The write is judged
+    /// as the ownership attribution charges it in the code of `function` ([`write_hits`]), and
+    /// the site charged comes back for the report to name.
+    fn written<'s, 'w>(
+        &'s self,
+        function: &FuncKey,
+        site: &'w TypedFieldWriteSite,
+        named: &NamedMembers<'_>,
+    ) -> (Cow<'w, TypedFieldWriteSite>, Vec<(usize, Written<'s>)>) {
+        let Some(site) = attributed(named.decls, function, site) else {
+            return (Cow::Borrowed(site), Vec::new());
+        };
+        let written = self.written_of(&site, named);
+        (site, written)
+    }
+
+    /// [`Self::written`] of a site the ownership attribution already charged.
+    fn written_of<'s>(
         &'s self,
         site: &TypedFieldWriteSite,
         named: &NamedMembers<'_>,
     ) -> Vec<(usize, Written<'s>)> {
-        let Some(site) = attributed(named.decls, site) else {
-            return Vec::new();
-        };
-        let hits = write_hits(named.decls, &self.targets, &site);
+        let hits = target_hits(&self.targets, site);
         if !hits.is_empty()
             || site.attr == ITEMS_ATTR
             || site.passed
@@ -4740,8 +4779,9 @@ fn write_examples<'a>(
                 {
                     continue;
                 }
-                for (ti, t) in write_hits(cx.decls, &rule.targets, site) {
-                    let named = format!("`{}`", written_member(t, site));
+                let (charged, hits) = write_hits(cx.decls, key, &rule.targets, site);
+                for (ti, t) in hits {
+                    let named = format!("`{}`", written_member(t, &charged));
                     let name = Named {
                         target: &t.text,
                         named: &named,
@@ -4827,7 +4867,9 @@ pub(crate) fn mut201(
                     let (judged, obj_params) =
                         rule.allowance
                             .judged_access(cx.decls, owner, site.obj_params);
-                    for (ti, written) in rule.written(site, &named_members) {
+                    // The write as the attribution charges it: what the report names.
+                    let (charged, written) = rule.written(key, site, &named_members);
+                    for (ti, written) in written {
                         // What the contract allows is a write of its targets, never of an
                         // attribute new to a class of its universe.
                         let allowed = !matches!(written, Written::New);
@@ -4944,16 +4986,16 @@ pub(crate) fn mut201(
                             .via_chain
                             .last()
                             .map_or_else(|| key.fqn(), |h| h.callee.clone());
-                        let member = format!("{}.{}", site.class_qualname, site.attr);
+                        let member = format!("{}.{}", charged.class_qualname, charged.attr);
                         // The report's target: the configured one, or the unlisted member as a
                         // target naming it would (`Class.key`).
                         let (text, named, unlisted) = match written {
-                            Written::Target(t) => (t.text.clone(), written_member(t, site), ""),
+                            Written::Target(t) => (t.text.clone(), written_member(t, &charged), ""),
                             Written::Unlisted(_) | Written::New => {
-                                let class = &site.class_qualname;
+                                let class = &charged.class_qualname;
                                 let qualname = cx.decls.class_qualname(class).unwrap_or(class);
-                                let text = format!("{qualname}.{}", site.attr);
-                                (text, member, unlisted_member(site.kind))
+                                let text = format!("{qualname}.{}", charged.attr);
+                                (text, member, unlisted_member(charged.kind))
                             }
                         };
                         let quoted = format!("`{named}`");
