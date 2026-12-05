@@ -316,8 +316,10 @@ impl<'k> HeldLocks<'k> {
     /// passes the caller's `self` and every such return passes the callee's own. Any other
     /// call there holds the same locks and passes no `self`. The generators one helper call
     /// iterates (`drain(self._count(), peer._count())`) each give a call at the helper call's
-    /// span that the hop names alike: the hop holds the locks held at each of them, and binds
-    /// the caller's `self` only when each of them does.
+    /// span that the hop names alike: calls disagreeing leave the hop ambiguous, which claims
+    /// no missing lock. The hop holds the locks held at any of them, and binds the caller's
+    /// `self` when one of them does. A write through another object (`peer`) asks for no lock
+    /// of `self` (`obj_params`), so it is judged without the binding.
     fn call_of(&self, caller: &FuncKey, hop: &CallHop) -> Option<(Vec<LockKey>, bool)> {
         let calls: Vec<&HeldCall<'k>> = self.at(caller, hop.span).collect();
         let binding = |call: &HeldCall<'k>, returned: bool| {
@@ -338,9 +340,11 @@ impl<'k> HeldLocks<'k> {
                 |found: Option<(Vec<LockKey>, bool)>, (call, passes)| {
                     Some(match found {
                         None => (call.locks.to_vec(), passes),
-                        Some((mut locks, all)) => {
-                            locks.retain(|l| call.locks.contains(l));
-                            (locks, all && passes)
+                        Some((mut locks, any)) => {
+                            let more = call.locks.iter().filter(|l| !locks.contains(l));
+                            let more: Vec<LockKey> = more.cloned().collect();
+                            locks.extend(more);
+                            (locks, any || passes)
                         }
                     })
                 },

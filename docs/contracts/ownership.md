@@ -96,8 +96,9 @@ guarded-by = "pkg.state:_LOCK"
   (`drain(self._made())` or `for _ in self._made():` inside the `with`). A lock of `self` covers it
   only when the generator is made on the caller's `self`: through a plain function, when the
   returned call passes the function's own `self` and the function is called on the caller's.
-  Several generators one call iterates (`drain(self._count(), peer._count())`) hold a lock of
-  `self` only when each is made on the caller's `self`.
+  Of several generators one call iterates (`drain(self._count(), peer._count())`), the write
+  of the one made on the caller's `self` holds the lock of `self`; the write of the one made
+  on `peer` holds no lock of `peer` and is reported.
 - With `guarded-by`, `allowed-writers` names the functions that may write without the lock. An
   empty list allows every function holding it, so such a table does not report every writer as a
   plain `write-owners` table does. The class's own initialization (`__init__` through `self`)
