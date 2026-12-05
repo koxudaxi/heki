@@ -7702,8 +7702,9 @@ pub struct AttrHookNote {
     pub start: u32,
     /// `__setattr__` or `__delattr__`.
     pub name: String,
-    /// The project classes it binds the hook on, with their subclasses; empty when the receiver
-    /// may be any class object.
+    /// The project classes it binds the hook on, with their subclasses: those of its receiver,
+    /// or those a class decorator or a call hands the parameter it stores through. Empty when
+    /// none is known (the receiver may be any class object).
     pub classes: Vec<String>,
     /// The classes with a `@cached_property` that inherit the hook: `MUT101` and `MUT111` drop
     /// the writes of their attributes.
@@ -7742,16 +7743,19 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
     cached.dedup();
     let mros: Vec<(&String, Vec<String>)> = cached.iter().map(|c| (c, decls.mro_of(c))).collect();
     (sites.into_iter())
-        .map(|(path, in_tests, site)| AttrHookNote {
-            path: path.to_path_buf(),
-            start: site.start,
-            name: site.name.clone(),
-            classes: site.classes.clone(),
-            dropped_for: (mros.iter())
-                .filter(|(_, mro)| mro.iter().any(|c| site.classes.contains(c)))
-                .map(|(c, _)| (*c).clone())
-                .collect(),
-            in_tests,
+        .map(|(path, in_tests, site)| {
+            let classes = decls.hook_site_classes(site);
+            AttrHookNote {
+                path: path.to_path_buf(),
+                start: site.start,
+                name: site.name.clone(),
+                dropped_for: (mros.iter())
+                    .filter(|(_, mro)| mro.iter().any(|c| classes.contains(c)))
+                    .map(|(c, _)| (*c).clone())
+                    .collect(),
+                classes,
+                in_tests,
+            }
         })
         .collect()
 }

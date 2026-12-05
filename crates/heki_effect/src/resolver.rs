@@ -760,6 +760,11 @@ pub struct StoresElsewhere {
     /// lists. The decisions read [`Self::on_classes`] and the stores filed under the classes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hook_sites: Vec<HookSite>,
+    /// The project classes, by fqn, its calls hand as class objects to a parameter of a project
+    /// function, with the function's fqn and the parameter's position: a hook the function
+    /// stores through that parameter ([`HookSite::through_param`]) binds on those classes.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handed_classes: BTreeSet<(String, u8, String)>,
 }
 
 /// The names of the special methods a store on an instance runs
@@ -777,6 +782,11 @@ pub struct HookSite {
     /// empty when it may be any class (a parameter).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<String>,
+    /// The function, by fqn, and the position of its own parameter the receiver is, when
+    /// `classes` is empty: the classes a class decorator naming the function or a call of it
+    /// hands to that parameter take the hook ([`StoresElsewhere::handed_classes`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through_param: Option<(String, u8)>,
 }
 
 /// A name a store binds ([`StoresElsewhere::on_classes`]), as far as heki reads it.
@@ -7026,6 +7036,7 @@ impl ProjectDecls {
                         || names
                             .iter()
                             .any(|n| decl.members.contains(*n) || self.bound_on_class(c, n, asker))
+                        || self.hooked_class(c, asker)
                 })
             });
         if on_class {

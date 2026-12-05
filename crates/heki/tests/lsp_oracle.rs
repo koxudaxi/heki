@@ -10910,6 +10910,27 @@ fn steps_property_getters() -> Vec<Step> {
         )
         .present(&[("pkg/shapes.py", "MUT101")]),
         Step::new(
+            "another module hands the class to a function storing `__setattr__` through its parameter",
+            vec![save(
+                "pkg/shape_hooks.py",
+                "from pkg.shapes import Box\n\n\ndef hook(target):\n    target.__setattr__ = object.__setattr__\n\n\nhook(Box)\n",
+            )],
+        )
+        .absent(&[("pkg/shapes.py", "MUT101")]),
+        Step::new(
+            "it stops handing the class over",
+            vec![save(
+                "pkg/shape_hooks.py",
+                "def hook(target):\n    target.__setattr__ = object.__setattr__\n",
+            )],
+        )
+        .present(&[("pkg/shapes.py", "MUT101")]),
+        Step::new(
+            "the hook module goes away",
+            vec![Action::Delete("pkg/shape_hooks.py")],
+        )
+        .present(&[("pkg/shapes.py", "MUT101")]),
+        Step::new(
             "the cached property stops reading it",
             vec![save("pkg/shapes.py", SHAPES)],
         )

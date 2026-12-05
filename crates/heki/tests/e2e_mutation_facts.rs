@@ -2099,7 +2099,7 @@ def test_install() -> None:
     );
     assert!(
         stderr.contains(
-            "note: MUT101 report no write of the attributes of `parser.Hooked`: `__setattr__` is bound on `parser.Hooked` after its body at parser.py:33:1\n"
+            "note: MUT101 reports no write of the attributes of `parser.Hooked`: `__setattr__` is bound on `parser.Hooked` after its body at parser.py:31:1\n"
         ),
         "{stderr}"
     );
@@ -2107,16 +2107,80 @@ def test_install() -> None:
         stderr.contains("`__setattr__` is bound on `parser.Parser` after its body at tests/test_hooks.py:5:5 (a test module: for the writes of test modules)"),
         "{stderr}"
     );
-    assert!(!stderr.contains("hooks.py"), "{stderr}");
+    assert!(!stderr.contains(" at hooks.py"), "{stderr}");
     let (code, stdout, stderr) = p.heki(&["assumptions", "."]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     for line in [
         "hooks.py:6:5 [install] attribute hook: `__setattr__` bound through a value that may be any class object",
         "hooks.py:10:5 [install_unrelated] attribute hook: `__setattr__` bound on `hooks.Unrelated` after its body",
-        "parser.py:33:1 [<module>] attribute hook: `__setattr__` bound on `parser.Hooked` after its body",
+        "parser.py:31:1 [<module>] attribute hook: `__setattr__` bound on `parser.Hooked` after its body",
         "tests/test_hooks.py:5:5 [test_install] attribute hook: `__setattr__` bound on `parser.Parser` after its body, for the code of test modules",
     ] {
         assert!(stdout.contains(line), "{line}\n{stdout}");
     }
     assert!(stderr.contains("4 attribute hook(s)"), "{stderr}");
+    // A hook stored through a parameter binds on the classes a class decorator naming the
+    // function, or a call of it, hands that parameter: their writes are dropped, while the
+    // stores through `install`, which nothing hands a class, keep `Parser`'s reports.
+    p.write(
+        "registry.py",
+        r#"from functools import cached_property
+
+
+def register(cls):
+    cls.__setattr__ = object.__setattr__
+    return cls
+
+
+def hook(target, *, name=None):
+    target.__delattr__ = object.__delattr__
+
+
+@register
+class Decorated:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+
+class Handed:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+
+class Named(Handed):
+    pass
+
+
+hook(Handed)
+hook(target=Named, name="named")
+"#,
+    );
+    assert_eq!(
+        reports(&p, "MUT101"),
+        vec![
+            at("parser.py", 13, "Parser.load"),
+            at("parser.py", 16, "Parser.reset")
+        ]
+    );
+    let (_, _, stderr) = p.check(&["--select", "MUT101,MUT111"]);
+    for note in [
+        "note: MUT101 and MUT111 report no write of the attributes of `registry.Decorated`: `__setattr__` is bound on `registry.Decorated` after its body at registry.py:5:5\n",
+        "note: MUT101 and MUT111 report no write of the attributes of `registry.Handed`: `__delattr__` is bound on `registry.Handed`, `registry.Named` after its body at registry.py:10:5\n",
+    ] {
+        assert!(stderr.contains(note), "{note}\n{stderr}");
+    }
 }

@@ -2400,6 +2400,78 @@ pub(crate) fn format_of(f: OutputFormat, fail_on: Severity) -> heki_diagnostics:
     }
 }
 
+/// One place an attribute hook is bound after a class body ([`heki_rules::attr_hook_notes`]), as
+/// `heki check` and `heki assumptions` name it.
+pub(crate) struct HookPlace {
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+    pub qualname: String,
+    pub note: heki_rules::AttrHookNote,
+}
+
+/// The places of [`heki_rules::attr_hook_notes`] in the files of `indexed`.
+pub(crate) fn hook_places(indexed: &Indexed) -> Vec<HookPlace> {
+    let notes = heki_rules::attr_hook_notes(&indexed.index);
+    let files = &indexed.project.files;
+    (notes.into_iter())
+        .filter_map(|note| {
+            let file = files.iter().find(|f| f.path == note.path)?;
+            let lines = LineIndex::from_source(&file.source);
+            let (line, column) = lines.line_col(note.start);
+            Some(HookPlace {
+                path: shown_text(&note.path),
+                line,
+                column,
+                qualname: heki_rules::project::function_at(&file.ir, &lines, line),
+                note,
+            })
+        })
+        .collect()
+}
+
+/// The notes `heki check` prints for the attribute hooks that drop reports of the selected
+/// rules among `MUT101` and `MUT111`: one per store, naming the rules, the hook, the classes, and
+/// the place.
+fn attr_hook_notes(indexed: &Indexed) -> Vec<String> {
+    let rules: Vec<&str> = (["MUT101", "MUT111"].into_iter())
+        .filter(|r| indexed.selection.is_enabled(r))
+        .collect();
+    if rules.is_empty() {
+        return Vec::new();
+    }
+    let verb = if rules.len() == 1 {
+        "reports"
+    } else {
+        "report"
+    };
+    let rules = rules.join(" and ");
+    let quoted = |names: &[String]| {
+        let names: Vec<String> = names.iter().map(|c| format!("`{c}`")).collect();
+        names.join(", ")
+    };
+    (hook_places(indexed).into_iter())
+        .filter(|p| !p.note.dropped_for.is_empty())
+        .map(|p| {
+            let n = &p.note;
+            let scope = if n.in_tests {
+                " (a test module: for the writes of test modules)"
+            } else {
+                ""
+            };
+            format!(
+                "note: {rules} {verb} no write of the attributes of {}: `{}` is bound on {} after its body at {}:{}:{}{scope}",
+                quoted(&n.dropped_for),
+                n.name,
+                quoted(&n.classes),
+                p.path,
+                p.line,
+                p.column
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2553,71 +2625,4 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&fixed).unwrap(), "x.append(i)\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
-}
-
-/// One place an attribute hook is bound after a class body ([`heki_rules::attr_hook_notes`]), as
-/// `heki check` and `heki assumptions` name it.
-pub(crate) struct HookPlace {
-    pub path: String,
-    pub line: u32,
-    pub column: u32,
-    pub qualname: String,
-    pub note: heki_rules::AttrHookNote,
-}
-
-/// The places of [`heki_rules::attr_hook_notes`] in the files of `indexed`.
-pub(crate) fn hook_places(indexed: &Indexed) -> Vec<HookPlace> {
-    let notes = heki_rules::attr_hook_notes(&indexed.index);
-    let files = &indexed.project.files;
-    (notes.into_iter())
-        .filter_map(|note| {
-            let file = files.iter().find(|f| f.path == note.path)?;
-            let lines = LineIndex::from_source(&file.source);
-            let (line, column) = lines.line_col(note.start);
-            Some(HookPlace {
-                path: shown_text(&note.path),
-                line,
-                column,
-                qualname: heki_rules::project::function_at(&file.ir, &lines, line),
-                note,
-            })
-        })
-        .collect()
-}
-
-/// The notes `heki check` prints for the attribute hooks that drop reports of the selected
-/// rules among `MUT101` and `MUT111`: one per store, naming the rules, the hook, the classes, and
-/// the place.
-fn attr_hook_notes(indexed: &Indexed) -> Vec<String> {
-    let rules: Vec<&str> = (["MUT101", "MUT111"].into_iter())
-        .filter(|r| indexed.selection.is_enabled(r))
-        .collect();
-    if rules.is_empty() {
-        return Vec::new();
-    }
-    let rules = rules.join(" and ");
-    let quoted = |names: &[String]| {
-        let names: Vec<String> = names.iter().map(|c| format!("`{c}`")).collect();
-        names.join(", ")
-    };
-    (hook_places(indexed).into_iter())
-        .filter(|p| !p.note.dropped_for.is_empty())
-        .map(|p| {
-            let n = &p.note;
-            let scope = if n.in_tests {
-                " (a test module: for the writes of test modules)"
-            } else {
-                ""
-            };
-            format!(
-                "note: {rules} report no write of the attributes of {}: `{}` is bound on {} after its body at {}:{}:{}{scope}",
-                quoted(&n.dropped_for),
-                n.name,
-                quoted(&n.classes),
-                p.path,
-                p.line,
-                p.column
-            )
-        })
-        .collect()
 }
