@@ -4,10 +4,11 @@
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
     CallTargetText, CallTargets, ContractTarget, FunctionMatcher, FunctionMatchers, GlobFamilies,
-    Overrides, References, SiteId, Subclasses, allows_fresh, call_verb, contract_places,
-    counts_references, decorated_for, group_texts, helper_changes_field, initializes_itself,
-    module_name_entry, parse_call_targets, parse_read_targets, parse_targets, project_classes,
-    reports_import_probes, reports_unresolved, site_callee, split_item, write_hits,
+    MemberHolder, Overrides, References, SiteId, Subclasses, allows_fresh, call_verb,
+    contract_places, counts_references, decorated_for, group_texts, helper_changes_field,
+    initializes_itself, module_name_entry, parse_call_targets, parse_read_targets, parse_targets,
+    project_classes, reports_import_probes, reports_unresolved, site_callee, split_item,
+    write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -1723,14 +1724,15 @@ impl<'r> Boundary<'r> {
 
     /// Whether the allowances of `list` allow an access heki cannot tie to a class, of the member
     /// `attr` (`None`: a name computed at run time), that may be one of `entries`: on an object
-    /// of `class`, that class; on an object of unknown class (`None`), every class of each
-    /// entry's family. Whatever class the object is, the access is then no forbidden one. An
-    /// entry naming no project class is never covered. The allowances covering it are marked.
+    /// of a known `holder` (a class, or a module's namespace), that holder; on an object of
+    /// unknown class (`None`), every class of each entry's family. Whatever class the object is,
+    /// the access is then no forbidden one. An entry naming no project class is never covered.
+    /// The allowances covering it are marked.
     fn allows_unresolved<'t>(
         &self,
         list: AllowList,
         entries: impl Iterator<Item = &'t ContractTarget>,
-        class: Option<&str>,
+        holder: Option<MemberHolder<'_>>,
         attr: Option<&str>,
     ) -> bool {
         let (allowances, marks) = match list {
@@ -1740,16 +1742,16 @@ impl<'r> Boundary<'r> {
         if allowances.is_empty() {
             return false;
         }
-        let allowed = |c: &str| allowances.iter().any(|a| a.allows_member(c, attr));
-        let mark = |c: &str| {
+        let allowed = |h: MemberHolder<'_>| allowances.iter().any(|a| a.allows_member(h, attr));
+        let mark = |h: MemberHolder<'_>| {
             let allowing =
-                (allowances.iter().enumerate()).filter(|(_, a)| a.allows_member(c, attr));
+                (allowances.iter().enumerate()).filter(|(_, a)| a.allows_member(h, attr));
             allowing.for_each(|(position, _)| marks.set(position));
         };
-        if let Some(class) = class {
-            let allows = allowed(class);
+        if let Some(holder) = holder {
+            let allows = allowed(holder);
             if allows {
-                mark(class);
+                mark(holder);
             }
             return allows;
         }
@@ -1759,13 +1761,14 @@ impl<'r> Boundary<'r> {
             entries.iter().all(|t| {
                 let key = (list, t.text.clone(), attr.map(str::to_owned));
                 *covered.entry(key).or_insert_with(|| {
-                    !t.classes.is_empty() && t.classes.iter().all(|c| allowed(c))
+                    !t.classes.is_empty()
+                        && t.classes.iter().all(|c| allowed(MemberHolder::Class(c)))
                 })
             })
         };
         if allows && marks.is_on() {
             let classes = entries.iter().flat_map(|t| &t.classes);
-            classes.for_each(|c| mark(c));
+            classes.for_each(|c| mark(MemberHolder::Class(c)));
         }
         allows
     }
@@ -3574,7 +3577,7 @@ impl<'a> Reach<'a> {
                 || b.allows_unresolved(
                     AllowList::Reads,
                     read.entries.iter().copied(),
-                    read.class,
+                    read.class.map(MemberHolder::Class),
                     read.name,
                 )
             {
@@ -3843,19 +3846,17 @@ impl<'a> Reach<'a> {
         {
             return;
         }
-        let (class, attr) = match &w.what {
+        let (holder, attr) = match &w.what {
             Unresolved::Receiver(attr) => (None, Some(attr.clone())),
-            Unresolved::Name(class) | Unresolved::Existing(class) => (Some(class), None),
-            Unresolved::Anything | Unresolved::Module(_) => (None, None),
+            Unresolved::Name(class) | Unresolved::Existing(class) => {
+                (Some(MemberHolder::Class(class)), None)
+            }
+            Unresolved::Module(module) => (Some(MemberHolder::Module(module)), None),
+            Unresolved::Anything => (None, None),
             Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
         };
         let entries = named.iter().copied();
-        if b.allows_unresolved(
-            AllowList::Writes,
-            entries,
-            class.map(String::as_str),
-            attr.as_deref(),
-        ) {
+        if b.allows_unresolved(AllowList::Writes, entries, holder, attr.as_deref()) {
             return;
         }
         let nodes = &self.nodes;
@@ -3868,9 +3869,12 @@ impl<'a> Reach<'a> {
                 kind: w.kind.as_str(),
             },
         };
-        let unjudged = match &w.what {
-            Unresolved::Module(module) => Unjudged::ModuleWrites(module.clone()),
-            _ => Unjudged::Writes(class.cloned(), attr.clone()),
+        let unjudged = match holder {
+            Some(MemberHolder::Module(module)) => Unjudged::ModuleWrites(module.to_owned()),
+            Some(MemberHolder::Class(class)) => {
+                Unjudged::Writes(Some(class.to_owned()), attr.clone())
+            }
+            None => Unjudged::Writes(None, attr.clone()),
         };
         note_listed(
             &mut self.unjudged,
