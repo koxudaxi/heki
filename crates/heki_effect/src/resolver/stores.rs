@@ -1638,58 +1638,95 @@ fn changed_loads<'f>(
             _ => None,
         })
         .collect();
-    // The stores of each global, by block, index and value: a store that runs on every path
-    // before a load of the name, of a value no load of the name gave, replaces what the load
-    // reads ([`ChangedLoad::replaced`]). A store on some paths only leaves the load either object.
-    let mut stores: FxHashMap<&str, Vec<(heki_ir::BlockId, usize, VarId)>> = FxHashMap::default();
-    for bb in &f.blocks {
-        for (i, inst) in bb.insts.iter().enumerate() {
-            if let InstKind::StoreGlobal { name, value } = &inst.kind {
-                stores.entry(name).or_default().push((bb.id, i, *value));
-            }
-        }
-    }
-    let replaced = |name: &str, at: heki_ir::BlockId, index: usize| {
-        (stores.get(name).into_iter().flatten()).any(|&(block, i, value)| {
-            let before = if block == at {
-                i < index
-            } else {
-                shape.dominators().dominates(block, at)
-            };
-            before && !holds_load_of(shape, value, name)
-        })
-    };
     let at = f
         .blocks
         .iter()
         .flat_map(|bb| (bb.insts.iter().enumerate()).map(move |(i, inst)| (bb.id, i, inst)));
-    let loads = at.filter_map(|(block, i, inst)| {
-        let (dst, of, name) = match &inst.kind {
-            InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name } => {
-                (*dst, LoadOf::Name(name), Some(name.as_str()))
-            }
-            InstKind::StoreGlobal { name, value } if imports.contains(value) => {
-                (*value, LoadOf::Name(name), None)
-            }
-            InstKind::AttrLoad { dst, obj, attr } => (*dst, LoadOf::Attr(*obj, attr), None),
-            _ => return None,
-        };
-        changed(&dst).then(|| ChangedLoad {
-            dst,
-            of,
-            replaced: name.is_some_and(|name| replaced(name, block, i)),
+    let loads: Vec<_> = at
+        .filter_map(|(block, i, inst)| {
+            let (dst, of, name) = match &inst.kind {
+                InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name } => {
+                    (*dst, LoadOf::Name(name), Some(name.as_str()))
+                }
+                InstKind::StoreGlobal { name, value } if imports.contains(value) => {
+                    (*value, LoadOf::Name(name), None)
+                }
+                InstKind::AttrLoad { dst, obj, attr } => (*dst, LoadOf::Attr(*obj, attr), None),
+                _ => return None,
+            };
+            changed(&dst).then_some((dst, of, name.map(|name| (name, block, i))))
         })
+        .collect();
+    let replacing = replacing_stores(shape, loads.iter().filter_map(|(.., load)| *load));
+    let loads = loads.into_iter().map(|(dst, of, load)| ChangedLoad {
+        dst,
+        of,
+        replaced: load.is_some_and(|(name, block, i)| {
+            replacing
+                .get(name)
+                .is_some_and(|stores| stores.replace(shape, block, i))
+        }),
     });
     (loads.collect(), changes)
+}
+
+/// The stores of a global that bind it to an object no load of the name gave
+/// ([`replacing_stores`]): the first one's index in each block, and the blocks they dominate.
+struct Replacing {
+    first: FxHashMap<heki_ir::BlockId, usize>,
+    dominated: heki_ir::Dominated,
+}
+
+impl Replacing {
+    /// Whether one of the stores runs on every path before the load at `index` of `block`: an
+    /// earlier one in the block, or one in a block that dominates it.
+    fn replace(&self, shape: &FnShape<'_>, block: heki_ir::BlockId, index: usize) -> bool {
+        let doms = shape.dominators();
+        self.first.get(&block).is_some_and(|&first| first < index)
+            || (doms.strict_dominator(block)).is_some_and(|up| doms.contains(&self.dominated, up))
+    }
+}
+
+/// The stores that replace what a later load of their global reads ([`ChangedLoad::replaced`]),
+/// for the globals of `loads` (name, block, index): a store that runs on every path before a
+/// load of the name, of a value no load of the name gave. A store on some paths only leaves the
+/// load either object. Each store's value is walked once, on one budget for the function: past
+/// it a store replaces nothing.
+fn replacing_stores<'f>(
+    shape: &FnShape<'f>,
+    loads: impl IntoIterator<Item = (&'f str, heki_ir::BlockId, usize)>,
+) -> FxHashMap<&'f str, Replacing> {
+    let names: FxHashSet<&str> = loads.into_iter().map(|(name, ..)| name).collect();
+    if names.is_empty() {
+        return FxHashMap::default();
+    }
+    let budget = Budget::of_function("store replacements", shape.f);
+    let mut first: FxHashMap<&str, FxHashMap<heki_ir::BlockId, usize>> = FxHashMap::default();
+    for bb in &shape.f.blocks {
+        for (i, inst) in bb.insts.iter().enumerate() {
+            if let InstKind::StoreGlobal { name, value } = &inst.kind
+                && let Some(&name) = names.get(name.as_str())
+                && !holds_load_of(&budget, shape, *value, name)
+            {
+                first.entry(name).or_default().entry(bb.id).or_insert(i);
+            }
+        }
+    }
+    let doms = shape.dominators();
+    (first.into_iter())
+        .map(|(name, first)| {
+            let dominated = doms.dominated_by(first.keys().copied());
+            (name, Replacing { first, dominated })
+        })
+        .collect()
 }
 
 /// Whether `value` may be what a load of the global `name` in the function gave, through
 /// copies and phis (`ROWS = ROWS or []`): storing it binds the name to the object it held,
 /// which replaces nothing.
-fn holds_load_of(shape: &FnShape<'_>, value: VarId, name: &str) -> bool {
-    let budget = Budget::of_function("store replacements", shape.f);
+fn holds_load_of(budget: &Budget, shape: &FnShape<'_>, value: VarId, name: &str) -> bool {
     let held = reach(
-        &budget,
+        budget,
         [shape.copy_root(value)],
         |v, out| {
             if let Def::Phi(b, i) = shape.def(v) {
