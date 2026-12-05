@@ -386,7 +386,8 @@ follows these rules:
   `open_means` or a `match`: a rewrite takes it as "no rewrite", an exact report as "no finding",
   and a heuristic report states its own choice there.
 - A `finally` body is built once per way out of the `try`. Anything made per copy, such as a
-  class body, is made once.
+  class body, is made once. The copy a `return` runs is outside the loops the `return` leaves,
+  and a `break` or `continue` in it belongs to the loop around the `try`.
 - Dead code is modeled too. A loop after a `return` has only its back edge, and copies around it
   (`y = x; x = y`) can close a cycle. A walk along copies ends on such a cycle.
 - A rule that follows exception edges, one from each call that can raise, runs a dataflow over

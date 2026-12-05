@@ -1462,6 +1462,156 @@ def fetch(factory):
         assert!(saw_factory_call && saw_make_iter && saw_iter_next && saw_append);
     }
 
+    /// The blocks of `f` that call `callee`.
+    fn blocks_calling<'f>(f: &'f IrFunction, callee: &str) -> Vec<&'f BasicBlock> {
+        f.blocks
+            .iter()
+            .filter(|bb| {
+                bb.insts
+                    .iter()
+                    .any(|i| matches!(&i.kind, InstKind::Call { callee: c, .. } if c == callee))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_finally_body_a_return_runs_on_its_way_out_of_a_loop_is_outside_the_loop() {
+        let ir = build(
+            r#"
+def finally_after(xs):
+    try:
+        for x in xs:
+            if x:
+                return x
+    finally:
+        cleanup()
+"#,
+        );
+        let f = ir
+            .functions
+            .iter()
+            .find(|f| f.name == "finally_after")
+            .unwrap();
+        let copies = blocks_calling(f, "cleanup");
+        // Once after the loop ends, once before an exception goes on, once before the return.
+        assert_eq!(copies.len(), 3);
+        for bb in copies {
+            assert_eq!(f.block_loop_depth(bb.id), 0, "{:?}", bb.id);
+        }
+    }
+
+    #[test]
+    fn a_loop_in_a_finally_body_a_return_runs_is_not_nested_in_the_loop_left() {
+        let ir = build(
+            r#"
+def loop_in_finally(xs, ys):
+    try:
+        while xs:
+            return xs.pop()
+    finally:
+        for y in ys:
+            cleanup(y)
+"#,
+        );
+        // Each copy of the `finally` body's loop is a top-level loop, not one nested in `xs`'s.
+        let f = ir
+            .functions
+            .iter()
+            .find(|f| f.name == "loop_in_finally")
+            .unwrap();
+        assert_eq!(f.loops.len(), 4);
+        assert!(f.loops.iter().all(|lp| lp.depth == 1), "{:?}", f.loops);
+        for bb in blocks_calling(f, "cleanup") {
+            assert_eq!(f.block_loop_depth(bb.id), 1, "{:?}", bb.id);
+        }
+    }
+
+    #[test]
+    fn a_manager_exit_a_return_runs_on_its_way_out_of_a_loop_is_outside_the_loop() {
+        let ir = build(
+            r#"
+def exit_after(xs, cm):
+    with cm:
+        for x in xs:
+            return x
+"#,
+        );
+        let f = ir
+            .functions
+            .iter()
+            .find(|f| f.name == "exit_after")
+            .unwrap();
+        let exits: Vec<BlockId> = f
+            .blocks
+            .iter()
+            .filter(|bb| {
+                bb.insts
+                    .iter()
+                    .any(|i| matches!(i.kind, InstKind::ExitWith { .. }))
+            })
+            .map(|bb| bb.id)
+            .collect();
+        assert!(!exits.is_empty());
+        for id in exits {
+            assert_eq!(f.block_loop_depth(id), 0, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn break_and_continue_in_a_finally_around_a_loop_belong_to_the_outer_loop() {
+        // A `return` in the inner loop runs the `finally` body, whose `continue` / `break`
+        // goes on with or leaves the outer loop (CPython drops the return value).
+        let src = r#"
+def resumes(xs, ys):
+    for x in xs:
+        try:
+            for y in ys:
+                return y
+        finally:
+            mark()
+            continue
+
+def stops(xs, ys):
+    for x in xs:
+        try:
+            for y in ys:
+                return y
+        finally:
+            mark()
+            break
+"#;
+        let ir = build(src);
+        for (name, resumes) in [("resumes", true), ("stops", false)] {
+            let f = ir.functions.iter().find(|f| f.name == name).unwrap();
+            let outer = f.loops.iter().find(|lp| lp.depth == 1).unwrap();
+            let inner = f.loops.iter().find(|lp| lp.depth == 2).unwrap();
+            let copies = blocks_calling(f, "mark");
+            assert_eq!(copies.len(), 3, "{name}");
+            for bb in copies {
+                assert!(outer.body.contains(&bb.id), "{name} {:?}", bb.id);
+                assert!(!inner.body.contains(&bb.id), "{name} {:?}", bb.id);
+                assert!(!inner.back_edges.contains(&bb.id), "{name} {:?}", bb.id);
+                let to = if resumes {
+                    outer.header
+                } else {
+                    outer.exits[0]
+                };
+                assert!(
+                    matches!(bb.terminator, Terminator::Jump(t) if t == to),
+                    "{name} {:?} {:?}",
+                    bb.id,
+                    bb.terminator
+                );
+                assert_eq!(
+                    outer.back_edges.contains(&bb.id),
+                    resumes,
+                    "{name} {:?}",
+                    bb.id
+                );
+            }
+        }
+    }
+
     #[test]
     fn loop_carried_distinguishes_self_accumulating_vs_oneshot_concat() {
         let src = r#"

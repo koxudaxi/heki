@@ -707,7 +707,8 @@ enum WalrusTarget {
 /// A statement a `return`, `break`, or `continue` leaves on its way out of the code around it.
 #[derive(Clone)]
 enum Unwind<'a> {
-    /// A loop's body: `break` and `continue` stop here.
+    /// A loop's body: `break` and `continue` stop here. A `return` leaves the loop, so the
+    /// code it runs on the way out (a `finally` body, a manager's exit) is outside it.
     Loop,
     /// A `with` statement's managers, exited innermost first.
     With {
@@ -1709,14 +1710,26 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     /// Jump out of the statements around the current point (to the innermost loop for
     /// `break` / `continue`, else out of all of them): exit each `with` and run each
     /// `finally` body on the way, innermost first, then `jump`. Each `finally` body is lowered
-    /// again here, as CPython compiles it once per way out of its `try`.
+    /// again here, as CPython compiles it once per way out of its `try`. A loop left on the
+    /// way is no longer active while the code after it is lowered: its blocks are not in the
+    /// loop's body, and a `break` / `continue` in a `finally` body outside it (or a loop in
+    /// one) belongs to the loops around that `finally`.
     fn leave(&mut self, to_loop: bool, jump: impl FnOnce(&mut Self)) {
         let saved_exc = self.exc_target_stack.clone();
         let saved_unwind = self.unwind.clone();
+        let mut left_loops = Vec::new();
         while let Some(frame) = self.unwind.pop() {
             match frame {
                 Unwind::Loop if to_loop => break,
-                Unwind::Loop => {}
+                Unwind::Loop => {
+                    // Statement loops push their `Unwind::Loop` frame and their active loop
+                    // together, and a comprehension's loops never hold a statement.
+                    let left = self
+                        .loop_stack
+                        .pop()
+                        .expect("a loop frame has its active loop");
+                    left_loops.push(left);
+                }
                 Unwind::With {
                     managers,
                     is_async,
@@ -1735,6 +1748,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             }
         }
         jump(self);
+        self.loop_stack.extend(left_loops.into_iter().rev());
         self.exc_target_stack = saved_exc;
         self.unwind = saved_unwind;
     }
