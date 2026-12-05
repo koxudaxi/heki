@@ -945,6 +945,44 @@ allowed-writers = ["pkg.model:Field.__init__"]
     );
 }
 
+/// A table in `exclude` leaves out the writes its own selection names, keys included at every
+/// level: its keyed exclusion stays a target of the outer table, and so does what its plain
+/// exclusion names.
+#[test]
+fn a_table_in_exclude_keeps_what_its_own_exclusions_name() {
+    let p = hosts_project(
+        "selectors_attribute_nested_exclusion",
+        r#"
+[[tool.heki.write-owners]]
+name = "keyed"
+targets = [{ classes = "pkg.model.Field", attributes = "_cache", exclude = [
+  { classes = "pkg.model.Field", attributes = "_cache", exclude = ['pkg.model.Field._cache["allowed"]'] },
+] }]
+allowed-writers = ["pkg.model:Field.__init__"]
+
+[[tool.heki.write-owners]]
+name = "plain"
+targets = [{ classes = "pkg.model.Field", attributes = "_*", exclude = [
+  { classes = "pkg.model.Field", attributes = "_*", exclude = ["pkg.model.Field._other"] },
+] }]
+allowed-writers = ["pkg.model:Field.__init__"]
+"#,
+    );
+    p.write(
+        "pkg/other.py",
+        "from pkg.model import Field\n\n\ndef poke(f: Field) -> None:\n    f._cache[\"allowed\"] = 1\n    f._cache[\"protected\"] = 2\n    f._cache = {}\n    f._other = 2\n",
+    );
+    // `keyed` keeps `_cache["allowed"]` only, `plain` keeps `_other` only: `Field.reset` and
+    // the other writes of `_cache` are left out of both.
+    assert_eq!(
+        reports_lines(&p, "MUT201"),
+        [
+            ("pkg/other.py".to_owned(), 5),
+            ("pkg/other.py".to_owned(), 8)
+        ]
+    );
+}
+
 /// A read through a protocol counts the exclusions of the classes implementing it only: an
 /// excluded member of a class that does not implement the protocol leaves the read a target.
 #[test]
@@ -1213,6 +1251,20 @@ fn an_attribute_table_the_reader_cannot_read_is_an_error() {
             r#"[{ classes = "pkg.model.Field", attributes = { attr = "pkg.nowhere.KEY" }, key = "k" }]"#,
             "a read target is `Class.attr`",
         ),
+        // An entry or items target in `exclude` is one too, in a nested table as well.
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = "_*", exclude = ['pkg.model.Field._cache["k"]'] }]"#,
+            r#"invalid read-owners target `pkg.model.Field._cache["k"]`"#,
+        ),
+        // Also in a table whose member constant heki cannot read, which selects nothing.
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = { attr = "pkg.nowhere.KEY" }, exclude = ['pkg.model.Field._cache["k"]'] }]"#,
+            r#"invalid read-owners target `pkg.model.Field._cache["k"]`"#,
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = "_*", exclude = [{ classes = "pkg.model.Field", attributes = "_*", exclude = ["pkg.model.Field[*]"] }] }]"#,
+            "invalid read-owners target `pkg.model.Field[*]`",
+        ),
         (
             "[1]",
             "expected an attribute target, or a table selecting attributes",
@@ -1243,6 +1295,9 @@ targets = [
   { classes = "pkg.model.Field", attributes = "_*", exclude = ["pkg.model.Field.name"] },
   { classes = "pkg.model.Field", attributes = "_cache", exclude = ["pkg.model.Field._cache"] },
   { classes = "pkg.model.Field", attributes = "_*", exclude = [{ classes = "pkg.model.Field", attributes = "_gone" }] },
+  { classes = "pkg.model.Field", attributes = "_cache", key = "a", exclude = ['pkg.model.Field._cache["b"]'] },
+  { classes = "pkg.model.Field", attributes = "_cache", key = "a", exclude = ['pkg.model.Field._cache["a"]'] },
+  { classes = "pkg.model.Field", attributes = "_cache", exclude = [{ classes = "pkg.model.Field", attributes = "_cache", exclude = ['pkg.model.Field._cache["kept"]'] }] },
   { classes = "pkg.loose.Loose", attributes = "_missing" },
   "@host-private",
 ]
@@ -1270,6 +1325,10 @@ unmatched-contract-entries = "warning"
             "has an `exclude` entry, `pkg.model.Field.name`, that excludes nothing of this table's selection",
             "selects nothing after `exclude`",
             r#"has an `exclude` entry, `{ classes = "pkg.model.Field", attributes = "_gone" }`, that excludes nothing of this table's selection"#,
+            // An exclusion with another key than the table's removes nothing, one with the
+            // same key removes all, and a table in `exclude` leaves in its own keyed exclusion.
+            r#"has an `exclude` entry, `pkg.model.Field._cache["b"]`, that excludes nothing of this table's selection"#,
+            "selects nothing after `exclude`",
             r#"its `classes` table has an `exclude` entry, `{ names = ["*.<locals>.*"] }`, that excludes nothing of this table's selection"#,
         ],
         "{stderr}"

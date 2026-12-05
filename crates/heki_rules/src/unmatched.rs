@@ -1406,15 +1406,20 @@ fn unmatched_attributes<'a>(
             "selects no attribute: `classes` names {count} {classes}, {attributes} none of their members"
         )));
     }
+    // The writes of the selection, one for each key the table tells apart, so an `exclude` entry
+    // is matched with the key it or the table names.
+    let keys = target.keys_told_apart();
+    let writes =
+        || (selected.iter()).flat_map(|&(c, n)| keys.iter().map(move |&k| (c.as_str(), n, k)));
     for (e, written) in target.exclude.iter().zip(&table.exclude) {
-        if !selected.iter().any(|(c, n)| e.matches(c, n)) {
+        if !writes().any(|(c, n, k)| e.matches_entry(c, n, k)) {
             return Ok(found(format!(
                 "has an `exclude` entry, `{}`, that excludes nothing of this table's selection",
                 written.text()
             )));
         }
     }
-    if selected.iter().all(|(c, n)| !target.matches(c, n)) {
+    if writes().all(|(c, n, k)| !target.matches_entry(c, n, k)) {
         return Ok(found("selects nothing after `exclude`".to_owned()));
     }
     Ok(Vec::new())

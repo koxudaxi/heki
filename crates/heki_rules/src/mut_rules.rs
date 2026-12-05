@@ -1041,8 +1041,14 @@ fn written_name(c: &ContractClass) -> &str {
 impl ContractTarget {
     /// A target selecting nothing: a selector table naming its member or key through a string
     /// constant heki cannot read. Its member is a name no attribute has, and a `keyed` table's
-    /// key one no entry has, so a list taking no key still rejects the table.
-    pub(crate) fn selecting_nothing(text: String, keyed: bool) -> Self {
+    /// key one no entry has, so a list taking no key still rejects the table. It keeps the
+    /// table's `exclude` entries, which select nothing more but are checked as any target's
+    /// ([`parse_read_targets`] rejects a keyed one at any depth).
+    pub(crate) fn selecting_nothing(
+        text: String,
+        keyed: bool,
+        exclude: Vec<ContractTarget>,
+    ) -> Self {
         let none = FxHashSet::default();
         Self::members(
             text,
@@ -1051,7 +1057,7 @@ impl ContractTarget {
                 MemberPattern::literal(TABLE_TEXT, &none, &[]),
             ),
             keyed.then(|| TABLE_TEXT.to_owned()),
-            Vec::new(),
+            exclude,
         )
     }
 
@@ -1073,14 +1079,56 @@ impl ContractTarget {
         }
     }
 
+    /// Whether the target names attribute `attr` of `class`, as a whole or, for an item target,
+    /// with its own key ([`Self::matches_entry`]).
     pub fn matches(&self, class: &str, attr: &str) -> bool {
-        self.classes.contains(class) && self.matches_attr(attr) && !self.excludes(class, attr)
+        self.matches_entry(class, attr, self.key.as_deref())
     }
 
-    /// Whether an `exclude` entry without a key removes `attr` of `class`. One with a key removes
-    /// the writes of that entry only ([`Self::matches_write`]).
-    fn excludes(&self, class: &str, attr: &str) -> bool {
-        (self.exclude.iter()).any(|e| e.key.is_none() && e.matches(class, attr))
+    /// Whether the target names the write of `attr` of `class` with the constant key `key`
+    /// (`None`: a store of the whole attribute, or of an entry with a key computed at run time):
+    /// its class and attribute, its key when it has one, and no `exclude` entry naming the same
+    /// write. Each `exclude` entry, a table too, is matched by this test, so a key is followed at
+    /// every level: an entry with a key leaves out the writes of that entry only, and a table in
+    /// `exclude` leaves in what its own `exclude` names.
+    pub(crate) fn matches_entry(&self, class: &str, attr: &str, key: Option<&str>) -> bool {
+        self.classes.contains(class)
+            && self.matches_attr(attr)
+            && (self.key.as_deref()).is_none_or(|k| key == Some(k))
+            && !self.excludes(class, attr, key)
+    }
+
+    /// Whether an `exclude` entry names the write of `attr` of `class` with the key `key`
+    /// ([`Self::matches_entry`]).
+    fn excludes(&self, class: &str, attr: &str, key: Option<&str>) -> bool {
+        (self.exclude.iter()).any(|e| e.matches_entry(class, attr, key))
+    }
+
+    /// The keys that tell the writes of the target apart for [`Self::matches_entry`]: its own key,
+    /// or, without one, the key of each `exclude` entry at any depth and `None`, which stands for
+    /// a store of the whole attribute and for every key no entry names alike.
+    pub(crate) fn keys_told_apart(&self) -> Vec<Option<&str>> {
+        fn named<'t>(t: &'t ContractTarget, out: &mut Vec<Option<&'t str>>) {
+            for e in &t.exclude {
+                out.push(e.key.as_deref());
+                named(e, out);
+            }
+        }
+        if let Some(key) = &self.key {
+            return vec![Some(key)];
+        }
+        let mut out = vec![None];
+        named(self, &mut out);
+        out
+    }
+
+    /// The target or one of the entries of its `exclude`, at any depth, that names an entry of a
+    /// container or the items of a class.
+    fn first_keyed(&self) -> Option<&ContractTarget> {
+        if self.key.is_some() || self.names_items() {
+            return Some(self);
+        }
+        self.exclude.iter().find_map(ContractTarget::first_keyed)
     }
 
     /// Whether a namespace target names `access`, the `module:name` of an access of a name of a
@@ -1136,7 +1184,7 @@ impl ContractTarget {
                 && self.matches_attr(attr)
                 && implemented_within(decls, class, &self.classes)
                 && (decls.protocol_implementers(class, Asker::Tests))
-                    .is_some_and(|found| found.iter().any(|c| !self.excludes(c, attr)))
+                    .is_some_and(|found| found.iter().any(|c| !self.excludes(c, attr, None)))
     }
 
     /// Whether the attribute pattern matches `attr`, whatever the class: an attribute pattern
@@ -1170,14 +1218,9 @@ impl ContractTarget {
 
     /// Whether `site` writes the target: its class and attribute, and for an item target the
     /// entry with its key (a write of the whole container, or with a computed key, writes the
-    /// attribute only).
+    /// attribute only), apart from the writes its `exclude` entries name ([`Self::matches_entry`]).
     pub fn matches_write(&self, site: &TypedFieldWriteSite) -> bool {
-        self.matches(&site.class_qualname, &site.attr)
-            && self
-                .key
-                .as_ref()
-                .is_none_or(|k| site.key.as_ref() == Some(k))
-            && !(self.exclude.iter()).any(|e| e.key.is_some() && e.matches_write(site))
+        self.matches_entry(&site.class_qualname, &site.attr, site.key.as_deref())
     }
 }
 
@@ -1716,7 +1759,9 @@ pub(crate) fn parse_read_targets(
     context: &'static str,
 ) -> Result<Vec<ContractTarget>, RuleConfigError> {
     let out = parse_targets(cx, all, targets, section, context)?;
-    if let Some(t) = out.iter().find(|t| t.key.is_some() || t.names_items()) {
+    // An entry or items target in the `exclude` of a table, at any depth, is one too: a read
+    // has no key it could leave out.
+    if let Some(t) = out.iter().find_map(ContractTarget::first_keyed) {
         return Err(RuleConfigError::ItemTarget {
             section,
             target: t.text.clone(),

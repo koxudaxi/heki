@@ -393,23 +393,24 @@ pub(crate) fn attribute_target(
     let exclude = parse_targets(cx, all, &table.exclude, section, context)?;
     let classes = ClassSelector::new(held_by, context)?.select(cx, all, Subclasses::Covered);
     let keyed = table.key_text().is_some() || table.key_constant().is_some();
-    let nothing = || Ok(ContractTarget::selecting_nothing(text.to_owned(), keyed));
     let attr = match (table.attributes_glob(), table.attributes_constant()) {
-        (Some(glob), _) => MemberPattern::held_by(glob, &classes, all, context)?,
+        (Some(glob), _) => Some(MemberPattern::held_by(glob, &classes, all, context)?),
         (None, constant) => {
             let constant = constant.expect("an attribute table names members");
-            match constant_text(cx.decls, constant) {
-                Some(name) => MemberPattern::literal(name, &classes, all),
-                None => return nothing(),
-            }
+            constant_text(cx.decls, constant)
+                .map(|name| MemberPattern::literal(name, &classes, all))
         }
     };
     let key = match (table.key_text(), table.key_constant()) {
-        (None, Some(constant)) => match constant_text(cx.decls, constant) {
-            Some(key) => Some(key.to_owned()),
-            None => return nothing(),
-        },
-        (key, _) => key.map(str::to_owned),
+        (None, Some(constant)) => constant_text(cx.decls, constant).map(|key| Some(key.to_owned())),
+        (key, _) => Some(key.map(str::to_owned)),
+    };
+    let (Some(attr), Some(key)) = (attr, key) else {
+        return Ok(ContractTarget::selecting_nothing(
+            text.to_owned(),
+            keyed,
+            exclude,
+        ));
     };
     Ok(ContractTarget::members(
         text.to_owned(),
