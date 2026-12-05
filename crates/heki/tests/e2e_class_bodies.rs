@@ -435,6 +435,92 @@ def deleted():
     );
 }
 
+/// Whose object a class body changes: a name it never binds is the function's variable around
+/// it (past any class body between them, as a class nested in another class skips the outer
+/// one), a name it binds later is the module global (also through `+=`, which reads it first),
+/// and a method's `nonlocal` name beside zero-argument `super()` is the function's variable,
+/// never the class attribute of the same name.
+#[test]
+fn a_class_body_changes_the_object_of_the_scope_it_reads_the_name_from() {
+    let p = Project::new("class_bodies_change_scopes");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/registry.py",
+            r#"REGISTRY = []
+
+
+class Base:
+    def method(self):
+        return 0
+
+
+def free(REGISTRY):
+    class Free:
+        REGISTRY.append(1)
+
+    return Free
+
+
+def nested(REGISTRY):
+    class Outer:
+        REGISTRY = ()
+
+        class Inner:
+            REGISTRY.append(1)
+
+    return Outer
+
+
+def augmented(REGISTRY):
+    class Inner:
+        REGISTRY += [1]
+
+    return Inner
+
+
+def beside_super(REGISTRY):
+    class Child(Base):
+        REGISTRY = ()
+
+        def method(self):
+            nonlocal REGISTRY
+            REGISTRY.append(1)
+            return super().method()
+
+    return Child
+"#,
+        );
+    let changed = |symbol: &str| -> Vec<(String, Option<String>, u64)> {
+        let (code, stdout, stderr) = p.heki(&["inspect", symbol, "--output-format", "json"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let inspected: Value = serde_json::from_str(&stdout).unwrap();
+        (inspected["changes"]["globals"].as_array().unwrap().iter())
+            .map(|g| {
+                let name = g["name"].as_str().unwrap().to_owned();
+                let cell_of = g["cell_of"].as_str().map(str::to_owned);
+                (name, cell_of, g["at"]["line"].as_u64().unwrap())
+            })
+            .collect()
+    };
+    let cell = |function: &str, line| {
+        let of = format!("pkg.registry.{function}");
+        vec![("REGISTRY".to_owned(), Some(of), line)]
+    };
+    assert_eq!(changed("pkg.registry.free"), cell("free", 11));
+    assert_eq!(changed("pkg.registry.nested"), cell("nested", 21));
+    assert_eq!(
+        changed("pkg.registry.augmented"),
+        [("REGISTRY".to_owned(), None, 28)]
+    );
+    assert_eq!(changed("pkg/registry.py:39"), cell("beside_super", 39));
+    let (code, stdout, stderr) =
+        p.heki(&["inspect", "pkg/registry.py:39", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let inspected: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(inspected["callees"][0]["fqn"], "pkg.registry.Base.method");
+}
+
 /// `(line, rule)` of each report of `rules` on `app.py` holding `source`.
 fn rules_on(name: &str, rules: &str, source: &str) -> Vec<(u64, String)> {
     let p = Project::new(name);

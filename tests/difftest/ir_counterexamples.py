@@ -349,6 +349,90 @@ def old_class_comprehension_skips_class_name(items):
     return old
 
 
+class SuperBase:
+    def method(self):
+        return "base"
+
+
+# A class nested in another class skips the outer class body: its `acc` is the function's.
+def cx_inner_class_skips_outer_class(items):
+    acc = []
+    class Outer:
+        acc = "outer class attribute"
+        class Inner:
+            kept = acc
+    old = Outer.Inner.kept
+    for x in items:
+        acc = acc + [x]
+    return old
+
+
+def old_inner_class_skips_outer_class(items):
+    acc = []
+    class Outer:
+        acc = "outer class attribute"
+        class Inner:
+            kept = acc
+    old = Outer.Inner.kept
+    for x in items:
+        acc.append(x)
+    return old
+
+
+# The same before the outer class binds the name.
+def cx_inner_class_before_outer_binding(items):
+    acc = []
+    class Outer:
+        class Inner:
+            kept = acc
+        acc = "outer class attribute"
+    old = Outer.Inner.kept
+    for x in items:
+        acc = acc + [x]
+    return old
+
+
+def old_inner_class_before_outer_binding(items):
+    acc = []
+    class Outer:
+        class Inner:
+            kept = acc
+        acc = "outer class attribute"
+    old = Outer.Inner.kept
+    for x in items:
+        acc.append(x)
+    return old
+
+
+# A method's `nonlocal` beside zero-argument `super()` names the function's `acc`, not the class's.
+def cx_nonlocal_beside_super(items):
+    acc = []
+    class Child(SuperBase):
+        acc = "class attribute"
+        def method(self):
+            nonlocal acc
+            kept = acc
+            return super().method(), kept
+    old = Child().method()[1]
+    for x in items:
+        acc = acc + [x]
+    return old
+
+
+def old_nonlocal_beside_super(items):
+    acc = []
+    class Child(SuperBase):
+        acc = "class attribute"
+        def method(self):
+            nonlocal acc
+            kept = acc
+            return super().method(), kept
+    old = Child().method()[1]
+    for x in items:
+        acc.append(x)
+    return old
+
+
 def old_default_keeps_value(items):
     acc = []
     def saved(old=acc):
@@ -840,6 +924,9 @@ def main() -> int:
             old_class_comprehension_skips_class_name,
             lambda f: f([1]),
         ),
+        (cx_inner_class_skips_outer_class, old_inner_class_skips_outer_class, lambda f: f([1])),
+        (cx_inner_class_before_outer_binding, old_inner_class_before_outer_binding, lambda f: f([1])),
+        (cx_nonlocal_beside_super, old_nonlocal_beside_super, lambda f: f([1])),
         *[
             (cx, old, lambda f: f([1]))
             for cx, old in [

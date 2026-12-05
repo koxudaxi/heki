@@ -2163,6 +2163,55 @@ class Child(Base):
         );
     }
 
+    /// A class body looks a name it binds up in its own namespace, then the module's, and a
+    /// name it never binds in the functions around it. A class nested in another class skips
+    /// the outer class body, and a method's `nonlocal` names the function's variable beside the
+    /// implicit `__class__` cell zero-argument `super()` reads, as CPython's symbol table has
+    /// them on 3.11 to 3.15.
+    #[test]
+    fn class_bodies_resolve_names_past_class_scopes() {
+        let src = "\
+def make(x, count):
+    class Before:
+        a = x
+        x = 42
+
+    class Free:
+        a = x
+
+    class Outer:
+        x = 1
+
+        class Inner:
+            a = x
+
+    class Child(Base):
+        count = 10
+
+        def method(self):
+            nonlocal count
+            count += 1
+            return super().method(), count
+
+    return Before, Free, Outer, Child
+";
+        let parsed = parse_module(src).unwrap();
+        for version in [PythonVersion::PY311, PythonVersion::PY315] {
+            let m = analyze_module(&parsed, src, RuntimeProfile::from(version));
+            let read = |scope: &str, name: &str| {
+                let sc = m.scopes.iter().find(|s| s.name == scope).unwrap();
+                (sc.reads.iter().find(|(n, _)| n == name)).map(|(_, r)| *r)
+            };
+            assert_eq!(read("Before", "x"), Some(NameResolution::Local));
+            assert_eq!(read("Free", "x"), Some(NameResolution::Enclosing));
+            assert_eq!(read("Inner", "x"), Some(NameResolution::Enclosing));
+            assert_eq!(read("method", "count"), Some(NameResolution::Enclosing));
+            assert_eq!(read("method", "super"), Some(NameResolution::Builtin));
+            let method = m.scopes.iter().find(|s| s.name == "method").unwrap();
+            assert_eq!(method.nonlocal_decls, ["count"]);
+        }
+    }
+
     /// Each import's `(is_lazy, lazy_open)` under `__lazy_modules__`, by its bound name, on
     /// CPython 3.15 (as `tests/import_verify/` checks on the interpreter) and on 3.14, where
     /// the list does nothing.
