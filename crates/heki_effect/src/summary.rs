@@ -3021,13 +3021,13 @@ impl<'a> Extractor<'a> {
                 ..
             } => {
                 // Calling a class makes a new object; a named function is the one declared.
-                let returns_attr = match self.val(*c)? {
+                let returns_attr = match self.val(*c)?.closed() {
                     Val::Ref(fqn) => matches!(
                         project.symbol(fqn),
                         resolver::Symbol::Function(_, decl) if decl.returns_param.is_some()
                     ),
                     Val::Inst(_, _) | Val::Union(_) => project.may_return_param("__call__"),
-                    Val::Class(_) | Val::Super(_) | Val::OneOf(_) => false,
+                    Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => false,
                 };
                 if !returns_attr {
                     return None;
@@ -3489,7 +3489,7 @@ impl<'a> Extractor<'a> {
                 }
                 recv => self
                     .cx
-                    .called_member(recv.recv()?, method)??
+                    .called_member(recv.closed().recv()?, method)??
                     .class_object(project)
                     .map(str::to_owned),
             },
@@ -3512,9 +3512,15 @@ impl<'a> Extractor<'a> {
         if self.partial(var).is_some() {
             return None;
         }
-        match self.inferred.ty(var)? {
+        // A partial object an open value holds is read through, its callable one candidate
+        // only ([`Val::Open`]).
+        let ty = self.inferred.ty(var)?;
+        match ty.through_open() {
             Ty::Partial(callable, held, keywords) if *held != Held::Positions => {
-                let val = callable.val()?;
+                let val = match callable.val()? {
+                    val if ty.is_open() && !callable.is_open() => Val::Open(Box::new(val)),
+                    val => val,
+                };
                 let inner = self.cx.called_keywords(Some(&val));
                 Some(TypedPartial {
                     names: Ty::named(callable).to_vec(),
@@ -9435,14 +9441,14 @@ impl<'a> Extractor<'a> {
                 resolver::is_any_callable(class).then_some(UnresolvedReason::CallableValue)
             }
         };
-        match self.val(var)? {
+        match self.val(var)?.closed() {
             Val::Ref(name) => {
                 resolver::is_unbound_name(name).then_some(UnresolvedReason::UnboundName)
             }
             // `super()` is that of a project class, which says what it has.
             Val::Inst(class, _) | Val::Class(class) | Val::Super(class) => of_class(class),
             Val::Union(classes) => classes.iter().find_map(of_class),
-            Val::OneOf(_) => None,
+            Val::OneOf(_) | Val::Open(_) => None,
         }
     }
 

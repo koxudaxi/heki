@@ -1842,6 +1842,193 @@ def install() -> None:
     );
 }
 
+/// A rebound method's open result is open wherever a reader takes it: a bound method of it
+/// handed to a function another module defines or to a local one (directly, through a local,
+/// through `getattr`), or to `functools.partial`; a partial object it holds in a class attribute
+/// or in a list its constructor stores, read through a list or a subscript; `object.__new__`
+/// of an open class object; an in-place operator; an item of an unpacked tuple; and an
+/// attribute `getattr` reads. Each call is heuristic with the binding and exact without it.
+#[test]
+fn a_rebound_method_result_stays_open_where_it_is_handed_on_or_read_through() {
+    const TOOLS: &str = r#"import functools
+from pathlib import Path
+
+from pkg.lib import invoke
+
+
+def blocking():
+    Path("b").write_text("")
+
+
+def local_invoke(f):
+    f()
+
+
+class Reader:
+    path: Path
+    handler = staticmethod(functools.partial(blocking))
+
+    def __init__(self) -> None:
+        self.path = Path("p")
+        self.handlers = [functools.partial(blocking)]
+
+    def touch(self) -> None:
+        Path("x").write_text("")
+
+
+class Tools:
+    def reader(self) -> Reader:
+        return Reader()
+
+    def path_of(self) -> Path:
+        return Path("p")
+
+    def pair(self) -> tuple[Reader, Reader]:
+        return Reader(), Reader()
+
+    def kind(self) -> type[Reader]:
+        return Reader
+
+    async def via_getattr(self) -> None:
+        getattr(self.reader(), "path").write_text("")
+
+    async def handed(self) -> None:
+        invoke(self.reader().touch)
+
+    async def handed_local(self) -> None:
+        local_invoke(self.reader().touch)
+
+    async def handed_held(self) -> None:
+        r = self.reader()
+        invoke(r.touch)
+
+    async def handed_getattr(self) -> None:
+        invoke(getattr(self.reader(), "touch"))
+
+    async def partial_bound(self) -> None:
+        functools.partial(self.reader().touch)()
+
+    async def listed_partial(self) -> None:
+        callbacks = [self.reader().handler]
+        callbacks[0]()
+
+    async def table(self) -> None:
+        self.reader().handlers[0]()
+
+    async def allocated(self) -> None:
+        object.__new__(self.kind()).touch()
+
+    async def in_place(self) -> None:
+        p = self.path_of()
+        p /= "x"
+        p.write_text("")
+
+    async def unpacked(self) -> None:
+        a, _ = self.pair()
+        a.touch()
+"#;
+    const LIB: &str = "def invoke(f):\n    f()\n";
+    const PATCH: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, *args):
+    return args
+
+
+def install() -> None:
+    Tools.reader = _other
+    Tools.path_of = _other
+    Tools.pair = _other
+    Tools.kind = _other
+"#;
+    let lines = [41, 44, 47, 51, 54, 57, 61, 64, 67, 72, 76];
+    let expected = |certainty: &str| {
+        (lines.iter())
+            .map(|line| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), certainty.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let kept = tests_project(
+        "open_reader_not_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/lib.py", LIB)],
+    );
+    assert_eq!(
+        found_with(&kept, &["--select", "EFF105"]),
+        expected("exact")
+    );
+    let installed = tests_project(
+        "open_reader_installed",
+        &[
+            ("pkg/tools.py", TOOLS),
+            ("pkg/lib.py", LIB),
+            ("pkg/patch.py", PATCH),
+        ],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected("heuristic")
+    );
+}
+
+/// A method called on a module variable read from a rebound method's open module result
+/// (`self.sys().stdout.write(text)`) takes the type the variable's stub declares, as it does
+/// without the binding: only the call of a member the class lacks (`nope`) stays unresolved.
+#[test]
+fn a_rebound_method_result_keeps_the_declared_type_of_a_module_variable() {
+    const M: &str = r#"import sys
+
+
+class Tools:
+    def sys(self):
+        return sys
+
+    def stream(self, text: str) -> int:
+        return self.sys().stdout.write(text).bit_length()
+
+    def unresolved(self, text: str) -> int:
+        return self.sys().stdout.write(text).nope().bit_length()
+"#;
+    const PATCH: &str = r#"from pkg.m import Tools
+
+
+def _other(self, *args):
+    return args
+
+
+def install() -> None:
+    Tools.sys = _other
+"#;
+    let unresolved = |name: &str, files: &[(&str, &str)]| {
+        let p = Project::new(name);
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.m.*\"]\nforbid = [\"blocking-fs\"]\nunresolved = \"report\"\n",
+        )
+        .write("pkg/__init__.py", "");
+        for (file, text) in files {
+            p.write(file, text);
+        }
+        (found(&p).into_iter())
+            .filter(|(_, _, code, _)| code == "EFF201")
+            .map(|(file, line, ..)| (file, line))
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![("pkg/m.py".to_owned(), 12)];
+    assert_eq!(
+        unresolved("open_module_variable_kept", &[("pkg/m.py", M)]),
+        expected
+    );
+    assert_eq!(
+        unresolved(
+            "open_module_variable_installed",
+            &[("pkg/m.py", M), ("pkg/patch.py", PATCH)]
+        ),
+        expected
+    );
+}
+
 /// A project of test modules alone, whose tests report `EFF101` too.
 fn tests_project(name: &str, files: &[(&str, &str)]) -> Project {
     let p = Project::new(name);
