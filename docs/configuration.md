@@ -252,10 +252,10 @@ the installed release changed, and the changelog on GitHub lists every release.
   project root heki finds for the file (as above, from wherever heki runs), shows and fails on
   the reports that touch the file, and fixes only the file, as
   [`--touched`](cli-reference.md#heki-check) does: `heki check <root> --touched app/api.py`.
-  Several files make one run over the project of the first. With directories, the directories
-  are analyzed and the files select what is shown. A file the project leaves out (excluded,
-  ignored, or not a `.py` or `.pyi` file) is named in a warning. `--update-baseline` and
-  `--watch` take directories.
+  Several files make one run over the project of the first. With directories, every path given
+  is analyzed and every report of them shown: `heki check src tests/conftest.py` checks `src`
+  and the file as one program. A file the project leaves out (excluded, ignored, or not a `.py`
+  or `.pyi` file) is named in a warning. `--update-baseline` and `--watch` take directories.
 - A file outside any project, with no configuration file and no Git working tree above it, is
   analyzed alone, whatever its extension.
 - A directory below the project root, given or the current directory, is analyzed as given. When

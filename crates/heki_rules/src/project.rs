@@ -380,10 +380,11 @@ fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
 /// A file is checked in its project. Whether a report in it holds depends on its callers,
 /// subclasses, and rebindings anywhere in the project, so a file given alone, or with other
 /// files, names the project root [`find_root`] finds for the first of them: the run analyzes
-/// that root and reports on the files. With directories, the directories are analyzed (a chosen
-/// set of files, such as `src` without `tests`) and the files select what is shown. A file
-/// outside any project, with no configuration file and no Git working tree above it, is analyzed
-/// alone, as the whole program.
+/// that root and reports on the files. With directories, every path given is analyzed (a chosen
+/// set of files, such as `src` without `tests`, and the files next to them) and every report of
+/// them is shown: a file next to a directory names more to check, and hides none of the
+/// directory's reports. A file outside any project, with no configuration file and no Git working
+/// tree above it, is analyzed alone, as the whole program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandPaths {
     pub analyzed: Vec<PathBuf>,
@@ -405,13 +406,23 @@ impl CommandPaths {
     pub fn of(paths: &[PathBuf]) -> Self {
         let (files, dirs): (Vec<PathBuf>, Vec<PathBuf>) =
             paths.iter().cloned().partition(|p| p.is_file());
-        if files.is_empty() || !dirs.is_empty() {
-            let analyzed = if dirs.is_empty() {
-                vec![PathBuf::from(".")]
-            } else {
-                dirs
+        if paths.is_empty() {
+            return Self {
+                analyzed: vec![PathBuf::from(".")],
+                files,
             };
-            return Self { analyzed, files };
+        }
+        if !dirs.is_empty() {
+            // A file that is no Python source (a configuration or ignore file) changes no
+            // report of its own, and every report is shown already. A path that does not exist
+            // stays, where loading the project reports it.
+            let python = |p: &PathBuf| {
+                !p.is_file() || p.extension().is_some_and(|e| e == "py" || e == "pyi")
+            };
+            return Self {
+                analyzed: paths.iter().filter(|p| python(p)).cloned().collect(),
+                files: Vec::new(),
+            };
         }
         let working_dir = std::env::current_dir().unwrap_or_default();
         let root = locate_root(&files[0], &working_dir);

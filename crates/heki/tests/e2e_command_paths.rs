@@ -97,18 +97,37 @@ fn a_file_is_checked_in_its_project() {
     assert!(stderr.contains("(4 file(s) analyzed)"), "{stderr}");
     std::fs::remove_dir_all(&outside).unwrap();
 
-    // With directories, the directories are analyzed and the files select what is shown.
-    p.write("tests/test_api.py", "from app.api import get_user\n");
-    let (code, sites, _) = concise(&p, &["app", "app/jobs.py"]);
-    assert_eq!((code, sites), (1, vec!["app/jobs.py:5:5".into()]));
-    let (code, sites, stderr) = concise(&p, &["app", "tests/test_api.py"]);
-    assert_eq!((code, sites), (0, vec![]), "{stderr}");
-    assert!(
-        stderr.contains(
-            "warning: PATHS name 1 file(s) that are not among the analyzed files (not a Python file of the project or below the directories given, or excluded): `tests/test_api.py`"
+    // With directories, every path given is analyzed and every report of them is shown: a file
+    // next to a directory hides none of the directory's reports.
+    p.write("scripts/job.py", BLOCKING);
+    let (code, sites, stderr) = concise(&p, &["app", "app/jobs.py"]);
+    assert_eq!(
+        (code, sites),
+        (1, vec!["app/api.py:5:12".into(), "app/jobs.py:5:5".into()]),
+        "{stderr}"
+    );
+    let (code, sites, stderr) = concise(&p, &["app", "scripts/job.py"]);
+    assert_eq!(
+        (code, sites),
+        (
+            1,
+            vec![
+                "app/api.py:5:12".into(),
+                "app/jobs.py:5:5".into(),
+                "scripts/job.py:5:5".into()
+            ]
         ),
         "{stderr}"
     );
+    assert!(!stderr.contains("touched"), "{stderr}");
+    // A file that is no Python source changes no report of its own.
+    let (code, sites, stderr) = concise(&p, &["heki.toml", "app"]);
+    assert_eq!(
+        (code, sites),
+        (1, vec!["app/api.py:5:12".into(), "app/jobs.py:5:5".into()]),
+        "{stderr}"
+    );
+    std::fs::remove_file(p.dir.join("scripts/job.py")).unwrap();
 
     // A file that the project leaves out, excluded or not a Python file, is named in a warning.
     p.write(
@@ -121,7 +140,7 @@ fn a_file_is_checked_in_its_project() {
     assert_eq!((code, sites), (0, vec![]), "{stderr}");
     assert!(stderr.contains("PATHS name 2 file(s)"), "{stderr}");
     assert!(
-        stderr.contains("No reports in or through 0 touched file(s) (5 file(s) analyzed)."),
+        stderr.contains("No reports in or through 0 touched file(s) (4 file(s) analyzed)."),
         "{stderr}"
     );
 }

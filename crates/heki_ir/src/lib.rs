@@ -29,6 +29,7 @@ use heki_ast::Span;
 use heki_semantic::{ClassId, ScopeId};
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FunctionId(pub u32);
@@ -865,6 +866,40 @@ pub fn comprehension_target_source(name: &str) -> Option<&str> {
         .then_some(source)
 }
 
+/// The scopes a list, set, or dict comprehension is lowered to before Python 3.12, which inlines
+/// them into the scope that holds them (PEP 709).
+const COMPREHENSION_SCOPES: [&str; 3] = ["<listcomp>", "<setcomp>", "<dictcomp>"];
+
+/// The qualified name `qualname` has in the source scopes: without the scope of a list, set, or
+/// dict comprehension (`f` of `f.<locals>.<listcomp>`, `f.<locals>.<lambda>` of
+/// `f.<locals>.<listcomp>.<locals>.<lambda>`). Python 3.12 runs these comprehensions in the
+/// scope holding them, and Python 3.11 in a scope of their own: a report that names the function
+/// holding a site names this one, so that it names the same function whatever the target
+/// version. A generator expression and a lambda are scopes of their own in every version.
+pub fn source_scope(qualname: &str) -> Cow<'_, str> {
+    let inner = |c: &str| format!(".<locals>.{c}");
+    if !COMPREHENSION_SCOPES
+        .iter()
+        .any(|c| qualname.contains(&inner(c)))
+    {
+        return Cow::Borrowed(qualname);
+    }
+    let mut out = String::with_capacity(qualname.len());
+    let mut rest = qualname;
+    while let Some(at) = rest.find(".<locals>.") {
+        let (head, tail) = rest.split_at(at);
+        out.push_str(head);
+        let after = &tail[".<locals>.".len()..];
+        let end = after.find('.').unwrap_or(after.len());
+        if !COMPREHENSION_SCOPES.contains(&&after[..end]) {
+            out.push_str(&tail[..".<locals>.".len() + end]);
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Terminator {
     Jump(BlockId),
@@ -1515,6 +1550,38 @@ mod tests {
         let mut out = f.captured_vars.clone();
         out.sort();
         out
+    }
+
+    /// Every scope Python 3.11 lowers a comprehension to belongs to a scope that Python 3.12
+    /// lowers too, and every other scope is its own source scope.
+    #[test]
+    fn source_scopes_are_the_same_in_every_target_version() {
+        let src = "class C:\n    names = [n for n in 'ab']\n\n    def f(self, xs):\n        return {k: [(lambda: v)() for v in k] for k in xs}\n\n    def g(self, xs):\n        return sum({x for x in y} for y in xs)\n\nTOP = [x for x in range(3)]\n";
+        let names = |v: PythonVersion| -> std::collections::BTreeSet<String> {
+            let ir = build_at(src, v);
+            ir.functions.iter().map(|f| f.qualname.clone()).collect()
+        };
+        let (old, new) = (names(PythonVersion::PY311), names(PythonVersion::PY312));
+        let sources: std::collections::BTreeSet<String> =
+            old.iter().map(|q| source_scope(q).into_owned()).collect();
+        assert_eq!(sources, new, "{old:?}");
+        for (qualname, source) in [
+            ("C.f.<locals>.<dictcomp>", "C.f"),
+            ("C.f.<locals>.<dictcomp>.<locals>.<listcomp>", "C.f"),
+            (
+                "C.f.<locals>.<dictcomp>.<locals>.<listcomp>.<locals>.<lambda>",
+                "C.f.<locals>.<lambda>",
+            ),
+            (
+                "C.g.<locals>.<genexpr>.<locals>.<setcomp>",
+                "C.g.<locals>.<genexpr>",
+            ),
+            ("<module>.<locals>.<listcomp>", "<module>"),
+            ("C.<locals>.<listcomp>", "C"),
+            ("listcomp", "listcomp"),
+        ] {
+            assert_eq!(source_scope(qualname), source, "{qualname}");
+        }
     }
 
     /// A lazily evaluated annotation, type-parameter bound, or type alias reads no name its own
