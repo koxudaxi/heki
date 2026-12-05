@@ -1501,17 +1501,34 @@ impl<'a> FnIndex<'a> {
     /// [`Self::grown_vars`], where a returned object counts as grown by the caller only when
     /// `returned_grows`: what a caller does with what it is handed back is the caller's.
     pub fn grown_vars_returning(&self, returned_grows: bool) -> FxHashSet<VarId> {
-        self.grown_vars_with(returned_grows, &FxHashSet::default())
+        let ops = self.escaping_operands(returned_grows, &FxHashSet::default());
+        let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
+        self.alias_sources(&budget, ops)
     }
 
-    /// [`Self::grown_vars`] of the module body, where a store binding one of the names `bound`
-    /// is no place its value escapes to: the caller checks every load of those names
-    /// ([`ModuleConstants::tables`]).
-    pub fn grown_vars_binding(&self, bound: &FxHashSet<&str>) -> FxHashSet<VarId> {
-        self.grown_vars_with(true, bound)
+    /// Which of `targets` the module body may grow ([`Self::grown_vars`] asked of them alone),
+    /// where a store binding one of the names `bound` is no place its value escapes to: the
+    /// caller checks every load of those names ([`ModuleConstants::tables`]). Only an operand
+    /// that is one of `targets` or an alias (a copy or a phi) can lead to one, so the walk
+    /// starts from those and its steps follow the aliases of the targets, not every value the
+    /// body hands on (a module listing thousands of strings walks none of them).
+    pub fn grown_of(
+        &self,
+        bound: &FxHashSet<&str>,
+        targets: &FxHashSet<VarId>,
+    ) -> FxHashSet<VarId> {
+        let mut ops = self.escaping_operands(true, bound);
+        ops.retain(|v| targets.contains(v) || self.is_alias(*v));
+        let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", self.f);
+        let mut grown = self.alias_sources(&budget, ops);
+        grown.retain(|v| targets.contains(v));
+        grown
     }
 
-    fn grown_vars_with(&self, returned_grows: bool, bound: &FxHashSet<&str>) -> FxHashSet<VarId> {
+    /// The values this function hands to code that may grow them ([`Self::grown_operands`]),
+    /// what it returns when `returned_grows`, what it raises, and its captured variables. A
+    /// store binding one of the names `bound` is left out.
+    fn escaping_operands(&self, returned_grows: bool, bound: &FxHashSet<&str>) -> Vec<VarId> {
         let f = self.f;
         let mut ops = Vec::new();
         for bb in &f.blocks {
@@ -1533,8 +1550,18 @@ impl<'a> FnIndex<'a> {
                 ops.push(VarId(i as u32));
             }
         }
-        let budget = Budget::of_function("heki_ir::facts::FnIndex::grown_vars", f);
-        self.alias_sources(&budget, ops)
+        ops
+    }
+
+    /// Whether `v` aliases another value in one step ([`Self::alias_sources_of`]).
+    fn is_alias(&self, v: VarId) -> bool {
+        match self.shape.def(v) {
+            Def::Phi(..) => true,
+            Def::Inst(b, k) => {
+                (self.alias_of_operands(&self.f.block(b).insts[k as usize])).is_some()
+            }
+            Def::Param | Def::None => false,
+        }
     }
 
     /// The changes this function itself makes in place: an item store (`xs[k] = v`), a call of
@@ -3784,28 +3811,38 @@ fn module_constants(
         .filter(|(_, _, grows)| *grows)
         .map(|(name, _, _)| name.as_str())
         .collect();
-    let grown_in_body = (!bound.is_empty()).then(|| ix.grown_vars_binding(&bound));
-    let grown_tables: FxHashSet<&str> = match &grown_in_body {
-        Some(grown) => {
-            // The names whose loads in the body give an object the body grows.
-            let grown_loads: FxHashSet<&str> = (module.blocks.iter().flat_map(|b| &b.insts))
+    let grown_tables: FxHashSet<&str> = match bound.is_empty() {
+        true => FxHashSet::default(),
+        false => {
+            // The loads of those names in the body, and the tables' values: the body grows a
+            // table when it grows either.
+            let loads: Vec<(VarId, &str)> = (module.blocks.iter().flat_map(|b| &b.insts))
                 .filter_map(|inst| match &inst.kind {
                     InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
-                        if grown.contains(dst) =>
+                        if bound.contains(name.as_str()) =>
                     {
-                        Some(name.as_str())
+                        Some((*dst, name.as_str()))
                     }
                     _ => None,
                 })
                 .collect();
+            let targets: FxHashSet<VarId> = (tables.iter())
+                .filter(|(_, _, grows)| *grows)
+                .map(|(_, value, _)| *value)
+                .chain(loads.iter().map(|(dst, _)| *dst))
+                .collect();
+            let grown = ix.grown_of(&bound, &targets);
             (tables.iter())
-                .filter(|(name, value, grows)| {
-                    *grows && (grown.contains(value) || grown_loads.contains(name.as_str()))
-                })
+                .filter(|(_, value, grows)| *grows && grown.contains(value))
                 .map(|(name, _, _)| name.as_str())
+                .chain(
+                    loads
+                        .iter()
+                        .filter(|(dst, _)| grown.contains(dst))
+                        .map(|(_, n)| *n),
+                )
                 .collect()
         }
-        None => FxHashSet::default(),
     };
     let mutable: FxHashSet<&str> = (tables.iter())
         .filter(|(name, _, grows)| *grows && !grown_tables.contains(name.as_str()))

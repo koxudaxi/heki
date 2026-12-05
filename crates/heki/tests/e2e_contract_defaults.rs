@@ -993,6 +993,13 @@ fn files_and_groups_that_do_not_fold_are_configuration_errors_at_their_line() {
             "c.toml:5:2: `lint` in an included file",
             "configuration/#several-configuration-files",
         ),
+        // The sources are read by the contracts of every file, from the main file alone.
+        (
+            "[tool.heki]\ninclude = [\"c.toml\"]\n",
+            "[sources.facts]\ntable = \"pkg.facts.FACTS\"\nfields = [\"name\"]\n",
+            "c.toml:1:2: `sources` in an included file",
+            "configuration/#several-configuration-files",
+        ),
         (
             "[tool.heki]\ninclude = [\"c.toml\"]\n",
             "[[write-owners]]\nname = \"w\"\ntargets = \"pkg.m:Model.fields\"\n",

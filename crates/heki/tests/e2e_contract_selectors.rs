@@ -1351,6 +1351,39 @@ fn a_write_owners_target_takes_its_members_from_the_rows_of_a_source() {
 }
 
 #[test]
+fn a_keyed_source_target_takes_its_keys_from_a_field_or_a_constant() {
+    let contract = |key: &str| {
+        format!(
+            "[[tool.heki.write-owners]]\nname = \"slots\"\ntargets = [{{ source = \"slots\", classes = {{ field = \"owner\" }}, attributes = \"extras\", key = {key} }}]\nallowed-writers = [\"pkg.model:*\"]\n\n[tool.heki.sources.slots]\ntable = \"pkg.slots.SLOTS\"\nfields = [\"key\", \"owner\"]\n"
+        )
+    };
+    // The key of each row, or the one key a constant names for every row's member.
+    let cases = [
+        ("field", r#"{ field = "key" }"#, vec![5, 9]),
+        ("constant", r#"{ attr = "pkg.slots.INIT" }"#, vec![5]),
+    ];
+    for (name, key, lines) in cases {
+        let p = sources_project(&format!("selectors_source_key_{name}"), &contract(key));
+        p.write(
+            "pkg/model.py",
+            "class Field:\n    pass\n\n\nclass Node:\n    def __init__(self) -> None:\n        self.extras: dict[str, int] = {}\n",
+        )
+        .write(
+            "pkg/slots.py",
+            "from pkg.model import Node\n\nINIT = \"init\"\nSLOTS = ((\"init\", Node), (\"later\", Node))\n",
+        )
+        .write(
+            "pkg/keyed.py",
+            "from pkg.model import Node\n\n\ndef poke_init(n: Node) -> None:\n    n.extras[\"init\"] = 1\n\n\ndef poke_later(n: Node) -> None:\n    n.extras[\"later\"] = 2\n\n\ndef poke_free(n: Node) -> None:\n    n.extras[\"free\"] = 3\n",
+        );
+        let expected: Vec<(String, u64)> = (lines.into_iter())
+            .map(|l| ("pkg/keyed.py".to_owned(), l))
+            .collect();
+        assert_eq!(reports_lines(&p, "MUT201"), expected, "{name}");
+    }
+}
+
+#[test]
 fn rows_heki_cannot_read_and_a_where_keeping_none_are_named_unmatched() {
     let p = sources_project(
         "selectors_source_unmatched",
