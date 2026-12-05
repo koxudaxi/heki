@@ -847,6 +847,7 @@ fn gate_5_handbuilt_file_summaries() {
         after: None,
         is_base: false,
         is_read: false,
+        into_wrapper: false,
         arguments: None,
         state_tests: None,
         locks: crate::LockHeld::None,
@@ -1658,6 +1659,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         after: None,
         is_base: false,
         is_read: false,
+        into_wrapper: false,
         arguments: None,
         state_tests: None,
         locks: crate::LockHeld::None,
@@ -1708,6 +1710,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         after: None,
         is_base: false,
         is_read: false,
+        into_wrapper: false,
         arguments: None,
         state_tests: None,
         locks: crate::LockHeld::None,
@@ -1756,6 +1759,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         after: None,
         is_base: false,
         is_read: false,
+        into_wrapper: false,
         arguments: None,
         state_tests: None,
         locks: crate::LockHeld::None,
@@ -2976,7 +2980,8 @@ fn a_cycle_of_context_managers_holds_a_scope_made_on_it_until_its_pass_limit() {
 
 /// The references handing a generator function on (`ProjectIndex::hand_ons`): to a call making
 /// it a context manager (`fastapi.Depends`, `contextlib.asynccontextmanager` called by hand), or
-/// elsewhere (a registry), across modules; a function only called has none.
+/// elsewhere (a registry), across modules, one call handing both on at its span included; a
+/// function only called has none.
 #[test]
 fn generator_functions_handed_to_wrappers_and_elsewhere() {
     let index = project(&[
@@ -2993,6 +2998,11 @@ fn generator_functions_handed_to_wrappers_and_elsewhere() {
              def endpoint(dep=Depends(stream)):\n    return dep\n\n\n\
              managed = contextlib.asynccontextmanager(stream)\nregistry = {\"other\": other}\n\n\n\
              def register(table):\n    table.append(other)\n",
+        ),
+        (
+            "pkg/main.py",
+            "from fastapi import FastAPI\n\nfrom .gen import other, stream\n\n\
+             app = FastAPI(lifespan=stream, on_startup=[other])\n",
         ),
     ]);
     let hand_ons = index.hand_ons();

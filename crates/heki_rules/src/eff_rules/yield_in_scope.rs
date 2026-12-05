@@ -84,13 +84,16 @@ pub(super) fn run(
                 .any(|s| !s.project_callees().is_empty())
                 .then_some(span)
         });
+        // The catalog symbol of each `with`, once per function when a yield is reported.
+        let mut names: Option<FxHashMap<Span, Option<String>>> = None;
         for y in &held.yields {
             let Some(found) = judge(cx, sites, &held, &key, &y.held) else {
                 continue;
             };
             let mut open: Vec<&'static OpenCause> = plain.clone();
             open.extend(found.open.iter().copied());
-            report(cx, unit, &tcx, f, &key, y.span, &found, open, out);
+            let names = names.get_or_insert_with(|| scope_names(&tcx, &shape, &types, f));
+            report(cx, unit, names, &key, y.span, &found, open, out);
         }
     }
 }
@@ -166,9 +169,13 @@ fn judge(
         let (holder, cause) = match h.source {
             ScopeSource::Catalog => (Holder::Catalog, None),
             ScopeSource::Elsewhere => (Holder::Elsewhere, Some(&premises::MADE_ELSEWHERE)),
-            ScopeSource::Project(site) => match through_project(cx, sites, key, site)? {
-                (name, chain, HoldsScope::Every) => (Holder::Project(name, chain), None),
-                (name, chain, _) => (Holder::Project(name, chain), Some(&premises::SOME_YIELDS)),
+            // A project manager holding no scope leaves the scopes around it to judge.
+            ScopeSource::Project(site) => match through_project(cx, sites, key, site) {
+                None => continue,
+                Some((name, chain, HoldsScope::Every)) => (Holder::Project(name, chain), None),
+                Some((name, chain, _)) => {
+                    (Holder::Project(name, chain), Some(&premises::SOME_YIELDS))
+                }
             },
             ScopeSource::ProjectClass(k) => {
                 let class = &scopes.classes[k as usize];
@@ -270,32 +277,41 @@ fn chain_below(cx: &CheckContext<'_>, cm: &FuncKey) -> WithSites {
     out
 }
 
-/// The catalog symbol (or class) the `with` entered at `span` makes its scope from.
-fn scope_name(tcx: &TypeCtx<'_>, f: &IrFunction, span: Span) -> Option<String> {
-    let shape = FnShape::new(f);
-    let types = tcx.infer(f);
-    let mgr = (f.blocks.iter().flat_map(|b| &b.insts)).find_map(|i| match i.kind {
-        InstKind::EnterWith { mgr, .. } if i.span == span => Some(shape.copy_root(mgr)),
-        _ => None,
-    })?;
-    if let Some((_, inst)) = shape.defining(mgr)
-        && let heki_effect::Callee::External(symbol) =
-            heki_effect::consumption::resolve_inst(tcx, &types, &inst.kind)
-    {
-        return Some(symbol);
+/// The catalog symbol (or class) each `with` of `f` makes its scope from, by the span it is
+/// entered at: one pass over `f` with the shape and types [`run`] built for it.
+fn scope_names(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, heki_effect::Val>,
+    f: &IrFunction,
+) -> FxHashMap<Span, Option<String>> {
+    let name = |mgr: VarId| {
+        let mgr = shape.copy_root(mgr);
+        if let Some((_, inst)) = shape.defining(mgr)
+            && let heki_effect::Callee::External(symbol) =
+                heki_effect::consumption::resolve_inst(tcx, types, &inst.kind)
+        {
+            return Some(symbol);
+        }
+        match types.get(&mgr) {
+            Some(heki_effect::Val::Inst(class, _)) => Some(class.clone()),
+            _ => None,
+        }
+    };
+    let mut out = FxHashMap::default();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let InstKind::EnterWith { mgr, .. } = i.kind {
+            out.entry(i.span).or_insert_with(|| name(mgr));
+        }
     }
-    match types.get(&mgr) {
-        Some(heki_effect::Val::Inst(class, _)) => Some(class.clone()),
-        _ => None,
-    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
 fn report(
     cx: &CheckContext<'_>,
     unit: &ModuleUnit<'_>,
-    tcx: &TypeCtx<'_>,
-    f: &IrFunction,
+    names: &FxHashMap<Span, Option<String>>,
     key: &FuncKey,
     span: Span,
     found: &Found,
@@ -306,7 +322,8 @@ fn report(
     let line = unit.lines.line_col(found.held.entered_at.start).0;
     let (scope, target) = match &found.holder {
         Holder::Catalog | Holder::Elsewhere => {
-            let name = scope_name(tcx, f, found.held.entered_at).unwrap_or_else(|| "task".into());
+            let name = (names.get(&found.held.entered_at).cloned().flatten())
+                .unwrap_or_else(|| "task".into());
             (format!("the `{name}` scope"), name)
         }
         Holder::Project(name, _) => (
