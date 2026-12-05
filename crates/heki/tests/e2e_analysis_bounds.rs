@@ -6447,6 +6447,47 @@ fn writes_under_many_locks_keep_a_few_each() {
     );
 }
 
+/// Thousands of locks a method holds at once over thousands of reads of the targets of a
+/// `read-owners` contract naming the first lock, and a method reading them all with no lock:
+/// each read keeps the outermost `heki_effect::guarded::NAMED_LOCKS` of the named locks held
+/// there, so the facts grow with the reads, not with the reads times the locks. Only the reads
+/// holding no lock are reported.
+#[test]
+fn reads_under_many_locks_keep_a_few_each() {
+    let n = 2_000;
+    let found = check_linear(n, |n| {
+        let mut lines = vec![
+            "import threading".to_owned(),
+            String::new(),
+            String::new(),
+            "class C:".to_owned(),
+            "    def __init__(self):".to_owned(),
+        ];
+        lines.extend((0..n).map(|i| format!("        self._l{i} = threading.Lock()")));
+        lines.extend((0..n).map(|i| format!("        self.a{i} = 0")));
+        lines.extend(["", "    def held(self):"].map(str::to_owned));
+        lines.extend((0..n).map(|i| format!("        self._l{i}.acquire()")));
+        lines.extend((0..n).map(|i| format!("        print(self.a{i})")));
+        lines.extend(["", "    def unheld(self):"].map(str::to_owned));
+        lines.extend((0..n).map(|i| format!("        print(self.a{i})")));
+        let p = Project::new(&format!("bounds_read_locks_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.read-owners]]\nname = \"c\"\ntargets = [\"m.C.a*\"]\nguarded-by = \"m.C._l0\"\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reports: Vec<&Value> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT203")
+        .collect();
+    assert_eq!(reports.len(), n);
+    assert!(
+        (reports.iter()).all(|d| d["qualname"] == "C.unheld"),
+        "{reports:#?}"
+    );
+}
+
 /// Thousands of locks a method holds at once around thousands of calls of private helpers, each
 /// writing the state a thread writes holding the first lock, and a method writing it with no
 /// lock: each call keeps the outermost `heki_effect::guarded::NAMED_LOCKS` of the named locks

@@ -6775,6 +6775,10 @@
             },
             "type": "array"
           },
+          "guarded-by": {
+            "description": "The thread lock the reads of the targets hold, as `WriteOwnerRule::guarded_by` names\nit. A read holding it is allowed, and `allowed-readers` then names the functions that\nmay read without it.",
+            "type": "string"
+          },
           "include-overrides": {
             "default": false,
             "description": "`true`: an entry naming a method (`Class.method`, `module:Class.method`) in the keys that\nname places or callees also names the methods of that name in the project subclasses of\n`Class`; `false` (default): it names the method of `Class` only.",
@@ -7848,6 +7852,10 @@
             "description": "An entry of a list of functions: a function pattern, as the list takes it, or a selector\ntable."
           },
           "type": "array"
+        },
+        "guarded-by": {
+          "description": "The thread lock the reads of the targets hold, as `WriteOwnerRule::guarded_by` names\nit. A read holding it is allowed, and `allowed-readers` then names the functions that\nmay read without it.",
+          "type": "string"
         },
         "include-overrides": {
           "default": false,

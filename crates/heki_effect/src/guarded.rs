@@ -241,6 +241,15 @@ pub struct LockedFieldWrite {
     pub span: Span,
 }
 
+/// A read a `read-owners` contract with `guarded-by` may judge, made holding a lock heki names
+/// ([`GuardFacts::locked_reads`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LockedRead {
+    pub span: Span,
+    /// The named thread locks held at the read, as [`LockedWrite::locks`].
+    pub locks: Vec<LockKey>,
+}
+
 /// A function's `EFF117` facts (`EffectSummary::guarded`; computed only while the rule runs,
 /// `OptInFacts::guarded`). Local facts: callers read them at their calls of the function.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +266,11 @@ pub struct GuardFacts {
     /// that are no write of [`Self::locked_writes`], made holding a named thread lock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_field_writes: Vec<LockedFieldWrite>,
+    /// The function's reads of an attribute or a module's name a `read-owners` contract with
+    /// `guarded-by` names, made holding a named thread lock, each with the named locks held
+    /// there (`Contracts::guarded_read`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_reads: Vec<LockedRead>,
     /// The locks the function binds to a `threading.Condition` made on a named thread lock
     /// ([`condition_bindings`]), each with that lock, or `None` where it also binds the name to
     /// something else. Taking such a condition takes its lock ([`Conditions::lock_of`]).
@@ -277,6 +291,7 @@ impl GuardFacts {
         self.returns_holding.is_empty()
             && self.locked_writes.is_empty()
             && self.locked_field_writes.is_empty()
+            && self.locked_reads.is_empty()
             && self.returns_alive.is_none()
             && self.self_stores.is_empty()
             && self.conditions.is_empty()
@@ -290,6 +305,9 @@ impl GuardFacts {
         }
         for w in &mut out.locked_field_writes {
             w.span = Span { start: 0, end: 0 };
+        }
+        for r in &mut out.locked_reads {
+            r.span = Span { start: 0, end: 0 };
         }
         out
     }

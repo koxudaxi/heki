@@ -1,5 +1,6 @@
-//! `guarded-by` of a `write-owners` contract: the thread lock the writes of its targets hold
-//! ([`LockSpec`]), and whether a write holds it ([`HeldLocks::holds`]).
+//! `guarded-by` of a `write-owners` or `read-owners` contract: the thread lock the accesses of
+//! its targets hold ([`LockSpec`]), and whether a write ([`HeldLocks::holds`]) or a read
+//! ([`HeldLocks::holds_at_read`]) holds it.
 use super::held_by_callers::{HeldLock, LockedCall, every_call_holds};
 use super::is_private;
 use crate::{CheckContext, ContractClass, DottedPattern, RuleConfigError};
@@ -17,6 +18,12 @@ pub(crate) fn guards_writes(config: &HekiConfig, selection: &crate::RuleSelectio
     selection.is_enabled("MUT201") && config.write_owners.iter().any(|r| r.guarded_by.is_some())
 }
 
+/// Whether the check runs a `read-owners` contract naming a lock (`MUT203` with `guarded-by`):
+/// the locks held at reads and calls are then computed ([`heki_effect::OptInFacts::guarded`]).
+pub(crate) fn guards_reads(config: &HekiConfig, selection: &crate::RuleSelection) -> bool {
+    selection.is_enabled("MUT203") && config.read_owners.iter().any(|r| r.guarded_by.is_some())
+}
+
 /// The lock a `guarded-by` entry names.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LockSpec {
@@ -29,14 +36,15 @@ pub(crate) struct LockSpec {
 }
 
 impl LockSpec {
-    /// The lock `text` names: `module:NAME`, or `Class.attr` with the project classes `all` the
-    /// class part names.
+    /// The lock `text` names in the contract `contract` of `section`: `module:NAME`, or
+    /// `Class.attr` with the project classes `all` the class part names.
     pub(crate) fn new(
         text: &str,
         all: &[ContractClass],
-        contract: &str,
+        (section, contract): (&'static str, &str),
     ) -> Result<Self, RuleConfigError> {
         let invalid = || RuleConfigError::InvalidLock {
+            section,
             contract: contract.to_owned(),
             lock: text.to_owned(),
         };
@@ -56,7 +64,11 @@ impl LockSpec {
         else {
             return Err(invalid());
         };
-        let pattern = DottedPattern::new(class, "write-owners.guarded-by")?;
+        let context = match section {
+            "read-owners" => "read-owners.guarded-by",
+            _ => "write-owners.guarded-by",
+        };
+        let pattern = DottedPattern::new(class, context)?;
         let globals = (all.iter())
             .filter(|c| pattern.matches_class(c))
             .map(|c| format!("{}.{attr}", c.fqn))
@@ -69,7 +81,8 @@ impl LockSpec {
     }
 
     /// The lock in the names of the function making a write, written through its own `self`
-    /// (`through_self`) or not: the attribute of `self`, or the global.
+    /// (`through_self`) or not: the attribute of `self`, or the global. Compared with held
+    /// locks only through [`HeldLocks::keys`], which names a condition by its lock as they are.
     fn keys(&self, through_self: bool) -> impl Iterator<Item = LockKey> + '_ {
         let attr = (self.attr.as_ref())
             .filter(|_| through_self)
@@ -214,6 +227,40 @@ impl<'k> HeldLocks<'k> {
         through_self: bool,
     ) -> impl Iterator<Item = LockKey> + 's {
         (lock.keys(through_self)).map(move |k| self.conditions.lock_of(cx.decls, class, &k))
+    }
+
+    /// Whether `reader` holds `lock` at its read at `span`, of an object it reads through its
+    /// own `self` (`through_self`: the lock may be the attribute of `self`) or not.
+    pub(crate) fn holds_at_read(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        (reader, span): (&FuncKey, Span),
+        through_self: bool,
+    ) -> bool {
+        let class = guarded::defining_class(reader);
+        let facts = cx.index.summary(reader).and_then(|s| s.guarded.as_deref());
+        let locked = facts.and_then(|g| g.locked_reads.iter().find(|r| r.span == span));
+        locked.is_some_and(|r| {
+            let held: Vec<LockKey> = (r.locks.iter())
+                .map(|l| self.conditions.lock_of(cx.decls, class.as_deref(), l))
+                .collect();
+            (self.keys(cx, lock, class.as_deref(), through_self)).any(|w| held.contains(&w))
+        })
+    }
+
+    /// Whether a read of `reader` that does not hold `lock` itself holds it through the calls
+    /// of `chain`, from `top` down to `reader`, as for [`Self::holds`].
+    pub(crate) fn holds_along(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        (reader, through_self): (&FuncKey, bool),
+        (top, chain): (&FuncKey, &[CallHop]),
+    ) -> bool {
+        let class = guarded::defining_class(reader);
+        let wanted = self.keys(cx, lock, class.as_deref(), through_self);
+        self.held_along(wanted.collect(), chain.iter(), top)
     }
 
     /// Whether a call of `chain` (from `top` down, walked up from its last hop) holds a lock of

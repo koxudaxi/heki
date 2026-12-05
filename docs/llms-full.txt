@@ -4017,6 +4017,41 @@ guarded-by = "pkg.state:_LOCK"
   does not check that the attribute holds a lock: a write never holds a name that is no lock, so
   each write is reported.
 
+### Reads under a lock
+
+`guarded-by` on a `read-owners` table names the lock every read of its targets holds, with the
+same forms and the same meaning of holding as on `write-owners`. A read holding it is allowed, a
+read holding none of it is reported (`MUT203`).
+
+```toml
+[[tool.heki.read-owners]]
+name = "cache-entries-reads"
+targets = ["pkg.cache.Cache._entries"]
+guarded-by = "pkg.cache.Cache._lock"
+allowed-readers = ["Cache.snapshot"]     # one builtin copy, `dict(self._entries)`
+```
+
+- Every read counts: an attribute load, a `for` loop over the target, a method call that reads
+  it, a copy. A single builtin copy (`list(d)`, `tuple(xs)`, `dict(d)`) runs as one step that
+  takes the object's own lock on free-threaded builds; list such readers in `allowed-readers`
+  when that is what they rely on. A Python `for` loop over a set or dict another thread changes
+  can fail with "changed size during iteration" or miss an item.
+- A private helper's read is reported at the calls of the first non-private functions above it,
+  as without a lock; it holds the lock when one of the calls between that function and the
+  helper holds it.
+- A read in a lambda, nested function, comprehension, or generator expression runs when that
+  scope is called, not where it is written: a lambda made inside `with self._lock:` holds no lock
+  of its own, and its read is reported. List such a function in `allowed-readers` when every
+  call of it holds the lock.
+- A module's name (`pkg.state:_REGISTRY`) is read from the modules importing it, and holds the
+  lock read the same way (`with state._LOCK: list(state._REGISTRY)`). So does a symbol outside
+  the project (`targets = ["<external>._*"]` with a `module:NAME` lock).
+- `MUT203` reports a read holding no lock of the contract as
+  ``Cache.keys` reads `pkg.cache.Cache._entries` (by attribute) holding no
+  `pkg.cache.Cache._lock`, the lock of `cache-entries-reads``, with the help "hold
+  `pkg.cache.Cache._lock`" or the contract's `message`.
+- What counts as not holding the lock (Open) is as for writes.
+
 ## Items of a container class
 
 A target `Class[*]` names the items of the instances of a project class deriving from a builtin
@@ -4335,6 +4370,7 @@ typed with it included (see [How contracts report](https://heki.koxudaxi.dev/con
 | `name` | `""` | The contract's name in reports. |
 | `targets` | `[]` | `Class.attr` attributes. A container entry (`Class.attr["key"]`) and the items of a class (`Class[*]`) are write targets only, and a configuration error here. An entry can also name the names of a module's namespace (`pkg.api:LIMIT`, [below](https://heki.koxudaxi.dev/contracts/ownership/#names-of-a-modules-namespace)) and attributes of modules outside the project ([below](https://heki.koxudaxi.dev/contracts/ownership/#symbols-outside-the-project)). [Attribute tables](https://heki.koxudaxi.dev/contracts/#attribute-tables) are taken as for `write-owners`, without `key`. A table can take its classes and members from the rows of a table in the code, as a `write-owners` target does (`{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }`, [Members named by the rows of a table](https://heki.koxudaxi.dev/contracts/#members-named-by-the-rows-of-a-table)), without a `key`. |
 | `allowed-readers` | `[]` | Functions allowed to read the targets. |
+| `guarded-by` | none | The thread lock every read of the targets holds, named as in `write-owners`. A read holding it is allowed, and `allowed-readers` names the functions that may read without it. See [Reads under a lock](https://heki.koxudaxi.dev/contracts/ownership/#reads-under-a-lock). |
 | `forbidden-readers` | `[]` | When set, only reads by these functions are reported. |
 | `exempt-methods` | `[]` | Methods allowed to read the targets, matched as in `write-owners`. |
 | `message` | none | The help of every report of the contract. |

@@ -143,6 +143,9 @@ pub(crate) struct ConfigContracts {
     /// The attribute patterns of the `read-owners` targets with `unresolved = "report"`, and of
     /// the read entries of the effect boundaries with it ([`Contracts::unresolved_read`]).
     unresolved_reads: Vec<MemberPattern>,
+    /// The attribute and name patterns of the `read-owners` targets with `guarded-by`
+    /// ([`Contracts::guarded_read`]).
+    guarded_reads: Vec<MemberPattern>,
     /// [`Contracts::computed_reads`].
     computed_reads: bool,
     /// The last names of the `call-owners` targets with `unresolved = "report"`.
@@ -412,6 +415,12 @@ impl ConfigContracts {
         let producers = ReadOnlyProducers::new(config)?;
         // The read names' error comes before the call names' (the order of the keys).
         let read_names = read_names?;
+        let guarded = config.read_owners.iter().filter(|r| r.guarded_by.is_some());
+        // A target outside the project (`<external>._*`) is read by name, its reads judged too.
+        let guarded_reads = distinct_last_names(
+            guarded.flat_map(|r| r.targets.iter().map(AttributeEntry::member_text)),
+            "read-owners.targets",
+        )?;
         let unresolved_calls =
             call_last_names(calls.flat_map(|r| r.targets.iter().map(summary_call_target)));
         let unresolved_calls = unresolved_calls?;
@@ -432,6 +441,7 @@ impl ConfigContracts {
                 .map(|r| r.exempt_decorators.clone())
                 .collect(),
             include_overrides,
+            guarded_reads,
             computed_reads: !boundary_reads.is_empty(),
             unresolved_reads: (read_names.into_iter()).chain(boundary_reads).collect(),
             unresolved_calls,
@@ -564,12 +574,23 @@ fn last_names(
     targets: impl Iterator<Item = impl AsRef<str>>,
     context: &'static str,
 ) -> Result<Vec<MemberPattern>, RuleConfigError> {
+    distinct_last_names(
+        targets.filter(|t| !t.as_ref().starts_with(EXTERNAL)),
+        context,
+    )
+}
+
+/// The patterns of the last dotted names of `targets`, each once, those outside the project
+/// (`<external>._*`) included.
+fn distinct_last_names(
+    targets: impl Iterator<Item = impl AsRef<str>>,
+    context: &'static str,
+) -> Result<Vec<MemberPattern>, RuleConfigError> {
     // Every access of an unknown class is tried against each pattern, and many targets share a
     // last name (`_[!_]*` of each class whose private members a contract owns): each name is
     // kept once.
     let mut seen = FxHashSet::default();
     targets
-        .filter(|t| !t.as_ref().starts_with(EXTERNAL))
         .map(|t| last_name(t.as_ref()).to_owned())
         .filter(|name| seen.insert(name.clone()))
         .map(|name| MemberPattern::new(&name, None, &[], context))
@@ -676,6 +697,10 @@ impl Contracts for ConfigContracts {
 
     fn unresolved_read(&self, attr: &str) -> bool {
         self.unresolved_reads.iter().any(|p| p.matches(attr))
+    }
+
+    fn guarded_read(&self, name: &str) -> bool {
+        self.guarded_reads.iter().any(|p| p.matches(name))
     }
 
     fn computed_reads(&self) -> bool {
