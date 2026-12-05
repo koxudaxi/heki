@@ -407,6 +407,11 @@ impl ConfigContracts {
             "read-owners.targets",
         );
         let producers = ReadOnlyProducers::new(config)?;
+        // The read names' error comes before the call names' (the order of the keys).
+        let read_names = read_names?;
+        let unresolved_calls =
+            call_last_names(calls.flat_map(|r| r.targets.iter().map(summary_call_target)));
+        let unresolved_calls = unresolved_calls?;
         let class_modules = producers.names_modules()
             || invalidations
                 .iter()
@@ -425,10 +430,8 @@ impl ConfigContracts {
                 .collect(),
             include_overrides,
             computed_reads: !boundary_reads.is_empty(),
-            unresolved_reads: (read_names?.into_iter()).chain(boundary_reads).collect(),
-            unresolved_calls: call_last_names(
-                calls.flat_map(|r| r.targets.iter().map(summary_call_target)),
-            )?,
+            unresolved_reads: (read_names.into_iter()).chain(boundary_reads).collect(),
+            unresolved_calls,
             references: counts_references(config),
             marked_params: marked_params(config),
             exempt_decorators: heki_env::exempt_decorator_names(config)
