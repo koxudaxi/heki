@@ -7,6 +7,13 @@
 # their `_at` forms), a child task that raises (task groups and nurseries), or `cancel()`
 # (`CancelScope`). The body's `sleep(1)` must end at once with the backend's cancellation.
 #
+# A library context manager that holds a scope across its `yield` (`pydantic_ai.Agent.iter`, the MCP
+# clients, `trio_websocket.open_websocket`): there is no way to cancel such a scope from outside,
+# so the row is checked by what it does. Every scope the library enters in the entering task
+# (`asyncio.TaskGroup`, `asyncio.timeout`, AnyIO's and Trio's `CancelScope`, which their task
+# groups and nurseries enter) is recorded, and the body of the `with` must run while one entered
+# by the task that runs the body is still open (`LIBRARY_DRIVERS`: each row's offline set-up).
+#
 # `wraps_generator`: the call, handed a generator function at the row's slot, gives something
 # that runs the generator to its first `yield` before the code it wraps and resumes it after:
 # a context manager (`contextlib`), a dependency of an endpoint (FastAPI's `Depends` and
@@ -43,7 +50,257 @@ def _backend(symbol):
     )
 
 
+import os as _os
+import sys as _sys
+import threading as _threading
+
+_OPEN = {}
+
+
+def _current_key():
+    task = None
+    try:
+        task = _asyncio.current_task()
+    except RuntimeError:
+        pass
+    if task is None and "trio" in _sys.modules:
+        try:
+            task = _sys.modules["trio"].lowlevel.current_task()
+        except RuntimeError:
+            pass
+    return (_threading.get_ident(), id(task))
+
+
+def _spy(cls, enter, exit_):
+    """Wrap `cls.enter` / `cls.exit_` to record the scopes the current task has open."""
+    saved = (getattr(cls, enter), getattr(cls, exit_))
+
+    def opened(self):
+        _OPEN.setdefault(_current_key(), []).append(id(self))
+
+    def closed(self):
+        scopes = _OPEN.get(_current_key(), [])
+        if id(self) in scopes:
+            scopes.remove(id(self))
+
+    if _inspect.iscoroutinefunction(saved[0]):
+
+        async def entered(self, *args, **kwargs):
+            opened(self)
+            return await saved[0](self, *args, **kwargs)
+
+        async def exited(self, *args, **kwargs):
+            try:
+                return await saved[1](self, *args, **kwargs)
+            finally:
+                closed(self)
+
+    else:
+
+        def entered(self, *args, **kwargs):
+            opened(self)
+            return saved[0](self, *args, **kwargs)
+
+        def exited(self, *args, **kwargs):
+            try:
+                return saved[1](self, *args, **kwargs)
+            finally:
+                closed(self)
+
+    setattr(cls, enter, entered)
+    setattr(cls, exit_, exited)
+    return lambda: (setattr(cls, enter, saved[0]), setattr(cls, exit_, saved[1]))
+
+
+def _scope_classes(backend):
+    """The classes whose enter and exit are the scopes of the backend, as (class, enter, exit)."""
+    if backend == "trio":
+        return []
+    classes = [(_asyncio.TaskGroup, "__aenter__", "__aexit__")]
+    timeouts = _importlib.import_module("asyncio.timeouts")
+    classes.append((timeouts.Timeout, "__aenter__", "__aexit__"))
+    try:
+        anyio_asyncio = _importlib.import_module("anyio._backends._asyncio")
+        classes.append((anyio_asyncio.CancelScope, "__enter__", "__exit__"))
+    except ImportError:
+        pass
+    return classes
+
+
+def _open_here():
+    trio = _sys.modules.get("trio")
+    if trio is not None:
+        try:
+            # Trio's own bookkeeping: the cancel scopes the running task is inside. Its
+            # `__enter__` and `__exit__` are not wrapped, as their interrupt protection is read
+            # from the code of the function.
+            status, depth = trio.lowlevel.current_task()._cancel_status, 0
+            while status is not None:
+                depth, status = depth + 1, status.parent
+            return depth
+        except RuntimeError:
+            pass
+    return len(_OPEN.get(_current_key(), []))
+
+
+def _http_factory(module):
+    """A factory of the module's HTTP client class serving fixed answers, no network."""
+    httpx = getattr(module, "httpx", None) or module.httpx2
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b"event: endpoint\r\ndata: /messages?session_id=sentinel\r\n\r\n",
+            )
+        return httpx.Response(202)
+
+    def factory(headers=None, timeout=None, auth=None, **kwargs):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), headers=headers, auth=auth)
+
+    return factory
+
+
+def _agent_driver(method):
+    def drive(symbol, obj):
+        _os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
+        agent_module = _importlib.import_module("pydantic_ai")
+        model = _importlib.import_module("pydantic_ai.models.test").TestModel()
+        agent = agent_module.Agent(model)
+        return getattr(agent, method)("sentinel")
+
+    return drive
+
+
+def _stdio_driver(symbol, obj):
+    mcp = _importlib.import_module("mcp")
+    params = mcp.StdioServerParameters(
+        command=_sys.executable, args=["-I", "-c", "import time; time.sleep(30)"]
+    )
+    return obj(params)
+
+
+def _sse_driver(symbol, obj):
+    module = _importlib.import_module(obj.__module__)
+    return obj("http://sentinel.invalid/sse", httpx_client_factory=_http_factory(module))
+
+
+def _streamable_driver(symbol, obj):
+    module = _importlib.import_module(obj.__module__)
+    factory = _http_factory(module)
+    if "http_client" in _inspect.signature(obj).parameters:
+        return obj("http://sentinel.invalid/mcp", http_client=factory())
+    return obj("http://sentinel.invalid/mcp", httpx_client_factory=factory)
+
+
+def _session_driver(symbol, obj):
+    anyio = _importlib.import_module("anyio")
+    send, receive = anyio.create_memory_object_stream(1)
+    other_send, other_receive = anyio.create_memory_object_stream(1)
+    return obj(receive, other_send)
+
+
+class _Served:
+    """Starts a WebSocket server on the loopback address (the only connection the sentinel
+    makes: the guard of the child is lifted for it) and gives the client's manager."""
+
+    def __init__(self, obj, url_form):
+        self.obj, self.url_form = obj, url_form
+
+    async def __aenter__(self):
+        import socket
+        import _socket
+
+        trio = _importlib.import_module("trio")
+        trio_websocket = _importlib.import_module("trio_websocket")
+        self.guard = (socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo)
+        socket.socket.connect = _socket.socket.connect
+        socket.socket.connect_ex = _socket.socket.connect_ex
+        socket.getaddrinfo = _socket.getaddrinfo
+        self.manager = trio.open_nursery()
+        self.nursery = nursery = await self.manager.__aenter__()
+
+        async def handler(request):
+            await request.accept()
+
+        server = await nursery.start(trio_websocket.serve_websocket, handler, "127.0.0.1", 0, None)
+        port = server.port
+        if self.url_form:
+            return self.obj(f"ws://127.0.0.1:{port}/")
+        return self.obj("127.0.0.1", port, "/", use_ssl=False)
+
+    async def __aexit__(self, *exc):
+        import socket
+
+        self.nursery.cancel_scope.cancel()
+        try:
+            return await self.manager.__aexit__(*exc)
+        finally:
+            socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo = self.guard
+
+
+def _websocket_driver(url_form):
+    return lambda symbol, obj: _Served(obj, url_form)
+
+
+LIBRARY_DRIVERS = {
+    "trio_websocket.open_websocket": ("trio", _websocket_driver(False)),
+    "trio_websocket.open_websocket_url": ("trio", _websocket_driver(True)),
+    "pydantic_ai.Agent.iter": ("asyncio", _agent_driver("iter")),
+    "pydantic_ai.agent.Agent.iter": ("asyncio", _agent_driver("iter")),
+    "pydantic_ai.Agent.run_stream": ("asyncio", _agent_driver("run_stream")),
+    "pydantic_ai.agent.Agent.run_stream": ("asyncio", _agent_driver("run_stream")),
+    "mcp.client.stdio.stdio_client": ("asyncio", _stdio_driver),
+    "mcp.stdio_client": ("asyncio", _stdio_driver),
+    "mcp.client.sse.sse_client": ("asyncio", _sse_driver),
+    "mcp.client.streamable_http.streamablehttp_client": ("asyncio", _streamable_driver),
+    "mcp.client.streamable_http.streamable_http_client": ("asyncio", _streamable_driver),
+    "mcp.ClientSession": ("asyncio", _session_driver),
+    "mcp.client.session.ClientSession": ("asyncio", _session_driver),
+}
+
+
+def library_scope_failures(symbol, backend, make):
+    seen = {}
+    restore = [_spy(*row) for row in _scope_classes(backend)]
+
+    async def enter(manager):
+        before = _open_here()
+        if hasattr(manager, "__aenter__"):
+            async with manager:
+                seen["held"] = _open_here() - before
+        else:
+            with manager:
+                seen["held"] = _open_here() - before
+
+    async def main():
+        manager = make()
+        if isinstance(manager, _Served):
+            async with manager as served:
+                await enter(served)
+        else:
+            await enter(manager)
+
+    try:
+        if backend == "trio":
+            _importlib.import_module("trio").run(main)
+        else:
+            _asyncio.run(main())
+    except BaseException as e:
+        return [f"{symbol}: the sentinel could not run it: {e!r}"]
+    finally:
+        for undo in restore:
+            undo()
+    if seen.get("held", 0) < 1:
+        return [f"{symbol}: task_scope, but the task running the body holds no scope inside it"]
+    return []
+
+
 def task_scope_failures(symbol, obj):
+    if symbol in LIBRARY_DRIVERS:
+        backend, driver = LIBRARY_DRIVERS[symbol]
+        return library_scope_failures(symbol, backend, lambda: driver(symbol, obj))
     run, sleep, now, cancelled = _backend(symbol)
     name = symbol.rpartition(".")[2]
     seen = {}

@@ -27,7 +27,7 @@ opaque_packages = [
     "pandas", "numpy", "pydantic", "anyio", "trio", "starlette", "fastapi", "asgiref", "asyncer",
     "channels", "asyncpg", "websockets", "yaml", "motor", "duckdb", "celery", "openai",
     "anthropic", "google", "polars", "torch", "psutil", "fsspec", "xinference_client", "supabase",
-    "postgrest", "curl_cffi", "playwright", "loguru", "rich", "async_timeout",
+    "postgrest", "curl_cffi", "playwright", "loguru", "rich", "async_timeout", "pydantic_ai", "mcp", "trio_websocket",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -3279,6 +3279,94 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "async_timeout.timeout_at"
+task_scope = true
+opaque_to_layer3 = true
+
+# Library context managers that hold a cancel scope of the task that entered them across their
+# `yield` (`task_scope`): pydantic-ai's graph run enters a task group (`Agent.iter`, and
+# `run_stream` through it), the MCP client transports and `ClientSession` enter one, and
+# `trio_websocket.open_websocket*` enters a nursery. Each row is checked by what it does
+# (`tests/sentinel/task_scope_rows.py`): the task running the body of the `with` is inside a scope
+# the library entered. `anyio.from_thread.start_blocking_portal` has no row: its task group
+# belongs to the portal's own thread, not to the task that entered the `with`.
+
+[[distributions]]
+name = "pydantic-ai-slim"
+packages = ["pydantic_ai"]
+verified = ">=1.12,<3"
+
+[[distributions]]
+name = "mcp"
+packages = ["mcp"]
+verified = ">=1.12,<3"
+
+[[distributions]]
+name = "trio-websocket"
+packages = ["trio_websocket"]
+verified = ">=0.11,<1"
+
+[[entries]]
+symbol = "pydantic_ai.Agent.iter"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic_ai.agent.Agent.iter"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic_ai.Agent.run_stream"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic_ai.agent.Agent.run_stream"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.stdio_client"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.stdio.stdio_client"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.sse.sse_client"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.streamable_http.streamablehttp_client"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.streamable_http.streamable_http_client"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.ClientSession"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mcp.client.session.ClientSession"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "trio_websocket.open_websocket"
+task_scope = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "trio_websocket.open_websocket_url"
 task_scope = true
 opaque_to_layer3 = true
 

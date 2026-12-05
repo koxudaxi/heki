@@ -3624,6 +3624,7 @@ mod tests {
             file_process_and_network_rows(),
             cancellation_rows(),
             generator_wrappers(),
+            library_context_managers(),
             sync_clients_recall(),
             argument_and_api_leaves(),
         ]
@@ -3729,6 +3730,32 @@ mod tests {
                 scope(None),
             ),
         ]
+    }
+
+    /// The library context managers that hold a cancel scope of the entering task across their
+    /// `yield` (`EFF119`), each checked by `tests/sentinel/task_scope_rows.py`.
+    fn library_context_managers() -> Vec<(Vec<String>, EcosystemEntry)> {
+        vec![(
+            s(&[
+                "pydantic_ai.Agent.iter",
+                "pydantic_ai.agent.Agent.iter",
+                "pydantic_ai.Agent.run_stream",
+                "pydantic_ai.agent.Agent.run_stream",
+                "mcp.stdio_client",
+                "mcp.client.stdio.stdio_client",
+                "mcp.client.sse.sse_client",
+                "mcp.client.streamable_http.streamablehttp_client",
+                "mcp.client.streamable_http.streamable_http_client",
+                "mcp.ClientSession",
+                "mcp.client.session.ClientSession",
+                "trio_websocket.open_websocket",
+                "trio_websocket.open_websocket_url",
+            ]),
+            EcosystemEntry {
+                task_scope: true,
+                ..entry(&[])
+            },
+        )]
     }
 
     /// The calls that turn a generator function they are handed into a context manager.

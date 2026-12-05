@@ -28,7 +28,8 @@ interpreter there:
      parameters of the callable, and its value keyword is a parameter (`patch_rows.py`); a
      symbol an `[[attributes]]` row types is called through its class's `__call__`.
   8. Every `task_scope` row: cancelling the scope a `with` over it enters cancels the task
-     inside; every `wraps_generator` row: the call runs a generator function it is handed to its
+     inside (a library context manager: the task running the body of its `with` is inside a
+     scope the library entered); every `wraps_generator` row: the call runs a generator function it is handed to its
      `yield` before the code it wraps and resumes it after (`task_scope_rows.py`).
 The constructors and the builders run with every network connection refused: they do no network
 I/O.
@@ -127,6 +128,13 @@ ARGUMENTS: dict[str, object] = {
 # The check of the `[[patches]]` rows, which the child defines first.
 PATCH_ROWS = (Path(__file__).with_name("patch_rows.py")).read_text()
 TASK_SCOPE_ROWS = (Path(__file__).with_name("task_scope_rows.py")).read_text()
+
+# A row whose name a release renamed: the catalog lists both names (code written for either
+# release reads the row), and a release that has only one of the two is checked through it.
+TWINS = {
+    "mcp.client.streamable_http.streamablehttp_client": "mcp.client.streamable_http.streamable_http_client",
+    "mcp.client.streamable_http.streamable_http_client": "mcp.client.streamable_http.streamablehttp_client",
+}
 
 CHILD = r"""
 import importlib, inspect, json, socket, sys
@@ -238,6 +246,12 @@ for symbol, entry in rows["entries"].items():
     try:
         obj = resolve(symbol)
     except Exception as e:
+        if symbol in rows["twins"]:
+            try:
+                resolve(rows["twins"][symbol])
+                continue
+            except Exception:
+                pass
         failures.append(f"{symbol}: does not resolve: {e!r}")
         continue
     if inspect.isclass(obj):
@@ -508,6 +522,7 @@ def main() -> int:
             "fixtures": {f["name"]: f["type"] for f in fixtures if f["distribution"] == name},
             "getattr_objects": {s: c for s, c in getattr_objects.items() if under(s, packages)},
             "blocking": sorted(BLOCKING),
+            "twins": TWINS,
         }
         if name in pinned:
             known = releases(name)

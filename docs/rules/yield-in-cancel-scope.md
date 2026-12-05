@@ -25,8 +25,8 @@ function entered a `with` or `async with` over:
 - a call of a catalogued task scope: `asyncio.TaskGroup()`, `asyncio.timeout()`,
   `asyncio.timeout_at()`, `anyio.create_task_group()`, `trio.open_nursery()`, AnyIO and Trio
   `CancelScope`, `move_on_after`, `move_on_at`, `fail_after`, `fail_at`, and
-  `async_timeout.timeout()`, also through a local name or a module alias bound to one
-  (`_timeout = asyncio.timeout`);
+  `async_timeout.timeout()`, and the library context managers listed under Known limitations,
+  also through a local name or a module alias bound to one (`_timeout = asyncio.timeout`);
 - a call of a project context manager (`contextlib.contextmanager` or `asynccontextmanager`)
   that holds such a scope across every one of its own yields, also through other project context
   managers, across modules;
@@ -120,5 +120,9 @@ the function a context manager changes its callers.
   one in its `__aenter__` gives heuristic reports.
 - A name bound to a task scope under a version branch (`if sys.version_info >= (3, 11):`) is not
   followed.
-- Library context managers that hold a task group across their own `yield` (an agent's `iter`,
-  an MCP client) are not catalogued yet.
+- Only the library context managers of the catalog count as holding a scope: pydantic-ai's
+  `Agent.iter` and `Agent.run_stream`, the MCP clients (`stdio_client`, `sse_client`,
+  `streamablehttp_client` / `streamable_http_client`, `ClientSession`) and
+  `trio_websocket.open_websocket` / `open_websocket_url`. `anyio.from_thread.start_blocking_portal`
+  is not one: its task group belongs to the portal's own thread. Another library's context manager
+  can be declared with `task-scope = true` in `[[ecosystem]]`.
