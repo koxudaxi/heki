@@ -623,6 +623,7 @@ impl AnnotationLoads {
                 by_name
             })
         };
+        let parameters = std::cell::OnceCell::new();
         for g in (ir.functions.iter()).filter(|g| !g.is_module_body) {
             let readers = if g.is_class_body {
                 field_readers(cx, g)
@@ -641,11 +642,33 @@ impl AnnotationLoads {
                 let params = g.params.iter().filter_map(|p| p.annotation.as_deref());
                 params.chain(g.return_annotation.as_deref()).collect()
             };
+            // A name the definition's annotation scope sees bound short of the module: the class
+            // body for its fields, the block running a `def` for its annotations, and the
+            // functions around them.
+            let scope = if g.is_class_body {
+                (g.owner_class)
+                    .and_then(|c| cx.semantic.classes.get(c.0 as usize))
+                    .map(|c| c.scope)
+            } else {
+                (parameters.get_or_init(|| cx.semantic.parameters())).first_within(g.undecorated)
+            };
+            let bound = |name: &str| {
+                scope.is_some_and(|scope| {
+                    if !g.is_class_body {
+                        return cx.semantic.annotation_binder(scope, name).is_some();
+                    }
+                    // A bare annotation (`uuid: uuid.UUID`) binds no class attribute: the class
+                    // body binds the name where it stores a value into it.
+                    let stores = || g.var_names.iter().flatten().any(|v| v == name);
+                    (cx.semantic.class_annotation_binder(scope, name))
+                        .is_some_and(|binder| binder.id != scope || stores())
+                })
+            };
             let mut read: BTreeMap<String, bool> = BTreeMap::new();
             for reader in readers {
                 for text in &texts {
                     for (name, certain) in
-                        annotation_reads(cx, text, ir.has_future_annotations, reader)
+                        annotation_reads(cx, text, ir.has_future_annotations, reader, &bound)
                     {
                         *read.entry(name).or_default() |= certain;
                     }
@@ -741,13 +764,18 @@ fn decorator_symbol<'m>(
 /// The names the annotation `text` (its source) reads when `reader` reads it, each with whether
 /// it certainly does ([`AnnotationRead::certain`]). Under `from __future__ import annotations`
 /// (`future`) the annotation is the string of its source, as is one that does not parse as an
-/// expression.
+/// expression. The names of an annotation that is not a string are evaluated in the annotation
+/// scope of its definition: one `bound` there reads no module name. A string one is evaluated
+/// in the module's namespace (`get_type_hints` of a function, the leading name `dataclass`
+/// looks up).
 fn annotation_reads(
     cx: &TypeCtx<'_>,
     text: &str,
     future: bool,
     reader: Reader,
+    bound: &dyn Fn(&str) -> bool,
 ) -> Vec<(String, bool)> {
+    let resolve = |dotted: &str| cx.module.resolve_dotted(dotted, true);
     let expr = (!future)
         .then(|| heki_ast::parse_expression(text))
         .flatten();
@@ -759,12 +787,15 @@ fn annotation_reads(
     let mut out = Vec::new();
     match (reader, string) {
         (Reader::AsDefined(strings), None) => {
-            let names = expr.as_ref().map(AnnotationNames::of).unwrap_or_default();
-            out.extend(names.names.into_iter().map(|n| (n, true)));
+            let names = expr
+                .as_ref()
+                .map(|e| AnnotationNames::of(e, &resolve))
+                .unwrap_or_default();
+            out.extend((names.names.into_iter()).filter_map(|n| (!bound(&n)).then_some((n, true))));
             // A string nested in the annotation stays a string, unless the reader evaluates it.
             let nested = strings.map(|s| s == StringAnnotations::Evaluated);
             for string in names.strings {
-                out.extend(string_reads(&string, nested));
+                out.extend(string_reads(&string, nested, &resolve));
             }
         }
         (Reader::AsDefined(Some(StringAnnotations::Kept)), Some(_)) => {}
@@ -772,11 +803,23 @@ fn annotation_reads(
             out.extend(leading_names(cx, &string).into_iter().map(|n| (n, true)));
         }
         (Reader::AsDefined(Some(StringAnnotations::Evaluated)), Some(string)) => {
-            out.extend(string_reads(&string, Some(true)));
+            out.extend(string_reads(&string, Some(true), &resolve));
         }
-        (Reader::AsDefined(None), Some(string)) => out.extend(string_reads(&string, None)),
-        (Reader::Maybe, string) => {
-            out.extend(string_reads(string.as_deref().unwrap_or(text), None));
+        (Reader::AsDefined(None), Some(string)) => {
+            out.extend(string_reads(&string, None, &resolve));
+        }
+        (Reader::Maybe, Some(string)) => out.extend(string_reads(&string, None, &resolve)),
+        (Reader::Maybe, None) => {
+            let names = expr
+                .as_ref()
+                .map(|e| AnnotationNames::of(e, &resolve))
+                .unwrap_or_default();
+            out.extend(
+                (names.names.into_iter()).filter_map(|n| (!bound(&n)).then_some((n, false))),
+            );
+            for string in names.strings {
+                out.extend(string_reads(&string, None, &resolve));
+            }
         }
     }
     out
@@ -784,7 +827,11 @@ fn annotation_reads(
 
 /// The names the string annotation `string` spells, the strings nested in it included, read
 /// certainly (`Some(true)`), not at all (`Some(false)`), or maybe (`None`).
-fn string_reads(string: &str, certain: Option<bool>) -> Vec<(String, bool)> {
+fn string_reads(
+    string: &str,
+    certain: Option<bool>,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(String, bool)> {
     if certain == Some(false) {
         return Vec::new();
     }
@@ -795,7 +842,7 @@ fn string_reads(string: &str, certain: Option<bool>) -> Vec<(String, bool)> {
         let Some(expr) = heki_ast::parse_expression(&text) else {
             continue;
         };
-        let names = AnnotationNames::of(&expr);
+        let names = AnnotationNames::of(&expr, resolve);
         out.extend(names.names.into_iter().map(|n| (n, certain == Some(true))));
         pending.extend(names.strings);
     }
@@ -829,7 +876,9 @@ fn leading_names(cx: &TypeCtx<'_>, string: &str) -> Vec<String> {
     out
 }
 
-/// The names an expression reads, and the strings it holds.
+/// The names an expression reads, and the strings it holds as forward references: not the
+/// values of a `Literal` nor the metadata of an `Annotated`, which `get_type_hints` leaves as
+/// they are.
 #[derive(Default)]
 struct AnnotationNames {
     names: Vec<String>,
@@ -837,19 +886,77 @@ struct AnnotationNames {
 }
 
 impl AnnotationNames {
-    fn of(expr: &Expr) -> Self {
-        let mut out = Self::default();
-        out.visit_expr(expr);
-        out
+    /// `resolve` gives the object a dotted name of the module reads (`typing.Annotated`).
+    fn of(expr: &Expr, resolve: &dyn Fn(&str) -> Option<String>) -> Self {
+        let mut collect = CollectNames {
+            out: Self::default(),
+            resolve,
+            values: false,
+        };
+        collect.visit_expr(expr);
+        collect.out
     }
 }
 
-impl<'a> Visitor<'a> for AnnotationNames {
+struct CollectNames<'r> {
+    out: AnnotationNames,
+    resolve: &'r dyn Fn(&str) -> Option<String>,
+    /// Inside a `Literal` or the metadata of an `Annotated`: a string there is a value.
+    values: bool,
+}
+
+impl CollectNames<'_> {
+    fn visit_values(&mut self, expr: &Expr) {
+        let outer = std::mem::replace(&mut self.values, true);
+        self.visit_expr(expr);
+        self.values = outer;
+    }
+}
+
+impl<'a> Visitor<'a> for CollectNames<'_> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
-            Expr::Name(n) => self.names.push(n.id.to_string()),
-            Expr::StringLiteral(s) => self.strings.push(s.value.to_str().to_owned()),
+            Expr::Name(n) => self.out.names.push(n.id.to_string()),
+            Expr::StringLiteral(s) if !self.values => {
+                self.out.strings.push(s.value.to_str().to_owned());
+            }
+            Expr::Subscript(sub) => {
+                self.visit_expr(&sub.value);
+                let form = dotted(&sub.value).and_then(|name| (self.resolve)(&name));
+                match form.as_deref() {
+                    Some("typing.Literal" | "typing_extensions.Literal") => {
+                        self.visit_values(&sub.slice);
+                    }
+                    // `Annotated` takes a type and at least one metadata argument.
+                    Some("typing.Annotated" | "typing_extensions.Annotated") => {
+                        if let Expr::Tuple(t) = &*sub.slice {
+                            for (i, arg) in t.elts.iter().enumerate() {
+                                if i == 0 {
+                                    self.visit_expr(arg);
+                                } else {
+                                    self.visit_values(arg);
+                                }
+                            }
+                        }
+                    }
+                    _ => self.visit_expr(&sub.slice),
+                }
+            }
             _ => walk_expr(self, expr),
         }
     }
+}
+
+/// The dotted name `expr` spells (`typing.Annotated`), if it is one.
+fn dotted(expr: &Expr) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut at = expr;
+    while let Expr::Attribute(a) = at {
+        parts.push(a.attr.as_str());
+        at = &a.value;
+    }
+    let Expr::Name(head) = at else { return None };
+    parts.push(head.id.as_str());
+    parts.reverse();
+    Some(parts.join("."))
 }
