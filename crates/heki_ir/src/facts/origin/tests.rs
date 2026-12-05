@@ -224,6 +224,72 @@ class Store:
 }
 
 #[test]
+fn unpacking_elements_and_extends_add_the_items_of_what_they_unpack() {
+    let src = r#"
+def run(rows, other, flag):
+    for x in (*r for r in rows):  # L
+        pass
+    flat = [*r for r in rows]
+    for x in flat:  # L
+        pass
+    unique = {*r for r in rows}
+    for x in unique:  # L
+        pass
+    merged = {**d for d in rows}
+    for x in merged:  # L
+        pass
+    for x in (*r for r in rows if r):  # L
+        pass
+    for x in (*r[0] for r in rows):  # L
+        pass
+    for x in (*[r, r] for r in rows):  # L
+        pass
+    for x in map(str, (*r for r in rows)):  # L
+        pass
+    for x in map(str, (*other for r in rows)):  # L
+        pass
+    for x in map(str, (*r for r in rows if r)):  # L
+        pass
+    for x in other if flag else (*r for r in rows):  # L
+        pass
+    out = []
+    for r in rows:
+        out.extend(r)
+    out.extend(other)
+    for x in out:  # L
+        pass
+    fed = [1]
+    fed.extend(fed)
+    for x in fed:  # L
+        pass
+
+
+async def arun(aits):
+    async for x in (*r async for r in aits):  # L
+        pass
+"#;
+    assert_eq!(origins(src, "arun", "# L"), vec!["part0"]);
+    assert_eq!(
+        origins(src, "run", "# L"),
+        vec![
+            "part0",
+            "part0",
+            "part0",
+            "open",
+            "part0",
+            "open",
+            "open",
+            "part0/count",
+            "open",
+            "open",
+            "param1 part0",
+            "param1 part0",
+            "open",
+        ]
+    );
+}
+
+#[test]
 fn a_comprehension_function_before_312_returns_the_list_it_fills() {
     let src = r#"
 def f(rows):

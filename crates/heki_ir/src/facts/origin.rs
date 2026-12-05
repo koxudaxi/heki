@@ -458,20 +458,28 @@ impl<'m> ItemOrigins<'m> {
         match gathered {
             Some(steps) => {
                 walk.steps = steps;
-                self.of_appends(budget, ix, dst, walk);
+                self.of_appends(budget, ix, (dst, kind), walk);
             }
             None => walk.fail(),
         }
     }
 
-    /// What a list or set `root` holds when the function only appends to it (`append`, `add`):
-    /// each appended value as [`Decision::produces`] reads it. Any other use of it but copying,
-    /// iterating, testing, and returning it may add items the walk does not see, and an append
-    /// in a loop over the list itself adds as many items as it finds there.
-    fn of_appends(&self, budget: &Budget, ix: &FnIndex<'m>, root: VarId, walk: &mut Decision) {
+    /// What a list or set `root` (of display `kind`) holds when the function only appends to it
+    /// (`append`, `add`) or adds each item of another value to it (`extend` of a list, `update`
+    /// of a set with one argument, as an unpacking element of a comprehension does): each value
+    /// as [`Decision::produces`] reads it. Any other use of it but copying, iterating, testing,
+    /// and returning it may add items the walk does not see, and an append in a loop over the
+    /// list itself adds as many items as it finds there.
+    fn of_appends(
+        &self,
+        budget: &Budget,
+        ix: &FnIndex<'m>,
+        (root, kind): (VarId, BuiltinKind),
+        walk: &mut Decision,
+    ) {
         let shape = &ix.shape;
         let aliases: RefCell<Vec<VarId>> = RefCell::new(Vec::new());
-        let appends: RefCell<Vec<(BlockId, usize, VarId)>> = RefCell::new(Vec::new());
+        let appends: RefCell<Vec<(BlockId, usize, Produced)>> = RefCell::new(Vec::new());
         let alias_of = |u: &Use| match *u {
             Use::Phi(b, i) => Some(ix.f.block(b).phis[i as usize].dst),
             Use::Inst(b, i) => match &ix.f.block(b).insts[i as usize].kind {
@@ -505,12 +513,14 @@ impl<'m> ItemOrigins<'m> {
                                 kwargs,
                                 star_from: None,
                                 ..
-                            } if *recv == a
-                                && matches!(method.as_str(), "append" | "add")
-                                && kwargs.is_empty()
-                                && args.len() == 1 =>
-                            {
-                                appends.borrow_mut().push((b, i as usize, args[0]));
+                            } if *recv == a && kwargs.is_empty() && args.len() == 1 => {
+                                let produced = match (method.as_str(), kind) {
+                                    ("append" | "add", _) => Produced::One(args[0]),
+                                    ("extend", BuiltinKind::List)
+                                    | ("update", BuiltinKind::Set) => Produced::Each(args[0]),
+                                    _ => return Visit::Stop(()),
+                                };
+                                appends.borrow_mut().push((b, i as usize, produced));
                                 true
                             }
                             _ => false,
@@ -528,12 +538,13 @@ impl<'m> ItemOrigins<'m> {
         }
         let aliases = aliases.into_inner();
         let paths = Paths::new(ix, &PathReader::ir(), budget);
-        for (b, i, value) in appends.into_inner() {
-            walk.produces(ix, &paths, (b, i), value, &aliases);
+        for (b, i, produced) in appends.into_inner() {
+            walk.produces(ix, &paths, (b, i), produced, &aliases);
         }
     }
 
-    /// What iterating the generator expression `g` yields: what each `yield` produces.
+    /// What iterating the generator expression `g` yields: what each `yield` produces, and each
+    /// item of what an unpacking element (`(*r for r in rows)`) yields from.
     fn of_generator(&self, budget: &Budget, g: FunctionId, walk: &mut Decision) {
         let gx = self.index(g);
         let paths = Paths::new(&gx, &PathReader::ir(), budget);
@@ -544,12 +555,14 @@ impl<'m> ItemOrigins<'m> {
         // A generator expression yields its element on each step; `yield` cannot appear in it.
         for bb in &gx.f.blocks {
             for (i, inst) in bb.insts.iter().enumerate() {
-                if let InstKind::Yield {
-                    value: Some(value), ..
-                } = inst.kind
-                {
-                    inner.produces(&gx, &paths, (bb.id, i), value, &[]);
-                }
+                let produced = match inst.kind {
+                    InstKind::Yield {
+                        value: Some(value), ..
+                    } => Produced::One(value),
+                    InstKind::YieldFrom { value, .. } => Produced::Each(value),
+                    _ => continue,
+                };
+                inner.produces(&gx, &paths, (bb.id, i), produced, &[]);
             }
         }
         walk.absorb(inner);
@@ -637,6 +650,15 @@ impl<'m> ItemOrigins<'m> {
     }
 }
 
+/// What one append or `yield` adds to a collection being filled.
+#[derive(Clone, Copy)]
+enum Produced {
+    /// The value itself (`append`, `add`, `yield`).
+    One(VarId),
+    /// Each item of the value (`extend`, `update`, `yield from`, an unpacking element).
+    Each(VarId),
+}
+
 /// The fact of one question being decided, and the questions it rests on.
 struct Decision {
     f: FunctionId,
@@ -716,25 +738,37 @@ impl Decision {
         }
     }
 
-    /// What producing `value` at point `at` of `ix`'s function (an append, a `yield`) adds: the
+    /// What producing a value at point `at` of `ix`'s function (an append, a `yield`) adds: the
     /// item of the innermost loop around it adds that loop's items; any other value, a part of
     /// the item included (`r[0]`), one item per iteration of it; a value outside every loop one
-    /// element. Where some iterations that complete produce nothing (an `if` of a comprehension,
-    /// a `continue` before it), items are left out. A loop over one of `aliases` (the collection
-    /// being filled) feeds itself.
+    /// element. Producing each item of a value (`extend`, `yield from`) adds the value's items:
+    /// in a loop, only for the loop's item (`(*r for r in rows)`), whose items are the loop's
+    /// items of items; another value there (`(*[r, r] for r in rows)`) adds its items once per
+    /// iteration, which no source of them counts. Where some iterations that complete
+    /// produce nothing (an `if` of a comprehension, a `continue` before it), items are left out.
+    /// A loop over one of `aliases` (the collection being filled) feeds itself, and so does
+    /// adding the items of one of them.
     fn produces(
         &mut self,
         ix: &FnIndex<'_>,
         paths: &Paths<'_, '_>,
         at: (BlockId, usize),
-        value: VarId,
+        produced: Produced,
         aliases: &[VarId],
     ) {
         let shape = &ix.shape;
         let b = at.0;
+        if let Produced::Each(value) = produced
+            && aliases.contains(&shape.copy_root(value))
+        {
+            return self.fail();
+        }
         let Some(lp) = shape.innermost(b) else {
             let f = std::mem::replace(&mut self.f, ix.f.id);
-            self.element(value);
+            match produced {
+                Produced::One(value) => self.element(value),
+                Produced::Each(value) => self.ask(value, self.steps),
+            }
             self.f = f;
             return;
         };
@@ -750,7 +784,6 @@ impl Decision {
         if aliases.contains(&shape.copy_root(iterable)) {
             return self.fail();
         }
-        let value = shape.copy_root(value);
         let every = shape
             .innermost_index(b)
             .map(|li| paths.on_every_iteration(li, at, Progress::Called))
@@ -761,9 +794,14 @@ impl Decision {
             self.steps.dropped()
         };
         let f = std::mem::replace(&mut self.f, ix.f.id);
-        match steps {
-            Some(steps) if value == item => self.ask(iterable, steps),
-            Some(_) if every => self.ask_counted(iterable),
+        match (produced, steps) {
+            (Produced::One(value), Some(steps)) if shape.copy_root(value) == item => {
+                self.ask(iterable, steps);
+            }
+            (Produced::One(_), Some(_)) if every => self.ask_counted(iterable),
+            (Produced::Each(value), Some(steps)) if shape.copy_root(value) == item => {
+                self.ask(value, steps);
+            }
             _ => self.fail(),
         }
         self.f = f;
