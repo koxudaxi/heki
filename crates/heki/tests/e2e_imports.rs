@@ -599,6 +599,96 @@ MADE = _make()
     );
 }
 
+/// An annotation that is not a string is evaluated in the annotation scope of its definition: a
+/// name the class body assigns (for its fields and the methods it defines) or a function around
+/// the definition binds is read there, not from the module. A bare annotation (`mod_b: mod_b`)
+/// assigns nothing, and a string is evaluated in the module's namespace (`dataclass` looks up its
+/// leading name there, open where heki does not place the read). Of a `Literal` and the metadata
+/// of an `Annotated`, a string is a value `get_type_hints` leaves as it is, a name is read.
+#[test]
+fn annotation_names_resolve_in_their_scope_and_value_strings_read_nothing() {
+    let p = Project::new("imports_lazy_annotation_scopes");
+    p.write(
+        "scoped.py",
+        "\
+import typing
+from dataclasses import dataclass
+from functools import singledispatch, singledispatchmethod
+from typing import Literal
+from typeguard import typechecked
+lazy import mod_a
+lazy import mod_b
+lazy import mod_c
+lazy import mod_d
+lazy import mod_e
+lazy import mod_f
+lazy import mod_g
+lazy import mod_h
+lazy import mod_i
+
+
+@singledispatch
+def show(value): ...
+
+
+@dataclass
+class Record:
+    mod_a = int
+    data: mod_a
+    mod_b: mod_b
+
+
+class Handler:
+    mod_c = float
+
+    @singledispatchmethod
+    def handle(self, value): ...
+
+    @handle.register
+    def _(self, value: mod_c): ...
+
+
+def make():
+    mod_d = str
+    mod_e = str
+
+    @dataclass
+    class Made:
+        local: mod_d
+        string: \"mod_e.X\"
+
+    return Made
+
+
+@show.register
+def _(value: typing.Annotated[bytes, \"mod_f.X\", mod_g]): ...
+
+
+@typechecked
+def checked(value: Literal[\"mod_h.X\"], other: \"mod_i.X\"): ...
+
+
+MADE = make()
+",
+    );
+    let (code, report, err) = imports(&p, "scoped", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "scoped")[6..],
+        strings(&[
+            "6 import lazy always -> mod_a",
+            "7 import body always -> mod_b",
+            "8 import lazy always -> mod_c",
+            "9 import lazy always -> mod_d",
+            "10 import open always -> mod_e",
+            "11 import lazy always -> mod_f",
+            "12 import body always -> mod_g",
+            "13 import lazy always -> mod_h",
+            "14 import open always -> mod_i",
+        ])
+    );
+}
+
 /// Under `from __future__ import annotations` every annotation is a string. Of a string the
 /// standard library `dataclass` reads the leading name only (`json` of `json.JSONDecoder`, none
 /// of `type[csv.Dialect] | None`), `register` evaluates it, a named tuple keeps it, and a reader
