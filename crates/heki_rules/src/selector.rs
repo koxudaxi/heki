@@ -12,9 +12,7 @@ use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
 use heki_effect::resolver::ClassDecl;
 use heki_effect::resolver::{RowFields, RowValue};
 use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
-use heki_env::{
-    AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable, SourceTable,
-};
+use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable, SourceTable};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
@@ -496,7 +494,9 @@ impl ReadSource<'_> {
         for (i, row) in self.rows.iter().flatten().enumerate() {
             let readable = row.as_ref().filter(|values| {
                 read.iter().all(|&k| values[k].is_some())
-                    && texts.iter().all(|&k| matches!(values[k], Some(RowValue::Text(_))))
+                    && texts
+                        .iter()
+                        .all(|&k| matches!(values[k], Some(RowValue::Text(_))))
             });
             let Some(values) = readable else {
                 out.unreadable.push(i + 1);
@@ -504,9 +504,9 @@ impl ReadSource<'_> {
             };
             let holds = |(k, listed): &(usize, &Vec<String>)| match &values[*k] {
                 Some(RowValue::Text(text)) => listed.contains(text),
-                Some(RowValue::Name(fqn)) => listed.iter().any(|v| {
-                    v == fqn || fqn.rsplit_once('.').is_some_and(|(_, last)| last == v)
-                }),
+                Some(RowValue::Name(fqn)) => listed
+                    .iter()
+                    .any(|v| v == fqn || fqn.rsplit_once('.').is_some_and(|(_, last)| last == v)),
                 None => false,
             };
             if kept_by.iter().all(holds) {
@@ -559,11 +559,12 @@ pub(crate) fn source_targets(
         (key, _) => key.map(str::to_owned),
     };
     let fixed_classes = match &table.classes {
-        Some(entry) => Some(ClassSelector::new(entry, context)?.select(cx, all, Subclasses::Covered)),
+        Some(entry) => {
+            Some(ClassSelector::new(entry, context)?.select(cx, all, Subclasses::Covered))
+        }
         None => None,
     };
-    let by_fqn: FxHashMap<&str, &ContractClass> =
-        all.iter().map(|c| (c.fqn.as_str(), c)).collect();
+    let by_fqn: FxHashMap<&str, &ContractClass> = all.iter().map(|c| (c.fqn.as_str(), c)).collect();
     // The class family each value names, found once per value: a table names a few classes,
     // each in many rows.
     let mut families: FxHashMap<String, FxHashSet<String>> = FxHashMap::default();
@@ -595,7 +596,11 @@ pub(crate) fn source_targets(
             (Some(classes), _) => classes.clone(),
             (None, field) => {
                 let k = read.position(field.expect("a table names its classes"));
-                family(values[k].as_ref().expect("a kept row holds the fields read"))
+                family(
+                    values[k]
+                        .as_ref()
+                        .expect("a kept row holds the fields read"),
+                )
             }
         };
         let member = match &fixed_member {
@@ -605,19 +610,32 @@ pub(crate) fn source_targets(
                 (name.expect("a kept row holds the fields read"), true)
             }
         };
-        let key = fixed_key.clone().or_else(|| text_of(values, table.key_field()));
-        groups.entry((member.0, member.1, key)).or_default().extend(classes);
+        let key = fixed_key
+            .clone()
+            .or_else(|| text_of(values, table.key_field()));
+        groups
+            .entry((member.0, member.1, key))
+            .or_default()
+            .extend(classes);
     }
     let mut out = Vec::with_capacity(groups.len());
     for ((member, literal, key), classes) in groups {
         let attr = match literal {
             true => {
                 let held = classes.iter().filter_map(|fqn| by_fqn.get(fqn.as_str()));
-                MemberPattern::literal_held(&member, held.map(|c| written_name(c).to_owned()).collect())
+                MemberPattern::literal_held(
+                    &member,
+                    held.map(|c| written_name(c).to_owned()).collect(),
+                )
             }
             false => MemberPattern::held_by(&member, &classes, all, context)?,
         };
-        out.push(ContractTarget::members(text.to_owned(), (classes, attr), key, exclude.clone()));
+        out.push(ContractTarget::members(
+            text.to_owned(),
+            (classes, attr),
+            key,
+            exclude.clone(),
+        ));
     }
     if out.is_empty() {
         out.push(nothing());

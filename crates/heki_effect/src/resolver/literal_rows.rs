@@ -4,6 +4,7 @@
 
 use super::{ArgSlot, Asker, ModuleDecls, ModuleRead, ProjectDecls, import_target, module_read};
 use crate::ModuleInput;
+use crate::lambdas::dotted_name;
 
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
@@ -65,23 +66,23 @@ pub(super) fn literal_rows(
         .filter_map(|imp| Some((imp.span, import_target(imp, input)?)))
         .collect();
     let cell = |v: VarId| -> Cell {
-        let root = shape.copy_root(v);
-        match shape.inst(root).map(|i| &i.kind) {
-            Some(InstKind::Const {
-                literal: ConstLiteral::Str(text),
-                ..
-            }) => Cell::Text(Arc::from(text.as_str())),
-            Some(
-                InstKind::LoadGlobal { .. } | InstKind::AttrLoad { .. } | InstKind::Import { .. },
-            ) => match module_read(&shape, &imports, v) {
-                Some(ModuleRead::Name(text)) => match decls.resolve_dotted(&text, true) {
-                    Some(fqn) => Cell::Name(fqn),
-                    None => Cell::Unreadable,
-                },
-                Some(ModuleRead::Imported(fqn)) => Cell::Name(fqn),
-                None => Cell::Unreadable,
-            },
-            _ => Cell::Unreadable,
+        if let Some(InstKind::Const {
+            literal: ConstLiteral::Str(text),
+            ..
+        }) = shape.inst(shape.copy_root(v)).map(|i| &i.kind)
+        {
+            return Cell::Text(Arc::from(text.as_str()));
+        }
+        let text = match module_read(&shape, &imports, v) {
+            Some(ModuleRead::Imported(fqn)) => return Cell::Name(fqn),
+            Some(ModuleRead::Name(text)) => Some(text),
+            // A name the module body binds itself, a class it defines (`Fact`) or an attribute
+            // of one (`Kind.FACT`), is its value in the body, named by the name it holds.
+            None => dotted_name(&shape, true, v),
+        };
+        match text.and_then(|text| decls.resolve_dotted(&text, true)) {
+            Some(fqn) => Cell::Name(fqn),
+            None => Cell::Unreadable,
         }
     };
     let row = |v: VarId| -> LiteralRow {
@@ -201,9 +202,14 @@ impl ProjectDecls {
         for row in literal {
             let mut values: Vec<Option<RowValue>> = vec![None; fields.len()];
             match (row, &class) {
-                (LiteralRow::Call { callee, args, kwargs }, Some(class))
-                    if self.canonical(callee) == *class =>
-                {
+                (
+                    LiteralRow::Call {
+                        callee,
+                        args,
+                        kwargs,
+                    },
+                    Some(class),
+                ) if self.canonical(callee) == *class => {
                     for (i, cell) in args.iter().enumerate() {
                         if positions.len() <= i {
                             let bound = self.callable_parameter(class, ArgSlot::Position(i));

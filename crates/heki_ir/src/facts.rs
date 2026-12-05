@@ -1501,11 +1501,25 @@ impl<'a> FnIndex<'a> {
     /// [`Self::grown_vars`], where a returned object counts as grown by the caller only when
     /// `returned_grows`: what a caller does with what it is handed back is the caller's.
     pub fn grown_vars_returning(&self, returned_grows: bool) -> FxHashSet<VarId> {
+        self.grown_vars_with(returned_grows, &FxHashSet::default())
+    }
+
+    /// [`Self::grown_vars`] of the module body, where a store binding one of the names `bound`
+    /// is no place its value escapes to: the caller checks every load of those names
+    /// ([`ModuleConstants::tables`]).
+    pub fn grown_vars_binding(&self, bound: &FxHashSet<&str>) -> FxHashSet<VarId> {
+        self.grown_vars_with(true, bound)
+    }
+
+    fn grown_vars_with(&self, returned_grows: bool, bound: &FxHashSet<&str>) -> FxHashSet<VarId> {
         let f = self.f;
         let mut ops = Vec::new();
         for bb in &f.blocks {
             for inst in &bb.insts {
-                self.grown_operands(inst, false, &mut ops);
+                match &inst.kind {
+                    InstKind::StoreGlobal { name, .. } if bound.contains(name.as_str()) => {}
+                    _ => self.grown_operands(inst, false, &mut ops),
+                }
             }
             match &bb.terminator {
                 Terminator::Return(Some(v)) if returned_grows => ops.push(*v),
@@ -3764,7 +3778,13 @@ fn module_constants(
             }
         }
     }
-    let grown_in_body = (tables.iter().any(|(_, _, grows)| *grows)).then(|| ix.grown_vars());
+    // The store binding a list or dict table is no place it escapes to: the loads of its name
+    // are checked below, in the body and in the module's functions.
+    let bound: FxHashSet<&str> = (tables.iter())
+        .filter(|(_, _, grows)| *grows)
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    let grown_in_body = (!bound.is_empty()).then(|| ix.grown_vars_binding(&bound));
     let grown_tables: FxHashSet<&str> = match &grown_in_body {
         Some(grown) => {
             // The names whose loads in the body give an object the body grows.

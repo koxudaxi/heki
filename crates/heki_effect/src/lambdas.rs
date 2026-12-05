@@ -360,7 +360,7 @@ const MAX_CALLEE_NAMES: usize = 16;
 /// The dotted name the value `v` of the function `shape` reads: a name it loads as a global (or
 /// as a name of a class body), a variable of the module body, whose variables are its globals,
 /// and attributes of one, at most [`MAX_CALLEE_NAMES`] of them.
-fn dotted_name(shape: &FnShape<'_>, module_body: bool, v: VarId) -> Option<String> {
+pub(crate) fn dotted_name(shape: &FnShape<'_>, module_body: bool, v: VarId) -> Option<String> {
     let mut attrs: Vec<&str> = Vec::new();
     let mut v = v;
     loop {

@@ -1931,6 +1931,7 @@ impl HekiConfig {
     pub const KEYS: &'static [&'static str] = &[
         "target-version",
         "required-version",
+        "sources",
         "exclude",
         "extend-exclude",
         "src",
@@ -2506,6 +2507,7 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
             ecosystem: Vec::new(),
             include: Vec::new(),
             groups: BTreeMap::new(),
+            table_sources: BTreeMap::new(),
             sources: ConfigSources::default(),
             requires_python: None,
             project_name: None,

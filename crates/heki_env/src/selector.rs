@@ -716,8 +716,11 @@ fn row_field(table: &toml::Table, key: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// The `source` of an attribute table, and its `where`: the values kept by field.
+type SourceKeys = (Option<String>, BTreeMap<String, Vec<String>>);
+
 /// The `source` of an attribute table and its `where`, or why they are none.
-fn source_keys(table: &toml::Table) -> Result<(Option<String>, BTreeMap<String, Vec<String>>), String> {
+fn source_keys(table: &toml::Table) -> Result<SourceKeys, String> {
     let source = match table.get("source") {
         None => None,
         Some(toml::Value::String(name)) if !name.is_empty() => Some(name.clone()),
@@ -1005,13 +1008,20 @@ fn dotted(text: &str) -> bool {
 /// The source `table` writes, or why it is none.
 fn source_table(table: &toml::Table) -> Result<SourceTable, String> {
     const TAKEN: &str = "`table`, `rows`, `fields`";
-    if let Some(key) = table.keys().find(|k| !["table", "rows", "fields"].contains(&k.as_str())) {
-        return Err(format!("unknown key `{key}` in a source, which takes {TAKEN}"));
+    if let Some(key) = table
+        .keys()
+        .find(|k| !["table", "rows", "fields"].contains(&k.as_str()))
+    {
+        return Err(format!(
+            "unknown key `{key}` in a source, which takes {TAKEN}"
+        ));
     }
     let named = |key: &str| match table.get(key) {
         None => Ok(None),
         Some(toml::Value::String(text)) if dotted(text) => Ok(Some(text.clone())),
-        Some(_) => Err(format!("`{key}` names something of a module as `MODULE.NAME`")),
+        Some(_) => Err(format!(
+            "`{key}` names something of a module as `MODULE.NAME`"
+        )),
     };
     let Some(name) = named("table")? else {
         return Err("a source names its table with `table`".to_owned());

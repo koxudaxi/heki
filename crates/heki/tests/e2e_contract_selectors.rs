@@ -1229,6 +1229,17 @@ PAIRS = (("pkg.model.Field", "_cache"), (Node, "_state"))
 BY_NAME = {"_cache": Field, "_state": Node}
 GROWN = [("pkg.model.Field", "_cache")]
 GROWN.append(("pkg.model.Node", "_state"))
+ARGS = (Field, "_cache", Kind.FACT)
+KW = {"kind": Kind.FACT}
+SPLATS = (Fact(*ARGS), Fact(Field, "_cache", **KW), Fact(Node, "_unused", Kind.FACT))
+EXTRA = {"_other": Field}
+WITH_EXTRA = {"_cache": Field, **EXTRA}
+LATER = [("pkg.model.Field", "_cache")]
+MEMBER = "_state"
+
+
+def add_later() -> None:
+    LATER.append(("pkg.model.Node", "_state"))
 "#;
 
 const SOURCE_POKES: &str = r#"from pkg.model import Field, Node
@@ -1282,18 +1293,30 @@ fn a_write_owners_target_takes_its_members_from_the_rows_of_a_source() {
                 "pkg.facts.FACTS",
                 "rows = \"pkg.facts.Fact\"\n",
                 r#"["owner", "name", "kind"]"#,
-                &format!(r#"{{ source = "facts", where = {{ kind = ["FACT", "PRESENTATION"] }}, {reads} }}"#),
+                &format!(
+                    r#"{{ source = "facts", where = {{ kind = ["FACT", "PRESENTATION"] }}, {reads} }}"#
+                ),
             ),
         ),
         // Tuple displays, by position, a class named by its text or by the class itself.
         (
             "tuples",
-            contract("pkg.facts.PAIRS", "", r#"["owner", "name"]"#, &format!(r#"{{ source = "facts", {reads} }}"#)),
+            contract(
+                "pkg.facts.PAIRS",
+                "",
+                r#"["owner", "name"]"#,
+                &format!(r#"{{ source = "facts", {reads} }}"#),
+            ),
         ),
         // The items of a dict display: the key, then the value.
         (
             "dict",
-            contract("pkg.facts.BY_NAME", "", r#"["name", "owner"]"#, &format!(r#"{{ source = "facts", {reads} }}"#)),
+            contract(
+                "pkg.facts.BY_NAME",
+                "",
+                r#"["name", "owner"]"#,
+                &format!(r#"{{ source = "facts", {reads} }}"#),
+            ),
         ),
     ];
     for (name, rest) in cases {
@@ -1338,6 +1361,11 @@ targets = [
   { source = "facts", where = { kind = ["FACT"] }, classes = { field = "owner" }, attributes = { field = "name" } },
   { source = "facts", where = { kind = ["NONE"] }, classes = { field = "owner" }, attributes = "_*" },
   { source = "grown", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "splats", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "with-extra", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "later", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "facts", where = { kind = ["PRESENTATION"] }, classes = { field = "owner" }, attributes = { attr = "pkg.facts.MEMBER" } },
+  { source = "facts", classes = { field = "owner" }, attributes = { attr = "pkg.facts.NO_MEMBER" } },
 ]
 allowed-writers = ["pkg.model:*"]
 
@@ -1350,13 +1378,27 @@ fields = ["owner", "name", "kind"]
 table = "pkg.facts.GROWN"
 fields = ["owner", "name"]
 
+[tool.heki.sources.splats]
+table = "pkg.facts.SPLATS"
+rows = "pkg.facts.Fact"
+fields = ["owner", "name"]
+
+[tool.heki.sources.with-extra]
+table = "pkg.facts.WITH_EXTRA"
+fields = ["name", "owner"]
+
+[tool.heki.sources.later]
+table = "pkg.facts.LATER"
+fields = ["owner", "name"]
+
 [tool.heki.lint]
 unmatched-contract-entries = "warning"
 "#,
     );
     let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
-    // The readable row of `Kind.FACT` still names `Field._cache`.
-    assert_eq!(stdout.matches("MUT201").count(), 1, "{stdout}");
+    // The readable rows still name `Field._cache` and `Node._state`, the latter through a
+    // member named by a constant.
+    assert_eq!(stdout.matches("MUT201").count(), 2, "{stdout}");
     let warned: Vec<&str> = (stderr.lines())
         .filter(|l| l.starts_with("warning: `targets` entry"))
         .map(|l| l.split_once(") ").unwrap().1)
@@ -1364,9 +1406,14 @@ unmatched-contract-entries = "warning"
     assert_eq!(
         warned,
         [
-            "may select less than its rows name: heki cannot read 2 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (`row 4` and `row 5`), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
-            "selects nothing: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (`row 5`), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape; `where` keeps none of the rows of `pkg.facts.FACTS` heki reads",
+            "may select less than its rows name: heki cannot read 2 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 4 and row 5), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
+            "selects nothing: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape; `where` keeps none of the rows of `pkg.facts.FACTS` heki reads",
             "selects nothing: the source `grown` reads `pkg.facts.GROWN`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module grows)",
+            "may select less than its rows name: heki cannot read 2 of the 3 rows of `pkg.facts.SPLATS` for the fields the entry reads (row 1 and row 2), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
+            "may select less than its rows name: heki cannot read 1 of the 2 rows of `pkg.facts.WITH_EXTRA` for the fields the entry reads (row 2), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
+            "selects nothing: the source `later` reads `pkg.facts.LATER`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module grows)",
+            "may select less than its rows name: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, or a row of another shape",
+            "selects nothing: `pkg.facts.NO_MEMBER` is no string constant (its module binds no such name); `pkg.facts.MEMBER` exists",
         ],
         "{stderr}"
     );
@@ -1451,7 +1498,9 @@ fn a_source_the_reader_cannot_read_is_an_error() {
     for (i, (targets, sources, said)) in cases.iter().enumerate() {
         let p = sources_project(
             &format!("selectors_source_error_{i}"),
-            &format!("\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = {targets}\nallowed-writers = [\"pkg.model:*\"]\n{sources}"),
+            &format!(
+                "\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = {targets}\nallowed-writers = [\"pkg.model:*\"]\n{sources}"
+            ),
         );
         let (code, stdout, stderr) = p.check(&[]);
         assert_eq!(code, 2, "{targets}: {stdout}{stderr}");

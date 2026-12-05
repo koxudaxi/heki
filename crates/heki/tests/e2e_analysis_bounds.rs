@@ -3208,13 +3208,17 @@ fn a_source_of_thousands_of_rows_read_by_many_contracts_is_read_linearly() {
     const CONTRACTS: usize = 20;
     let project = |name: &str, rows: usize| {
         let classes = rows / 10;
-        let model: String = (0..classes).map(|c| format!("class C{c}:\n    pass\n\n\n")).collect();
+        let model: String = (0..classes)
+            .map(|c| format!("class C{c}:\n    pass\n\n\n"))
+            .collect();
         let mut facts = "FACTS = (\n".to_owned();
         let mut pokes = "import m\n\n\n".to_owned();
         for r in 0..rows {
             let (c, kind) = (r % classes, r % CONTRACTS);
             facts.push_str(&format!("    (\"m.C{c}\", \"_a{r}\", \"k{kind}\"),\n"));
-            pokes.push_str(&format!("def p{r}(o: m.C{c}) -> None:\n    o._a{r} = 1\n\n\n"));
+            pokes.push_str(&format!(
+                "def p{r}(o: m.C{c}) -> None:\n    o._a{r} = 1\n\n\n"
+            ));
         }
         facts.push_str(")\n");
         let mut config = "[project]\nname = \"t\"\n".to_owned();

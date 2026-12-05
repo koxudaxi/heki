@@ -3629,6 +3629,38 @@ With `unresolved = "report"`, an access on an object of unknown class is matched
 constant's text. An edit that changes the constant's value changes what the entry names, in
 `heki check` and in the language server alike.
 
+### Members named by the rows of a table
+
+When the code already lists its members in a table, a `[sources.NAME]` table names it and a
+`targets` table reads its rows with `source`, as setuptools' `dynamic = { attr }` reads a value
+from a module without running it:
+
+```toml
+[tool.heki.sources.facts]
+table = "pkg.facts.FACTS"   # a module-level name bound once to a tuple, list, or dict display
+rows = "pkg.facts.Fact"     # the rows are calls of this class (omit for tuples or dict items)
+fields = ["owner", "name", "kind"]  # the parameters, by keyword or position, entries may read
+
+[[tool.heki.write-owners]]
+name = "facts"
+targets = [
+  { source = "facts", where = { kind = ["FACT", "PRESENTATION"] },
+    classes = { field = "owner" }, attributes = { field = "name" } },
+]
+allowed-writers = ["pkg.model:*"]
+```
+
+`{ field = "NAME" }` stands for the value of that field in each row: `classes` takes a class
+(the class itself or its dotted name as a string) and `attributes` and `key` take a string or a
+string constant. `where` keeps the rows whose field equals one of the listed values, an enum
+member by its name. Without `rows`, the fields name the items of a tuple display in order, or the
+key then the value of a dict item. heki reads the table as it reads a constant: bound once at
+module level, and a list or dict that nothing in its module grows. A row heki cannot read (a
+value that is no literal or name, an unpacked argument `*args` or `**kwargs`, a splat `*MORE` in
+the table, a row of another shape) is never guessed: the entry selects the members of the other
+rows, and [`unmatched-contract-entries`](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing) names the rows
+it left out. An edit of the table's module reloads the contracts.
+
 ## Defaults for the tables of a kind
 
 A configuration with many tables of one kind repeats the same values in each. A defaults table

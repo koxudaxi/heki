@@ -1353,7 +1353,10 @@ fn source_unmatched(read: &ReadSource<'_>, table: &AttributeTable) -> Option<Str
     match (why.is_empty(), kept.is_empty()) {
         (true, _) => None,
         (false, true) => Some(format!("selects nothing: {}", why.join("; "))),
-        (false, false) => Some(format!("may select less than its rows name: {}", why.join("; "))),
+        (false, false) => Some(format!(
+            "may select less than its rows name: {}",
+            why.join("; ")
+        )),
     }
 }
 
@@ -1379,19 +1382,6 @@ fn unmatched_attributes<'a>(
         };
         vec![(None, missing)]
     };
-    if table.source.is_some() {
-        let read = ReadSource::of(cx, table, entry.text(), context)?;
-        return Ok(source_unmatched(&read, table).map(found).unwrap_or_default());
-    }
-    let section = context.split_once('.').map_or(context, |(kind, _)| kind);
-    let targets = parse_targets(
-        cx,
-        &names.classes,
-        std::slice::from_ref(entry),
-        section,
-        context,
-    );
-    let target = (targets?.pop()).expect("one target per entry");
     let constants = [table.attributes_constant(), table.key_constant()];
     for fqn in constants.into_iter().flatten() {
         if constant_text(cx.decls, fqn).is_none() {
@@ -1402,6 +1392,21 @@ fn unmatched_attributes<'a>(
             )));
         }
     }
+    if table.source.is_some() {
+        let read = ReadSource::of(cx, table, entry.text(), context)?;
+        return Ok(source_unmatched(&read, table)
+            .map(found)
+            .unwrap_or_default());
+    }
+    let section = context.split_once('.').map_or(context, |(kind, _)| kind);
+    let targets = parse_targets(
+        cx,
+        &names.classes,
+        std::slice::from_ref(entry),
+        section,
+        context,
+    );
+    let target = (targets?.pop()).expect("one target per entry");
     if let Some(ClassEntry::Table(classes)) = &table.classes
         && let Some(why) =
             TableSelector::new(classes, context)?.unmatched(cx, &names.classes, Subclasses::Covered)
