@@ -853,3 +853,47 @@ fn library_context_managers_hold_a_scope_across_their_yields() {
         "{found:#?}"
     );
 }
+
+const DECORATED: &str = r#"import functools
+
+import anyio
+from opentelemetry.util._decorator import _agnosticcontextmanager
+
+
+@_agnosticcontextmanager
+def shielded():
+    with anyio.CancelScope():
+        yield
+
+
+def rows():
+    with shielded():
+        yield 1
+
+
+def traced(fn):
+    @functools.wraps(fn)
+    def wrapper(*args):
+        with anyio.CancelScope():
+            yield from fn(*args)
+
+    return wrapper
+"#;
+
+/// OpenTelemetry's `_agnosticcontextmanager` makes a context manager of the generator function
+/// it decorates, as `contextmanager` does: its own yield is no report, and a generator yielding
+/// inside it holds the scope it holds. `functools.wraps` keeps the call: the wrapper is a
+/// generator function the rule judges as written.
+#[test]
+fn the_agnostic_context_manager_wraps_a_generator_and_wraps_keeps_one() {
+    let p = Project::new("eff119_decorator_rows");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/decorated.py", DECORATED);
+    assert_eq!(
+        open_premises(&p, &[]),
+        vec![
+            "pkg/decorated.py:15 []",
+            "pkg/decorated.py:22 [Plain generator: handed-on]"
+        ]
+    );
+}

@@ -2509,6 +2509,27 @@
             "description": "The class of what reading the attribute `symbol` names on an instance of a library\nclass gives (`package.module.Client.chat`); it takes no other key.",
             "type": "string"
           },
+          "context-token": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "additionalProperties": false,
+                "description": "`context-token = { reset = ... }`: what takes the token back, a method of the call's receiver\nby its name (`\"reset\"`) or a function by its dotted path (`\"opentelemetry.context.detach\"`).",
+                "properties": {
+                  "reset": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reset"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "`context-token`: `true` for a context manager whose `with` sets a context variable until it\nexits, `false` for none, or a table naming the call that takes back the token the call returns\n(`{ reset = \"opentelemetry.context.detach\" }`, validated by `heki_kb`)."
+          },
           "copy-sanitizer": {
             "anyOf": [
               {

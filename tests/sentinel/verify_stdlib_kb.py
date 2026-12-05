@@ -23,6 +23,8 @@ Each is checked on instances this script builds
   7. `task_scope`: cancelling the scope a `with` over the call's result enters cancels the task
      inside; `wraps_generator`: the call makes a context manager of a generator function, run to
      its `yield` on entry and resumed on exit (`task_scope_rows.py`).
+  8. `context_token`: the call sets a value of the current context until its token is reset,
+     and the reset puts the earlier one back in that context only (`context_token_rows.py`).
 A function whose result may be an instance of a subclass (`SUBCLASSES`) gives an instance of the
 class or of one of its subclasses.
 Every row of kinds 1, 4, and `"Self"` has receivers here, or the check fails; a row of kinds 2 and
@@ -57,6 +59,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from patch_rows import patch_row_failures
+from context_token_rows import resolve_path, context_token_failures
 from task_scope_rows import task_scope_failures, wraps_generator_failures
 
 KB = Path(__file__).resolve().parents[2] / "kb" / "ecosystem" / "stdlib.toml"
@@ -446,6 +449,14 @@ def run() -> int:
             failures += checked(
                 symbol,
                 lambda: wraps_generator_failures(symbol, resolve(symbol), entry["wraps_generator"]),
+            )
+            entries += 1
+        if "context_token" in entry:
+            failures += checked(
+                symbol,
+                lambda: context_token_failures(
+                    symbol, resolve_path(symbol), entry["context_token"]
+                ),
             )
             entries += 1
     patches = data.get("patches", [])

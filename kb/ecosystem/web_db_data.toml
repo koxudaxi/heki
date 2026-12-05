@@ -22,6 +22,7 @@
 #   `return_type`, an annotation, or a constructor call produces.
 
 opaque_packages = [
+    "opentelemetry", "structlog", "sentry_sdk", "logfire",
     "requests", "httpx", "aiohttp", "urllib3", "sqlalchemy", "sqlmodel", "django", "psycopg",
     "psycopg_pool", "psycopg2", "pymysql", "redis", "pymongo", "boto3", "botocore", "grpc",
     "pandas", "numpy", "pydantic", "anyio", "trio", "starlette", "fastapi", "asgiref", "asyncer",
@@ -9259,6 +9260,151 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "rich.console.Console.save_svg"
 effects = ["blocking_fs"]
+opaque_to_layer3 = true
+
+# --- Context variables set for the code that follows: OpenTelemetry, structlog, Sentry, Logfire ---
+# A row with `context_token = true` sets a context variable when a `with` over its result enters
+# and takes it back when the `with` exits, in the context that runs the exit: the current span
+# (`use_span`, `start_as_current_span`, Logfire's spans), structlog's bound values, Sentry's
+# current and isolation scopes. A row with `context_token = { reset = ... }` sets one and
+# returns a token; the value stays set until the token is handed to the reset. Code that runs in
+# the same context in between, the code iterating a suspended generator included, sees the value.
+# Sentry's `start_span` is no row: it sets the span on the scope object, not in a context
+# variable.
+
+[[distributions]]
+name = "opentelemetry-api"
+packages = ["opentelemetry.context", "opentelemetry.trace"]
+verified = ">=1.40,<2"
+
+[[distributions]]
+name = "opentelemetry-sdk"
+packages = ["opentelemetry.sdk"]
+verified = ">=1.20,<2"
+
+[[distributions]]
+name = "structlog"
+packages = ["structlog"]
+verified = ">=21.4,<27"
+
+[[distributions]]
+name = "sentry-sdk"
+packages = ["sentry_sdk"]
+verified = ">=2.0,<4"
+
+[[distributions]]
+name = "logfire"
+packages = ["logfire"]
+verified = ">=1.0,<5"
+
+[[entries]]
+symbol = "opentelemetry.context.attach"
+context_token = { reset = "opentelemetry.context.detach" }
+opaque_to_layer3 = true
+
+# The tracers of the API (the abstract base, the proxy `get_tracer` gives before a provider is
+# set, the no-op one) and of the SDK all make the span current through `use_span`. Before
+# opentelemetry-api 1.40 the no-op tracer yielded its invalid span without making it current;
+# a tracer of the SDK has made its span current since 1.20.
+
+[[entries]]
+symbol = "opentelemetry.trace.use_span"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opentelemetry.trace.Tracer.start_as_current_span"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opentelemetry.trace.ProxyTracer.start_as_current_span"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opentelemetry.trace.NoOpTracer.start_as_current_span"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "opentelemetry.sdk.trace.Tracer.start_as_current_span"
+context_token = true
+opaque_to_layer3 = true
+
+# structlog binds each keyword in a context variable of its own: `bound_contextvars` binds them
+# for a `with` and puts the earlier values back on exit, `bind_contextvars` returns the tokens,
+# which `reset_contextvars(**tokens)` takes back.
+
+[[entries]]
+symbol = "structlog.contextvars.bound_contextvars"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "structlog.contextvars.bind_contextvars"
+context_token = { reset = "structlog.contextvars.reset_contextvars" }
+opaque_to_layer3 = true
+
+# Sentry's scope managers set the current scope (and the isolation scope) by token and reset it on
+# exit. `sentry_sdk` and `sentry_sdk.api` re-export the first two from `sentry_sdk.scope`.
+
+[[entries]]
+symbol = "sentry_sdk.new_scope"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sentry_sdk.isolation_scope"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sentry_sdk.api.new_scope"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sentry_sdk.api.isolation_scope"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sentry_sdk.scope.new_scope"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sentry_sdk.scope.isolation_scope"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sentry_sdk.scope.use_scope"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sentry_sdk.scope.use_isolation_scope"
+context_token = true
+opaque_to_layer3 = true
+
+# A Logfire span attaches the context holding it on entry and detaches it on exit. `logfire.span`
+# is the method of the default instance.
+
+[[entries]]
+symbol = "logfire.span"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logfire.Logfire.span"
+context_token = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logfire._internal.main.Logfire.span"
+context_token = true
 opaque_to_layer3 = true
 
 [[distributions]]
