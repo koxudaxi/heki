@@ -2369,3 +2369,170 @@ fn mut112_a_change_made_whatever_the_receiver_is_leaves_the_other_changes_condit
         ]
     );
 }
+
+/// A callee that copies a `Mapping` or a `list` and returns anything else as it is.
+const REWRITE: &str = r#"from collections.abc import Mapping
+from typing import Any
+
+
+def rewrite(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: rewrite(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [rewrite(item) for item in value]
+    return value
+
+
+def copy_of(schema: dict[str, Any]) -> dict[str, Any]:
+    return dict(schema)
+"#;
+
+/// The callers in another module: the annotation of the parameter a caller passes as itself
+/// decides the callee's `isinstance` tests (a `dict`, `Mapping`, or `list` comes back new), as
+/// the annotated class of an attribute does; `None`, a `Sequence`, or no annotation leaves the
+/// path that returns the argument. A parameter the function changes itself on every path before
+/// a change leaves nothing for the conditional copy to keep from the caller.
+const SCHEMAS: &str = r#"from collections.abc import Mapping, Sequence
+from typing import Any, Optional
+
+from pkg.rewrite import copy_of, rewrite
+
+
+def renamed(schema: dict[str, Any]) -> Any:
+    out = rewrite(schema)
+    out["title"] = "x"
+    return out
+
+
+def renamed_mapping(schema: Mapping[str, Any]) -> Any:
+    out = rewrite(schema)
+    out["title"] = "x"
+    return out
+
+
+def renamed_list(items: list[Any]) -> Any:
+    out = rewrite(items)
+    out.append("x")
+    return out
+
+
+def renamed_any(schema: Any) -> Any:
+    out = rewrite(schema)
+    out["title"] = "x"
+    return out
+
+
+def renamed_optional(schema: Optional[dict[str, Any]]) -> Any:
+    out = rewrite(schema)
+    out["title"] = "x"
+    return out
+
+
+def renamed_sequence(items: Sequence[Any]) -> Any:
+    out = rewrite(items)
+    out.append("x")
+    return out
+
+
+class Holder:
+    data: dict[str, Any]
+
+    def __init__(self) -> None:
+        self.data = {}
+
+    def renamed(self) -> Any:
+        out = rewrite(self.data)
+        out["title"] = "x"
+        return out
+
+
+def annotate(schema: dict[str, Any], nillable: bool) -> dict[str, Any]:
+    schema["description"] = "d"
+    if nillable:
+        schema = copy_of(schema)
+        schema["type"] = ["object", "null"]
+    schema["abstract"] = True
+    return schema
+
+
+def annotate_borrowed(schema: dict[str, Any], nillable: bool) -> dict[str, Any]:
+    if nillable:
+        schema = copy_of(schema)
+    schema["abstract"] = True
+    return schema
+
+
+def on_one_path(schema: dict[str, Any], flag: bool, nillable: bool) -> dict[str, Any]:
+    if flag:
+        schema["description"] = "d"
+    if nillable:
+        schema = copy_of(schema)
+    schema["abstract"] = True
+    return schema
+
+
+def in_try(schema: dict[str, Any], nillable: bool) -> dict[str, Any]:
+    try:
+        del schema["description"]
+        print("deleted")
+    except KeyError:
+        pass
+    if nillable:
+        schema = copy_of(schema)
+    schema["abstract"] = True
+    return schema
+
+
+def two_params(a: dict[str, Any], b: dict[str, Any], c: bool, d: bool) -> dict[str, Any]:
+    a["x"] = 1
+    x = a if c else b
+    if d:
+        x = copy_of(x)
+    x["y"] = 2
+    return x
+
+
+def after_the_copy(schema: dict[str, Any], nillable: bool) -> dict[str, Any]:
+    out = copy_of(schema) if nillable else schema
+    schema["description"] = "d"
+    out["abstract"] = True
+    return out
+
+
+def before_its_own_change(schema: dict[str, Any], nillable: bool) -> dict[str, Any]:
+    out = copy_of(schema) if nillable else schema
+    out["abstract"] = True
+    schema["description"] = "d"
+    return out
+"#;
+
+#[test]
+fn mut112_reads_the_callers_annotation_and_its_own_changes_of_the_parameter() {
+    let p = Project::new("mut112_borrowed_views");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/rewrite.py", REWRITE)
+        .write("pkg/schemas.py", SCHEMAS);
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    let path = "pkg/schemas.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(path, 27, "renamed_any", "out"),
+            d(path, 33, "renamed_optional", "out"),
+            d(path, 39, "renamed_sequence", "out"),
+            d(path, 67, "annotate_borrowed", "schema"),
+            // The earlier change is on one path only.
+            d(path, 76, "on_one_path", "schema"),
+            // The deletion may raise before it changes, and the handler goes on.
+            d(path, 88, "in_try", "schema"),
+            // `b` is not changed.
+            d(path, 97, "two_params", "x"),
+            // The parameter's own change comes after.
+            d(path, 110, "before_its_own_change", "out"),
+        ]
+    );
+    assert_eq!(
+        message(at(&diags, path, 27)),
+        "`renamed_any` changes `out` in place, which is a new object on one path and the parameter `schema` on another"
+    );
+}

@@ -151,6 +151,9 @@ struct Own {
     defaulted: Option<Borrow>,
     /// What its elements borrow while it is new itself (`*args`, `**kwargs`).
     items: Option<Borrow>,
+    /// It may borrow more state than `borrowed` and `defaulted` name (two paths borrow
+    /// different state): no one state is all it borrows.
+    several: bool,
 }
 
 impl Own {
@@ -182,12 +185,24 @@ impl Own {
             }),
             (a, b) => a.or(b),
         };
+        let differ = |a: &Option<Borrow>, b: &Option<Borrow>| a.is_some() && b.is_some() && a != b;
         Self {
             new,
             borrowed: self.borrowed.clone().or_else(|| other.borrowed.clone()),
             defaulted: self.defaulted.clone().or_else(|| other.defaulted.clone()),
             items: self.items.clone().or_else(|| other.items.clone()),
+            several: self.several
+                || other.several
+                || differ(&self.borrowed, &other.borrowed)
+                || differ(&self.defaulted, &other.defaulted),
         }
+    }
+
+    /// The parameter that is the only state the value may borrow, as itself (not as the
+    /// accumulator idiom's).
+    fn only_param(&self) -> Option<&Borrow> {
+        (self.borrowed.as_ref())
+            .filter(|b| matches!(b, Borrow::Param(_)) && self.defaulted.is_none() && !self.several)
     }
 
     /// What an element of the value may hold: what the value borrows, below it.
@@ -715,12 +730,14 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         let site = call.site?;
         let mut out: Option<Own> = None;
         let mut add = |o: &Own| out = Some(out.as_ref().map_or_else(|| o.clone(), |a| a.join(o)));
-        // What each callee returns at this call: its arguments may rule out some returns.
+        // What each callee returns at this call: its arguments may rule out some returns, a
+        // parameter of this function passed as itself by its annotation.
+        let annotated = |i: u8| self.annotated_mro(i);
         let mut at_call: FxHashMap<&FuncKey, ownership::Origins> = FxHashMap::default();
         for bc in site.project_callees() {
             let summary = self.u.cx.index.summary(&bc.callee);
-            let r =
-                (summary.map(|s| s.return_origin_facts().at_call(site, bc))).unwrap_or_default();
+            let r = (summary.map(|s| s.return_origin_facts().at_call_typed(site, bc, &annotated)))
+                .unwrap_or_default();
             at_call.entry(&bc.callee).or_default().join(r);
             if r.new {
                 add(&Own::new_at(inst.span, false));
@@ -747,6 +764,14 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             }
         }
         out
+    }
+
+    /// The MRO of the class the annotation of the function's parameter `i` names (R2: its
+    /// object is an instance of that class or of a subclass).
+    fn annotated_mro(&self, i: u8) -> Option<Vec<String>> {
+        let p = self.f.params.get(usize::from(i))?;
+        let class = (self.u.tcx.module).param_class(self.u.cx.decls, self.f, p)?;
+        Some(self.u.cx.decls.mro_of(&class))
     }
 
     /// What the value `inst` defines holds, from its operands': a new object it makes that the
@@ -951,6 +976,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             }
         }
         if self.callers.contains(&(phi, from)) && matches!(own.borrowed, Some(Borrow::Param(_))) {
+            own.several |= own.defaulted.is_some() && own.defaulted != own.borrowed;
             own.defaulted = own.defaulted.or(own.borrowed.take());
         }
         if self.replacements.contains(&(phi, from)) {
@@ -1172,17 +1198,43 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         let mut stores: Vec<(Span, &'a str, &Own)> = Vec::new();
         let mut changes: Vec<(Change, &Own)> = Vec::new();
         let mut settled: FxHashSet<&Own> = FxHashSet::default();
-        for inst in self.live_insts() {
-            if let Some((attr, o)) = self.self_store(inst).filter(|(_, o)| o.is_conditional()) {
-                stores.push((inst.span, attr, o));
-            }
-            settled.extend(self.settled(inst));
-            for change in self.changes(inst) {
-                if let Some(o) = self.own.get(&change.var).filter(|o| o.is_conditional()) {
-                    changes.push((change, o));
+        // Where the function changes a parameter's object itself, which nothing else may be.
+        let mut param_changes: Vec<(&Borrow, (BlockId, usize))> = Vec::new();
+        let mut at: FxHashMap<Span, (BlockId, usize)> = FxHashMap::default();
+        for block in self.f.blocks.iter().filter(|b| self.live.block(b.id)) {
+            for (i, inst) in block.insts.iter().enumerate() {
+                if let Some((attr, o)) = self.self_store(inst).filter(|(_, o)| o.is_conditional()) {
+                    stores.push((inst.span, attr, o));
+                }
+                settled.extend(self.settled(inst));
+                for change in self.changes(inst) {
+                    let Some(o) = self.own.get(&change.var) else {
+                        continue;
+                    };
+                    if o.is_conditional() {
+                        at.entry(change.span).or_insert((block.id, i));
+                        changes.push((change, o));
+                    } else if let Some(p) = o.only_param().filter(|_| change.via.is_empty()) {
+                        param_changes.push((p, (block.id, i)));
+                    }
                 }
             }
         }
+        // A change that runs after the function has changed the parameter's object itself on
+        // every path changes nothing the caller would not see changed anyway.
+        let dominators = self.shape.dominators();
+        let changed_before = |p: &Borrow, (b, j): (BlockId, usize)| {
+            param_changes.iter().any(|&(q, (d, i))| {
+                q == p
+                    && if d == b {
+                        i < j
+                    } else {
+                        // An exception raised in the block before its change may take a
+                        // handler to the later change.
+                        dominators.dominates(d, b) && self.f.block(d).exc_target.is_none()
+                    }
+            })
+        };
         let stored: FxHashSet<&Own> = stores.iter().map(|(_, _, o)| *o).collect();
         // One report per value, at its first change; a settled value or a memo is never one.
         changes.sort_by_key(|(c, _)| (c.span.start, c.span.end));
@@ -1199,6 +1251,8 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 || o.borrow().is_memo()
                 || change.removes && o.new.is_some_and(|n| n.empty)
                 || picked
+                || o.only_param()
+                    .is_some_and(|p| changed_before(p, at[&change.span]))
                 || !reported.insert(o)
             {
                 continue;
