@@ -55,7 +55,9 @@ on every path on which it returns.
 Each step is established, not assumed:
 
 - the loop steps through items of such an origin, through wrappers that keep them (`sorted`,
-  `list`, `filter`, slices, dict views, the components of `enumerate` and `zip`). Through `map`
+  `list`, `filter`, slices, dict views, the components of `enumerate` and `zip`), and through
+  the items of each item, which a comprehension's unpacking element (`(*r for r in rows)`,
+  `[*r for r in rows]`) or a loop's `extend` of a list gives. Through `map`
   or a comprehension's element only their number carries. The items a project function returns
   are those every `return` of it gives, read from its module's own code: the rows of a query it
   runs (also on a parameter annotated with the connection's class) or of another function of
