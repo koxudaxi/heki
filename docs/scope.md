@@ -584,9 +584,10 @@ either, which heki does not tell from its `Meta`.
   packages (attrs, Pydantic), and an instance the function constructs itself counts as under
   construction.
 - `MUT120` (opt-in) follows read-only views, classes and protocols of properties without a
-  setter: a helper that does not see the view's type and rebinds one of its properties, and the
-  container a property returns changed in place. A write through the view itself is left to the
-  type checker.
+  setter: a helper that does not see the view's type and rebinds one of its properties, or
+  changes in place the container a property annotated `Sequence` / `Mapping` / `AbstractSet`
+  returns. A write through the view itself is left to the type checker, and a property annotated
+  with a mutable container type hands out a container meant to be changed.
 
 ### Generators and coroutines
 
