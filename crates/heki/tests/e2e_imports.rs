@@ -760,6 +760,53 @@ from . import u
     );
 }
 
+/// An f-string joined to a plain literal is read as one string. A call on an attribute (the
+/// builtins reached through a module), a constructor call on another call, and a `%` format
+/// are values heki does not read: the imports stay open.
+#[test]
+fn lazy_modules_read_joined_literals_and_leave_other_values_open() {
+    let p = Project::new("imports_lazy_modules_other_values");
+    p.write("pkg/__init__.py", "").write("pkg/x.py", "n = 1\n");
+    p.write(
+        "pkg/joined.py",
+        "__lazy_modules__ = [f\"{__package__}\" \".x\"]\nfrom .x import n\n",
+    );
+    p.write(
+        "pkg/attr.py",
+        "import builtins\n__lazy_modules__ = builtins.frozenset([\"pkg.x\"])\nfrom .x import n\n",
+    );
+    p.write(
+        "pkg/nested.py",
+        "__lazy_modules__ = frozenset(list([\"pkg.x\"]))\nfrom .x import n\n",
+    );
+    p.write(
+        "pkg/formatted.py",
+        "__lazy_modules__ = [\"pkg.%s\" % \"x\"]\nfrom .x import n\n",
+    );
+    let py315 = ["--target-version", "py315"];
+    let (code, report, err) = imports(&p, "pkg.joined", &py315);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "pkg.joined"),
+        strings(&["2 from n lazy always -> pkg.x"])
+    );
+    let (_, report, _) = imports(&p, "pkg.attr", &py315);
+    assert_eq!(
+        sites(&report, "pkg.attr"),
+        strings(&[
+            "1 import open always -> builtins",
+            "3 from n open always -> pkg.x"
+        ])
+    );
+    for name in ["pkg.nested", "pkg.formatted"] {
+        let (_, report, _) = imports(&p, name, &py315);
+        assert_eq!(
+            sites(&report, name),
+            strings(&["2 from n open always -> pkg.x"])
+        );
+    }
+}
+
 /// A `del` of a name a class body binds, or of a local of a function the module body calls,
 /// reads nothing: the lazy import of the name stays lazy. A read of the name after the `del`
 /// falls back to the global, which loads the module there.
