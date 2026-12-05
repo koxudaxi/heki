@@ -101,6 +101,7 @@ const TABLE_READERS: &[&str] = &[
     "builtins.set",
     "builtins.frozenset",
     "builtins.dict",
+    "builtins.frozendict",
     "builtins.sorted",
     "builtins.iter",
     "builtins.reversed",
@@ -117,6 +118,7 @@ const TABLE_READERS: &[&str] = &[
 /// The builtins that copy a table into a new container of the same values.
 const TABLE_COPIERS: &[&str] = &[
     "builtins.dict",
+    "builtins.frozendict",
     "builtins.list",
     "builtins.tuple",
     "builtins.set",

@@ -34,6 +34,7 @@ const READING_BUILTINS: &[&str] = &[
     "builtins.set",
     "builtins.frozenset",
     "builtins.dict",
+    "builtins.frozendict",
     "builtins.iter",
     "builtins.enumerate",
     "builtins.zip",
@@ -417,6 +418,9 @@ impl<'a> Mut202Fn<'a> {
                 };
                 let (kind, text) = match symbol {
                     "builtins.dict" if alone => container(ContainerKind::Dict, "`dict(...)`"),
+                    "builtins.frozendict" if alone => {
+                        container(ContainerKind::Dict, "`frozendict(...)`")
+                    }
                     "builtins.list" if alone => container(ContainerKind::List, "`list(...)`"),
                     "builtins.set" if alone => container(ContainerKind::Set, "`set(...)`"),
                     "copy.copy" if alone => (CopyKind::CopyCopy, "`copy.copy`"),
@@ -1327,6 +1331,7 @@ impl<'a> Mut202Fn<'a> {
 /// The builtin containers whose copies read the items they hold.
 const BUILTIN_COPIED: &[&str] = &[
     "builtins.dict",
+    "builtins.frozendict",
     "builtins.list",
     "builtins.set",
     "builtins.tuple",

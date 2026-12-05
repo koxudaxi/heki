@@ -366,7 +366,7 @@ pub fn call_derivation(
         Callee::External(s) => s.as_str(),
         _ => "",
     };
-    if method.is_none() && own_items && symbol == "builtins.dict" {
+    if method.is_none() && own_items && matches!(symbol, "builtins.dict" | "builtins.frozendict") {
         return None;
     }
     let catalogued = kb.lookup(symbol).and_then(|e| e.copy_sanitizer);

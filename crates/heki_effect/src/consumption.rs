@@ -99,6 +99,7 @@ const FULL_CONSUMERS: &[(&str, Consumes)] = &[
     ("builtins.set", Consumes::First),
     ("builtins.frozenset", Consumes::First),
     ("builtins.dict", Consumes::First),
+    ("builtins.frozendict", Consumes::First),
     ("builtins.bytes", Consumes::First),
     ("builtins.bytearray", Consumes::First),
     ("builtins.sum", Consumes::First),

@@ -105,7 +105,7 @@ param_effects = ["read_only"]
 verified_max_python = { major = 3, minor = 15 }
 
 # --- Reads of an iterable ---
-# `sorted`, `any`, `all`, and `frozenset` take one positional argument. `sum` adds its `start`
+# `sorted`, `any`, `all`, `frozenset`, and `frozendict` (Python 3.15) take one positional argument. `sum` adds its `start`
 # to each item, whose `__radd__` receives it and may keep it: `start` is `escaped`. `min` /
 # `max` with two or more positional arguments compare each with the one found so far, whose
 # `__lt__` / `__gt__` (or the reflected method of the other) receives it: every position is
@@ -128,6 +128,11 @@ verified_max_python = { major = 3, minor = 15 }
 
 [[entries]]
 symbol = "builtins.frozenset"
+param_effects = ["read_only"]
+verified_max_python = { major = 3, minor = 15 }
+
+[[entries]]
+symbol = "builtins.frozendict"
 param_effects = ["read_only"]
 verified_max_python = { major = 3, minor = 15 }
 

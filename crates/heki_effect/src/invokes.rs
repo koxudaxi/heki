@@ -51,6 +51,7 @@ const BUILTIN_ITERABLES: &[&str] = &[
     "builtins.list",
     "builtins.tuple",
     "builtins.dict",
+    "builtins.frozendict",
     "builtins.set",
     "builtins.frozenset",
     "builtins.str",
@@ -67,6 +68,7 @@ const BUILTIN_ITERABLES: &[&str] = &[
 pub(crate) const BUILT_CONTAINERS: &[&str] = &[
     "builtins.list",
     "builtins.dict",
+    "builtins.frozendict",
     "builtins.set",
     "builtins.frozenset",
     "builtins.tuple",
@@ -163,6 +165,7 @@ fn abstract_value(project: &ProjectDecls, class: &str) -> bool {
 /// under an equal hash.
 const HASHED_CONTAINERS: &[&str] = &[
     "builtins.dict",
+    "builtins.frozendict",
     "builtins.set",
     "builtins.frozenset",
     "builtins.dict_keys",
@@ -675,7 +678,9 @@ fn items_of_class(project: &ProjectDecls, h: &Handed<'_>, name: &str) -> bool {
     // its entries as pairs it does not unpack through their own iteration. A key it holds is
     // still compared, with one of an equal hash.
     let stored = match class.as_str() {
-        "builtins.dict" => matches!(name, "__hash__" | "__iter__" | "__next__" | "__getitem__"),
+        "builtins.dict" | "builtins.frozendict" => {
+            matches!(name, "__hash__" | "__iter__" | "__next__" | "__getitem__")
+        }
         "builtins.set" | "builtins.frozenset" | "builtins.dict_keys" => name == "__hash__",
         _ => false,
     } && project.method_not_overridden(class, "__iter__", false);

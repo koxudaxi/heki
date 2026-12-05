@@ -1002,6 +1002,7 @@ const DATA_CLASSES: &[&str] = &[
     "builtins.tuple",
     "builtins.list",
     "builtins.dict",
+    "builtins.frozendict",
     "builtins.set",
     "builtins.frozenset",
     "builtins.int",

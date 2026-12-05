@@ -329,6 +329,7 @@ READ_ONLY_CASES: dict[str, dict[int, Callable[[Any], tuple[Any, ...]]]] = {
             "any",
             "all",
             "frozenset",
+            "frozendict",
         )
     },
     "builtins.sum": {0: lambda s: (s, Adder())},
@@ -438,6 +439,10 @@ NON_EXACT_WITNESSES: dict[str, tuple[Any, type]] = {
 # --------------------------------------------------------------------------- driver
 
 
+# The first version that has a symbol, for the symbols newer than the oldest supported one.
+SINCE: dict[str, tuple[int, int]] = {"builtins.frozendict": (3, 15)}
+
+
 def resolve(symbol: str) -> Any:
     head, *rest = symbol.split(".")
     obj: Any = importlib.import_module(head)
@@ -525,6 +530,8 @@ def check_tables_match_kb(kb: dict[str, dict[str, Any]]) -> list[str]:
 def check_resolves(kb: dict[str, dict[str, Any]]) -> list[str]:
     problems = []
     for symbol, raw in kb.items():
+        if sys.version_info < SINCE.get(symbol, (0, 0)):
+            continue
         try:
             resolve(symbol)
         except (ImportError, AttributeError) as exc:
