@@ -2339,9 +2339,10 @@ const IR_COUNTEREXAMPLES: &[Expect] = &[
     ("cx_walrus_in_class_base", &[]),
     ("cx_walrus_in_handler_type", &[]),
     ("cx_walrus_in_subscript_target", &[]),
-    // An assignment expression in a generator expression rebinds the function's cell.
-    ("cx_walrus_in_generator_expression", CAPTURED),
-    ("cx_walrus_in_nested_generator_expressions", CAPTURED),
+    // An assignment expression in a generator expression rebinds the function's cell: `acc` may
+    // hold `shared` there, so it is not known to be a list and nothing is reported.
+    ("cx_walrus_in_generator_expression", &[]),
+    ("cx_walrus_in_nested_generator_expressions", &[]),
     // Only a scope nested in the child reads the cell.
     ("cx_capture_through_function", CAPTURED),
     ("cx_capture_through_class", CAPTURED),
@@ -2349,7 +2350,8 @@ const IR_COUNTEREXAMPLES: &[Expect] = &[
     ("cx_class_comprehension_skips_class_name", CAPTURED),
     ("cx_inner_class_skips_outer_class", CAPTURED),
     ("cx_inner_class_before_outer_binding", CAPTURED),
-    ("cx_nonlocal_beside_super", CAPTURED),
+    // A `nonlocal` declaration counts as a store into the function's `acc`: nothing is reported.
+    ("cx_nonlocal_beside_super", &[]),
     // A function keeps its defaults and annotations (evaluated eagerly before 3.14, closed
     // over by `__annotate__` from 3.14), a type parameter's bound or a type alias's value
     // closes over the names it reads, and a class hands its keywords to `__init_subclass__`.
