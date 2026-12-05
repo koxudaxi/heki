@@ -63,6 +63,13 @@ fn dump_source(cmd: &str, name: &str, source: &str, version: &str) -> Value {
     serde_json::from_str(&stdout).unwrap()
 }
 
+/// The classes a `CatchException` names by their dotted names (`?` for one that is no name), or
+/// `None` for a bare `except`.
+fn caught_classes(catch: &Value) -> Option<Vec<&str>> {
+    let classes = catch["exc_types"].get("classes")?.as_array().unwrap();
+    Some(classes.iter().map(|c| c.as_str().unwrap_or("?")).collect())
+}
+
 fn strs(v: &Value) -> Vec<&str> {
     v.as_array()
         .unwrap()
@@ -1031,23 +1038,23 @@ fn ir_control_flow_statements() {
 
     // `try` / `except` (tuple, named, bare) / `else` / `finally` / `except*`.
     let t = function(&ir, "try_forms");
-    let caught: Vec<(Option<&str>, Vec<&str>)> = of_kind(t, "CatchException")
+    let caught: Vec<(Option<&str>, Option<Vec<&str>>)> = of_kind(t, "CatchException")
         .iter()
         .map(|c| {
             (
                 c["dst"].as_u64().map(|_| var_name(t, &c["dst"]).unwrap()),
-                strs(&c["exc_types"]),
+                caught_classes(c),
             )
         })
         .collect();
     assert_eq!(
         caught,
         vec![
-            (Some("exc"), vec!["(KeyError, IndexError)"]),
-            (None, vec!["ValueError"]),
-            (None, vec![]),
-            (None, vec!["Exception"]),
-            (Some("group"), vec!["OSError"]),
+            (Some("exc"), Some(vec!["KeyError", "IndexError"])),
+            (None, Some(vec!["ValueError"])),
+            (None, None),
+            (None, Some(vec!["Exception"])),
+            (Some("group"), Some(vec!["OSError"])),
         ]
     );
     // Exceptions in the `try` body go to the handlers; in `else`, only to `finally`.
@@ -1732,9 +1739,23 @@ fn ir_newer_syntax() {
         .collect();
     assert_eq!(formatted, BTreeSet::from(["width", "precision"]));
     let handler = function(&ir, "unparenthesized_except");
+    let catch = &of_kind(handler, "CatchException")[0];
+    assert_eq!(caught_classes(catch), Some(vec!["ValueError", "TypeError"]));
+    assert_eq!(catch["exc_types"]["text"], "ValueError, TypeError");
+    // The classes of a clause come from its expression: a comment in a clause written over
+    // several lines names nothing, and an element that is no name (a subscript, a call, a nested
+    // tuple) is of no class by name.
+    let shapes = function(&ir, "except_class_shapes");
+    let caught: Vec<Option<Vec<&str>>> = (of_kind(shapes, "CatchException").iter())
+        .map(|c| caught_classes(c))
+        .collect();
     assert_eq!(
-        strs(&of_kind(handler, "CatchException")[0]["exc_types"]),
-        ["ValueError, TypeError"]
+        caught,
+        [
+            Some(vec!["OSError", "errors.Missing"]),
+            Some(vec!["builtins.KeyError", "?", "?", "?"]),
+            Some(vec!["OSError", "ImportError"]),
+        ]
     );
 
     // PEP 695 `type` statements bind an alias whose value a scope of its own evaluates

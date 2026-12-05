@@ -1064,7 +1064,7 @@ fn catching_clause(
         [dispatch],
         |clause, next| next.extend(test(clause).map(|(_, otherwise)| otherwise)),
         |clause| match test(clause).and_then(|(handler, _)| Some((handler, catches(handler)?))) {
-            Some((handler, types)) if types.iter().any(|t| names_exception(t, names)) => {
+            Some((handler, classes)) if classes.iter().any(|c| named_exception(c, names)) => {
                 Visit::Stop((clause, handler))
             }
             Some(_) => Visit::Expand,
@@ -1073,39 +1073,32 @@ fn catching_clause(
     )
 }
 
-/// The texts of the types the `except` clause whose handler is `handler` takes.
-fn caught_types(f: &IrFunction, handler: BlockId) -> Option<&[String]> {
+/// The classes the `except` clause whose handler is `handler` takes, by their dotted names
+/// (`None` for one that is no name), or `None` for a bare `except` or another block.
+fn caught_types(f: &IrFunction, handler: BlockId) -> Option<&[Option<String>]> {
     match f.block(handler).insts.first().map(|i| &i.kind) {
-        Some(InstKind::CatchException { exc_types, .. }) => Some(exc_types),
+        Some(InstKind::CatchException {
+            exc_types: Some(types),
+            ..
+        }) => Some(&types.classes),
         _ => None,
     }
 }
 
-/// The exception names in the text of an `except` clause's type (one, or several in a tuple),
-/// without a `builtins.` prefix.
-fn exception_words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-        .filter(|w| !w.is_empty())
-        .map(|w| w.strip_prefix("builtins.").unwrap_or(w))
-}
-
-/// Whether the text of an `except` clause's type names one of the builtin exceptions `names`
-/// (alone or in a tuple).
-fn names_exception(text: &str, names: &[&str]) -> bool {
-    exception_words(text).any(|w| names.contains(&w))
+/// Whether a class an `except` clause names is one of the builtin exceptions `names` (with or
+/// without a `builtins.` prefix).
+fn named_exception(class: &Option<String>, names: &[&str]) -> bool {
+    class
+        .as_deref()
+        .is_some_and(|c| names.contains(&c.strip_prefix("builtins.").unwrap_or(c)))
 }
 
 /// Whether the `except` clause whose handler is `handler` takes only the builtin exceptions
 /// `names`. A clause that takes another type runs its handler for that one too, so reaching the
 /// handler does not show that one of `names` was raised.
 fn takes_only(f: &IrFunction, handler: BlockId, names: &[&str]) -> bool {
-    caught_types(f, handler).is_some_and(|types| {
-        types
-            .iter()
-            .map(String::as_str)
-            .flat_map(exception_words)
-            .all(|w| names.contains(&w))
-    })
+    caught_types(f, handler)
+        .is_some_and(|classes| classes.iter().all(|c| named_exception(c, names)))
 }
 
 /// The attribute an instruction binds by a constant name: `obj.attr = v`,

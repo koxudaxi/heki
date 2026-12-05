@@ -1,9 +1,9 @@
 use crate::facts::{LoopHint, SMALL_MAX};
 use crate::walk::FnShape;
 use crate::{
-    A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, ClassPattern, CompareOpKind,
-    ConstLiteral, Conversion, DictEntry, ExceptStar, FunctionId, FunctionKind, Inst, InstKind,
-    IrFunction, LocalAnnotation, LoopBound, LoopCarriedInfo, Mark, ModuleIr, NaturalLoop,
+    A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, CaughtTypes, ClassPattern,
+    CompareOpKind, ConstLiteral, Conversion, DictEntry, ExceptStar, FunctionId, FunctionKind, Inst,
+    InstKind, IrFunction, LocalAnnotation, LoopBound, LoopCarriedInfo, Mark, ModuleIr, NaturalLoop,
     ParamInfo, PhiNode, ShapePattern, Terminator, UnaryOpKind, VarId,
 };
 use heki_ast::raw_ast::{self as ast, Expr, Pattern, Stmt};
@@ -2826,17 +2826,30 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     /// exception group, so each continues to the next clause's test, also when it raises
     /// ([`ExceptStar`]). An exception no clause takes (all or, for `except*`, part of the
     /// group) is raised again.
+    /// The classes the `except` clause whose expression is `ty` tests: the elements of a tuple
+    /// display (parenthesized or not), else the expression itself, each by its dotted name.
+    fn caught_types(&self, ty: &Expr) -> CaughtTypes {
+        let elements = match ty {
+            Expr::Tuple(t) => t.elts.iter().collect(),
+            _ => vec![ty],
+        };
+        CaughtTypes {
+            text: self.module.slice_text(Span::from(ty.range())),
+            classes: elements.into_iter().map(expr_dotted_name).collect(),
+        }
+    }
+
     fn lower_handlers(&mut self, t: &'a ast::StmtTry, disp: BlockId, normal_next: BlockId) {
         let mut cur = disp;
         let mut entered = Vec::new();
         for h in &t.handlers {
             let ast::ExceptHandler::ExceptHandler(eh) = h;
             self.switch_to(cur);
-            let mut exc_types = Vec::new();
+            let mut exc_types = None;
             let span = Span::from(eh.range);
             let cond = match &eh.type_ {
                 Some(ty) => {
-                    exc_types.push(self.module.slice_text(Span::from(ty.range())));
+                    exc_types = Some(self.caught_types(ty));
                     let value = self.lower_expr(ty);
                     self.note_statement_use(value, ty);
                     self.emit_const(ConstLiteral::Other, span)

@@ -30,7 +30,8 @@ use heki_effect::{
 };
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{
-    BlockId, BuiltinKind, Inst, InstKind, IrFunction, Terminator, VarId, is_builtin_name,
+    BlockId, BuiltinKind, CaughtTypes, Inst, InstKind, IrFunction, Terminator, VarId,
+    is_builtin_name,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
@@ -83,13 +84,13 @@ pub(super) enum Takes {
 }
 
 /// One `except` clause of a `try`: the block testing its classes, the block its body starts in
-/// (with the `CatchException`), the source text of its classes (none for a bare `except`), the
+/// (with the `CatchException`), its classes (none for a bare `except`), the
 /// variable it binds the exception to, and its span.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Clause<'f> {
     pub(super) test: BlockId,
     body: BlockId,
-    pub(super) types: &'f [String],
+    pub(super) types: Option<&'f CaughtTypes>,
     caught: Option<VarId>,
     pub(super) span: Span,
 }
@@ -103,7 +104,7 @@ impl<'f> Clause<'f> {
             InstKind::CatchException { dst, exc_types } => Some(Self {
                 test,
                 body,
-                types: exc_types,
+                types: exc_types.as_ref(),
                 caught: *dst,
                 span: inst.span,
             }),
@@ -366,7 +367,7 @@ pub(super) fn clause_takes(
     clause: &Clause<'_>,
     of_class: impl Fn(VarId, Option<&str>) -> Takes,
 ) -> Takes {
-    if clause.types.is_empty() {
+    if clause.types.is_none() {
         return Takes::Yes;
     }
     // A name the clause reads without an instruction (a parameter) is of no class heki knows.
@@ -928,8 +929,8 @@ fn report(
         chain,
     } = finding;
     let (handler, classes) = match clause.types {
-        [types] => (format!("`except {types}`"), types.as_str()),
-        _ => ("the bare `except`".to_owned(), "bare"),
+        Some(types) => (format!("`except {}`", types.text), types.text.as_str()),
+        None => ("the bare `except`".to_owned(), "bare"),
     };
     let own_cycle = cx
         .index

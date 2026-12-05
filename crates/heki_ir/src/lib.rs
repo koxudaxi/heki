@@ -384,6 +384,18 @@ pub enum DictEntry {
     Unpack { dict: VarId },
 }
 
+/// The classes an `except` clause tests, read from the clause's expression: one class, or the
+/// elements of a tuple display (`except (A, B):`, also written `except A, B:` since Python 3.14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaughtTypes {
+    /// The source text of the expression, for messages.
+    pub text: String,
+    /// Each class the clause names: its dotted name (`ImportError`, `builtins.ImportError`,
+    /// `errors.Missing`), or `None` for an element that is no name (a call, a subscript, a
+    /// starred element, or a nested tuple, which CPython refuses when it tests the clause).
+    pub classes: Vec<Option<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InstKind {
     Const {
@@ -593,9 +605,11 @@ pub enum InstKind {
         mgr: VarId,
         is_async: bool,
     },
+    /// The start of an `except` clause's body: binds the exception (`as e`) to `dst`. The
+    /// classes the clause tests are `exc_types`, none for a bare `except`.
     CatchException {
         dst: Option<VarId>,
-        exc_types: Vec<String>,
+        exc_types: Option<CaughtTypes>,
     },
     Import {
         dst: VarId,
