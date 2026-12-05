@@ -463,10 +463,11 @@ def unrelated_here():
     let p = Project::new("ir_a1_references");
     p.write("m.py", src);
     let (_, stdout, _) = p.heki(&["assumptions", "."]);
-    let hazards: Vec<&str> = stdout
-        .lines()
-        .filter(|l| l.contains("A1 hazard:"))
-        .map(|l| l.split_once(' ').unwrap().1)
+    let hazards: Vec<String> = (stdout.lines())
+        .map(|l| match l.split_whitespace().collect::<Vec<_>>()[..] {
+            [_, kind, "in", function] => format!("[{function}] A1 hazard: {kind}"),
+            _ => panic!("{l}"),
+        })
         .collect();
     // A variable named `locals`, `vars(obj)`, and another function's local `here` read no
     // frame.

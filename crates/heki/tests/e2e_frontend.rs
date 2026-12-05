@@ -1869,14 +1869,15 @@ fn assumptions_lists_a1_hazards_as_text_and_json() {
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 18, "{stdout}");
     assert!(lines.iter().all(|l| l.starts_with("pkg/tour.py:")));
-    assert!(
-        lines[0].ends_with("[a1_hazards] A1 hazard: eval"),
+    assert_eq!(
+        lines[0].split_whitespace().skip(1).collect::<Vec<_>>(),
+        ["eval", "in", "a1_hazards"],
         "{}",
         lines[0]
     );
     assert!(
-        stderr.contains("Checked 4 file(s)")
-            && stderr.contains("18 A1 hazard(s), 0 attribute hook(s), 2 parse/read error(s)"),
+        stderr.contains("\nFound 18 A1 hazard(s) in 1 file(s).\n\nChecked 4 file(s) and ")
+            && stderr.contains(" function(s), 2 could not be read or parsed.\n"),
         "{stderr}"
     );
     assert!(
@@ -1954,7 +1955,7 @@ fn assumptions_lists_a1_hazards_as_text_and_json() {
     let (_, _, stderr311) = p.heki(&["assumptions", "pkg/tour.py", "--target-version", "py311"]);
     let (_, _, stderr312) = p.heki(&["assumptions", "pkg/tour.py"]);
     let fn_count = |s: &str| -> u64 {
-        let start = s.find("file(s) (").unwrap() + "file(s) (".len();
+        let start = s.find("file(s) and ").unwrap() + "file(s) and ".len();
         s[start..]
             .split_whitespace()
             .next()
@@ -1992,10 +1993,7 @@ fn assumptions_exits_with_2_on_a_file_it_cannot_read() {
     let (code, stdout, stderr) = p.heki(&["assumptions"]);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(code, 2, "{stderr}");
-    assert!(
-        stdout.starts_with("tour.py:2:12 [f] A1 hazard: eval"),
-        "{stdout}"
-    );
+    assert!(stdout.starts_with("tour.py:2:12  eval  in f\n"), "{stdout}");
     assert!(stderr.contains("error: locked.py"), "{stderr}");
 }
 
@@ -2374,4 +2372,33 @@ if DEBUG:
         assert!(import(&m, name)["rebound_at"].is_u64(), "{name}");
     }
     assert!(import(&m, "DEBUG")["rebound_at"].is_null());
+}
+
+#[test]
+fn assumptions_text_is_colored_as_heki_check_colors() {
+    let p = Project::new("fe_assumptions_color");
+    p.write("tour.py", "def f(x):\n    return eval(x)\n");
+    let (_, plain, plain_err) = p.heki(&["assumptions"]);
+    assert!(
+        !plain.contains('\x1b') && !plain_err.contains('\x1b'),
+        "{plain}{plain_err}"
+    );
+    let (code, out, err) = p.heki(&["assumptions", "--color", "always"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "\x1b[1mtour.py\x1b[0m\x1b[36m:\x1b[0m2\x1b[36m:\x1b[0m12  eval  \x1b[2min f\x1b[0m\n"
+    );
+    assert!(
+        err.contains(
+            "\x1b[1mFound 1 A1 hazard(s) in 1 file(s).\x1b[0m\n\n\x1b[2mChecked 1 file(s)"
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        (common::uncolored(&out), common::uncolored(&err)),
+        (plain, plain_err)
+    );
+    let (_, json, _) = p.heki(&["assumptions", "--json", "--color", "always"]);
+    assert!(!json.contains('\x1b'), "{json}");
 }

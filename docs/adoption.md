@@ -287,10 +287,12 @@ code nobody touched. Right after raising the pinned heki version, on unchanged c
 ```console
 $ heki baseline upgrade
 Upgraded Ratchet baseline heki-baseline.toml to 0.14.2 (1516 entries).
-  re-keyed, function changed: MUT204 6
-  recorded, new report: MUT204 38
-  count changed: MUT204 1
-  removed, matched no report: MUT203 1, MUT204 10
+
+  re-keyed, function changed:  MUT204   6
+  recorded, new report:        MUT204  38
+  count changed:               MUT204   1
+  removed, matched no report:  MUT203   1  MUT204  10
+
 The recorded reports are in group `heki-0.14.2`: review them, and fix or keep them as other entries.
 ```
 
@@ -338,12 +340,12 @@ the configuration, and analyzes no code:
 $ heki baseline summary
 Ratchet baseline heki-baseline.toml (version 7): 3 entry(ies), 4 site(s), 3 exact, 1 heuristic
 
-Rule                         Entries  Sites  Exact  Heuristic
-EFF101 async-blocking-call         2      3      2          1
-MUT204 call-owner-violation        1      1      1          0
+Rule                          Entries  Sites  Exact  Heuristic
+EFF101  async-blocking-call         2      3      2          1
+MUT204  call-owner-violation        1      1      1          0
 
-Contract                     Entries  Sites  Exact  Heuristic
-call-owners `commits`              1      1      1          0
+Contract                      Entries  Sites  Exact  Heuristic
+call-owners  `commits`              1      1      1          0
 ```
 
 A ratchet per rule or per contract, such as a CI step that fails when a count grows, reads

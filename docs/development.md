@@ -615,7 +615,9 @@ project may take tens of times more per byte than the rest.
 ## Text output
 
 Everything heki prints for a person, the `full` and `concise` output of `heki check`, its
-summary on stderr, and the report of `heki recommend`, takes its styles from one stylesheet,
+summary on stderr, the report of `heki recommend`, and the text output of `heki inspect`, `heki
+assumptions`, `heki baseline`, `heki snapshot --write`, and `heki library-types show`, takes
+its styles from one stylesheet,
 `Stylesheet` in `crates/heki_diagnostics/src/style.rs`. A command holds no color of its own: it
 calls the stylesheet's parts. `crates/heki/src/color.rs` decides once per stream whether to color
 (`--color`, `NO_COLOR`, `FORCE_COLOR`, a terminal), so a pipe, a file, and every format read by
@@ -628,6 +630,9 @@ programs (JSON, GitHub, SARIF, a `--diff` patch) hold no escape codes.
 | A summary line | one line in bold, the error and warning counts in the colors of their severity | `heading`, `severity_counts` |
 | The parts of a summary | a blank line between parts, nothing for a part without a line | `print_part` (`color.rs`) |
 | Rows | aligned columns two spaces apart, the code first, no column no row fills | `rows`, `Cell` |
+| A table | a title row in bold, the counts right-aligned (`heki baseline summary`) | `Cell::Heading`, `Cell::Count` |
+| A location in rows | as a report writes it, without the last `:` (`heki assumptions`, the reports of `heki inspect`) | `Cell::Location` |
+| A section of one line | its title in bold and its value on the line, sections of one line in a row aligned as one block (`heki inspect`) | `heading` |
 | A rule code | red and bold, as in a report | `rule_code` |
 | A path, a line | the path in bold, the `:` in cyan | `path_text`, `path_line`, `location` |
 | A command to run next | the bright cyan of a report's `help` | `command` |

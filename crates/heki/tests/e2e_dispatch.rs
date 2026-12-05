@@ -115,7 +115,7 @@ fn each_registration_reaches_its_handler_with_its_owner() {
     let (code, text, err) = p.heki(&["inspect", "panels.views.Page.store"]);
     assert_eq!(code, 0, "{err}");
     assert!(
-        text.contains("registered ledger as panels.owners.Left by panels.owners.Left.entries (panels/owners.py:19), when message.action.lower() == \"store\", other names not followed\n  then changes ledger.journal: "),
+        text.contains("registered\n  ledger as panels.owners.Left by panels.owners.Left.entries (panels/owners.py:19), when message.action.lower() == \"store\", other names not followed\n    then changes ledger.journal: "),
         "{text}"
     );
 }

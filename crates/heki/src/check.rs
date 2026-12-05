@@ -1413,12 +1413,14 @@ fn upgradable<T, C>(
 }
 
 /// Print what `heki baseline upgrade` changed of the baseline at `path`: each change on stdout
-/// with `--output-format json`, else the changes counted by cause and rule.
+/// with `--output-format json`, else a summary line and the changes counted by cause and rule,
+/// one aligned row per cause.
 fn upgrade_report(
     path: &Path,
     upgraded: &RatchetBaseline,
     upgrade: &BaselineUpgrade,
     fmt: OutputFormat,
+    styles: &Stylesheet,
 ) -> Result<()> {
     if matches!(fmt, OutputFormat::Json) {
         println!("{}", serde_json::to_string_pretty(upgrade)?);
@@ -1427,10 +1429,13 @@ fn upgrade_report(
     let from = (upgrade.from.as_deref()).map_or(String::new(), |from| format!(" from heki {from}"));
     log!(
         fmt,
-        "Upgraded Ratchet baseline {}{from} to {} ({} entries).",
-        shown_text(path),
-        upgrade.to,
-        upgraded.counts.len()
+        "{}",
+        styles.heading(format_args!(
+            "Upgraded Ratchet baseline {}{from} to {} ({} entries).",
+            shown_text(path),
+            upgrade.to,
+            upgraded.counts.len()
+        ))
     );
     let mut by_cause: BTreeMap<UpgradeCause, BTreeMap<&str, usize>> = BTreeMap::new();
     for change in &upgrade.changes {
@@ -1440,18 +1445,27 @@ fn upgrade_report(
             .entry(&change.rule_code)
             .or_default() += 1;
     }
-    for (cause, rules) in by_cause {
-        let counts: Vec<String> = (rules.iter())
-            .map(|(code, n)| format!("{code} {n}"))
-            .collect();
-        log!(fmt, "  {}: {}", cause.label(), counts.join(", "));
-    }
+    let rows: Vec<Vec<(Cell, String)>> = (by_cause.iter())
+        .map(|(cause, rules)| {
+            let mut row = vec![(Cell::Plain, format!("{}:", cause.label()))];
+            for (code, n) in rules {
+                row.push((Cell::RuleCode, (*code).to_owned()));
+                row.push((Cell::Count, n.to_string()));
+            }
+            row
+        })
+        .collect();
+    let lines: Vec<String> = styles
+        .rows(&rows)
+        .into_iter()
+        .map(|l| format!("  {l}"))
+        .collect();
+    print_part(lines);
     if upgraded.groups.reasons.contains_key(&upgrade.group) {
-        log!(
-            fmt,
+        print_part([format!(
             "The recorded reports are in group `{}`: review them, and fix or keep them as other entries.",
             upgrade.group
-        );
+        )]);
     }
     Ok(())
 }
@@ -1781,7 +1795,7 @@ fn report(
             refuse_update(fmt, &mut notices, bp, &refused);
         } else if let Some((upgraded, changes)) = upgrade {
             upgraded.save(bp)?;
-            upgrade_report(bp, &upgraded, &changes, fmt)?;
+            upgrade_report(bp, &upgraded, &changes, fmt, &stderr_styles(args.color))?;
             return finish(fmt, &[], ExitCode::SUCCESS);
         } else {
             let mut counts = current;
@@ -2206,10 +2220,13 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
         };
         snap.save(&path)?;
         eprintln!(
-            "Wrote summary snapshot {} ({} function(s){}).",
-            path.display(),
-            snap.functions.len(),
-            kept_note(snap.functions.len() - written)
+            "{}",
+            stderr_styles(args.color.color).heading(format_args!(
+                "Wrote summary snapshot {} ({} function(s){}).",
+                path.display(),
+                snap.functions.len(),
+                kept_note(snap.functions.len() - written)
+            ))
         );
     } else {
         print!("{}", snap.to_json());

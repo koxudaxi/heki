@@ -33,6 +33,7 @@ use anyhow::Result;
 use clap::parser::ValueSource;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use heki_ast::LineIndex;
+use heki_diagnostics::Cell;
 use heki_env::{Docs, Problem};
 use heki_rules::experimental::{
     EXPERIMENTAL_FEATURES, EXPERIMENTAL_POLICY, ExperimentalFeature, experimental_rule,
@@ -64,12 +65,22 @@ enum OutputFormat {
     Sarif,
 }
 
-/// `--color`: when `heki check` and `heki recommend` color their text output (Ruff's `--color`).
+/// `--color`: when a command colors its text output (Ruff's `--color`).
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ColorChoice {
     Auto,
     Always,
     Never,
+}
+
+/// `--color` of the commands whose text output takes no other option of `heki check`.
+#[derive(Debug, Clone, Copy, Args)]
+struct ColorArgs {
+    /// When to color the text output, as `heki check --color` decides it: `auto` colors it on a
+    /// terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere),
+    /// `always`, or `never`. JSON output is never colored.
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
+    color: ColorChoice,
 }
 
 /// `--output-format-json-schema`: the JSON format whose JSON Schema `heki check` prints.
@@ -357,7 +368,7 @@ impl CheckArgs {
             fail_on: None,
             unmatched_paths: None,
             output_format,
-            color: ColorChoice::Never,
+            color: args.color.color,
             update_baseline: true,
             cache: args.cache,
             watch: false,
@@ -402,6 +413,8 @@ struct BaselineSummaryArgs {
     /// `baseline-summary-1`).
     #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
     output_format: ReportFormat,
+    #[command(flatten)]
+    color: ColorArgs,
 }
 
 #[derive(Debug, Args)]
@@ -416,6 +429,8 @@ struct BaselineUpgradeArgs {
     /// stdout.
     #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
     output_format: ReportFormat,
+    #[command(flatten)]
+    color: ColorArgs,
     #[command(flatten)]
     cache: CacheArgs,
 }
@@ -501,6 +516,8 @@ struct LibraryTypesShowArgs {
     config: Option<PathBuf>,
     #[command(flatten)]
     environment: EnvironmentArgs,
+    #[command(flatten)]
+    color: ColorArgs,
 }
 
 /// The cache of the commands that keep their result between runs over unchanged files.
@@ -555,6 +572,8 @@ struct InspectArgs {
     /// module loads while it loads.
     #[arg(long, conflicts_with = "callers")]
     imports: bool,
+    #[command(flatten)]
+    color: ColorArgs,
     #[command(flatten)]
     analysis: AnalysisArgs,
     /// Internal: write the steps each owner's walks took to this JSON file
@@ -822,6 +841,8 @@ struct SnapshotArgs {
     /// Target Python version (`py311`..`py315`).
     #[arg(long)]
     target_version: Option<String>,
+    #[command(flatten)]
+    color: ColorArgs,
 }
 
 #[derive(Debug, Args)]
@@ -834,6 +855,8 @@ struct AssumptionsArgs {
     /// Output machine-readable JSON.
     #[arg(long)]
     json: bool,
+    #[command(flatten)]
+    color: ColorArgs,
 }
 
 #[derive(Debug, Args)]
@@ -1218,28 +1241,70 @@ fn run_assumptions(args: AssumptionsArgs) -> Result<ExitCode> {
         let records: Vec<_> = all_records.iter().chain(&hook_records).collect();
         println!("{}", serde_json::to_string_pretty(&records)?);
     } else {
-        let labeled = (all_records.iter().map(|r| ("A1 hazard", r)))
-            .chain(hook_records.iter().map(|r| ("attribute hook", r)));
-        for (what, r) in labeled {
-            println!(
-                "{}:{}:{} [{}] {what}: {}",
-                r.path, r.line, r.column, r.qualname, r.kind
-            );
-        }
-        eprintln!(
-            "Checked {} file(s) ({} IR function(s)): {} A1 hazard(s), {} attribute hook(s), {} parse/read error(s).",
-            project.files.len() + project.errors.len(),
-            total_fns,
-            all_records.len(),
-            hook_records.len(),
-            project.errors.len()
-        );
+        print_assumptions(&args, &project, total_fns, &all_records, &hook_records);
     }
     check::finish(
         OutputFormat::Full,
         &failure::of_unanalyzed(&project.errors),
         ExitCode::SUCCESS,
     )
+}
+
+/// The text output of `heki assumptions`: one aligned row per hazard, then one per attribute
+/// hook bound after a class body, on stdout (where, what, in which function), then the summary
+/// on stderr after a blank line: a count line and what was checked.
+fn print_assumptions(
+    args: &AssumptionsArgs,
+    project: &Project,
+    functions: usize,
+    records: &[AssumptionRecord],
+    hooks: &[AssumptionRecord],
+) {
+    let styles = color::stdout_styles(args.color.color);
+    let labeled = (records.iter().map(|r| (r, r.kind.clone())))
+        .chain((hooks.iter()).map(|r| (r, format!("attribute hook: {}", r.kind))));
+    let rows: Vec<Vec<(Cell, String)>> = labeled
+        .map(|(r, what)| {
+            vec![
+                (
+                    Cell::Location,
+                    format!("{}:{}:{}", r.path, r.line, r.column),
+                ),
+                (Cell::Plain, what),
+                (Cell::Dim, format!("in {}", r.qualname)),
+            ]
+        })
+        .collect();
+    for line in styles.rows(&rows) {
+        println!("{line}");
+    }
+    let notes = color::stderr_styles(args.color.color);
+    let files = project.files.len() + project.errors.len();
+    let count = if records.is_empty() && hooks.is_empty() {
+        format!("No A1 hazards ({files} file(s)).")
+    } else {
+        let with = (records.iter().chain(hooks).map(|r| &r.path))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let hooks = match hooks.len() {
+            0 => String::new(),
+            n => format!(" and {n} attribute hook(s)"),
+        };
+        format!(
+            "Found {} A1 hazard(s){hooks} in {with} file(s).",
+            records.len()
+        )
+    };
+    color::print_part([notes.heading(count).to_string()]);
+    let unread = match project.errors.len() {
+        0 => String::new(),
+        n => format!(", {n} could not be read or parsed"),
+    };
+    color::print_part([notes
+        .dim(format_args!(
+            "Checked {files} file(s) and {functions} function(s){unread}."
+        ))
+        .to_string()]);
 }
 
 /// The command line. Without `--output-format` and `HEKI_OUTPUT_FORMAT`, `heki check` writes

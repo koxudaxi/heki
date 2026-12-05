@@ -373,6 +373,12 @@ Options:
       --target-version <TARGET_VERSION>
           Target Python version (`py311`..`py315`)
 
+      --color <WHEN>
+          When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -416,6 +422,12 @@ Options:
 
       --json
           Output machine-readable JSON
+
+      --color <WHEN>
+          When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -476,6 +488,12 @@ Options:
 
       --imports
           Show the imports of the project modules SYMBOL names (a module name or a glob over module names): each import with when it runs and what it loads, and what loading the module loads while it loads
+
+      --color <WHEN>
+          When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable
@@ -793,6 +811,8 @@ Options:
           Find no environment (`library-types.discover-python = false`)
       --output-format <OUTPUT_FORMAT>
           `text`, the changes counted by cause and rule on stderr, or `json` with each change on stdout [default: text] [possible values: text, json]
+      --color <WHEN>
+          When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored [default: auto] [possible values: auto, always, never]
   -n, --no-cache
           Read and write no cache: analyze the project again, and keep nothing of the run [env: HEKI_NO_CACHE=]
       --cache-dir <CACHE_DIR>
@@ -814,6 +834,7 @@ Arguments:
 Options:
       --config <CONFIG>                Explicit configuration file whose `baseline` names the file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
       --output-format <OUTPUT_FORMAT>  `text`, a table of the rules and one of the contracts, or `json`, one object (schema `baseline-summary-1`) [default: text] [possible values: text, json]
+      --color <WHEN>                   When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored [default: auto] [possible values: auto, always, never]
   -h, --help                           Print help
 ```
 
@@ -832,6 +853,7 @@ Options:
       --python <PATH>       The Python environment library types are read from, over `library-types.python`: a virtual environment or prefix directory, or a Python executable inside one, read from files and never run. It is taken only when the project reads library types (`python` or `discover-python = true` in `[tool.heki.library-types]`, or `--discover-python`)
       --discover-python     Without `python`, take the first of ty's `environment.python`, `VIRTUAL_ENV`, an active Conda or Pixi environment that is not a base one, and `.venv` in the project root (`library-types.discover-python = true`)
       --no-discover-python  Find no environment (`library-types.discover-python = false`)
+      --color <WHEN>        When to color the text output, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output is never colored [default: auto] [possible values: auto, always, never]
   -h, --help                Print help
 ```
 

@@ -323,3 +323,16 @@ pub fn recommend_candidates_note(ask_fail: bool) -> String {
          wall in a Ratchet baseline, not in an `allowed-*` list."
     )
 }
+
+/// `text` without its escape codes: what a colored output says, which equals its plain output.
+pub fn uncolored(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('\x1b') {
+        out.push_str(&rest[..start]);
+        let end = rest[start..].find('m').unwrap();
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}

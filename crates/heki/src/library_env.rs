@@ -4,6 +4,7 @@
 use crate::check::warn_each;
 use crate::{EnvironmentArgs, LibraryTypesShowArgs, OutputFormat};
 use anyhow::Result;
+use heki_diagnostics::{Cell, Stylesheet};
 use heki_effect::library_types::view::{Stopped, stopped};
 use heki_env::environment::{self, Choices, Environment, Selection, Step};
 use heki_kb::EffectiveEcosystemKb;
@@ -37,31 +38,50 @@ pub(crate) fn show(args: &LibraryTypesShowArgs) -> Result<ExitCode> {
         ..ProjectOptions::default()
     })?;
     warn(&project.env, OutputFormat::Full);
+    let styles = crate::color::stdout_styles(args.color.color);
     let mut out = String::new();
     match &project.env.python {
-        Selection::Off { .. } => out.push_str(
-            "No environment: the project reads no library types from a Python environment. Set \
-             `python` or `discover-python = true` in `[tool.heki.library-types]`, or pass \
-             `--discover-python`.\n",
-        ),
+        Selection::Off { .. } => {
+            let title =
+                "No environment: the project reads no library types from a Python environment.";
+            out.push_str(&format!("{}\n", styles.heading(title)));
+            out.push_str(
+                "Set `python` or `discover-python = true` in `[tool.heki.library-types]`, or pass \
+                 `--discover-python`.\n",
+            );
+        }
         Selection::Missing { notes } => {
-            out.push_str("No environment found. Tried, in order:\n");
-            for step in environment::DISCOVERY {
-                out.push_str(&format!("  {step}\n"));
-            }
-            notes_section(&mut out, notes);
+            out.push_str(&format!("{}\n", styles.heading("No environment found.")));
+            let steps: Vec<String> = (environment::DISCOVERY.iter().enumerate())
+                .map(|(i, step)| format!("{} {step}", styles.number(format_args!("{}.", i + 1))))
+                .collect();
+            section(&mut out, &styles, "Tried, in order", steps);
+            section(&mut out, &styles, "Notes", notes.clone());
         }
         Selection::Found(found) => {
             let kb = ProjectEnv::catalog(&project.env.root, &project.env.cfg)?;
-            describe(&mut out, found, &kb, &args.paths)?;
+            describe(&mut out, &styles, found, &kb, &args.paths)?;
         }
     }
     print!("{out}");
     Ok(ExitCode::SUCCESS)
 }
 
+/// A section of the output, after a blank line: its title in bold, then `lines` indented;
+/// nothing without lines.
+fn section(out: &mut String, styles: &Stylesheet, title: &str, lines: Vec<String>) {
+    if lines.is_empty() {
+        return;
+    }
+    out.push_str(&format!("\n{}\n", styles.heading(title)));
+    for line in lines {
+        out.push_str(&format!("  {line}\n"));
+    }
+}
+
 fn describe(
     out: &mut String,
+    styles: &Stylesheet,
     env: &Environment,
     kb: &EffectiveEcosystemKb,
     paths: &[std::path::PathBuf],
@@ -73,41 +93,52 @@ fn describe(
     };
     let version = (env.version.as_deref()).map_or(String::new(), |v| format!(", Python {v}"));
     out.push_str(&format!(
-        "Environment: {} ({kind}{version})\n",
-        env.dir.display()
+        "{} {} ({kind}{version})\n",
+        styles.heading("Environment:"),
+        styles.path_text(env.dir.display())
     ));
-    out.push_str(&format!("Chosen by: {}\n", env.step));
-    out.push_str("Module roots, in search order:\n");
-    for root in &env.roots {
-        match &root.pth {
-            Some(pth) => out.push_str(&format!(
-                "  {} (from {})\n",
+    out.push_str(&format!("{} {}\n", styles.heading("Chosen by:"), env.step));
+    let roots = (env.roots.iter())
+        .map(|root| match &root.pth {
+            Some(pth) => format!(
+                "{} {}",
                 root.path.display(),
-                pth.display()
-            )),
-            None => out.push_str(&format!("  {}\n", root.path.display())),
-        }
-    }
-    let found = environment::declarations(&env.roots);
-    if !found.is_empty() {
-        out.push_str("Declarations (.pyi), by top-level name:\n");
-        for d in &found {
+                styles.dim(format_args!("(from {})", pth.display()))
+            ),
+            None => root.path.display().to_string(),
+        })
+        .collect();
+    section(out, styles, "Module roots, in search order", roots);
+    let rows: Vec<Vec<(Cell, String)>> = (environment::declarations(&env.roots).iter())
+        .map(|d| {
             let kind = match (d.stub_package, d.path.is_file()) {
                 (true, _) => "stub package",
                 (false, true) => "module",
                 (false, false) => "package",
             };
             let standing = standing(kb, &d.name).map_or(String::new(), |s| format!(", {s}"));
-            out.push_str(&format!(
-                "  {}: {} ({kind}{standing})\n",
-                d.name,
-                d.path.display()
-            ));
+            vec![
+                (Cell::Plain, d.name.clone()),
+                (Cell::Plain, d.path.display().to_string()),
+                (Cell::Dim, format!("{kind}{standing}")),
+            ]
+        })
+        .collect();
+    section(
+        out,
+        styles,
+        "Declarations (.pyi), by top-level name",
+        styles.rows(&rows),
+    );
+    section(out, styles, "Notes", env.notes.clone());
+    let files: Vec<String> = (paths.iter().filter(|p| p.is_file()))
+        .map(|path| file_line(styles, env, path))
+        .collect::<Result<_>>()?;
+    if !files.is_empty() {
+        out.push('\n');
+        for line in files {
+            out.push_str(&line);
         }
-    }
-    notes_section(out, &env.notes);
-    for path in paths.iter().filter(|p| p.is_file()) {
-        out.push_str(&file_line(env, path)?);
     }
     Ok(())
 }
@@ -130,27 +161,18 @@ fn standing(kb: &EffectiveEcosystemKb, name: &str) -> Option<String> {
     ))
 }
 
-fn notes_section(out: &mut String, notes: &[String]) {
-    if !notes.is_empty() {
-        out.push_str("Notes:\n");
-        for note in notes {
-            out.push_str(&format!("  {note}\n"));
-        }
-    }
-}
-
 /// The line for a file among PATHS. The file is decoded as heki decodes every source (PEP 263),
 /// and one that cannot be read or decoded is an error: no text would say it has no metadata.
-fn file_line(env: &Environment, path: &Path) -> Result<String> {
+fn file_line(styles: &Stylesheet, env: &Environment, path: &Path) -> Result<String> {
     let source = heki_ast::read_source(path).map_err(|e| FileError::unreadable(path, &e))?;
+    let shown = styles.path_text(path.display());
     Ok(if env.takes(&source) {
-        format!("{}: takes this environment\n", path.display())
+        format!("{shown}: takes this environment\n")
     } else {
         debug_assert_eq!(env.step, Step::ProjectVenv);
         format!(
-            "{}: has inline script metadata (`# /// script`), so the project's `.venv` is not its \
-             environment\n",
-            path.display()
+            "{shown}: has inline script metadata (`# /// script`), so the project's `.venv` is not its \
+             environment\n"
         )
     })
 }

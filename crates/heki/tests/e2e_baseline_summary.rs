@@ -192,16 +192,35 @@ fn entries_name_their_contracts_and_the_summary_counts_them() {
     let text = format!(
         "Ratchet baseline base.toml (version 7, written by heki {RUNNING}): 3 entry(ies), 4 site(s), 1 exact, 3 heuristic\n\
          \n\
-         Rule                         Entries  Sites  Exact  Heuristic\n\
-         EFF101 async-blocking-call         1      1      1          0\n\
-         MUT204 call-owner-violation        2      3      0          3\n\
+         Rule                          Entries  Sites  Exact  Heuristic\n\
+         EFF101  async-blocking-call         1      1      1          0\n\
+         MUT204  call-owner-violation        2      3      0          3\n\
          \n\
-         Contract                     Entries  Sites  Exact  Heuristic\n\
-         call-owners `all`                  1      1      0          1\n\
-         call-owners `saves`                1      1      0          1\n\
-         call-owners at position 2          1      2      0          2\n"
+         Contract                      Entries  Sites  Exact  Heuristic\n\
+         call-owners  `all`                  1      1      0          1\n\
+         call-owners  `saves`                1      1      0          1\n\
+         call-owners  at position 2          1      2      0          2\n"
     );
     assert_eq!(out, text);
+    let (_, colored, _) = p.heki(&["baseline", "summary", "--color", "always"]);
+    for styled in [
+        "\x1b[1mRatchet baseline base.toml (version 7",
+        "\n\x1b[1mRule\x1b[0m  ",
+        "\n\x1b[1m\x1b[31mEFF101\x1b[0m  async-blocking-call ",
+        "\n\x1b[1mContract\x1b[0m  ",
+    ] {
+        assert!(colored.contains(styled), "{styled:?} in\n{colored}");
+    }
+    assert_eq!(common::uncolored(&colored), text);
+    let json = [
+        "baseline",
+        "summary",
+        "--output-format",
+        "json",
+        "--color",
+        "always",
+    ];
+    assert!(!p.heki(&json).1.contains('\x1b'));
 
     // The JSON of a hand-written entry that is exact.
     p.write(
@@ -328,7 +347,7 @@ fn an_older_baseline_is_summarized_and_its_upgrade_names_the_contracts() {
     );
     let (_, out, _) = p.heki(&["baseline", "summary"]);
     assert!(
-        out.ends_with("call-owners, no contract named        2      3      0          3\n"),
+        out.ends_with("call-owners  no contract named        2      3      0          3\n"),
         "{out}"
     );
 

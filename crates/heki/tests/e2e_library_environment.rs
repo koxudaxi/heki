@@ -92,6 +92,14 @@ fn conda(p: &Project, rel: &str) -> PathBuf {
     p.dir.join(rel)
 }
 
+/// The cells of a row of `heki library-types show`: the text between runs of two spaces or more.
+fn cells(row: &str) -> Vec<&str> {
+    (row.trim().split("  "))
+        .map(str::trim)
+        .filter(|cell| !cell.is_empty())
+        .collect()
+}
+
 #[test]
 fn without_the_table_no_environment_is_read() {
     let p = project("env_off", "");
@@ -271,7 +279,7 @@ fn nothing_found_warns_once_and_changes_no_report() {
     );
     let out = show(&p, &[], &[]);
     assert!(
-        out.starts_with("No environment found. Tried, in order:"),
+        out.starts_with("No environment found.\n\nTried, in order\n  1. "),
         "{out}"
     );
     // `--watch` selects the environment too, when it starts.
@@ -624,14 +632,14 @@ fn declarations_prefer_stub_packages() {
         .collect();
     assert_eq!(decls.len(), 3, "{out}");
     assert!(
-        decls[0].starts_with("  only: ") && decls[0].ends_with("only.pyi (module)"),
+        matches!(cells(decls[0])[..], ["only", path, "module"] if path.ends_with("only.pyi")),
         "{out}"
     );
     assert!(
-        decls[1].starts_with("  pkg: ") && decls[1].ends_with("pkg-stubs (stub package)"),
+        matches!(cells(decls[1])[..], ["pkg", path, "stub package"] if path.ends_with("pkg-stubs")),
         "{out}"
     );
-    assert!(decls[2].starts_with("  typed: "), "{out}");
+    assert_eq!(cells(decls[2])[0], "typed", "{out}");
 }
 
 #[test]
@@ -757,22 +765,35 @@ fn show_names_the_declarations_that_are_stopped_or_replace_bundled_stubs() {
     let out = show(&p, &[], &[]);
     let line = |name: &str| {
         (out.lines())
-            .find(|l| l.starts_with(&format!("  {name}: ")))
+            .find(|l| l.starts_with("  ") && cells(l)[0] == name)
+            .map(cells)
             .unwrap_or_else(|| panic!("no line for {name}:\n{out}"))
     };
     assert!(
-        line("json").ends_with("(package, stopped: a standard-library name)"),
+        line("json")[2] == "package, stopped: a standard-library name",
         "{out}"
     );
     assert!(
-        line("requests").ends_with("(stub package, stopped: registered in heki's catalog)"),
+        line("requests")[2] == "stub package, stopped: registered in heki's catalog",
         "{out}"
     );
     assert!(
-        line("dateutil").ends_with("(stub package, replaces the bundled stubs of python-dateutil)"),
+        line("dateutil")[2] == "stub package, replaces the bundled stubs of python-dateutil",
         "{out}"
     );
-    assert!(line("mylib").ends_with("mylib.pyi (module)"), "{out}");
+    assert!(
+        line("mylib")[2] == "module" && line("mylib")[1].ends_with("mylib.pyi"),
+        "{out}"
+    );
+    let colored = show(&p, &["--color", "always"], &[]);
+    for styled in [
+        "\x1b[1mEnvironment:\x1b[0m \x1b[1m",
+        "\n\x1b[1mDeclarations (.pyi), by top-level name\x1b[0m\n",
+        "\x1b[2mpackage, stopped: a standard-library name\x1b[0m\n",
+    ] {
+        assert!(colored.contains(styled), "{styled:?} in\n{colored}");
+    }
+    assert_eq!(common::uncolored(&colored), out);
 }
 
 /// A package of the environment declaring a function whose result is a blocking connection.
