@@ -651,8 +651,8 @@ pub struct InPlaceChanges<'a> {
     /// one of those changes the variable's object.
     pub aliased_by: FxHashMap<VarId, Vec<VarId>>,
     /// The changes that may add items, by the variable each changes the object of. A change
-    /// that adds none ([`Change::Contents`]: `del xs[k]`, `xs.remove(x)`) makes its variable
-    /// one of `aliased_by` and is listed under no variable here.
+    /// that adds none (`del xs[k]`, `xs.remove(x)`) makes its variable one of `aliased_by` and
+    /// is listed under no variable here.
     pub by_receiver: FxHashMap<VarId, Vec<&'a Inst>>,
 }
 
@@ -1621,11 +1621,10 @@ impl<'a> FnIndex<'a> {
     /// The changes this function itself makes in place: an item store (`xs[k] = v`), a call of
     /// a method that may add items (`append`, `update`, `setdefault`), or an in-place operator
     /// (`xs += ys`, which also binds its result again), on a variable or on an alias of it
-    /// (copies and phis). For [`Change::Contents`] a change that adds no item changes its
-    /// variable too (`del xs[k]`, `xs.remove(x)`, [`InPlaceChanges::by_receiver`]). What code
-    /// the object is handed to or returned to does is not followed. `Open` past the budget: any
-    /// change may change any variable.
-    pub fn changes_in_place(&self, change: Change) -> Answer<InPlaceChanges<'a>> {
+    /// (copies and phis), and a change that adds no item (`del xs[k]`, `xs.remove(x)`,
+    /// [`InPlaceChanges::by_receiver`]). What code the object is handed to or returned to does
+    /// is not followed. `Open` past the budget: any change may change any variable.
+    pub fn changes_in_place(&self) -> Answer<InPlaceChanges<'a>> {
         let mut by_receiver: FxHashMap<VarId, Vec<&'a Inst>> = FxHashMap::default();
         for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
             let recv = match &inst.kind {
@@ -1640,12 +1639,9 @@ impl<'a> FnIndex<'a> {
             };
             by_receiver.entry(recv).or_default().push(inst);
         }
-        let shrunk: Vec<VarId> = match change {
-            Change::Growth => Vec::new(),
-            Change::Contents => (self.f.blocks.iter().flat_map(|b| &b.insts))
-                .filter_map(shrunk_operand)
-                .collect(),
-        };
+        let shrunk: Vec<VarId> = (self.f.blocks.iter().flat_map(|b| &b.insts))
+            .filter_map(shrunk_operand)
+            .collect();
         let budget = Budget::of_function("heki_ir::facts::FnIndex::changes_in_place", self.f);
         let mut aliased_by: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
         let mut sources = Vec::new();

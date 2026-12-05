@@ -1622,8 +1622,7 @@ fn changed_loads<'f>(
     if !changes {
         return (Box::default(), Answer::Known(InPlaceChanges::default()));
     }
-    let changes =
-        heki_ir::FnIndex::new(f, &input.ir.constants).changes_in_place(heki_ir::Change::Contents);
+    let changes = heki_ir::FnIndex::new(f, &input.ir.constants).changes_in_place();
     let changed = |dst: &VarId| {
         let aliased = changes.as_ref().map(|c| c.aliased_by.contains_key(dst));
         aliased.open_means(true)
