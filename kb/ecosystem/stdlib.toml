@@ -2906,6 +2906,11 @@ copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
+symbol = "builtins.frozendict"
+copy_sanitizer = "shallow"
+opaque_to_layer3 = true
+
+[[entries]]
 symbol = "builtins.bytearray"
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
@@ -4262,6 +4267,13 @@ values = [{ arg = 0, methods = ["__iter__", "__next__", "__getitem__"], item_met
 
 [[invokes]]
 symbol = "builtins.dict"
+values = [
+    { arg = 0, methods = ["__iter__", "__next__", "__getitem__", "keys", "__getattribute__", "__getattr__"], item_methods = ["__hash__", "__eq__", "__iter__", "__next__", "__getitem__"] },
+    { param = "*", methods = [] },
+]
+
+[[invokes]]
+symbol = "builtins.frozendict"
 values = [
     { arg = 0, methods = ["__iter__", "__next__", "__getitem__", "keys", "__getattribute__", "__getattr__"], item_methods = ["__hash__", "__eq__", "__iter__", "__next__", "__getitem__"] },
     { param = "*", methods = [] },

@@ -2644,7 +2644,7 @@ heki reports: `extend` mutates the shared object returned by read-only producer 
 
 ### A shallow copy shares its items
 
-`dict(x)`, `x.copy()`, and `copy.copy(x)` copy one level. The inner lists are the same objects, so a change below the copy changes the original too. `MUT115` reports it when the original is state that outlives the call. Only the copy of a builtin list, dict, or set counts. A change reached through an attribute of the copy (`copied.data.append(v)`) is not reported, because a builtin container holds nothing at an attribute, and the class of such an object may copy deeper. Tier: heuristic, opt-in ([`MUT115`](https://heki.koxudaxi.dev/rules/shallow-copy-nested-mutation/)).
+`dict(x)`, `frozendict(x)`, `x.copy()`, and `copy.copy(x)` copy one level. The inner lists are the same objects, so a change below the copy changes the original too. `MUT115` reports it when the original is state that outlives the call. Only the copy of a builtin list, dict, set, or `frozendict` (Python 3.15) counts. A change reached through an attribute of the copy (`copied.data.append(v)`) is not reported, because a builtin container holds nothing at an attribute, and the class of such an object may copy deeper. Tier: heuristic, opt-in ([`MUT115`](https://heki.koxudaxi.dev/rules/shallow-copy-nested-mutation/)).
 
 ```python
 def with_base(options: dict[str, list[str]], base: str) -> dict[str, list[str]]:

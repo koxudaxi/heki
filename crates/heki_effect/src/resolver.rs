@@ -270,6 +270,7 @@ const MAX_ALIAS_SEGMENTS: usize = 8;
 const BUILTIN_TYPES: &[&str] = &[
     "list",
     "dict",
+    "frozendict",
     "set",
     "frozenset",
     "tuple",
@@ -2492,7 +2493,12 @@ impl ModuleDecls {
             "Set",
             "MutableSet",
         ];
-        const MAPPINGS: &[&str] = &["builtins.dict", "Mapping", "MutableMapping"];
+        const MAPPINGS: &[&str] = &[
+            "builtins.dict",
+            "builtins.frozendict",
+            "Mapping",
+            "MutableMapping",
+        ];
         let locals = LocalNames::default();
         // The class an annotation head names, `typing` and `collections.abc` names by their name.
         let head_class = |head: &str| match self.resolve_type_head(head, &locals) {

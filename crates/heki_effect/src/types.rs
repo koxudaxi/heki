@@ -350,6 +350,7 @@ const GENERICS: &[(&str, Generic)] = &[
     ("builtins.set", Generic::Items),
     ("builtins.frozenset", Generic::Items),
     ("builtins.dict", Generic::Map),
+    ("builtins.frozendict", Generic::Map),
     ("builtins.tuple", Generic::Tuple),
     ("collections.deque", Generic::Items),
     ("collections.defaultdict", Generic::Map),

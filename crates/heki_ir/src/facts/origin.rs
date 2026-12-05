@@ -579,7 +579,9 @@ impl<'m> ItemOrigins<'m> {
                 return walk.call_at(b, i);
             }
             return match step {
-                ItemStep::Same(x) if !matches!(built, Some("set" | "frozenset" | "dict")) => {
+                ItemStep::Same(x)
+                    if !matches!(built, Some("set" | "frozenset" | "dict" | "frozendict")) =>
+                {
                     walk.ask(x, steps);
                 }
                 // A filter, a set, or a dict leaves some items out.

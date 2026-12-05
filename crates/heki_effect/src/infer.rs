@@ -3711,7 +3711,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 BoundArg::Unbound => Ty::container(fqn, Args::Tuple(Vec::new())),
                 BoundArg::Var(_) | BoundArg::Unpacked => Ty::container(fqn, Args::items(items(0))),
             },
-            "builtins.dict" => {
+            "builtins.dict" | "builtins.frozendict" => {
                 let mut args = match call.bound(0, None) {
                     BoundArg::Unbound => Args::map(Elem::Empty, Elem::Empty),
                     BoundArg::Unpacked => Args::None,
