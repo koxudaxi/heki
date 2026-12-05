@@ -769,20 +769,27 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// Whether `v` is the text `/proc` or a path below it, or a path made of one
     /// (`Path("/proc")`, `Path("/proc") / pid`, `os.path.join("/proc", pid)`).
     fn procfs_path(&self, v: VarId) -> bool {
-        let root = self.shape.copy_root(v);
-        if (self.shape.str_const(root)).is_some_and(|t| t == "/proc" || t.starts_with("/proc/")) {
-            return true;
-        }
-        match self.shape.inst(root).map(|i| &i.kind) {
-            Some(InstKind::Call { args, .. } | InstKind::MethodCall { args, .. }) => {
-                args.first().is_some_and(|a| self.procfs_path(*a))
+        let mut at = v;
+        loop {
+            let root = self.shape.copy_root(at);
+            if (self.shape.str_const(root)).is_some_and(|t| t == "/proc" || t.starts_with("/proc/"))
+            {
+                return true;
             }
-            Some(InstKind::BinOp {
-                op: BinOpKind::Div,
-                lhs,
-                ..
-            }) => self.procfs_path(*lhs),
-            _ => false,
+            at = match self.shape.inst(root).map(|i| &i.kind) {
+                Some(InstKind::Call { args, .. } | InstKind::MethodCall { args, .. }) => {
+                    match args.first() {
+                        Some(a) => *a,
+                        None => return false,
+                    }
+                }
+                Some(InstKind::BinOp {
+                    op: BinOpKind::Div,
+                    lhs,
+                    ..
+                }) => *lhs,
+                _ => return false,
+            };
         }
     }
 
@@ -801,7 +808,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             i += 1;
             let parts: Vec<VarId> = match self.shape.inst(x).map(|i| &i.kind) {
                 Some(InstKind::Copy { src, .. }) => vec![*src],
-                Some(InstKind::Format { value, .. } | InstKind::Convert { value, .. }) => vec![*value],
+                Some(InstKind::Format { value, .. } | InstKind::Convert { value, .. }) => {
+                    vec![*value]
+                }
                 Some(InstKind::BuildString { parts, .. }) => parts.clone(),
                 Some(InstKind::BinOp { lhs, rhs, .. }) => vec![*lhs, *rhs],
                 Some(InstKind::AttrLoad { obj, .. }) => vec![*obj],
@@ -820,7 +829,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
         let roots: Vec<VarId> = made_of.iter().map(|x| self.shape.copy_root(*x)).collect();
         let mut elements = (roots.iter()).filter(|x| {
-            matches!(self.shape.inst(**x).map(|i| &i.kind), Some(InstKind::IterNext { .. }))
+            matches!(
+                self.shape.inst(**x).map(|i| &i.kind),
+                Some(InstKind::IterNext { .. })
+            )
         });
         elements.any(|&e| {
             // The element and what is read from it (`entry.path`), by their copy roots.
@@ -879,21 +891,41 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// Whether `v` is only tested: every reader branches on it, negates it, or joins it into a
     /// value (`a and b`) only tested in turn, `depth` joins deep.
     fn only_tested(&self, v: VarId, depth: u8) -> bool {
-        let readers = self.shape.readers(v);
-        !readers.is_empty()
-            && readers.iter().all(|u| match *u {
-                Use::Terminator(b) => matches!(
-                    self.f.block(b).terminator,
-                    Terminator::Branch { cond, .. } if cond == v
-                ),
-                Use::Inst(b, i) => match &self.f.block(b).insts[i as usize].kind {
-                    InstKind::UnaryOp { dst, .. } => depth > 0 && self.only_tested(*dst, depth - 1),
-                    _ => false,
-                },
-                Use::Phi(b, i) => {
-                    depth > 0 && self.only_tested(self.f.block(b).phis[i as usize].dst, depth - 1)
+        // The values joined so far, one level of joins per round.
+        let mut level = vec![v];
+        for round in 0..=depth {
+            let mut joined = Vec::new();
+            for &v in &level {
+                let readers = self.shape.readers(v);
+                if readers.is_empty() {
+                    return false;
                 }
-            })
+                for u in readers {
+                    match *u {
+                        Use::Terminator(b) => {
+                            if !matches!(
+                                self.f.block(b).terminator,
+                                Terminator::Branch { cond, .. } if cond == v
+                            ) {
+                                return false;
+                            }
+                        }
+                        Use::Inst(b, i) => match &self.f.block(b).insts[i as usize].kind {
+                            InstKind::UnaryOp { dst, .. } if round < depth => joined.push(*dst),
+                            _ => return false,
+                        },
+                        Use::Phi(b, i) => {
+                            if round == depth {
+                                return false;
+                            }
+                            joined.push(self.f.block(b).phis[i as usize].dst);
+                        }
+                    }
+                }
+            }
+            level = joined;
+        }
+        true
     }
 
     /// Whether the catalog call `symbol` lists a directory (`path_access` with the `list`
