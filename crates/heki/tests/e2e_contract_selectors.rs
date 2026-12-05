@@ -1639,9 +1639,12 @@ unmatched-contract-entries = "warning"
 
 /// A table another module changes in place (in its body through an import, in a function,
 /// through the module object, through an alias, by removing items, by an in-place operator on
-/// the imported name in a function that binds the name again) or binds again, or that its own
-/// module hands to a function changing it, is no table heki reads, and `unmatched-contract-entries` names it. A test module's change runs only under
-/// the test runner, and a change of another name leaves the table read.
+/// the imported name in a function that binds the name again, by a change after a replacement
+/// on some paths only or by one that may keep the imported object) or binds again, or that its
+/// own module hands to a function changing it, is no table heki reads, and
+/// `unmatched-contract-entries` names it. A test module's change runs only under the test
+/// runner, and a change of another name, or of the replacement a function binds on every path
+/// before the change, leaves the table read.
 #[test]
 fn a_table_another_module_changes_is_no_table_heki_reads() {
     let contract = r#"
@@ -1700,6 +1703,24 @@ fields = ["owner", "name"]
             "augmented_in_a_function",
             "pkg/plugins.py",
             "from pkg.rows import ROWS\n\n\ndef grow() -> None:\n    global ROWS\n    ROWS += [(\"pkg.model.Node\", \"_state\")]\n",
+            false,
+        ),
+        (
+            "replaced_then_appended_in_a_function",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\n\ndef reset(row: tuple[str, str]) -> None:\n    global ROWS\n    ROWS = []\n    ROWS.append(row)\n",
+            true,
+        ),
+        (
+            "replaced_on_one_branch_then_appended",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\n\ndef reset(row: tuple[str, str], fresh: bool) -> None:\n    global ROWS\n    if fresh:\n        ROWS = []\n    ROWS.append(row)\n",
+            false,
+        ),
+        (
+            "kept_or_replaced_then_appended",
+            "pkg/plugins.py",
+            "from pkg.rows import ROWS\n\n\ndef reset(row: tuple[str, str]) -> None:\n    global ROWS\n    ROWS = ROWS or []\n    ROWS.append(row)\n",
             false,
         ),
         (

@@ -720,6 +720,10 @@ struct StoringFn<'f> {
 struct ChangedLoad<'f> {
     dst: VarId,
     of: LoadOf<'f>,
+    /// Whether the load reads a name that a store of the same global in the function binds on
+    /// every path before it, to a value no load of the name gave (`global ROWS`, `ROWS = []`,
+    /// then `ROWS.append(row)`): it gives the replacement, never what an import bound.
+    replaced: bool,
 }
 
 /// What a [`ChangedLoad`] reads.
@@ -1609,6 +1613,7 @@ fn insts(f: &IrFunction) -> impl Iterator<Item = &Inst> {
 fn changed_loads<'f>(
     input: &'f ModuleInput<'_>,
     f: &'f IrFunction,
+    shape: &FnShape<'f>,
 ) -> (Box<[ChangedLoad<'f>]>, Answer<InPlaceChanges<'f>>) {
     let changes = insts(f).any(|inst| {
         matches!(
@@ -1633,20 +1638,75 @@ fn changed_loads<'f>(
             _ => None,
         })
         .collect();
-    let loads = insts(f).filter_map(|inst| {
-        let (dst, of) = match &inst.kind {
+    // The stores of each global, by block, index and value: a store that runs on every path
+    // before a load of the name, of a value no load of the name gave, replaces what the load
+    // reads ([`ChangedLoad::replaced`]). A store on some paths only leaves the load either object.
+    let mut stores: FxHashMap<&str, Vec<(heki_ir::BlockId, usize, VarId)>> = FxHashMap::default();
+    for bb in &f.blocks {
+        for (i, inst) in bb.insts.iter().enumerate() {
+            if let InstKind::StoreGlobal { name, value } = &inst.kind {
+                stores.entry(name).or_default().push((bb.id, i, *value));
+            }
+        }
+    }
+    let replaced = |name: &str, at: heki_ir::BlockId, index: usize| {
+        (stores.get(name).into_iter().flatten()).any(|&(block, i, value)| {
+            let before = if block == at {
+                i < index
+            } else {
+                shape.dominators().dominates(block, at)
+            };
+            before && !holds_load_of(shape, value, name)
+        })
+    };
+    let at = f
+        .blocks
+        .iter()
+        .flat_map(|bb| (bb.insts.iter().enumerate()).map(move |(i, inst)| (bb.id, i, inst)));
+    let loads = at.filter_map(|(block, i, inst)| {
+        let (dst, of, name) = match &inst.kind {
             InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name } => {
-                (*dst, LoadOf::Name(name))
+                (*dst, LoadOf::Name(name), Some(name.as_str()))
             }
             InstKind::StoreGlobal { name, value } if imports.contains(value) => {
-                (*value, LoadOf::Name(name))
+                (*value, LoadOf::Name(name), None)
             }
-            InstKind::AttrLoad { dst, obj, attr } => (*dst, LoadOf::Attr(*obj, attr)),
+            InstKind::AttrLoad { dst, obj, attr } => (*dst, LoadOf::Attr(*obj, attr), None),
             _ => return None,
         };
-        changed(&dst).then_some(ChangedLoad { dst, of })
+        changed(&dst).then(|| ChangedLoad {
+            dst,
+            of,
+            replaced: name.is_some_and(|name| replaced(name, block, i)),
+        })
     });
     (loads.collect(), changes)
+}
+
+/// Whether `value` may be what a load of the global `name` in the function gave, through
+/// copies and phis (`ROWS = ROWS or []`): storing it binds the name to the object it held,
+/// which replaces nothing.
+fn holds_load_of(shape: &FnShape<'_>, value: VarId, name: &str) -> bool {
+    let mut seen = FxHashSet::default();
+    let mut stack = vec![value];
+    while let Some(v) = stack.pop() {
+        let v = shape.copy_root(v);
+        if !seen.insert(v) {
+            continue;
+        }
+        match (shape.def(v), shape.inst(v).map(|inst| &inst.kind)) {
+            (Def::Phi(b, i), _) => {
+                let phi = &shape.f.block(b).phis[i as usize];
+                stack.extend(phi.incoming.iter().map(|&(_, v)| v));
+            }
+            (
+                _,
+                Some(InstKind::LoadGlobal { name: n, .. } | InstKind::LoadName { name: n, .. }),
+            ) if n == name => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The functions of the module that may store into a global or into an attribute of an
@@ -1672,7 +1732,7 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
             budget: &budget,
             names_builtin: &names_builtin,
         };
-        let (changed, changes) = changed_loads(input, f);
+        let (changed, changes) = changed_loads(input, f, &shape);
         if changed.is_empty() && !insts(f).any(|inst| calls.may_store(&inst.kind)) {
             continue;
         }
@@ -2989,8 +3049,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 // A name an import binds may give the imported object even where the module
                 // binds it again (`from lib import ITEMS`, then `ITEMS += more`, which changes
                 // the object and binds the name to the result): a change through it may change
-                // the imported global.
-                if let Some(fqn) = self.decls.imports.get(name) {
+                // the imported global. A load after the function's replacement on every path
+                // (`ITEMS = []`, then `ITEMS.append(x)`) gives the replacement, which is not it.
+                if let Some(fqn) = (self.decls.imports.get(name)).filter(|_| !load.replaced) {
                     let fqn = self.cx.project.canonical(fqn);
                     out.foreign
                         .globals
