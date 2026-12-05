@@ -3520,9 +3520,11 @@ impl<'c, 'f> Classifier<'c, 'f> {
         if !self.may_be_class(obj) {
             return;
         }
-        // A store through the class object of known project classes binds the name on those
-        // classes alone, which their own facts and the stores filed under them keep
-        // ([`ProjectDecls::bound_on_class`]): it is not one on any class.
+        // A hook stored through the class object of known project classes is noted with those
+        // classes ([`ProjectDecls::hooked_class`]), which scopes it for `MUT101` and `MUT111`.
+        // The store is still one on any class for every other reader: they look the name up on
+        // a class without walking every base, and the stores filed under a class keep only
+        // literal names in its own module, so a narrower filing would let them miss it.
         let known = self.known_class_objects(obj);
         let names: Vec<&str> = match name {
             AttrName::Named(n) => vec![n.as_ref()],
@@ -3547,9 +3549,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 classes: classes.clone(),
                 through_param: through_param.clone(),
             });
-        }
-        if !names.is_empty() && known {
-            return;
         }
         let foreign = &mut out.foreign;
         match name {

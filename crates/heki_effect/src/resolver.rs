@@ -806,9 +806,9 @@ pub enum WriteHook {
     /// The class binds it: a property, `__setattr__` or `__delattr__` along its MRO, in a body
     /// or stored on one of those classes after it, or a metaclass.
     OnClass,
-    /// Only a store through a receiver that may be any class object may bind `__setattr__` or
-    /// `__delattr__` (`target.__setattr__ = hook` with `target` a parameter): which classes it
-    /// binds them on is not decided.
+    /// Only a store binding `__setattr__` or `__delattr__` on other classes, or through a
+    /// receiver that may be any class object (`target.__setattr__ = hook` with `target` a
+    /// parameter), may bind them: the class is not shown to be free of them.
     Open,
 }
 
@@ -7022,9 +7022,11 @@ impl ProjectDecls {
     /// What may run code when the code `asker` names stores or deletes `attr` on an instance of
     /// the project class `class` ([`Self::attr_write_runs_code`]): [`WriteHook::OnClass`] when
     /// the class's metaclass, a class along its MRO, or a store on one after its body that
-    /// `asker` sees ([`Self::bound_on_class`]) binds it, [`WriteHook::Open`] when only a store
-    /// through a receiver that may be any class object does ([`Self::bound_on_classes`]): a
-    /// parameter, which the callers may hand any class.
+    /// `asker` sees ([`Self::bound_on_class`], [`Self::hooked_class`]) binds it,
+    /// [`WriteHook::Open`] when only a store through a receiver that may be a class object binds
+    /// one on some class ([`Self::bound_on_classes`]): a parameter, which the callers may hand
+    /// any class, or the class object of another class, which [`Self::bound_on_classes`] keeps
+    /// as a store on any class.
     pub fn attr_write_hook(&self, class: &str, attr: &str, asker: Asker) -> Option<WriteHook> {
         let names = ATTR_HOOKS;
         let mro = self.mro(class);

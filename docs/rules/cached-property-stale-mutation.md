@@ -126,8 +126,9 @@ and its subclasses only, in this rule and in `MUT111`: a store through the class
 (`Parser.__setattr__ = hook`, `setattr(Parser, name, hook)` under any name, `cls` in a class
 method or an `__init_subclass__`), or through a parameter of a function that a class decorator
 of the class names (`@register` with `def register(cls): cls.__setattr__ = ...`) or that a call
-of the project hands the class (`install(Parser)`). A store through a parameter keeps the reports
-of every other class, heuristic, as code outside the project may hand it any class. A store in
+of the project hands the class (`install(Parser)`). Every such store keeps the reports of the
+other classes, heuristic: code outside the project may hand a parameter any class, and heki's
+other rules take a special method stored through a class object as one any class may have. A store in
 a test module counts only for the writes of test modules. `heki check` prints a note for each
 store that drops reports, naming the classes and the place, and `heki assumptions` lists every
 such store.

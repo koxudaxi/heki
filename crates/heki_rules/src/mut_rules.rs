@@ -355,8 +355,8 @@ fn stale_writes<'m, 'a>(
                     .collect();
                 // The write is a plain store, as far as the code of the writer's module sees:
                 // a hook a store binds on a class along the receiver's MRO drops the write, one
-                // bound through a receiver that may be any class only keeps the exact claim
-                // from being made (`kept_values::plain_write`).
+                // bound on another class or through a receiver that may be any class only keeps
+                // the exact claim from being made (`kept_values::plain_write`).
                 let writer_asker = kept_values::asker_of(decls, &m.key);
                 if writes.is_empty()
                     || decls.attr_write_hook(&receiver, attr, writer_asker)
