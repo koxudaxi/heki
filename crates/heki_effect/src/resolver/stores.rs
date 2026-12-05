@@ -14,7 +14,7 @@ use super::{
     Asker, AttrStore, ClassBinding, ClassDecl, ModuleDecls, ProjectDecls, StoreDependency,
     StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx,
     aliases_of, is_any_callable, is_summarized_function, kept_in_declarations, note, of_any_class,
-    self_aliases,
+    own_class_swap, self_aliases,
 };
 use crate::ModuleInput;
 use crate::infer::Inferred;
@@ -3126,6 +3126,15 @@ impl<'c, 'f> Classifier<'c, 'f> {
             let op = attr_op(&inst.kind, |v| self.vals.get(&v), |v| self.key_name(v));
             if let Some(AttrOp::Store { obj, name, .. }) = &op {
                 self.on_class(&mut out, *obj, name);
+            }
+            // A store giving the method's `self` a new subclass of its own class binds the names
+            // its namespace binds on that class, which the class's facts keep
+            // (`ClassDecl::own_class_swaps`): it stores no attribute of the instance.
+            if let InstKind::AttrStore { obj, attr, value } = &inst.kind
+                && (self.s.selfs.as_ref()).is_some_and(|(_, selfs)| selfs.contains(obj))
+                && own_class_swap(self.cx.module, &self.s.shape, *obj, attr, *value).is_some()
+            {
+                continue;
             }
             match op {
                 Some(AttrOp::Store {
