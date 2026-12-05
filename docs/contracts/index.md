@@ -236,7 +236,11 @@ forbidden-readers = [{ modules = ["@concerns"] }]
   (`write-owners` only), or a [string constant of the code](#keys-named-through-a-constant).
 - `exclude`: targets or attribute tables whose members the table leaves out. An entry with a key
   (`Class.attr["key"]`) leaves out the writes of that entry only: the attribute's other entries
-  and a store of the attribute itself stay targets. A read through a protocol is left out only
+  and a store of the attribute itself stay targets. The same holds at every level: an attribute
+  table in `exclude` leaves out what it selects, so what its own `exclude` names, an entry with a
+  key too, stays a target of the outer table. An entry with a key, or the items of a class
+  (`Class[*]`), anywhere in the `exclude` of a `read-owners` table is a configuration error, as
+  it is as a read target. A read through a protocol is left out only
   when the exclusions remove the member of every class implementing the protocol.
 
 A table needs both `classes` and `attributes`. `@name` stands for a group's entries inside the

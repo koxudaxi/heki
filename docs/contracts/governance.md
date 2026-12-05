@@ -354,7 +354,8 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   class table there is judged as above), when no class it selects has a member its `attributes`
   glob names (selects no attribute: `classes` names 3 classes, `attributes = _cache*` none of
   their members), when an `exclude` entry removes none of those members, and when `exclude`
-  removes all of them. The members are those the code declares or writes on the classes and
+  removes all of them. Keys count in both: in a table with `key = "a"`, an entry
+  `Class.attr["b"]` removes nothing and `Class.attr["a"]` removes all. The members are those the code declares or writes on the classes and
   their bases, and for `read-owners`, also the `__dict__` keys the code reads on them. When one of the classes may be given names computed at run time, which heki
   cannot list, it claims no absence unless `unmatched-contract-entries = "error"`. A table
   naming its member or key through a [string constant](index.md#keys-named-through-a-constant)
