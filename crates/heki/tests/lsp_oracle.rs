@@ -10055,6 +10055,73 @@ fn steps_eff117() -> Vec<Step> {
     ]
 }
 
+// A cache whose entries a `guarded-by` contract guards with its lock (`MUT201`): its own module
+// writes them holding the lock, and a subclass in another module calls the private clearing
+// method holding the lock, a lock of its own, or none.
+const GB_CACHE: &str = "import threading\n\n\nclass Cache:\n    def __init__(self) -> None:\n        self._lock = threading.Lock()\n        self._other = threading.Lock()\n        self.entries: dict[str, int] = {}\n\n    def put(self, key: str) -> None:\n        with self._lock:\n            self.entries[key] = 1\n\n    def _clear(self) -> None:\n        self.entries.clear()\n";
+const GB_USE: &str = "from pkg.gb_cache import Cache\n\n\nclass Store(Cache):\n    def reset(self) -> None:\n        with self._lock:\n            self._clear()\n";
+
+/// `guarded-by` on `write-owners`: whether the private clearing method's write is reported comes
+/// from the module calling it, whose call holds the contract's lock, a lock of its own (unlike
+/// `EFF117`, another lock is no lock of the contract), or none; and whether the class's own
+/// write holds the lock comes from the attribute the class file binds it to, renamed away from
+/// the contract's lock and back.
+fn steps_guarded_by() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"gb\"\ntargets = [\"pkg.gb_cache.Cache.entries\"]\nguarded-by = \"pkg.gb_cache.Cache._lock\"\n"
+    );
+    let other_use = GB_USE.replace("with self._lock:", "with self._other:");
+    let unheld_use = GB_USE.replace(
+        "        with self._lock:\n            self._clear()",
+        "        self._clear()",
+    );
+    let renamed = GB_CACHE.replace("self._lock", "self._mutex");
+    vec![
+        Step::new(
+            "the subclass calls the clearing method holding the contract's lock",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/gb_cache.py", GB_CACHE.to_owned()),
+                Action::Create("pkg/gb_use.py", GB_USE.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/gb_cache.py", "MUT201"), ("pkg/gb_use.py", "MUT201")]),
+        Step::new(
+            "the call holds a lock of the subclass's own instead",
+            vec![save("pkg/gb_use.py", &other_use)],
+        )
+        .present(&[("pkg/gb_use.py", "MUT201")]),
+        Step::new(
+            "the call holds no lock",
+            vec![save("pkg/gb_use.py", &unheld_use)],
+        )
+        .present(&[("pkg/gb_use.py", "MUT201")]),
+        Step::new(
+            "the call holds the contract's lock again",
+            vec![save("pkg/gb_use.py", GB_USE)],
+        )
+        .absent(&[("pkg/gb_use.py", "MUT201")]),
+        Step::new(
+            "the class file renames the lock attribute: its own write holds no lock of the contract",
+            vec![save("pkg/gb_cache.py", &renamed)],
+        )
+        .present(&[("pkg/gb_cache.py", "MUT201")]),
+        Step::new(
+            "the lock attribute gets its name back",
+            vec![save("pkg/gb_cache.py", GB_CACHE)],
+        )
+        .absent(&[("pkg/gb_cache.py", "MUT201"), ("pkg/gb_use.py", "MUT201")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/gb_use.py"),
+                Action::Delete("pkg/gb_cache.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// `EFF116`: whether a call's callees are generator functions comes from their declarations in
 /// other modules, a function's and a method's and its override's, which change between a
 /// generator function and a plain one; a call that may run a plain override is no report.
@@ -12886,6 +12953,7 @@ sessions!(editing, Session::start, {
     property_getters: steps_property_getters,
     kept_values: steps_kept_values,
     guarded_effects: steps_guarded_effects,
+    guarded_by: steps_guarded_by,
     mut108: steps_mut108,
     mut110_chains: steps_mut110_chains,
     mut110_reexports: steps_mut110_reexports,

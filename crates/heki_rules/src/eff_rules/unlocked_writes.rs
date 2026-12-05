@@ -1101,6 +1101,7 @@ pub(super) fn run(
         return;
     }
     let names = view.state_names();
+    let contract_covers = crate::mut_rules::guarded_by_contract(cx);
     let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
     let mut sites = None;
     for f in unit.input.ir.functions.iter() {
@@ -1127,7 +1128,7 @@ pub(super) fn run(
                     guards.retain(|(_, g)| guarded::may_lose_update(&w.written, &g.written));
                     (w, guards)
                 })
-                .filter(|(_, g)| !g.is_empty())
+                .filter(|(w, g)| !g.is_empty() && !contract_covers(&w.state))
                 .collect();
         if writes.is_empty() {
             continue;

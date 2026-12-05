@@ -149,6 +149,7 @@ mod tests {
         "baseline",
         "select",
         "message",
+        "guarded-by",
         "source",
         "importers",
         "python",

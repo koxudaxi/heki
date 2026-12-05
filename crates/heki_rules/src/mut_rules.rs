@@ -11,6 +11,7 @@ use crate::{
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
 use heki_effect::exempt_marks::ExemptMark;
+use heki_effect::guarded::StateKey;
 use heki_effect::readonly::{
     self, Derivation, ItemPath, ProtectedReturn, ReturnOrigin, ReturnedItems,
 };
@@ -923,6 +924,7 @@ fn private_methods_called_from_init(
 }
 
 mod allowed_examples;
+mod guarded_by;
 mod held_by_callers;
 mod kept_values;
 mod lost_changes;
@@ -931,6 +933,8 @@ mod stale_reads;
 
 use allowed_examples::{AllowedExamples, ExampleTable, contract_help, place_functions};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
+pub(crate) use guarded_by::guards_writes;
+use guarded_by::{HeldLocks, LockSpec};
 pub(crate) use held_by_callers::{CALLER_DEPTH, HeldLock, LockedCall, every_call_holds};
 pub use kept_values::{kept_removals_in, lazy_setup_files};
 pub(crate) use lost_changes::mut119;
@@ -1910,6 +1914,8 @@ pub(crate) struct Allowance {
     /// `own-receiver = "allow"`: an access through the receiver of the method judging it is
     /// allowed ([`Self::owns`]).
     own_receiver: bool,
+    /// `guarded-by`: an access holding the lock is allowed ([`Self::allows_holding`]).
+    guarded_by: Option<LockSpec>,
     /// The project protocols `allowed-protocols` names, with their subclasses unless
     /// `protocol-subclasses = false` ([`Self::allows_protocol`]).
     protocols: FxHashSet<String>,
@@ -2518,6 +2524,7 @@ impl Allowance {
             targets: None,
             attribution: Attribution::CallGraph,
             own_receiver: false,
+            guarded_by: None,
             protocols: FxHashSet::default(),
             protocol_entries: Vec::new(),
             decorators: Vec::new(),
@@ -2748,6 +2755,32 @@ impl Allowance {
             own_receiver,
             ..self
         }
+    }
+
+    /// The same allowance, allowing the accesses holding the lock `guarded_by` names.
+    pub(crate) fn with_guarded_by(self, guarded_by: Option<LockSpec>) -> Self {
+        Self { guarded_by, ..self }
+    }
+
+    /// The lock `guarded-by` names.
+    pub(crate) fn guarded_by(&self) -> Option<&LockSpec> {
+        self.guarded_by.as_ref()
+    }
+
+    /// Whether the contract allows the write `site` of `key`'s summary, made by `writer`, as one
+    /// holding the lock `guarded-by` names ([`HeldLocks::holds`]): an access is allowed through
+    /// its function ([`Self::allows`]), through its object ([`Self::owns`]), or, with a lock, by
+    /// holding it. `locks` is asked only for a contract naming one.
+    pub(crate) fn allows_holding<'k>(
+        &self,
+        cx: &CheckContext<'k>,
+        locks: impl FnOnce() -> &'k HeldLocks<'k>,
+        (key, writer): (&'k FuncKey, Option<&FuncKey>),
+        site: &TypedFieldWriteSite,
+    ) -> bool {
+        self.guarded_by
+            .as_ref()
+            .is_some_and(|lock| locks().holds(cx, lock, (key, writer), site))
     }
 
     pub(crate) fn is_lexical(&self) -> bool {
@@ -4510,6 +4543,7 @@ fn named_writes<'c>(
     (rules, inside): (&[OwnerRule], &mut [Vec<InsideAllowed<'c>>]),
     key: &'c FuncKey,
     reports: &mut MergedReports<'c, usize>,
+    held_locks: &std::cell::OnceCell<HeldLocks<'c>>,
 ) {
     let mut groups = AccessGroups::new();
     for (_, a) in cx.external_accesses(key).filter(|(_, a)| a.kind.writes()) {
@@ -4522,7 +4556,15 @@ fn named_writes<'c>(
                     let family = (&rule.allowance, &t.classes);
                     delegated_reports(cx, sites, family, (owner, 0, 0), inside)
                 };
+                let lock = rule.allowance.guarded_by();
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
+                    // A contract naming a lock allows a write holding it.
+                    if lock.is_some_and(|lock| {
+                        let locks = held_locks.get_or_init(|| HeldLocks::new(cx));
+                        locks.holds_named(cx, lock, (key, a.span), (&r.func, &r.chain))
+                    }) {
+                        return;
+                    }
                     let Some(unit) = cx.unit(r.file(cx.index, key)) else {
                         return;
                     };
@@ -4539,17 +4581,24 @@ fn named_writes<'c>(
                         } else {
                             format!(" via `{}`", key.fqn())
                         };
-                        let place = (rule.allowance).where_text(
-                            "write owners",
-                            "forbidden writers",
-                            &rule.label,
-                        );
+                        let place = match lock {
+                            Some(lock) => {
+                                format!("holding no `{}`, the lock of {}", lock.text, rule.label)
+                            }
+                            None => (rule.allowance).where_text(
+                                "write owners",
+                                "forbidden writers",
+                                &rule.label,
+                            ),
+                        };
                         let how = a.kind.describe();
                         format!("`{}` writes {quoted} ({how}){via} {place}", r.func.qualname)
                     };
                     let span = r.span(a.span);
                     let chain = || r.chain.clone();
-                    let (n, note) = ((contract, name), rule.note.as_deref());
+                    let hold = lock.map(|l| format!("hold `{}`", l.text));
+                    let note = rule.note.as_deref().or(hold.as_deref());
+                    let n = (contract, name);
                     reports.add(
                         &unit.input.path,
                         &r.func,
@@ -4599,6 +4648,34 @@ fn owner_rules(cx: &CheckContext<'_>) -> OwnerRules {
     (cx.shared_tables().owner_rules)
         .get_or_init(|| parse_owner_rules(cx).map(Into::into))
         .clone()
+}
+
+/// Whether a `write-owners` contract naming a lock (`guarded-by`) covers the shared state
+/// `state`: `EFF117` leaves its writes to the contract's `MUT201`, which needs no thread entry.
+/// None does while `MUT201` does not run or its contracts do not parse (`MUT201` reports that).
+pub(crate) fn guarded_by_contract<'c>(cx: &CheckContext<'c>) -> impl Fn(&StateKey) -> bool + 'c {
+    let rules = (guards_writes(cx.config, cx.selection))
+        .then(|| owner_rules(cx).ok())
+        .flatten();
+    let decls = cx.decls;
+    move |state: &StateKey| {
+        let Some(rules) = rules.as_ref() else {
+            return false;
+        };
+        let guarded = rules.iter().filter(|r| r.allowance.guarded_by().is_some());
+        let mut targets = guarded.flat_map(|r| &r.targets);
+        match state {
+            StateKey::Attr { class, attr } => targets.any(|t| t.matches(class, attr)),
+            StateKey::Global(fqn) => {
+                let (holder, name) = fqn.rsplit_once('.').unwrap_or(("", fqn));
+                if decls.is_project_class(holder) {
+                    targets.any(|t| t.matches(holder, name))
+                } else {
+                    targets.any(|t| t.names_module_name(&format!("{holder}:{name}")))
+                }
+            }
+        }
+    }
 }
 
 /// Whether the check runs `code`, a rule taking the parsed `write-owners` contracts.
@@ -4652,6 +4729,11 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 "write-owners",
                 &rule.name,
             )?)
+            .with_guarded_by(
+                (rule.guarded_by.as_deref())
+                    .map(|lock| LockSpec::new(lock, &all_classes, &rule.name))
+                    .transpose()?,
+            )
             .with_protocols(named_protocols(
                 cx,
                 &all_classes,
@@ -4797,6 +4879,19 @@ fn write_examples<'a>(
     }
 }
 
+/// The function making the write `site` of `key`'s summary: `key`, or the callee of the last
+/// hop of its chain (`None` for a callee that is no project function).
+fn writer_of<'k>(
+    keys_by_fqn: &'k FxHashMap<String, FuncKey>,
+    key: &'k FuncKey,
+    site: &TypedFieldWriteSite,
+) -> Option<&'k FuncKey> {
+    match site.via_chain.last() {
+        None => Some(key),
+        Some(hop) => keys_by_fqn.get(&hop.callee),
+    }
+}
+
 pub(crate) fn mut201(
     cx: &CheckContext<'_>,
     out: &mut Vec<Diagnostic>,
@@ -4834,6 +4929,7 @@ pub(crate) fn mut201(
         .collect();
     let no_family = FxHashSet::default();
     let names_protocols = rules.iter().any(|r| r.allowance.names_protocols());
+    let held_locks = std::cell::OnceCell::new();
     for path in paths {
         let file = &cx.index.files[path];
         let Some(unit) = cx.unit(path) else {
@@ -4941,6 +5037,7 @@ pub(crate) fn mut201(
                                 .iter()
                                 .any(|k| is_private(&k.qualname) && keeps(k))
                         };
+                        let target = matches!(written, Written::Target(_));
                         if !lexical && (kept_below() || !keeps(owner))
                             || allowed
                                 && rule.allowance.owns(
@@ -4948,6 +5045,13 @@ pub(crate) fn mut201(
                                     &judged,
                                     family,
                                     (obj_params, obj_params),
+                                )
+                            || target
+                                && rule.allowance.allows_holding(
+                                    cx,
+                                    || held_locks.get_or_init(|| HeldLocks::new(cx)),
+                                    (key, writer_of(keys_by_fqn, key, site)),
+                                    site,
                                 )
                         {
                             continue;
@@ -5007,20 +5111,28 @@ pub(crate) fn mut201(
                             rank: ti,
                             contract: r,
                         };
+                        // A contract naming a lock reports a write of a target holding none.
+                        let lock = rule.allowance.guarded_by().filter(|_| target);
+                        let hold = lock.map(|l| format!("hold `{}`", l.text));
                         reports.add(
                             &unit.input.path,
                             &judged,
                             span,
                             (r, name),
                             (writer, site.span),
-                            rule.note.as_deref(),
+                            rule.note.as_deref().or(hold.as_deref()),
                             || {
                                 let via = site
                                     .via_chain
                                     .last()
                                     .map(|h| format!(" via `{}`", h.callee))
                                     .unwrap_or_default();
-                                let place = if allowed {
+                                let place = if let Some(lock) = lock {
+                                    format!(
+                                        "holding no `{}`, the lock of {}",
+                                        lock.text, rule.label
+                                    )
+                                } else if allowed {
                                     rule.allowance.where_text(
                                         "write owners",
                                         "forbidden writers",
@@ -5042,7 +5154,14 @@ pub(crate) fn mut201(
             }
             if cx.external_accesses(key).any(|(_, a)| a.kind.writes()) {
                 let sites = &*sites.get_or_insert_with(|| cx.sites_by_caller());
-                named_writes(cx, sites, (&rules, &mut inside), key, &mut reports);
+                named_writes(
+                    cx,
+                    sites,
+                    (&rules, &mut inside),
+                    key,
+                    &mut reports,
+                    &held_locks,
+                );
             }
         }
     }

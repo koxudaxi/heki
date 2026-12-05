@@ -455,6 +455,11 @@ pub struct WriteOwnerRule {
     /// (`{ classes = { modules = ["pkg.*"] }, attributes = "_[!_]*" }`).
     pub targets: Vec<AttributeEntry>,
     pub allowed_writers: Vec<FunctionEntry>,
+    /// The thread lock the writes of the targets hold: `Class.attr`, the lock held in that
+    /// attribute of the object a write goes through (`self._lock` for `self._entries`), or the
+    /// lock a module global or a class attribute holds (`pkg.state:_LOCK`). A write holding it is
+    /// allowed, and `allowed-writers` then names the functions that may write without it.
+    pub guarded_by: Option<String>,
     /// With this or `allowed-writers-decorated-by`: every function an `allowed-writers` entry
     /// names must be one of these (function patterns, as `allowed-writers` takes them) or carry
     /// one of those decorators; `heki check` over the whole project reports an entry that names
