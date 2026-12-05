@@ -871,8 +871,8 @@ fn the_classes_storing_into_a_deep_subclass_chain_are_walked_once() {
 
 /// A base whose `__init__` gives `self` a new subclass of its own class, with many subclasses
 /// whose async methods each call a method of their own through `self`: whether making the new
-/// class may run code binding the method is asked of the family once
-/// (`ProjectDecls::swap_runs_code`), not once per lookup along the MRO of each subclass.
+/// class may run code binding the method walks at most a bounded number of the subclasses per
+/// lookup (`ProjectDecls::swap_runs_code`), not every subclass for every lookup.
 #[test]
 fn the_family_of_a_class_swap_is_walked_once() {
     let shape = |k: usize| {

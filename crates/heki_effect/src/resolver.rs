@@ -3996,9 +3996,6 @@ pub struct ProjectDecls {
     /// The answers of [`Self::may_have_attr`] so far, by class and attribute; cleared with the
     /// indexes.
     attr_candidates: KeptAnswers<(String, String), bool>,
-    /// The answers of [`Self::swap_runs_code`] so far, by class and asker; cleared with the
-    /// indexes.
-    swaps_run_code: KeptAnswers<(String, Asker), bool>,
     /// The answers of [`Self::found_before_stores`] so far, by class and attribute; cleared
     /// with the indexes.
     found_before_stores: KeptAnswers<(String, String), bool>,
@@ -4528,7 +4525,6 @@ impl ProjectDecls {
         self.class_constants.clear();
         self.attr_joins.clear();
         self.attr_candidates.clear();
-        self.swaps_run_code.clear();
         self.found_before_stores.clear();
         self.held_attrs.clear();
         self.constructed_values.clear();
@@ -4991,7 +4987,7 @@ impl ProjectDecls {
     /// binds only the names its namespace binds, and `__class__`, unless creating it may run
     /// code that binds more. Creating it runs the `__init_subclass__` found along the
     /// receiver's MRO and the receiver's metaclass, so every name stays bound when a class the
-    /// receiver may be (a value class of `class`, [`Self::value_classes`]) defines
+    /// receiver may be (`class`, a subclass, or a class along the MRO of one) defines
     /// `__init_subclass__` in its body or code binds it after the body, has a metaclass heki
     /// does not know, or has a base outside the project other than a plain one. So does one
     /// defining or binding `__setattr__` or `__class__`, which run on the store instead of
@@ -5003,38 +4999,38 @@ impl ProjectDecls {
         if decl.own_class_swaps.contains(name) {
             return true;
         }
-        let key = (class.to_owned(), asker);
-        self.kept(&self.swaps_run_code, key, || {
-            self.swap_runs_code(class, asker)
-        })
+        self.swap_runs_code(class, asker)
     }
 
     /// Whether giving an instance of the project class `class` (canonical) a new subclass of its
     /// own class may run code that binds names on the new class, as [`Self::swap_rebinds`]
-    /// lists, for a read in the code `asker` names. Kept per class: every lookup on a class of
-    /// the family asks it.
+    /// lists, for a read in the code `asker` names: a walk over `class` and its subclasses that
+    /// reads the MRO of each, and stops at the first class past [`DISPATCH_CLASS_LIMIT`], so each
+    /// lookup asking it costs at most that many classes.
     fn swap_runs_code(&self, class: &str, asker: Asker) -> bool {
-        let family = self.value_classes(class);
-        if family.len() > DISPATCH_CLASS_LIMIT {
-            return true;
-        }
         let hooks = ["__init_subclass__", "__setattr__", "__class__"];
-        let known_base = |b: &String| self.is_project_class(b) || PLAIN_BASES.contains(&b.as_str());
-        let runs_code = |c: &str| {
+        let runs_code = |c: &String| {
+            if !self.is_project_class(c) {
+                return !PLAIN_BASES.contains(&c.as_str());
+            }
             self.class(c).is_none_or(|d| {
                 d.custom_metaclass
                     || (hooks.iter())
                         .any(|h| d.code_attrs.contains(*h) || self.bound_on_class(c, h, asker))
-            }) || !self.mro(c).iter().all(known_base)
+            })
         };
         let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::swap_runs_code");
+        let mut visited = 0;
         let found = reach(
             &budget,
-            family.iter().map(String::as_str),
-            |_, _| {},
-            |c| match runs_code(c) {
-                true => Visit::Stop(()),
-                false => Visit::Expand,
+            [class],
+            |c, out| out.extend(self.direct_subclasses(c, asker).iter().map(String::as_str)),
+            |c| {
+                visited += 1;
+                match visited > DISPATCH_CLASS_LIMIT || self.mro(c).iter().any(runs_code) {
+                    true => Visit::Stop(()),
+                    false => Visit::Expand,
+                }
             },
         );
         found != Answer::Known(None)
