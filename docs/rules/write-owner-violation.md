@@ -126,8 +126,10 @@ target write (allowed writers, a class's own initialization, `fresh-objects`). A
 is left to `unlisted-dict-keys`. With `unlisted-attributes = "inventory"`, the attributes the body
 of such a class declares (`seed: int = 0`, `seed = 0`, `seed: int`) and the ones its own
 initializers set are reported as well, so a table of every attribute of the contract classes can be
-checked for completeness. A class variable (a name the class or a base annotates `ClassVar`) is
-never an unlisted attribute, in its declaration or a store of it (`Node.LIMIT = 4`).
+checked for completeness. A class variable (a name the class or a base annotates `ClassVar`), a
+name a base outside the project declares in its stubs or the catalog (`model_config` of
+`pydantic.BaseModel`), and a special name (`__dict__`) are never unlisted attributes, in a
+declaration or a store (`Node.LIMIT = 4`).
 
 With `universe` (class patterns, their subclasses included) and `unlisted-attributes` set to
 `"report"` or `"inventory"`, each attribute a class of the universe declares itself (in its body,

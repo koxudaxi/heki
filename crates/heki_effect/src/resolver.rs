@@ -11621,9 +11621,13 @@ fn literal_constants(
 /// its stubs (the environment's rows, a bundled library's, or the standard library's) declare
 /// it on the class or along its MRO, as a method, a property, or an annotated attribute
 /// (`ClassVar` or not), or the ecosystem knowledge base lists it (a method, an attribute it
-/// types, a class attribute of the base). A name none of them gives is not known to be there.
+/// types, a class variable or a class attribute of the base). A name none of them gives is not
+/// known to be there.
 fn library_declares(kb: &EffectiveEcosystemKb, base: &str, name: &str) -> bool {
     kb.lookup(&format!("{base}.{name}")).is_some()
+        || kb
+            .lookup(base)
+            .is_some_and(|e| e.class_vars.iter().any(|v| v == name))
         || kb.attribute_type(base, name).is_some()
         || kb
             .class_attributes_of(base)

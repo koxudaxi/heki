@@ -184,17 +184,14 @@ opaque_to_layer3 = true
 # `pydantic-core` fills a field left out with the field's default: a hashable default (`None`, a
 # string, an `object()` sentinel) is the default object itself, an unhashable one is deep-copied
 # for each instance. A field that validates its default (`validate_default=True`, or the model's
-# `validate_default` setting) holds what the validation returns instead.
+# `validate_default` setting) holds what the validation returns instead. `BaseModel` annotates
+# `model_config: ClassVar[ConfigDict]` (checked in pydantic 2.5.3 and 2.12.5, `main.py`), and a
+# model binds it again in its body.
 [[entries]]
 symbol = "pydantic.BaseModel"
 keeps_hashable_defaults = true
 opaque_to_layer3 = true
-
-# Pydantic 2 annotates `BaseModel.model_config: ClassVar[ConfigDict]`, a `TypedDict`, so reading it
-# gives a dict. A subclass binds it again in its body.
-[[attributes]]
-symbol = "pydantic.BaseModel.model_config"
-type = "builtins.dict"
+class_vars = ["model_config"]
 
 # Pydantic 2's class methods building an instance without its `__init__`:
 # `model_construct(_fields_set=None, **values)` sets the fields from the keywords without
