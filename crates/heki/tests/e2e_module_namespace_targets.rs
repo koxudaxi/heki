@@ -386,6 +386,101 @@ def test_glob():
     assert_eq!(diags[2].3, "pkg.api.run");
 }
 
+/// A bulk change of a module's namespace through `vars(m)` or `m.__dict__`: `update` writes
+/// its keywords and the keys of a constant mapping, as `|=` does, and a name no target names is
+/// none. `clear`, `popitem`, `update` or `|=` with a mapping whose keys heki cannot read, a `*`
+/// unpacking, and `setattr` with a computed name may write any name of the module (`MUT205`),
+/// also for an effect boundary.
+#[test]
+fn bulk_namespace_writes_write_their_names_or_any() {
+    let p = api_project(
+        "namespace_bulk_writes",
+        r#"[tool.heki.lint]
+select = ["MUT201", "MUT205", "EFF201"]
+
+[[tool.heki.write-owners]]
+name = "limit"
+targets = ["pkg.api:LIMIT"]
+forbidden-writers = ["tests.*"]
+unresolved = "report"
+
+[[tool.heki.effect-boundaries]]
+name = "pure"
+scopes = ["tests.test_f:*"]
+forbid = ["writes-targets"]
+write-targets = ["pkg.api:LIMIT"]
+unresolved = "report"
+"#,
+    );
+    p.write(
+        "tests/test_e.py",
+        r#"import pkg.api
+from pkg import api
+
+
+def test_names(other):
+    vars(api).update(LIMIT=1)
+    api.__dict__.update({"LIMIT": 2})
+    vars(api).update(**{"LIMIT": 3})
+    vars(api).update(other, LIMIT=4)
+    ns = vars(pkg.api)
+    ns |= {"LIMIT": 5}
+    vars(api).update(run=None)
+    vars(api).update({"run": None})
+    ns |= {"run": None}
+
+
+def test_any(other, pairs, name):
+    vars(api).clear()
+    api.__dict__.popitem()
+    api.__dict__.update(other)
+    vars(api).update(*pairs)
+    ns = vars(api)
+    ns |= other
+    setattr(api, name, 1)
+"#,
+    )
+    .write(
+        "tests/test_f.py",
+        "from pkg import api\n\n\ndef test_wipe():\n    vars(api).clear()\n",
+    );
+    let (diags, _) = found(&p);
+    let dict_item = "as a `__dict__` item";
+    let named = |line, func| at(line, "MUT201", func, "pkg.api:LIMIT", dict_item);
+    // The second quoted part of a `MUT205` message is the kind of write.
+    let any = |line, func| at(line, "MUT205", func, "__dict__", dict_item);
+    assert_eq!(
+        diags,
+        vec![
+            at(5, "EFF201", "test_wipe", "clear", "`clear`"),
+            at(5, "EFF201", "test_wipe", "pkg.api", dict_item),
+            any(5, "test_wipe"),
+            named(6, "test_names"),
+            named(7, "test_names"),
+            named(8, "test_names"),
+            named(9, "test_names"),
+            any(9, "test_names"),
+            named(11, "test_names"),
+            any(18, "test_any"),
+            any(19, "test_any"),
+            any(20, "test_any"),
+            any(21, "test_any"),
+            any(23, "test_any"),
+            at(24, "MUT205", "test_any", "setattr", "with `setattr`"),
+        ]
+    );
+    let (_, stdout, _) = p.check(&[]);
+    for message in [
+        "`test_any` writes a name named at run time (as a `__dict__` item) in module `pkg.api` \
+         inside the forbidden writers of `limit`: heki cannot tell whether it writes \
+         `pkg.api:LIMIT`",
+        "`test_wipe` writes a name named at run time in module `pkg.api` (as a `__dict__` item), \
+         so effect boundary `pure` cannot tell what it does there",
+    ] {
+        assert!(stdout.contains(message), "{stdout}");
+    }
+}
+
 /// `delattr` with a constant name deletes the attribute, as `del obj.attr` does, for a class
 /// target too.
 #[test]

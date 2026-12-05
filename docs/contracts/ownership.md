@@ -368,10 +368,14 @@ With `unresolved = "report"`, `MUT205` reports:
 
 - an attribute named like a target, written on an object of unknown class.
 - a computed attribute name (`setattr(obj, name, v)`, `obj.__dict__[name] = v`,
-  `obj.__dict__.update(...)`, `vars(obj) |= other`) written on a target class, or on an object
-  of unknown class, where it may be any target naming an attribute of some class (writing an
-  attribute stores no item, so no `Class[*]` target, and a target whose classes match no class
-  is no object's).
+  `obj.__dict__.update(other)`, `vars(obj) |= other`, `obj.__dict__.clear()`) written on a
+  target class, or on an object of unknown class, where it may be any target naming an
+  attribute of some class (writing an attribute stores no item, so no `Class[*]` target, and a
+  target whose classes match no class is no object's). `update` with keywords or a constant
+  mapping, and `|=` with a constant mapping, write the names they give instead (`MUT201`).
+- a name computed at run time written in a project module's namespace (`vars(api).clear()`,
+  `api.__dict__.update(other)`, `setattr(api, name, v)`), where it may be any target naming a
+  name of that module.
 - with `unlisted-dict-keys = "report"`, a constant `__dict__` key that no target names for some
   class the contract's targets cover, written on an object of unknown class, where it may be a
   new key of that class. A helper whose callers hand it only objects of classes no target covers
@@ -693,6 +697,13 @@ forbidden-writers = ["tests.*"]
   module's namespace (`vars(module)["run"] = f`) through such a value, and a store or `del` in a
   function that declares the name `global`. The module body binding its own names defines them
   and writes none, as a class's own initialization does.
+- A change of the module's namespace as a whole writes the names it names: `update` with
+  keywords or a constant mapping (`vars(module).update(LIMIT=1)`,
+  `module.__dict__.update({"LIMIT": 1})`) and `|=` with a constant mapping. `clear()`,
+  `popitem()`, `update` or `|=` with a mapping whose keys heki cannot read, and `setattr`,
+  `delattr` or a namespace store with a computed name may write any name of the module:
+  `MUT205` with `unresolved = "report"` for each target naming a name of it, and for an
+  effect boundary's `unresolved-writes`.
 - A store through an object heki cannot type (`def patch(m): m.run = g`) is `MUT205` with
   `unresolved = "report"`, and a read `MUT206`, as for attributes: a written-out name (`run`)
   counts there, and a glob (`pkg.api:*`) names no member of an object of unknown class.

@@ -5856,18 +5856,21 @@ fn steps_module_members() -> Vec<Step> {
 /// A `read-owners` target naming a module's name judges an import of the name at the module
 /// defining it, which the re-exports of another file lead to: the import reads
 /// `pkg.ns_api:LIMIT` while the module it imports from re-exports it, and stops when that
-/// module binds a global of its own instead.
+/// module binds a global of its own instead. A function clearing the module's namespace may
+/// write any of its names while the module is one of the project's.
 fn steps_namespace_targets() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use:*\"]\n"
     );
     let reexport = "from pkg.ns_api import LIMIT\n";
     let using = "from pkg.ns_reexp import LIMIT\n\n\ndef first():\n    return LIMIT\n";
+    let writes = "\n[[tool.heki.write-owners]]\nname = \"limit-writes\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_wipe:*\"]\nunresolved = \"report\"\n";
+    let wipe = "from pkg import ns_api\n\n\ndef wipe():\n    vars(ns_api).clear()\n";
     vec![
         Step::new(
             "a module imports the name through a re-export",
             vec![
-                Action::Configure(config),
+                Action::Configure(config.clone()),
                 Action::Create("pkg/ns_api.py", "LIMIT = 1\n".to_owned()),
                 Action::Create("pkg/ns_reexp.py", reexport.to_owned()),
                 Action::Create("pkg/ns_use.py", using.to_owned()),
@@ -5885,8 +5888,27 @@ fn steps_namespace_targets() -> Vec<Step> {
         )
         .present(&[("pkg/ns_use.py", "MUT203")]),
         Step::new(
+            "a function clears the module's namespace",
+            vec![
+                Action::Configure(format!("{config}{writes}")),
+                Action::Create("pkg/ns_wipe.py", wipe.to_owned()),
+            ],
+        )
+        .reported("pkg/ns_wipe.py", &[(5, "MUT205")]),
+        Step::new(
+            "the module is deleted",
+            vec![Action::Delete("pkg/ns_api.py")],
+        )
+        .absent(&[("pkg/ns_wipe.py", "MUT205")]),
+        Step::new(
+            "the module is created again",
+            vec![Action::Create("pkg/ns_api.py", "LIMIT = 1\n".to_owned())],
+        )
+        .present(&[("pkg/ns_wipe.py", "MUT205")]),
+        Step::new(
             "the files and the contracts are restored",
             vec![
+                Action::Delete("pkg/ns_wipe.py"),
                 Action::Delete("pkg/ns_use.py"),
                 Action::Delete("pkg/ns_reexp.py"),
                 Action::Delete("pkg/ns_api.py"),

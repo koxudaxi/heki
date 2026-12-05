@@ -2592,6 +2592,8 @@ enum Unjudged {
     /// class (fqn) under a name computed at run time, or on an object of unknown class (`None`)
     /// of an attribute by name (`None`: a name computed at run time).
     Writes(Option<String>, Option<String>),
+    /// A write of a name computed at run time in the namespace of a project module (fqn).
+    ModuleWrites(String),
     /// A read of an attribute the boundary names on an object of unknown class (by name), or
     /// under a name computed at run time on an object that may have one (`None`).
     Reads(Option<String>),
@@ -3844,7 +3846,7 @@ impl<'a> Reach<'a> {
         let (class, attr) = match &w.what {
             Unresolved::Receiver(attr) => (None, Some(attr.clone())),
             Unresolved::Name(class) | Unresolved::Existing(class) => (Some(class), None),
-            Unresolved::Anything => (None, None),
+            Unresolved::Anything | Unresolved::Module(_) => (None, None),
             Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
         };
         let entries = named.iter().copied();
@@ -3866,9 +3868,13 @@ impl<'a> Reach<'a> {
                 kind: w.kind.as_str(),
             },
         };
+        let unjudged = match &w.what {
+            Unresolved::Module(module) => Unjudged::ModuleWrites(module.clone()),
+            _ => Unjudged::Writes(class.cloned(), attr.clone()),
+        };
         note_listed(
             &mut self.unjudged,
-            Unjudged::Writes(class.cloned(), attr.clone()),
+            unjudged,
             (func.fqn(), w.span),
             || {
                 let chain = route.unwrap_or_else(|| chain_to(nodes, i));
@@ -4342,6 +4348,15 @@ impl<'a> Reach<'a> {
                     );
                     let target = format!("unresolved-writes:{}", attr.as_deref().unwrap_or("*"));
                     (target, message)
+                }
+                Unjudged::ModuleWrites(module) => {
+                    let message = format!(
+                        "`{}` writes a name named at run time in module `{module}` ({}{}), so {cannot}",
+                        key.qualname,
+                        found.kind,
+                        via_callee(0)
+                    );
+                    ("unresolved-writes:*".to_owned(), message)
                 }
                 Unjudged::Reads(attr) => {
                     let what = attr.as_deref().map_or_else(

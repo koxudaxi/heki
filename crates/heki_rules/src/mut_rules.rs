@@ -1171,6 +1171,10 @@ impl ContractTarget {
             Unresolved::Anything => {
                 !self.names_items() && (self.namespace.is_some() || !self.classes.is_empty())
             }
+            // Any name of the module: a namespace target naming a name of it.
+            Unresolved::Module(module) => (self.namespace.as_ref())
+                .and_then(DottedPattern::module)
+                .is_some_and(|m| m.is_match(module)),
             Unresolved::Items(key) => {
                 self.names_items()
                     && match (&self.key, key) {
@@ -1455,8 +1459,12 @@ pub fn class_member_names(index: &ProjectIndex) -> BTreeSet<MemberName<&str>> {
                     Unresolved::Name(class) => {
                         out.insert(MemberName::Computed(class.as_str()));
                     }
-                    // A name the instance has already adds none, and an item is no member.
-                    Unresolved::Existing(_) | Unresolved::Anything | Unresolved::Items(_) => {}
+                    // A name the instance has already adds none, an item and a module's name are
+                    // no member.
+                    Unresolved::Existing(_)
+                    | Unresolved::Anything
+                    | Unresolved::Items(_)
+                    | Unresolved::Module(_) => {}
                 }
             }
         }
