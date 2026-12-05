@@ -77,6 +77,7 @@ pub use cache_flow::{
 pub use capacity::{Bound, Capacity, CapacityOf, CapacityWait, ParamOf, SiteQueues, WhileFull};
 pub use contracts::{ContractClass, Contracts, OverrideRoles};
 pub use environment::{AccessKind, ExternalAccess};
+pub use infer::KeptTypes;
 pub use invalidation::{
     CoveredAfter, FlowWrite, FuncFlow, INITIALIZERS, Reach, SiteFlow, UnmetWrite, body_runs_at,
     builds_written_object, delegates_to_callers, initializes_own_self, is_initializer,

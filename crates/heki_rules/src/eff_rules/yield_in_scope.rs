@@ -45,7 +45,7 @@ const MAX_RELATED: usize = 8;
 pub(super) fn run(
     cx: &CheckContext<'_>,
     hand_ons: &HandedOn<'_>,
-    unit: &ModuleUnit<'_>,
+    unit: &crate::UnitRun<'_, '_>,
     out: &mut Vec<Diagnostic>,
 ) {
     if !cx.enabled(CODE, unit)
@@ -53,7 +53,7 @@ pub(super) fn run(
     {
         return;
     }
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let mut sites: Option<SitesBySpan<'_>> = None;
     for f in unit.input.ir.functions.iter() {
         if f.is_class_body

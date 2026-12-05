@@ -59,11 +59,11 @@ impl Cleanup {
     }
 }
 
-pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled("EFF118", unit) {
         return;
     }
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let mut sites: Option<SitesBySpan<'_>> = None;
     let mut calls = cx.index.calls_by_caller();
     for f in unit.input.ir.functions.iter() {

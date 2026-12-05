@@ -11,16 +11,16 @@ use crate::{CheckContext, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::{IterFlow, Roots};
-use heki_effect::{Callee, EffectSummary, Facts, SiteRole, TypeCtx};
+use heki_effect::{Callee, EffectSummary, Facts, SiteRole};
 use heki_ir::walk::FnShape;
 use heki_ir::{BlockId, InstKind, IrFunction, LoopBound, NaturalLoop, VarId};
 use rustc_hash::FxHashSet;
 
-pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled("MUT106", unit) {
         return;
     }
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let sites = cx.sites_by_span(unit);
     for f in unit.input.ir.functions.iter().filter(|f| !f.is_class_body) {
         let types = tcx.infer(f);

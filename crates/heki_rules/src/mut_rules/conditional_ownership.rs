@@ -65,7 +65,7 @@ pub(crate) fn mut112(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     let check_unit = |unit: &ModuleUnit<'_>| {
         let mut d = Vec::new();
         if cx.enabled("MUT112", unit) {
-            UnitCheck::new(cx, unit, &classes).run(&mut d);
+            UnitCheck::new(cx, &crate::UnitRun::new(unit), &classes).run(&mut d);
         }
         d
     };
@@ -279,14 +279,14 @@ struct UnitCheck<'a> {
 impl<'a> UnitCheck<'a> {
     fn new(
         cx: &'a CheckContext<'a>,
-        unit: &'a ModuleUnit<'a>,
+        unit: &'a crate::UnitRun<'a, 'a>,
         classes: &'a ClassMethods<'a>,
     ) -> Self {
         Self {
             cx,
             unit,
             classes,
-            tcx: TypeCtx::new(&unit.input, cx.decls, cx.kb),
+            tcx: unit.type_ctx(cx),
             sites: cx.sites_by_span(unit),
             seeds: FxHashMap::default(),
         }

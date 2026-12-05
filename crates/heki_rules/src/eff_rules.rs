@@ -447,7 +447,11 @@ pub(crate) fn shortest(effects: &[SiteEffect], kind: ExecEffectKind) -> Option<&
         .min_by_key(|c| c.len())
 }
 
-pub(crate) fn eff102_103(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn eff102_103(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     let want102 = cx.enabled("EFF102", unit);
     let want103 = cx.enabled("EFF103", unit)
         && !ORM_PACKAGES.iter().any(|p| {
@@ -469,7 +473,7 @@ pub(crate) fn eff102_103(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut
         .filter(|s| s.per_item.is_some())
         .map(|s| s.caller.qualname.as_str())
         .collect();
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let no_types = FxHashMap::default();
     let constants = cx.fixed_constants(unit);
     let creators = Creators::new(cx, &tcx, &no_types, unit, &constants);
@@ -1107,23 +1111,39 @@ pub use unlocked_writes::GuardedView;
 
 /// `EFF106` (opt-in): `await` / blocking network I/O while a sync lock or DB transaction is
 /// held.
-pub(crate) fn eff106(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn eff106(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     held_across_io::run(cx, unit, out);
 }
 
 /// `EFF107` (opt-in): a locally bound `asyncio.create_task` result that is never retained.
-pub(crate) fn eff107(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn eff107(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     unretained_task::run(cx, unit, out);
 }
 
 /// `EFF109` (opt-in): a non-reentrant lock taken again while it is held.
-pub(crate) fn eff109(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn eff109(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     lock_retaken::run(cx, unit, out);
 }
 
 /// `EFF110` (opt-in): an object allowing one operation at a time, used by tasks started
 /// together.
-pub(crate) fn eff110(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn eff110(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     fanout_exclusive::run(cx, unit, out);
 }
 
@@ -1137,7 +1157,11 @@ pub(crate) fn eff112(
 
 /// `EFF114` (opt-in): an `except` clause that turns the `RecursionError` of a call cycle into a
 /// value.
-pub(crate) fn eff114(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn eff114(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     recursion_handlers::run(cx, unit, out);
 }
 
@@ -1154,14 +1178,18 @@ pub(crate) use path_boundaries::{PATH_OPERATIONS, PathBoundaries};
 pub(crate) fn eff202(
     cx: &CheckContext<'_>,
     boundaries: &PathBoundaries<'_>,
-    unit: &ModuleUnit<'_>,
+    unit: &crate::UnitRun<'_, '_>,
     out: &mut Vec<Diagnostic>,
 ) {
     path_boundaries::run(cx, boundaries, unit, out);
 }
 
 /// `EFF116` (opt-in): a call of a generator function whose generator nothing iterates.
-pub(crate) fn eff116(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn eff116(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     never_iterated::run(cx, unit, out);
 }
 
@@ -1170,7 +1198,7 @@ pub(crate) fn eff116(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
 pub(crate) fn eff117(
     cx: &CheckContext<'_>,
     view: &GuardedView,
-    unit: &ModuleUnit<'_>,
+    unit: &crate::UnitRun<'_, '_>,
     out: &mut Vec<Diagnostic>,
 ) {
     unlocked_writes::run(cx, view, unit, out);
@@ -1178,7 +1206,11 @@ pub(crate) fn eff117(
 
 /// `EFF118` (heuristic): a cleanup awaiting a call that reaches an AnyIO or Trio cancellation
 /// checkpoint with no shield on the way.
-pub(crate) fn eff118(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn eff118(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     unshielded_cleanup::run(cx, unit, out);
 }
 
@@ -1188,7 +1220,7 @@ pub(crate) fn eff118(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
 pub(crate) fn eff119(
     cx: &CheckContext<'_>,
     hand_ons: &heki_effect::task_scopes::HandedOn<'_>,
-    unit: &ModuleUnit<'_>,
+    unit: &crate::UnitRun<'_, '_>,
     out: &mut Vec<Diagnostic>,
 ) {
     yield_in_scope::run(cx, hand_ons, unit, out);

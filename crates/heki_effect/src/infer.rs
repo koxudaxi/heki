@@ -552,7 +552,7 @@ impl Scopes {
 /// parameter types, and no recording of the environment's answers. It is dropped with the pass:
 /// nothing keeps it past the module's declarations or the module's rules.
 #[derive(Default)]
-pub(crate) struct KeptTypes(RefCell<FxHashMap<FunctionId, Rc<Inferred>>>);
+pub struct KeptTypes(RefCell<FxHashMap<FunctionId, Rc<Inferred>>>);
 
 /// How a context takes part in [`KeptTypes`].
 #[derive(Clone, Copy)]

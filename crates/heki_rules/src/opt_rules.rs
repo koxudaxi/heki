@@ -70,7 +70,7 @@ pub(crate) fn withdraw_default_fix(d: &mut Diagnostic) {
 
 pub(crate) fn opt(
     cx: &CheckContext<'_>,
-    unit: &ModuleUnit<'_>,
+    unit: &crate::UnitRun<'_, '_>,
     opts: &AnalysisOptions,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -301,14 +301,14 @@ fn rewrite_open_records(c: &OptCandidate, trips: Option<OpenRecord>) -> Vec<Open
 /// for each function, made when a rewrite first asks.
 struct TripCounts<'a, 'c> {
     cx: &'c CheckContext<'a>,
-    unit: &'c ModuleUnit<'a>,
+    unit: &'c crate::UnitRun<'c, 'a>,
     tcx: Option<TypeCtx<'c>>,
     origins: ItemOrigins<'c>,
     budgets: FxHashMap<FunctionId, Budget>,
 }
 
 impl<'a, 'c> TripCounts<'a, 'c> {
-    fn new(cx: &'c CheckContext<'a>, unit: &'c ModuleUnit<'a>) -> Self {
+    fn new(cx: &'c CheckContext<'a>, unit: &'c crate::UnitRun<'c, 'a>) -> Self {
         Self {
             cx,
             unit,
@@ -332,9 +332,7 @@ impl<'a, 'c> TripCounts<'a, 'c> {
             return Some(premises::TRIP_COUNT_FIXED.open_at(None, Some(at_most)));
         }
         let (cx, unit) = (self.cx, self.unit);
-        let tcx = self
-            .tcx
-            .get_or_insert_with(|| TypeCtx::new(&unit.input, cx.decls, cx.kb));
+        let tcx = self.tcx.get_or_insert_with(|| unit.type_ctx(cx));
         let ir = unit.input.ir;
         let budget = self.budgets.entry(f).or_insert_with(|| {
             Budget::of_function(
@@ -692,11 +690,15 @@ const LIST: &[BuiltinKind] = &[BuiltinKind::List];
 
 /// `OPT112`: `list.index()` / `list.remove()` / `list.count()` run again on every iteration of
 /// a data-sized loop, on a list that outlives the iteration (Advisory lane).
-pub(crate) fn opt112(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn opt112(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     if !cx.enabled("OPT112", unit) {
         return;
     }
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let no_types = FxHashMap::default();
     let constants = cx.fixed_constants(unit);
     let sites = std::cell::OnceCell::new();
@@ -1385,11 +1387,15 @@ struct Join<'l, 'a> {
 /// `OPT113`: a nested-loop equi-join — `for a in A: for b in B: if a.k == b.k:` costs
 /// O(n·m); indexing `B` by the key once costs O(n + m) (Advisory lane). One report per inner
 /// loop, at its first matching comparison.
-pub(crate) fn opt113(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn opt113(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     if !cx.enabled("OPT113", unit) {
         return;
     }
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let no_types = FxHashMap::default();
     let constants = cx.fixed_constants(unit);
     let creators = Creators::new(cx, &tcx, &no_types, unit, &constants);

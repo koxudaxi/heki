@@ -15512,6 +15512,15 @@ impl<'a> TypeCtx<'a> {
         }
     }
 
+    /// This context sharing the types kept in `kept` with the other contexts given it
+    /// ([`Self::keeping_types`] with [`Keeping::Shares`]). Every context given one `kept` reads
+    /// the same module input, project declarations and catalog.
+    ///
+    /// [`Keeping::Shares`]: crate::infer::Keeping::Shares
+    pub fn sharing_types(self, kept: &'a crate::infer::KeptTypes) -> Self {
+        self.keeping_types(kept, crate::infer::Keeping::Shares)
+    }
+
     /// The types kept for this context, when nothing set on it since changes what it infers.
     pub(crate) fn kept_types(
         &self,

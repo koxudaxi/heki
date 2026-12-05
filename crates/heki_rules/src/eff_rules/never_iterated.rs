@@ -30,7 +30,7 @@ use heki_ir::{Inst, InstKind, Terminator, UnaryOpKind, VarId};
 
 const CODE: &str = "EFF116";
 
-pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled(CODE, unit) {
         return;
     }
@@ -57,8 +57,8 @@ struct UnusedCall<'f> {
 
 /// The calls of the generator functions in the functions of `unit` whose generator nothing
 /// iterates.
-fn calls(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+fn calls(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
+    let tcx = unit.type_ctx(cx);
     for f in &unit.input.ir.functions {
         let shape = FnShape::new(f);
         let unused = unused_calls(&shape);

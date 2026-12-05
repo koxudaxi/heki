@@ -40,12 +40,16 @@ pub(crate) fn data104(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Ve
 /// (`x = np.concatenate((x - d, [a]))` combines a new array). One-shot concatenations inside a
 /// loop, also on a branch that leaves the variable unchanged otherwise, are not updates and are
 /// never reported, and neither is a loop whose trip count the code fixes (`Sizes::data_sized`).
-pub(crate) fn data101(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn data101(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     if !cx.enabled("DATA101", unit) {
         return;
     }
     let sites = cx.sites_by_span(unit);
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let no_types = FxHashMap::default();
     let constants = cx.fixed_constants(unit);
     let creators = Creators::new(cx, &tcx, &no_types, unit, &constants);
