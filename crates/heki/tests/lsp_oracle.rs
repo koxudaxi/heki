@@ -10911,9 +10911,10 @@ fn steps_property_getters() -> Vec<Step> {
         .present(&[("pkg/shapes.py", "MUT101")]),
         Step::new(
             "another module hands the class to a function storing `__setattr__` through its parameter",
-            vec![save(
+            vec![Action::Create(
                 "pkg/shape_hooks.py",
-                "from pkg.shapes import Box\n\n\ndef hook(target):\n    target.__setattr__ = object.__setattr__\n\n\nhook(Box)\n",
+                "from pkg.shapes import Box\n\n\ndef hook(target):\n    target.__setattr__ = object.__setattr__\n\n\nhook(Box)\n"
+                    .to_owned(),
             )],
         )
         .absent(&[("pkg/shapes.py", "MUT101")]),
