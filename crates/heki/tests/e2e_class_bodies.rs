@@ -343,6 +343,98 @@ allowed-writers = ["pkg.store:*"]
     );
 }
 
+/// A class body reads a name it binds later, or one after its `del`, from the module's globals,
+/// never from an enclosing function's variable of the same name: an effect boundary's read entry
+/// of the module's own global names the read, at module level and in a function whose parameter
+/// has the same name.
+#[test]
+fn a_class_body_read_before_its_own_binding_reads_the_module_global() {
+    let p = Project::new("class_bodies_later_global_reads");
+    p.write("src/pkg/__init__.py", "")
+        .write(
+            "src/pkg/before.py",
+            "SECRET = \"x\"\n\n\nclass Before:\n    a = SECRET\n    SECRET = 42\n",
+        )
+        .write(
+            "src/pkg/inner.py",
+            "SECRET = \"x\"\n\n\ndef make(SECRET):\n    class Inner:\n        a = SECRET\n        SECRET = 42\n\n    return Inner\n",
+        )
+        .write(
+            "src/pkg/deleted.py",
+            "SECRET = \"x\"\n\n\nclass Deleted:\n    SECRET = 1\n    del SECRET\n    a = SECRET\n",
+        )
+        .write(
+            "heki.toml",
+            r#"[[effect-boundaries]]
+name = "gate"
+scopes = ["pkg.before:<module>", "pkg.inner:make", "pkg.deleted:<module>"]
+read-universe = ["pkg.*:SECRET"]
+"#,
+        );
+    assert_eq!(
+        found(&p),
+        vec![
+            d("src/pkg/before.py", 5, 9, "EFF201", "<module>"),
+            d("src/pkg/deleted.py", 6, 9, "EFF201", "<module>"),
+            d("src/pkg/inner.py", 6, 13, "EFF201", "make"),
+        ]
+    );
+}
+
+/// The object a class body reads from the module's globals before its own binding of the name,
+/// or after its `del`, is the global's: changing it in place changes the module global, never
+/// the enclosing function's parameter of the same name.
+#[test]
+fn a_class_body_change_of_a_name_it_binds_later_changes_the_module_global() {
+    let p = Project::new("class_bodies_later_global_changes");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/registry.py",
+            r#"REGISTRY = []
+
+
+class Before:
+    REGISTRY.append(1)
+    REGISTRY = []
+
+
+def make(REGISTRY):
+    class Inner:
+        REGISTRY.append(1)
+        REGISTRY = []
+
+    return Inner
+
+
+def deleted():
+    class Deleted:
+        REGISTRY = []
+        del REGISTRY
+        REGISTRY.append(1)
+
+    return Deleted
+"#,
+        );
+    let changed = |symbol: &str| -> Vec<(String, u64)> {
+        let (code, stdout, stderr) = p.heki(&["inspect", symbol, "--output-format", "json"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let inspected: Value = serde_json::from_str(&stdout).unwrap();
+        (inspected["changes"]["globals"].as_array().unwrap().iter())
+            .map(|g| {
+                let name = g["name"].as_str().unwrap().to_owned();
+                (name, g["at"]["line"].as_u64().unwrap())
+            })
+            .collect()
+    };
+    assert_eq!(changed("pkg/registry.py:5"), [("REGISTRY".to_owned(), 5)]);
+    assert_eq!(changed("pkg.registry.make"), [("REGISTRY".to_owned(), 11)]);
+    assert_eq!(
+        changed("pkg.registry.deleted"),
+        [("REGISTRY".to_owned(), 21)]
+    );
+}
+
 /// `(line, rule)` of each report of `rules` on `app.py` holding `source`.
 fn rules_on(name: &str, rules: &str, source: &str) -> Vec<(u64, String)> {
     let p = Project::new(name);

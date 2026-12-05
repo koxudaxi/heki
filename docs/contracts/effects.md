@@ -105,7 +105,9 @@ GATES = (
   through the module object, and an import of the name with each load of what it binds. A load
   of the name in a function or lambda of the module binding it reads it too, which
   `read-owners` does not count: the boundary keeps its scope from the module's state wherever
-  the scope is. A name loaded only to be called there (`run_pass(name)`) is a call, and a local
+  the scope is. So does a class body's load of a name the body binds later, or after its `del`:
+  Python looks it up in the module's globals, never in an enclosing function's variable of the
+  same name. A name loaded only to be called there (`run_pass(name)`) is a call, and a local
   of the same name is no read.
 - A report names the entry as configured, or for a glob the name read
   (`gate:reads:pkg.tables.REGISTRY` for `pkg.tables:*`).
