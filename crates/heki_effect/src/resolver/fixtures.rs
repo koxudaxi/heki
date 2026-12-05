@@ -9,7 +9,7 @@ use crate::types::{Elem, Ty};
 use heki_ast::Span;
 use heki_ir::walk::{Budget, FnShape};
 use heki_ir::{
-    BuiltinKind, ConstLiteral, FunctionKind, GlobalStores, InstKind, IrFunction, VarId,
+    BuiltinKind, Change, ConstLiteral, FunctionKind, GlobalStores, InstKind, IrFunction, VarId,
     grown_by_functions,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -637,7 +637,14 @@ fn plugins_of(
     let grown = || {
         let names = FxHashSet::from_iter([PLUGINS]);
         !only_stored(body, &lists)
-            || !grown_by_functions(&ir.functions, ir.module_fn, &ir.constants, &names).is_empty()
+            || !grown_by_functions(
+                &ir.functions,
+                ir.module_fn,
+                &ir.constants,
+                &names,
+                Change::Growth,
+            )
+            .is_empty()
     };
     if !stores.exactly(PLUGINS, count) || (!lists.is_empty() && grown()) {
         return Some(Plugins::Unknown);

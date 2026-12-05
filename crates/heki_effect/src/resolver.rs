@@ -36,6 +36,7 @@ use heki_kb::{
     FieldItems, LiteralValue,
 };
 use heki_semantic::{ClassInfo, ModuleImport, ScopeKind, SemanticModel, StarImport, mangling};
+pub use literal_rows::{Cell, LiteralRow, RowFields, RowValue};
 use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,7 @@ mod forwarded;
 mod getattr_exports;
 mod handed;
 mod init_containers;
+mod literal_rows;
 mod package_paths;
 mod returns;
 mod sentinels;
@@ -1972,6 +1974,12 @@ pub struct ModuleDecls {
     /// `STRICT = False`), as [`Self::str_constants`] holds the strings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub literal_constants: BTreeMap<String, LiteralConstant>,
+    /// The rows of the module-level names bound once to a tuple, list, or dict display that
+    /// nothing in the module grows (`FACTS = (Fact("pkg.Model", "_cache"), ...)`), as the
+    /// display writes them: the tables a configuration's `[sources]` reads
+    /// ([`ProjectDecls::literal_rows`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub literal_rows: BTreeMap<String, Box<[LiteralRow]>>,
     /// Module-level names the module body binds once, outside a loop, to a value that names a
     /// file ([`names_a_file`]: `DB_PATH = Path(__file__).parent / "app.db"`), with the
     /// conditions of a type variable: neither `exec` / `globals()` nor a star import may rebind
@@ -5934,6 +5942,15 @@ impl ProjectDecls {
         self.tuple_texts(self.constant_value(fqn, asker)?, asker)
     }
 
+    /// The rows of the table `fqn` (`pkg.facts.FACTS`, [`ModuleDecls::literal_rows`]), through
+    /// re-exports, unless another module binds the name again.
+    pub fn literal_rows(&self, fqn: &str, asker: Asker) -> Option<&[LiteralRow]> {
+        let fqn = self.canonical_value(fqn)?;
+        let (m, rest) = self.split_module(&fqn)?;
+        let rows = m.literal_rows.get(rest)?;
+        (!self.constant_rebound(&fqn, true, asker)).then_some(&**rows)
+    }
+
     /// The texts of the items of `value` when it is a tuple of string constants.
     fn tuple_texts<'s>(&'s self, value: &'s StrValue, asker: Asker) -> Option<Vec<&'s str>> {
         let StrValue::Tuple(items) = value else {
@@ -9636,10 +9653,7 @@ impl ProjectDecls {
         let callee = self.canonical(callee);
         if self.class(&callee).is_some() {
             if let Some(fields) = self.constructor_fields(&callee) {
-                let field = match slot {
-                    ArgSlot::Position(i) => fields.iter().filter(|f| !f.kw_only).nth(i)?,
-                    ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k)?,
-                };
+                let field = bound_field(&fields, slot)?;
                 let classes = self.field_lambda_classes(&callee, &field.name);
                 return Some((field.name.to_string(), classes));
             }
@@ -9654,6 +9668,17 @@ impl ProjectDecls {
         let name = (!decl.is_method).then(|| decl.parameter(0, slot))??;
         let classes = module.lambda_classes(CallableSite::Parameter, qualname, name);
         Some((name.to_owned(), classes))
+    }
+
+    /// The keyword of the parameter an argument in `slot` of a call of `callee` binds: the
+    /// keyword of the constructor field ([`fields::InitField::keyword`], its alias when it has
+    /// one), or the parameter [`Self::callable_parameter`] names.
+    pub(crate) fn parameter_keyword(&self, callee: &str, slot: ArgSlot<'_>) -> Option<String> {
+        let class = self.class(&self.canonical(callee));
+        match class.and_then(|_| self.constructor_fields(callee)) {
+            Some(fields) => bound_field(&fields, slot).map(|f| f.keyword().to_owned()),
+            None => self.callable_parameter(callee, slot).map(|(name, _)| name),
+        }
     }
 
     /// The classes the `Callable[[A, B], R]` annotation of the constructor field `field` of
@@ -10763,6 +10788,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     decls.str_constants = str_constants(input, &decls, &stores);
     decls.literal_constants = literal_constants(input, &decls);
+    decls.literal_rows = literal_rows::literal_rows(input, &decls);
     decls.file_constants = file_constants(input, &decls, &stores);
     decls.path_constants = path_constants(input, &decls, &stores);
     decls.object_sentinels = sentinels::object_sentinels(input, &decls);
@@ -14536,6 +14562,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     path_changes: None,
     str_constants: BTreeMap::new(),
     literal_constants: BTreeMap::new(),
+    literal_rows: BTreeMap::new(),
     file_constants: BTreeSet::new(),
     path_constants: BTreeMap::new(),
     object_sentinels: BTreeSet::new(),
@@ -16362,4 +16389,17 @@ pub(crate) enum FieldHeld<'t> {
     Joined(Ty),
     /// More objects than a call through the attribute is resolved to.
     TooMany,
+}
+
+/// The constructor field of `fields` an argument in `slot` binds: the positional fields in
+/// order, a keyword by the field's keyword.
+fn bound_field<'f>(
+    fields: &'f [std::borrow::Cow<'_, fields::InitField>],
+    slot: ArgSlot<'_>,
+) -> Option<&'f fields::InitField> {
+    let field = match slot {
+        ArgSlot::Position(i) => fields.iter().filter(|f| !f.kw_only).nth(i)?,
+        ArgSlot::Keyword(k) => fields.iter().find(|f| f.keyword() == k)?,
+    };
+    Some(&**field)
 }

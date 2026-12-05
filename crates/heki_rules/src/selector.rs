@@ -6,14 +6,16 @@
 
 use crate::mut_rules::{
     ContractTarget, FunctionMatcher, MemberPattern, Overrides, Subclasses, class_set,
-    parse_targets, with_subclasses,
+    parse_targets, with_subclasses, written_name,
 };
 use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
 use heki_effect::resolver::ClassDecl;
+use heki_effect::resolver::{RowFields, RowValue};
 use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
-use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable};
+use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable, SourceTable};
 use heki_semantic::mangling;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 
 /// An entry of a list of classes, compiled: the patterns and tables it is made of in
 /// post-order, each `exclude` entry before the table holding it and the entry itself last, so
@@ -418,6 +420,231 @@ pub(crate) fn attribute_target(
         key,
         exclude,
     ))
+}
+
+/// The rows of the source a selector table reads (`{ source = "NAME", ... }`), as
+/// [`ProjectDecls::source_rows`] reads them.
+pub(crate) struct ReadSource<'c> {
+    pub(crate) source: &'c SourceTable,
+    /// `None` when the source's `table` names no table heki reads.
+    pub(crate) rows: Option<Vec<Option<RowFields>>>,
+}
+
+/// The rows of a source that a selector table keeps ([`ReadSource::kept`]).
+pub(crate) struct KeptRows<'r> {
+    pub(crate) kept: Vec<&'r RowFields>,
+    /// The rows (counted from 1) heki cannot read for the fields the table reads: never
+    /// guessed, so each is a row the table may miss.
+    pub(crate) unreadable: Vec<usize>,
+}
+
+impl ReadSource<'_> {
+    /// The source's table and fields, checked against what `table` (`text`, as written) reads.
+    pub(crate) fn of<'c>(
+        cx: &CheckContext<'c>,
+        table: &AttributeTable,
+        text: &str,
+        context: &'static str,
+    ) -> Result<ReadSource<'c>, RuleConfigError> {
+        let name = table.source.as_deref().expect("a table reading a source");
+        let wrong = |why: String| RuleConfigError::Source {
+            target: text.to_owned(),
+            context,
+            why,
+        };
+        let source = (cx.config.table_sources.get(name))
+            .ok_or_else(|| wrong(format!("no `[sources.{name}]` defines the source `{name}`")))?;
+        if let Some(field) =
+            read_fields(table).find(|field| !source.fields.iter().any(|f| f == field))
+        {
+            return Err(wrong(format!(
+                "the source `{name}` lists no field `{field}` in its `fields`"
+            )));
+        }
+        let rows = (cx.decls).source_rows(
+            &source.table,
+            source.rows.as_deref(),
+            &source.fields,
+            Asker::Production,
+        );
+        Ok(ReadSource { source, rows })
+    }
+
+    fn position(&self, field: &str) -> usize {
+        (self.source.fields.iter().position(|f| f == field)).expect("a field the source lists")
+    }
+
+    /// The rows `table` keeps: those whose fields it reads all hold a value heki reads (a text
+    /// for a member or a key), and whose fields `where` lists hold one of its values (an enum
+    /// member, or any name, by its last part too).
+    pub(crate) fn kept(&self, table: &AttributeTable) -> KeptRows<'_> {
+        let mut out = KeptRows {
+            kept: Vec::new(),
+            unreadable: Vec::new(),
+        };
+        let texts: Vec<usize> = [table.attributes_field(), table.key_field()]
+            .into_iter()
+            .flatten()
+            .map(|f| self.position(f))
+            .collect();
+        let read: Vec<usize> = read_fields(table).map(|f| self.position(f)).collect();
+        let kept_by: Vec<(usize, &Vec<String>)> = (table.where_.iter())
+            .map(|(field, values)| (self.position(field), values))
+            .collect();
+        for (i, row) in self.rows.iter().flatten().enumerate() {
+            let readable = row.as_ref().filter(|values| {
+                read.iter().all(|&k| values[k].is_some())
+                    && texts
+                        .iter()
+                        .all(|&k| matches!(values[k], Some(RowValue::Text(_))))
+            });
+            let Some(values) = readable else {
+                out.unreadable.push(i + 1);
+                continue;
+            };
+            let holds = |(k, listed): &(usize, &Vec<String>)| match values[*k]
+                .as_ref()
+                .expect("a kept row holds the fields read")
+            {
+                RowValue::Text(text) => listed.contains(text),
+                RowValue::Name(fqn) => listed
+                    .iter()
+                    .any(|v| v == fqn || fqn.rsplit_once('.').is_some_and(|(_, last)| last == v)),
+            };
+            if kept_by.iter().all(holds) {
+                out.kept.push(values);
+            }
+        }
+        out
+    }
+}
+
+/// The fields of its source's rows a selector table reads: in `where`, `classes`,
+/// `attributes`, and `key`.
+fn read_fields(table: &AttributeTable) -> impl Iterator<Item = &str> {
+    let named = [
+        table.classes_field(),
+        table.attributes_field(),
+        table.key_field(),
+    ];
+    (table.where_.keys().map(String::as_str)).chain(named.into_iter().flatten())
+}
+
+/// The targets a selector table reading a source names (`text`, as written): for each row its
+/// `where` keeps, the member its `attributes` names (the row's field, a glob, or a string
+/// constant) of the classes its `classes` names (the row's field, with their subclasses as a
+/// `Class.attr` target takes them, or a class entry), with the key its `key` names; rows naming
+/// the same member and key make one target of all their classes. A row heki cannot read is
+/// left out, never guessed ([`ReadSource::kept`]), and a table keeping no row selects nothing.
+pub(crate) fn source_targets(
+    cx: &CheckContext<'_>,
+    all: &[ContractClass],
+    (text, table): (&str, &AttributeTable),
+    (section, context): (&'static str, &'static str),
+) -> Result<Vec<ContractTarget>, RuleConfigError> {
+    let read = ReadSource::of(cx, table, text, context)?;
+    let exclude = parse_targets(cx, all, &table.exclude, section, context)?;
+    let nothing =
+        || ContractTarget::selecting_nothing(text.to_owned(), table.keyed(), exclude.clone());
+    let fixed_member = match (table.attributes_glob(), table.attributes_constant()) {
+        (Some(glob), _) => Some((glob.to_owned(), false)),
+        (None, Some(constant)) => match constant_text(cx.decls, constant) {
+            Some(name) => Some((name.to_owned(), true)),
+            None => return Ok(vec![nothing()]),
+        },
+        (None, None) => None,
+    };
+    let fixed_key = match (table.key_text(), table.key_constant()) {
+        (None, Some(constant)) => match constant_text(cx.decls, constant) {
+            Some(key) => Some(key.to_owned()),
+            None => return Ok(vec![nothing()]),
+        },
+        (key, _) => key.map(str::to_owned),
+    };
+    let fixed_classes = match &table.classes {
+        Some(entry) => {
+            Some(ClassSelector::new(entry, context)?.select(cx, all, Subclasses::Covered))
+        }
+        None => None,
+    };
+    let by_fqn: FxHashMap<&str, &ContractClass> = all.iter().map(|c| (c.fqn.as_str(), c)).collect();
+    // The class family each value names, found once per value: a table names a few classes,
+    // each in many rows.
+    let mut families: FxHashMap<String, FxHashSet<String>> = FxHashMap::default();
+    let mut family = |value: &'_ RowValue| -> FxHashSet<String> {
+        let (RowValue::Text(name) | RowValue::Name(name)) = value;
+        if let Some(known) = families.get(name.as_str()) {
+            return known.clone();
+        }
+        let named = match by_fqn.contains_key(name.as_str()) {
+            true => with_subclasses(cx, [name.as_str()], Subclasses::Covered),
+            false => (DottedPattern::new(name, context).ok())
+                .map(|p| class_set(cx, &p, all, Subclasses::Covered))
+                .unwrap_or_default(),
+        };
+        families.insert(name.clone(), named.clone());
+        named
+    };
+    // A kept row holds a text in each field naming a member or a key ([`ReadSource::kept`]).
+    let text_of = |values: &RowFields, field: Option<&str>| -> Option<String> {
+        let value = values[read.position(field?)].as_ref();
+        debug_assert!(matches!(value, Some(RowValue::Text(_))));
+        let (RowValue::Text(text) | RowValue::Name(text)) =
+            value.expect("a kept row holds the fields read");
+        Some(text.clone())
+    };
+    let mut groups: BTreeMap<(String, bool, Option<String>), FxHashSet<String>> = BTreeMap::new();
+    let rows = read.kept(table);
+    for values in &rows.kept {
+        let classes = match (&fixed_classes, table.classes_field()) {
+            (Some(classes), _) => classes.clone(),
+            (None, field) => {
+                let k = read.position(field.expect("a table names its classes"));
+                family(
+                    values[k]
+                        .as_ref()
+                        .expect("a kept row holds the fields read"),
+                )
+            }
+        };
+        let member = match &fixed_member {
+            Some(member) => member.clone(),
+            None => {
+                let name = text_of(values, table.attributes_field());
+                (name.expect("a kept row holds the fields read"), true)
+            }
+        };
+        let key = fixed_key
+            .clone()
+            .or_else(|| text_of(values, table.key_field()));
+        groups
+            .entry((member.0, member.1, key))
+            .or_default()
+            .extend(classes);
+    }
+    let mut out = Vec::with_capacity(groups.len());
+    for ((member, literal, key), classes) in groups {
+        let attr = match literal {
+            true => {
+                let held = classes.iter().filter_map(|fqn| by_fqn.get(fqn.as_str()));
+                MemberPattern::literal_held(
+                    &member,
+                    held.map(|c| written_name(c).to_owned()).collect(),
+                )
+            }
+            false => MemberPattern::held_by(&member, &classes, all, context)?,
+        };
+        out.push(ContractTarget::members(
+            text.to_owned(),
+            (classes, attr),
+            key,
+            exclude.clone(),
+        ));
+    }
+    if out.is_empty() {
+        out.push(nothing());
+    }
+    Ok(out)
 }
 
 /// The text of the string constant `fqn` (`pkg.keys.KEY`, `pkg.model.Model.KEY`), read as the

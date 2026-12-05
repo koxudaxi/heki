@@ -1200,6 +1200,555 @@ unmatched-contract-entries = "warning"
     );
 }
 
+const FACTS: &str = r#"from dataclasses import dataclass
+from typing import dataclass_transform
+
+from pkg.kinds import CACHE, Kind
+from pkg.model import Field, Node
+
+
+@dataclass(frozen=True)
+class Fact:
+    owner: object
+    name: str
+    kind: Kind
+
+
+def make_name() -> str:
+    return "_made"
+
+
+MORE = (Fact(Node, "_more", Kind.FACT),)
+FACTS = (
+    Fact(Field, "_cache", Kind.FACT),
+    Fact(owner=Node, name="_state", kind=Kind.PRESENTATION),
+    Fact("pkg.model.Field", "_other", Kind.OTHER),
+    Fact(Node, make_name(), Kind.FACT),
+    *MORE,
+)
+PAIRS = (("pkg.model.Field", CACHE), (Node, "_state"))
+GLOBBED = (("pkg.model.*", "_cache"),)
+BY_NAME = {"_cache": Field, "_state": Node}
+GROWN = [("pkg.model.Field", "_cache")]
+GROWN.append(("pkg.model.Node", "_state"))
+ARGS = (Field, "_cache", Kind.FACT)
+KW = {"kind": Kind.FACT}
+SPLATS = (Fact(*ARGS), Fact(Field, "_cache", **KW), Fact(Node, "_unused", Kind.FACT))
+EXTRA = {"_other": Field}
+WITH_EXTRA = {"_cache": Field, **EXTRA}
+REPLACED = {"_other": Field, **EXTRA, "_cache": Node, CACHE: Field, "_state": Node}
+LATER = [("pkg.model.Field", "_cache")]
+MEMBER = "_state"
+
+
+def add_later() -> None:
+    LATER.append(("pkg.model.Node", "_state"))
+
+
+if make_name():
+    BRANCHED = [("pkg.model.Field", "_cache")]
+BRANCHED.append(("pkg.model.Node", "_state"))
+CLEARED = [("pkg.model.Field", "_cache")]
+CLEARED.clear()
+POPPED = {"_cache": Field}
+CHAINED = ALIAS = [("pkg.model.Field", "_cache")]
+REMOVED = [("pkg.model.Field", "_cache")]
+
+
+def drop_rows() -> None:
+    del POPPED["_cache"]
+    ALIAS.append(("pkg.model.Node", "_state"))
+    rows = REMOVED
+    rows.remove(("pkg.model.Field", "_cache"))
+
+
+LOST = (("pkg.model.Missing", "_gone"), (Field, "_cache"))
+STRAY = ((Field, "_cache"), (Node, "_nowhere"))
+
+
+def model_field(*, alias: str = "") -> object:
+    return None
+
+
+@dataclass_transform(field_specifiers=(model_field,))
+def row(cls: type) -> type:
+    return cls
+
+
+@row
+class Aliased:
+    holder: object = model_field(alias="owner")
+    name: str = ""
+
+
+class Plain:
+    def __init__(self, owner: object, name: str) -> None:
+        self.owner = owner
+        self.name = name
+
+
+ALIASED = (Aliased(Field, "_cache"), Aliased(owner=Node, name="_state"))
+PLAIN = (Plain(Field, "_cache"), Plain(owner=Node, name="_state"))
+"#;
+
+const SOURCE_POKES: &str = r#"from pkg.model import Field, Node
+
+
+def poke_cache(f: Field) -> None:
+    f._cache = 1
+
+
+def poke_state(n: Node) -> None:
+    n._state = 2
+
+
+def poke_other(f: Field) -> None:
+    f._other = 3
+"#;
+
+/// A project whose table rows live in `pkg.facts` and whose `pkg.pokes` writes the members of
+/// `pkg.model.Field` and `pkg.model.Node` they name, with the configuration `rest` adds.
+fn sources_project(name: &str, rest: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n{rest}"),
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/kinds.py",
+        "import enum\n\n\nclass Kind(enum.Enum):\n    FACT = \"fact\"\n    PRESENTATION = \"presentation\"\n    OTHER = \"other\"\n\n\nCACHE = \"_cache\"\n",
+    )
+    .write("pkg/model.py", "class Field:\n    pass\n\n\nclass Node:\n    pass\n")
+    .write("pkg/facts.py", FACTS)
+    .write("pkg/pokes.py", SOURCE_POKES);
+    p
+}
+
+#[test]
+fn a_write_owners_target_takes_its_members_from_the_rows_of_a_source() {
+    let contract = |table: &str, rows: &str, fields: &str, entry: &str| {
+        format!(
+            "[[tool.heki.write-owners]]\nname = \"facts\"\ntargets = [{entry}]\nallowed-writers = [\"pkg.model:*\"]\n\n[tool.heki.sources.facts]\ntable = \"{table}\"\n{rows}fields = {fields}\n"
+        )
+    };
+    let reads = r#"classes = { field = "owner" }, attributes = { field = "name" }"#;
+    let cases = [
+        // Calls of the row class, by position and by keyword; `where` keeps the rows of two
+        // enum members, named as the members are.
+        (
+            "calls",
+            contract(
+                "pkg.facts.FACTS",
+                "rows = \"pkg.facts.Fact\"\n",
+                r#"["owner", "name", "kind"]"#,
+                &format!(
+                    r#"{{ source = "facts", where = {{ kind = ["FACT", "PRESENTATION"] }}, {reads} }}"#
+                ),
+            ),
+        ),
+        // Tuple displays, by position, a class named by its text or by the class itself, a
+        // member by a string constant of another module.
+        (
+            "tuples",
+            contract(
+                "pkg.facts.PAIRS",
+                "",
+                r#"["owner", "name"]"#,
+                &format!(r#"{{ source = "facts", {reads} }}"#),
+            ),
+        ),
+        // A field with an alias is named by its alias, by position as by keyword.
+        (
+            "aliased",
+            contract(
+                "pkg.facts.ALIASED",
+                "rows = \"pkg.facts.Aliased\"\n",
+                r#"["owner", "name"]"#,
+                &format!(r#"{{ source = "facts", {reads} }}"#),
+            ),
+        ),
+        // A class with its own `__init__`: its parameters.
+        (
+            "plain",
+            contract(
+                "pkg.facts.PLAIN",
+                "rows = \"pkg.facts.Plain\"\n",
+                r#"["owner", "name"]"#,
+                &format!(r#"{{ source = "facts", {reads} }}"#),
+            ),
+        ),
+        // The items of a dict display: the key, then the value.
+        (
+            "dict",
+            contract(
+                "pkg.facts.BY_NAME",
+                "",
+                r#"["name", "owner"]"#,
+                &format!(r#"{{ source = "facts", {reads} }}"#),
+            ),
+        ),
+        // An item a later item of the same key replaces (`"_cache"` and `CACHE`) is no row, and
+        // one before an unpacked mapping may be replaced by it, so `Field._other` is not read.
+        (
+            "replaced",
+            contract(
+                "pkg.facts.REPLACED",
+                "",
+                r#"["name", "owner"]"#,
+                &format!(r#"{{ source = "facts", {reads} }}"#),
+            ),
+        ),
+    ];
+    for (name, rest) in cases {
+        let p = sources_project(&format!("selectors_source_{name}"), &rest);
+        assert_eq!(
+            reports_lines(&p, "MUT201"),
+            [
+                ("pkg/pokes.py".to_owned(), 5),
+                ("pkg/pokes.py".to_owned(), 9),
+            ],
+            "{name}"
+        );
+    }
+    // Without `where` the row of `Kind.OTHER` names `Field._other` too, and a class entry
+    // holds every row's member.
+    let p = sources_project(
+        "selectors_source_every_row",
+        &contract(
+            "pkg.facts.FACTS",
+            "rows = \"pkg.facts.Fact\"\n",
+            r#"["owner", "name", "kind"]"#,
+            r#"{ source = "facts", classes = "pkg.model.Field", attributes = { field = "name" } }"#,
+        ),
+    );
+    assert_eq!(
+        reports_lines(&p, "MUT201"),
+        [
+            ("pkg/pokes.py".to_owned(), 5),
+            ("pkg/pokes.py".to_owned(), 13),
+        ]
+    );
+    // A row's class field naming classes by a pattern names the member of each class it matches.
+    let p = sources_project(
+        "selectors_source_pattern",
+        &contract(
+            "pkg.facts.GLOBBED",
+            "",
+            r#"["owner", "name"]"#,
+            &format!(r#"{{ source = "facts", {reads} }}"#),
+        ),
+    );
+    assert_eq!(
+        reports_lines(&p, "MUT201"),
+        [("pkg/pokes.py".to_owned(), 5)]
+    );
+}
+
+#[test]
+fn a_keyed_source_target_takes_its_keys_from_a_field_or_a_constant() {
+    let contract = |key: &str| {
+        format!(
+            "[[tool.heki.write-owners]]\nname = \"slots\"\ntargets = [{{ source = \"slots\", classes = {{ field = \"owner\" }}, attributes = \"extras\", key = {key} }}]\nallowed-writers = [\"pkg.model:*\"]\n\n[tool.heki.sources.slots]\ntable = \"pkg.slots.SLOTS\"\nfields = [\"key\", \"owner\"]\n"
+        )
+    };
+    // The key of each row, or the one key a constant names for every row's member.
+    let cases = [
+        ("field", r#"{ field = "key" }"#, vec![5, 9]),
+        ("constant", r#"{ attr = "pkg.slots.INIT" }"#, vec![5]),
+        // A key constant heki cannot read selects nothing.
+        ("missing", r#"{ attr = "pkg.slots.NOWHERE" }"#, vec![]),
+    ];
+    for (name, key, lines) in cases {
+        let p = sources_project(&format!("selectors_source_key_{name}"), &contract(key));
+        p.write(
+            "pkg/model.py",
+            "class Field:\n    pass\n\n\nclass Node:\n    def __init__(self) -> None:\n        self.extras: dict[str, int] = {}\n",
+        )
+        .write(
+            "pkg/slots.py",
+            "from pkg.model import Node\n\nINIT = \"init\"\nSLOTS = ((\"init\", Node), (\"later\", Node))\n",
+        )
+        .write(
+            "pkg/keyed.py",
+            "from pkg.model import Node\n\n\ndef poke_init(n: Node) -> None:\n    n.extras[\"init\"] = 1\n\n\ndef poke_later(n: Node) -> None:\n    n.extras[\"later\"] = 2\n\n\ndef poke_free(n: Node) -> None:\n    n.extras[\"free\"] = 3\n",
+        );
+        let expected: Vec<(String, u64)> = (lines.into_iter())
+            .map(|l| ("pkg/keyed.py".to_owned(), l))
+            .collect();
+        assert_eq!(reports_lines(&p, "MUT201"), expected, "{name}");
+    }
+}
+
+#[test]
+fn an_outside_target_after_a_source_keeps_its_own_key() {
+    // `pkg.facts.PAIRS` gives two targets: the entry after them keeps its own key.
+    let p = sources_project(
+        "selectors_source_then_outside",
+        r#"
+[[tool.heki.write-owners]]
+name = "facts"
+targets = [{ source = "facts", classes = { field = "owner" }, attributes = { field = "name" } }, 'os.environ["A"]']
+allowed-writers = ["pkg.model:*"]
+
+[tool.heki.sources.facts]
+table = "pkg.facts.PAIRS"
+fields = ["owner", "name"]
+"#,
+    );
+    p.write(
+        "pkg/env.py",
+        "import os\n\n\ndef set_a() -> None:\n    os.environ[\"A\"] = \"1\"\n\n\ndef set_b() -> None:\n    os.environ[\"B\"] = \"2\"\n",
+    );
+    assert_eq!(
+        reports_lines(&p, "MUT201"),
+        [
+            ("pkg/env.py".to_owned(), 5),
+            ("pkg/pokes.py".to_owned(), 5),
+            ("pkg/pokes.py".to_owned(), 9),
+        ]
+    );
+}
+
+#[test]
+fn rows_heki_cannot_read_and_a_where_keeping_none_are_named_unmatched() {
+    let p = sources_project(
+        "selectors_source_unmatched",
+        r#"
+[[tool.heki.write-owners]]
+name = "facts"
+targets = [
+  { source = "facts", where = { kind = ["FACT"] }, classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "facts", where = { kind = ["NONE"] }, classes = { field = "owner" }, attributes = "_*" },
+  { source = "grown", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "splats", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "with-extra", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "later", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "facts", where = { kind = ["PRESENTATION"] }, classes = { field = "owner" }, attributes = { attr = "pkg.facts.MEMBER" } },
+  { source = "facts", classes = { field = "owner" }, attributes = { attr = "pkg.facts.NO_MEMBER" } },
+  { source = "branched", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "cleared", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "popped", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "chained", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "removed", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "pairs", classes = "pkg.model.Missing", attributes = { field = "name" } },
+  { source = "lost", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "stray", classes = { field = "owner" }, attributes = { field = "name" } },
+  { source = "pairs", classes = { field = "owner" }, attributes = { field = "name" }, exclude = ["pkg.model.Field._cache"] },
+  { source = "pairs", classes = { field = "owner" }, attributes = { field = "name" }, exclude = ["pkg.model.Field._state"] },
+  { source = "pairs", classes = { field = "owner" }, attributes = { field = "name" }, exclude = ["pkg.model.Field._cache", "pkg.model.Node._state"] },
+]
+allowed-writers = ["pkg.model:*"]
+
+[tool.heki.sources.facts]
+table = "pkg.facts.FACTS"
+rows = "pkg.facts.Fact"
+fields = ["owner", "name", "kind"]
+
+[tool.heki.sources.grown]
+table = "pkg.facts.GROWN"
+fields = ["owner", "name"]
+
+[tool.heki.sources.splats]
+table = "pkg.facts.SPLATS"
+rows = "pkg.facts.Fact"
+fields = ["owner", "name"]
+
+[tool.heki.sources.with-extra]
+table = "pkg.facts.WITH_EXTRA"
+fields = ["name", "owner"]
+
+[tool.heki.sources.later]
+table = "pkg.facts.LATER"
+fields = ["owner", "name"]
+
+[tool.heki.sources.branched]
+table = "pkg.facts.BRANCHED"
+fields = ["owner", "name"]
+
+[tool.heki.sources.cleared]
+table = "pkg.facts.CLEARED"
+fields = ["owner", "name"]
+
+[tool.heki.sources.popped]
+table = "pkg.facts.POPPED"
+fields = ["name", "owner"]
+
+[tool.heki.sources.chained]
+table = "pkg.facts.CHAINED"
+fields = ["owner", "name"]
+
+[tool.heki.sources.removed]
+table = "pkg.facts.REMOVED"
+fields = ["owner", "name"]
+
+[tool.heki.sources.pairs]
+table = "pkg.facts.PAIRS"
+fields = ["owner", "name"]
+
+[tool.heki.sources.lost]
+table = "pkg.facts.LOST"
+fields = ["owner", "name"]
+
+[tool.heki.sources.stray]
+table = "pkg.facts.STRAY"
+fields = ["owner", "name"]
+
+[tool.heki.lint]
+unmatched-contract-entries = "warning"
+"#,
+    );
+    let (_, stdout, stderr) = p.check(&["--select", "MUT201"]);
+    // The readable rows still name `Field._cache` and `Node._state`, the latter through a
+    // member named by a constant.
+    assert_eq!(stdout.matches("MUT201").count(), 2, "{stdout}");
+    let warned: Vec<&str> = (stderr.lines())
+        .filter(|l| l.starts_with("warning: `targets` entry"))
+        .map(|l| l.split_once(") ").unwrap().1)
+        .collect();
+    assert_eq!(
+        warned,
+        [
+            "may select less than its rows name: heki cannot read 2 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 4 and row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
+            "selects nothing: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape; `where` keeps none of the rows of `pkg.facts.FACTS` heki reads",
+            "selects nothing: the source `grown` reads `pkg.facts.GROWN`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            "may select less than its rows name: heki cannot read 2 of the 3 rows of `pkg.facts.SPLATS` for the fields the entry reads (row 1 and row 2), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
+            "selects nothing: heki cannot read 2 of the 2 rows of `pkg.facts.WITH_EXTRA` for the fields the entry reads (row 1 and row 2), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
+            "selects nothing: the source `later` reads `pkg.facts.LATER`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            "may select less than its rows name: heki cannot read 1 of the 5 rows of `pkg.facts.FACTS` for the fields the entry reads (row 5), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
+            "selects nothing: `pkg.facts.NO_MEMBER` is no string constant (its module binds no such name); `pkg.facts.MEMBER` exists",
+            "selects nothing: the source `branched` reads `pkg.facts.BRANCHED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            // A table is one only if nothing changes its rows: an item removed in the body or in a
+            // function, through a local alias, or a row added through another name bound to it.
+            "selects nothing: the source `cleared` reads `pkg.facts.CLEARED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            "selects nothing: the source `popped` reads `pkg.facts.POPPED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            "selects nothing: the source `chained` reads `pkg.facts.CHAINED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            "selects nothing: the source `removed` reads `pkg.facts.REMOVED`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)",
+            // Readable rows still select a class and a member for each member they name, and
+            // each `exclude` entry removes something of one of them (the first `pairs` exclusion
+            // removes all of `Field._cache`, which is no warning).
+            "selects no class for the rows naming `_cache`: `classes = pkg.model.Missing` names none",
+            "selects no class for the rows naming `_gone`: `classes = { field = \"owner\" }` names none",
+            "selects no attribute for the rows naming `_nowhere`: `classes` names 1 class, `attributes = { field = \"name\" }` none of their members",
+            "has an `exclude` entry, `pkg.model.Field._state`, that excludes nothing of this table's selection",
+            "selects nothing after `exclude`",
+        ],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_source_the_reader_cannot_read_is_an_error() {
+    let source = "\n[tool.heki.sources.facts]\ntable = \"pkg.facts.PAIRS\"\nfields = [\"owner\", \"name\"]\n";
+    let reads = r#"classes = { field = "owner" }, attributes = { field = "name" }"#;
+    let cases = [
+        (
+            format!(r#"[{{ source = "gone", {reads} }}]"#),
+            source.to_owned(),
+            "no `[sources.gone]` defines the source `gone`",
+        ),
+        (
+            format!(r#"[{{ source = "facts", where = {{ kind = ["FACT"] }}, {reads} }}]"#),
+            source.to_owned(),
+            "the source `facts` lists no field `kind` in its `fields`",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = { field = "name" } }]"#.to_owned(),
+            source.to_owned(),
+            "`attributes = { field = ... }` reads a row of a source",
+        ),
+        (
+            r#"[{ where = { kind = ["FACT"] }, classes = "pkg.model.Field", attributes = "_x" }]"#.to_owned(),
+            source.to_owned(),
+            "`where` keeps rows of a source",
+        ),
+        (
+            format!(r#"[{{ source = "facts", where = {{ kind = "FACT" }}, {reads} }}]"#),
+            source.to_owned(),
+            "`where` keeps rows by fields",
+        ),
+        (
+            format!(r#"[{{ source = "facts", where = 1, {reads} }}]"#),
+            source.to_owned(),
+            "`where` keeps rows by fields",
+        ),
+        (
+            format!(r#"[{{ source = 1, {reads} }}]"#),
+            source.to_owned(),
+            "`source` names a table of `[sources]`, a string",
+        ),
+        (
+            r#"[{ source = "facts", classes = { field = "owner", more = 1 }, attributes = "_x" }]"#.to_owned(),
+            source.to_owned(),
+            "names one field of the source's `fields`",
+        ),
+        (
+            r#"[{ classes = "pkg.model.Field", attributes = "_x", exclude = [{ source = "facts", classes = "pkg.model.Field", attributes = "_y" }] }]"#.to_owned(),
+            source.to_owned(),
+            "an `exclude` entry takes no `source`",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\ntable = \"PAIRS\"\nfields = [\"owner\"]\n".to_owned(),
+            "`table` names something of a module as `MODULE.NAME`",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\ntable = \"pkg.facts.PAIRS\"\n".to_owned(),
+            "a source lists the fields its rows give with `fields`",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\nfields = [\"owner\"]\n".to_owned(),
+            "a source names its table with `table`",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\ntable = \"pkg.facts.PAIRS\"\nfields = [\"owner\", \"owner\"]\n".to_owned(),
+            "`fields` lists `owner` twice",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\ntable = \"pkg.facts.PAIRS\"\nfields = [1]\n".to_owned(),
+            "`fields` lists the names of fields, strings",
+        ),
+        (
+            format!(r#"[{{ source = "facts", {reads} }}]"#),
+            "\n[tool.heki.sources.facts]\ntable = \"pkg.facts.PAIRS\"\nfields = [\"owner\"]\ncolumns = 1\n".to_owned(),
+            "unknown key `columns` in a source",
+        ),
+    ];
+    for (i, (targets, sources, said)) in cases.iter().enumerate() {
+        let p = sources_project(
+            &format!("selectors_source_error_{i}"),
+            &format!(
+                "\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = {targets}\nallowed-writers = [\"pkg.model:*\"]\n{sources}"
+            ),
+        );
+        let (code, stdout, stderr) = p.check(&[]);
+        assert_eq!(code, 2, "{targets}: {stdout}{stderr}");
+        assert!(stderr.contains(said), "{targets}: {stderr}");
+    }
+    // A source table selecting nothing (its member constant heki cannot read) keeps its
+    // exclusions, so a read-owners contract still rejects a keyed one.
+    let p = sources_project(
+        "selectors_source_error_read",
+        &format!(
+            r#"
+[[tool.heki.read-owners]]
+name = "r"
+targets = [{{ source = "facts", classes = {{ field = "owner" }}, attributes = {{ attr = "pkg.nowhere.KEY" }}, exclude = ['pkg.model.Field._cache["k"]'] }}]
+{source}"#
+        ),
+    );
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(r#"invalid read-owners target `pkg.model.Field._cache["k"]`"#),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn an_attribute_table_the_reader_cannot_read_is_an_error() {
     let cases = [

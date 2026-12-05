@@ -78,6 +78,8 @@ pub(crate) fn tables() -> &'static [Table] {
             ),
             defaults("path-boundaries-defaults", keys_of::<PathBoundaryRule>()),
             table("groups", None),
+            // A source's table is read whole with its own errors (`SourceTable`).
+            table("sources", None),
             table(GROUP_TABLE, keys_of::<GroupTable>()),
             table("imports", keys_of::<ImportsConfig>()),
             table("imports.module-distributions", None),

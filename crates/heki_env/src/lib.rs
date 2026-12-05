@@ -25,7 +25,7 @@ pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{PYTEST_SETTINGS_FILES, TestFiles, pytest_discovery_open};
 pub use selector::{
     AttributeEntry, AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable,
-    GroupEntry,
+    GroupEntry, SourceTable,
 };
 pub use stdlib::is_stdlib_module;
 
@@ -1259,6 +1259,10 @@ pub struct HekiConfig {
     /// Named lists of entries: an entry `@name` of a list of a contract, a defaults table, or
     /// another group stands for the group's entries. The loaders write them out.
     pub groups: BTreeMap<String, GroupSetting>,
+    /// `[sources.NAME]`: tables of the code whose rows the entries of contracts read
+    /// (`{ source = "NAME", ... }`).
+    #[serde(rename = "sources")]
+    pub table_sources: BTreeMap<String, selector::SourceTable>,
     /// What the loaders read besides this file, and where the contract entries come from (not
     /// a `[tool.heki]` key).
     #[serde(skip)]
@@ -1927,6 +1931,7 @@ impl HekiConfig {
     pub const KEYS: &'static [&'static str] = &[
         "target-version",
         "required-version",
+        "sources",
         "exclude",
         "extend-exclude",
         "src",
@@ -2502,6 +2507,7 @@ writes-in-order = { arg = 0, param = "data", sorted-by = "sort_keys" }
             ecosystem: Vec::new(),
             include: Vec::new(),
             groups: BTreeMap::new(),
+            table_sources: BTreeMap::new(),
             sources: ConfigSources::default(),
             requires_python: None,
             project_name: None,

@@ -6,6 +6,7 @@
 
 use serde::de::{Error as _, value::MapAccessDeserializer};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// What the entries of a list select, which says the keys its tables take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +28,9 @@ impl Kind {
 
 /// Every key of a selector table, in the order a table is written out, with the kinds of list
 /// whose tables take it.
-const KEYS: [(&str, &[&str]); 9] = [
+const KEYS: [(&str, &[&str]); 11] = [
+    ("source", &["attribute"]),
+    ("where", &["attribute"]),
     ("classes", &["function", "attribute"]),
     ("modules", &["class", "function", "module"]),
     ("names", &["class", "function"]),
@@ -452,7 +455,7 @@ impl AttributeEntry {
         match self {
             Self::Pattern(text) => text,
             Self::Table(table) => match &table.attributes {
-                Some(NameText::Constant(_)) => "*",
+                Some(NameText::Constant(_) | NameText::Field(_)) => "*",
                 _ => table.attributes_glob().unwrap_or_default(),
             },
         }
@@ -509,17 +512,37 @@ pub struct AttributeTable {
     /// The classes holding the attributes: a class pattern (its subclasses included) or a
     /// table selecting classes.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<HoldingClasses>")]
     pub classes: Option<ClassEntry>,
+    /// `classes = { field = "NAME" }`: the class each row of `source` names in that field,
+    /// written back in that form (the schema describes both forms under `classes`).
+    #[serde(
+        rename = "classes",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "field_name"
+    )]
+    #[schemars(skip)]
+    classes_field: Option<String>,
+    /// The table of `[sources]` whose rows the table reads: for each row `where` keeps, it
+    /// names what its `{ field = "NAME" }` values take from the row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub source: Option<String>,
+    /// The rows of `source` the table reads: those whose value of each field listed is one of
+    /// its values, a string, or an enum member by its name. Unset: every row.
+    #[serde(rename = "where", skip_serializing_if = "BTreeMap::is_empty")]
+    pub where_: BTreeMap<String, Vec<String>>,
     /// A glob of the attribute names (`_cache`, `_[!_]*`): the members so named. Or
     /// `{ attr = "MODULE.NAME" }`: the member named by the text of that string constant of the
-    /// code, matched literally.
+    /// code, matched literally. Or `{ field = "NAME" }`: the member each row of `source` names
+    /// in that field.
     #[serde(skip_serializing_if = "Option::is_none")]
     // `minLength` applies to the text form alone: a validator ignores it on the table form.
     #[schemars(extend("minLength" = 1))]
     attributes: Option<NameText>,
     /// The key of the entry the attribute holds, as `Class.attr["key"]` names it: the table
     /// names that entry only. Or `{ attr = "MODULE.NAME" }`: the key that string constant of
-    /// the code holds.
+    /// the code holds. Or `{ field = "NAME" }`: the key each row of `source` gives in that field.
     #[serde(skip_serializing_if = "Option::is_none")]
     key: Option<NameText>,
     /// Entries of the list (targets or tables) whose attributes the table leaves out. An
@@ -553,6 +576,36 @@ impl AttributeTable {
     pub fn key_constant(&self) -> Option<&str> {
         self.key.as_ref().and_then(NameText::constant)
     }
+
+    /// The field of a row of `source` naming the classes, when `classes` reads one.
+    pub fn classes_field(&self) -> Option<&str> {
+        self.classes_field.as_deref()
+    }
+
+    /// The field of a row of `source` naming the members, when `attributes` reads one.
+    pub fn attributes_field(&self) -> Option<&str> {
+        self.attributes.as_ref().and_then(NameText::field)
+    }
+
+    /// The field of a row of `source` giving the key, when `key` reads one.
+    pub fn key_field(&self) -> Option<&str> {
+        self.key.as_ref().and_then(NameText::field)
+    }
+
+    /// Whether the table names an entry's key, in any form.
+    pub fn keyed(&self) -> bool {
+        self.key.is_some()
+    }
+}
+
+// The schema of `classes` in an attribute table: a class entry, or a field of the rows of the
+// table's `source`. A plain comment, so the schema describes the key by its field's own words.
+#[derive(schemars::JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)]
+enum HoldingClasses {
+    Entry(ClassEntry),
+    Field(FieldName),
 }
 
 // A name or key an attribute table gives: as text, or as the text of a string constant of the
@@ -563,6 +616,22 @@ impl AttributeTable {
 enum NameText {
     Text(String),
     Constant(ConstantName),
+    Field(FieldName),
+}
+
+/// `classes_field` written as the table gives it, `{ field = "NAME" }`.
+fn field_name<S: serde::Serializer>(field: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+    let field = field.clone().map(|field| FieldName { field });
+    field.serialize(s)
+}
+
+/// `{ field = "NAME" }`: the value each row of the table's `source` gives in that field, one of
+/// the source's `fields`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+struct FieldName {
+    #[schemars(length(min = 1))]
+    field: String,
 }
 
 /// `{ attr = "MODULE.NAME" }`: a string constant of the code, by its module and name
@@ -581,14 +650,21 @@ impl NameText {
     fn written(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
-            Self::Constant(_) => None,
+            _ => None,
         }
     }
 
     fn constant(&self) -> Option<&str> {
         match self {
-            Self::Text(_) => None,
             Self::Constant(constant) => Some(&constant.attr),
+            _ => None,
+        }
+    }
+
+    fn field(&self) -> Option<&str> {
+        match self {
+            Self::Field(field) => Some(&field.field),
+            _ => None,
         }
     }
 }
@@ -601,6 +677,9 @@ fn name_text(
     text: impl Fn(&str) -> bool,
     takes: &str,
 ) -> Result<Option<NameText>, String> {
+    if let Some(field) = row_field(table, key)? {
+        return Ok(Some(NameText::Field(FieldName { field })));
+    }
     let wrong = || {
         format!(
             "`{key}` takes {takes}, or `{{ attr = \"MODULE.NAME\" }}` naming a string constant of the code"
@@ -629,13 +708,68 @@ fn name_text(
     }
 }
 
+/// The field `{ field = "NAME" }` at `key` of a table reads from the rows of its `source`, when
+/// it is one.
+fn row_field(table: &toml::Table, key: &str) -> Result<Option<String>, String> {
+    let Some(toml::Value::Table(inner)) = table.get(key) else {
+        return Ok(None);
+    };
+    let Some(field) = inner.get("field") else {
+        return Ok(None);
+    };
+    match (field, inner.len(), table.contains_key("source")) {
+        (toml::Value::String(field), 1, true) if !field.is_empty() => Ok(Some(field.clone())),
+        (_, _, false) => Err(format!(
+            "`{key} = {{ field = ... }}` reads a row of a source; name the source with `source`"
+        )),
+        _ => Err(format!(
+            "`{key} = {{ field = \"NAME\" }}` names one field of the source's `fields`"
+        )),
+    }
+}
+
+/// The `source` of an attribute table, and its `where`: the values kept by field.
+type SourceKeys = (Option<String>, BTreeMap<String, Vec<String>>);
+
+/// The `source` of an attribute table and its `where`, or why they are none.
+fn source_keys(table: &toml::Table) -> Result<SourceKeys, String> {
+    let source = match table.get("source") {
+        None => None,
+        Some(toml::Value::String(name)) if !name.is_empty() => Some(name.clone()),
+        Some(_) => return Err("`source` names a table of `[sources]`, a string".to_owned()),
+    };
+    let wrong = || "`where` keeps rows by fields: `{ FIELD = [\"VALUE\", ...] }`".to_owned();
+    let mut kept = BTreeMap::new();
+    match table.get("where") {
+        None => {}
+        Some(_) if source.is_none() => {
+            return Err("`where` keeps rows of a source; name the source with `source`".to_owned());
+        }
+        Some(toml::Value::Table(fields)) if !fields.is_empty() => {
+            for (field, values) in fields {
+                let values = (values.as_array().filter(|v| !v.is_empty()))
+                    .and_then(|v| v.iter().map(|v| v.as_str().map(str::to_owned)).collect())
+                    .ok_or_else(wrong)?;
+                kept.insert(field.clone(), values);
+            }
+        }
+        Some(_) => return Err(wrong()),
+    }
+    Ok((source, kept))
+}
+
 /// The attribute table `table` writes, or why it is none.
 fn attribute_table(table: &toml::Table) -> Result<AttributeTable, String> {
     check_keys(Kind::Attribute, table)?;
-    let classes = holding_classes(table)?;
+    let (source, where_) = source_keys(table)?;
+    let classes_field = row_field(table, CLASSES)?;
+    let classes = match classes_field {
+        Some(_) => None,
+        None => holding_classes(table)?,
+    };
     let glob = |text: &str| !text.is_empty();
     let attributes = name_text(table, "attributes", glob, "a glob of attribute names")?;
-    if classes.is_none() || attributes.is_none() {
+    if (classes.is_none() && classes_field.is_none()) || attributes.is_none() {
         return Err(
             "an attribute table names the classes with `classes` and their members with `attributes`; give it both"
                 .to_owned(),
@@ -644,6 +778,9 @@ fn attribute_table(table: &toml::Table) -> Result<AttributeTable, String> {
     let key = name_text(table, "key", |_| true, "the key of an entry, a string")?;
     Ok(AttributeTable {
         classes,
+        classes_field,
+        source,
+        where_,
         attributes,
         key,
         exclude: excluded(table, attribute_entry)?,
@@ -655,6 +792,9 @@ fn attribute_table(table: &toml::Table) -> Result<AttributeTable, String> {
 fn attribute_entry(value: &toml::Value) -> Result<AttributeEntry, String> {
     match value {
         toml::Value::String(pattern) => Ok(AttributeEntry::Pattern(pattern.clone())),
+        toml::Value::Table(table) if table.contains_key("source") => Err(format!(
+            "an `{EXCLUDE}` entry takes no `source`; keep the rows it would remove out of the table's `where`"
+        )),
         toml::Value::Table(table) => {
             attribute_table(table).map(|t| AttributeEntry::Table(Box::new(t)))
         }
@@ -840,4 +980,77 @@ classes = { modules = ["@d"] }"#,
         );
         assert_eq!(group_references(&t), ["d", "a", "b", "c"]);
     }
+}
+
+/// `[sources.NAME]`: a table of the code whose rows the entries of contracts read
+/// (`{ source = "NAME", where = { kind = ["FACT"] }, classes = { field = "owner" }, ... }`), as
+/// setuptools' `attr` reads a literal of a module without running it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields, extend("required" = ["table", "fields"]))]
+pub struct SourceTable {
+    /// The table, by module and name (`pkg.facts.FACTS`): a module-level name bound once to a
+    /// tuple, list, or dict display that nothing in its module changes.
+    #[schemars(extend("pattern" = r"^[^.]+(\.[^.]+)+$"))]
+    pub table: String,
+    /// The class whose calls are the rows (`pkg.facts.Fact`), each value read by keyword or by
+    /// the position the class's constructor binds it to. Unset: the rows are tuple displays,
+    /// or the items of a dict display, a key and a value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("pattern" = r"^[^.]+(\.[^.]+)+$"))]
+    pub rows: Option<String>,
+    /// The fields of a row the entries may read: parameters of `rows`, or without it the names
+    /// of a tuple's items, or of a dict item's key and value, in order.
+    #[schemars(length(min = 1), inner(length(min = 1)), extend("uniqueItems" = true))]
+    pub fields: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for SourceTable {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let table = toml::Table::deserialize(deserializer)?;
+        source_table(&table).map_err(D::Error::custom)
+    }
+}
+
+/// Whether `text` names something of a module, `MODULE.NAME`.
+fn dotted(text: &str) -> bool {
+    text.contains('.') && text.split('.').all(|part| !part.is_empty())
+}
+
+/// The source `table` writes, or why it is none.
+fn source_table(table: &toml::Table) -> Result<SourceTable, String> {
+    const TAKEN: &str = "`table`, `rows`, `fields`";
+    if let Some(key) = table
+        .keys()
+        .find(|k| !["table", "rows", "fields"].contains(&k.as_str()))
+    {
+        return Err(format!(
+            "unknown key `{key}` in a source, which takes {TAKEN}"
+        ));
+    }
+    let named = |key: &str| match table.get(key) {
+        None => Ok(None),
+        Some(toml::Value::String(text)) if dotted(text) => Ok(Some(text.clone())),
+        Some(_) => Err(format!(
+            "`{key}` names something of a module as `MODULE.NAME`"
+        )),
+    };
+    let Some(name) = named("table")? else {
+        return Err("a source names its table with `table`".to_owned());
+    };
+    let fields: Vec<String> = match table.get("fields") {
+        Some(toml::Value::Array(items)) if !items.is_empty() => (items.iter())
+            .map(|f| f.as_str().filter(|f| !f.is_empty()).map(str::to_owned))
+            .collect::<Option<_>>()
+            .ok_or("`fields` lists the names of fields, strings")?,
+        _ => return Err("a source lists the fields its rows give with `fields`".to_owned()),
+    };
+    if let Some(twice) = (fields.iter().enumerate()).find(|(i, f)| fields[..*i].contains(f)) {
+        return Err(format!("`fields` lists `{}` twice", twice.1));
+    }
+    Ok(SourceTable {
+        table: name,
+        rows: named("rows")?,
+        fields,
+    })
 }

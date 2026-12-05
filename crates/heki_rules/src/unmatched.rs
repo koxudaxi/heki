@@ -16,12 +16,14 @@
 //! `import-boundaries`) are judged when an entry's first name is a module of the project.
 
 use crate::mut_rules::{
-    Allowance, AllowanceKeys, BOUNDARY_READ_KEYS, FunctionMatcher, Overrides, Subclasses,
-    any_receiver_member, class_set, is_position, items_target, module_name_entry, named_part,
-    names_namespace, parse_targets, project_classes, split_arguments, split_item,
+    Allowance, AllowanceKeys, BOUNDARY_READ_KEYS, ContractTarget, FunctionMatcher, Overrides,
+    Subclasses, any_receiver_member, class_set, is_position, items_target, module_name_entry,
+    named_part, names_namespace, parse_targets, project_classes, split_arguments, split_item,
 };
 use crate::selection::RuleSelection;
-use crate::selector::{FunctionSelector, TableSelector, constant_text, no_constant};
+use crate::selector::{
+    FunctionSelector, KeptRows, ReadSource, TableSelector, constant_text, no_constant,
+};
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
     has_glob_syntax, last_name, split_last_dot,
@@ -1321,6 +1323,43 @@ fn unmatched_classes(
         .collect())
 }
 
+/// Why a selector table reading a source may select less than its rows name: its source's
+/// `table` is no table heki reads, some rows are none heki reads for the fields the table reads
+/// (never guessed), or its `where` keeps no row.
+fn source_unmatched(read: &ReadSource<'_>, table: &AttributeTable) -> Option<String> {
+    let name = table.source.as_deref().unwrap_or_default();
+    let held_by = &read.source.table;
+    let Some(rows) = &read.rows else {
+        return Some(format!(
+            "selects nothing: the source `{name}` reads `{held_by}`, which is no table heki reads (a module-level name bound once to a tuple, list, or dict display that nothing in its module changes)"
+        ));
+    };
+    let KeptRows { kept, unreadable } = read.kept(table);
+    let mut why = Vec::new();
+    if !unreadable.is_empty() {
+        let numbers: Vec<String> = unreadable.iter().map(usize::to_string).collect();
+        why.push(format!(
+            "heki cannot read {} of the {} rows of `{held_by}` for the fields the entry reads ({}), and does not guess them: a value that is no literal or name, an unpacked argument, a dict item a later key or unpacked mapping may replace, or a row of another shape",
+            unreadable.len(),
+            rows.len(),
+            listed(&numbers, |n| format!("row {n}")),
+        ));
+    }
+    if kept.is_empty() && unreadable.len() < rows.len() {
+        why.push(format!(
+            "`where` keeps none of the rows of `{held_by}` heki reads"
+        ));
+    }
+    match (why.is_empty(), kept.is_empty()) {
+        (true, _) => None,
+        (false, true) => Some(format!("selects nothing: {}", why.join("; "))),
+        (false, false) => Some(format!(
+            "may select less than its rows name: {}",
+            why.join("; ")
+        )),
+    }
+}
+
 /// Why a selector table of attributes (`entry`) selects no attribute of the analyzed files:
 /// it names its member or key through a string constant heki cannot read, or its `classes`
 /// entry selects no class, or (for a table there) one of its `exclude` entries
@@ -1343,15 +1382,6 @@ fn unmatched_attributes<'a>(
         };
         vec![(None, missing)]
     };
-    let section = context.split_once('.').map_or(context, |(kind, _)| kind);
-    let targets = parse_targets(
-        cx,
-        &names.classes,
-        std::slice::from_ref(entry),
-        section,
-        context,
-    );
-    let target = (targets?.pop()).expect("one target per entry");
     let constants = [table.attributes_constant(), table.key_constant()];
     for fqn in constants.into_iter().flatten() {
         if constant_text(cx.decls, fqn).is_none() {
@@ -1362,64 +1392,103 @@ fn unmatched_attributes<'a>(
             )));
         }
     }
+    if table.source.is_some() {
+        let read = ReadSource::of(cx, table, entry.text(), context)?;
+        if let Some(why) = source_unmatched(&read, table) {
+            return Ok(found(why));
+        }
+    }
+    let section = context.split_once('.').map_or(context, |(kind, _)| kind);
+    let targets = parse_targets(
+        cx,
+        &names.classes,
+        std::slice::from_ref(entry),
+        section,
+        context,
+    );
+    let targets = targets?;
     if let Some(ClassEntry::Table(classes)) = &table.classes
         && let Some(why) =
             TableSelector::new(classes, context)?.unmatched(cx, &names.classes, Subclasses::Covered)
     {
         return Ok(found(format!("its `classes` table {why}")));
     }
-    if target.classes.is_empty() {
-        let classes = table.classes.as_ref().map_or("", ClassEntry::text);
-        return Ok(found(format!(
-            "selects no class: `classes = {classes}` names none"
-        )));
-    }
-    let mut family: Vec<&String> = target.classes.iter().collect();
-    family.sort();
-    let with_dict_reads = context == "read-owners.targets";
-    let mut selected: Vec<(&String, &str)> = Vec::new();
-    let mut named_at_run_time = false;
-    for class in family {
-        let has = names.names_of(cx, class, with_dict_reads).clone();
-        selected.extend(
-            (has.into_iter())
-                .filter(|n| target.matches_attr(n))
-                .map(|n| (class, n)),
-        );
-        named_at_run_time |= names.has_unnamed(cx, class);
-    }
-    if named_at_run_time && !names.strict {
-        return Ok(Vec::new());
-    }
+    let classes_text = match (&table.classes, table.classes_field()) {
+        (Some(classes), _) => classes.text().to_owned(),
+        (None, field) => format!("{{ field = \"{}\" }}", field.unwrap_or_default()),
+    };
     let attributes = match (table.attributes_glob(), table.attributes_constant()) {
         (Some(glob), _) => format!("`attributes = {glob}`"),
-        (None, constant) => {
-            let fqn = constant.unwrap_or_default();
+        (None, Some(fqn)) => {
             let name = constant_text(cx.decls, fqn).unwrap_or_default();
             format!("`attributes = {fqn}` (`{name}`)")
         }
+        (None, None) => format!(
+            "`attributes = {{ field = \"{}\" }}`",
+            table.attributes_field().unwrap_or_default()
+        ),
     };
-    if selected.is_empty() {
-        let count = target.classes.len();
-        let classes = if count == 1 { "class" } else { "classes" };
-        return Ok(found(format!(
-            "selects no attribute: `classes` names {count} {classes}, {attributes} none of their members"
-        )));
+    let with_dict_reads = context == "read-owners.targets";
+    // A source table gives one target for each member and key its rows name, which must each
+    // select a class and a member; any other table gives one. The writes of the selection, one
+    // for each key a target tells apart, so an `exclude` entry is matched with the key it or the
+    // table names.
+    let mut writes: Vec<(&ContractTarget, &str, &str, Option<&str>)> = Vec::new();
+    let mut named_at_run_time = false;
+    for target in &targets {
+        // The rows a target of a source stands for, by the member and key they name.
+        let rows = (table.source.as_ref()).map_or_else(String::new, |_| {
+            let key = (target.key.as_ref()).map_or_else(String::new, |k| format!("[{k:?}]"));
+            let member = target.attr_text().unwrap_or_default();
+            format!(" for the rows naming `{member}{key}`")
+        });
+        if target.classes.is_empty() {
+            return Ok(found(format!(
+                "selects no class{rows}: `classes = {classes_text}` names none"
+            )));
+        }
+        let mut family: Vec<&String> = target.classes.iter().collect();
+        family.sort();
+        let mut selected: Vec<(&String, &str)> = Vec::new();
+        let mut unnamed = false;
+        for class in family {
+            let has = names.names_of(cx, class, with_dict_reads).clone();
+            selected.extend(
+                (has.into_iter())
+                    .filter(|n| target.matches_attr(n))
+                    .map(|n| (class, n)),
+            );
+            unnamed |= names.has_unnamed(cx, class);
+        }
+        if unnamed && !names.strict {
+            named_at_run_time = true;
+            continue;
+        }
+        if selected.is_empty() {
+            let count = target.classes.len();
+            let classes = if count == 1 { "class" } else { "classes" };
+            return Ok(found(format!(
+                "selects no attribute{rows}: `classes` names {count} {classes}, {attributes} none of their members"
+            )));
+        }
+        let keys = target.keys_told_apart();
+        for &(c, n) in &selected {
+            writes.extend(keys.iter().map(|&k| (target, c.as_str(), n, k)));
+        }
     }
-    // The writes of the selection, one for each key the table tells apart, so an `exclude` entry
-    // is matched with the key it or the table names.
-    let keys = target.keys_told_apart();
-    let writes =
-        || (selected.iter()).flat_map(|&(c, n)| keys.iter().map(move |&k| (c.as_str(), n, k)));
-    for (e, written) in target.exclude.iter().zip(&table.exclude) {
-        if !writes().any(|(c, n, k)| e.matches_entry(c, n, k)) {
+    if named_at_run_time {
+        return Ok(Vec::new());
+    }
+    // Each target holds the table's `exclude` entries, in order.
+    for (j, written) in table.exclude.iter().enumerate() {
+        if !(writes.iter()).any(|&(t, c, n, k)| t.exclude[j].matches_entry(c, n, k)) {
             return Ok(found(format!(
                 "has an `exclude` entry, `{}`, that excludes nothing of this table's selection",
                 written.text()
             )));
         }
     }
-    if writes().all(|(c, n, k)| !target.matches_entry(c, n, k)) {
+    if (writes.iter()).all(|&(t, c, n, k)| !t.matches_entry(c, n, k)) {
         return Ok(found("selects nothing after `exclude`".to_owned()));
     }
     Ok(Vec::new())
