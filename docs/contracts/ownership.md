@@ -411,7 +411,9 @@ The call side of `write-owners`.
 | `include-overrides` | `false` | As in `write-owners`, for `allowed-callers`, `forbidden-callers`, and the `exempt-methods` patterns (the `targets` cover the overrides of a `Class.method` target always). |
 
 A `targets` entry may also be a selector table, as `allowed-callers` takes it. Each function the
-table selects is a target, as its dotted name would be, so a method keeps its overrides. A table
+table selects is a target by itself, named by its dotted name in reports and baselines. A method
+does not bring the overrides the table leaves out (by `exclude` or `modules`), and a call through
+a base class is a call of the targets only when each method it may run is selected. A table
 reading a `[sources]` table names the methods its rows name:
 
 ```toml

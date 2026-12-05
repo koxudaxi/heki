@@ -253,7 +253,8 @@ such an object may be of, so `exclude` cannot apply to it. A report and a baseli
 An unknown key, a key an attribute table does not take, a table without `classes` or
 `attributes`, and a bad value are configuration errors at the line of the table.
 [`unmatched-contract-entries`](governance.md#entries-that-match-nothing) names a table that
-selects no attribute. The targets of `call-owners` and `invalidation` take no table yet.
+selects no attribute. The targets of `invalidation` take no table yet, and those of `call-owners` take
+[a function table](ownership.md#call-owners).
 
 ### Keys named through a constant
 

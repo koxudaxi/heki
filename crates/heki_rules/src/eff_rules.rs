@@ -3,11 +3,11 @@
 
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::mut_rules::{
-    CallTargets, ContractTarget, FunctionMatcher, FunctionMatchers, GlobFamilies, Overrides,
-    References, SiteId, Subclasses, allows_fresh, call_verb, contract_places, counts_references,
-    decorated_for, group_texts, helper_changes_field, initializes_itself, module_name_entry,
-    parse_call_targets, parse_read_targets, parse_targets, project_classes, reports_import_probes,
-    reports_unresolved, site_callee, split_item, write_hits,
+    CallTargetText, CallTargets, ContractTarget, FunctionMatcher, FunctionMatchers, GlobFamilies,
+    Overrides, References, SiteId, Subclasses, allows_fresh, call_verb, contract_places,
+    counts_references, decorated_for, group_texts, helper_changes_field, initializes_itself,
+    module_name_entry, parse_call_targets, parse_read_targets, parse_targets, project_classes,
+    reports_import_probes, reports_unresolved, site_callee, split_item, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, OpenCause};
@@ -1962,10 +1962,13 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let read_targets_of = read_targets(&b.read_targets, "effect-boundaries.read-targets")?;
         let read_universe = read_targets(&b.read_universe, "effect-boundaries.read-universe")?;
         let allow_reads = read_targets(&b.allow_reads, "effect-boundaries.allow-reads")?;
+        let call_texts: Vec<CallTargetText> = (b.call_targets.iter())
+            .map(|t| CallTargetText::pattern(t))
+            .collect();
         let call_targets = parse_call_targets(
             cx,
             &all_classes,
-            &b.call_targets,
+            &call_texts,
             "effect-boundaries.call-targets",
             Subclasses::Covered,
         )?;

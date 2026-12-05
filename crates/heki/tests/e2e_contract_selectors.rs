@@ -2098,6 +2098,70 @@ fn a_call_owners_target_takes_the_methods_a_source_names() {
     );
 }
 
+/// A `call-owners` target table names the functions it selects and nothing else: a method it
+/// selects does not bring the overrides its exclusions or module restriction leave out. A call
+/// through a base class is a call of the targets when each method it may run is selected. A
+/// call by the method's name on an object of unknown class is reported with
+/// `unresolved = "report"`, and the contract roles of `heki inspect` agree with the reports.
+#[test]
+fn a_call_owners_target_table_names_only_what_it_selects() {
+    let check = |name: &str, target: &str| {
+        let p = sources_project(
+            name,
+            &format!(
+                "\n[[tool.heki.call-owners]]\nname = \"calls\"\ntargets = [{target}]\nallowed-callers = [\"pkg.base:*\"]\nunresolved = \"report\"\n"
+            ),
+        );
+        p.write(
+            "pkg/base.py",
+            "class Base:\n    def __init__(self) -> None:\n        pass\n\n    def reset(self) -> None:\n        pass\n\n\nclass Child(Base):\n    def reset(self) -> None:\n        pass\n",
+        )
+        .write(
+            "pkg/other.py",
+            "from pkg.base import Base\n\n\nclass Far(Base):\n    def reset(self) -> None:\n        pass\n",
+        )
+        .write(
+            "pkg/use.py",
+            "from pkg.base import Base, Child\nfrom pkg.other import Far\n\n\ndef use(b: Base, c: Child, f: Far) -> None:\n    Base().reset()\n    c.reset()\n    f.reset()\n    b.reset()\n    Base.__init__(b)\n\n\ndef other(x) -> None:\n    x.reset()\n",
+        );
+        let (_, stdout, _) = p.check(&["--select", "MUT204,MUT207"]);
+        let lines = |code: &str| {
+            (reports_lines(&p, code).into_iter())
+                .map(|(_, line)| line)
+                .collect::<Vec<_>>()
+        };
+        let role = |symbol: &str| {
+            let (_, out, err) = p.heki(&["inspect", "--heuristic", symbol]);
+            assert!(out.contains(symbol), "{out}\n{err}");
+            out.contains("call-target")
+        };
+        let roles = [role("Base.reset"), role("Child.reset"), role("Far.reset")];
+        (lines("MUT204"), lines("MUT207"), roles, stdout)
+    };
+    let excluded =
+        r#"{ classes = "pkg.base.Base", methods = "reset", exclude = ["pkg.base.Child.reset"] }"#;
+    let (calls, unresolved, roles, out) = check("selectors_call_target_excluded", excluded);
+    // `classes` covers the subclasses: `Far.reset` is selected, `Child.reset` excluded, so the
+    // call through `Base`, which may run `Child.reset`, is not one of a target.
+    assert_eq!(calls, [6, 8], "{out}");
+    assert_eq!(unresolved, [14], "{out}");
+    assert_eq!(roles, [true, false, true], "{out}");
+    let module = r#"{ modules = ["pkg.base"], classes = "*", methods = "reset" }"#;
+    let (calls, unresolved, roles, out) = check("selectors_call_target_module", module);
+    assert_eq!(calls, [6, 7], "{out}");
+    assert_eq!(unresolved, [14], "{out}");
+    assert_eq!(roles, [true, true, false], "{out}");
+    // Every override selected: the call through the base class runs a target whatever it runs.
+    let family = r#"{ classes = "*", methods = "reset" }"#;
+    let (calls, _, roles, out) = check("selectors_call_target_family", family);
+    assert_eq!(calls, [6, 7, 8, 9], "{out}");
+    assert_eq!(roles, [true, true, true], "{out}");
+    // A selected initializer is called by name, not by constructing its class.
+    let init = r#"{ classes = "pkg.base.Base", methods = "__init__" }"#;
+    let (calls, _, _, out) = check("selectors_call_target_init", init);
+    assert_eq!(calls, [10], "{out}");
+}
+
 #[test]
 fn a_method_source_the_reader_cannot_read_is_an_error() {
     let cases = [

@@ -1271,7 +1271,7 @@ impl<'c> ContractRoles<'c> {
                 );
                 let targets = call_owner_targets(cx, &rule.targets, "call-owners.targets")?
                     .iter()
-                    .map(|t| FunctionMatcher::new(cx, &all_classes, t, "call-owners.targets"))
+                    .map(|t| t.matcher(cx, &all_classes, &t.text, "call-owners.targets"))
                     .collect::<Result<_, _>>()?;
                 Ok((targets, callers))
             })

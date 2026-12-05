@@ -2038,27 +2038,68 @@ fn is_public_underscore_name(name: &str) -> bool {
     inner.is_some_and(|n| !n.is_empty()) || NAMEDTUPLE_API.contains(&name)
 }
 
-/// The texts of `call-owners` targets: a pattern as written, and for a selector table each
-/// function it selects by its dotted name. A method a table selects is then a `Class.method`
-/// target (its overrides included), on the one path of families, constructors, and reports.
+/// A `call-owners` target as the rules read it: a pattern as written, or one function a
+/// selector table selects, by its dotted name.
+pub(crate) struct CallTargetText {
+    /// The diagnostic target and baseline key.
+    pub text: String,
+    /// A function a selector table selects: the target names that function alone. Read as a
+    /// pattern, its `Class.method` text would name the overrides in every subclass too, the
+    /// ones the table's exclusions and module restriction leave out included.
+    selected: bool,
+}
+
+impl CallTargetText {
+    /// A target text as configured.
+    pub(crate) fn pattern(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            selected: false,
+        }
+    }
+
+    /// The matcher of the functions the target names, `name` being its text without the
+    /// argument list: a pattern names what [`FunctionMatcher::new`] names, a selected function
+    /// itself only.
+    pub(crate) fn matcher(
+        &self,
+        cx: &CheckContext<'_>,
+        all_classes: &[ContractClass],
+        name: &str,
+        context: &'static str,
+    ) -> Result<FunctionMatcher, RuleConfigError> {
+        if self.selected {
+            FunctionMatcher::named(name, context)
+        } else {
+            FunctionMatcher::new(cx, all_classes, name, context)
+        }
+    }
+}
+
+/// The targets of `call-owners` entries: a pattern as written, and for a selector table each
+/// function it selects, which names that function and nothing else ([`CallTargetText`]). The
+/// rules and the contract roles read targets from here alone.
 pub(crate) fn call_owner_targets(
     cx: &CheckContext<'_>,
     entries: &[FunctionEntry],
     context: &'static str,
-) -> Result<Vec<String>, RuleConfigError> {
+) -> Result<Vec<CallTargetText>, RuleConfigError> {
     let all: Vec<&FuncKey> = (cx.index.files.values())
         .flat_map(|f| f.local_functions.keys())
         .collect();
     let mut texts = Vec::new();
     for entry in entries {
         let FunctionEntry::Table(table) = entry else {
-            texts.push(entry.text().to_owned());
+            texts.push(CallTargetText::pattern(entry.text()));
             continue;
         };
         let selector = FunctionSelector::new(table, Some(&cx.config.table_sources), context)?;
         let mut keys: Vec<FuncKey> = selector.selected(cx.decls, &all).into_iter().collect();
         keys.sort();
-        texts.extend(keys.iter().map(|k| format!("{}.{}", k.module, k.qualname)));
+        texts.extend(keys.iter().map(|k| CallTargetText {
+            text: format!("{}.{}", k.module, k.qualname),
+            selected: true,
+        }));
     }
     Ok(texts)
 }

@@ -7,9 +7,9 @@
 //! facts.
 
 use super::{
-    ANY_RECEIVER, AccessGroups, Allowance, AllowanceKeys, DelegatedReport, FunctionMatcher,
-    InsideAllowed, MemberPattern, MergedReports, Named, Overrides, References, Sites,
-    allows_own_receiver, attribution, binds_receiver, counts_references, decorated_for,
+    ANY_RECEIVER, AccessGroups, Allowance, AllowanceKeys, CallTargetText, DelegatedReport,
+    FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides, References,
+    Sites, allows_own_receiver, attribution, binds_receiver, counts_references, decorated_for,
     delegated_reports, escaping_for, implemented_within, matched_name, named_protocols,
     place_functions, project_classes, reports_unresolved, targets_call_each_other,
 };
@@ -925,16 +925,17 @@ fn member_name(
 pub(crate) fn parse_call_targets(
     cx: &CheckContext<'_>,
     all_classes: &[ContractClass],
-    texts: &[String],
+    targets: &[CallTargetText],
     context: &'static str,
     subclasses: Subclasses,
 ) -> Result<CallTargets, RuleConfigError> {
     let mut patterns = Vec::new();
     let mut matchers = Vec::new();
-    for text in texts {
+    for target in targets {
+        let text = &target.text;
         let (name, arguments) = split_arguments(text, context)?;
         let any_receiver = any_receiver_member(name, context)?;
-        let mut functions = FunctionMatcher::new(cx, all_classes, name, context)?;
+        let mut functions = target.matcher(cx, all_classes, name, context)?;
         if names_every_callee(text) || any_receiver.is_some() {
             functions = functions.naming_calls_only();
         }
