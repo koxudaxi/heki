@@ -1900,6 +1900,19 @@ attribution = "lexical"
 }
 
 const PREDICATE_SERVICES: &str = r#"import time
+from typing import Generic, TypeVar
+
+from typing_extensions import TypeAlias
+
+T = TypeVar("T")
+
+
+class Box(Generic[T]):
+    def fetch(self) -> None:
+        return None
+
+
+IntBox: TypeAlias = Box[int]
 
 
 class Svc:
@@ -1912,11 +1925,11 @@ class Fake:
         return None
 "#;
 
-const PREDICATES: &str = r#"from typing import TypeGuard
+const PREDICATES: &str = r#"from typing import Literal, Optional, TypeGuard, Union
 
 from typing_extensions import TypeIs
 
-from pkg.services import Svc
+from pkg.services import Box, IntBox, Svc
 
 
 def is_svc(c: object) -> TypeIs[Svc]:
@@ -1937,15 +1950,53 @@ def is_none(c: object) -> TypeIs[None]:
 
 def is_svc_class(c: object) -> TypeIs[type[Svc]]:
     return c is Svc
+
+
+def is_int_box(c: object) -> TypeIs[Box[int]]:
+    return isinstance(c, Box)
+
+
+def is_aliased_box(c: object) -> TypeIs[IntBox]:
+    return isinstance(c, Box)
+
+
+def is_svc_or_none(c: object) -> TypeIs[Svc | None]:
+    return c is None or isinstance(c, Svc)
+
+
+def is_optional_svc(c: object) -> TypeIs[Optional[Svc]]:
+    return c is None or isinstance(c, Svc)
+
+
+def is_union_svc(c: object) -> TypeIs[Union[Svc, None]]:
+    return c is None or isinstance(c, Svc)
+
+
+def is_svc_or_false(c: object) -> TypeGuard[Svc | Literal[False] | None]:
+    return isinstance(c, Svc) or c is None
 "#;
 
 const PREDICATE_USE: &str = r#"from __future__ import annotations
 
+from typing import Any
+
 from typing_extensions import TypeIs
 
 from pkg import predicates
-from pkg.predicates import is_none, is_svc, is_svc_by_keyword, is_svc_class, is_svc_guard
-from pkg.services import Fake, Svc
+from pkg.predicates import (
+    is_aliased_box,
+    is_int_box,
+    is_none,
+    is_optional_svc,
+    is_svc,
+    is_svc_by_keyword,
+    is_svc_class,
+    is_svc_guard,
+    is_svc_or_false,
+    is_svc_or_none,
+    is_union_svc,
+)
+from pkg.services import Box, Fake, Svc
 
 
 async def typeis_true(c: Svc | Fake) -> None:
@@ -1998,6 +2049,46 @@ async def class_object(c: Svc | Fake) -> None:
     c.fetch()
 
 
+async def parameterized_true(c: Box[Any] | Svc) -> None:
+    if is_int_box(c):
+        c.fetch()
+
+
+async def parameterized_false(c: Box[Any] | Svc) -> None:
+    if is_int_box(c):
+        return
+    c.fetch()
+
+
+async def aliased_false(c: Box[Any] | Svc) -> None:
+    if is_aliased_box(c):
+        return
+    c.fetch()
+
+
+async def svc_or_none_false(c: Svc | Fake | None) -> None:
+    if is_svc_or_none(c):
+        return
+    c.fetch()
+
+
+async def optional_false(c: Svc | Fake | None) -> None:
+    if is_optional_svc(c):
+        return
+    c.fetch()
+
+
+async def union_false(c: Svc | Fake | None) -> None:
+    if is_union_svc(c):
+        return
+    c.fetch()
+
+
+async def unresolved_member(c: Svc) -> None:
+    if is_svc_or_false(c):
+        c.fetch()
+
+
 async def union_receiver(c: Svc | Fake, k: Checker | Loose) -> None:
     if k.is_svc(c) or isinstance(c, Fake):
         return
@@ -2036,7 +2127,11 @@ class LooseSub(Loose):
 /// declaration as an annotation (an exact report rests on it as on a parameter's annotation)
 /// and does not check the body. `TypeIs[None]` narrows to `None`, on which the call raises. An
 /// argument passed by keyword, a `T` naming a class object, a receiver of no one class, and a
-/// method a subclass overrides with a plain `bool` return narrow nothing.
+/// method a subclass overrides with a plain `bool` return narrow nothing. A false `TypeIs` of a
+/// union of classes and `None` rules them out. A false `TypeIs` of a
+/// class with type arguments (`Box[int]`, also through an alias of another module) rules
+/// nothing out, as a `Box[str]` stays, though a true one narrows to `Box`. A `T` with a member
+/// heki cannot resolve (`Svc | Literal[False] | None`) narrows nothing, not even to `None`.
 #[test]
 fn a_typeis_or_typeguard_call_narrows_its_first_argument() {
     let p = Project::new("typeis_narrowing");
@@ -2061,12 +2156,15 @@ fn a_typeis_or_typeguard_call_narrows_its_first_argument() {
     found.sort_unstable();
     let expected: Vec<(String, String)> = [
         ("Loose.overridden_false", "heuristic"),
+        ("aliased_false", "heuristic"),
         ("class_object", "heuristic"),
         ("keyword_argument", "heuristic"),
+        ("parameterized_false", "heuristic"),
         ("typeguard_false", "heuristic"),
         ("typeguard_true", "exact"),
         ("typeis_true", "exact"),
         ("union_receiver", "exact"),
+        ("unresolved_member", "exact"),
     ]
     .into_iter()
     .map(|(q, c)| (q.to_owned(), c.to_owned()))

@@ -2790,7 +2790,10 @@ impl ModuleDecls {
 
     /// The [`TypePredicate`] the return annotation `text` of `f` declares: `TypeIs[T]` or
     /// `TypeGuard[T]`, with `T` a class, a union of classes, `None`, or an alias of one. `None`
-    /// for any other annotation, and for a `T` naming anything heki cannot resolve.
+    /// for any other annotation, and for a `T` with a member heki cannot resolve (`Svc |
+    /// Literal[False] | None` says nothing of `Svc` or `None`). A false `TypeIs` rules `T` out
+    /// only when `T` names whole classes ([`Self::names_whole_classes`]): one that is false for
+    /// `Box[int]` leaves a `Box[str]`.
     pub(crate) fn type_predicate(&self, f: &IrFunction, text: &str) -> Option<TypePredicate> {
         let (head, inner) = subscript(unquote(text))?;
         let locals = self.signature_names(f);
@@ -2799,14 +2802,44 @@ impl ModuleDecls {
             "TypeGuard" => false,
             _ => return None,
         };
-        let tested = first_arg(inner);
-        let none = self.admits_none_in(tested, &locals);
-        let tested = self.resolve_annotation_ty_in(tested, &locals);
-        (tested.is_some() || none).then_some(TypePredicate {
+        let text = first_arg(inner);
+        let tested = match unquote(text) {
+            "None" => None,
+            _ => Some(self.resolve_annotation_ty_in(text, &locals)?),
+        };
+        Some(TypePredicate {
             tested,
-            none,
-            narrows_false,
+            none: self.admits_none_in(text, &locals),
+            narrows_false: narrows_false && self.names_whole_classes(text, &locals),
         })
+    }
+
+    /// Whether the annotation `text` names whole classes only: `None` and names of classes, also
+    /// in a union or under `Optional`. Not a class with type arguments
+    /// (`Box[int]`, `list[str]`), a type alias or type parameter of the module or the function,
+    /// or a special form: an instance of the class may be no instance of such a type.
+    fn names_whole_classes(&self, text: &str, locals: &LocalNames) -> bool {
+        let t = unquote(text);
+        let parts = split_top_level(t, '|');
+        if parts.len() > 1 {
+            return parts.iter().all(|p| self.names_whole_classes(p, locals));
+        }
+        let Some((head, inner)) = subscript(t) else {
+            return t == "None"
+                || (!locals.shadows(t)
+                    && !self.type_names.contains_key(t)
+                    && self
+                        .resolve_type_head(t, locals)
+                        .object()
+                        .is_some_and(|c| !special_form(&c)));
+        };
+        match self.typing_name(head, locals).as_deref() {
+            Some("Optional") => self.names_whole_classes(inner, locals),
+            Some("Union") => split_top_level(inner, ',')
+                .iter()
+                .all(|p| self.names_whole_classes(p, locals)),
+            _ => false,
+        }
     }
 
     /// Whether the type the annotation `text` names may be `None`: `None`, a union with a member
@@ -8466,7 +8499,7 @@ impl ProjectDecls {
 
     /// [`Self::declared_ty`]; with `names`, a project name an import names is the type it names
     /// ([`ModuleDecls::type_names`]), whose own names are taken as they are.
-    fn declared_ty_with(&self, ty: &Ty, names: bool) -> Option<Ty> {
+    pub(crate) fn declared_ty_with(&self, ty: &Ty, names: bool) -> Option<Ty> {
         if let Ty::Class(class) = ty {
             return self.class_object(&self.class_named(class, names)?);
         }
