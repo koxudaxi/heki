@@ -314,8 +314,11 @@ impl<'k> HeldLocks<'k> {
     /// (`callgraph::extend_chain`): the call there is then of a callee returning a call of the
     /// generator, which binds the generator's `self` to the caller's only when the call
     /// passes the caller's `self` and every such return passes the callee's own. Any other
-    /// call there holds the same locks and passes no `self`.
-    fn call_of<'s>(&'s self, caller: &'s FuncKey, hop: &CallHop) -> Option<(&'s [LockKey], bool)> {
+    /// call there holds the same locks and passes no `self`. The generators one helper call
+    /// iterates (`drain(self._count(), peer._count())`) each give a call at the helper call's
+    /// span that the hop names alike: the hop holds the locks held at each of them, and binds
+    /// the caller's `self` only when each of them does.
+    fn call_of(&self, caller: &FuncKey, hop: &CallHop) -> Option<(Vec<LockKey>, bool)> {
         let calls: Vec<&HeldCall<'k>> = self.at(caller, hop.span).collect();
         let binding = |call: &HeldCall<'k>, returned: bool| {
             call.site.project_callees().iter().find_map(|bc| {
@@ -329,9 +332,21 @@ impl<'k> HeldLocks<'k> {
             })
         };
         let found = [false, true].into_iter().find_map(|returned| {
-            (calls.iter()).find_map(|call| Some((&call.locks[..], binding(call, returned)?)))
+            let bound = (calls.iter()).filter_map(|call| Some((call, binding(call, returned)?)));
+            bound.fold(
+                None,
+                |found: Option<(Vec<LockKey>, bool)>, (call, passes)| {
+                    Some(match found {
+                        None => (call.locks.to_vec(), passes),
+                        Some((mut locks, all)) => {
+                            locks.retain(|l| call.locks.contains(l));
+                            (locks, all && passes)
+                        }
+                    })
+                },
+            )
         });
-        found.or_else(|| Some((&calls.first()?.locks[..], false)))
+        found.or_else(|| Some((calls.first()?.locks.to_vec(), false)))
     }
 
     /// Whether `function` returns the result of a call of `callee`, and if so whether each
