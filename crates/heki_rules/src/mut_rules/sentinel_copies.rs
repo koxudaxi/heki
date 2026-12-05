@@ -439,12 +439,18 @@ fn report(
         .next()
         .unwrap_or(&claim.held.sentinel);
     let tester = &tests[0].func.qualname;
-    let copied = match (&claim.below, claim.surely) {
-        (Some(below), _) => {
+    let copied = match (&claim.below, claim.surely, site.items) {
+        (Some(below), _, true) => format!(
+            "may copy an instance of `{class}` held in `{below}` of an item of the container it receives, or in what that holds"
+        ),
+        (None, _, true) => {
+            format!("may copy an instance of `{class}` held in the container it receives")
+        }
+        (Some(below), _, false) => {
             format!("may copy an instance of `{class}` held in `{below}` or in what it holds")
         }
-        (None, true) => format!("receives an instance of `{class}`"),
-        (None, false) => format!("may receive an instance of `{class}`"),
+        (None, true, false) => format!("receives an instance of `{class}`"),
+        (None, false, false) => format!("may receive an instance of `{class}`"),
     };
     let related = tests
         .iter()

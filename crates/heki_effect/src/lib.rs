@@ -1232,7 +1232,8 @@ pub struct SentinelTest {
 }
 
 /// A call of `copy.deepcopy` with one argument and no `memo`, of an object heki knows the
-/// project classes of: a local fact of the calling function ([`EffectSummary::deep_copies`]).
+/// project classes of, or of a container whose items it knows them of: a local fact of the
+/// calling function ([`EffectSummary::deep_copies`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DeepCopySite {
     /// Fully qualified names of the project classes the argument may be an instance of.
@@ -1240,6 +1241,9 @@ pub struct DeepCopySite {
     /// The argument is an instance of the one class `classes` holds or, under R2, of a
     /// project subclass (by construction or annotation).
     pub only: bool,
+    /// The argument is a generic container (`list[Holder]`), and `classes` are those of the
+    /// items its type names: the copy copies each item.
+    pub items: bool,
     pub span: Span,
 }
 

@@ -52,7 +52,11 @@ impl<'a> Extractor<'a> {
         ) else {
             return;
         };
-        let classes = self.project_classes(*arg);
+        let mut classes = self.project_classes(*arg);
+        let items = classes.is_empty();
+        if items {
+            classes = self.item_classes(*arg);
+        }
         if classes.is_empty() {
             return;
         }
@@ -63,8 +67,28 @@ impl<'a> Extractor<'a> {
             .insert(DeepCopySite {
                 classes,
                 only,
+                items,
                 span,
             });
+    }
+
+    /// The project classes the items of `var` may be instances of, when it holds a generic
+    /// container, as for an attribute of its type
+    /// ([`crate::resolver::ProjectDecls::classes_in_container`]): by the members of its type that
+    /// its value, narrowed by the checks, may still be.
+    fn item_classes(&self, var: VarId) -> Vec<String> {
+        let classes: &[String] = match self.val(var) {
+            Some(Val::Inst(c, _)) => std::slice::from_ref(c),
+            Some(Val::Union(cs)) => cs,
+            _ => &[],
+        };
+        let Some(ty) = self.inferred.ty(var) else {
+            return Vec::new();
+        };
+        let keep = |class: &str| classes.iter().any(|c| c == class);
+        self.cx
+            .project
+            .classes_in_container(ty, keep, self.cx.asker())
     }
 
     /// Whether `var`'s object is an instance of one project class or, under R2, of a project

@@ -20,7 +20,9 @@ use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
 use crate::patches;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
-use crate::types::{Added, Args, Elem, Excluded, Held, HeldKeywords, Ty, generic, typing_generic};
+use crate::types::{
+    Added, Args, Elem, Excluded, Held, HeldKeywords, Obj, Ty, generic, typing_generic,
+};
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
 use heki_env::HekiConfig;
@@ -7776,25 +7778,54 @@ impl ProjectDecls {
         let mro = self.mro(class);
         let declared = mro.iter().filter_map(|m| self.class(m));
         for (attr, ty) in declared.flat_map(|d| d.typed_attrs()) {
-            let mut found = Vec::new();
-            ty_classes(ty, &mut found);
-            let mut held: Vec<String> = Vec::new();
-            for t in found.iter().map(|t| self.canonical(t)) {
-                held.extend(
-                    self.protocol_implementers(&t, asker)
-                        .into_iter()
-                        .flatten()
-                        .cloned(),
-                );
-                held.push(t);
-            }
-            for h in held {
-                if self.is_project_class(&h)
-                    && seen.insert(h.clone())
-                    && !self.copy_decided_by_class(&h, CopyDepth::Deep)
-                {
+            for h in self.classes_held_by(ty.members(), asker) {
+                if seen.insert(h.clone()) && !self.copy_decided_by_class(&h, CopyDepth::Deep) {
                     out.push((h, attr.to_owned()));
                 }
+            }
+        }
+        out
+    }
+
+    /// The project classes whose instances a value of `ty` may hold as a generic container, as
+    /// an attribute of that type holds them ([`Self::classes_in_attributes`]: the items its type
+    /// names, one level), for the members whose class `keep` accepts (the classes a narrowed
+    /// value may still be). For the code `asker` names.
+    pub(crate) fn classes_in_container(
+        &self,
+        ty: &Ty,
+        keep: impl Fn(&str) -> bool,
+        asker: Asker,
+    ) -> Vec<String> {
+        self.classes_held_by(ty.members().iter().filter(|o| keep(&o.class)), asker)
+    }
+
+    /// The project classes whose instances a value typed by one of `members` may be: each
+    /// member's class and the classes of its items ([`ty_classes`]), with the structural
+    /// implementations of a protocol, each once.
+    fn classes_held_by<'o>(
+        &self,
+        members: impl IntoIterator<Item = &'o Obj>,
+        asker: Asker,
+    ) -> Vec<String> {
+        let mut found = Vec::new();
+        for obj in members {
+            ty_classes(obj, &mut found);
+        }
+        let mut held: Vec<String> = Vec::new();
+        for t in found.iter().map(|t| self.canonical(t)) {
+            held.extend(
+                self.protocol_implementers(&t, asker)
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
+            held.push(t);
+        }
+        let mut out: Vec<String> = Vec::new();
+        for h in held {
+            if self.is_project_class(&h) && !out.contains(&h) {
+                out.push(h);
             }
         }
         out
@@ -11481,26 +11512,24 @@ const PLAIN_BASES: &[&str] = &[
     "typing_extensions.Generic",
 ];
 
-/// The classes a type names: the class of an instance or of each member of a union, and those
-/// of a generic container's items or a future's result (one level: `list[Model]`,
+/// The classes a member of a type names: the class of the instance, and those of a generic
+/// container's items or a future's result (one level: `list[Model]`,
 /// `dict[str, Model]`, `tuple[A, B]`, `list[A | B]`; `dict[str, list[Model]]` names `str` and
 /// `list`).
-fn ty_classes(ty: &Ty, out: &mut Vec<String>) {
-    for obj in ty.members() {
-        out.push(obj.class.clone());
-        let items: Vec<&Elem> = match &obj.args {
-            // The named objects a field holds are no classes of instances, nor is what calling
-            // a callable gives, nor are the arguments of a class with type parameters, which only
-            // the reads of its attributes take.
-            Args::None | Args::Fields(_) | Args::Returns(_) | Args::TypeArgs(_) => Vec::new(),
-            Args::Items(e) | Args::Result(e) => vec![e.as_ref()],
-            Args::Map(k, v) => vec![k.as_ref(), v.as_ref()],
-            Args::Tuple(es) => es.iter().collect(),
-        };
-        for item in items {
-            if let Elem::Of(inner) = item {
-                out.extend(inner.members().iter().map(|o| o.class.clone()));
-            }
+fn ty_classes(obj: &Obj, out: &mut Vec<String>) {
+    out.push(obj.class.clone());
+    let items: Vec<&Elem> = match &obj.args {
+        // The named objects a field holds are no classes of instances, nor is what calling
+        // a callable gives, nor are the arguments of a class with type parameters, which only
+        // the reads of its attributes take.
+        Args::None | Args::Fields(_) | Args::Returns(_) | Args::TypeArgs(_) => Vec::new(),
+        Args::Items(e) | Args::Result(e) => vec![e.as_ref()],
+        Args::Map(k, v) => vec![k.as_ref(), v.as_ref()],
+        Args::Tuple(es) => es.iter().collect(),
+    };
+    for item in items {
+        if let Elem::Of(inner) = item {
+            out.extend(inner.members().iter().map(|o| o.class.clone()));
         }
     }
 }

@@ -827,6 +827,7 @@ const MARK_TESTS: &str = "from pkg.marked_spec import Spec\nfrom pkg.marks impor
 const MARK_TESTS_NONE: &str = "from pkg.marked_spec import Spec\nfrom pkg.marks import MISSING\n\n\ndef given(spec: Spec) -> bool:\n    return spec.value is not None\n";
 const MARK_COPIES: &str = "import copy\n\nfrom pkg.marked_spec import Spec\n\n\ndef isolated(spec: Spec) -> Spec:\n    return copy.deepcopy(spec)\n";
 const MARK_HOLDER: &str = "import copy\n\nfrom pkg.marked_spec import Spec\n\n\nclass Holder:\n    def __init__(self, spec: Spec):\n        self.spec = spec\n\n\ndef isolated_holder(holder: Holder):\n    return copy.deepcopy(holder)\n";
+const MARK_LIST: &str = "import copy\n\nfrom pkg.marked_spec import Spec\n\n\ndef isolated_specs(specs: list[Spec]) -> list[Spec]:\n    return copy.deepcopy(specs)\n";
 const MARK_SUB: &str = "import copy\n\nfrom pkg.marked_spec import Spec\n\n\nclass NamedSpec(Spec):\n    pass\n\n\ndef isolated_named(spec: NamedSpec) -> NamedSpec:\n    return copy.deepcopy(spec)\n";
 
 // Changes lost on new objects (`MUT119`): a function in another module changes an item of what
@@ -9151,7 +9152,7 @@ fn steps_container_abcs() -> Vec<Step> {
 /// the class gains a copy hook and loses it, the test goes and comes back a line lower (its
 /// related location moves), a new module deep-copies an instance of a subclass, and another
 /// deep-copies a holder whose typed attribute keeps the dataclass while the dataclass gains a
-/// copy hook and loses it.
+/// copy hook and loses it, then a third a list of the dataclass, the same way.
 fn steps_mut118() -> Vec<Step> {
     let lower = MARK_TESTS.replace("def given", "# The field was given.\ndef given");
     vec![
@@ -9228,6 +9229,21 @@ fn steps_mut118() -> Vec<Step> {
             vec![save("pkg/marked_spec.py", MARKED_SPEC)],
         )
         .present(&[("pkg/mark_holder.py", "MUT118")]),
+        Step::new(
+            "a new module deep-copies a list of the dataclass",
+            vec![Action::Create("pkg/mark_list.py", MARK_LIST.to_owned())],
+        )
+        .present(&[("pkg/mark_list.py", "MUT118")]),
+        Step::new(
+            "the dataclass gains `__deepcopy__` once more",
+            vec![save("pkg/marked_spec.py", MARKED_SPEC_HOOKED)],
+        )
+        .absent(&[("pkg/mark_list.py", "MUT118")]),
+        Step::new(
+            "and loses it again",
+            vec![save("pkg/marked_spec.py", MARKED_SPEC)],
+        )
+        .present(&[("pkg/mark_list.py", "MUT118")]),
     ]
 }
 
