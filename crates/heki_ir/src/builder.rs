@@ -4,7 +4,7 @@ use crate::{
     A1Hazard, BasicBlock, BinOpKind, BlockId, BuiltinKind, CaughtTypes, ClassPattern,
     CompareOpKind, ConstLiteral, Conversion, DictEntry, ExceptStar, FunctionId, FunctionKind, Inst,
     InstKind, IrFunction, LocalAnnotation, LoopBound, LoopCarriedInfo, Mark, ModuleIr, NaturalLoop,
-    ParamInfo, PhiNode, ShapePattern, Terminator, UnaryOpKind, VarId,
+    ParamInfo, PhiNode, ShapePattern, Terminator, TypeParamDecl, UnaryOpKind, VarId,
 };
 use heki_ast::raw_ast::{self as ast, Expr, Pattern, Stmt};
 use heki_ast::{ParsedModule, Ranged, Span};
@@ -127,6 +127,7 @@ pub fn build_module_ir(
         walrus_target: WalrusTarget::OwnScope,
         walrus_globals: FxHashSet::default(),
         private_class: None,
+        type_params: Vec::new(),
         body: FunctionBody::Suite(parsed.suite()),
     });
 
@@ -330,6 +331,8 @@ struct FunctionSpec<'a> {
     walrus_globals: FxHashSet<String>,
     /// [`FnBuilder::private_class`].
     private_class: Option<String>,
+    /// [`IrFunction::type_params`].
+    type_params: Vec<TypeParamDecl>,
     body: FunctionBody<'a>,
 }
 
@@ -506,6 +509,7 @@ impl<'a> ModuleLowerer<'a> {
             return_annotation: spec.return_annotation.clone(),
             decorators: spec.decorators.clone(),
             local_annotations: Vec::new(),
+            type_params: Vec::new(),
             var_names: Vec::new(),
             captured_vars: Vec::new(),
             starred: Vec::new(),
@@ -558,6 +562,7 @@ impl<'a> ModuleLowerer<'a> {
             spec.walrus_globals,
         );
         builder.private_class = spec.private_class;
+        builder.type_params = spec.type_params;
 
         if let Some(params) = spec.params {
             builder.bind_parameters(params);
@@ -797,6 +802,8 @@ struct FnBuilder<'m, 'a> {
     /// class, so both are recorded mangled; a function's own names are not members and keep
     /// their spelling.
     private_class: Option<String>,
+    /// [`IrFunction::type_params`] of this scope, which the scopes nested here read too.
+    type_params: Vec<TypeParamDecl>,
     /// Variables in THIS function captured by nested functions/lambdas/genexprs.
     captured_by_children: FxHashSet<String>,
     /// Free variables read by THIS function from outer scopes.
@@ -931,6 +938,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             walrus_target,
             walrus_globals,
             private_class: None,
+            type_params: Vec::new(),
             captured_by_children: FxHashSet::default(),
             free_reads: FxHashSet::default(),
             blocks: vec![entry],
@@ -1853,6 +1861,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             walrus_target: WalrusTarget::OwnScope,
             walrus_globals: FxHashSet::default(),
             private_class: self.private_class.clone(),
+            type_params: self.nested_type_params(func.type_params.as_deref()),
             body: FunctionBody::Suite(&func.body),
         });
         self.module
@@ -1941,6 +1950,62 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             }
             Vec::new()
         }
+    }
+
+    /// [`IrFunction::type_params`] of a definition here declaring `params`: those this scope's
+    /// annotations read, then its own. A function's annotations are evaluated in the class
+    /// body or function around it (in its namespace first, from 3.14 too), so a name that
+    /// scope binds, or declares `global` or `nonlocal`, is no longer the type parameter of a
+    /// definition around it, and keeps no bound. Each nested definition inherits the cleared
+    /// parameter, so a scope binding the name anywhere between the parameter's definition and
+    /// the use clears it. A bound that reads a name a scope around the definition binds is
+    /// left out.
+    fn nested_type_params(&self, params: Option<&ast::TypeParams>) -> Vec<TypeParamDecl> {
+        let binds = |name: &str| {
+            !self.is_module_body
+                && (self.scope.locals.contains(name)
+                    || self.scope.globals.contains(name)
+                    || self.scope.nonlocals.contains(name))
+        };
+        let mut out: Vec<TypeParamDecl> = (self.type_params.iter())
+            .map(|tp| match binds(&tp.name) {
+                true => TypeParamDecl {
+                    name: tp.name.clone(),
+                    bounds: Vec::new(),
+                },
+                false => tp.clone(),
+            })
+            .collect();
+        for param in params.into_iter().flat_map(|tp| &tp.type_params) {
+            let (name, bounds) = match param {
+                ast::TypeParam::TypeVar(tv) => {
+                    let bounds = match tv.bound.as_deref() {
+                        Some(Expr::Tuple(constraints)) => constraints.elts.iter().collect(),
+                        Some(bound) => vec![bound],
+                        None => Vec::new(),
+                    };
+                    (&tv.name, bounds)
+                }
+                ast::TypeParam::ParamSpec(ps) => (&ps.name, Vec::new()),
+                ast::TypeParam::TypeVarTuple(tvt) => (&tvt.name, Vec::new()),
+            };
+            // A bound is read where the definition stands, in its class namespace or its
+            // function's locals first: the module's names say what it is only when no scope
+            // around the definition binds a name it reads.
+            let reads_a_scope_name = lazy_reads(&bounds).iter().any(|read| {
+                (!self.is_module_body && self.scope.locals.contains(&read.name))
+                    || self.outer_locals.contains(&read.name)
+            });
+            out.retain(|tp| tp.name != name.as_str());
+            out.push(TypeParamDecl {
+                name: name.to_string(),
+                bounds: (bounds.into_iter())
+                    .filter(|_| !reads_a_scope_name)
+                    .map(|b| self.module.slice_text(Span::from(b.range())))
+                    .collect(),
+            });
+        }
+        out
     }
 
     /// The names the lazily evaluated scopes of PEP 695 type parameters read (bounds,
@@ -2041,6 +2106,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             walrus_target: WalrusTarget::OwnScope,
             walrus_globals: FxHashSet::default(),
             private_class: Some(cls.name.to_string()),
+            type_params: self.nested_type_params(cls.type_params.as_deref()),
             body: FunctionBody::Suite(&cls.body),
         });
         self.module
@@ -3568,6 +3634,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     walrus_target: WalrusTarget::OwnScope,
                     walrus_globals: FxHashSet::default(),
                     private_class: self.private_class.clone(),
+                    type_params: self.type_params.clone(),
                     body: FunctionBody::Expr(&lam.body),
                 });
                 let captured_names = self.collect_child_captures(child_id, &FxHashSet::default());
@@ -3609,6 +3676,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                     walrus_target: self.comprehension_walrus_target(),
                     walrus_globals: self.comprehension_walrus_globals(),
                     private_class: self.private_class.clone(),
+                    type_params: self.type_params.clone(),
                     body: FunctionBody::GenExpr(ge),
                 });
                 let captured_names = self.collect_child_captures(child_id, &FxHashSet::default());
@@ -4048,6 +4116,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 walrus_target: self.comprehension_walrus_target(),
                 walrus_globals: self.comprehension_walrus_globals(),
                 private_class: self.private_class.clone(),
+                type_params: self.type_params.clone(),
                 body: FunctionBody::Comp {
                     generators,
                     elt,
@@ -4504,6 +4573,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             return_annotation: self.return_annotation,
             decorators: self.decorators,
             local_annotations: self.local_annotations,
+            type_params: self.type_params,
             var_names: self.var_names,
             captured_vars,
             starred: self.starred,

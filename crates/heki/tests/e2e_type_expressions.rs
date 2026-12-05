@@ -410,6 +410,150 @@ fn a_type_expression_names_its_class_in_annotations_calls_and_casts() {
     assert_eq!(reported(&p), marked(PASSES));
 }
 
+const TYPE_PARAMS_MAKERS: &str = r#"from pkg.model import Added
+
+
+def make[T: Added]() -> T: ...
+"#;
+
+const TYPE_PARAMS_PASSES: &str = r#"from pkg.makers import make
+from pkg.model import Added, Field, Removed
+
+
+class T:
+    def apply_to(self, field: Field) -> None:
+        pass
+
+
+def bounded[B: Added](field: Field, operation: B) -> None:
+    operation.apply_to(field)  # writes
+
+
+def constrained[C: (Added, Removed)](field: Field, operation: C) -> None:
+    operation.apply_to(field)  # writes
+
+
+def unbounded[U](field: Field, operation: U) -> None:
+    operation.apply_to(field)  # unknown
+
+
+def maybe_none[N: Added | None](field: Field, operation: N) -> None:
+    operation.apply_to(field)  # unknown
+
+
+def defaulted[D = Added](field: Field, operation: D) -> None:
+    operation.apply_to(field)  # unknown
+
+
+def shadows_a_class[T: Added](field: Field, operation: T) -> None:
+    operation.apply_to(field)  # writes
+
+
+def shadows_a_class_unbounded[T](field: Field, operation: T) -> None:
+    operation.apply_to(field)  # unknown
+
+
+def names_the_class(field: Field, operation: T) -> None:
+    operation.apply_to(field)
+
+
+def outer[O: Added](field: Field) -> None:
+    def inner(operation: O) -> None:
+        operation.apply_to(field)  # writes
+
+    local: O = make()
+    local.apply_to(field)  # writes
+    inner(local)
+
+
+def made(field: Field) -> None:
+    make().apply_to(field)  # writes
+
+
+def binds_the_name[L: Added](field: Field, operation: L) -> None:
+    operation.apply_to(field)  # writes
+    L = Removed
+    local: L = getattr(field, "operation")
+    local.apply_to(field)  # unknown
+
+
+def takes_a_spec[**P, S: Added](field: Field, operation: S, *args: P.args) -> None:
+    operation.apply_to(field)  # writes
+
+
+class Holder[H: Added]:
+    def run(self, field: Field, operation: H) -> None:
+        operation.apply_to(field)  # writes
+
+
+class Rebinds[R: Added]:
+    R = Removed
+
+    def run(self, field: Field, operation: R) -> None:
+        operation.apply_to(field)  # unknown
+
+
+class ShadowsTheBound:
+    Added = Removed
+
+    def run[S: Added](self, field: Field, operation: S) -> None:
+        operation.apply_to(field)  # unknown
+
+
+def rebinds_the_bound(field: Field) -> None:
+    Added = Removed
+
+    def inner[I: Added](operation: I) -> None:
+        operation.apply_to(field)  # unknown
+
+    inner(Added())
+
+
+def outer_binds_the_name[O: Removed](field: Field) -> None:
+    O = Added
+
+    def inner(operation: O) -> None:
+        operation.apply_to(field)  # unknown
+
+    inner(Added())
+
+
+def a_function_between_sees_the_name_bound[M: Removed](field: Field) -> None:
+    M = Added
+
+    def middle() -> None:
+        def inner(operation: M) -> None:
+            operation.apply_to(field)  # unknown
+
+        inner(Added())
+
+    middle()
+
+
+class Pack[K, *Ts]:
+    first: K
+
+
+def through_a_pack(field: Field, pack: Pack[Added, int, str]) -> None:
+    pack.first.apply_to(field)  # writes
+"#;
+
+/// A PEP 695 type parameter names, in the annotations of its definition and of the definitions
+/// inside it, a subtype of its bound or of one of its constraints, as a module's bound
+/// `TypeVar` does, and shadows a module-level class of its name. One without a bound, with a
+/// bound that may be `None`, with a default only, or one a class body or a function between
+/// its definition and the use binds again names no class. The parameters of a class before a `TypeVarTuple` keep their positions.
+#[test]
+fn a_type_parameter_names_its_bound_where_its_definition_declares_it() {
+    let p = Project::new("type_parameter_bounds");
+    p.write("pyproject.toml", &CONFIG.replace(">=3.12", ">=3.13"))
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", MODEL)
+        .write("pkg/makers.py", TYPE_PARAMS_MAKERS)
+        .write("pkg/passes.py", TYPE_PARAMS_PASSES);
+    assert_eq!(reported(&p), marked(TYPE_PARAMS_PASSES));
+}
+
 /// Aliases another module names, reached through re-exports and module aliases: an alias that is
 /// also a module alias of its class (`Operations = list[Added]` binds the class `list`) keeps the
 /// type of its items, and inside `type[...]` an alias or a bound type variable names its class.

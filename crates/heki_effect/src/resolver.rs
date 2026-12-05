@@ -1764,8 +1764,12 @@ impl NameBinding {
 /// module's ([`TypeCtx::local_names`]): each with what it names when one import statement is its
 /// only binding, and with nothing otherwise (an assignment, a parameter, two imports), since
 /// which binding the annotation reads is not decided.
+///
+/// The PEP 695 type parameters around a function bind names too ([`ModuleDecls::signature_names`]),
+/// each naming no object, and a bounded or constrained one the type of its bound
+/// ([`Self::type_param`]).
 #[derive(Debug, Default)]
-pub(crate) struct LocalNames(FxHashMap<String, Option<String>>);
+pub(crate) struct LocalNames(FxHashMap<String, Option<String>>, FxHashMap<String, Ty>);
 
 impl LocalNames {
     /// The function's binding of `name`: `Some(None)` for one heki names no object for.
@@ -1776,6 +1780,12 @@ impl LocalNames {
     /// Whether the function binds the first name of the dotted `text` itself.
     fn shadows(&self, text: &str) -> bool {
         self.0.contains_key(text.split('.').next().unwrap_or(text))
+    }
+
+    /// The type the bound or the constraints of the type parameter `name` give, when `name`
+    /// names one.
+    fn type_param(&self, name: &str) -> Option<&Ty> {
+        self.1.get(name)
     }
 }
 
@@ -2719,11 +2729,42 @@ impl ModuleDecls {
 
     /// The type the module's name `text` names ([`Self::type_names`]), unless the function
     /// binds the name itself (`locals`).
-    fn module_type_name(&self, text: &str, locals: &LocalNames) -> Option<&Ty> {
+    fn module_type_name<'s>(&'s self, text: &str, locals: &'s LocalNames) -> Option<&'s Ty> {
         if locals.shadows(text) {
-            return None;
+            return locals.type_param(text);
         }
         self.type_names.get(text)
+    }
+
+    /// The names the annotations of the parameters and the return of `f` read before the
+    /// module's ([`LocalNames`]): the PEP 695 type parameters of its definition and of the
+    /// definitions around it ([`IrFunction::type_params`]). A type parameter stands for a
+    /// subtype of its bound, or of one of its constraints, so an annotation naming it names
+    /// that type, as it names a module's `TypeVar(..., bound=...)`
+    /// ([`type_names::type_names`]). One without a bound, or whose bound may be `None`, names
+    /// no class.
+    pub(crate) fn signature_names(&self, f: &IrFunction) -> LocalNames {
+        let mut names = LocalNames::default();
+        for tp in &f.type_params {
+            let parts: Vec<&str> = tp.bounds.iter().map(String::as_str).collect();
+            let bound = (!parts.is_empty() && !parts.iter().any(|p| self.admits_none(p)))
+                .then(|| self.union_annotation(&parts, &LocalNames::default()))
+                .flatten();
+            if let Some(ty) = bound {
+                names.1.insert(tp.name.clone(), ty);
+            }
+            names.0.insert(tp.name.clone(), None);
+        }
+        names
+    }
+
+    /// [`Self::resolve_annotation_ty`] of an annotation of a parameter or of the return of `f`
+    /// ([`Self::signature_names`]).
+    pub(crate) fn resolve_signature_ty(&self, f: &IrFunction, text: &str) -> Option<Ty> {
+        if f.type_params.is_empty() {
+            return self.resolve_annotation_ty(text);
+        }
+        self.resolve_annotation_ty_in(text, &self.signature_names(f))
     }
 
     /// Whether the type the annotation `text` names may be `None`: `None`, a union with a member
@@ -10647,7 +10688,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             && let Some(t) = f
                 .return_annotation
                 .as_deref()
-                .and_then(|a| decls.resolve_annotation_ty(a))
+                .and_then(|a| decls.resolve_signature_ty(f, a))
         {
             getter_types.entry(&f.qualname).or_insert(t);
         }
@@ -10696,7 +10737,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             return_type: f
                 .return_annotation
                 .as_deref()
-                .and_then(|a| decls.resolve_annotation_ty(a)),
+                .and_then(|a| decls.resolve_signature_ty(f, a)),
             param_names: f.params.iter().map(|p| p.name.clone()).collect(),
             positional_params: count_u8(
                 f.params
@@ -12969,7 +13010,7 @@ fn callable_params_of(f: &IrFunction, decls: &ModuleDecls) -> Vec<CallableAnnota
 /// position, so it names none here.
 fn signature_classes_of(f: &IrFunction, decls: &ModuleDecls) -> Option<SignatureClasses> {
     let classes = |annotation: Option<&str>| -> DeclaredClasses {
-        match annotation.and_then(|a| decls.resolve_annotation_ty(a)) {
+        match annotation.and_then(|a| decls.resolve_signature_ty(f, a)) {
             Some(Ty::Inst(obj)) => Box::new([obj.class.as_str().into()]),
             Some(Ty::Union(objs)) => objs.iter().map(|o| o.class.as_str().into()).collect(),
             _ => Box::default(),
@@ -16441,8 +16482,9 @@ impl<'a> TypeCtx<'a> {
     /// in the annotations of its locals. The parameters' annotations are read in the scope
     /// around the function, and a module or class body's bindings are the module's own.
     pub(crate) fn local_names(&self, f: &IrFunction) -> LocalNames {
+        let mut names = self.module.signature_names(f);
         if f.is_module_body || f.is_class_body {
-            return LocalNames::default();
+            return names;
         }
         // The statements binding each name, by span (`None`: a parameter). A statement lowered
         // more than once (a `finally` body, once per way out of the `try`) binds it once.
@@ -16467,18 +16509,15 @@ impl<'a> TypeCtx<'a> {
                 spans.push(Some(inst.span));
             }
         }
-        LocalNames(
-            binders
-                .into_iter()
-                .map(|(name, spans)| {
-                    let import = match spans[..] {
-                        [Some(span)] => self.import_by_span.get(&span).cloned(),
-                        _ => None,
-                    };
-                    (name.to_owned(), import)
-                })
-                .collect(),
-        )
+        for (name, spans) in binders {
+            let import = match spans[..] {
+                [Some(span)] => self.import_by_span.get(&span).cloned(),
+                _ => None,
+            };
+            names.1.remove(name);
+            names.0.insert(name.to_owned(), import);
+        }
+        names
     }
 }
 

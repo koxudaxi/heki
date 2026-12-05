@@ -8235,10 +8235,10 @@ impl<'a> Extractor<'a> {
     /// attribute it is read from (along the MRO of the object's class).
     fn declared_type(&self, var: VarId) -> Option<crate::types::Ty> {
         if let Some((i, None)) = self.param_alias.get(&var) {
-            return self
-                .cx
-                .module
-                .resolve_annotation_ty(self.f.params.get(usize::from(*i))?.annotation.as_deref()?);
+            return self.cx.module.resolve_signature_ty(
+                self.f,
+                self.f.params.get(usize::from(*i))?.annotation.as_deref()?,
+            );
         }
         // The annotated local is any name along the copies the value went through.
         let mut cur = var;
