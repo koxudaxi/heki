@@ -3224,13 +3224,19 @@ impl<'c, 'f> Classifier<'c, 'f> {
     /// import or through the module's object, is one whose object may change
     /// ([`StoresElsewhere::handed_on`]). The function's own names, and what the code it hands
     /// them to adds, are not followed, as the module of a table fixes its own tables
-    /// ([`heki_ir::ModuleConstants::tables`]).
+    /// ([`heki_ir::ModuleConstants::tables`]). Only a project module's global can hold a table,
+    /// so a name of another package (`Mapping` from `collections.abc`) is left out.
     fn handed_on(&self, out: &mut Sink<'_>, load: &ChangedLoad<'_>) {
         let module = self.cx.module_name();
+        let project = self.cx.project;
+        let in_project = |m: &str| project.module(m).is_some();
         match load.of {
             LoadOf::Name(name) if !load.replaced => {
                 for fqn in self.s.imports.get(name).into_iter().flatten() {
-                    out.foreign.handed_on.insert(self.cx.project.canonical(fqn));
+                    let fqn = project.canonical(fqn);
+                    if fqn.rsplit_once('.').is_some_and(|(m, _)| in_project(m)) {
+                        out.foreign.handed_on.insert(fqn);
+                    }
                 }
             }
             LoadOf::Name(_) => {}
@@ -3238,6 +3244,7 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 for holder in self.holders(obj) {
                     if let Holder::Module(m) = holder
                         && m != module
+                        && in_project(&m)
                     {
                         out.foreign.handed_on.insert(format!("{m}.{attr}"));
                     }
