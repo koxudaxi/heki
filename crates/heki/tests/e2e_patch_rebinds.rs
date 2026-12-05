@@ -1736,6 +1736,88 @@ def install() -> None:
     );
 }
 
+/// A rebound method's open result keeps its type, open, through a read of a member that is
+/// not called at once: an attribute of a module (`self.paths().Path.cwd()`), `getattr` on a
+/// module or on an instance, an entry of `sys.modules`, and `type()` of an instance (`type(self._writer())()`). Each
+/// call is heuristic with the binding and exact without it.
+#[test]
+fn a_rebound_method_result_stays_open_through_attribute_subscript_getattr_and_type() {
+    const TOOLS: &str = r#"import sys
+from pathlib import Path
+
+
+class Writer:
+    def write(self) -> None:
+        Path("w").write_text("")
+
+
+class Tools:
+    def paths(self):
+        import pathlib
+
+        return pathlib
+
+    def mods(self):
+        return sys
+
+    def _resolve(self, p: Path) -> Path:
+        return p
+
+    def _writer(self) -> Writer:
+        return Writer()
+
+    async def write_attribute(self) -> None:
+        self.paths().Path.cwd().write_text("t")
+
+    async def write_getattr_module(self) -> None:
+        getattr(self.paths(), "Path")("p").write_text("t")
+
+    async def write_getattr_value(self, p: Path) -> None:
+        getattr(self._resolve(p), "parent").write_text("t")
+
+    async def write_loaded(self) -> None:
+        self.mods().modules["pathlib"].Path("p").write_text("t")
+
+    async def write_type(self) -> None:
+        type(self._writer())().write()
+"#;
+    const PATCH: &str = r#"from pkg.tools import Tools
+
+
+def _other(self, *args):
+    return args
+
+
+def install() -> None:
+    Tools.paths = _other
+    Tools.mods = _other
+    Tools._resolve = _other
+    Tools._writer = _other
+"#;
+    let lines = [26, 29, 32, 35, 38];
+    let expected = |certainty: &str| {
+        (lines.iter())
+            .map(|line| {
+                let file = "pkg/tools.py".to_owned();
+                (file, *line, "EFF105".to_owned(), certainty.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let kept = tests_project("open_member_not_installed", &[("pkg/tools.py", TOOLS)]);
+    assert_eq!(
+        found_with(&kept, &["--select", "EFF105"]),
+        expected("exact")
+    );
+    let installed = tests_project(
+        "open_member_installed",
+        &[("pkg/tools.py", TOOLS), ("pkg/patch.py", PATCH)],
+    );
+    assert_eq!(
+        found_with(&installed, &["--select", "EFF105"]),
+        expected("heuristic")
+    );
+}
+
 /// A project of test modules alone, whose tests report `EFF101` too.
 fn tests_project(name: &str, files: &[(&str, &str)]) -> Project {
     let p = Project::new(name);

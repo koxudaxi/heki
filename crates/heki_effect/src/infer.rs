@@ -2979,7 +2979,9 @@ impl<'e, 'a> Engine<'e, 'a> {
                     None => manager.cloned(),
                 }
             }
-            InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)? {
+            // An open receiver is read as the value it holds, its result open again
+            // ([`Self::unlocked_from`]), as for `obj[index]` and `getattr(obj, name)`.
+            InstKind::AttrLoad { obj, attr, .. } => match self.need(*obj)?.map(Ty::through_open) {
                 recv @ Some(Ty::Ref(fqn)) => match self.followed(recv, attr) {
                     Some(declared) => return self.member(&declared, attr),
                     None => Some(self.named_attribute(fqn, false, attr)),
@@ -3169,7 +3171,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     fn subscript(&self, span: Span, obj: VarId, index: VarId, is_slice: bool) -> Step {
-        let container = self.need(obj)?;
+        let container = self.need(obj)?.map(Ty::through_open);
         if !is_slice && let Some(item) = self.table_item(obj, index) {
             return Ok(item);
         }
@@ -3639,7 +3641,8 @@ impl<'e, 'a> Engine<'e, 'a> {
                 _ => return Ok(None),
             },
             "builtins.type" if args.len() == 1 && call.star_from.is_none() => {
-                return Ok(self.need(args[0])?.and_then(|t| self.class_of(t)));
+                let t = self.need(args[0])?;
+                return Ok(Self::opened_by(t, t.and_then(|t| self.class_of(t))));
             }
             // `getattr(m, "name")` on a module or another named object outside the project
             // reads `m.name`, as the methods called on such a value are its members
@@ -3651,7 +3654,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             {
                 let recv = self.need(args[0])?;
                 let name = || (self.cx).str_constant_in(self.shape, args[1], &FxHashMap::default());
-                return match recv {
+                return match recv.map(Ty::through_open) {
                     Some(Ty::Ref(fqn))
                         if args.len() == 2 && !self.cx.project.is_project_class(fqn) =>
                     {
@@ -3663,7 +3666,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                     },
                     _ => Ok(None),
                 }
-                .map(|t| t.or_else(result));
+                .map(|t| Self::opened_by(recv, t.or_else(result)));
             }
             // A call importing a module by a constant name gives the module.
             _ if let Some(module) =
@@ -3871,6 +3874,15 @@ impl<'e, 'a> Engine<'e, 'a> {
         (self.cx.project)
             .followed_module_variable(fqn, Some(member), &self.cx.library)
             .map(Ty::Inst)
+    }
+
+    /// `t`, what a builtin gives by reading its argument `read` (`getattr(obj, name)`,
+    /// `type(obj)`), open when `read` is: [`Self::unlocked_from`] reads only the callee of a call.
+    fn opened_by(read: Option<&Ty>, t: Option<Ty>) -> Option<Ty> {
+        match t {
+            Some(t) if read.is_some_and(Ty::is_open) => Some(t.opened()),
+            t => t,
+        }
     }
 
     /// The member `name` of the module or library class `recv` names (`os.listdir`), by its
