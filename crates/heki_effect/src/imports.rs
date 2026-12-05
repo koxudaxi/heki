@@ -466,14 +466,14 @@ impl<'m> Placements<'m> {
         let holders = std::iter::once((f, false, None))
             .chain(bodies.iter().map(|c| (c.body, true, c.handled)));
         for (g, in_class, outer) in holders {
-            let class_shape;
+            let class_shape = in_class.then(|| FnShape::new(g));
             let class_handlers;
-            let handlers = if in_class {
-                class_shape = FnShape::new(g);
-                class_handlers = ImportHandlers::new(&class_shape, shadowed);
-                &class_handlers
-            } else {
-                &own
+            let handlers = match &class_shape {
+                Some(class_shape) => {
+                    class_handlers = ImportHandlers::new(class_shape, shadowed);
+                    &class_handlers
+                }
+                None => &own,
             };
             for bb in &g.blocks {
                 for (index, inst) in bb.insts.iter().enumerate() {
@@ -498,9 +498,13 @@ impl<'m> Placements<'m> {
                         }),
                         // A class body reading a name it binds in its own namespace before
                         // binding it reads the global when the namespace lacks it, which may
-                        // be the binding of a lazy import.
-                        InstKind::LoadName { name, .. }
-                            if in_class && f.is_module_body && self.has_lazy =>
+                        // be the binding of a lazy import. The value a `del` of the name
+                        // leaves reads it only where a later read uses it.
+                        InstKind::LoadName { name, dst }
+                            if f.is_module_body
+                                && self.has_lazy
+                                && (class_shape.as_ref())
+                                    .is_some_and(|s| !s.is_unread_deletion_mark(*dst)) =>
                         {
                             self.lazy_reads.push(LazyRead {
                                 name,

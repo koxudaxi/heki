@@ -5,7 +5,7 @@ use super::{ANY_NAME, ImportForm, ImportSite, Named, ReadTime, Statement, Timing
 use crate::resolver::stores::exported_names;
 use crate::{CallSite, CallTarget, ModuleInput};
 use heki_ast::Span;
-use heki_ir::walk::{Answer, Budget, Visit, reach};
+use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use heki_semantic::{ModuleImport, NameResolution, Scope, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -75,8 +75,10 @@ impl<'s> LoadReads<'s> {
         )
         .open_means(None);
         // A function reads a global by `LoadGlobal`, and a class body it runs reads one it
-        // does not bind by `LoadGlobal` or `LoadName`. `VALUE += 1` in the module body reads
-        // `VALUE` first, which the semantic model counts as a binding only.
+        // does not bind by `LoadGlobal` or `LoadName`, but not by the value a `del` leaves
+        // where no later read uses it.
+        // `VALUE += 1` in the module body reads `VALUE` first, which the semantic model counts
+        // as a binding only.
         let ir = input.ir;
         let called = called_while_loading(ir, &input.module_name, calls);
         let mut loading = FxHashSet::default();
@@ -88,9 +90,15 @@ impl<'s> LoadReads<'s> {
             let bodies = std::iter::once(f).chain(class_bodies(ir, f).into_iter().map(|c| c.body));
             for body in bodies {
                 loading.insert(body.id);
+                let shape = std::cell::OnceCell::new();
                 let insts = (body.blocks.iter()).flat_map(|b| &b.insts);
                 for inst in insts {
                     match &inst.kind {
+                        InstKind::LoadName { dst, .. }
+                            if body.is_deletion_mark(*dst)
+                                && shape
+                                    .get_or_init(|| FnShape::new(body))
+                                    .is_unread_deletion_mark(*dst) => {}
                         InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }
                             if called_here =>
                         {

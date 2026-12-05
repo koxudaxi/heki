@@ -194,6 +194,13 @@ impl<'a> FnShape<'a> {
         }
     }
 
+    /// Whether `v` is the value a `del` of a local name leaves ([`IrFunction::is_deletion_mark`])
+    /// and nothing reads it: no read of the name follows the deletion, so the load stands for
+    /// none. A read after the deletion uses the mark itself (`del dep`, then `dep.x`).
+    pub fn is_unread_deletion_mark(&self, v: VarId) -> bool {
+        self.f.is_deletion_mark(v) && self.readers(v).is_empty()
+    }
+
     /// The phis, instructions, and terminators reading `v`, each once, in block order (a
     /// block's phis, then its instructions, then its terminator).
     pub fn readers(&self, v: VarId) -> &[Use] {

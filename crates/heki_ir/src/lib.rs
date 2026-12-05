@@ -927,6 +927,12 @@ pub struct IrFunction {
     /// `f(*xs)` passes the elements of `xs`, not `xs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub starred: Vec<(VarId, u32)>,
+    /// The loads a `del` of a local name leaves behind, in the order lowered: the value a later
+    /// read of the name gets (it raises, or in a module or class body falls back to the globals
+    /// and builtins). A later read of the name uses the load itself, which reads nothing where
+    /// it stands ([`crate::walk::FnShape::is_unread_deletion_mark`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deletion_marks: Vec<VarId>,
     /// The sequence and mapping patterns (PEP 634) by the test each lowers to, in the order of
     /// the tests: the test reads the subject (its length, and a mapping's `get`), which the
     /// opaque branch that models it does not show.
@@ -1031,6 +1037,11 @@ pub struct Mark {
 }
 
 impl IrFunction {
+    /// Whether `var` is the value a `del` of a local name leaves ([`IrFunction::deletion_marks`]).
+    pub fn is_deletion_mark(&self, var: VarId) -> bool {
+        self.deletion_marks.binary_search(&var).is_ok()
+    }
+
     pub fn block(&self, id: BlockId) -> &BasicBlock {
         &self.blocks[id.0 as usize]
     }

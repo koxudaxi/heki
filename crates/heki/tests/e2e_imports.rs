@@ -467,6 +467,51 @@ CONFIG = _init()
     );
 }
 
+/// A `del` of a name a class body binds, or of a local of a function the module body calls,
+/// reads nothing: the lazy import of the name stays lazy. A read of the name after the `del`
+/// falls back to the global, which loads the module there.
+#[test]
+fn a_deletion_while_the_module_loads_reads_no_lazy_import() {
+    let p = Project::new("imports_lazy_deletions");
+    p.write(
+        "lazy_deleted.py",
+        "\
+lazy import json
+lazy import csv
+lazy import decimal
+
+
+class C:
+    json = 1
+    del json
+
+
+class D:
+    csv = 1
+    del csv
+    READER = csv.reader
+
+
+def _init():
+    decimal = 1
+    del decimal
+
+
+_init()
+",
+    );
+    let (code, report, err) = imports(&p, "lazy_deleted", &["--target-version", "py315"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        sites(&report, "lazy_deleted"),
+        strings(&[
+            "1 import lazy always -> json",
+            "2 import body -> csv",
+            "3 import lazy always -> decimal",
+        ])
+    );
+}
+
 /// A read of a lazily imported name loads the module of the binding it sees: of a name bound
 /// twice, the later one; of a name bound on each branch, or rebound in a `try` body or by a
 /// star import, maybe the lazy one; of a name rebound before any read, none. A read after a
