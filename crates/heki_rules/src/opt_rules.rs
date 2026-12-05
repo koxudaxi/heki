@@ -1192,7 +1192,7 @@ impl<'a> Defs<'a> {
                 .collect::<Option<Vec<_>>>()?
                 .first()
                 .copied(),
-            Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) => None,
+            Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => None,
         }
     }
 

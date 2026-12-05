@@ -14121,6 +14121,8 @@ pub enum Val {
     Union(UnionMembers),
     /// One of several named objects ([`Ty::OneOf`]).
     OneOf(Arc<[String]>),
+    /// A value of an open type ([`Ty::is_open`]): the value it holds is one candidate only.
+    Open(Box<Val>),
 }
 
 /// The members of a [`Val::Union`]: it reads as their classes (sorted), and keeps the classes
@@ -14247,6 +14249,16 @@ pub(crate) fn is_unbound_name(fqn: &str) -> bool {
 }
 
 impl Val {
+    /// The value calls through the value resolve on: the one a [`Val::Open`] holds, any other
+    /// as it is. Only resolution reads through: whether the targets found are every target is
+    /// asked of the value itself, and an open one never has every target.
+    pub(crate) fn closed(&self) -> &Val {
+        match self {
+            Val::Open(held) => held,
+            _ => self,
+        }
+    }
+
     /// The classes the value may be an instance of: the one of `Inst`, those of `Union`, none for
     /// any other value.
     pub(crate) fn instance_classes(&self) -> &[String] {
@@ -14306,7 +14318,10 @@ impl Val {
             Val::Inst(c, InstReach::Exact) => Some(Recv::Exact(c)),
             Val::Class(c) => Some(Recv::Class(c)),
             Val::Super(c) => Some(Recv::Super(c)),
-            Val::Union(_) | Val::OneOf(_) => None,
+            // A call through an open value resolves on the value it holds, read through by the
+            // resolution that asks ([`Val::closed`]): no answer of whether those are every
+            // target is given on the value itself.
+            Val::Union(_) | Val::OneOf(_) | Val::Open(_) => None,
         }
     }
 }
@@ -14438,7 +14453,16 @@ impl Ty {
     /// The value consumers see: the class of an instance (the classes of a union), the fqn of a
     /// named object (none for a partial object).
     pub(crate) fn val(&self) -> Option<Val> {
-        // What calls through an open value resolve to; `targets_at` reads them as one candidate.
+        let val = self.closed_val()?;
+        Some(if self.is_open() {
+            Val::Open(Box::new(val))
+        } else {
+            val
+        })
+    }
+
+    /// [`Self::val`] of the value an open one holds.
+    fn closed_val(&self) -> Option<Val> {
         match self.through_open() {
             Ty::Ref(f) => Some(Val::Ref(f.clone())),
             Ty::Class(c) => Some(Val::Class(c.clone())),
@@ -15048,6 +15072,7 @@ impl<'a> TypeCtx<'a> {
 
     /// Resolve calling a value (`f(...)`).
     pub fn resolve_call(&self, callee: Option<&Val>) -> Callee {
+        let callee = callee.map(Val::closed);
         if let Some(Val::OneOf(fqns)) = callee {
             return named_targets(fqns, |f| self.call_targets(Some(Recv::Ref(f))));
         }
@@ -15119,7 +15144,7 @@ impl<'a> TypeCtx<'a> {
                     _ => Cow::Borrowed(implementers),
                 })
             }
-            Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) => None,
+            Val::Ref(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_) => None,
         }
     }
 
@@ -15171,6 +15196,7 @@ impl<'a> TypeCtx<'a> {
     /// `functools.partial` object a module global it names holds ([`Self::global_partial`]).
     /// Of one of several names, the keywords each passes ([`HeldKeywords::join`]).
     pub(crate) fn called_keywords(&self, called: Option<&Val>) -> HeldKeywords {
+        let called = called.map(Val::closed);
         let of = |fqn: &str| {
             self.global_partial(fqn)
                 .map(|(.., k)| k)
@@ -15261,6 +15287,8 @@ impl<'a> TypeCtx<'a> {
                 matches!(own, Callee::Project(..) | Callee::External(_))
                     && self.targets_complete_on(recv, method, &own)
             }),
+            // An open value may be another object than the one it holds ([`Val::Open`]).
+            Some(Val::Open(_)) => false,
             _ => recv
                 .and_then(Val::recv)
                 .is_some_and(|recv| self.targets_complete_on(recv, method, callee)),
@@ -15458,7 +15486,9 @@ impl<'a> TypeCtx<'a> {
                 self.kb,
                 self.asker(),
             ),
-            Some(Val::Union(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_)) | None => false,
+            // An open value may be another object than the one it holds ([`Val::Open`]).
+            Some(Val::Union(_) | Val::Class(_) | Val::Super(_) | Val::OneOf(_) | Val::Open(_))
+            | None => false,
         }
     }
 
@@ -15510,6 +15540,7 @@ impl<'a> TypeCtx<'a> {
 
     /// Resolve `recv.method(...)`.
     pub fn resolve_method(&self, recv: Option<&Val>, method: &str) -> Callee {
+        let recv = recv.map(Val::closed);
         if let Some(Val::OneOf(fqns)) = recv {
             // A project class with no such member adds no target, as in a union of instances
             // (`union_targets`): the call fails on it and runs the others.
@@ -15549,6 +15580,7 @@ impl<'a> TypeCtx<'a> {
     /// the receiver and methods that do not (a `staticmethod` assigned in the class body) are
     /// separate calls, so that each binds its arguments as its callees take them.
     pub(crate) fn special_method_targets(&self, recv: &Val, chain: &[&str]) -> Vec<Callee> {
+        let recv = recv.closed();
         let dispatched = self.dispatch_classes(Some(recv));
         let classes: Vec<(&str, &InstReach)> = match (&dispatched, recv) {
             (Some(classes), _) => (classes.iter())
@@ -15778,6 +15810,7 @@ impl<'a> TypeCtx<'a> {
     /// ([`HeldKeywords::join`]); or those of a global of the module `recv`
     /// ([`Self::called_keywords`]).
     pub(crate) fn method_keywords(&self, recv: Option<&Val>, method: &str) -> HeldKeywords {
+        let recv = recv.map(Val::closed);
         let of_classes = |recv: Recv<'_>| {
             // Past the limit the call has too many targets to bind (`alias_call_targets`).
             let Some((classes, _)) = self
@@ -15875,6 +15908,7 @@ impl<'a> TypeCtx<'a> {
     /// Whether `recv.attr(...)` calls the value of a property ([`Self::property_value`]) on some
     /// class `recv` dispatches on.
     pub(crate) fn calls_property(&self, recv: Option<&Val>, attr: &str) -> bool {
+        let recv = recv.map(Val::closed);
         match self.dispatch_classes(recv) {
             Some(classes) => classes.iter().any(|c| {
                 self.property_value(Recv::Inst(c, Excluded::NONE), attr)
@@ -15998,6 +16032,7 @@ impl<'a> TypeCtx<'a> {
     /// project getter (see [`ProjectDecls::property_targets`]). Reading an attribute of a class
     /// or module object (`Val::Ref`) runs none: it yields the property object itself.
     pub fn resolve_attr_load(&self, recv: Option<&Val>, attr: &str) -> Option<Callee> {
+        let recv = recv.map(Val::closed);
         if let Some(classes) = self.dispatch_classes(recv) {
             // A class whose read of `attr` runs no getter adds none.
             let getters = |c: &str| {
@@ -16017,7 +16052,7 @@ impl<'a> TypeCtx<'a> {
             Val::Super(class) => {
                 (self.project).property_targets(class, attr, true, false, self.asker())
             }
-            Val::Union(_) | Val::Ref(_) | Val::Class(_) | Val::OneOf(_) => None,
+            Val::Union(_) | Val::Ref(_) | Val::Class(_) | Val::OneOf(_) | Val::Open(_) => None,
         }
     }
 

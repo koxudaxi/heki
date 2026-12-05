@@ -275,11 +275,13 @@ impl<'a> Extractor<'a> {
             return self.keyword_marks(call);
         };
         let receiver_written = match signature.kind {
-            heki_kb::StubKind::Method => match call.recv_var.and_then(|r| self.val(r)) {
-                Some(Val::Inst(..) | Val::Union(_) | Val::Super(_)) => 0,
-                Some(Val::Ref(_) | Val::Class(_)) => 1,
-                Some(Val::OneOf(_)) | None => return self.keyword_marks(call),
-            },
+            heki_kb::StubKind::Method => {
+                match call.recv_var.and_then(|r| self.val(r)).map(Val::closed) {
+                    Some(Val::Inst(..) | Val::Union(_) | Val::Super(_)) => 0,
+                    Some(Val::Ref(_) | Val::Class(_)) => 1,
+                    Some(Val::OneOf(_) | Val::Open(_)) | None => return self.keyword_marks(call),
+                }
+            }
             heki_kb::StubKind::Function | heki_kb::StubKind::OnClass => 0,
         };
         let keys = |position: usize| {
@@ -383,9 +385,9 @@ impl<'a> Extractor<'a> {
             }
             return self.copied_class(symbol, call).map(|class| (class, None));
         };
-        let class = match self.val(call.recv_var?)? {
+        let class = match self.val(call.recv_var?)?.closed() {
             Val::Ref(class) | Val::Class(class) | Val::Inst(class, _) => class,
-            Val::Super(_) | Val::Union(_) | Val::OneOf(_) => return None,
+            Val::Super(_) | Val::Union(_) | Val::OneOf(_) | Val::Open(_) => return None,
         };
         if !self.cx.project.is_project_class(class) {
             return None;

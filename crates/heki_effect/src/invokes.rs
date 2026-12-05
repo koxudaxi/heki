@@ -441,7 +441,7 @@ pub(crate) fn attribute_access_runs_project_code(
             }
         }
         Some(Val::Class(_) | Val::Ref(_)) => false,
-        Some(Val::Super(_) | Val::OneOf(_)) | None => true,
+        Some(Val::Super(_) | Val::OneOf(_) | Val::Open(_)) | None => true,
     }
 }
 
@@ -573,7 +573,7 @@ fn class_method_runs(
         Some(Val::Ref(symbol)) => {
             class_object(symbol) || (name == "*" && project_named(project, symbol))
         }
-        Some(Val::Super(_) | Val::OneOf(_)) | None => true,
+        Some(Val::Super(_) | Val::OneOf(_) | Val::Open(_)) | None => true,
     }
 }
 
@@ -760,7 +760,7 @@ fn calls_project_code(project: &ProjectDecls, kb: &EffectiveEcosystemKb, h: &Han
         Some(Val::Class(class)) => project.is_project_class(class),
         Some(Val::Inst(class, _)) if CALLABLE_CLASSES.contains(&class.as_str()) => true,
         Some(Val::Inst(_, _) | Val::Union(_)) => may_define(project, kb, h, "__call__"),
-        Some(Val::Super(_)) | None => true,
+        Some(Val::Super(_) | Val::Open(_)) | None => true,
     }
 }
 

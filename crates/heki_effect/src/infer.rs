@@ -3636,10 +3636,14 @@ impl<'e, 'a> Engine<'e, 'a> {
                 iterator(fqn, inner)
             }
             // `object.__new__(cls)` allocates an instance of `cls` without initializing it.
-            "builtins.object.__new__" if !args.is_empty() => match self.need(args[0])? {
-                Some(Ty::Ref(class) | Ty::Class(class)) => Ty::inst(class.as_str()),
-                _ => return Ok(None),
-            },
+            "builtins.object.__new__" if !args.is_empty() => {
+                let cls = self.need(args[0])?;
+                let made = match cls.map(Ty::through_open) {
+                    Some(Ty::Ref(class) | Ty::Class(class)) => Some(Ty::inst(class.as_str())),
+                    _ => None,
+                };
+                return Ok(Self::opened_by(cls, made));
+            }
             "builtins.type" if args.len() == 1 && call.star_from.is_none() => {
                 let t = self.need(args[0])?;
                 return Ok(Self::opened_by(t, t.and_then(|t| self.class_of(t))));
@@ -3868,7 +3872,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The instance the library module variable `recv` names holds for a read or a call of its
     /// member `member` ([`ProjectDecls::followed_module_variable`]).
     fn followed(&self, recv: Option<&Ty>, member: &str) -> Option<Ty> {
-        let Some(Ty::Ref(fqn)) = recv else {
+        let Some(Ty::Ref(fqn)) = recv.map(Ty::through_open) else {
             return None;
         };
         (self.cx.project)
