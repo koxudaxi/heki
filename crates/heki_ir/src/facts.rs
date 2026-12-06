@@ -41,7 +41,6 @@ use heki_ast::Span;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hash;
 use std::sync::Arc;
@@ -2169,8 +2168,8 @@ impl<'a> FnIndex<'a> {
         let tests = self.sign_tests.get_or_init(|| {
             let budget =
                 Budget::of_function("heki_ir::facts::FnIndex::implies_non_negative", self.f);
-            let mut decided: FxHashMap<(VarId, bool), Vec<VarId>> = FxHashMap::default();
-            let mut tests: FxHashMap<VarId, Vec<BlockId>> = FxHashMap::default();
+            let mut decided: FxHashMap<(VarId, bool), Answer<Vec<VarId>>> = FxHashMap::default();
+            let mut edges: Vec<(VarId, bool, BlockId)> = Vec::new();
             for bb in &self.f.blocks {
                 let Terminator::Branch {
                     cond,
@@ -2184,23 +2183,25 @@ impl<'a> FnIndex<'a> {
                     if self.shape.preds(to) != [bb.id] {
                         continue;
                     }
-                    let values = match decided.entry((cond, holds)) {
-                        Entry::Occupied(known) => known.into_mut(),
-                        Entry::Vacant(slot) => {
-                            let Answer::Known(values) =
-                                self.implies_non_negative(cond, holds, &budget)
-                            else {
-                                return None;
-                            };
-                            slot.insert(values)
-                        }
-                    };
-                    for v in values.iter() {
-                        tests.entry(*v).or_default().push(to);
-                    }
+                    (decided.entry((cond, holds)))
+                        .or_insert_with(|| self.implies_non_negative(cond, holds, &budget));
+                    edges.push((cond, holds, to));
                 }
             }
-            Some(tests)
+            let decided: Answer<FxHashMap<(VarId, bool), Vec<VarId>>> =
+                (decided.into_iter()).map(|(k, a)| a.map(|v| (k, v))).collect();
+            // Past the budget no test counts.
+            decided
+                .map(|decided| {
+                    let mut tests: FxHashMap<VarId, Vec<BlockId>> = FxHashMap::default();
+                    for (cond, holds, to) in edges {
+                        for v in &decided[&(cond, holds)] {
+                            tests.entry(*v).or_default().push(to);
+                        }
+                    }
+                    Some(tests)
+                })
+                .open_means(None)
         });
         tests.as_ref()
     }
