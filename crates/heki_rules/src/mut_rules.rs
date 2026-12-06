@@ -4882,6 +4882,12 @@ pub(crate) fn guarded_by_contract<'c>(
                     targets.any(|t| t.names_module_name(&format!("{holder}:{name}")))
                 }
             }
+            // A piece of the process a module attribute holds is that attribute to a contract
+            // (`sys:stdout`).
+            StateKey::Process(state) => state.attribute().is_some_and(|fqn| {
+                let (holder, name) = fqn.rsplit_once('.').unwrap_or(("", &fqn));
+                targets.any(|t| t.names_module_name(&format!("{holder}:{name}")))
+            }),
         }
     }
 }

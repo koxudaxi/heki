@@ -41,7 +41,7 @@ use heki_effect::{
 use heki_env::TestFiles;
 use heki_ir::walk::{Budget, Closure, FnShape, Join};
 use heki_ir::{BlockId, Inst, InstKind, IrFunction, VarId};
-use heki_kb::RunsOn;
+use heki_kb::{EffectiveEcosystemKb, RunsOn};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -351,7 +351,7 @@ impl GuardedView {
                     // The report names the outermost lock, a condition by the lock it is made on.
                     let class = match &w.state {
                         StateKey::Attr { class, .. } => Some(class.clone()),
-                        StateKey::Global(_) => guarded::defining_class(key),
+                        StateKey::Global(_) | StateKey::Process(_) => guarded::defining_class(key),
                     };
                     let lock = conditions.lock_of(decls, class.as_deref(), &w.locks[0]);
                     guards.entry(w.state.clone()).or_default().push(Guard {
@@ -532,14 +532,24 @@ impl GuardedView {
                     if self.held_on.get(f).is_some_and(|classes| classes.contains(class))))
     }
 
-    /// The last names of the states guarded: an attribute's, a global's.
-    fn state_names(&self) -> FxHashSet<&str> {
-        (self.guards.keys())
-            .map(|s| match s {
-                StateKey::Attr { attr, .. } => attr.as_str(),
-                StateKey::Global(fqn) => fqn.rsplit('.').next().unwrap_or(fqn),
-            })
-            .collect()
+    /// The last names of the states guarded: an attribute's, a global's, and for a piece of
+    /// the process, those of the catalog's symbols that write one.
+    fn state_names<'s>(&'s self, kb: &'s EffectiveEcosystemKb) -> FxHashSet<&'s str> {
+        let last = |fqn: &'s str| fqn.rsplit('.').next().unwrap_or(fqn);
+        let mut names = FxHashSet::default();
+        for state in self.guards.keys() {
+            match state {
+                StateKey::Attr { attr, .. } => names.insert(attr.as_str()),
+                StateKey::Global(fqn) => names.insert(last(fqn)),
+                StateKey::Process(_) => {
+                    let writers = (kb.entries.values())
+                        .filter(|e| e.process_state().is_some() || e.environment_write().is_some());
+                    names.extend(writers.map(|e| last(&e.symbol)));
+                    continue;
+                }
+            };
+        }
+        names
     }
 
     /// The guarding writes of `state`, each with the state it writes: of the same name, and for
@@ -550,9 +560,11 @@ impl GuardedView {
         state: &StateKey,
     ) -> Vec<(&'v StateKey, &'v Guard)> {
         match state {
-            StateKey::Global(_) => (self.guards.get_key_value(state).into_iter())
-                .flat_map(|(state, guards)| guards.iter().map(move |g| (state, g)))
-                .collect(),
+            StateKey::Global(_) | StateKey::Process(_) => {
+                (self.guards.get_key_value(state).into_iter())
+                    .flat_map(|(state, guards)| guards.iter().map(move |g| (state, g)))
+                    .collect()
+            }
             StateKey::Attr { class, attr } => {
                 let related =
                     (self.by_attr.get(attr)).map(|c| c.related(class, &decls.mro_of(class)));
@@ -839,7 +851,7 @@ fn one_start<'k>(
     };
     if let Some(state) = thread.kept_in.as_ref().filter(|state| tested(state)) {
         let single = match state {
-            StateKey::Global(_) => Single::Process,
+            StateKey::Global(_) | StateKey::Process(_) => Single::Process,
             StateKey::Attr { .. } => thread.on_self.then_some(Single::Object)?,
         };
         return Some(OneStart {
@@ -996,7 +1008,7 @@ fn held_on<'k>(
     let guarded_classes: BTreeSet<&str> = (guards.keys())
         .filter_map(|state| match state {
             StateKey::Attr { class, .. } => Some(class.as_str()),
-            StateKey::Global(_) => None,
+            StateKey::Global(_) | StateKey::Process(_) => None,
         })
         .collect();
     // Each guarded class with project bases, with those bases.
@@ -1100,7 +1112,7 @@ pub(super) fn run(
     if !cx.enabled("EFF117", unit) || view.guards.is_empty() {
         return;
     }
-    let names = view.state_names();
+    let names = view.state_names(cx.kb);
     let contract_covers = crate::mut_rules::guarded_by_contract(cx);
     let tcx = unit.type_ctx(cx);
     let mut sites = None;
@@ -1267,8 +1279,11 @@ fn names_any(tcx: &TypeCtx<'_>, f: &IrFunction, names: &FxHashSet<&str>) -> bool
                 let fqn = tcx.global_fqn(name);
                 state_global(name, &fqn) || name == "getattr" || fqn == "builtins.getattr"
             }
-            // `builtins.getattr(obj, NAME)`: the receiver is typed only by the inference.
-            InstKind::MethodCall { method, .. } => method == "getattr",
+            // `builtins.getattr(obj, NAME)`: the receiver is typed only by the inference. A
+            // method of a module is a function writing process state (`os.chdir`).
+            InstKind::MethodCall { method, .. } => {
+                method == "getattr" || names.contains(method.as_str())
+            }
             _ => false,
         })
 }
@@ -1320,7 +1335,7 @@ fn report(
     threaded: bool,
     out: &mut Vec<Diagnostic>,
 ) {
-    let state = w.state.display();
+    let state = w.state.in_text();
     let lock = guard.lock.name().unwrap_or_default();
     let on_thread = if threaded {
         format!("`{}` can run on another thread", key.qualname)
@@ -1328,7 +1343,7 @@ fn report(
         format!("`{}` can run on another thread", guard.writer.qualname)
     };
     let message = format!(
-        "`{}` {} `{state}` where heki finds no lock held, while `{}` {} it holding `{lock}`; \
+        "`{}` {} {state} where heki finds no lock held, while `{}` {} it holding `{lock}`; \
          {on_thread}, so the two writes can interleave and one can lose the other's update",
         key.qualname,
         w.kind.verb(),
@@ -1343,7 +1358,7 @@ fn report(
             unit,
             w.span,
             &key.qualname,
-            format!("{state}->{lock}"),
+            format!("{}->{lock}", w.state.display()),
             message,
             Some(help),
             &[],
@@ -1354,7 +1369,7 @@ fn report(
             path,
             guard.span,
             format!(
-                "`{}` {} `{state}` here holding `{lock}`",
+                "`{}` {} {state} here holding `{lock}`",
                 guard.writer.qualname,
                 guard.kind.verb()
             ),
