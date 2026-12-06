@@ -19,16 +19,14 @@
 //!
 //! The fact is computed only while a reader asks for it (`OptInFacts::raises`).
 
-use crate::exc_classes::ExcClasses;
 use crate::handlers::{
     Clause, Takes, class_named, clause_chain, type_expression, type_expression_inst,
 };
 use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
 use heki_ast::Span;
-use heki_ir::walk::FnShape;
+use heki_ir::walk::{Budget, FnShape, Visit, reach};
 use heki_ir::{BlockId, BuiltinKind, InstKind, Terminator};
 use heki_kb::{RaisesOn, StubLayers};
-use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -277,7 +275,6 @@ pub struct LocalRaises<'a, 'f> {
     shape: &'a FnShape<'f>,
     tcx: &'a TypeCtx<'a>,
     decls: &'a ProjectDecls,
-    exc: ExcClasses<'a>,
 }
 
 impl<'a, 'f> LocalRaises<'a, 'f> {
@@ -286,13 +283,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             shape,
             tcx,
             decls: tcx.project,
-            exc: ExcClasses::new(tcx.project, tcx.kb.stubs()),
         }
-    }
-
-    /// The MRO of the class `fqn` ([`ExcClasses::mro`]).
-    pub fn mro(&self, fqn: &str) -> Option<Arc<[String]>> {
-        self.exc.mro(fqn).map(Arc::from)
     }
 
     /// The clauses an exception raised in block `b` meets, innermost first: each `try`'s
@@ -326,22 +317,19 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
     }
 
     /// The first block after the cleanup starting at `handler` that raises the exception again
-    /// (`raise` with no value), through normal edges: each block is visited once.
+    /// (`raise` with no value), through normal edges, depth first. The walk visits each block
+    /// once, a step each, so it stays within the function's budget and never answers open.
     fn raised_again(&self, handler: BlockId) -> Option<BlockId> {
         let f = self.shape.f;
-        let mut seen: FxHashSet<BlockId> = FxHashSet::default();
-        let mut todo = vec![handler];
-        while let Some(b) = todo.pop() {
-            if !seen.insert(b) {
-                continue;
-            }
-            let block = f.block(b);
-            if matches!(block.terminator, Terminator::Raise(None)) {
-                return Some(b);
-            }
-            todo.extend(block.terminator.successors().into_iter().rev());
-        }
-        None
+        let budget = Budget::of_function("raises::raised_again", f);
+        let next = |b: BlockId, out: &mut Vec<BlockId>| {
+            out.extend(f.block(b).terminator.successors());
+        };
+        let visit = |b: BlockId| match f.block(b).terminator {
+            Terminator::Raise(None) => Visit::Stop(b),
+            _ => Visit::Expand,
+        };
+        reach(&budget, [handler], next, visit).open_means(None)
     }
 
     /// The classes of a clause by fqn, and whether its body raises the exception again.

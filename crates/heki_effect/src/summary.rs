@@ -4248,13 +4248,14 @@ impl<'a> Extractor<'a> {
     /// functions ([`raises::LocalRaises`]).
     fn raise_facts(&mut self) {
         let local = raises::LocalRaises::new(self.shape, self.cx);
+        let classes = crate::exc_classes::ExcClasses::new(self.cx.project, self.cx.kb.stubs());
         let mut may = raises::MayRaise {
             open: self.summary.unknown_calls,
             ..raises::MayRaise::default()
         };
         let path = self.path.to_path_buf();
         let add = |may: &mut raises::MayRaise, block, class: &str, origin, chain| {
-            let mro = local.mro(class);
+            let mro: Option<Arc<[String]>> = classes.mro(class).map(Arc::from);
             let Some(doubt) = raises::past(&local.levels_at(block), mro.as_deref()) else {
                 return;
             };
