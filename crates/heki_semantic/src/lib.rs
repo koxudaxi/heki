@@ -213,6 +213,19 @@ impl Parameters {
     }
 }
 
+/// The function scopes of a module by `(line of the def, name)`, sorted
+/// ([`SemanticModel::function_scopes`]).
+pub struct FunctionScopes<'s>(Vec<(u32, &'s str, ScopeId)>);
+
+impl FunctionScopes<'_> {
+    /// The scope of the function whose `def` names it `name` on line `line` (the line of the
+    /// `def` keyword, past its decorators): two `def` statements never start on one line.
+    pub fn get(&self, name: &str, line: u32) -> Option<ScopeId> {
+        let i = self.0.partition_point(|&(l, n, _)| (l, n) < (line, name));
+        (self.0.get(i)).and_then(|&(l, n, id)| (l == line && n == name).then_some(id))
+    }
+}
+
 impl SemanticModel {
     /// Whether the code at offset `at` stands under `if TYPE_CHECKING:` ([`GuardKind::TypeChecking`]).
     pub fn in_type_checking(&self, at: u32) -> bool {
@@ -249,12 +262,15 @@ impl SemanticModel {
         Parameters(ends)
     }
 
-    /// The scope of the function whose `def` names it `name` on line `line` (the line of the
-    /// `def` keyword, past its decorators): two `def` statements never start on one line.
-    pub fn function_scope(&self, name: &str, line: u32) -> Option<ScopeId> {
-        (self.scopes.iter())
-            .find(|s| s.kind == ScopeKind::Function && s.line == line && s.name == name)
-            .map(|s| s.id)
+    /// The function scopes of the module by the line of their `def` and their name
+    /// ([`FunctionScopes::get`]), sorted once.
+    pub fn function_scopes(&self) -> FunctionScopes<'_> {
+        let mut scopes: Vec<(u32, &str, ScopeId)> = (self.scopes.iter())
+            .filter(|s| s.kind == ScopeKind::Function)
+            .map(|s| (s.line, s.name.as_str(), s.id))
+            .collect();
+        scopes.sort_by_key(|&(line, name, _)| (line, name));
+        FunctionScopes(scopes)
     }
 
     /// The scope short of the module that binds `name` where the annotations of the `def` of
