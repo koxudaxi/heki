@@ -7882,8 +7882,9 @@ fn chains_down_a_ladder_of_helpers_are_walked_once_and_listed_in_part() {
 
 /// A ladder of helpers above a function calling itself, longer than the steps of a small
 /// function's budget, and two handlers calling a helper inside a `try`: the walk down from the top
-/// helper spends the first handler's budget, which reports nothing and decides no helper; the
-/// walk from four thousand helpers above the cycle fits the second handler's.
+/// helper spends the first handler's budget, which reports nothing and decides no helper, not
+/// even its second clause around a direct call of `rec`; the walk from four thousand helpers
+/// above the cycle fits the second handler's.
 #[test]
 fn chains_down_more_helpers_than_the_budget_steps_are_not_reported() {
     let shape = |n: usize| {
@@ -7903,17 +7904,29 @@ fn chains_down_more_helpers_than_the_budget_steps_are_not_reported() {
                 format!("    return h{}(x)", i - 1),
             ]);
         }
-        for (handler, helper) in [("top", n - 1), ("within", 3_999.min(n - 1))] {
-            lines.extend([
-                String::new(),
-                String::new(),
-                format!("def {handler}(x):"),
-                "    try:".to_owned(),
-                format!("        return h{helper}(x)"),
-                "    except Exception:".to_owned(),
-                "        return None".to_owned(),
-            ]);
-        }
+        // The top handler's second clause would be reported: the first spent the budget.
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def top(x):".to_owned(),
+            "    try:".to_owned(),
+            format!("        h{}(x)", n - 1),
+            "    except Exception:".to_owned(),
+            "        pass".to_owned(),
+            "    try:".to_owned(),
+            "        return rec(x)".to_owned(),
+            "    except Exception:".to_owned(),
+            "        return None".to_owned(),
+        ]);
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def within(x):".to_owned(),
+            "    try:".to_owned(),
+            format!("        return h{}(x)", 3_999.min(n - 1)),
+            "    except Exception:".to_owned(),
+            "        return None".to_owned(),
+        ]);
         eff114_project(
             "bounds_ladder_past_the_budget",
             n,

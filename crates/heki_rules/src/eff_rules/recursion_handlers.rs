@@ -180,11 +180,6 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
                 continue;
             };
             let clause = handlers.clauses[&dispatch][k];
-            let Answer::Known(Some(body)) =
-                completes_normally(f, &shape, &budget, clause.body, &exits)
-            else {
-                continue;
-            };
             let handed_on = HandedOn {
                 f,
                 shape: &shape,
@@ -192,12 +187,21 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
                 types: &types,
                 caught: clause.caught,
             };
-            match handed_on.on_every_path(&budget, clause.body, &body) {
-                Answer::Known(true) => continue,
-                // A walk spent the function's budget: the clause is open, and not reported.
-                Answer::Open => continue,
-                Answer::Known(false) => {}
-            }
+            // Two walks of the clause body: the paths through it that complete normally, then
+            // whether each of them hands the exception on. The body is kept when one does not.
+            // Past the function's budget in either walk, the clause is open and not reported.
+            let kept =
+                completes_normally(f, &shape, &budget, clause.body, &exits).and_then(|body| {
+                    match body {
+                        Some(body) => handed_on
+                            .on_every_path(&budget, clause.body, &body)
+                            .map(|handed| if handed { None } else { Some(body) }),
+                        None => Answer::Known(None),
+                    }
+                });
+            let Answer::Known(Some(body)) = kept else {
+                continue;
+            };
             if is_cli_boundary(f, &shape, &tcx, &types, &body, clause.caught) {
                 continue;
             }
