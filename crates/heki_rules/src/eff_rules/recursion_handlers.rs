@@ -26,14 +26,14 @@ use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::resolve_inst;
+use heki_effect::handlers::{Clause, Takes, clause_chain, clause_takes, dispatch_blocks};
 use heki_effect::{
     BoundCallee, CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, Runner, SiteRole,
     TypeCtx, Val, call_cycle_parts,
 };
 use heki_ir::walk::{Answer, Budget, FnShape, Sparse, Visit, fixpoint, reach};
 use heki_ir::{
-    BlockId, BuiltinKind, CaughtTypes, ConstLiteral, Inst, InstKind, IrFunction, Terminator, VarId,
-    is_builtin_name,
+    BlockId, ConstLiteral, Inst, InstKind, IrFunction, Terminator, VarId, is_builtin_name,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
@@ -74,46 +74,6 @@ const LOG_LEVELS: &[&str] = &[
 
 /// Calls that report the exception being handled: its traceback, printed to `stderr`.
 const TRACEBACK_PRINTS: &[&str] = &["traceback.print_exc", "traceback.print_exception"];
-
-/// Whether an `except` clause takes the exception a rule asks about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Takes {
-    Yes,
-    No,
-    /// Its classes are not all known (a name bound to a tuple, a name from outside the project
-    /// and the builtins, a class of unknown value).
-    Unknown,
-}
-
-/// One `except` clause of a `try`: the block testing its classes, the block its body starts in
-/// (with the `CatchException`), its classes (none for a bare `except`), the
-/// variable it binds the exception to, and its span.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Clause<'f> {
-    pub(super) test: BlockId,
-    body: BlockId,
-    pub(super) types: Option<&'f CaughtTypes>,
-    caught: Option<VarId>,
-    pub(super) span: Span,
-}
-
-impl<'f> Clause<'f> {
-    /// The clause tested in block `test` whose body starts in block `body`, when `body` starts
-    /// by binding an exception.
-    fn at(f: &'f IrFunction, test: BlockId, body: BlockId) -> Option<Self> {
-        let inst = f.block(body).insts.first()?;
-        match &inst.kind {
-            InstKind::CatchException { dst, exc_types } => Some(Self {
-                test,
-                body,
-                types: exc_types.as_ref(),
-                caught: *dst,
-                span: inst.span,
-            }),
-            _ => None,
-        }
-    }
-}
 
 /// What a `RecursionError` reaching a `try`'s dispatch block does there.
 #[derive(Debug, Clone, Copy)]
@@ -251,17 +211,11 @@ struct Handlers<'f> {
 
 impl<'f> Handlers<'f> {
     fn of(shape: &FnShape<'f>, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Self {
-        let f = shape.f;
-        // A block an `except*` clause raises into is no dispatch: no clause of its `try` takes
-        // what the clause raised.
-        let landing: FxHashSet<BlockId> = (f.blocks.iter())
-            .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
-            .collect();
         let mut out = Self {
             clauses: FxHashMap::default(),
             dispatches: FxHashMap::default(),
         };
-        for d in landing {
+        for d in dispatch_blocks(shape) {
             let (clauses, end) = clause_chain(shape, d);
             if clauses.is_empty() {
                 continue;
@@ -342,77 +296,6 @@ impl<'f> Handlers<'f> {
     }
 }
 
-/// The clauses a dispatch block tests in turn, and the block that raises the exception again
-/// when none takes it (for `except*` clauses, the one raising the group again).
-/// `None` when the chain ends otherwise.
-pub(crate) fn clause_chain<'f>(
-    shape: &FnShape<'f>,
-    dispatch: BlockId,
-) -> (Vec<Clause<'f>>, Option<BlockId>) {
-    let f = shape.f;
-    let mut clauses = Vec::new();
-    let mut test = dispatch;
-    // Each clause's test block comes after the previous one's, so the chain has fewer links
-    // than the function has blocks.
-    for _ in 0..f.blocks.len() {
-        if let Some(raise) = shape.group_rest(test) {
-            return (clauses, Some(raise));
-        }
-        match f.block(test).terminator {
-            Terminator::Branch {
-                then_bb, else_bb, ..
-            } => {
-                let Some(clause) = Clause::at(f, test, then_bb) else {
-                    break;
-                };
-                clauses.push(clause);
-                test = else_bb;
-            }
-            Terminator::Raise(None) if !clauses.is_empty() => return (clauses, Some(test)),
-            _ => break,
-        }
-    }
-    (clauses, None)
-}
-
-/// Whether the clause takes the exception a rule asks about: a bare `except` takes it, and
-/// otherwise the classes the clause names (a tuple display of them included) are asked one by one
-/// through `of_class`, given a class's value and the fqn it names ([`class_named`]). `Yes` for
-/// one class decides the clause; `Unknown` for one makes it unknown unless another takes it.
-pub(crate) fn clause_takes(
-    shape: &FnShape<'_>,
-    tcx: &TypeCtx<'_>,
-    decls: &ProjectDecls,
-    clause: &Clause<'_>,
-    of_class: impl Fn(VarId, Option<&str>) -> Takes,
-) -> Takes {
-    if clause.types.is_none() {
-        return Takes::Yes;
-    }
-    // A name the clause reads without an instruction (a parameter) is of no class heki knows.
-    let Some(root) = type_expression(shape.f, clause.test) else {
-        return Takes::Unknown;
-    };
-    let classes: Vec<VarId> = match type_expression_inst(shape.f, clause.test) {
-        Some(InstKind::AllocBuiltin {
-            kind: BuiltinKind::Tuple,
-            elems,
-            ..
-        }) => elems.clone(),
-        _ => vec![root],
-    };
-    let mut takes = Takes::No;
-    for class in classes {
-        let fqn = class_named(shape, tcx, decls, clause.test, class);
-        match of_class(class, fqn.as_deref()) {
-            Takes::Yes => return Takes::Yes,
-            Takes::No => {}
-            Takes::Unknown => takes = Takes::Unknown,
-        }
-    }
-    takes
-}
-
 /// Whether `except C` takes a `RecursionError`, `fqn` naming `C` ([`class_named`]). Only a
 /// builtin and a class statement of the project are known: a class statement makes a new class,
 /// never one of [`RECURSION_ERROR_CLASSES`]. Any other name may be bound to one of them, or to a
@@ -447,15 +330,11 @@ pub(crate) struct EarlierClauses {
 
 impl EarlierClauses {
     pub(crate) fn of(shape: &FnShape<'_>, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Self {
-        let f = shape.f;
         let mut out = Self {
             names: Vec::new(),
             before: FxHashMap::default(),
         };
-        let dispatches: FxHashSet<BlockId> = (f.blocks.iter())
-            .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
-            .collect();
-        for d in dispatches {
+        for d in dispatch_blocks(shape) {
             let (clauses, _) = clause_chain(shape, d);
             let start = out.names.len();
             for clause in &clauses {
@@ -479,51 +358,6 @@ impl EarlierClauses {
             .get(&caught)
             .map_or(&[], |r| &self.names[r.clone()])
     }
-}
-
-/// The fqn of the object the value `v` of a clause's class expression (computed in block
-/// `test`) names, through re-exports and module aliases: a module-level name, or an attribute of
-/// one naming a module (`builtins.RuntimeError`, `errors.Base` for `Base = Exception`); `None`
-/// for anything else (a local variable, a call).
-pub(crate) fn class_named(
-    shape: &FnShape<'_>,
-    tcx: &TypeCtx<'_>,
-    decls: &ProjectDecls,
-    test: BlockId,
-    v: VarId,
-) -> Option<String> {
-    let defined = |v: VarId| {
-        shape
-            .defining(v)
-            .filter(|(b, _)| *b == test)
-            .map(|(_, i)| &i.kind)
-    };
-    let global = |kind: Option<&InstKind>| match kind? {
-        InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
-            tcx.named_object(name)
-        }
-        _ => None,
-    };
-    match defined(v)? {
-        InstKind::AttrLoad { obj, attr, .. } => {
-            let module = global(defined(*obj))?;
-            Some(decls.object_named(&format!("{module}.{attr}"), tcx.asker()))
-        }
-        kind => global(Some(kind)),
-    }
-}
-
-/// The instruction computing a clause's classes: the last one before the constant the clause's
-/// test branches on (the test itself is not modeled).
-pub(super) fn type_expression_inst(f: &IrFunction, test: BlockId) -> Option<&InstKind> {
-    let insts = &f.block(test).insts;
-    let (_, before) = insts.split_last()?;
-    before.last().map(|i| &i.kind)
-}
-
-/// The value of a clause's classes ([`type_expression_inst`]).
-pub(super) fn type_expression(f: &IrFunction, test: BlockId) -> Option<VarId> {
-    type_expression_inst(f, test)?.dst()
 }
 
 /// The span of a clause's `except` line: from `except` to the end of its classes.
