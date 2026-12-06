@@ -5388,6 +5388,22 @@ class InitByClass:
         self.client.get("https://example.com")  # EFF101
 
 
+class InitByLoadedMethod:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
+
+    def __setstate__(self, state) -> None:
+        init = InitByLoadedMethod.__init__
+        init(self)
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
 class NoStateParameter:
     def __init__(self) -> None:
         self.client = httpx.Client()
