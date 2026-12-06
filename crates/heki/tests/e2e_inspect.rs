@@ -3681,6 +3681,10 @@ def retried_finally(path) -> str:
         tries = 0
         while tries < 2:
             tries += 1
+
+
+def rethrow() -> None:
+    raise
 "#;
 
 const RAISE_TOP: &str = r#"from pkg import low
@@ -3760,6 +3764,36 @@ def weird_caught() -> None:
 
 def starts() -> None:
     low.later()
+
+
+def doubtful_first(value: int, errors: type[Exception]) -> int:
+    try:
+        return low.check(value)
+    except errors:
+        raise
+    except AppError:
+        return 0
+
+
+def swapped(value: int) -> int:
+    try:
+        return low.check(value)
+    except AppError:
+        try:
+            raise KeyError("swapped")
+        except KeyError:
+            raise
+
+
+def logged(path) -> str:
+    try:
+        return low.read(path)
+    except OSError:
+        try:
+            print("failed")
+        except ValueError:
+            pass
+        raise
 "#;
 
 /// One way a class is raised: origin, line, callee or message, chain length, maybe taken.
@@ -3964,6 +3998,36 @@ fn raises_through_calls_and_except_clauses() {
     );
     assert_eq!(
         class_names(&report(&p, "pkg.top.starts")),
+        Vec::<String>::new()
+    );
+    // A clause heki cannot decide that raises again may hand on what a later clause takes.
+    let doubtful_first = raised(&report(&p, "pkg.top.doubtful_first"));
+    assert_eq!(
+        doubtful_first
+            .iter()
+            .map(|(c, _)| c.as_str())
+            .collect::<Vec<_>>(),
+        all
+    );
+    assert!(
+        doubtful_first
+            .iter()
+            .all(|(_, ways)| ways.iter().all(|w| w.4)),
+        "{doubtful_first:?}"
+    );
+    // A bare `raise` raises the exception of the innermost clause around it: the clause around
+    // that one takes its own exception, and one after an inner `try` hands its own on.
+    assert_eq!(
+        class_names(&report(&p, "pkg.top.swapped")),
+        ["builtins.KeyError", "builtins.ValueError"]
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.top.logged")),
+        class_names(&read)
+    );
+    // A bare `raise` in no clause raises no class heki names.
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.rethrow")),
         Vec::<String>::new()
     );
     let (_, text, _) = p.heki(&["inspect", "pkg.top.doubtful"]);

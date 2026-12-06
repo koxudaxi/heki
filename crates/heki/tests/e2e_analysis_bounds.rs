@@ -15078,3 +15078,28 @@ fn raises_keep_four_ways_and_cycles_end() {
         1
     );
 }
+
+/// Calls under one `try`: what its clauses do is built once for its handler, and which clauses
+/// raise again is decided in one sweep, whatever number of calls the handler guards
+/// (`heki_effect::raises`).
+fn calls_under_one_handler(n: usize) -> Project {
+    let mut src = String::from(
+        "def leaf(n: int) -> None:\n    raise ValueError(n)\n\n\ndef f0(n: int) -> None:\n    try:\n",
+    );
+    for i in 0..n {
+        src.push_str(&format!("        if n == {i}:\n            leaf({i})\n"));
+    }
+    src.push_str("    except ValueError:\n        print(n)\n");
+    let p = Project::new(&format!("bounds_calls_under_one_handler_{n}"));
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write("m.py", &src);
+    p
+}
+
+#[test]
+fn calls_under_one_handler_take_linear_steps() {
+    let f0 = past_budgets(4_000, &[], calls_under_one_handler, |p| {
+        inspect_counted(p, "m.f0")
+    });
+    assert_eq!(f0["raises"]["classes"], json!([]), "{f0}");
+}

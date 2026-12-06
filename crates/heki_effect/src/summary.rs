@@ -4326,7 +4326,7 @@ impl<'a> Extractor<'a> {
         let mut catches: Vec<(Span, Arc<[raises::Level]>)> = (self.project_calls.iter())
             .filter_map(|c| {
                 let levels = local.levels_at(c.at.0);
-                (!levels.is_empty()).then(|| (self.sites[c.site].span, Arc::from(levels)))
+                (!levels.is_empty()).then(|| (self.sites[c.site].span, levels))
             })
             .collect();
         catches.sort_by_key(|(s, _)| (s.start, s.end));

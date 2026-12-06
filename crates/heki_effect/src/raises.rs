@@ -25,9 +25,11 @@ use crate::handlers::{
 use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
 use heki_ast::Span;
 use heki_ir::walk::{Budget, Closure, FnShape, Join};
-use heki_ir::{BlockId, BuiltinKind, InstKind, Terminator};
+use heki_ir::{BlockId, BuiltinKind, InstKind, IrFunction, Terminator};
 use heki_kb::{RaisesOn, StubLayers};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -154,15 +156,20 @@ impl CatchClause {
 }
 
 /// What the clauses `levels` do to an exception whose class has the MRO `mro`: `None` when one
-/// takes it for good, else whether a clause may have taken it.
+/// takes it for good, else whether a clause may have taken it. A clause heki cannot decide that
+/// raises the exception again may hand it on past a later clause of its `try` taking it.
 pub fn past(levels: &[Level], mro: Option<&[String]>) -> Option<bool> {
     let mut doubt = false;
     for level in levels {
+        let mut handed_on = false;
         for clause in &level.clauses {
             match clause.takes(mro) {
-                Takes::Yes if clause.hands_on => break,
+                Takes::Yes if clause.hands_on || handed_on => break,
                 Takes::Yes => return None,
-                Takes::Unknown => doubt = true,
+                Takes::Unknown => {
+                    doubt = true;
+                    handed_on |= clause.hands_on;
+                }
                 Takes::No => {}
             }
         }
@@ -280,6 +287,63 @@ pub struct LocalRaises<'a, 'f> {
     again: Closure<BlockId, FirstReRaise>,
     /// The budget of [`Self::again`]: one for the function, whatever number of raises it has.
     budget: Budget,
+    /// Per handler block, the clauses an exception raised in a block it guards meets
+    /// ([`Self::levels_at`]), built once however many raises and calls share the handler.
+    levels: RefCell<FxHashMap<BlockId, Arc<[Level]>>>,
+    /// The clauses (by span) whose body raises their exception again ([`reraising_clauses`]).
+    reraising: FxHashSet<(u32, u32)>,
+    /// Counts the blocks [`reraising_clauses`] reads and the levels [`Self::levels_at`] builds:
+    /// fewer than the function's units, so it is never spent.
+    steps: Budget,
+}
+
+/// The clauses of `f`, by span, whose body raises their exception again: a `raise` of the value
+/// the clause binds, or a bare `raise` whose innermost clause around it is the clause (a bare
+/// `raise` in a clause nested in it raises that clause's exception). One pass over the blocks,
+/// then one sweep over the clauses and bare raises by start, whatever number of clauses ask.
+fn reraising_clauses(f: &IrFunction, steps: &Budget) -> FxHashSet<(u32, u32)> {
+    steps.take(f.blocks.len());
+    let mut clauses: Vec<(u32, u32)> = Vec::new();
+    let mut caught: FxHashMap<heki_ir::VarId, (u32, u32)> = FxHashMap::default();
+    let mut bare: Vec<(u32, u32)> = Vec::new();
+    let mut values = Vec::new();
+    for b in &f.blocks {
+        if let Some(inst) = b.insts.first()
+            && let InstKind::CatchException { dst, .. } = &inst.kind
+        {
+            let span = (inst.span.start, inst.span.end);
+            clauses.push(span);
+            if let Some(dst) = dst {
+                caught.insert(*dst, span);
+            }
+        }
+        match (&b.terminator, b.term_span) {
+            (Terminator::Raise(None), Some(s)) => bare.push((s.start, s.end)),
+            (Terminator::Raise(Some(v)), Some(_)) => values.push(*v),
+            _ => {}
+        }
+    }
+    let mut out: FxHashSet<(u32, u32)> = values
+        .iter()
+        .filter_map(|v| caught.get(v))
+        .copied()
+        .collect();
+    // Clauses nest or are apart, and a `raise` holds no clause: once the clauses starting before
+    // a raise are on the stack, those ending before it are not around it, nor around a later one.
+    clauses.sort_unstable_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+    bare.sort_unstable();
+    let mut stack: Vec<(u32, u32)> = Vec::new();
+    let mut next = clauses.iter().peekable();
+    for (start, end) in bare {
+        while let Some(&clause) = next.next_if(|c| c.0 <= start) {
+            stack.push(clause);
+        }
+        while stack.last().is_some_and(|top| top.1 < end) {
+            stack.pop();
+        }
+        out.extend(stack.last().copied());
+    }
+    out
 }
 
 /// The block raising the exception again (`raise` with no value) with the lowest id among
@@ -303,20 +367,38 @@ impl Join for FirstReRaise {
 
 impl<'a, 'f> LocalRaises<'a, 'f> {
     pub fn new(shape: &'a FnShape<'f>, tcx: &'a TypeCtx<'a>) -> Self {
+        let steps = Budget::of_function("raises::levels", shape.f);
         Self {
             shape,
             tcx,
             decls: tcx.project,
             again: Closure::new(),
             budget: Budget::of_function("raises::raised_again", shape.f),
+            levels: RefCell::default(),
+            reraising: reraising_clauses(shape.f, &steps),
+            steps,
         }
     }
 
     /// The clauses an exception raised in block `b` meets, innermost first: each `try`'s
     /// clauses, then past its re-raise (or past a `finally` or `with` cleanup, to the block
     /// raising the exception again) to the `try` around it. Each step leaves a `try` for one
-    /// around it, so there are fewer steps than blocks.
-    pub fn levels_at(&self, b: BlockId) -> Vec<Level> {
+    /// around it, so there are fewer steps than blocks. The levels depend on the block's handler
+    /// only: each handler's are built once.
+    pub fn levels_at(&self, b: BlockId) -> Arc<[Level]> {
+        let Some(handler) = self.shape.f.block(b).exc_target else {
+            return Arc::from(Vec::new());
+        };
+        if let Some(levels) = self.levels.borrow().get(&handler) {
+            return levels.clone();
+        }
+        let levels: Arc<[Level]> = Arc::from(self.levels_of(b));
+        (self.levels.borrow_mut()).insert(handler, levels.clone());
+        levels
+    }
+
+    /// [`Self::levels_at`], built.
+    fn levels_of(&self, b: BlockId) -> Vec<Level> {
         let f = self.shape.f;
         let mut levels = Vec::new();
         let mut at = b;
@@ -329,6 +411,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             let next = if clauses.is_empty() {
                 self.raised_again(dispatch)
             } else {
+                self.steps.take(1 + clauses.len());
                 levels.push(Level {
                     clauses: clauses.iter().map(|c| self.clause(c)).collect(),
                 });
@@ -383,15 +466,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
                 })
                 .collect()
         });
-        let within = |s: Span| clause.span.start <= s.start && s.end <= clause.span.end;
-        let hands_on = f.blocks.iter().any(|b| {
-            let again = match b.terminator {
-                Terminator::Raise(None) => true,
-                Terminator::Raise(Some(v)) => clause.caught == Some(v),
-                _ => false,
-            };
-            again && b.term_span.is_some_and(within)
-        });
+        let hands_on = (self.reraising).contains(&(clause.span.start, clause.span.end));
         CatchClause { classes, hands_on }
     }
 }
