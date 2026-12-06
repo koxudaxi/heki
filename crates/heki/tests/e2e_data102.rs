@@ -250,6 +250,24 @@ def unknown_truth(path, check):
     v = json.loads(path.read_text())
     return 1 if check(v) else 2
 
+
+class Options:
+    flag: bool | int
+    flags: list[bool | int]
+    name: str | int
+
+
+def typed_attribute(o: Options):
+    return {o.flag}  # DATA102
+
+
+def typed_sequence_attribute(o: Options):
+    return set(o.flags)  # DATA102
+
+
+def untyped_attribute(o: Options):
+    return {o.name}
+
 "#;
 
 const SELECTED: &str =
