@@ -460,7 +460,7 @@ impl<'a, 'c> Sizes<'a, 'c> {
 
     /// How many items a load of a global or an attribute gives, when the declarations fix it
     /// and this function does not grow it, an attribute keeping for good the length
-    /// construction checked (`TypeCtx::held_len`), or a call at most, when the code fixes it
+    /// construction checked (`TypeCtx::held_attr_len`), or a call at most, when the code fixes it
     /// (`TypeCtx::fixed_call_items`).
     fn leaf_len(&self, inst: &Inst) -> Option<u32> {
         if let InstKind::Call { .. } | InstKind::MethodCall { .. } = inst.kind {
@@ -469,15 +469,15 @@ impl<'a, 'c> Sizes<'a, 'c> {
                 .fixed_call_items(self.types(), &|v| self.ix.shape.inst(v), inst);
         }
         let len = (self.leaf_display(inst, self.attr_trips).map(|d| d.len))
-            .or_else(|| self.tcx.held_len(self.types(), inst))?;
+            .or_else(|| self.tcx.held_attr_len(self.types(), inst))?;
         self.ix.load_unchanged(inst.kind.dst()?).then_some(len)
     }
 
     /// How many items a load or a call gives at most, for the exact tier of the size rules:
     /// [`Self::leaf_len`], and a length constructing the instance checked
-    /// (`TypeCtx::validated_len`), which leaves the loop open to growth after construction.
+    /// (`TypeCtx::validated_attr_len`), which leaves the loop open to growth after construction.
     pub(crate) fn capped_len(&self, inst: &Inst) -> Option<u32> {
-        (self.leaf_len(inst)).or_else(|| self.tcx.validated_len(self.types(), inst))
+        (self.leaf_len(inst)).or_else(|| self.tcx.validated_attr_len(self.types(), inst))
     }
 
     /// The trip count of a loop over the iterable this function receives from the one creating

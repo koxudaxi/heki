@@ -329,7 +329,7 @@ impl TypeCtx<'_> {
     /// Field(max_length=3)`). The list may grow after construction, so this bounds a loop only
     /// for the exact tiers ([`Self::bounded_items`]). `types` are those of the function making
     /// the load.
-    pub fn validated_len(&self, types: &FxHashMap<VarId, Val>, inst: &Inst) -> Option<u32> {
+    pub fn validated_attr_len(&self, types: &FxHashMap<VarId, Val>, inst: &Inst) -> Option<u32> {
         let InstKind::AttrLoad { obj, attr, .. } = &inst.kind else {
             return None;
         };
@@ -339,10 +339,10 @@ impl TypeCtx<'_> {
         self.project.validated_len(class, attr, self.asker())
     }
 
-    /// [`Self::validated_len`] where the attribute keeps for good the value construction checked
-    /// ([`ProjectDecls::held_len`]: an immutable field no code rebinds): a loop over it is
-    /// bounded for every tier.
-    pub fn held_len(&self, types: &FxHashMap<VarId, Val>, inst: &Inst) -> Option<u32> {
+    /// [`Self::validated_attr_len`] where the attribute keeps for good the value construction
+    /// checked ([`ProjectDecls::held_len`]: an immutable field no code rebinds): a loop over it
+    /// is bounded for every tier.
+    pub fn held_attr_len(&self, types: &FxHashMap<VarId, Val>, inst: &Inst) -> Option<u32> {
         let InstKind::AttrLoad { obj, attr, .. } = &inst.kind else {
             return None;
         };
@@ -354,14 +354,15 @@ impl TypeCtx<'_> {
 
     /// The most items a call or the load of an attribute `inst` gives, for the exact tier of a
     /// rule whose claim rests on a loop over data: [`Self::fixed_call_items`], or a length
-    /// constructing the instance checked ([`Self::validated_len`]), which only bounds the loop.
+    /// constructing the instance checked ([`Self::validated_attr_len`]), which only bounds the
+    /// loop.
     pub fn bounded_items<'i>(
         &self,
         types: &FxHashMap<VarId, Val>,
         def: &dyn Fn(VarId) -> Option<&'i Inst>,
         inst: &'i Inst,
     ) -> Option<u32> {
-        (self.fixed_call_items(types, def, inst)).or_else(|| self.validated_len(types, inst))
+        (self.fixed_call_items(types, def, inst)).or_else(|| self.validated_attr_len(types, inst))
     }
 
     /// The most items the call `inst` gives when the code fixes how many: the count of a
