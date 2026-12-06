@@ -127,7 +127,6 @@ heki_ir::facts::FnIndex::decide_bound  W1  recursion (through FnIndex::container
 heki_ir::facts::FnIndex::decide_display  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure
 heki_ir::facts::FnIndex::display_at  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::decide_display and 13 more): Memo or Closure
 heki_ir::facts::FnIndex::fixed_trip  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure
-heki_ir::facts::FnIndex::grows  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure
 heki_ir::facts::FnIndex::guarded_len  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure
 heki_ir::facts::FnIndex::implied_caps  W1  recursion (through FnIndex::caps_on_the_way): Memo or Closure
 heki_ir::facts::FnIndex::inst_origins  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure
@@ -135,7 +134,6 @@ heki_ir::facts::FnIndex::items_added  W1  recursion (through FnIndex::container_
 heki_ir::facts::FnIndex::iter_bound  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure
 heki_ir::facts::FnIndex::iter_bound_depth  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure
 heki_ir::facts::FnIndex::lives_across_seen  W1  recursion (calls itself): Memo or Closure
-heki_ir::facts::FnIndex::not_grown  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure
 heki_ir::facts::FnIndex::origins  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure
 heki_ir::facts::FnIndex::reaching  W2  worklist: reach, Closure, or fixpoint
 heki_ir::facts::FnIndex::runs  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure

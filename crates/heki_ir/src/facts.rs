@@ -1083,6 +1083,24 @@ impl<'a> FnIndex<'a> {
         kwargs: &[(Option<String>, VarId)],
         depth: u32,
     ) -> Option<(BuiltinKind, u32)> {
+        let (name, kind) = self.constructor(dst, callee_var, callee, kwargs)?;
+        let [arg] = args else {
+            return (args.is_empty() && name != "sorted").then_some((kind, 0));
+        };
+        let n = self.iter_bound_depth(*arg, &mut |_| None, depth + 1, SMALL_MAX, &mut false)?;
+        Some((kind, n))
+    }
+
+    /// The name and the kind of the builtin constructor a call `dst = callee(...)` makes a new
+    /// container with, when it passes only the keywords the constructor takes (`key` and
+    /// `reverse` to `sorted`, none to the others) and no starred first argument.
+    fn constructor(
+        &self,
+        dst: VarId,
+        callee_var: Option<VarId>,
+        callee: &str,
+        kwargs: &[(Option<String>, VarId)],
+    ) -> Option<(&'a str, BuiltinKind)> {
         let name = self.builtin(callee_var, callee)?;
         let kind = self.made_kind(dst)?;
         let keywords_ok = match name {
@@ -1091,14 +1109,7 @@ impl<'a> FnIndex<'a> {
                 .all(|(k, _)| matches!(k.as_deref(), Some("key" | "reverse"))),
             _ => kwargs.is_empty(),
         };
-        if !keywords_ok || self.f.is_starred(dst, 0) {
-            return None;
-        }
-        let [arg] = args else {
-            return (args.is_empty() && name != "sorted").then_some((kind, 0));
-        };
-        let n = self.iter_bound_depth(*arg, &mut |_| None, depth + 1, SMALL_MAX, &mut false)?;
-        Some((kind, n))
+        (keywords_ok && !self.f.is_starred(dst, 0)).then_some((name, kind))
     }
 
     /// The most items a slice of `obj` by the constant bounds `index` holds, whatever the length
@@ -1157,7 +1168,30 @@ impl<'a> FnIndex<'a> {
         within: Option<&[bool]>,
     ) -> Option<u32> {
         // The methods of a container of unknown kind may add any number of items.
-        let counted = !origins.shared && !origins.opaque;
+        if origins.shared || origins.opaque {
+            return self.growth_by(origins, sink, within, &mut |_, _, _| None);
+        }
+        let kinds = &origins.kinds;
+        let dict_only = !kinds.is_empty() && kinds.iter().all(|k| *k == BuiltinKind::Dict);
+        self.growth_by(origins, sink, within, &mut |inst, at, alias| {
+            let items = self.items_added(inst, at, alias, dict_only)?;
+            let runs = self.runs(at.0, &origins.roots, alias);
+            Some(runs.zip(items).and_then(|(runs, n)| n.checked_mul(runs)))
+        })
+    }
+
+    /// [`Self::growth`], with the items each instruction reading an alias adds counted by
+    /// `added_by` (`None`: the instruction adds none it counts, and is judged as any other
+    /// reader; `Some(None)`: it adds a number the code does not fix). A question that counts
+    /// nothing ([`Self::grows`]) passes one that never counts, and so asks none of the
+    /// questions counting asks.
+    fn growth_by(
+        &self,
+        origins: &Origins,
+        sink: Option<Sink>,
+        within: Option<&[bool]>,
+        added_by: &mut dyn FnMut(&Inst, (BlockId, usize), &FxHashSet<VarId>) -> Option<Option<u32>>,
+    ) -> Option<u32> {
         // Aliases past the walk's budget may be grown any number of times. A step per alias and
         // per instruction reading one is at most three per IR unit, which the budget of one walk
         // counts without ever reaching.
@@ -1177,8 +1211,6 @@ impl<'a> FnIndex<'a> {
         let kinds = &origins.kinds;
         let list_only =
             !origins.opaque && !kinds.is_empty() && kinds.iter().all(|k| *k == BuiltinKind::List);
-        let dict_only =
-            !origins.opaque && !kinds.is_empty() && kinds.iter().all(|k| *k == BuiltinKind::Dict);
         let mut added: u32 = 0;
         let mut ops = Vec::new();
         for (b, at) in reading {
@@ -1200,9 +1232,8 @@ impl<'a> FnIndex<'a> {
             if sink == Some(Sink::Store(b, i)) {
                 continue;
             }
-            if counted && let Some(items) = self.items_added(inst, (b, i), &alias, dict_only) {
-                let runs = self.runs(b, &origins.roots, &alias)?;
-                added = added.checked_add(items?.checked_mul(runs)?)?;
+            if let Some(items) = added_by(inst, (b, i), &alias) {
+                added = added.checked_add(items?)?;
                 if added > SMALL_MAX {
                     return None;
                 }
@@ -1233,8 +1264,8 @@ impl<'a> FnIndex<'a> {
             shared: true,
             ..Origins::default()
         };
-        self.growth(&origins, sink.map(|(b, i)| Sink::Store(b, i)), None)
-            .is_none()
+        let sink = sink.map(|(b, i)| Sink::Store(b, i));
+        (self.growth_by(&origins, sink, None, &mut |_, _, _| None)).is_none()
     }
 
     /// The instructions (`Some` index) and terminators (`None`) reading one of `alias`, in the
@@ -2069,7 +2100,7 @@ impl<'a> FnIndex<'a> {
                         "heki_ir::facts::FnIndex::empty_where_negative",
                         self.f,
                     );
-                    self.empty_where_negative(*a, of, &budget, &mut FxHashSet::default())
+                    self.empty_where_negative(*a, of, &budget)
                 }
             }),
         };
@@ -2164,35 +2195,36 @@ impl<'a> FnIndex<'a> {
     /// ([`Self::empty_display`]) or reaches `of` only along paths where the integer `n` is 0 or
     /// more ([`Self::non_negative`]): through the phis `of` joins, each incoming value with the
     /// paths to its edge (`dates = []` then `if n > 0: dates = load()`), so a slice of `of` with
-    /// a stop `min(n, C)` holds at most `C` items whatever `n` is. A phi met again holds only
-    /// what its other incoming values bring. Past `budget`, not.
-    fn empty_where_negative(
-        &self,
-        n: VarId,
-        of: VarId,
-        budget: &Budget,
-        seen: &mut FxHashSet<VarId>,
-    ) -> bool {
-        let of = self.shape.copy_root(of);
-        if self.empty_display(of) {
-            return true;
-        }
-        let Def::Phi(b, i) = self.shape.def(of) else {
-            return false;
+    /// a stop `min(n, C)` holds at most `C` items whatever `n` is. The phis are walked with `walk::reach`,
+    /// each once: a phi met again holds only what its other incoming values bring. Past
+    /// `budget`, not.
+    fn empty_where_negative(&self, n: VarId, of: VarId, budget: &Budget) -> bool {
+        let next = |x: VarId, out: &mut Vec<VarId>| {
+            if let Def::Phi(b, i) = self.shape.def(x) {
+                let open = |(pred, _): &&(BlockId, VarId)| !self.non_negative(n, Some(*pred));
+                let values = self.phi_incoming(b, i).iter().filter(open);
+                out.extend(values.map(|(_, x)| self.shape.copy_root(*x)));
+            }
         };
-        if !seen.insert(of) {
-            return true;
-        }
-        let incoming = self.phi_incoming(b, i);
-        // Each edge may scan the blocks for a test of `n`.
-        budget.take(incoming.len() * (1 + self.f.blocks.len()))
-            && incoming.iter().all(|&(pred, x)| {
-                self.non_negative(n, Some(pred)) || self.empty_where_negative(n, x, budget, seen)
-            })
+        let visit = |x: VarId| {
+            if self.empty_display(x) {
+                return Visit::Prune;
+            }
+            let Def::Phi(b, i) = self.shape.def(x) else {
+                return Visit::Stop(());
+            };
+            // Each edge may scan the blocks for a test of `n`.
+            match budget.take(self.phi_incoming(b, i).len() * (1 + self.f.blocks.len())) {
+                true => Visit::Expand,
+                false => Visit::Stop(()),
+            }
+        };
+        let walked = reach(budget, [self.shape.copy_root(of)], next, visit);
+        matches!(walked, Answer::Known(None))
     }
 
     /// Whether the copy root `v` is a new empty container nothing grows: an empty display (`[]`,
-    /// `()`) or a builtin constructor call that the code fixes at no items (`list()`).
+    /// `()`) or a builtin constructor call with no argument (`list()`).
     fn empty_display(&self, v: VarId) -> bool {
         let kind = match self.shape.inst(v).map(|i| &i.kind) {
             Some(InstKind::AllocBuiltin { kind, elems, .. }) if elems.is_empty() => *kind,
@@ -2203,8 +2235,8 @@ impl<'a> FnIndex<'a> {
                 args,
                 kwargs,
                 ..
-            }) => match self.constructed(*dst, *callee_var, callee, args, kwargs, 0) {
-                Some((kind, 0)) => kind,
+            }) if args.is_empty() => match self.constructor(*dst, *callee_var, callee, kwargs) {
+                Some((name, kind)) if name != "sorted" => kind,
                 _ => return false,
             },
             _ => return false,
