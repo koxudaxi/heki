@@ -415,6 +415,21 @@ Found 2 diagnostic(s) in 2 file(s): 2 error(s).
 
 The run exits with code 1. When the new effect is intended, refresh the snapshot in the same pull request, so the diff of the JSON file shows reviewers what changed. A pull request can also be compared with a snapshot of its base branch, with `heki check --snapshot PATH`. [Effect snapshots](adoption.md#effect-snapshots-mut103) has both workflows.
 
+## 🖨️ Writes to the output
+
+A warning, a log record, `print`, a write to `sys.stdout` or `sys.stderr`, and a printed traceback write to the program's output. The ecosystem catalog gives these calls the effect `output` (`warnings.warn`, the `logging` functions and the members of `logging.Logger` and `logging.LoggerAdapter`, `pprint.pprint`, `traceback.print_exc`, ...). No rule reports it. `heki inspect` (experimental) shows it with the call chain, and a function that writes to the output is not pure: its verdict is `impure` with the reason `writes_output`, since calling it twice writes twice.
+
+```text
+$ heki inspect app.jobs.retry_later
+retry_later  (app.jobs)
+  impure: writes_output
+
+effects
+  output (called), directly, whenever it runs
+```
+
+`heki check` does not compute the effect, and `heki snapshot` leaves it out, so `MUT103` does not report a function that starts to log. A library function can be given the effect with `[[tool.heki.ecosystem]]` and `effects = ["output"]` ([Configuration](configuration.md)).
+
 ## 👉 Next steps
 
 - [Configuration: effect-boundaries](contracts/effects.md#effect-boundaries) lists every key and `forbid` token, and [path-boundaries](contracts/effects.md#path-boundaries) the keys of a path boundary.
