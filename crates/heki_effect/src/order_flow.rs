@@ -2315,26 +2315,35 @@ fn total_lambda(g: &IrFunction, items: bool) -> bool {
         return false;
     };
     let budget = Budget::of_function("EFF112 total key", g);
+    // A value with the phi defining it, if one does.
+    let node = |v: VarId| {
+        let root = shape.copy_root(v);
+        let phi = match shape.def(root) {
+            heki_ir::walk::Def::Phi(b, i) => Some((b, i)),
+            _ => None,
+        };
+        (root, phi)
+    };
     // A value that holds no element ends the walk; a phi goes on to its incoming values.
     let tie = reach(
         &budget,
-        returned.iter().map(|r| shape.copy_root(*r)),
-        |v, next| {
-            if let heki_ir::walk::Def::Phi(b, i) = shape.def(v) {
-                let phi = &g.block(b).phis[i as usize];
-                next.extend(phi.incoming.iter().map(|(_, w)| shape.copy_root(*w)));
-            }
+        returned.iter().map(|r| node(*r)),
+        |(_, phi), next| {
+            let incoming = phi
+                .iter()
+                .flat_map(|&(b, i)| &g.block(b).phis[i as usize].incoming);
+            next.extend(incoming.map(|(_, w)| node(*w)));
         },
-        |v| {
+        |(v, phi)| {
             let holds = whole(v)
                 || matches!(shape.inst(v).map(|i| &i.kind),
                     Some(InstKind::AllocBuiltin { kind: BuiltinKind::Tuple, elems, .. })
                         if (elems.iter().enumerate())
                             .any(|(k, e)| whole(*e) && !shape.is_starred(v, k)));
-            match shape.def(v) {
+            match phi {
                 _ if holds => Visit::Prune,
-                heki_ir::walk::Def::Phi(..) => Visit::Expand,
-                _ => Visit::Stop(()),
+                Some(_) => Visit::Expand,
+                None => Visit::Stop(()),
             }
         },
     );
