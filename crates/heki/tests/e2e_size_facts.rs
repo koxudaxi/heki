@@ -1628,3 +1628,216 @@ fn a_star_import_may_bind_the_builtins_a_size_rests_on() {
         ],
     );
 }
+
+const VALIDATED_LENGTHS: &str = r#"import sqlite3
+from dataclasses import dataclass
+
+import requests
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Request(BaseModel):
+    tags: list[str] = Field(max_length=3)
+
+
+def run_request(req: Request, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+def join_request(req: Request, rows: list[str], found: list[str]):
+    for t in req.tags:
+        for r in rows:
+            if r == t:
+                found.append(r)
+
+
+class FrozenRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+def run_frozenrequest(req: FrozenRequest, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+def join_frozenrequest(req: FrozenRequest, rows: list[str], found: list[str]):
+    for t in req.tags:
+        for r in rows:
+            if r == t:
+                found.append(r)
+
+
+class WideRequest(BaseModel):
+    tags: list[str] = Field(max_length=17)
+
+
+def run_widerequest(req: WideRequest, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+def join_widerequest(req: WideRequest, rows: list[str], found: list[str]):
+    for t in req.tags:
+        for r in rows:
+            if r == t:
+                found.append(r)
+
+
+class OpenRequest(BaseModel):
+    tags: list[str]
+
+
+def run_openrequest(req: OpenRequest, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+def join_openrequest(req: OpenRequest, rows: list[str], found: list[str]):
+    for t in req.tags:
+        for r in rows:
+            if r == t:
+                found.append(r)
+
+
+@dataclass
+class Plan:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+    def join(self, rows: list[str], found: list[str]):
+        for n in self.nodes:
+            for r in rows:
+                if r == n:
+                    found.append(r)
+
+
+def run_plan(plan: Plan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+
+
+@dataclass(frozen=True)
+class FrozenPlan:
+    nodes: tuple[str, ...]
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+    def join(self, rows: list[str], found: list[str]):
+        for n in self.nodes:
+            for r in rows:
+                if r == n:
+                    found.append(r)
+
+
+def run_frozenplan(plan: FrozenPlan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+
+
+@dataclass
+class WidePlan:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 17:
+            raise ValueError(self.nodes)
+
+    def join(self, rows: list[str], found: list[str]):
+        for n in self.nodes:
+            for r in rows:
+                if r == n:
+                    found.append(r)
+
+
+def run_wideplan(plan: WidePlan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+
+
+@dataclass
+class OpenPlan:
+    nodes: list
+
+    def join(self, rows: list[str], found: list[str]):
+        for n in self.nodes:
+            for r in rows:
+                if r == n:
+                    found.append(r)
+
+
+def run_openplan(plan: OpenPlan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+"#;
+
+#[test]
+fn a_length_construction_checks_makes_the_size_rules_heuristic() {
+    // A list whose length constructing the instance checks at 16 or fewer, by a pydantic
+    // `Field(max_length=3)` or a `__post_init__` raising above three items, may still grow after
+    // construction: EFF102, EFF103 and OPT113 report a loop over it read through a parameter as
+    // heuristic, not exact (lines 14-22 and 98-100; this listing tiers EFF103 only). So does a frozen class holding a tuple
+    // (lines 33-41 and 120-122). A cap of 17 (lines 51-59 and 142-144) and no check (lines 69-77
+    // and 160-162) stay exact. A loop through `self` was heuristic before and stays so.
+    let p = Project::new("sizes_validated_lengths");
+    p.write("validated.py", VALIDATED_LENGTHS);
+    let c = |line: u32| format!("validated.py:{line}");
+    let expected: Vec<(String, &str)> = vec![
+        (c(14), "EFF102"),
+        (c(15), "EFF103 [heuristic]"),
+        (c(16), "OPT112"),
+        (c(22), "OPT113"),
+        (c(33), "EFF102"),
+        (c(34), "EFF103 [heuristic]"),
+        (c(35), "OPT112"),
+        (c(41), "OPT113"),
+        (c(51), "EFF102"),
+        (c(52), "EFF103"),
+        (c(53), "OPT112"),
+        (c(59), "OPT113"),
+        (c(69), "EFF102"),
+        (c(70), "EFF103"),
+        (c(71), "OPT112"),
+        (c(77), "OPT113"),
+        (c(92), "OPT113"),
+        (c(98), "EFF102"),
+        (c(99), "EFF103 [heuristic]"),
+        (c(100), "OPT112"),
+        (c(114), "OPT113"),
+        (c(120), "EFF102"),
+        (c(121), "EFF103 [heuristic]"),
+        (c(122), "OPT112"),
+        (c(136), "OPT113"),
+        (c(142), "EFF102"),
+        (c(143), "EFF103"),
+        (c(144), "OPT112"),
+        (c(154), "OPT113"),
+        (c(160), "EFF102"),
+        (c(161), "EFF103"),
+        (c(162), "OPT112"),
+    ];
+    let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
+    assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &expected);
+}

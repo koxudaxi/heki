@@ -828,9 +828,8 @@ fn established_loop_calls(
                     return None;
                 }
             }
-            let call_items = &mut |inst: &heki_ir::Inst| {
-                tcx.fixed_call_items(&types, &|v| ix.shape.inst(v), inst)
-            };
+            let call_items =
+                &mut |inst: &heki_ir::Inst| tcx.bounded_items(&types, &|v| ix.shape.inst(v), inst);
             if !ix.fixed_trips(&f.loops[li], call_items).is_open() {
                 open = true;
                 if steps(&premises::FIXED_BY_THE_CODE).is_break() {

@@ -471,6 +471,13 @@ impl<'a, 'c> Sizes<'a, 'c> {
         self.ix.load_unchanged(inst.kind.dst()?).then_some(d.len)
     }
 
+    /// How many items a load or a call gives at most, for the exact tier of the size rules:
+    /// [`Self::leaf_len`], and a length constructing the instance checked
+    /// (`TypeCtx::validated_len`), which leaves the loop open to growth after construction.
+    pub(crate) fn capped_len(&self, inst: &Inst) -> Option<u32> {
+        (self.leaf_len(inst)).or_else(|| self.tcx.validated_len(self.types(), inst))
+    }
+
     /// The trip count of a loop over the iterable this function receives from the one creating
     /// it (`.0` of a generator expression, or of a comprehension before 3.12), as the creator
     /// sees that iterable.
@@ -1993,7 +2000,7 @@ impl JoinPremises<'_, '_, '_> {
     fn trips_open(&self, lp: &ForLoop<'_>) -> bool {
         self.sizes
             .ix
-            .fixed_trips(lp.lp, &mut |inst| self.sizes.leaf_len(inst))
+            .fixed_trips(lp.lp, &mut |inst| self.sizes.capped_len(inst))
             .is_open()
     }
 

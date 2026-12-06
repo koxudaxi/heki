@@ -1135,6 +1135,16 @@ pub struct ClassDecl {
     /// attributes of a class family through [`ProjectDecls::small_attr`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attr_displays: BTreeMap<String, Option<SmallDisplay>>,
+    /// The attributes whose length a pydantic `Field(max_length=N)` the class body binds caps
+    /// (`tags: list[str] = Field(max_length=3)`), each with `N`, sorted: what constructing an
+    /// instance validates ([`ProjectDecls::validated_len`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub field_len_caps: Box<[(Box<str>, u32)]>,
+    /// The attributes whose length the class's own `__post_init__` caps through `self` at every
+    /// return (`if len(self.nodes) > 3: raise`, `heki_ir::FnIndex::attr_len_caps_at_returns`),
+    /// each with the cap, sorted ([`ProjectDecls::validated_len`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub init_len_caps: Box<[(Box<str>, u32)]>,
     /// What the class's own body and methods store in its attributes (`attr = v` in the body,
     /// `self.attr = v` in a method), for the attributes one store of which is a queue (a
     /// construction of a catalogued queue class, or a parameter annotated with one) or, for a
@@ -7418,6 +7428,38 @@ impl ProjectDecls {
         (!along.iter().any(stored)).then_some(display)
     }
 
+    /// The most items attribute `attr` of an instance of the project class `class` holds once
+    /// constructing it ran a check, when every class an instance may be of has one capping it at
+    /// [`heki_ir::SMALL_MAX`] or fewer (the largest counts): a pydantic `Field(max_length=N)`
+    /// the first class along its MRO declaring the field binds (`ClassDecl::field_len_caps`), or
+    /// a test the first `__post_init__` along its MRO passes at every return
+    /// (`ClassDecl::init_len_caps`). Only construction checks it: a list may grow through any
+    /// alias afterwards, and assigning the attribute again is not validated.
+    pub fn validated_len(&self, class: &str, attr: &str, asker: Asker) -> Option<u32> {
+        let class = self.canonical(class);
+        let mut family = self.subclasses_of(&class, asker);
+        family.push(class);
+        let mut out: Option<u32> = None;
+        for member in &family {
+            let mro = self.mro(member);
+            let first = |has: &dyn Fn(&ClassDecl) -> bool| {
+                mro.iter().find_map(|c| {
+                    self.read(|k| note(&mut k.class_facts, c));
+                    self.class(c).filter(|d| has(d))
+                })
+            };
+            let field = first(&|d| d.attr_types.contains_key(attr) || d.members.contains(attr));
+            let init = first(&|d| d.members.contains("__post_init__"));
+            let cap = [
+                field.and_then(|d| len_cap(&d.field_len_caps, attr)),
+                init.and_then(|d| len_cap(&d.init_len_caps, attr)),
+            ];
+            let cap = cap.into_iter().flatten().min()?;
+            out = Some(out.map_or(cap, |c| c.max(cap)));
+        }
+        out.filter(|cap| *cap <= heki_ir::SMALL_MAX)
+    }
+
     /// The module-relative qualname of the project class `fqn` (`Outer.Inner`).
     pub fn class_qualname<'f>(&self, fqn: &'f str) -> Option<&'f str> {
         let (m, rest) = self.split_module(fqn)?;
@@ -11763,6 +11805,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.getattr_rebinds = input.ir.constants.getattr_rebinds;
     decls.path_changes = (!path_changes.is_empty()).then(|| Box::new(path_changes));
     attr_displays(input, &mut decls);
+    len_caps(input, &mut decls);
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
     class_body_facts(input, &mut decls);
@@ -12129,6 +12172,76 @@ fn attr_displays(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             note_function_attrs(input, f, &selfs, &mut class.attr_displays);
         }
     }
+}
+
+/// The pydantic field specifiers whose `max_length=` constructing an instance validates.
+const PYDANTIC_FIELDS: &[&str] = &["pydantic.Field", "pydantic.fields.Field"];
+
+/// `ClassDecl::field_len_caps` and `ClassDecl::init_len_caps` of the module's classes: the
+/// `max_length=` of a pydantic `Field(...)` call a class body binds to a name, an integer
+/// constant of 0 or more, and the attributes a `__post_init__` caps through `self` at every
+/// return.
+fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
+    for f in &input.ir.functions {
+        if f.is_class_body {
+            let shape = FnShape::new(f);
+            let pydantic_field = |callee: &str| {
+                let (head, rest) = callee.split_once('.').map_or((callee, ""), |(h, r)| (h, r));
+                decls.fixed_import(head).is_some_and(|fqn| {
+                    let full = if rest.is_empty() {
+                        fqn.clone()
+                    } else {
+                        format!("{fqn}.{rest}")
+                    };
+                    PYDANTIC_FIELDS.contains(&full.as_str())
+                })
+            };
+            let mut caps: Vec<(Box<str>, u32)> = Vec::new();
+            for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+                let InstKind::Copy { dst, src } = inst.kind else {
+                    continue;
+                };
+                let cap = shape.inst(src).and_then(|call| match &call.kind {
+                    InstKind::Call { callee, kwargs, .. } if pydantic_field(callee) => kwargs
+                        .iter()
+                        .find(|(k, _)| k.as_deref() == Some("max_length"))
+                        .and_then(|(_, v)| match shape.inst(*v).map(|i| &i.kind) {
+                            Some(InstKind::Const {
+                                literal: ConstLiteral::Int(n),
+                                ..
+                            }) => u32::try_from(*n).ok(),
+                            _ => None,
+                        }),
+                    _ => None,
+                });
+                if let (Some(name), Some(cap)) = (f.var_name(dst), cap) {
+                    caps.push((name.into(), cap));
+                }
+            }
+            caps.sort();
+            if let Some(class) = decls.classes.get_mut(&f.qualname) {
+                class.field_len_caps = caps.into();
+            }
+            continue;
+        }
+        let (Some(owner), Some(receiver)) = (&f.owner_class_qualname, f.params.first()) else {
+            continue;
+        };
+        if f.name != "__post_init__" || f.has_decorator(&["staticmethod", "classmethod"]) {
+            continue;
+        }
+        let caps = FnIndex::new(f, &input.ir.constants).attr_len_caps_at_returns(receiver.var);
+        if let Some(class) = decls.classes.get_mut(owner) {
+            class.init_len_caps = (caps.into_iter())
+                .map(|(attr, cap)| (attr.into_boxed_str(), cap))
+                .collect();
+        }
+    }
+}
+
+/// The cap `caps` (`ClassDecl::field_len_caps`, `ClassDecl::init_len_caps`) lists for `attr`.
+fn len_cap(caps: &[(Box<str>, u32)], attr: &str) -> Option<u32> {
+    caps.iter().find(|(a, _)| &**a == attr).map(|(_, cap)| *cap)
 }
 
 /// External bases whose instances read the attributes of their subclasses as plain ones: a

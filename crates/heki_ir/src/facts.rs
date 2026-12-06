@@ -2878,6 +2878,42 @@ impl<'a> FnIndex<'a> {
         Some(bound)
     }
 
+    /// The attributes of `receiver` (a method's first parameter) whose length a test caps at
+    /// every return of the function (`if len(self.nodes) > 3: raise`), each with the largest cap
+    /// a return sees ([`Self::guarded_len`], up to [`LEN_CAP_MAX`]), sorted: what the function
+    /// leaves in them when it returns, where nothing after the test grows them. A function that
+    /// never returns caps none.
+    pub fn attr_len_caps_at_returns(&self, receiver: VarId) -> Vec<(String, u32)> {
+        let returns: Vec<BlockId> = (self.f.blocks.iter())
+            .filter(|b| matches!(b.terminator, Terminator::Return(_)))
+            .map(|b| b.id)
+            .collect();
+        let receiver = self.shape.copy_root(receiver);
+        let mut caps: Vec<(String, u32)> = Vec::new();
+        for g in self.len_guards() {
+            let attr = self
+                .access_path(g.var)
+                .and_then(|p| match p.keys.as_slice() {
+                    [PathKey::Attr(attr)] if p.root == receiver && p.default.is_none() => {
+                        Some(attr.clone())
+                    }
+                    _ => None,
+                });
+            let Some(attr) = attr.filter(|a| caps.iter().all(|(c, _)| c != a)) else {
+                continue;
+            };
+            let mut pinned = false;
+            let at_returns = (returns.iter())
+                .map(|&at| self.guarded_len(g.var, at, &[], LEN_CAP_MAX, &mut pinned))
+                .collect::<Option<Vec<u32>>>();
+            if let Some(cap) = at_returns.and_then(|caps| caps.into_iter().max()) {
+                caps.push((attr, cap));
+            }
+        }
+        caps.sort();
+        caps
+    }
+
     /// The access path `v` is read down: its root and the attributes and constant keys from
     /// it (`report["runs"]`, `cfg.items`, `report.get("runs", [])`, whose default it keeps).
     fn access_path(&self, v: VarId) -> Option<AccessPath> {

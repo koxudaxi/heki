@@ -323,6 +323,34 @@ impl TypeCtx<'_> {
         crate::partial::parts(args, kwargs, *star_from)
     }
 
+    /// The most items the load of an attribute `inst` gives when constructing the instance
+    /// it reads checked its length at [`heki_ir::SMALL_MAX`] or fewer
+    /// ([`ProjectDecls::validated_len`]: `req.tags` with `tags: list[str] =
+    /// Field(max_length=3)`). The list may grow after construction, so this bounds a loop only
+    /// for the exact tiers ([`Self::bounded_items`]). `types` are those of the function making
+    /// the load.
+    pub fn validated_len(&self, types: &FxHashMap<VarId, Val>, inst: &Inst) -> Option<u32> {
+        let InstKind::AttrLoad { obj, attr, .. } = &inst.kind else {
+            return None;
+        };
+        let Some(Val::Inst(class, _)) = types.get(obj) else {
+            return None;
+        };
+        self.project.validated_len(class, attr, self.asker())
+    }
+
+    /// The most items a call or the load of an attribute `inst` gives, for the exact tier of a
+    /// rule whose claim rests on a loop over data: [`Self::fixed_call_items`], or a length
+    /// constructing the instance checked ([`Self::validated_len`]), which only bounds the loop.
+    pub fn bounded_items<'i>(
+        &self,
+        types: &FxHashMap<VarId, Val>,
+        def: &dyn Fn(VarId) -> Option<&'i Inst>,
+        inst: &'i Inst,
+    ) -> Option<u32> {
+        (self.fixed_call_items(types, def, inst)).or_else(|| self.validated_len(types, inst))
+    }
+
     /// The most items the call `inst` gives when the code fixes how many: the count of a
     /// statement whose text fixes its rows (`LIMIT 3`, an aggregate without `GROUP BY`), the
     /// integer passed where the catalog says the call gives at most that many
