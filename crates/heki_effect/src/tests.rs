@@ -3346,3 +3346,34 @@ def opened():
     let opened = data_flows(&files, &patches, "pkg.m", "opened");
     assert_eq!(opened, ["load pkg.m.Schema.default: return"], "{opened:#?}");
 }
+
+#[test]
+fn data_values_read_the_attribute_of_an_instance_a_rebound_method_returns() {
+    let src = r#"class Schema:
+    def __init__(self, raw):
+        self.default = raw.get("default")
+
+    def copy(self) -> "Schema":
+        return self
+
+
+def wrap(f):
+    return f
+
+
+Schema.copy = wrap(Schema.copy)
+
+
+def rebound():
+    s = Schema({}).copy()
+    return s.default
+"#;
+    let files = [("pkg/__init__.py", ""), ("pkg/m.py", src)];
+    let patches = [heki_kb::EcosystemPatch {
+        symbol: "pkg.m.Schema.default".into(),
+        data_value: Some(Some(heki_kb::DataKind::Json)),
+        ..heki_kb::EcosystemPatch::default()
+    }];
+    let flows = data_flows(&files, &patches, "pkg.m", "rebound");
+    assert_eq!(flows, ["load pkg.m.Schema.default: return"], "{flows:#?}");
+}
