@@ -192,11 +192,13 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
                 types: &types,
                 caught: clause.caught,
             };
-            if matches!(
-                handed_on.on_every_path(&budget, clause.body, &body),
-                Answer::Known(true)
-            ) || is_cli_boundary(f, &shape, &tcx, &types, &body, clause.caught)
-            {
+            match handed_on.on_every_path(&budget, clause.body, &body) {
+                Answer::Known(true) => continue,
+                // A walk spent the function's budget: the clause is open, and not reported.
+                Answer::Open => continue,
+                Answer::Known(false) => {}
+            }
+            if is_cli_boundary(f, &shape, &tcx, &types, &body, clause.caught) {
                 continue;
             }
             let chain = match witness.cycle {
@@ -430,34 +432,49 @@ fn class_takes(decls: &ProjectDecls, fqn: &str) -> Takes {
 /// binds its exception to (`except E as e`), each by its fqn ([`class_named`]): Python takes the
 /// first clause that matches, so the exception a later clause binds is an instance of none of
 /// them. A class of no known fqn is left out (it rules out nothing heki can name).
-pub(crate) fn ruled_out_by_earlier_clauses(
-    shape: &FnShape<'_>,
-    tcx: &TypeCtx<'_>,
-    decls: &ProjectDecls,
-) -> FxHashMap<VarId, Vec<String>> {
-    let f = shape.f;
-    let mut out: FxHashMap<VarId, Vec<String>> = FxHashMap::default();
-    let dispatches: FxHashSet<BlockId> = (f.blocks.iter())
-        .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
-        .collect();
-    for d in dispatches {
-        let (clauses, _) = clause_chain(shape, d);
-        let mut earlier: Vec<String> = Vec::new();
-        for clause in &clauses {
-            if let Some(caught) = clause.caught.filter(|_| !earlier.is_empty()) {
-                out.entry(caught)
-                    .or_default()
-                    .extend(earlier.iter().cloned());
+///
+/// The classes of one `try` are kept once, in clause order, and a clause's are the ones before
+/// it, so the classes of a `try` with many clauses take room in proportion to them.
+pub(crate) struct EarlierClauses {
+    names: Vec<String>,
+    /// Per variable, the range of `names` the clauses before its own name.
+    before: FxHashMap<VarId, std::ops::Range<usize>>,
+}
+
+impl EarlierClauses {
+    pub(crate) fn of(shape: &FnShape<'_>, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Self {
+        let f = shape.f;
+        let mut out = Self {
+            names: Vec::new(),
+            before: FxHashMap::default(),
+        };
+        let dispatches: FxHashSet<BlockId> = (f.blocks.iter())
+            .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
+            .collect();
+        for d in dispatches {
+            let (clauses, _) = clause_chain(shape, d);
+            let start = out.names.len();
+            for clause in &clauses {
+                if let Some(caught) = clause.caught {
+                    out.before.insert(caught, start..out.names.len());
+                }
+                let names = std::cell::RefCell::new(&mut out.names);
+                clause_takes(shape, tcx, decls, clause, |_, fqn| {
+                    names.borrow_mut().extend(fqn.map(str::to_owned));
+                    Takes::No
+                });
             }
-            let named = std::cell::RefCell::new(Vec::new());
-            clause_takes(shape, tcx, decls, clause, |_, fqn| {
-                named.borrow_mut().extend(fqn.map(str::to_owned));
-                Takes::No
-            });
-            earlier.extend(named.into_inner());
         }
+        out
     }
-    out
+
+    /// The classes the clauses before the one binding `caught` name: none for a variable no
+    /// clause binds.
+    pub(crate) fn before(&self, caught: VarId) -> &[String] {
+        self.before
+            .get(&caught)
+            .map_or(&[], |r| &self.names[r.clone()])
+    }
 }
 
 /// The fqn of the object the value `v` of a clause's class expression (computed in block
@@ -1004,12 +1021,28 @@ impl HandedOn<'_, '_> {
     /// Whether every path through the clause body (`body`, entered at `start`, every path of
     /// which completes normally) hands the exception on before it leaves the body or returns.
     /// `Open` when a walk spends the function's budget.
+    ///
+    /// A merge carries the exception on a path only by the value the path brings to it, so the
+    /// values carrying it are those every path still to decide carries it on: a merge carries it
+    /// when each value it takes from a block reached before the exception is handed on carries
+    /// it ([`Self::carrying_values`]). Each round finds the blocks reached that way with the
+    /// values of the round before, until no path drops the exception or the values stay the
+    /// same; the values only grow, a round for each merge at most.
     fn on_every_path(&self, budget: &Budget, start: BlockId, body: &[BlockId]) -> Answer<bool> {
         let inside: FxHashSet<BlockId> = body.iter().copied().collect();
         // In a module body, or under `global` or `nonlocal`, the clause binds its name by a store
         // of the exception under that name.
         let binding = self.caught.and_then(|v| self.f.var_name(v));
-        self.carrying_values(budget, body).and_then(|carried| {
+        let mut undecided: Option<FxHashSet<BlockId>> = None;
+        let mut before: Option<FxHashSet<VarId>> = None;
+        loop {
+            let carried = match self.carrying_values(budget, body, undecided.as_ref()) {
+                Answer::Known(carried) => carried,
+                Answer::Open => return Answer::Open,
+            };
+            if before.as_ref() == Some(&carried) {
+                return Answer::Known(false);
+            }
             let hands_on = |b: BlockId| {
                 let block = self.f.block(b);
                 block
@@ -1018,43 +1051,71 @@ impl HandedOn<'_, '_> {
                     .any(|inst| self.hands_on(&inst.kind, &carried, binding))
                     || matches!(block.terminator, Terminator::Return(Some(v)) if carried.contains(&v))
             };
-            let dropped = reach(
+            let mut reached = FxHashSet::default();
+            let mut drops = false;
+            let walk = reach(
                 budget,
                 [start],
                 |b, next| next.extend(self.f.block(b).terminator.successors()),
                 |b| {
                     if !inside.contains(&b) {
                         // The path left the clause body without handing the exception on.
-                        return Visit::Stop(());
+                        drops = true;
+                        return Visit::<()>::Prune;
                     }
                     if hands_on(b) {
                         return Visit::Prune;
                     }
+                    reached.insert(b);
                     match self.f.block(b).terminator {
-                        Terminator::Return(_) => Visit::Stop(()),
+                        Terminator::Return(_) => {
+                            drops = true;
+                            Visit::Prune
+                        }
                         _ => Visit::Expand,
                     }
                 },
             );
-            dropped.map(|path| path.is_none())
-        })
+            if walk.is_open() {
+                return Answer::Open;
+            }
+            if !drops {
+                return Answer::Known(true);
+            }
+            undecided = Some(reached);
+            before = Some(carried);
+        }
     }
 
-    /// The values of `body` that carry the exception.
-    fn carrying_values(&self, budget: &Budget, body: &[BlockId]) -> Answer<FxHashSet<VarId>> {
+    /// The values of `body` that carry the exception on every path through the blocks
+    /// `undecided` (every block when `None`): a merge carries it when each value it takes from
+    /// one of those blocks does (`result = exc if verbose else None` carries it on no path the
+    /// `else` side takes). From the values the exception flows into, the merges lacking one and
+    /// what is built only from them are taken out.
+    fn carrying_values(
+        &self,
+        budget: &Budget,
+        body: &[BlockId],
+        undecided: Option<&FxHashSet<BlockId>>,
+    ) -> Answer<FxHashSet<VarId>> {
         let mut carried_by: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
+        let mut merges: FxHashMap<VarId, &[(BlockId, VarId)]> = FxHashMap::default();
+        let mut built_from: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
         for b in body {
             let block = self.f.block(*b);
             for phi in &block.phis {
+                merges.insert(phi.dst, &phi.incoming);
                 for (_, v) in &phi.incoming {
                     carried_by.entry(*v).or_default().push(phi.dst);
                 }
             }
             for inst in &block.insts {
                 if let Some(dst) = inst.kind.dst() {
-                    for v in self.carried_operands(&inst.kind) {
-                        carried_by.entry(v).or_default().push(dst);
+                    let operands = self.carried_operands(&inst.kind);
+                    for v in &operands {
+                        carried_by.entry(*v).or_default().push(dst);
                     }
+                    built_from.entry(dst).or_default().extend(operands);
                 }
             }
         }
@@ -1068,7 +1129,32 @@ impl HandedOn<'_, '_> {
                 Visit::<()>::Expand
             },
         );
-        walk.map(|_| carried)
+        if walk.is_open() {
+            return Answer::Open;
+        }
+        let lacks = |v: VarId, carried: &FxHashSet<VarId>| match merges.get(&v) {
+            Some(incoming) => incoming.iter().any(|(from, value)| {
+                undecided.is_none_or(|u| u.contains(from)) && !carried.contains(value)
+            }),
+            None => {
+                Some(v) != self.caught
+                    && !(built_from.get(&v).into_iter().flatten()).any(|o| carried.contains(o))
+            }
+        };
+        let mut lacking: Vec<VarId> = (carried.iter().copied())
+            .filter(|v| merges.contains_key(v) && lacks(*v, &carried))
+            .collect();
+        while let Some(v) = lacking.pop() {
+            if !carried.remove(&v) {
+                continue;
+            }
+            for u in carried_by.get(&v).into_iter().flatten() {
+                if carried.contains(u) && lacks(*u, &carried) {
+                    lacking.push(*u);
+                }
+            }
+        }
+        Answer::Known(carried)
     }
 
     /// The operands of `kind` whose value its result carries.

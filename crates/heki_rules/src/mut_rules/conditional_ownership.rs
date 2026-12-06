@@ -21,7 +21,7 @@
 
 use super::readonly_mutation::IN_PLACE;
 use super::{CallInst, CallParts, ClassMethods, facts_run_at, mutable_builtin, site_call};
-use crate::eff_rules::recursion_handlers::ruled_out_by_earlier_clauses;
+use crate::eff_rules::recursion_handlers::EarlierClauses;
 use crate::{CheckContext, FnSites, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
@@ -32,10 +32,10 @@ use heki_effect::{
     BoundCallee, CallHop, CallSite, Callee, EffectSummary, FuncKey, GuardTest, InputGuard,
     SiteRole, TypeCtx, Val, container_mutator, param_change_at, self_aliases,
 };
-use heki_ir::walk::{FnShape, ReadLog as _};
+use heki_ir::walk::{Budget, FnShape, ReadLog as _};
 use heki_ir::{
-    BlockId, CompareOpKind, ConstLiteral, FunctionId, Inst, InstKind, IrFunction, PhiNode,
-    Terminator, UnaryOpKind, VarId,
+    BlockId, CompareOpKind, ConstLiteral, DominatorTree, FunctionId, Inst, InstKind, IrFunction,
+    PhiNode, Terminator, UnaryOpKind, VarId,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -360,6 +360,10 @@ struct IdentityTest {
 /// object on that side.
 type Sides = Vec<(usize, bool)>;
 
+/// The `is` tests that rule a value out on their `differs` side, and by the copy root of each
+/// side, the positions of the tests comparing it.
+type TestsBySide = (Vec<IdentityTest>, FxHashMap<VarId, Vec<usize>>);
+
 /// A change in place of a value: where, the value, and the calls down to a helper making it.
 struct Change {
     span: Span,
@@ -423,7 +427,7 @@ struct FnCheck<'a, 'u> {
     slots: ownership::Slots,
     /// Per variable an `except` clause binds, the classes the earlier clauses of its `try` name:
     /// it is an instance of none of them.
-    ruled_out: FxHashMap<VarId, Vec<String>>,
+    ruled_out: EarlierClauses,
 }
 
 impl<'a, 'u> FnCheck<'a, 'u> {
@@ -462,7 +466,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         let live = ownership::Live::of(f, &defs);
         let key = CheckContext::key(u.unit, f);
         let shape = FnShape::new(f);
-        let ruled_out = ruled_out_by_earlier_clauses(&shape, &u.tcx, u.cx.decls);
+        let ruled_out = EarlierClauses::of(&shape, &u.tcx, u.cx.decls);
         let mut check = Self {
             sites: u.sites.of(&key.qualname),
             key,
@@ -768,7 +772,8 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                         })
                     })
                     .flatten()
-                    .and_then(|(_, _, _, v)| self.ruled_out.get(&self.shape.copy_root(*v)))
+                    .map(|(_, _, _, v)| self.ruled_out.before(self.shape.copy_root(*v)))
+                    .filter(|ruled_out| !ruled_out.is_empty())
                 else {
                     return false;
                 };
@@ -1376,9 +1381,14 @@ impl<'a, 'u> FnCheck<'a, 'u> {
     /// exception on another: on that path the raise replaces the cause of the exception the
     /// raiser and the handlers outside hold. An `is` test on the way that found X is not the
     /// caught exception (`if (x := wrap(e)) is e: raise`) leaves that path out.
+    ///
+    /// The `is` tests are indexed by the copy root of each side, and whether a test's `differs`
+    /// side dominates the raise is one lookup in the dominator tree; the tests the raises read
+    /// spend the function's budget, and a raise past it is not reported.
     fn report_erased_causes(&self, out: &mut Vec<Diagnostic>) {
-        let mut idom = None;
-        let mut tests = None;
+        let mut dominators = None;
+        let mut tests: Option<TestsBySide> = None;
+        let budget = Budget::of_function("MUT112 erased causes", self.f);
         let raises = self.f.raises.iter().filter_map(|&(b, cause)| {
             match (&self.f.block(b).terminator, cause, self.live.block(b)) {
                 (Terminator::Raise(Some(x)), Some(cause), true) => Some((b, *x, cause)),
@@ -1396,29 +1406,40 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             let Some(mut o) = self.own.get(&x).cloned().filter(|_| !keeps) else {
                 continue;
             };
-            let tests = tests.get_or_insert_with(|| self.identity_tests());
-            let idom = idom.get_or_insert_with(|| {
-                heki_ir::immediate_dominators(&self.shape, |p, b| self.live.edge(p, b))
-            });
-            let mut cur = Some(b);
-            while let Some(c) = cur {
-                for t in tests
-                    .iter()
-                    .filter(|t| t.differs == c && self.shape.preds(c) == [t.at])
-                {
-                    let other = if self.shape.copy_root(t.lhs) == root {
-                        t.rhs
-                    } else if self.shape.copy_root(t.rhs) == root {
-                        t.lhs
-                    } else {
-                        continue;
-                    };
-                    if let Some(not) = self.own.get(&other) {
-                        o = o.other_than(not);
+            let (tests, by_side) = tests.get_or_insert_with(|| {
+                // A test rules a value out where only its `differs` edge enters.
+                let tests: Vec<IdentityTest> = (self.identity_tests().into_iter())
+                    .filter(|t| self.shape.preds(t.differs) == [t.at])
+                    .collect();
+                let mut by_side: FxHashMap<VarId, Vec<usize>> = FxHashMap::default();
+                for (i, t) in tests.iter().enumerate() {
+                    let (lhs, rhs) = (self.shape.copy_root(t.lhs), self.shape.copy_root(t.rhs));
+                    by_side.entry(lhs).or_default().push(i);
+                    if rhs != lhs {
+                        by_side.entry(rhs).or_default().push(i);
                     }
                 }
-                // The entry is its own dominator: the walk ends there.
-                cur = idom[c.0 as usize].filter(|d| *d != c);
+                (tests, by_side)
+            });
+            let dominators = dominators.get_or_insert_with(|| {
+                DominatorTree::over(&self.shape, |p, b| self.live.edge(p, b))
+            });
+            let of_root = by_side.get(&root).map_or(&[][..], Vec::as_slice);
+            if !budget.take(of_root.len()) {
+                continue;
+            }
+            for t in of_root.iter().map(|&i| &tests[i]) {
+                if !dominators.dominates(t.differs, b) {
+                    continue;
+                }
+                let other = if self.shape.copy_root(t.lhs) == root {
+                    t.rhs
+                } else {
+                    t.lhs
+                };
+                if let Some(not) = self.own.get(&other) {
+                    o = o.other_than(not);
+                }
             }
             let Some(borrow @ Borrow::Caught(caught)) =
                 o.borrowed.as_ref().filter(|_| o.new.is_some())

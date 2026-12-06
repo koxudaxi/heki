@@ -122,13 +122,17 @@ jobs:
       - name: Allow long paths in git checkouts
         if: runner.os == 'Windows'
         run: git config --system core.longpaths true
+      # jemalloc is built for the page size it detects on its build machine, and a cross build to aarch64 Linux
+      # assumes 4 KiB: 64 KiB (2^16) makes that wheel run on kernels with 4, 16 and 64 KiB pages. Only that
+      # target gets the variable (maturin-action passes `JEMALLOC_*` into its build container): jemalloc's build
+      # script reads an empty value as set and configures `--with-lg-page=`, which fails to compile.
+      - name: Build jemalloc for 64 KiB pages
+        if: startsWith(matrix.target, 'aarch64-unknown-linux')
+        run: echo "JEMALLOC_SYS_WITH_LG_PAGE=16" >> "$GITHUB_ENV"
       - name: Build wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: ${{ runner.os == 'Windows' && 'true' || 'false' }}
-          # jemalloc is built for the page size of its build machine unless told: 64 KiB makes the aarch64 Linux
-          # wheel run on kernels with 4, 16 and 64 KiB pages.
-          JEMALLOC_SYS_WITH_LG_PAGE: ${{ startsWith(matrix.target, 'aarch64-unknown-linux') && '16' || '' }}
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}

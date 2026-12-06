@@ -2427,20 +2427,28 @@ pub(crate) struct HookPlace {
     pub note: heki_rules::AttrHookNote,
 }
 
-/// The places of [`heki_rules::attr_hook_notes`] in the files of `indexed`.
+/// The places of [`heki_rules::attr_hook_notes`] in the files of `indexed`, from the line and
+/// function indexes of each file built once for all its notes.
 pub(crate) fn hook_places(indexed: &Indexed) -> Vec<HookPlace> {
     let notes = heki_rules::attr_hook_notes(&indexed.index);
-    let files = &indexed.project.files;
+    let files: FxHashMap<_, _> = (indexed.project.files.iter())
+        .map(|f| (f.path.as_path(), f))
+        .collect();
+    let mut indexes = FxHashMap::default();
     (notes.into_iter())
         .filter_map(|note| {
-            let file = files.iter().find(|f| f.path == note.path)?;
-            let lines = LineIndex::from_source(&file.source);
+            let file = *files.get(note.path.as_path())?;
+            let (lines, functions) = indexes.entry(note.path.clone()).or_insert_with(|| {
+                let lines = LineIndex::from_source(&file.source);
+                let functions = heki_rules::project::FunctionLines::of(&file.ir, &lines);
+                (lines, functions)
+            });
             let (line, column) = lines.line_col(note.start);
             Some(HookPlace {
                 path: shown_text(&note.path),
                 line,
                 column,
-                qualname: heki_rules::project::function_at(&file.ir, &lines, line),
+                qualname: functions.innermost(line).to_owned(),
                 note,
             })
         })
