@@ -5157,14 +5157,14 @@ mod tests {
         ]
     }
 
-    /// The warnings, stream writes and traceback printing that write to the output (`output`).
+    /// The warnings and traceback printing that write to the output (`output`). A write to
+    /// `sys.stdout` or `sys.stderr` resolves through the stream class its stub declares, a blocking
+    /// write.
     fn output_writes() -> Vec<(Vec<String>, EcosystemEntry)> {
         vec![(
             s(&[
                 "warnings.warn",
                 "warnings.warn_explicit",
-                "sys.stdout.write",
-                "sys.stderr.write",
                 "traceback.print_exc",
                 "traceback.print_exception",
                 "traceback.print_stack",

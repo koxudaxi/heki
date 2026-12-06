@@ -1364,8 +1364,10 @@ fn calls_on_values_whose_type_says_nothing_are_unresolved() {
     let through = report(&p, "through_holder");
     assert_eq!(through["purity"]["verdict"], "unknown");
     assert_eq!(through["purity"]["unknown_at"]["fqn"], "m.Holder.fetch");
-    // Builtins called with such a value are known.
-    assert_eq!(report(&p, "known")["purity"]["verdict"], "pure");
+    // Builtins called with such a value are known: `print` writes to the output.
+    let known = report(&p, "known");
+    assert_eq!(known["purity"]["verdict"], "impure", "{known:#}");
+    assert_eq!(known["purity"]["because"], json!(["writes_output"]));
 }
 
 /// Methods called on constants, on locals and module names bound only to constants, and the
@@ -4229,8 +4231,8 @@ def prints_to_stderr():
     print("x", file=sys.stderr)
 
 
-def writes_stdout():
-    sys.stdout.write("x")
+def warns_explicit():
+    warnings.warn_explicit("x", UserWarning, "m.py", 1)
 
 
 def adapter_logs(a: logging.LoggerAdapter):
@@ -4259,9 +4261,9 @@ def counts_and_prints():
     print(COUNT)
 "#;
 
-/// A warning, a log record and a write to `sys.stdout` or `sys.stderr` are writes to the
-/// output: the function is impure for that reason alone, also where the catalog row is an
-/// excluded logging member, which no rule reports.
+/// A warning, a log record and a print to `sys.stderr` are writes to the output: the function
+/// is impure for that reason alone, also where the catalog row is an excluded logging member,
+/// which no rule reports.
 #[test]
 fn a_write_to_the_output_makes_the_function_impure() {
     let p = Project::new("inspect_writes_output");
@@ -4269,7 +4271,7 @@ fn a_write_to_the_output_makes_the_function_impure() {
     for (symbol, line, calls) in [
         ("m.warns", 10, "warnings.warn"),
         ("m.prints_to_stderr", 14, "builtins.print"),
-        ("m.writes_stdout", 18, "sys.stdout.write"),
+        ("m.warns_explicit", 18, "warnings.warn_explicit"),
         ("m.adapter_logs", 22, "logging.LoggerAdapter.warn"),
         ("m.module_logger_logs", 26, "logging.Logger.warning"),
         ("m.root_logs", 30, "logging.warning"),

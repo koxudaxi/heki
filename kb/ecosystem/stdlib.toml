@@ -2865,16 +2865,6 @@ effects = ["output"]
 opaque_to_layer3 = true
 
 [[entries]]
-symbol = "sys.stdout.write"
-effects = ["output"]
-opaque_to_layer3 = true
-
-[[entries]]
-symbol = "sys.stderr.write"
-effects = ["output"]
-opaque_to_layer3 = true
-
-[[entries]]
 symbol = "traceback.print_exc"
 effects = ["output"]
 opaque_to_layer3 = true
