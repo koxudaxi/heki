@@ -4922,15 +4922,30 @@ strings = "leading_name"
 versions = "CPython 3.11, 3.14, 3.15"
 
 # A named tuple or a typed dict reads its fields when the class is created, and keeps a string
-# annotation as a forward reference.
+# annotation as a forward reference. A typed dict's metaclass reads the fields of every class
+# deriving from it. A named tuple is a plain `tuple` subclass with no such metaclass: only a
+# class naming `NamedTuple` among its own bases has its fields read (`direct_bases_only`).
 [[annotation_readers]]
-bases = ["typing.NamedTuple", "typing.TypedDict"]
+bases = ["typing.NamedTuple"]
+direct_bases_only = true
 reads = "fields"
 strings = "kept"
 versions = "CPython 3.14, 3.15"
 
 [[annotation_readers]]
-bases = ["typing_extensions.NamedTuple", "typing_extensions.TypedDict"]
+bases = ["typing.TypedDict"]
+reads = "fields"
+strings = "kept"
+versions = "CPython 3.14, 3.15"
+
+[[annotation_readers]]
+bases = ["typing_extensions.NamedTuple"]
+direct_bases_only = true
+reads = "fields"
+versions = "typing_extensions 4.16.0"
+
+[[annotation_readers]]
+bases = ["typing_extensions.TypedDict"]
 reads = "fields"
 versions = "typing_extensions 4.16.0"
 

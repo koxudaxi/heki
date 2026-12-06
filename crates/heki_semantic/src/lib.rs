@@ -211,12 +211,18 @@ impl Parameters {
         let i = self.0.partition_point(|(end, _)| *end <= at);
         Some(self.0.get(i.checked_sub(1)?)?.1)
     }
+}
 
-    /// The function scope of the first parameter whose name lies in `within`: for the span of
-    /// a `def` from its name, the function's own (its parameters come before its body).
-    pub fn first_within(&self, within: Span) -> Option<ScopeId> {
-        let i = self.0.partition_point(|(end, _)| *end <= within.start);
-        (self.0.get(i)).and_then(|&(end, scope)| (end <= within.end).then_some(scope))
+/// The function scopes of a module by `(line of the def, name)`, sorted
+/// ([`SemanticModel::function_scopes`]).
+pub struct FunctionScopes<'s>(Vec<(u32, &'s str, ScopeId)>);
+
+impl FunctionScopes<'_> {
+    /// The scope of the function whose `def` names it `name` on line `line` (the line of the
+    /// `def` keyword, past its decorators): two `def` statements never start on one line.
+    pub fn get(&self, name: &str, line: u32) -> Option<ScopeId> {
+        let i = self.0.partition_point(|&(l, n, _)| (l, n) < (line, name));
+        (self.0.get(i)).and_then(|&(l, n, id)| (l == line && n == name).then_some(id))
     }
 }
 
@@ -254,6 +260,17 @@ impl SemanticModel {
             .collect();
         ends.sort_unstable_by_key(|(end, _)| *end);
         Parameters(ends)
+    }
+
+    /// The function scopes of the module by the line of their `def` and their name
+    /// ([`FunctionScopes::get`]), sorted once.
+    pub fn function_scopes(&self) -> FunctionScopes<'_> {
+        let mut scopes: Vec<(u32, &str, ScopeId)> = (self.scopes.iter())
+            .filter(|s| s.kind == ScopeKind::Function)
+            .map(|s| (s.line, s.name.as_str(), s.id))
+            .collect();
+        scopes.sort_by_key(|&(line, name, _)| (line, name));
+        FunctionScopes(scopes)
     }
 
     /// The scope short of the module that binds `name` where the annotations of the `def` of
