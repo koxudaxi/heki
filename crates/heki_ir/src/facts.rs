@@ -2020,7 +2020,8 @@ impl<'a> FnIndex<'a> {
     /// [`Self::fixed_int`] fixes, or `min(...)` of the builtin with such an operand (`min(count,
     /// MAX_PER_RUN)`). The cap holds for the stop of a `range` whatever the other operands are,
     /// as a negative stop gives no items. A slice stop counts from the end when it is negative,
-    /// so for one the cap holds only when every operand is a constant of 0 or more.
+    /// so for one the cap holds only when every operand is 0 or more where the `min` runs
+    /// ([`Self::non_negative`]).
     fn int_cap(&self, v: VarId, stop: CappedStop) -> Option<i64> {
         if let Some(n) = self.fixed_int(v) {
             return Some(n);
@@ -2041,12 +2042,105 @@ impl<'a> FnIndex<'a> {
             && (0..args.len()).all(|i| !self.f.is_starred(*dst, i))
             && self.builtin(*callee_var, callee) == Some("min"))
         .then_some(())?;
+        let at = self.shape.defining(self.shape.copy_root(v)).map(|(b, _)| b);
         let counts_from_end = matches!(stop, CappedStop::Slice)
-            && !args
-                .iter()
-                .all(|a| self.fixed_int(*a).is_some_and(|n| n >= 0));
+            && !args.iter().all(|a| self.non_negative(*a, at));
         (!counts_from_end).then_some(())?;
         args.iter().filter_map(|a| self.fixed_int(*a)).min()
+    }
+
+    /// Whether the integer `v` is 0 or more wherever the block `at` runs (`None`: no test
+    /// counts): a constant of 0 or more, `len(...)` of the builtin, `max(...)` of the builtin
+    /// with such an operand, `min(...)` of the builtin with only such operands, or a value a
+    /// test on every path to `at` finds above -1 ([`Self::tested_non_negative`]: `if n <= 0:
+    /// return`, a body under `if n > 0:`).
+    fn non_negative(&self, v: VarId, at: Option<BlockId>) -> bool {
+        if let Some(n) = self.fixed_int(v) {
+            return n >= 0;
+        }
+        if let Some(InstKind::Call {
+            dst,
+            callee_var,
+            callee,
+            args,
+            kwargs,
+            ..
+        }) = self.source(v).map(|i| &i.kind)
+            && kwargs.is_empty()
+            && (0..args.len()).all(|i| !self.f.is_starred(*dst, i))
+        {
+            match self.builtin(*callee_var, callee) {
+                // CPython's `len` refuses a negative `__len__`.
+                Some("len") if args.len() == 1 => return true,
+                Some("max") if args.len() >= 2 => {
+                    return args.iter().any(|a| self.non_negative(*a, at));
+                }
+                Some("min") if args.len() >= 2 => {
+                    return args.iter().all(|a| self.non_negative(*a, at));
+                }
+                _ => {}
+            }
+        }
+        at.is_some_and(|at| self.tested_non_negative(v, at))
+    }
+
+    /// Whether every path to the block `at` passes the edge into a block whose one predecessor
+    /// branches on a test of `v` whose outcome on that edge leaves `v` at 0 or more
+    /// ([`Self::implies_non_negative`]).
+    fn tested_non_negative(&self, v: VarId, at: BlockId) -> bool {
+        let v = self.shape.copy_root(v);
+        self.f.blocks.iter().any(|bb| {
+            let Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } = bb.terminator
+            else {
+                return false;
+            };
+            [(then_bb, true), (else_bb, false)]
+                .into_iter()
+                .any(|(to, holds)| {
+                    self.shape.preds(to) == [bb.id]
+                        && self.implies_non_negative(cond, holds, v)
+                        && (to == at || self.every_path_passes(to, at))
+                })
+        })
+    }
+
+    /// Whether `cond` being `holds` leaves `v` at 0 or more: a comparison of `v` with a constant
+    /// (`v > N` for `N` of -1 or more, `v >= N` for `N` of 0 or more, either side, negated when
+    /// the test fails), also through `not` and a name the test is bound to.
+    fn implies_non_negative(&self, cond: VarId, holds: bool, v: VarId) -> bool {
+        use CompareOpKind::{Gt, GtE, Lt, LtE};
+        match self.shape.inst(cond).map(|i| &i.kind) {
+            Some(InstKind::Copy { src, .. }) => self.implies_non_negative(*src, holds, v),
+            Some(InstKind::UnaryOp {
+                op: UnaryOpKind::Not,
+                operand,
+                ..
+            }) => self.implies_non_negative(*operand, !holds, v),
+            Some(InstKind::Compare { op, lhs, rhs, .. }) => {
+                // As `v <op> n`: a constant on the left mirrors the operator.
+                let (op, n) = if self.shape.copy_root(*lhs) == v {
+                    (*op, *rhs)
+                } else if self.shape.copy_root(*rhs) == v {
+                    (mirrored(*op), *lhs)
+                } else {
+                    return false;
+                };
+                // `v > n` leaves `v >= n + 1`, `v >= n` leaves `v >= n`.
+                let past = match (op, holds) {
+                    (Gt, true) | (LtE, false) => 1,
+                    (GtE, true) | (Lt, false) => 0,
+                    _ => return false,
+                };
+                self.fixed_int(n)
+                    .and_then(|n| n.checked_add(past))
+                    .is_some_and(|least| least >= 0)
+            }
+            _ => false,
+        }
     }
 
     /// The most items `range(args)` yields, and whether the code fixes that count: every
