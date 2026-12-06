@@ -294,6 +294,36 @@ def not_in(models: list[set[str]], refs: list[str]) -> int:
                 n += 1
                 break
     return n
+
+
+def substrings(models: list[str], refs: list[str]) -> int:
+    n = 0
+    for ref in refs:
+        for model in models:
+            if ref in model:
+                n += 1
+                break
+    return n
+
+
+def in_bytes(blobs: list[bytes | set[int]], refs: list[int]) -> int:
+    n = 0
+    for ref in refs:
+        for blob in blobs:
+            if ref in blob:
+                n += 1
+                break
+    return n
+
+
+def in_lists(rows: list[list[str]], refs: list[str]) -> int:
+    n = 0
+    for ref in refs:
+        for row in rows:
+            if ref in row:
+                n += 1
+                break
+    return n
 "#;
 
 #[test]
@@ -315,6 +345,9 @@ fn opt113_joins_on_membership_in_the_inner_item() {
         })
         .collect();
     let item = "index the items of each element of `models` in a `dict` from each item to";
+    // `in` finds a substring in a `str` or `bytes` (lines 61 and 71): no index of items finds
+    // it. The items of a `list` or of a class of the project's may not hash, and the class's
+    // `__contains__` may not compare them by equality.
     assert_eq!(
         found,
         vec![
@@ -331,7 +364,12 @@ fn opt113_joins_on_membership_in_the_inner_item() {
             (
                 31,
                 "heuristic".to_owned(),
-                "nested loops join `refs` and `bags` on `ref in bag` | index the items of each element of `bags` in a `dict` from each item to the first element holding it before the outer loop, then look each outer key up in it".to_owned(),
+                "nested loops join `refs` and `bags` on `ref in bag` | if each element of `bags` is a `list`, `tuple`, `set`, `frozenset` or `dict` and the items of each element of `bags` are hashable, index the items of each element of `bags` in a `dict` from each item to the first element holding it before the outer loop, then look each outer key up in it".to_owned(),
+            ),
+            (
+                81,
+                "exact".to_owned(),
+                "each time the loop over `rows` runs inside the loop over `refs`, it tests `ref in row` and does nothing else for an item that does not match | if the items of each element of `rows` are hashable, index the items of each element of `rows` in a `dict` from each item to the first element holding it before the outer loop, then look each outer key up in it".to_owned(),
             ),
         ],
         "{found:#?}"
@@ -369,6 +407,11 @@ class Hashed:
 @dataclass(frozen=True)
 class Holder:
     items: list[int]
+
+
+@dataclass(frozen=True)
+class InheritsHolder(Holder):
+    name: str
 
 
 @dataclass(eq=FLAG)
@@ -419,6 +462,11 @@ def hashed(xs: list[Hashed], picked: list[Hashed]):
 
 def holders(xs: list[Holder], picked: list[Holder]):
     homes = [x for x in xs if x.items]
+    return [x for x in picked if x not in homes]
+
+
+def inherited(xs: list[InheritsHolder], picked: list[InheritsHolder]):
+    homes = [x for x in xs if x.name]
     return [x for x in picked if x not in homes]
 
 
@@ -570,8 +618,18 @@ fn opt110_help_reads_whether_the_elements_hash() {
         assert_eq!(help(q), set(class), "{q}");
     }
     for q in [
-        "holders", "unread", "outers", "extended", "handed", "starred", "given", "opened",
-        "derived", "rebuilt", "classes",
+        "holders",
+        "inherited",
+        "unread",
+        "outers",
+        "extended",
+        "handed",
+        "starred",
+        "given",
+        "opened",
+        "derived",
+        "rebuilt",
+        "classes",
     ] {
         let h = help(q);
         assert!(
