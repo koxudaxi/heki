@@ -11,12 +11,12 @@ use crate::check::{
     add_file_reports, finish, not_written, print_diff, selection, shown_bytes, shown_dir,
     shown_errors, shown_path, shown_text,
 };
-use crate::color::stdout_styles;
+use crate::color::{stderr_styles, stdout_styles};
 use crate::progress::{Spinner, counted};
 use crate::{ColorChoice, InitArgs, OutputFormat, SkillAgent, failure, on_off, skill};
 use anyhow::Result;
 use heki_diagnostics::{
-    BaselineVersion, Diagnostic, RatchetBaseline, baseline_contracts, baseline_counts,
+    BaselineVersion, Diagnostic, RatchetBaseline, Stylesheet, baseline_contracts, baseline_counts,
 };
 use heki_env::{ConfigLayout, Docs, HekiConfig, Problem, RequiresPython, RequiresPythonFit};
 use heki_rules::project::{
@@ -74,8 +74,8 @@ const PROPOSED: &str = "\
 
 pub(crate) fn run(args: &InitArgs) -> Result<ExitCode> {
     let plan = plan(args)?;
-    write(&plan, args.dry_run)?;
-    summarize(&plan, args.dry_run);
+    write(&plan, args.dry_run, args.color)?;
+    summarize(&plan, args.dry_run, &stderr_styles(args.color));
     finish(OutputFormat::Full, &plan.problems, ExitCode::SUCCESS)
 }
 
@@ -310,9 +310,9 @@ fn baseline(
 
 /// Writes the files of `plan`, or with `--dry-run` prints the text ones as diffs, then the
 /// baseline, so that applying the preview gives a project `heki check` accepts.
-fn write(plan: &Plan, dry_run: bool) -> Result<()> {
+fn write(plan: &Plan, dry_run: bool, color: ColorChoice) -> Result<()> {
     if dry_run {
-        let styles = stdout_styles(ColorChoice::Auto);
+        let styles = stdout_styles(color);
         for f in &plan.texts {
             let old = f.old.as_deref().unwrap_or_default();
             print_diff(&shown_bytes(&f.path), old, &f.new, &styles)?;
@@ -343,39 +343,43 @@ fn write(plan: &Plan, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
-/// What was written (or would be), what the project should do next, on stderr.
-fn summarize(plan: &Plan, dry_run: bool) {
+/// What was written (or would be), then the notes, then what the project should do next, on
+/// stderr: three parts with a blank line between them.
+fn summarize(plan: &Plan, dry_run: bool, styles: &Stylesheet) {
     let verbs = Verbs::of(dry_run);
-    let mut lines = Vec::new();
+    let path = |path: &Path| styles.path_text(shown_text(path)).to_string();
+    let mut files = Vec::new();
     for f in &plan.texts {
         let verb = verbs.file(f.old.is_some());
-        lines.push(format!("{verb} {}", shown_text(&f.path)));
+        files.push(format!("{} {}", styles.heading(verb), path(&f.path)));
     }
     if let Some(baseline) = &plan.baseline {
-        lines.insert(
+        files.insert(
             1,
             format!(
                 "{} {} ({} entries, {} diagnostic(s))",
-                verbs.file(baseline.replaces),
-                shown_text(&baseline.path),
+                styles.heading(verbs.file(baseline.replaces)),
+                path(&baseline.path),
                 baseline.entries,
                 baseline.reports
             ),
         );
     }
     for destination in &plan.skills {
-        lines.push(format!(
+        files.push(format!(
             "{} the heki Agent Skill (experimental) at {}",
-            verbs.install,
-            shown_text(destination)
+            styles.heading(verbs.install),
+            path(destination)
         ));
     }
-    for path in &plan.kept {
-        lines.push(format!(
-            "{} has the heki section already (`--force` writes it again)",
-            shown_text(path)
+    for kept in &plan.kept {
+        files.push(format!(
+            "{} has the heki section already ({})",
+            path(kept),
+            styles.code_spans("`--force` writes it again")
         ));
     }
+    let mut lines = Vec::new();
     let shown_config = shown_text(&plan.root.join(plan.file));
     if !plan.excluded.is_empty() {
         lines.push(format!(
@@ -410,9 +414,20 @@ fn summarize(plan: &Plan, dry_run: bool) {
         owned.push(BASELINE_FILE);
     }
     lines.push(codeowners_line(&plan.root, &owned));
-    lines.push("Next: `heki check`, and `heki recommend` for what else fits the project.".into());
-    for line in lines {
-        eprintln!("{line}");
+    let notes = lines.iter().map(|line| styles.code_spans(line)).collect();
+    let next = format!(
+        "{} {}",
+        styles.heading("Next:"),
+        styles.code_spans("`heki check`, and `heki recommend` for what else fits the project.")
+    );
+    let parts: [Vec<String>; 3] = [files, notes, vec![next]];
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            eprintln!();
+        }
+        for line in part {
+            eprintln!("{line}");
+        }
     }
 }
 

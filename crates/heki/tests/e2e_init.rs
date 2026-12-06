@@ -13,7 +13,7 @@ use std::process::Stdio;
 const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n";
 const DOCS: &str = "https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init";
 const HEADER: &str = "# heki settings: https://heki.koxudaxi.dev/configuration/\n";
-const NEXT: &str = "Next: `heki check`, and `heki recommend` for what else fits the project.\n";
+const NEXT: &str = "\nNext: `heki check`, and `heki recommend` for what else fits the project.\n";
 /// The last line of the comment above the keys `heki recommend` proposes.
 const PROPOSED_END: &str = "`heki recommend` shows the evidence of each.\n";
 const BEGIN: &str = "<!-- heki:begin -->";
@@ -95,7 +95,7 @@ fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
     assert_eq!(
         stderr,
         format!(
-            "Created heki.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\nGive heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.\n{NEXT}"
+            "Created heki.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\nGive heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.\n{NEXT}"
         )
     );
     // The baseline is the one `heki check --update-baseline` writes, and the reports it records
@@ -191,9 +191,50 @@ fn a_dry_run_writes_nothing() {
     assert_eq!(
         stderr,
         format!(
-            "Would create heki.toml\nWould create heki-baseline.toml (1 entries, 1 diagnostic(s))\nWould update AGENTS.md\nWould install the heki Agent Skill (experimental) at .agents/skills/heki\nAdd heki.toml and heki-baseline.toml to .github/CODEOWNERS, so that a maintainer reviews every change to them.\n{NEXT}"
+            "Would create heki.toml\nWould create heki-baseline.toml (1 entries, 1 diagnostic(s))\nWould update AGENTS.md\nWould install the heki Agent Skill (experimental) at .agents/skills/heki\n\nAdd heki.toml and heki-baseline.toml to .github/CODEOWNERS, so that a maintainer reviews every change to them.\n{NEXT}"
         )
     );
+}
+
+/// `heki init --color always`: the verbs and the paths of the files in bold, the commands of the
+/// notes and the next step in bright cyan, the dry run's diff colored as `heki check --diff`; the
+/// text is the plain one.
+#[test]
+fn the_summary_and_the_dry_run_are_colored_with_the_stylesheet() {
+    use common::esc::{BOLD, COMMAND, RESET};
+    let p = Project::new("init_color");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\nrequires-python = \">=3.12\"\n",
+    );
+    p.write("app.py", BLOCKING);
+    for dry_run in [true, false] {
+        let args = ["init", "--yes", "--no-recommend"];
+        let args = if dry_run {
+            [&args[..], &["--dry-run"]].concat()
+        } else {
+            args.to_vec()
+        };
+        let (_, plain_out, plain) = p.heki(&args);
+        let (code, out, colored) = p.heki(&[&args[..], &["--color", "always", "--force"]].concat());
+        assert_eq!(code, 0, "{colored}");
+        let verb = if dry_run { "Would create" } else { "Updated" };
+        assert!(
+            colored.starts_with(&format!("{BOLD}{verb}{RESET} {BOLD}heki.toml{RESET}\n")),
+            "{colored}"
+        );
+        assert!(
+            colored.ends_with(&format!(
+                "\n\n{BOLD}Next:{RESET} {COMMAND}`heki check`{RESET}, and {COMMAND}`heki recommend`{RESET} for what else fits the project.\n"
+            )),
+            "{colored}"
+        );
+        if dry_run {
+            assert_eq!(common::uncolored(&colored), plain);
+            assert!(out.contains("\x1b[32m+target-version"), "{out}");
+            assert_eq!(common::uncolored(&out), plain_out);
+        }
+    }
 }
 
 #[test]
@@ -285,7 +326,7 @@ fn an_existing_configuration_is_replaced_only_with_force() {
     assert_eq!(p.read("heki.toml"), HEADER);
     assert!(
         stderr.starts_with(
-            "Updated heki.toml\nnote: heki reads heki.toml first, so .heki.toml is no longer read: remove it\n"
+            "Updated heki.toml\n\nnote: heki reads heki.toml first, so .heki.toml is no longer read: remove it\n"
         ),
         "{stderr}"
     );
@@ -341,7 +382,7 @@ fn the_pyproject_table_is_added_or_written_in_place_of_the_old_one() {
     ]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("Created heki.toml\nnote: heki reads heki.toml first, so the [tool.heki] table of pyproject.toml is no longer read: remove it\n"),
+        stderr.starts_with("Created heki.toml\n\nnote: heki reads heki.toml first, so the [tool.heki] table of pyproject.toml is no longer read: remove it\n"),
         "{stderr}"
     );
 }
@@ -1037,7 +1078,7 @@ fn a_baseline_there_is_replaced_only_with_force() {
     assert_eq!(
         stderr,
         format!(
-            "Created heki.toml\nUpdated heki-baseline.toml (1 entries, 1 diagnostic(s))\n.github/CODEOWNERS gives heki.toml and heki-baseline.toml an owner.\n{NEXT}"
+            "Created heki.toml\nUpdated heki-baseline.toml (1 entries, 1 diagnostic(s))\n\n.github/CODEOWNERS gives heki.toml and heki-baseline.toml an owner.\n{NEXT}"
         )
     );
     assert_eq!(p.heki(&["check"]).0, 0);

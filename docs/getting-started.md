@@ -126,8 +126,10 @@ heki check reports 3 diagnostic(s) now: record them in a Ratchet baseline, heki-
 Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
 Created heki.toml
 Created heki-baseline.toml (3 entries, 3 diagnostic(s))
+
 heki.toml holds the keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.
 Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
+
 Next: `heki check`, and `heki recommend` for what else fits the project.
 ```
 
@@ -305,9 +307,12 @@ count line in bold with the errors and warnings in their colors, the notes that 
 run dimmed, and the rules reported as rows with their codes in red. The text output of `heki
 recommend`, `heki inspect`, `heki assumptions`, `heki baseline summary` and `upgrade`, `heki
 snapshot --write`, and `heki library-types show` takes the same styles and the same `--color`
-option: titles in bold, rows aligned, rule codes in red, locations as a report writes them,
-and what a reader may skip dimmed. The same variables and option
-as Ruff's decide it, for stdout and stderr each, each row over the rows above it:
+option: titles in bold, rows aligned, rule codes in red, locations as a report writes them, and
+what a reader may skip dimmed. So do `heki rule` (the table of `--all` with its column titles in
+bold, the codes in red and each default severity in its color, a rule's page with its headings
+in bold), `heki init` (its summary and the diffs of `--dry-run`), `heki clean`, `heki skill
+install`, and `heki version`. The same variables and option as Ruff's decide it, for stdout and
+stderr each, each row over the rows above it:
 
 | Setting | Colors |
 | ------- | ------ |
@@ -318,6 +323,11 @@ as Ruff's decide it, for stdout and stderr each, each row over the rows above it
 
 `json`, `github`, and `sarif` output, every command's `--output-format json` (and `heki
 assumptions --json`), the summary snapshot, and `heki recommend --diff` never hold colors, and the errors heki writes to stderr are not colored.
+
+`--help` is colored as cargo and uv color theirs: the section titles in bold, the commands, the
+options, and the examples in bright cyan, the placeholders in cyan, and the pages dimmed. It
+takes no `--color`: it is colored on a terminal, `NO_COLOR` turns it off and `CLICOLOR_FORCE`
+on, and a pipe gets the text alone.
 
 ## Exit codes
 

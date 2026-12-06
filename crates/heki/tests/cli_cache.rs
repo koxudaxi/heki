@@ -613,6 +613,19 @@ fn clean_keeps_what_heki_did_not_write_in_its_cache() {
     );
     assert!(!pack.exists() && !aside.exists());
     assert_eq!(p.read(".heki_cache/notes.txt"), "mine");
+    // `--color always`: the paths in bold, the reason a file is kept dimmed; the text is the
+    // plain one.
+    check(&p.dir, &[], &[]);
+    let (code, _, colored) = clean(&p.dir, &["--color", "always"], &[]);
+    assert_eq!(code, 0, "{colored}");
+    let (bold, dim, reset) = (common::esc::BOLD, common::esc::DIM, common::esc::RESET);
+    assert!(
+        colored.starts_with(&format!(
+            "Removing cache at: {bold}.heki_cache{reset}\nKept {bold}.heki_cache/0/mine.pack{reset}{dim}: heki did not write it{reset}\n"
+        )),
+        "{colored}"
+    );
+    assert_eq!(common::uncolored(&colored), stderr);
     assert_eq!(p.read(".heki_cache/old/x.pack"), "mine");
     // The markers stay with them, and the folder is still heki's cache.
     assert_eq!(p.read(".heki_cache/CACHEDIR.TAG"), TAG);

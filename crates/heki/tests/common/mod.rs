@@ -181,6 +181,33 @@ pub fn heki_command() -> Command {
     command
 }
 
+/// `text` without the escape codes that color it (`ESC [ ... m`).
+pub fn uncolored(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('\x1b') {
+        out.push_str(&rest[..start]);
+        let end = rest[start..]
+            .find('m')
+            .expect("an escape code ends with `m`");
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The escape codes of the stylesheet's styles, as the colored outputs hold them.
+pub mod esc {
+    pub const RESET: &str = "\x1b[0m";
+    pub const BOLD: &str = "\x1b[1m";
+    pub const DIM: &str = "\x1b[2m";
+    pub const RULE_CODE: &str = "\x1b[1m\x1b[31m";
+    pub const ERROR: &str = "\x1b[1m\x1b[91m";
+    pub const WARNING: &str = "\x1b[1m\x1b[33m";
+    pub const COMMAND: &str = "\x1b[1m\x1b[96m";
+    pub const PLACEHOLDER: &str = "\x1b[36m";
+}
+
 /// `(exit code, stdout, stderr)` of `command`.
 pub fn output(command: &mut Command) -> (i32, String, String) {
     let out = command.output().unwrap();
@@ -322,17 +349,4 @@ pub fn recommend_candidates_note(ask_fail: bool) -> String {
          consider a CODEOWNERS-protected heki.toml, and put the legacy violations of a stricter \
          wall in a Ratchet baseline, not in an `allowed-*` list."
     )
-}
-
-/// `text` without its escape codes: what a colored output says, which equals its plain output.
-pub fn uncolored(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(start) = rest.find('\x1b') {
-        out.push_str(&rest[..start]);
-        let end = rest[start..].find('m').unwrap();
-        rest = &rest[start + end + 1..];
-    }
-    out.push_str(rest);
-    out
 }

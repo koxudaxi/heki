@@ -48,6 +48,7 @@ use std::process::ExitCode;
 #[command(
     name = "heki",
     version,
+    styles = color::help_styles(),
     about = "heki (壁, \"wall\") is a static checker for Python. It tracks side effects and mutations across function calls, and checks imports and the contracts you declare.",
     after_long_help = help::HEKI.render()
 )]
@@ -546,6 +547,8 @@ struct CleanArgs {
     config: Option<PathBuf>,
     #[command(flatten)]
     dir: CacheDirArgs,
+    #[command(flatten)]
+    color: ColorArgs,
 }
 
 #[derive(Debug, Args)]
@@ -679,6 +682,11 @@ struct InitArgs {
     /// baseline, a skill, or a heki section that is there already.
     #[arg(long)]
     force: bool,
+    /// When to color the summary and the diffs of `--dry-run`, as `heki check --color` decides
+    /// it: `auto` colors each stream on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or
+    /// `CLICOLOR_FORCE` color it anywhere), `always`, or `never`.
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
+    color: ColorChoice,
 }
 
 /// `--<name>` / `--no-<name>`, the last one given winning: `None` when neither is given.
@@ -755,6 +763,11 @@ struct RuleArgs {
     /// `text`, or `json` with each rule's metadata and documentation.
     #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
     output_format: ReportFormat,
+    /// When to color the text, as `heki check --color` decides it: `auto` colors it on a
+    /// terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere),
+    /// `always`, or `never`. JSON output is never colored.
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
+    color: ColorChoice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -811,7 +824,7 @@ impl RuleRecord {
     }
 }
 
-/// The line under the `heki rule --all` table: what each word of its third column means.
+/// The line under the `heki rule --all` table: what each word of its `Activation` column means.
 const ACTIVATION_LEGEND: &str = "on: runs by default. off: a heuristic rule, runs with `--heuristic`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it. preview: runs with `--preview`.";
 
 /// When a rule runs with no configuration, as `heki rule --all` lists it: `off` for a heuristic
@@ -901,6 +914,8 @@ struct VersionArgs {
     /// without a network.
     #[arg(long)]
     changelog: bool,
+    #[command(flatten)]
+    color: ColorArgs,
 }
 
 #[derive(Debug, Args)]
@@ -928,6 +943,8 @@ struct SkillInstallArgs {
     /// Replace the skill already installed there.
     #[arg(long)]
     overwrite: bool,
+    #[command(flatten)]
+    color: ColorArgs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -951,6 +968,80 @@ struct DumpOpenPremisesArgs {
     analysis: AnalysisArgs,
 }
 
+/// `heki rule`: one rule's page in `ruff rule`'s layout, or with `--all` a table of every rule.
+fn rule(args: &RuleArgs) -> Result<ExitCode> {
+    let json = args.output_format == ReportFormat::Json;
+    let styles = color::stdout_styles(args.color);
+    let Some(q) = args.rule.as_deref().filter(|_| !args.all) else {
+        if json {
+            let records: Vec<_> = CORE_RULES.iter().map(RuleRecord::new).collect();
+            println!("{}", serde_json::to_string_pretty(&records)?);
+        } else {
+            for line in styles.rows(&rule_rows()) {
+                println!("{line}");
+            }
+            println!("\n{}", styles.dim(ACTIVATION_LEGEND));
+        }
+        return Ok(ExitCode::SUCCESS);
+    };
+    let Some(r) = find_rule(q) else {
+        let problem = Problem::new(format!("unknown rule `{q}`")).docs(Docs::Rules);
+        return Err(heki_rules::selection::unknown_rule(problem, q, false).into());
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&RuleRecord::new(r))?);
+    } else {
+        // `ruff rule` layout: the rule's Markdown page, with a heuristic rule's note and an
+        // experimental rule's note before its documentation.
+        let heuristic = r.heuristic_note().map(|n| format!("{n}\n\n"));
+        let experimental = experimental_rule(r.code).map(|f| {
+            format!(
+                "This rule is experimental. {} {EXPERIMENTAL_POLICY}\n\n",
+                f.reason
+            )
+        });
+        let note = format!(
+            "{}{}",
+            heuristic.unwrap_or_default(),
+            experimental.unwrap_or_default()
+        );
+        let page = format!(
+            "# {} ({})\n\n{}\n\n{note}{}",
+            r.slug, r.code, r.summary, r.doc
+        );
+        print!("{}", styles.markdown(&page));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The table of `heki rule --all`: a row of column titles, then one row per rule.
+fn rule_rows() -> Vec<Vec<(Cell, String)>> {
+    let titles = [
+        "Code",
+        "Name",
+        "Certainty",
+        "Severity",
+        "Activation",
+        "Fix",
+        "Summary",
+    ];
+    let mut rows = vec![titles.map(|t| (Cell::Heading, t.to_owned())).to_vec()];
+    rows.extend(CORE_RULES.iter().map(|r| {
+        let severity = r.default_severity();
+        let fix = if r.auto_fix_default { "yes" } else { "no" };
+        vec![
+            (Cell::RuleCode, r.code.to_owned()),
+            (Cell::Plain, r.slug.to_owned()),
+            (Cell::Plain, r.certainty.word().to_owned()),
+            (Cell::Severity(severity), severity.word().to_owned()),
+            (Cell::Plain, activation_word(r).to_owned()),
+            (Cell::Plain, fix.to_owned()),
+            (Cell::Plain, r.summary.to_owned()),
+        ]
+    }));
+    rows
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Commands::Check(args) => check::run(&args),
@@ -966,56 +1057,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 ExitCode::from(1)
             })
         }
-        Commands::Rule(args) => {
-            let json = args.output_format == ReportFormat::Json;
-            let Some(q) = args.rule.as_deref().filter(|_| !args.all) else {
-                if json {
-                    let records: Vec<_> = CORE_RULES.iter().map(RuleRecord::new).collect();
-                    println!("{}", serde_json::to_string_pretty(&records)?);
-                } else {
-                    for r in CORE_RULES {
-                        println!(
-                            "{:<8} {:<34} [{:<9} {:<8} fix={:<5}] {}",
-                            r.code,
-                            r.slug,
-                            r.certainty.word(),
-                            activation_word(r),
-                            r.auto_fix_default,
-                            r.summary
-                        );
-                    }
-                    println!("\n{ACTIVATION_LEGEND}");
-                }
-                return Ok(ExitCode::SUCCESS);
-            };
-            let Some(r) = find_rule(q) else {
-                let problem = Problem::new(format!("unknown rule `{q}`")).docs(Docs::Rules);
-                return Err(heki_rules::selection::unknown_rule(problem, q, false).into());
-            };
-            if json {
-                println!("{}", serde_json::to_string_pretty(&RuleRecord::new(r))?);
-            } else {
-                // `ruff rule` layout: the rule's Markdown page, with a heuristic rule's note and
-                // an experimental rule's note before its documentation.
-                let heuristic = r.heuristic_note().map(|n| format!("{n}\n\n"));
-                let experimental = experimental_rule(r.code).map(|f| {
-                    format!(
-                        "This rule is experimental. {} {EXPERIMENTAL_POLICY}\n\n",
-                        f.reason
-                    )
-                });
-                let note = format!(
-                    "{}{}",
-                    heuristic.unwrap_or_default(),
-                    experimental.unwrap_or_default()
-                );
-                print!(
-                    "# {} ({})\n\n{}\n\n{note}{}",
-                    r.slug, r.code, r.summary, r.doc
-                );
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+        Commands::Rule(args) => rule(&args),
         Commands::Snapshot(args) => check::run_snapshot(&args),
         Commands::Assumptions(args) => run_assumptions(args),
         Commands::Inspect(args) => inspect::run(&args),
@@ -1033,7 +1075,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Skill(SkillArgs {
             command: SkillCommand::Install(args),
         }) => skill::install(&args),
-        Commands::Version(args) => version::run(args.changelog),
+        Commands::Version(args) => version::run(args.changelog, args.color.color),
         Commands::Clean(args) => cache::clean(&args),
         Commands::DumpSemantic(args) => {
             let (src, parsed) = parse_file(&args.file)?;

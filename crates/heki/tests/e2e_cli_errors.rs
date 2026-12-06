@@ -860,4 +860,20 @@ fn version_prints_the_changelog_of_the_release() {
         "{out}"
     );
     assert!(out.ends_with(&format!("{section}\n")), "{out}");
+    // `--color always`: the name and the changelog's headings in bold; the text is the plain one.
+    let (code, colored, _) = p.heki(&["version", "--changelog", "--color", "always"]);
+    assert_eq!(code, 0);
+    let (bold, reset) = (common::esc::BOLD, common::esc::RESET);
+    assert!(
+        colored.starts_with(&format!(
+            "{bold}heki{reset} {}\n\n{bold}## [",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{colored}"
+    );
+    assert_eq!(common::uncolored(&colored), out);
+    assert_eq!(
+        p.heki(&["version", "--changelog", "--color", "never"]).1,
+        out
+    );
 }

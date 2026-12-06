@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{Project, python, repo_root};
+use common::{Project, esc, python, repo_root, uncolored};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -2013,31 +2013,166 @@ fn assumptions_exits_with_2_on_a_file_it_cannot_read() {
 
 // ================================================================ `heki rule` / `heki explain`
 
+/// `heki rule --color always`: the table's titles in bold, codes and severities as reports color
+/// them, the legend dimmed, a page's headings in bold; the text is the plain one.
+#[test]
+fn rule_is_colored_with_the_styles_of_the_reports() {
+    use esc::{BOLD, DIM, ERROR, RESET, RULE_CODE, WARNING};
+    for args in [&["rule", "--all"][..], &["rule", "EFF101"]] {
+        let (code, plain, _) = heki(args);
+        assert_eq!(code, 0);
+        let (_, colored, _) = heki(&[args, &["--color", "always"]].concat());
+        assert_eq!(uncolored(&colored), plain);
+        assert_ne!(colored, plain);
+        assert_eq!(heki(&[args, &["--color", "never"]].concat()).1, plain);
+        // Auto on a pipe: no color.
+        assert_eq!(heki(&[args, &["--color", "auto"]].concat()).1, plain);
+    }
+    let (_, all, _) = heki(&["rule", "--all", "--color", "always"]);
+    assert!(all.starts_with(&format!("{BOLD}Code")), "{all}");
+    assert!(
+        all.contains(&format!("{BOLD}Certainty{RESET}  {BOLD}Severity{RESET}")),
+        "{all}"
+    );
+    let row = |code: &str| {
+        all.lines()
+            .find(|l| l.starts_with(&format!("{RULE_CODE}{code}")))
+            .unwrap()
+    };
+    assert!(row("EFF101").contains(&format!("{ERROR}error")), "{all}");
+    assert!(
+        row("OPT101").contains(&format!("{WARNING}warning")),
+        "{all}"
+    );
+    assert!(
+        all.contains(&format!("\n\n{DIM}on: runs by default.")),
+        "{all}"
+    );
+    let (_, page, _) = heki(&["rule", "EFF101", "--color", "always"]);
+    assert!(
+        page.starts_with(&format!("{BOLD}# async-blocking-call (EFF101){RESET}\n\n")),
+        "{page}"
+    );
+    assert!(
+        page.contains(&format!("\n{BOLD}## What it does{RESET}\n")),
+        "{page}"
+    );
+    // A JSON output is never colored.
+    let (_, json, _) = heki(&[
+        "rule",
+        "EFF101",
+        "--output-format",
+        "json",
+        "--color",
+        "always",
+    ]);
+    assert!(!json.contains('\x1b'), "{json}");
+}
+
+/// `--help` takes the stylesheet's styles on a terminal (`CLICOLOR_FORCE` here), its own
+/// sections and heki's (`Documentation:`, `Examples:`) alike, and a pipe or `NO_COLOR` gets the
+/// text alone, which the CLI reference is generated from.
+#[test]
+fn help_is_colored_on_a_terminal_and_plain_in_a_pipe() {
+    use esc::{BOLD, COMMAND, DIM, PLACEHOLDER, RESET};
+    for args in [
+        &["--help"][..],
+        &["rule", "--help"],
+        &["skill", "install", "--help"],
+    ] {
+        let run = |vars: &[(&str, &str)]| {
+            let out = common::heki_command()
+                .args(args)
+                .envs(vars.iter().copied())
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let plain = run(&[]);
+        assert!(!plain.contains('\x1b'), "{plain}");
+        assert_eq!(run(&[("NO_COLOR", "1")]), plain);
+        let colored = run(&[("CLICOLOR_FORCE", "1")]);
+        assert_eq!(uncolored(&colored), plain);
+        assert!(
+            colored.contains(&format!("{BOLD}Usage:{RESET} {COMMAND}heki")),
+            "{colored}"
+        );
+        assert!(
+            colored.contains(&format!("{BOLD}Documentation:{RESET}\n")),
+            "{colored}"
+        );
+        assert!(
+            colored.contains(&format!("{BOLD}Examples:{RESET}\n  {COMMAND}heki ")),
+            "{colored}"
+        );
+        assert!(
+            colored.contains(&format!("{DIM}https://heki.koxudaxi.dev/")),
+            "{colored}"
+        );
+    }
+    let out = common::heki_command()
+        .args(["rule", "--help"])
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap();
+    let rule = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        rule.contains(&format!(
+            "{COMMAND}--color{RESET}{PLACEHOLDER} {RESET}{PLACEHOLDER}<WHEN>{RESET}"
+        )),
+        "{rule}"
+    );
+}
+
 #[test]
 fn rule_and_explain_commands() {
     let (code, all, _) = heki(&["rule", "--all"]);
     assert_eq!(code, 0);
     let lines: Vec<&str> = all.lines().collect();
-    // 60 rules, a blank line, and the legend of the third column.
-    assert_eq!(lines.len(), 62, "{all}");
-    assert_eq!(lines[60], "", "{all}");
+    // The column titles, 60 rules, a blank line, and the legend of the activation column.
+    assert_eq!(lines.len(), 63, "{all}");
+    let words = |line: &str| {
+        line.split_whitespace()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     assert_eq!(
-        lines[61],
+        words(lines[0]),
+        "Code Name Certainty Severity Activation Fix"
+    );
+    assert!(lines[0].ends_with("  Summary"), "{all}");
+    assert_eq!(lines[61], "", "{all}");
+    assert_eq!(
+        lines[62],
         "on: runs by default. off: a heuristic rule, runs with `--heuristic`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it. preview: runs with `--preview`."
     );
-    assert!(lines[0].starts_with("MUT101   cached-property-stale-mutation "));
-    // Each rule's certainty and when it runs with no configuration.
+    assert_eq!(
+        words(lines[1]),
+        "MUT101 cached-property-stale-mutation exact error opt-in no"
+    );
+    // Every column starts where its title starts.
+    let summary_at = lines[0].find("Summary").unwrap();
+    for line in &lines[1..58] {
+        assert!(
+            line[..summary_at].ends_with("  ") && !line[summary_at..].starts_with(' '),
+            "{line}"
+        );
+    }
+    // Each rule's certainty, default severity, when it runs with no configuration, and fix.
     for (code, state) in [
-        ("OPT101", "[exact     on       fix=true ]"),
-        ("EFF105", "[exact     opt-in   fix=false]"),
-        ("MUT114", "[exact     on       fix=false]"),
-        ("MUT110", "[exact     on       fix=false]"),
-        ("MUT201", "[heuristic contract fix=false]"),
-        ("MUT202", "[heuristic contract fix=false]"),
+        ("OPT101", "exact warning on yes"),
+        ("EFF105", "exact warning opt-in no"),
+        ("MUT114", "exact error on no"),
+        ("MUT110", "exact warning on no"),
+        ("MUT201", "heuristic error contract no"),
+        ("MUT202", "heuristic error contract no"),
     ] {
         assert!(
-            all.lines()
-                .any(|l| l.starts_with(code) && l.contains(state)),
+            lines.iter().any(|l| {
+                let w = words(l);
+                w.starts_with(code) && w.ends_with(state)
+            }),
             "{code}: {all}"
         );
     }
