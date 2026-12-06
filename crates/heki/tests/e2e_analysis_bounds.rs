@@ -519,6 +519,53 @@ fn store_types_take_steps_linear_in_the_storing_functions() {
     assert!(message.contains("(+399 more async call sites"), "{message}");
 }
 
+/// [`classes_storing_what_they_read`], each class with a function reading what its methods
+/// store: the stores are decided over the module's storing functions, and the per-unit rules
+/// read the inference of every function.
+fn readers_of_stored_attributes(classes: usize) -> String {
+    let mut out = classes_storing_what_they_read(classes);
+    for c in 0..classes {
+        out.push_str(&format!(
+            "def read{c}(h: Holder{c}):\n    items = list(h.items)\n    for item in items:\n        item.get(\"https://example.com\")\n    return h.active\n\n"
+        ));
+    }
+    out
+}
+
+/// The inferences kept for the stores' completion and shared by the per-unit rules of a module
+/// take steps linear in its functions, and every rule together infers each function about as
+/// often as one rule alone: one `cell stores` budget is made per inference of a function.
+#[test]
+fn the_per_unit_rules_of_a_module_share_its_kept_inferences() {
+    let shape = |classes: usize| {
+        let p = Project::new(&format!("bounds_kept_inferences_{classes}"));
+        p.write("m.py", &readers_of_stored_attributes(classes));
+        p
+    };
+    check_linear(400, shape);
+    let p = shape(400);
+    let inferences = |rules: &[&str]| {
+        let path = p.dir.join(".walk-steps.json");
+        let args = [
+            &["check", "--output-format", "json"][..],
+            rules,
+            &["--walk-steps", path.to_str().unwrap(), "."],
+        ]
+        .concat();
+        run(&p, &args, &[0, 1]);
+        let records: Vec<Value> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        (records.iter())
+            .filter(|r| r["owner"] == "cell stores")
+            .count()
+    };
+    let (every, one) = (inferences(&EVERY_RULE), inferences(&["--select", "EFF101"]));
+    assert!(
+        one > 0 && every <= 2 * one,
+        "{every} inferences under every rule, {one} under EFF101"
+    );
+}
+
 /// One class whose `methods` methods each store a client in an attribute of their own, and as
 /// many `async def`s each calling the client's blocking method through one of them. No
 /// `__init__` binds an attribute, so only the methods' stores give the class of the receiver.
