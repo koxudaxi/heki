@@ -444,6 +444,7 @@ pub(crate) fn local_facts(
         sets: Closure::new(),
         elements: FxHashSet::default(),
         item_reads: std::cell::OnceCell::new(),
+        keyed_stores: std::cell::OnceCell::new(),
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
         total_keys: std::cell::RefCell::default(),
@@ -590,6 +591,9 @@ struct LocalFlow<'f, 'c> {
     elements: FxHashSet<VarId>,
     /// Where the function reads an item, by the mapping's copy root and the key.
     item_reads: std::cell::OnceCell<ItemReads>,
+    /// The copy roots of the containers the function stores an item into at a key that is no
+    /// position ([`Self::keyed_by_stores`]).
+    keyed_stores: std::cell::OnceCell<FxHashSet<VarId>>,
     /// The results of the function's `len()` calls, by the copy root of their argument.
     lengths: std::cell::OnceCell<FxHashMap<VarId, Vec<VarId>>>,
     /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
@@ -1527,10 +1531,50 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
 
     /// Whether `obj[index]` looks an item up by key: `obj` is a mapping, or the key is text.
     fn looked_up(&self, obj: VarId, index: VarId) -> bool {
-        self.is_mapping(obj)
-            || self
-                .inferred_ty(index)
-                .is_some_and(|t| matches!(&t, Ty::Inst(o) if o.class == "builtins.str" || o.class == "builtins.bytes"))
+        self.is_mapping(obj) || self.keyed_by_stores(obj) || self.text_key(index)
+    }
+
+    /// Whether the inferred type of `index` is text, which no sequence takes as a position.
+    fn text_key(&self, index: VarId) -> bool {
+        self.inferred_ty(index).is_some_and(
+            |t| matches!(&t, Ty::Inst(o) if o.class == "builtins.str" || o.class == "builtins.bytes"),
+        )
+    }
+
+    /// Whether `v` is the element of a loop over a directory listing (`for gl in glob.iglob(p)`):
+    /// a name, a path or an entry, never a position.
+    fn listed_entry(&self, v: VarId) -> bool {
+        matches!(self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind),
+            Some(InstKind::IterNext { iter, .. })
+                if matches!(self.shape.inst(self.shape.copy_root(*iter)).map(|i| &i.kind),
+                    Some(InstKind::MakeIter { iterable, .. })
+                        if self.external_defining(self.shape.copy_root(*iterable))
+                            .is_some_and(|s| self.lists_directory(s))))
+    }
+
+    /// Whether the function stores an item into the container `v` is in at a key that is no
+    /// position, which makes it a mapping: a text constant, text, or an element taken from a set
+    /// or a listing (text, tuples of it, paths, entries). Items read from it are looked up by
+    /// key, whatever order the keys went in (`pre[entry] = 1` for each listed entry, then
+    /// `pre[name]`); its order goes on through what iterates or lists it.
+    fn keyed_by_stores(&self, v: VarId) -> bool {
+        let keyed = self.keyed_stores.get_or_init(|| {
+            let mut keyed = FxHashSet::default();
+            for bb in &self.f.blocks {
+                for inst in &bb.insts {
+                    if let InstKind::SubscriptStore { obj, index, .. } = &inst.kind
+                        && (self.shape.str_const(*index).is_some()
+                            || self.text_key(*index)
+                            || self.elements.contains(&self.shape.copy_root(*index))
+                            || self.listed_entry(*index))
+                    {
+                        keyed.insert(self.shape.copy_root(*obj));
+                    }
+                }
+            }
+            keyed
+        });
+        keyed.contains(&self.shape.copy_root(v))
     }
 
     /// Whether `v` is a mapping: a dict display or comprehension, a mapping class called, or
