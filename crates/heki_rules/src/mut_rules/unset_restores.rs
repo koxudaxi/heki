@@ -14,8 +14,9 @@ use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{RestoredBy, UnsetPath};
-use heki_ir::walk::FnShape;
+use heki_ir::walk::{Budget, FnShape, Visit, reach};
 use heki_ir::{InstKind, IrFunction};
+use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 const CODE: &str = "MUT121";
@@ -65,19 +66,27 @@ pub(crate) fn mut121(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec
     }
 }
 
-/// The methods `__init__` and `__post_init__` call through `self`, and those they call in turn.
+/// The methods `__init__` and `__post_init__` call through `self`, and those they call in turn
+/// (the two themselves included): a walk over the method names, each visited once.
 fn init_closure<'f>(methods: &[&'f IrFunction]) -> BTreeSet<&'f str> {
-    let mut closure: BTreeSet<&str> = BTreeSet::new();
-    let mut pending: Vec<&str> = vec!["__init__", "__post_init__"];
-    while let Some(name) = pending.pop() {
-        for f in methods.iter().filter(|f| f.name == name) {
-            for called in self_calls(f) {
-                if closure.insert(called) {
-                    pending.push(called);
-                }
-            }
-        }
+    let mut by_name: FxHashMap<&str, Vec<&IrFunction>> = FxHashMap::default();
+    for &f in methods {
+        by_name.entry(f.name.as_str()).or_default().push(f);
     }
+    let calls = |name: &'f str, out: &mut Vec<&'f str>| {
+        for f in by_name.get(name).into_iter().flatten() {
+            out.extend(self_calls(f));
+        }
+    };
+    let mut closure: BTreeSet<&str> = BTreeSet::new();
+    // The budget is unmetered (each name is visited once, so the walk is linear in the class's
+    // methods), so the walk is never open; open, it would have found less.
+    let budget = Budget::unmetered("mut121::init_closure");
+    let _ = reach(&budget, ["__init__", "__post_init__"], calls, |name| {
+        closure.insert(name);
+        Visit::<()>::Expand
+    })
+    .open_means(None);
     closure
 }
 
