@@ -38,6 +38,7 @@
 //! recognized keeps the effect.
 
 use crate::capacity::{ParamCapacities, bound_capacity};
+use crate::handlers::Clause;
 use crate::resolver::{ProjectDecls, Val, aliases_of};
 use crate::{
     ArgBinding, ArgOrigin, ArgView, BoundCallee, CallSite, CallTests, ConstArg, ConstClass,
@@ -1046,8 +1047,8 @@ fn sole_raiser_clauses<R>(
     also: impl Fn(&R, &InstKind) -> bool,
 ) -> Vec<(BlockId, BlockId, R)> {
     let mut out = Vec::new();
-    for ((test, init), body) in catching_clauses(f, owner, names) {
-        if !takes_only(f, init, names)
+    for (clause, body) in catching_clauses(f, owner, names) {
+        if !clause.names_only(names)
             || (body.iter()).any(|b| matches!(f.block(*b).terminator, Terminator::Raise(_)))
         {
             continue;
@@ -1070,22 +1071,22 @@ fn sole_raiser_clauses<R>(
             _ => raiser(kind).is_some() || also(&sole, kind),
         };
         if insts.iter().all(raises_none) {
-            out.push((test, init, sole));
+            out.push((clause.test, clause.body, sole));
         }
     }
     out.sort_by_key(|(test, init, _)| (*test, *init));
     out
 }
 
-/// For each `try` of `f`, the first clause that takes one of the builtin exceptions `names`
-/// (the block ending in its test, and its handler), with the blocks of the `try`'s body. Each
-/// `try`'s clauses are walked once, from the block its body raises into. Past the function's
-/// budget none is recognized: which ones fit would depend on the order of the trys.
-fn catching_clauses(
-    f: &IrFunction,
+/// For each `try` of `f`, the first clause written with one of the builtin exceptions `names`
+/// ([`Clause::names_any`]), with the blocks of the `try`'s body. Each `try`'s clauses are walked
+/// once, from the block its body raises into. Past the function's budget none is recognized:
+/// which ones fit would depend on the order of the trys.
+fn catching_clauses<'f>(
+    f: &'f IrFunction,
     owner: &'static str,
     names: &[&str],
-) -> Vec<((BlockId, BlockId), Vec<BlockId>)> {
+) -> Vec<(Clause<'f>, Vec<BlockId>)> {
     let mut bodies: FxHashMap<BlockId, Vec<BlockId>> = FxHashMap::default();
     for b in &f.blocks {
         if let Some(t) = b.exc_target {
@@ -1106,17 +1107,15 @@ fn catching_clauses(
         .collect()
 }
 
-/// The first clause of the `try` whose body raises into `dispatch` that takes one of the
-/// builtin exceptions `names`: the block ending in its test, and its handler. Each clause tests
-/// its types and falls through to the next one's test; a test whose branch catches nothing ends
-/// the clauses.
-fn catching_clause(
-    f: &IrFunction,
+/// The first clause of the `try` whose body raises into `dispatch` written with one of the
+/// builtin exceptions `names`. Each clause tests its types and falls through to the next one's
+/// test; a test whose branch catches nothing, or a bare `except`, ends the clauses.
+fn catching_clause<'f>(
+    f: &'f IrFunction,
     dispatch: BlockId,
     names: &[&str],
     budget: &Budget,
-) -> Answer<Option<(BlockId, BlockId)>> {
-    let catches = |b: BlockId| caught_types(f, b);
+) -> Answer<Option<Clause<'f>>> {
     let test = |clause: BlockId| match f.block(clause).terminator {
         Terminator::Branch {
             then_bb, else_bb, ..
@@ -1127,42 +1126,12 @@ fn catching_clause(
         budget,
         [dispatch],
         |clause, next| next.extend(test(clause).map(|(_, otherwise)| otherwise)),
-        |clause| match test(clause).and_then(|(handler, _)| Some((handler, catches(handler)?))) {
-            Some((handler, classes)) if classes.iter().any(|c| named_exception(c, names)) => {
-                Visit::Stop((clause, handler))
-            }
-            Some(_) => Visit::Expand,
-            None => Visit::Prune,
+        |clause| match test(clause).and_then(|(handler, _)| Clause::at(f, clause, handler)) {
+            Some(c) if c.names_any(names) => Visit::Stop(c),
+            Some(c) if c.written().is_some() => Visit::Expand,
+            _ => Visit::Prune,
         },
     )
-}
-
-/// The classes the `except` clause whose handler is `handler` takes, by their dotted names
-/// (`None` for one that is no name), or `None` for a bare `except` or another block.
-fn caught_types(f: &IrFunction, handler: BlockId) -> Option<&[Option<String>]> {
-    match f.block(handler).insts.first().map(|i| &i.kind) {
-        Some(InstKind::CatchException {
-            exc_types: Some(types),
-            ..
-        }) => Some(&types.classes),
-        _ => None,
-    }
-}
-
-/// Whether a class an `except` clause names is one of the builtin exceptions `names` (with or
-/// without a `builtins.` prefix).
-fn named_exception(class: &Option<String>, names: &[&str]) -> bool {
-    class
-        .as_deref()
-        .is_some_and(|c| names.contains(&c.strip_prefix("builtins.").unwrap_or(c)))
-}
-
-/// Whether the `except` clause whose handler is `handler` takes only the builtin exceptions
-/// `names`. A clause that takes another type runs its handler for that one too, so reaching the
-/// handler does not show that one of `names` was raised.
-fn takes_only(f: &IrFunction, handler: BlockId, names: &[&str]) -> bool {
-    caught_types(f, handler)
-        .is_some_and(|classes| classes.iter().all(|c| named_exception(c, names)))
 }
 
 /// The attribute an instruction binds by a constant name: `obj.attr = v`,

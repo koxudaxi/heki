@@ -15,18 +15,18 @@
 //!   that only creates its coroutine (handed to a wrapper, a task, `asyncio.shield`) runs it
 //!   where heki does not follow: open, and no report when no call is unshielded.
 
-use crate::eff_rules::recursion_handlers::{
-    Clause, Takes, class_named, clause_chain, clause_takes,
-};
 use crate::{CheckContext, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
+use heki_effect::handlers::{
+    Clause, Takes, class_named, clause_chain, clause_takes, dispatch_blocks,
+};
 use heki_effect::{
     CallHop, CallSite, CallsByCaller, FuncKey, ProjectDecls, Runner, ShieldAt, SiteRole, TypeCtx,
     code_kind,
 };
 use heki_ir::walk::FnShape;
-use heki_ir::{BlockId, FunctionKind, InstKind, IrFunction, VarId};
+use heki_ir::{FunctionKind, InstKind, IrFunction, VarId};
 use heki_kb::ExecEffectKind;
 use rustc_hash::FxHashSet;
 
@@ -190,12 +190,7 @@ fn cleanups_of(f: &IrFunction, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Vec<(
         return out;
     }
     let shape = FnShape::new(f);
-    // A block an `except*` clause raises into is no dispatch: no clause of its `try` takes
-    // what the clause raised.
-    let landing: FxHashSet<BlockId> = (f.blocks.iter())
-        .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
-        .collect();
-    for dispatch in landing {
+    for dispatch in dispatch_blocks(&shape) {
         let (clauses, _) = clause_chain(&shape, dispatch);
         for clause in &clauses {
             let takes = takes_cancellation(&shape, tcx, decls, clause);
