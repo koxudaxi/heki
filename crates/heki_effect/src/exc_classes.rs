@@ -31,24 +31,19 @@ impl<'a> ExcClasses<'a> {
     /// The classes on the MRO of the class `fqn`, the class first (the order of the others is
     /// not the MRO's when the project's classes derive from library classes), spelled as the
     /// class rows spell the classes from outside the project, or `None` when a class on it is
-    /// placed nowhere ([`self`]).
+    /// placed nowhere ([`self`]). The project's classes come from its class hierarchy walk
+    /// ([`ProjectDecls::mro_of`]), and each library base from its class row, which lists its
+    /// whole MRO ([`Self::library_mro`]): no class is visited twice.
     pub fn mro(&self, fqn: &str) -> Option<Vec<String>> {
         if !self.decls.is_project_class(fqn) {
-            let own = self.stubs.class_mro(fqn)?;
-            let head = self.stubs.canonical(fqn);
-            return Some(
-                std::iter::once(head)
-                    .chain(own)
-                    .map(str::to_owned)
-                    .collect(),
-            );
+            return self.library_mro(fqn);
         }
         let mut out: Vec<String> = Vec::new();
         for class in self.decls.mro_of(fqn) {
             let outside = if self.decls.is_project_class(&class) || class == "builtins.object" {
                 vec![class]
             } else {
-                self.mro(&class)?
+                self.library_mro(&class)?
             };
             for c in outside {
                 if !out.contains(&c) {
@@ -57,6 +52,19 @@ impl<'a> ExcClasses<'a> {
             }
         }
         Some(out)
+    }
+
+    /// The MRO of the library class `fqn` as its class row lists it, the class first, or `None`
+    /// when the rows hold no class of that name.
+    fn library_mro(&self, fqn: &str) -> Option<Vec<String>> {
+        let own = self.stubs.class_mro(fqn)?;
+        let head = self.stubs.canonical(fqn);
+        Some(
+            std::iter::once(head)
+                .chain(own)
+                .map(str::to_owned)
+                .collect(),
+        )
     }
 
     /// Whether `except clause` takes an exception of class `raised`, both by fqn.
