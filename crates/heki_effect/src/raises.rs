@@ -24,7 +24,7 @@ use crate::handlers::{
 };
 use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
 use heki_ast::Span;
-use heki_ir::walk::{Budget, FnShape, Visit, reach};
+use heki_ir::walk::{Budget, Closure, FnShape, Join};
 use heki_ir::{BlockId, BuiltinKind, InstKind, Terminator};
 use heki_kb::{RaisesOn, StubLayers};
 use serde::{Deserialize, Serialize};
@@ -275,6 +275,30 @@ pub struct LocalRaises<'a, 'f> {
     shape: &'a FnShape<'f>,
     tcx: &'a TypeCtx<'a>,
     decls: &'a ProjectDecls,
+    /// Per block, the first block raising the exception again that it reaches
+    /// ([`Self::raised_again`]), decided once per function for every cleanup.
+    again: Closure<BlockId, FirstReRaise>,
+    /// The budget of [`Self::again`]: one for the function, whatever number of raises it has.
+    budget: Budget,
+}
+
+/// The block raising the exception again (`raise` with no value) with the lowest id among
+/// those a block reaches, `None` when it reaches none: the fact of [`LocalRaises::raised_again`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FirstReRaise(Option<BlockId>);
+
+impl Join for FirstReRaise {
+    fn join(&mut self, other: &Self) -> bool {
+        let grew = match (self.0, other.0) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(kept), Some(new)) => new < kept,
+        };
+        if grew {
+            self.0 = other.0;
+        }
+        grew
+    }
 }
 
 impl<'a, 'f> LocalRaises<'a, 'f> {
@@ -283,6 +307,8 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             shape,
             tcx,
             decls: tcx.project,
+            again: Closure::new(),
+            budget: Budget::of_function("raises::raised_again", shape.f),
         }
     }
 
@@ -316,20 +342,22 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
         levels
     }
 
-    /// The first block after the cleanup starting at `handler` that raises the exception again
-    /// (`raise` with no value), through normal edges, depth first. The walk visits each block
-    /// once, a step each, so it stays within the function's budget and never answers open.
+    /// The block after the cleanup starting at `handler` that raises the exception again
+    /// (`raise` with no value), through normal edges: the one with the lowest id when it reaches
+    /// several. Every cleanup of the function asks one closure, which decides each block once
+    /// on one budget of the function, so the walks of all its raises take steps linear in the
+    /// function, never one walk per raise (the budget suffices: the closure never answers open).
     fn raised_again(&self, handler: BlockId) -> Option<BlockId> {
         let f = self.shape.f;
-        let budget = Budget::of_function("raises::raised_again", f);
+        let own = |b: BlockId| {
+            FirstReRaise(matches!(f.block(b).terminator, Terminator::Raise(None)).then_some(b))
+        };
         let next = |b: BlockId, out: &mut Vec<BlockId>| {
             out.extend(f.block(b).terminator.successors());
         };
-        let visit = |b: BlockId| match f.block(b).terminator {
-            Terminator::Raise(None) => Visit::Stop(b),
-            _ => Visit::Expand,
-        };
-        reach(&budget, [handler], next, visit).open_means(None)
+        (self.again.ask(&self.budget, handler, own, next))
+            .map(|first| first.0)
+            .open_means(None)
     }
 
     /// The classes of a clause by fqn, and whether its body raises the exception again.
