@@ -714,6 +714,11 @@ pub struct EcosystemEntry {
     /// environment variables of the process: the `writes-environment` effect boundaries forbid
     /// it.
     pub environment_write: Option<EnvironmentWrite>,
+    /// Calling the function (`os.chdir`), binding the module attribute (`sys.stdout`), or
+    /// changing in place the container it holds (`sys.path`) writes a piece of state that every
+    /// thread of the process shares, which `EFF117` keys as one shared state. Changes of the
+    /// environment variables come from [`Self::environment_write`].
+    pub process_state: Option<ProcessStateWrite>,
     /// An instance of this class is a queue that the argument passed here bounds
     /// (`queue.Queue(maxsize)`): a positive integer limits how many items it holds; leaving it
     /// out, zero, or a negative integer leaves it unbounded.
@@ -1047,6 +1052,32 @@ pub enum EnvironmentWrite {
     Items,
 }
 
+/// The piece of process state a symbol tagged `process_state` writes
+/// (`EcosystemEntry::process_state`): calling a function tagged with one of the first five,
+/// binding a module attribute tagged with one of the last three or, for `sys_path` and
+/// `sys_modules`, changing the container it holds in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessStateWrite {
+    /// The file descriptor the argument at this slot numbers (`os.dup2(fd, fd2)`).
+    Fd(ArgSlot),
+    /// The working directory (`os.chdir`).
+    Cwd,
+    /// The file mode creation mask (`os.umask`).
+    Umask,
+    /// The locale (`locale.setlocale(category, locale)`), which a call sets only when it
+    /// passes a value other than `None` at this slot: without one it reads the locale.
+    Locale(ArgSlot),
+    /// The warning filters (`warnings.simplefilter`).
+    WarningFilters,
+    /// The standard stream the module attribute is (`sys.stdout`).
+    Stream,
+    /// The module search path (`sys.path`).
+    SysPath,
+    /// The table of loaded modules (`sys.modules`).
+    SysModules,
+}
+
 /// An argument of a catalogued call: the one at position `arg` (the receiver not counted), or
 /// the one passed by the keyword `param`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1332,6 +1363,12 @@ impl EcosystemEntry {
     /// `writes-environment` boundaries forbid it: never for an `excluded` entry.
     pub fn environment_write(&self) -> Option<EnvironmentWrite> {
         self.environment_write.filter(|_| !self.excluded)
+    }
+
+    /// The piece of process state calling, binding, or changing the symbol writes, as `EFF117`
+    /// keys it: never for an `excluded` entry.
+    pub fn process_state(&self) -> Option<&ProcessStateWrite> {
+        self.process_state.as_ref().filter(|_| !self.excluded)
     }
 
     /// The position and keyword every case tests, when they test one argument.
@@ -3854,6 +3891,7 @@ mod tests {
             synchronous_waits(),
             lazy_iterators(),
             environment_reads(),
+            process_state_writes(),
             ordered_outputs(),
             unawaited_calls(),
             pydantic_models(),
@@ -5185,6 +5223,40 @@ mod tests {
                     ..entry(&[])
                 },
             ),
+        ]
+    }
+
+    /// The calls and module attributes that write a piece of process state (`EFF117`).
+    fn process_state_writes() -> Vec<(Vec<String>, EcosystemEntry)> {
+        let tagged = |write| EcosystemEntry {
+            process_state: Some(write),
+            ..entry(&[])
+        };
+        vec![
+            (
+                s(&["os.dup2"]),
+                tagged(ProcessStateWrite::Fd(slot(1, "fd2"))),
+            ),
+            (s(&["os.chdir"]), tagged(ProcessStateWrite::Cwd)),
+            (s(&["os.umask"]), tagged(ProcessStateWrite::Umask)),
+            (
+                s(&["locale.setlocale"]),
+                tagged(ProcessStateWrite::Locale(slot(1, "locale"))),
+            ),
+            (
+                s(&[
+                    "warnings.simplefilter",
+                    "warnings.filterwarnings",
+                    "warnings.resetwarnings",
+                ]),
+                tagged(ProcessStateWrite::WarningFilters),
+            ),
+            (
+                s(&["sys.stdin", "sys.stdout", "sys.stderr"]),
+                tagged(ProcessStateWrite::Stream),
+            ),
+            (s(&["sys.path"]), tagged(ProcessStateWrite::SysPath)),
+            (s(&["sys.modules"]), tagged(ProcessStateWrite::SysModules)),
         ]
     }
 

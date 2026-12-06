@@ -84,15 +84,220 @@ pub enum StateKey {
     Attr { class: String, attr: String },
     /// A module global, or an attribute of a class or module, fully qualified.
     Global(String),
+    /// A piece of state of the process, which every thread shares.
+    Process(ProcessState),
 }
 
 impl StateKey {
-    /// How a report names the state.
+    /// How a report names the state in its target.
     pub fn display(&self) -> String {
         match self {
             Self::Attr { attr, .. } => format!("self.{attr}"),
             Self::Global(fqn) => fqn.clone(),
+            Self::Process(state) => state.name().0,
         }
+    }
+
+    /// How a report's text names the state: code in backticks, a piece of the process that no
+    /// module attribute holds in words (`fd 2`, `the working directory`).
+    pub fn in_text(&self) -> String {
+        match self {
+            Self::Process(state) if state.attribute().is_none() => state.name().0,
+            _ => format!("`{}`", self.display()),
+        }
+    }
+}
+
+/// A piece of state of the process that every thread shares, written through the functions and
+/// module attributes the ecosystem catalog tags `process_state` or `environment_write`
+/// ([`process_written`]). Each piece is its own state: two threads changing the environment
+/// variables and fd 2 do not lose each other's update.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessState {
+    /// The environment variables (`os.environ`, `os.putenv`).
+    Environ,
+    /// The file descriptor of this number (`os.dup2(fd, 2)`).
+    Fd(i64),
+    /// The standard stream `sys.<name>`.
+    Stream(String),
+    Cwd,
+    SysPath,
+    SysModules,
+    WarningFilters,
+    Umask,
+    Locale,
+}
+
+impl ProcessState {
+    /// How a report names the piece, and whether the name is the module attribute holding it.
+    fn name(&self) -> (String, bool) {
+        let held = |fqn: &str| (fqn.to_owned(), true);
+        let words = |text: &str| (text.to_owned(), false);
+        match self {
+            Self::Environ => held("os.environ"),
+            Self::Fd(fd) => (format!("fd {fd}"), false),
+            Self::Stream(name) => (format!("sys.{name}"), true),
+            Self::Cwd => words("the working directory"),
+            Self::SysPath => held("sys.path"),
+            Self::SysModules => held("sys.modules"),
+            Self::WarningFilters => words("the warning filters"),
+            Self::Umask => words("the umask"),
+            Self::Locale => words("the locale"),
+        }
+    }
+
+    /// The module attribute holding the piece (`sys.path`), fully qualified.
+    pub fn attribute(&self) -> Option<String> {
+        let (name, held) = self.name();
+        held.then_some(name)
+    }
+}
+
+/// How code reaches a symbol of the catalog ([`written_process_state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access<'k> {
+    /// Calls the function.
+    Call,
+    /// Binds or deletes the module attribute.
+    Bind,
+    /// Stores or deletes an item of the container the module attribute holds, or, with the
+    /// method's name, calls a method on it.
+    Change(Option<&'k str>),
+}
+
+/// The piece of process state that `access` of the catalogued symbol `fqn` writes: a call of a
+/// function tagged `environment_write = "call"` or with a `process_state` a call writes, a
+/// change of an entry of a mapping tagged `environment_write = "items"`, a binding of a module
+/// attribute tagged `stream`, `sys_path` or `sys_modules`, and a change in place of the list
+/// (`sys_path`) or dict (`sys_modules`) such an attribute holds, by an item store or delete or
+/// one of the container's mutating methods. Binding another mapping to `os.environ` changes no
+/// variable. `fd` gives the descriptor a call passes at a slot, if it is a constant, and `sets`
+/// whether it passes a value other than `None` there: `locale.setlocale(category)` and
+/// `locale.setlocale(category, None)` read the locale.
+fn written_process_state(
+    entry: &heki_kb::EcosystemEntry,
+    fqn: &str,
+    access: Access<'_>,
+    fd: impl FnOnce(&heki_kb::ArgSlot) -> Option<i64>,
+    sets: impl FnOnce(&heki_kb::ArgSlot) -> bool,
+) -> Option<ProcessState> {
+    use heki_kb::ProcessStateWrite as W;
+    let changes = |kind: ContainerKind| match access {
+        Access::Change(None) => true,
+        Access::Change(Some(method)) => kind.mutators().contains(&method),
+        Access::Call | Access::Bind => false,
+    };
+    if let Some(write) = entry.environment_write() {
+        let writes = match write {
+            heki_kb::EnvironmentWrite::Call => access == Access::Call,
+            heki_kb::EnvironmentWrite::Items => changes(ContainerKind::Dict),
+        };
+        return writes.then_some(ProcessState::Environ);
+    }
+    let write = entry.process_state()?;
+    let writes = match write {
+        W::Stream => access == Access::Bind,
+        W::SysPath => access == Access::Bind || changes(ContainerKind::List),
+        W::SysModules => access == Access::Bind || changes(ContainerKind::Dict),
+        W::Fd(_) | W::Cwd | W::Umask | W::WarningFilters => access == Access::Call,
+        W::Locale(slot) => access == Access::Call && sets(slot),
+    };
+    if !writes {
+        return None;
+    }
+    Some(match write {
+        W::Fd(slot) => ProcessState::Fd(fd(slot)?),
+        W::Cwd => ProcessState::Cwd,
+        W::Umask => ProcessState::Umask,
+        W::Locale(_) => ProcessState::Locale,
+        W::WarningFilters => ProcessState::WarningFilters,
+        W::Stream => ProcessState::Stream(fqn.rsplit('.').next().unwrap_or(fqn).to_owned()),
+        W::SysPath => ProcessState::SysPath,
+        W::SysModules => ProcessState::SysModules,
+    })
+}
+
+/// The write of process state `kind` makes in the function of `shape`
+/// ([`written_process_state`]): a call of a function outside the project by name
+/// (`os.chdir(p)`), a binding of a module attribute (`sys.stdout = f`), or a change of the
+/// container one holds (`os.environ[k] = v`, `sys.path.insert(0, p)`).
+fn process_written(
+    tcx: &TypeCtx<'_>,
+    shape: &FnShape<'_>,
+    types: &FxHashMap<VarId, Val>,
+    kind: &InstKind,
+) -> Option<(StateKey, WriteKind, Written)> {
+    let named = |var: VarId| match types.get(&shape.copy_root(var)) {
+        Some(Val::Ref(fqn)) => Some(fqn.as_str()),
+        _ => None,
+    };
+    type Slot<'s, T> = &'s dyn Fn(&heki_kb::ArgSlot) -> T;
+    let state = |fqn: &str, access, fd: Slot<'_, Option<i64>>, sets: Slot<'_, bool>| {
+        let entry = tcx.catalog(fqn)?;
+        written_process_state(entry, fqn, access, fd, sets).map(StateKey::Process)
+    };
+    let called = |fqn: &str, args: &[VarId], kwargs: &[(Option<String>, VarId)], star| {
+        let fd = |slot: &heki_kb::ArgSlot| {
+            let at = (slot.arg, slot.param.as_deref());
+            let var = crate::resolver::passed_var(args, kwargs, star, at)?;
+            tcx.int_constant_in(shape, var, types)
+        };
+        let sets = |slot: &heki_kb::ArgSlot| {
+            let at = (slot.arg, slot.param.as_deref());
+            let var = crate::resolver::passed_var(args, kwargs, star, at);
+            var.is_some_and(|v| !is_none(shape, v))
+        };
+        state(fqn, Access::Call, &fd, &sets)
+    };
+    let no_fd = |_: &heki_kb::ArgSlot| None;
+    let no_sets = |_: &heki_kb::ArgSlot| false;
+    // The value a binding or an item store stores. A delete stores none.
+    let value = match kind {
+        InstKind::AttrStore { value, .. } | InstKind::SubscriptStore { value, .. } => Some(*value),
+        _ => None,
+    };
+    let stores = |item: bool| (value.filter(|_| item)).and_then(|v| stored(tcx, shape, types, v));
+    match kind {
+        InstKind::Call {
+            callee_var: Some(f),
+            args,
+            kwargs,
+            star_from,
+            ..
+        } => {
+            let state = called(named(*f)?, args, kwargs, *star_from)?;
+            Some((state, WriteKind::Changes, Written::default()))
+        }
+        InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            star_from,
+            ..
+        } => {
+            let owner = named(*recv)?;
+            let state = called(&format!("{owner}.{method}"), args, kwargs, *star_from)
+                .or_else(|| state(owner, Access::Change(Some(method)), &no_fd, &no_sets))?;
+            Some((state, WriteKind::Changes, Written::default()))
+        }
+        InstKind::SubscriptStore { obj, index, .. }
+        | InstKind::SubscriptDelete { obj, index, .. } => {
+            let state = state(named(*obj)?, Access::Change(None), &no_fd, &no_sets)?;
+            let item = tcx
+                .str_constant_in(shape, *index, types)
+                .map(LiteralValue::Str);
+            let stores = stores(item.is_some());
+            Some((state, WriteKind::Changes, Written { item, stores }))
+        }
+        InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr } => {
+            let fqn = format!("{}.{attr}", named(*obj)?);
+            let state = state(&fqn, Access::Bind, &no_fd, &no_sets)?;
+            let stores = stores(true);
+            Some((state, WriteKind::Assigns, Written { item: None, stores }))
+        }
+        _ => None,
     }
 }
 
@@ -476,7 +681,8 @@ fn container(types: &FxHashMap<VarId, Val>, var: VarId) -> Option<ContainerKind>
     }
 }
 
-/// The write of shared state `kind` makes in the function of `shape`: an assignment or deletion
+/// The write of shared state `kind` makes in the function of `shape`: a write of process state
+/// ([`process_written`]), an assignment or deletion
 /// of an attribute of the instance, a class, or a module, or of a global the function declares
 /// `global`; an item store or delete, or a mutating method call, on a builtin container such
 /// state holds. With it, what the write does inside the state ([`Written`]).
@@ -486,6 +692,9 @@ pub fn state_written(
     types: &FxHashMap<VarId, Val>,
     kind: &InstKind,
 ) -> Option<(StateKey, WriteKind, Written)> {
+    if let Some(write) = process_written(tcx, shape, types, kind) {
+        return Some(write);
+    }
     let changed = |obj: VarId, written: Written| {
         container(types, shape.copy_root(obj))?;
         Some((
@@ -594,7 +803,7 @@ fn lock_key(
     match state {
         Some(StateKey::Attr { attr, .. }) => LockKey::SelfAttr(attr),
         Some(StateKey::Global(fqn)) => LockKey::Global(fqn),
-        None => LockKey::Unnamed,
+        Some(StateKey::Process(_)) | None => LockKey::Unnamed,
     }
 }
 

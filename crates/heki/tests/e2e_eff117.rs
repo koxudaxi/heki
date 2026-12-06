@@ -2595,3 +2595,285 @@ fn a_condition_holds_the_lock_it_is_made_on_and_nested_locks_hold_each() {
     expected.sort();
     assert_eq!(found(&diags), expected, "{diags:#?}");
 }
+
+/// Process state: a capture of fd 2 and a change of the environment, done holding the lock in
+/// one thread's writer and without it in the other's (the request's toy).
+const PROCESS_STATE: &str = r#""""EFF117 and state that belongs to the process (fd 2, os.environ, cwd) rather than to an object."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import threading
+
+PROCESS_STATE_LOCK = threading.Lock()
+_COUNTS: dict[str, int] = {}
+
+
+def format_code(text: str) -> str:
+    """Writer holding the lock."""
+    with PROCESS_STATE_LOCK:
+        saved = os.dup(2)
+        os.environ["BLACK_CACHE_DIR"] = "/tmp/x"
+        _COUNTS["format"] = _COUNTS.get("format", 0) + 1
+        os.dup2(saved, 2)
+    return text
+
+
+def parse_proto(text: str) -> str:
+    """The same writes without the lock."""
+    saved = os.dup(2)
+    with tempfile.TemporaryFile() as capture:
+        os.dup2(capture.fileno(), 2)
+        os.environ["BLACK_CACHE_DIR"] = "/tmp/y"
+        _COUNTS["format"] = _COUNTS.get("format", 0) + 1
+        os.dup2(saved, 2)
+    return text
+
+
+def run_both() -> None:
+    first = threading.Thread(target=format_code, args=("a",))
+    second = threading.Thread(target=parse_proto, args=("b",))
+    first.start()
+    second.start()
+    first.join()
+    second.join()
+"#;
+
+#[test]
+fn process_state_written_without_the_lock_is_reported_per_piece() {
+    let p = Project::new("eff117_process_state");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/process_state.py", PROCESS_STATE);
+    let diags = diagnostics(&p, SELECT);
+    let at = |needle: &str| line_of(PROCESS_STATE, needle);
+    let lock = "pkg.process_state.PROCESS_STATE_LOCK";
+    let path = "pkg/process_state.py";
+    let mut expected = vec![
+        d(
+            path,
+            at("dup2(capture"),
+            "parse_proto",
+            &format!("fd 2->{lock}"),
+        ),
+        d(
+            path,
+            at("\"/tmp/y\""),
+            "parse_proto",
+            &format!("os.environ->{lock}"),
+        ),
+        d(
+            path,
+            29,
+            "parse_proto",
+            &format!("pkg.process_state._COUNTS->{lock}"),
+        ),
+    ];
+    expected.sort();
+    assert_eq!(found(&diags), expected, "{diags:#?}");
+    let fd = diags.iter().find(|d| d["line"] == at("dup2(capture"));
+    let message = fd.unwrap()["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!("`parse_proto` changes fd 2 where heki finds no lock held, while `format_code` changes it holding `{lock}`")),
+        "{message}"
+    );
+}
+
+/// Every piece of process state the catalog names, written holding the lock by one thread's
+/// writer and without it by the other's; writes that change no piece (a binding of another
+/// mapping to `os.environ`, which is the module attribute's write, a write to `sys.stdout`, a
+/// descriptor that is no constant or is unpacked, a call of `locale.setlocale` that passes no
+/// locale or `None` and so reads it) are not.
+const PROCESS_PIECES: &str = r#"import locale
+import os
+import sys
+import threading
+import warnings
+from os import chdir, environ
+
+LOCK = threading.Lock()
+
+
+def locked(log, fds) -> None:
+    with LOCK:
+        os.environ["HOME"] = "/a"
+        os.dup2(fds[0], 1)
+        sys.stdout = log
+        os.chdir("/a")
+        sys.path.append("/a")
+        sys.modules["plugin"] = log
+        warnings.simplefilter("ignore")
+        os.umask(0o22)
+        locale.setlocale(locale.LC_ALL, "C")
+        os.environ = {}
+
+
+def unlocked(log, fds, fd) -> None:
+    os.putenv("HOME", "/b")
+    os.dup2(fds[0], fd2=1)
+    os.dup2(fds[0], fd)
+    os.dup2(*fds)
+    sys.stderr = log
+    sys.stdout = log
+    sys.stdout.write("b")
+    os.chdir("/b")
+    sys.path.insert(0, "/b")
+    sys.modules.pop("plugin")
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
+    os.umask(0o77)
+    locale.setlocale(locale.LC_ALL, "")
+    os.environ = {}
+    locale.setlocale(locale.LC_ALL)
+    locale.setlocale(locale.LC_NUMERIC, None)
+    locale.setlocale(locale.LC_CTYPE, locale=None)
+
+
+def updated() -> None:
+    environ.update(HOME="/b")
+
+
+def deleted() -> None:
+    del os.environ["HOME"]
+
+
+def moved() -> None:
+    chdir("/c")
+
+
+def start(log, fds, fd) -> None:
+    threading.Thread(target=locked, args=(log, fds)).start()
+    threading.Thread(target=unlocked, args=(log, fds, fd)).start()
+    threading.Thread(target=updated).start()
+    threading.Thread(target=deleted).start()
+    threading.Thread(target=moved).start()
+"#;
+
+#[test]
+fn every_piece_of_process_state_is_its_own_shared_state() {
+    let p = Project::new("eff117_process_pieces");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/pieces.py", PROCESS_PIECES);
+    let diags = diagnostics(&p, SELECT);
+    let at = |needle: &str| line_of(PROCESS_PIECES, needle);
+    let in_fn = |needle: &str, f: &str, state: &str| {
+        d(
+            "pkg/pieces.py",
+            at(needle),
+            f,
+            &format!("{state}->pkg.pieces.LOCK"),
+        )
+    };
+    let row = |needle: &str, state: &str| in_fn(needle, "unlocked", state);
+    let mut expected = vec![
+        row("os.putenv", "os.environ"),
+        in_fn("environ.update", "updated", "os.environ"),
+        in_fn("del os.environ", "deleted", "os.environ"),
+        row("fd2=1", "fd 1"),
+        d(
+            "pkg/pieces.py",
+            at("sys.stderr = log") + 1,
+            "unlocked",
+            "sys.stdout->pkg.pieces.LOCK",
+        ),
+        row("os.chdir(\"/b\")", "the working directory"),
+        in_fn("chdir(\"/c\")", "moved", "the working directory"),
+        row("sys.path.insert", "sys.path"),
+        row("sys.modules.pop", "sys.modules"),
+        row("warnings.filterwarnings", "the warning filters"),
+        row("os.umask(0o77)", "the umask"),
+        row("locale.setlocale(locale.LC_ALL, \"\")", "the locale"),
+        // A binding of `os.environ` changes no variable: it is the module attribute's write.
+        d(
+            "pkg/pieces.py",
+            at("locale.setlocale(locale.LC_ALL, \"\")") + 1,
+            "unlocked",
+            "os.environ->pkg.pieces.LOCK",
+        ),
+    ];
+    expected.sort();
+    assert_eq!(found(&diags), expected, "{diags:#?}");
+    let words = diags.iter().find(|d| d["line"] == at("os.umask(0o77)"));
+    let message = words.unwrap()["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("`unlocked` changes the umask where"),
+        "{message}"
+    );
+    let code = diags.iter().find(|d| d["line"] == at("sys.path.insert"));
+    let message = code.unwrap()["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("`unlocked` changes `sys.path` where"),
+        "{message}"
+    );
+}
+
+/// Pieces of process state that do not meet: one thread changing the environment holding the
+/// lock and another changing fd 2 without it, writes of both under one lock, and an unlocked
+/// write before the threads start.
+const PROCESS_APART: &str = r#"import os
+import threading
+
+LOCK = threading.Lock()
+
+
+def environment() -> None:
+    with LOCK:
+        os.environ["MODE"] = "a"
+
+
+def descriptor(fd: int) -> None:
+    os.dup2(fd, 2)
+
+
+def both(fd: int) -> None:
+    with LOCK:
+        os.dup2(fd, 3)
+        os.chdir("/a")
+
+
+def again(fd: int) -> None:
+    with LOCK:
+        os.dup2(fd, 3)
+        os.chdir("/b")
+
+
+def start(fd: int) -> None:
+    os.umask(0o22)
+    threading.Thread(target=environment).start()
+    threading.Thread(target=descriptor, args=(fd,)).start()
+    threading.Thread(target=both, args=(fd,)).start()
+    threading.Thread(target=again, args=(fd,)).start()
+    threading.Thread(target=masked).start()
+
+
+def masked() -> None:
+    with LOCK:
+        os.umask(0o77)
+"#;
+
+#[test]
+fn process_state_apart_locked_or_unthreaded_is_not_reported() {
+    let p = Project::new("eff117_process_apart");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/apart.py", PROCESS_APART);
+    let diags = diagnostics(&p, SELECT);
+    assert_eq!(found(&diags), vec![], "{diags:#?}");
+}
+
+/// A `write-owners` contract guarding `sys.stdout` leaves its writes to `MUT201`, as it did for
+/// the module attribute before it was a piece of process state.
+#[test]
+fn a_contract_guarding_a_stream_leaves_its_writes_to_the_contract() {
+    let p = Project::new("eff117_process_contract");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/pieces.py", PROCESS_PIECES)
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\n\n[[tool.heki.write-owners]]\nname = \"streams\"\n\
+             targets = [\"sys:stdout\"]\nguarded-by = \"pkg.pieces:LOCK\"\n",
+        );
+    let diags = diagnostics(&p, &["--select", "EFF117,MUT201"]);
+    let stdout = |d: &&Value| {
+        d["rule_code"] == "EFF117" && d["target"].as_str().unwrap().starts_with("sys.stdout")
+    };
+    assert_eq!(diags.iter().filter(stdout).count(), 0, "{diags:#?}");
+}

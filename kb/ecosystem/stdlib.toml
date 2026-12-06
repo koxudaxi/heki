@@ -9,7 +9,7 @@ opaque_packages = [
     "itertools", "collections", "threading", "multiprocessing", "concurrent", "dataclasses",
     "queue", "contextlib", "importlib", "platform", "sys", "sysconfig", "html", "json", "tomllib",
     "re", "pprint", "atexit", "signal", "weakref", "typing", "contextvars", "tempfile", "glob", "ftplib", "unittest",
-    "zipfile",
+    "zipfile", "warnings", "locale",
 ]
 
 # --- Sleep ---
@@ -3601,6 +3601,73 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "os.unsetenv"
 environment_write = "call"
+opaque_to_layer3 = true
+
+# --- Process state writes ---
+# What writes a piece of state every thread of the process shares, which `EFF117` keys as one
+# shared state: calling the functions tagged `fd` (the descriptor at the slot), `cwd`, `umask`,
+# `locale` and `warning_filters`, binding the module attributes tagged `stream`, `sys_path` and
+# `sys_modules`, and changing in place the list or dict the last two hold. The environment
+# variables are the `environment_write` rows above.
+
+[[entries]]
+symbol = "os.dup2"
+process_state = { fd = { arg = 1, param = "fd2" } }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.chdir"
+process_state = "cwd"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.umask"
+process_state = "umask"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "locale.setlocale"
+process_state = { locale = { arg = 1, param = "locale" } }
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "warnings.simplefilter"
+process_state = "warning_filters"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "warnings.filterwarnings"
+process_state = "warning_filters"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "warnings.resetwarnings"
+process_state = "warning_filters"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stdin"
+process_state = "stream"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stdout"
+process_state = "stream"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stderr"
+process_state = "stream"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.path"
+process_state = "sys_path"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.modules"
+process_state = "sys_modules"
 opaque_to_layer3 = true
 
 # --- Attribute types of standard library classes (`[[attributes]]`) ---

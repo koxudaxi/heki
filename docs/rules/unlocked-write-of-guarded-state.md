@@ -55,6 +55,20 @@ or a `None` default is that attribute. With another default (`getattr(self, "ite
 read may be the default, and it is not taken as the attribute. Attributes of a `threading.local` are
 not shared.
 
+A piece of the state of the process is shared state too, and each piece is a state of its own:
+the environment variables, changed through `os.environ` (an item store or delete, or a method
+that changes a dict) or by `os.putenv` and `os.unsetenv`; the file descriptor `os.dup2(fd, 2)`
+replaces, when its number is a constant (`fd 2`); the standard streams bound (`sys.stdout =
+log`); the working directory (`os.chdir`); `sys.path` and `sys.modules`, bound or changed in
+place; the warning filters (`warnings.simplefilter`, `warnings.filterwarnings`,
+`warnings.resetwarnings`); the umask (`os.umask`); and the locale (`locale.setlocale`). The
+ecosystem catalog names these calls and module attributes: the environment variables by the
+`environment_write` rows that `writes-environment` effect boundaries also read, the rest by
+`process_state`. Binding another mapping to `os.environ` changes no variable, and a call of
+`locale.setlocale` that passes no locale or `None` reads the locale. Writes of two
+pieces do not meet: a thread changing the environment holding a lock and another replacing fd 2
+holding none are not reported.
+
 The threads heki resolves are the project functions handed to `threading.Thread(target=...)`,
 `threading.Timer`, `asyncio.to_thread`, `loop.run_in_executor`, the `submit` and `map` of a
 thread pool (or of an executor of unknown kind), `anyio.to_thread.run_sync`,
@@ -133,8 +147,9 @@ update.
 
 Its premises:
 
-- **Same state**: both writes reach the same attribute of the same instance, or the same global
-  (assumption R1 for the methods), not two items of a dict under different constant keys, and
+- **Same state**: both writes reach the same attribute of the same instance, the same global
+  (assumption R1 for the methods), or the same piece of process state, which the catalog says
+  the call or the module attribute writes, not two items of a dict under different constant keys, and
   not by storing one constant in one place. Open: two instances of the class are not told apart, and the
   methods of a base class and its subclasses write the same attribute.
 - **Guarded**: the other writer holds the lock at its write. Open: a timed `acquire()` that
