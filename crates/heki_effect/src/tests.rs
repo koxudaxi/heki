@@ -3452,8 +3452,15 @@ fn a_cycle_past_its_iteration_budget_may_raise_anything() {
     let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
     let opt_in = OptInFacts::ALL;
     assert!(opt_in.raises);
-    let mut index =
-        analyze_project_for(&inputs, &[], &kb(), None, None, TypedWrites::default(), opt_in);
+    let mut index = analyze_project_for(
+        &inputs,
+        &[],
+        &kb(),
+        None,
+        None,
+        TypedWrites::default(),
+        opt_in,
+    );
     let raises = |index: &ProjectIndex| summary(index, "ring", "f0").raises.clone().unwrap();
     assert!(!raises(&index).open);
     let all: FxHashSet<FuncKey> = index.all_functions().collect();
@@ -3465,8 +3472,15 @@ fn a_cycle_past_its_iteration_budget_may_raise_anything() {
         raises: false,
         ..OptInFacts::ALL
     };
-    let mut index =
-        analyze_project_for(&inputs, &[], &kb(), None, None, TypedWrites::default(), opt_in);
+    let mut index = analyze_project_for(
+        &inputs,
+        &[],
+        &kb(),
+        None,
+        None,
+        TypedWrites::default(),
+        opt_in,
+    );
     crate::callgraph::reset_to_local(&mut index, &all);
     crate::callgraph::propagate_with_budget(&mut index, &all, 1);
     assert!(summary(&index, "ring", "f0").raises.is_none());
@@ -3491,7 +3505,10 @@ fn a_moved_truth_test_of_a_mixed_union_parameter_changes_no_fact() {
         OptInFacts::ALL,
     );
     let typed = |index: &ProjectIndex| {
-        let facts = summary(index, "pkg.m", "parse").data_values.as_deref().unwrap();
+        let facts = summary(index, "pkg.m", "parse")
+            .data_values
+            .as_deref()
+            .unwrap();
         (facts.flows.iter()).any(|f| matches!(f.source, data_values::DataSource::Typed { .. }))
     };
     assert!(typed(&index));
