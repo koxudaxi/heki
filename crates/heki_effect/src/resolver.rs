@@ -9470,9 +9470,10 @@ impl ProjectDecls {
     }
 
     /// Whether no instance of `class` can be awaited: a builtin type but `object` (none of them
-    /// defines `__await__`), or a project class that is no protocol (any class with its members
-    /// implements one) where neither it nor a project subclass has `__await__`
-    /// ([`Self::lacks_member`]).
+    /// defines `__await__`) or a project class that is no protocol (any class with its members
+    /// implements one), where no project subclass has `__await__` ([`Self::lacks_member`]), nor
+    /// the project class itself. Under R2 a value of a builtin type may be an instance of a
+    /// project subclass of it (`class Text(str)` defining `__await__`).
     pub(crate) fn never_awaitable(
         &self,
         class: &str,
@@ -9480,11 +9481,14 @@ impl ProjectDecls {
         kb: &EffectiveEcosystemKb,
     ) -> bool {
         let class = self.canonical(class);
-        if !self.is_project_class(&class) {
-            return class.starts_with("builtins.") && class != "builtins.object";
-        }
-        !self.is_protocol(&class)
-            && std::iter::once(class.clone())
+        let project = self.is_project_class(&class);
+        let known = if project {
+            !self.is_protocol(&class)
+        } else {
+            class.starts_with("builtins.") && class != "builtins.object"
+        };
+        known
+            && (project.then(|| class.clone()).into_iter())
                 .chain(self.subclasses_of(&class, asker))
                 .all(|c| self.lacks_member(&c, "__await__", kb))
     }

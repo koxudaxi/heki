@@ -1462,6 +1462,50 @@ fn an_awaited_call_runs_no_candidate_whose_result_cannot_be_awaited() {
     );
 }
 
+/// A plain `def` declared to return `str` next to an `async def` of the same name, in a project
+/// with a subclass of `str` defining `__await__`: under R2 the `str` may be an instance of it,
+/// so awaiting the result may work and the awaited call still runs the plain `def`.
+const AWAITABLE_TEXT_PROVIDERS: &str = r#"import threading
+
+
+class AwaitableText(str):
+    def __await__(self):
+        return iter(())
+
+
+class Tokens:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def get(self, context: str) -> str:
+        self._lock.acquire()
+        return AwaitableText(context)
+
+
+class AsyncTokens:
+    async def get(self, context: str) -> str:
+        return context
+"#;
+
+const AWAITABLE_TEXT_CALLS: &str = r#"from pkg.providers import AsyncTokens, Tokens
+
+
+async def through_union(p: Tokens | AsyncTokens, context: str) -> object:
+    return await p.get(context)  # EFF101 [heuristic]
+"#;
+
+#[test]
+fn an_awaited_call_runs_a_candidate_returning_a_builtin_a_project_subclass_makes_awaitable() {
+    check_marks(
+        "awaited_text_subclass",
+        &[
+            ("pkg/providers.py", AWAITABLE_TEXT_PROVIDERS),
+            ("pkg/calls.py", AWAITABLE_TEXT_CALLS),
+        ],
+        &["EFF101"],
+    );
+}
+
 /// A class of a test module implements a protocol for test code alone: production code runs
 /// without the tests, so a call through the protocol there never runs the test double (and
 /// with no other implementation stays unresolved), while a call in test code may. A class of
