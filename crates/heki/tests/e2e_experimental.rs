@@ -199,8 +199,8 @@ fn docs_check_fails_where_a_page_marks_a_rule_differently_from_the_registry() {
     // The row of an experimental rule says so.
     let (code, out) = docs.check_with(
         "docs/ownership.md",
-        "borrowed state on another | heuristic, experimental, opt-in |",
-        "borrowed state on another | heuristic, opt-in |",
+        "the cause of the caught exception | heuristic, experimental, opt-in |",
+        "the cause of the caught exception | heuristic, opt-in |",
     );
     assert_eq!(code, 1);
     assert!(
