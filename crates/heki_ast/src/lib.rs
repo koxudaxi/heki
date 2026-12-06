@@ -507,7 +507,7 @@ pub enum CapValue {
 /// union. Only a call whose callee is a dotted name counts. Text that is no annotated statement
 /// gives none.
 pub fn len_cap_calls(text: &str, keywords: &[&str]) -> Vec<CapCall> {
-    use ruff_python_ast::{Expr, Number, Operator, Stmt};
+    use ruff_python_ast::{Expr, Number, Operator};
     fn walk(expr: &Expr, keywords: &[&str], heads: &mut Vec<String>, found: &mut Vec<CapCall>) {
         match expr {
             Expr::Call(call) => {
@@ -559,10 +559,7 @@ pub fn len_cap_calls(text: &str, keywords: &[&str]) -> Vec<CapCall> {
             _ => {}
         }
     }
-    let Ok(parsed) = parse_module(text) else {
-        return Vec::new();
-    };
-    let [Stmt::AnnAssign(stmt)] = parsed.suite() else {
+    let Some(stmt) = annotated_statement(text) else {
         return Vec::new();
     };
     let mut found = Vec::new();
@@ -571,6 +568,41 @@ pub fn len_cap_calls(text: &str, keywords: &[&str]) -> Vec<CapCall> {
         walk(value, keywords, &mut Vec::new(), &mut found);
     }
     found
+}
+
+/// The one annotated statement `text` holds.
+fn annotated_statement(text: &str) -> Option<ruff_python_ast::StmtAnnAssign> {
+    match parse_module(text).ok()?.suite() {
+        [ruff_python_ast::Stmt::AnnAssign(stmt)] => Some(stmt.clone()),
+        _ => None,
+    }
+}
+
+/// Whether the annotated statement `text` binds a default that pydantic does not validate when
+/// a construction leaves the field out: a value other than a call passing one of `keywords`
+/// (`= ()`, `= load()`), or such a call passing `default=`, `default_factory=` or a first
+/// positional argument other than `...`, without `validate_default=True`. A statement with no
+/// value, and text that is no annotated statement, bind none.
+pub fn unchecked_default(text: &str, keywords: &[&str]) -> bool {
+    use ruff_python_ast::Expr;
+    let Some(value) = annotated_statement(text).and_then(|stmt| stmt.value) else {
+        return false;
+    };
+    let Expr::Call(call) = *value else {
+        return true;
+    };
+    let keyword = |name: &str| {
+        (call.arguments.keywords.iter()).find(|k| k.arg.as_ref().is_some_and(|a| a.as_str() == name))
+    };
+    if !keywords.iter().any(|k| keyword(k).is_some()) {
+        return true;
+    }
+    let validated = keyword("validate_default")
+        .is_some_and(|k| matches!(&k.value, Expr::BooleanLiteral(b) if b.value));
+    let defaulted = keyword("default").is_some()
+        || keyword("default_factory").is_some()
+        || (call.arguments.args.first()).is_some_and(|a| !a.is_ellipsis_literal_expr());
+    defaulted && !validated
 }
 
 /// What the body of a class statement binds a configuration name to, read for one key
@@ -783,6 +815,32 @@ mod tests {
         for (text, expected) in cases {
             assert_eq!(
                 &len_cap_calls(text, &["max_items", "max_length"]),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unchecked_default_reads_the_value_and_the_specifier_keywords() {
+        let cases = [
+            ("tags: tuple[str, ...] = Field(max_length=3)", false),
+            ("tags: tuple[str, ...] = Field(..., max_length=3)", false),
+            ("tags: Annotated[tuple[str, ...], Field(max_length=3)]", false),
+            ("tags: tuple[str, ...] = Field(default=(), max_length=3)", true),
+            ("tags: tuple[str, ...] = Field((), max_length=3)", true),
+            ("tags: tuple[str, ...] = Field(default_factory=load, max_length=3)", true),
+            (
+                "tags: tuple[str, ...] = Field(default_factory=load, max_length=3, validate_default=True)",
+                false,
+            ),
+            ("tags: Annotated[tuple[str, ...], Field(max_length=3)] = ()", true),
+            ("tags: Annotated[tuple[str, ...], Field(max_length=3)] = Field(alias=\"t\")", true),
+            ("tags = Field(default=(), max_length=3)", false),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                unchecked_default(text, &["max_items", "max_length"]),
                 expected,
                 "{text}"
             );

@@ -1140,10 +1140,11 @@ pub struct ClassDecl {
     pub attr_displays: BTreeMap<String, Option<SmallDisplay>>,
     /// The attributes whose length a pydantic `Field(max_length=N)` the class body binds caps
     /// (`tags: list[str] = Field(max_length=3)`), each with `N` (`CheckedLen::Unread` when heki
-    /// does not read it), sorted: what constructing an instance validates
+    /// does not read it) and whether the field has a default pydantic does not validate
+    /// ([`heki_ast::unchecked_default`]), sorted: what constructing a pydantic model validates
     /// ([`ProjectDecls::validated_len`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub field_len_caps: Box<[(Box<str>, CheckedLen)]>,
+    pub field_len_caps: Box<[(Box<str>, CheckedLen, bool)]>,
     /// The attributes whose length the class's own `__post_init__` caps through `self` at every
     /// return (`if len(self.nodes) > 3: raise`, `heki_ir::FnIndex::attr_len_caps_at_returns`),
     /// each with the cap, sorted ([`ProjectDecls::validated_len`]).
@@ -7476,13 +7477,17 @@ impl ProjectDecls {
     /// at every return (`ClassDecl::init_len_caps`). Only construction checks it: a list may
     /// grow through any alias afterwards, and assigning the attribute again is not validated.
     pub fn validated_len(&self, class: &str, attr: &str, asker: Asker) -> Option<u32> {
-        let cap = self.checked_len(class, attr, asker)?;
+        let cap = self.checked_len(class, attr, asker, false)?;
         (cap.small()).or((cap == CheckedLen::Unread).then_some(heki_ir::SMALL_MAX))
     }
 
     /// The cap of [`Self::validated_len`], of any value, when every class an instance of
-    /// `class` may be of has one.
-    fn checked_len(&self, class: &str, attr: &str, asker: Asker) -> Option<CheckedLen> {
+    /// `class` may be of has one. A field specifier's cap counts only on a pydantic model (a
+    /// stdlib dataclass or a plain class ignores it), and with `held` only for a field with no
+    /// default pydantic leaves unvalidated (`Field(default_factory=load, max_length=3)`). A
+    /// `__post_init__` counts only when no class before it along the MRO has an `__init__` of
+    /// its own (`ClassDecl::init_len_caps` holds only a dataclass's generated one).
+    fn checked_len(&self, class: &str, attr: &str, asker: Asker, held: bool) -> Option<CheckedLen> {
         let class = self.canonical(class);
         let mut family = self.subclasses_of(&class, asker);
         family.push(class);
@@ -7496,10 +7501,16 @@ impl ProjectDecls {
                 })
             };
             let field = first(&|d| d.attr_types.contains_key(attr) || d.members.contains(attr));
-            let init = first(&|d| d.members.contains("__post_init__"));
+            let validating = mro.iter().any(|c| PYDANTIC_MODELS.contains(&c.as_str()));
+            let init = first(&|d| d.members.contains("__post_init__") || d.members.contains("__init__"));
             let cap = [
-                field.and_then(|d| len_cap(&d.field_len_caps, attr)),
-                init.and_then(|d| len_cap(&d.init_len_caps, attr)),
+                field.filter(|_| validating).and_then(|d| {
+                    let caps = (d.field_len_caps.iter())
+                        .filter(|(_, _, defaulted)| !(held && *defaulted))
+                        .map(|(a, cap, _)| (&**a, *cap));
+                    len_cap(caps, attr)
+                }),
+                init.and_then(|d| len_cap(d.init_len_caps.iter().map(|(a, cap)| (&**a, *cap)), attr)),
             ];
             let cap = cap.into_iter().flatten().reduce(CheckedLen::both)?;
             out = Some(out.map_or(cap, |c| c.either(cap)));
@@ -7517,7 +7528,7 @@ impl ProjectDecls {
     /// code of the project stores the field at all, the class's own methods included
     /// ([`Self::stored_outside_constructor`], [`Self::attr_store`]).
     pub fn held_len(&self, class: &str, attr: &str, asker: Asker) -> Option<u32> {
-        let cap = self.checked_len(class, attr, asker)?.small()?;
+        let cap = self.checked_len(class, attr, asker, true)?.small()?;
         let class = self.canonical(class);
         let mut family = self.subclasses_of(&class, asker);
         family.push(class);
@@ -12336,7 +12347,7 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                     }),
                 heki_ast::CapValue::Other => CheckedLen::Unread,
             };
-            let mut caps: Vec<(Box<str>, CheckedLen)> = Vec::new();
+            let mut caps: Vec<(Box<str>, CheckedLen, bool)> = Vec::new();
             for a in (f.local_annotations.iter()).filter(|a| !a.target.contains('.')) {
                 // A module input built from other text than its IR (a unit test's) holds no
                 // statement there.
@@ -12347,11 +12358,12 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 if !LEN_CAP_KEYWORDS.iter().any(|k| text.contains(k)) {
                     continue;
                 }
+                let defaulted = heki_ast::unchecked_default(text, LEN_CAP_KEYWORDS);
                 for call in heki_ast::len_cap_calls(text, LEN_CAP_KEYWORDS) {
                     let read = imported(&call.callee, PYDANTIC_LEN_CAPS)
                         && call.heads.iter().all(|h| imported(h, CAP_WRAPPERS));
                     if read {
-                        caps.push((a.target.as_str().into(), value(call.cap)));
+                        caps.push((a.target.as_str().into(), value(call.cap), defaulted));
                     }
                 }
             }
@@ -12367,6 +12379,20 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         if f.name != "__post_init__" || f.has_decorator(&["staticmethod", "classmethod"]) {
             continue;
         }
+        // Only the `__init__` a stdlib `@dataclass` generates calls `__post_init__`: an ordinary
+        // class, a pydantic model, `init=False`, or an `__init__` of the class's own does not.
+        let resolve = |name: &str| decls.resolve_dotted(name, true);
+        let body = (input.ir.functions.iter()).find(|b| b.is_class_body && b.qualname == *owner);
+        let generated = body.is_some_and(|b| {
+            b.decorators.iter().any(|d| {
+                dataclass_decorator(d, &resolve).is_some()
+                    && sentinels::init_left_on(decorator_parts(d).1)
+            })
+        });
+        let own_init = (decls.classes.get(owner)).is_some_and(|c| c.members.contains("__init__"));
+        if !generated || own_init {
+            continue;
+        }
         let caps = FnIndex::new(f, &input.ir.constants).attr_len_caps_at_returns(receiver.var);
         if let Some(class) = decls.classes.get_mut(owner) {
             class.init_len_caps = (caps.into_iter())
@@ -12378,9 +12404,12 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 
 /// The cap `caps` (`ClassDecl::field_len_caps`, `ClassDecl::init_len_caps`) lists for `attr`:
 /// of two (`Annotated[list[str], Field(max_length=3)] = Field(max_length=5)`), both hold.
-fn len_cap(caps: &[(Box<str>, CheckedLen)], attr: &str) -> Option<CheckedLen> {
-    (caps.iter().filter(|(a, _)| &**a == attr))
-        .map(|(_, cap)| *cap)
+fn len_cap<'c>(
+    caps: impl IntoIterator<Item = (&'c str, CheckedLen)>,
+    attr: &str,
+) -> Option<CheckedLen> {
+    (caps.into_iter().filter(|(a, _)| *a == attr))
+        .map(|(_, cap)| cap)
         .reduce(CheckedLen::both)
 }
 
