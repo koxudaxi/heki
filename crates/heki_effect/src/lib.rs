@@ -3771,8 +3771,8 @@ pub struct OptInTables {
     /// What the file's changes in place add to the containers attributes of project instances
     /// hold ([`slots::SlotStore`]; local, IR-free; empty unless [`OptInFacts::slot_classes`]).
     /// Read through [`ProjectIndex::slot_classes`].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub slot_stores: Vec<slots::SlotStore>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_stores: Option<Box<slots::SlotStores>>,
 }
 
 /// A class whose `class` statement the module body runs ([`OptInTables::class_owners`]).
@@ -4460,8 +4460,8 @@ impl ProjectIndex {
     /// [`OptInFacts::slot_classes`] is off.
     pub fn slot_classes(&self, decls: &ProjectDecls, class: &str) -> Vec<slots::SlotClasses> {
         let files = (self.files.iter()).filter_map(|(path, f)| {
-            let stores = &f.opt_in_tables.as_ref()?.slot_stores;
-            Some((path.as_path(), &stores[..]))
+            let stores = f.opt_in_tables.as_ref()?.slot_stores.as_deref()?;
+            Some((path.as_path(), &stores.0[..]))
         });
         slots::of_class(decls, files, class)
     }

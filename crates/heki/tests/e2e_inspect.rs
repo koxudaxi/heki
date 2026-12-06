@@ -2059,6 +2059,10 @@ changes
   other objects  not computed (an ownership contract, MUT108, MUT112, or MUT120 propagates them)
 
 retains  stores url; what it keeps is not computed (needs an ownership contract)
+
+slots
+  items items: values heki gives no class
+
 returns  value: state that outlives the call
 
 callees  2
@@ -4305,7 +4309,7 @@ fn a_write_to_the_output_makes_the_function_impure() {
     assert_eq!(code, 0, "{out}\n{err}");
 }
 
-/// The slots of a holder class (dcg request 62, Shape B): what the project's changes in place add
+/// The slots of a holder class: what the project's changes in place add
 /// to the containers its instances' attributes hold, listed on each of its methods, also where
 /// an annotation names the items as `Any`. `self` added in a method is that method's class.
 #[test]

@@ -77,6 +77,12 @@ pub struct SlotStore {
     pub value: SlotValue,
 }
 
+/// [`crate::OptInTables::slot_stores`]'s entries, behind a pointer: a table without any costs
+/// one word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SlotStores(pub Vec<SlotStore>);
+
 /// A class stored into a slot, with the sites of the stores.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredClass {

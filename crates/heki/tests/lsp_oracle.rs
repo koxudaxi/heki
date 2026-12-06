@@ -11342,7 +11342,7 @@ class DataModel:
         base.children.append(self)
 ";
 
-/// dcg request 62: the classes another module's changes add to a slot (`heki inspect`'s
+/// The classes another module's changes add to a slot (`heki inspect`'s
 /// `slots`) follow an edit of that module.
 fn steps_slot_classes() -> Vec<Step> {
     const HOLDER: &str = "pkg.sl_graph.Reference.__init__";

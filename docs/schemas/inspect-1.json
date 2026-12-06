@@ -1044,6 +1044,13 @@
           "description": "The project root, as `heki check` prints paths.",
           "type": "string"
         },
+        "slots": {
+          "description": "For a method, what the project stores into the containers the attributes of its class's\ninstances hold, by attribute and part (`heki_effect::slots`): an annotation naming item\ntypes (`list[Any]`) does not hide the stores. Absent for none.",
+          "items": {
+            "$ref": "#/$defs/SlotInfo"
+          },
+          "type": "array"
+        },
         "version": {
           "description": "The version of this object: 1.",
           "format": "uint32",
@@ -1893,6 +1900,57 @@
         "path",
         "line",
         "column"
+      ],
+      "type": "object"
+    },
+    "SlotClassInfo": {
+      "additionalProperties": false,
+      "description": "A class stored into a slot ([`SlotInfo::classes`]).",
+      "properties": {
+        "class": {
+          "description": "The class, by fully qualified name.",
+          "type": "string"
+        },
+        "sites": {
+          "description": "The stores adding one, as `path:line`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "class",
+        "sites"
+      ],
+      "type": "object"
+    },
+    "SlotInfo": {
+      "additionalProperties": false,
+      "description": "What the project stores into one part of the container an attribute holds\n([`InspectReport::slots`]).",
+      "properties": {
+        "attr": {
+          "description": "The attribute.",
+          "type": "string"
+        },
+        "classes": {
+          "description": "The classes stored, each with the stores adding one; absent when a store adds a value heki gives no class, or more than 3 classes.",
+          "items": {
+            "$ref": "#/$defs/SlotClassInfo"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "part": {
+          "description": "`items` (of a list, deque or set), `values` (of a dict), or `[\"k\"]` (the value of a dict under one string-literal key).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "attr",
+        "part"
       ],
       "type": "object"
     },

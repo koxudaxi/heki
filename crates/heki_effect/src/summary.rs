@@ -595,7 +595,7 @@ fn extract_module(
     if opt_in.slot_classes {
         let stores = crate::resolver::stores::slot_stores(input, decls, kb);
         if !stores.is_empty() {
-            file.opt_in_tables_mut().slot_stores = stores;
+            file.opt_in_tables_mut().slot_stores = Some(Box::new(crate::slots::SlotStores(stores)));
         }
     }
     if opt_in.imports
