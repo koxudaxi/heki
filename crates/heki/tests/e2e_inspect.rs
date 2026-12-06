@@ -3628,6 +3628,18 @@ def weird() -> None:
 
 async def later() -> None:
     raise AppError("later")
+
+
+def raise_class(kind: type[AppError], bare: bool) -> None:
+    if bare:
+        raise ConfigError
+    raise kind
+
+
+def narrowed(error: Exception) -> None:
+    if isinstance(error, KeyError):
+        raise error
+    print(error)
 "#;
 
 const RAISE_TOP: &str = r#"from pkg import low
@@ -3803,6 +3815,30 @@ fn raises_through_calls_and_except_clauses() {
     );
     let unknown = report(&p, "pkg.low.unknown");
     assert_eq!(unknown["raises"]["open"], json!(true));
+    // A class raised as it is, by name or as a value of `type[C]`, raises an instance of it.
+    let raise_class = report(&p, "pkg.low.raise_class");
+    assert_eq!(
+        raised(&raise_class),
+        [
+            (
+                "pkg.errors.AppError".into(),
+                vec![("raise".into(), 44, "absent".into(), 0, false)]
+            ),
+            (
+                "pkg.errors.ConfigError".into(),
+                vec![("raise".into(), 43, "absent".into(), 0, false)]
+            ),
+        ]
+    );
+    assert_eq!(raise_class["raises"]["open"], json!(false));
+    // The value raised is read where the statement is, narrowed by the check before it.
+    assert_eq!(
+        raised(&report(&p, "pkg.low.narrowed")),
+        [(
+            "builtins.KeyError".into(),
+            vec![("raise".into(), 49, "built".into(), 0, false)]
+        )]
+    );
     let taken = report(&p, "pkg.top.taken");
     assert_eq!(
         raised(&taken),
@@ -3826,7 +3862,7 @@ fn raises_through_calls_and_except_clauses() {
         raised(&report(&p, "pkg.top.converted")),
         [(
             "pkg.errors.AppError".into(),
-            vec![("raise".into(), 30, "built".into(), 0, false)]
+            vec![("raise".into(), 31, "built".into(), 0, false)]
         )]
     );
     let doubtful = raised(&report(&p, "pkg.top.doubtful"));

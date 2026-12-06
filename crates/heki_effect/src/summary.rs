@@ -4215,9 +4215,6 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// The task scopes a context-manager generator holds at its yields
-    /// ([`EffectSummary::task_scopes`]; [`EffectSummary::holds_task_scope`] before the calls of
-    /// project context managers are joined).
     /// A call of the catalog entry `entry` with `raises` rows ([`EffectSummary::raises`]): a
     /// row raised on input counts where some value the call is given is no constant.
     fn catalog_raises(
@@ -4228,8 +4225,10 @@ impl<'a> Extractor<'a> {
         passed: Passed<'_>,
         span: Span,
     ) {
+        // The module or class the entry is reached through (`json.loads`) is no value it is given.
+        let recv = (passed.recv).filter(|r| !matches!(self.val(*r), Some(Val::Ref(_))));
         let mut given =
-            (passed.recv.iter().chain(passed.args)).chain(passed.kwargs.iter().map(|(_, v)| v));
+            (recv.iter().chain(passed.args)).chain(passed.kwargs.iter().map(|(_, v)| v));
         let constant =
             given.all(|v| self.arg_fact(*v).literal.is_some() || self.resolved_str(*v).is_some());
         let rows = (entry.raises.iter())
@@ -4275,9 +4274,10 @@ impl<'a> Extractor<'a> {
             let def = self.defs.get(&exc).map(|i| &i.kind);
             if matches!(def, Some(InstKind::CatchException { .. })) {
                 // The caught exception raised again: its clause hands it on.
-
                 continue;
             }
+            // The value as it is where the statement raises it (a check before narrows it).
+            self.pos = (block, bb.insts.len());
             let message = match def {
                 Some(InstKind::Call { args, .. }) => match args.first() {
                     None => raises::Message::Absent,
@@ -4286,9 +4286,10 @@ impl<'a> Extractor<'a> {
                 },
                 _ => raises::Message::Built,
             };
-            let (class, message) = match self.val(exc) {
-                Some(Val::Class(class)) => (class.clone(), raises::Message::Absent),
-                Some(Val::Inst(class, _)) => (class.clone(), message),
+            // Python constructs a class it is handed with no arguments.
+            let (class, message) = match (self.class_object_of(exc), self.val(exc)) {
+                (Some(class), _) => (class, raises::Message::Absent),
+                (None, Some(Val::Inst(class, _))) => (class.clone(), message),
                 _ => {
                     may.open = true;
                     continue;
@@ -4334,6 +4335,9 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The task scopes a context-manager generator holds at its yields
+    /// ([`EffectSummary::task_scopes`]; [`EffectSummary::holds_task_scope`] before the calls of
+    /// project context managers are joined).
     fn task_scope_facts(&mut self) {
         if self.f.owner_class.is_some()
             && matches!(self.f.name.as_str(), "__aenter__" | "__enter__")
@@ -4682,19 +4686,23 @@ impl<'a> Extractor<'a> {
             };
             let within = |at: Span| statement.start <= at.start && at.end <= statement.end;
             let classes = std::iter::once(exc).chain(cause);
-            out.extend(classes.filter(|v| self.holds_class(*v)).map(|class| {
-                let def = self
-                    .defs
-                    .get(&class)
-                    .map(|i| i.span)
-                    .filter(|at| within(*at));
-                RaisedClass {
-                    at: (block, bb.insts.len()),
-                    class,
-                    span: def.unwrap_or(statement),
-                    statement,
-                }
-            }));
+            out.extend(
+                classes
+                    .filter(|v| self.class_object_of(*v).is_some())
+                    .map(|class| {
+                        let def = self
+                            .defs
+                            .get(&class)
+                            .map(|i| i.span)
+                            .filter(|at| within(*at));
+                        RaisedClass {
+                            at: (block, bb.insts.len()),
+                            class,
+                            span: def.unwrap_or(statement),
+                            statement,
+                        }
+                    }),
+            );
         }
         out
     }
@@ -4727,23 +4735,24 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Whether `v` is a class object: a class of the project (as a call of it constructs it,
-    /// [`Self::class_called`]), a value of a class object type (`cls`, `type[E]`, not
-    /// `type[Any]`), or a library name whose call heki types as an instance of that name
+    /// The class `v` holds when it is a class object: a class of the project (as a call of it
+    /// constructs it, [`Self::class_called`]), a value of a class object type (`cls`, `type[E]`,
+    /// not `type[Any]`), or a library name whose call heki types as an instance of that name
     /// (`AssertionError`).
-    fn holds_class(&self, v: VarId) -> bool {
-        if self.class_called(v).is_some() {
-            return true;
+    fn class_object_of(&self, v: VarId) -> Option<String> {
+        if let Some(class) = self.class_called(v) {
+            return Some(class);
         }
-        match self.val(v) {
-            Some(Val::Class(class)) => !resolver::of_any_class(class),
-            Some(Val::Ref(symbol)) => {
-                matches!(self.cx.project.symbol(symbol), resolver::Symbol::External)
+        match self.val(v)? {
+            Val::Class(class) => (!resolver::of_any_class(class)).then(|| class.clone()),
+            Val::Ref(symbol) => {
+                (matches!(self.cx.project.symbol(symbol), resolver::Symbol::External)
                     && (self.cx)
                         .call_result(symbol, resolver::CalledThrough::Name, |_, _| None)
-                        .is_some_and(|t| t == Ty::inst(symbol))
+                        .is_some_and(|t| t == Ty::inst(symbol)))
+                .then(|| symbol.clone())
             }
-            _ => false,
+            _ => None,
         }
     }
 
