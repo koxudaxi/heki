@@ -31,8 +31,8 @@ use super::{
     MadeBy, MadeHook, ModuleDecls, ProjectDecls, Symbol, Ty, TypeCtx, complete_decls,
 };
 use crate::ModuleInput;
-use heki_ast::Span;
 use crate::infer::ParamCells;
+use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, KeySet, Sparse, Visit, fixpoint, reach};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, FunctionKind, GlobalStores,
@@ -100,7 +100,11 @@ fn own_hook<'m>(
         project: &completed,
         module: &decls.module_name,
     };
-    Some(Ok((hook, name, decider.hook_serves(&shape, name, None, &[])?)))
+    Some(Ok((
+        hook,
+        name,
+        decider.hook_serves(&shape, name, None, &[])?,
+    )))
 }
 
 /// [`ModuleDecls::getattr_exports`] of the module `input` declares as `decls`, after its return
