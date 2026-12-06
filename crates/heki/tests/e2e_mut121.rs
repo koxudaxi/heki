@@ -5,7 +5,8 @@
 //! premise taken away: a later setter, a `copyreg` registration, `__reduce__`, `hasattr` and
 //! `except` guards, an escape into a call, an external base, a metaclass, `__getattr__`, a
 //! class-level default, a method `__init__` calls, a static method, states heki cannot list,
-//! `setdefault` and `__init__` in `__setstate__`. The project targets Python 3.11, so a
+//! `setdefault` (also with no default) and `__init__` in `__setstate__`, a `pop` a later copy of
+//! the namespace's items undoes, a deletion a call before it in a `try` may skip. The project targets Python 3.11, so a
 //! comprehension filtering the namespace runs in a frame of its own (`Tally`, `FilteredBase`);
 //! one building a list, keeping each item as the value, over another object's namespace, or
 //! keeping every key leaves nothing out, or looping over `zip(keys, values)` (not the
@@ -613,6 +614,115 @@ class ZippedState:
     def use(self) -> None:
         with self._lock:
             pass
+
+
+class PoppedBeforeTheCopy:
+    """The loop copies `_lock` back after the pop."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        state = {}
+        state.pop("_lock", None)
+        for k, v in self.__dict__.items():
+            state[k] = v
+        return state
+
+    def use(self) -> None:
+        with self._lock:
+            pass
+
+
+class PoppedAfterTheCopy:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        state = {}
+        for k, v in self.__dict__.items():
+            state[k] = v
+        state.pop("_lock", None)
+        return state
+
+    def use(self) -> None:
+        with self._lock:  # MUT121
+            pass
+
+
+class DeletedAfterACallInATry:
+    """`before_save` raises into the handler before the deletion, which leaves `_lock` in."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def before_save(self) -> None:
+        raise ValueError
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        try:
+            self.before_save()
+            del state["_lock"]
+        except ValueError:
+            pass
+        return state
+
+    def use(self) -> None:
+        with self._lock:
+            pass
+
+
+class DeletedFirstInATry:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        try:
+            del state["_lock"]
+        except KeyError:
+            pass
+        return state
+
+    def use(self) -> None:
+        with self._lock:  # MUT121
+            pass
+
+
+class DefaultedToNone:
+    """`setdefault` with no default sets the missing key to `None`."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k != "_lock"}
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+        self.__dict__.setdefault("_lock")
+
+    def use(self) -> None:
+        print(self._lock)
+
+
+class DefaultedUnderAComputedName:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k != "_lock"}
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+        self.__dict__.setdefault(self.key())
+
+    def key(self) -> str:
+        return "other"
+
+    def use(self) -> None:
+        print(self._lock)  # MUT121
 "#;
 
 /// A serializer and a lazy module in another module of the project: both store under a name heki
