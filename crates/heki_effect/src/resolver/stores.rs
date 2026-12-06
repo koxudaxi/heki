@@ -4426,7 +4426,9 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
             let Some(class) = class else {
                 continue;
             };
-            let mut held: Vec<VarId> = Vec::new();
+            // A set: each store asks whether its value is one of the copies. The order the copies
+            // are read in decides nothing.
+            let mut held: FxHashSet<VarId> = FxHashSet::default();
             let next = |v: VarId, out: &mut Vec<VarId>| {
                 for u in shape.readers(v) {
                     if let Use::Inst(b, i) = *u
@@ -4438,7 +4440,7 @@ fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &
                 }
             };
             let complete = reach(&budget, [*dst], next, |v| {
-                held.push(v);
+                held.insert(v);
                 Visit::<()>::Expand
             });
             let mut escapes = complete.is_open();
