@@ -339,6 +339,19 @@ impl TypeCtx<'_> {
         self.project.validated_len(class, attr, self.asker())
     }
 
+    /// [`Self::validated_len`] where the attribute keeps for good the value construction checked
+    /// ([`ProjectDecls::held_len`]: an immutable field no code rebinds): a loop over it is
+    /// bounded for every tier.
+    pub fn held_len(&self, types: &FxHashMap<VarId, Val>, inst: &Inst) -> Option<u32> {
+        let InstKind::AttrLoad { obj, attr, .. } = &inst.kind else {
+            return None;
+        };
+        let Some(Val::Inst(class, _)) = types.get(obj) else {
+            return None;
+        };
+        self.project.held_len(class, attr, self.asker())
+    }
+
     /// The most items a call or the load of an attribute `inst` gives, for the exact tier of a
     /// rule whose claim rests on a loop over data: [`Self::fixed_call_items`], or a length
     /// constructing the instance checked ([`Self::validated_len`]), which only bounds the loop.

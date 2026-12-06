@@ -736,7 +736,7 @@ impl ProjectDecls {
     /// a store through a receiver of no class heki knows (or a deletion, where the class binds
     /// the name at class level), through a receiver of a class along the MRO in another module, or in its module of an attribute it declares a type for
     /// (`Callable[...]`, [`super::ClassDecl::annotated_stores`]).
-    fn stored_outside_constructor(&self, class: &str, attr: &str) -> bool {
+    pub(super) fn stored_outside_constructor(&self, class: &str, attr: &str) -> bool {
         let deleted_untyped = || {
             self.attr_deleted_untyped(attr) && self.class_binding(class, attr) != ClassBinding::None
         };

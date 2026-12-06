@@ -483,7 +483,8 @@ pub enum ClassSetting {
     /// The body binds the name once, at its top level, to a dict display or to a call of
     /// `callee` passing keywords only, whose keys are all known and leave `key` out.
     Unset { callee: Option<String> },
-    /// As [`Self::Unset`], with `key` given this string literal.
+    /// As [`Self::Unset`], with `key` given this string literal, or a boolean one as its text
+    /// (`True`, `False`).
     Literal {
         callee: Option<String>,
         value: String,
@@ -495,8 +496,10 @@ pub enum ClassSetting {
 }
 
 /// What the class statement `text` (its body indented as written) binds `name` to in its body,
-/// for `key` (`model_config = ConfigDict(regex_engine="python-re")`). `None` when the body
-/// does not bind `name` at its top level by assignment and binds it nowhere else either.
+/// for `key` (`model_config = ConfigDict(regex_engine="python-re")`), or what the body of a
+/// class `name` it defines binds `key` to (`class Config: frozen = True`). `None` when the body
+/// does not bind `name` at its top level by assignment or class statement and binds it nowhere
+/// else either.
 pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> {
     use ruff_python_ast::{Expr, Stmt};
     let parsed = parse_module(text).ok()?;
@@ -504,8 +507,14 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
         return Some(ClassSetting::Open);
     };
     let binds = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == name);
+    let literal = |value: &Expr| match value {
+        Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
+        Expr::BooleanLiteral(b) => Some(if b.value { "True" } else { "False" }.to_owned()),
+        _ => None,
+    };
     let mut values = Vec::new();
     let mut elsewhere = false;
+    let mut nested = Vec::new();
     for stmt in &class.body {
         match stmt {
             Stmt::Assign(a) if a.targets.iter().any(binds) => {
@@ -518,7 +527,8 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
             Stmt::AnnAssign(a) if binds(&a.target) => values.extend(a.value.as_deref()),
             Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::Expr(_) | Stmt::Pass(_) => {}
             Stmt::FunctionDef(f) => elsewhere |= f.name.as_str() == name,
-            Stmt::ClassDef(c) => elsewhere |= c.name.as_str() == name,
+            Stmt::ClassDef(c) if c.name.as_str() == name => nested.push(c),
+            Stmt::ClassDef(_) => {}
             // A compound statement or another kind of binding may bind the name: read it only
             // when its text never names it.
             other => {
@@ -527,8 +537,35 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
             }
         }
     }
-    if elsewhere || values.len() > 1 {
+    if elsewhere || values.len() + nested.len() > 1 {
         return Some(ClassSetting::Open);
+    }
+    if let [config] = nested.as_slice() {
+        // A body of plain assignments: the one binding `key` gives it, as a literal.
+        let mut given = None;
+        for stmt in &config.body {
+            let target = match stmt {
+                Stmt::Assign(a) if a.targets.len() == 1 => (&a.targets[0], Some(&*a.value)),
+                Stmt::AnnAssign(a) => (&*a.target, a.value.as_deref()),
+                Stmt::Expr(_) | Stmt::Pass(_) => continue,
+                _ => return Some(ClassSetting::Open),
+            };
+            match target {
+                (Expr::Name(n), Some(value)) if n.id.as_str() == key && given.is_none() => {
+                    given = Some(value);
+                }
+                (Expr::Name(n), _) if n.id.as_str() != key => {}
+                _ => return Some(ClassSetting::Open),
+            }
+        }
+        return Some(match given.map(literal) {
+            None => ClassSetting::Unset { callee: None },
+            Some(Some(value)) => ClassSetting::Literal {
+                callee: None,
+                value,
+            },
+            Some(None) => ClassSetting::Open,
+        });
     }
     let value = values.first()?;
     let (callee, entries): (Option<String>, Vec<(Option<&Expr>, &Expr)>) = match value {
@@ -567,11 +604,8 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
     let given = keys.iter().position(|k| *k == Some(key));
     Some(match given {
         None => ClassSetting::Unset { callee },
-        Some(i) => match entries[i].1.as_string_literal_expr() {
-            Some(s) => ClassSetting::Literal {
-                callee,
-                value: s.value.to_str().to_owned(),
-            },
+        Some(i) => match literal(entries[i].1) {
+            Some(value) => ClassSetting::Literal { callee, value },
             None => ClassSetting::Open,
         },
     })
@@ -580,6 +614,29 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn class_setting_reads_literals_and_a_nested_config_class() {
+        let literal = |value: &str| ClassSetting::Literal {
+            callee: None,
+            value: value.to_owned(),
+        };
+        let cases: &[(&str, Option<ClassSetting>)] = &[
+            ("class M:\n    class Config:\n        frozen = True\n", Some(literal("True"))),
+            ("class M:\n    class Config:\n        \"\"\"Doc.\"\"\"\n        extra: str = \"forbid\"\n", Some(ClassSetting::Unset { callee: None })),
+            ("class M:\n    class Config:\n        frozen = FROZEN\n", Some(ClassSetting::Open)),
+            ("class M:\n    class Config:\n        frozen = True\n        frozen = False\n", Some(ClassSetting::Open)),
+            ("class M:\n    class Config:\n        if x:\n            frozen = True\n", Some(ClassSetting::Open)),
+            ("class M:\n    class Config:\n        a = b = True\n", Some(ClassSetting::Open)),
+            ("class M:\n    Config = {}\n    class Config:\n        frozen = True\n", Some(ClassSetting::Open)),
+            ("class M:\n    class Other:\n        frozen = True\n", None),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(&class_setting(text, "Config", "frozen"), expected, "{text}");
+        }
+        let dict = "class M:\n    model_config = {\"frozen\": False}\n";
+        assert_eq!(class_setting(dict, "model_config", "frozen"), Some(literal("False")));
+    }
 
     #[test]
     fn keyword_strings_in_values_and_annotations() {

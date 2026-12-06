@@ -1030,11 +1030,10 @@ pub struct ClassDecl {
     /// is no class the class's own methods alone decide ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub unowned_attrs: Box<[Box<str>]>,
-    /// Of a class with generated-constructor fields (`init_fields`): the attributes the
-    /// module's code stores in its instances that the class declares a type for, sorted, which
-    /// `attr_stores` leaves to the declaration (`Callable[...]`, a class): through `self` or
-    /// another receiver of the class, also through `object.__setattr__`
-    /// ([`ProjectDecls::field_holds_given`]).
+    /// The attributes the module's code stores in the class's instances that the class declares
+    /// a type for, sorted, which `attr_stores` leaves to the declaration (`Callable[...]`, a
+    /// class, `tuple[str, ...]`): through `self` or another receiver of the class, also through
+    /// `object.__setattr__` ([`ProjectDecls::field_holds_given`], [`ProjectDecls::held_len`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub annotated_stores: Box<[Box<str>]>,
     /// The only stores heki cannot name are those `__setstate__` makes from its state, which
@@ -1095,6 +1094,10 @@ pub struct ClassDecl {
     /// What the class gives pydantic's `regex_engine` setting ([`model_setting`]).
     #[serde(default, skip_serializing_if = "ModelSetting::is_unset")]
     pub regex_engine: ModelSetting,
+    /// What the class gives pydantic's `frozen` setting ([`model_setting`]): a frozen model
+    /// refuses a store into its fields ([`ProjectDecls::held_len`]).
+    #[serde(default, skip_serializing_if = "ModelSetting::is_unset")]
+    pub model_frozen: ModelSetting,
     /// The `closed=` keyword of the class statement (PEP 728): `Some(true)` only for the literal
     /// `True`; any other value, one heki cannot read included, is `Some(false)`. Without
     /// `closed=`, `extra_items=Never` (or `NoReturn`), which PEP 728 makes the same, is
@@ -3853,9 +3856,10 @@ const NEVER_TYPES: &[&str] = &[
 
 /// `True` / `False`; `None` for any other expression.
 /// What the class statement `class` gives the pydantic configuration key `key`: its class
-/// keyword (`class M(BaseModel, regex_engine="python-re")`), else its body's `model_config` when
-/// that is a dict display or a `pydantic.ConfigDict(...)` call heki reads whole. A `Config` class
-/// in the body, `**` keywords, and any other binding of `model_config` may set it.
+/// keyword (`class M(BaseModel, regex_engine="python-re")`), else its body's `Config` class of
+/// plain assignments (`class Config: frozen = True`), else its body's `model_config` when that is
+/// a dict display or a `pydantic.ConfigDict(...)` call heki reads whole; a string or boolean
+/// literal. `**` keywords and any other binding of `model_config` or `Config` may set it.
 fn model_setting(
     source: &str,
     class: &heki_semantic::ClassInfo,
@@ -3867,7 +3871,8 @@ fn model_setting(
         return ModelSetting::Open;
     }
     if let Some((_, text)) = keyword(key) {
-        return quoted(text).map_or(ModelSetting::Open, |v| ModelSetting::Literal(v.into()));
+        let literal = quoted(text).or_else(|| bool_literal(text).map(|_| text.trim()));
+        return literal.map_or(ModelSetting::Open, |v| ModelSetting::Literal(v.into()));
     }
     // Only a class that names the configuration in its text pays for reading it.
     let Some(text) = source.get(class.span.start as usize..class.span.end as usize) else {
@@ -3876,8 +3881,14 @@ fn model_setting(
     if !text.contains("model_config") && !text.contains("Config") {
         return ModelSetting::Unset;
     }
-    if heki_ast::class_setting(text, "Config", key).is_some() {
-        return ModelSetting::Open;
+    // Pydantic refuses a class setting both; the nested `Config` decides when it is there.
+    match heki_ast::class_setting(text, "Config", key) {
+        None => {}
+        Some(heki_ast::ClassSetting::Unset { .. }) => return ModelSetting::Unset,
+        Some(heki_ast::ClassSetting::Literal { value, .. }) => {
+            return ModelSetting::Literal(value.into());
+        }
+        Some(heki_ast::ClassSetting::Open) => return ModelSetting::Open,
     }
     let config_dict = |callee: &Option<String>| {
         callee.as_deref().is_none_or(|c| {
@@ -7163,16 +7174,28 @@ impl ProjectDecls {
     /// the `model_config` of each class along the MRO, the nearest one that sets a key winning.
     /// `model_bases` are the library classes that make a model.
     pub fn model_regex_engine(&self, class: &str, model_bases: &[String]) -> MergedSetting<'_> {
+        self.model_setting_of(class, model_bases, |d| &d.regex_engine)
+    }
+
+    /// What the merged pydantic configuration of `class` gives the key `pick` reads
+    /// ([`Self::model_regex_engine`]).
+    fn model_setting_of<B: AsRef<str>>(
+        &self,
+        class: &str,
+        model_bases: &[B],
+        pick: impl Fn(&ClassDecl) -> &ModelSetting,
+    ) -> MergedSetting<'_> {
         let mro = self.mro(class);
         let mut decided: Option<MergedSetting<'_>> = None;
         for c in mro.iter() {
-            if model_bases.contains(c) {
+            if model_bases.iter().any(|b| b.as_ref() == c) {
                 return decided.unwrap_or(MergedSetting::Set(None));
             }
             if decided.is_some() {
                 continue;
             }
-            decided = match self.class(c).map(|d| &d.regex_engine) {
+            self.read(|k| note(&mut k.class_facts, c));
+            decided = match self.class(c).map(&pick) {
                 Some(ModelSetting::Unset) => None,
                 Some(ModelSetting::Literal(v)) => Some(MergedSetting::Set(Some(v))),
                 Some(ModelSetting::Open) => Some(MergedSetting::Open),
@@ -7458,6 +7481,55 @@ impl ProjectDecls {
             out = Some(out.map_or(cap, |c| c.max(cap)));
         }
         out.filter(|cap| *cap <= heki_ir::SMALL_MAX)
+    }
+
+    /// [`Self::validated_len`] where the attribute keeps for good the value construction
+    /// checked, in every class an instance of `class` may be of: the first class along its MRO
+    /// annotating the field gives an immutable sequence (`tuple[str, ...]`, `frozenset`, `str`,
+    /// `bytes`), so no alias grows it, and no store rebinds it after construction. That is: a
+    /// class along its MRO is frozen (`@dataclass(frozen=True)`, a `NamedTuple`) or its pydantic
+    /// configuration is (`model_config = ConfigDict(frozen=True)`, `class Config: frozen =
+    /// True`), and no code stores the field past its `__setattr__` (`object.__setattr__`); or no
+    /// code of the project stores the field at all, the class's own methods included
+    /// ([`Self::stored_outside_constructor`], [`Self::attr_store`]).
+    pub fn held_len(&self, class: &str, attr: &str, asker: Asker) -> Option<u32> {
+        let cap = self.validated_len(class, attr, asker)?;
+        let class = self.canonical(class);
+        let mut family = self.subclasses_of(&class, asker);
+        family.push(class);
+        let immutable = |member: &String| {
+            let ty = self.mro(member).iter().find_map(|c| {
+                self.read(|k| note(&mut k.class_facts, c));
+                self.class(c)?.attr_types.get(attr)
+            });
+            matches!(ty, Some(Ty::Inst(o)) if IMMUTABLE_SEQUENCES.contains(&o.class.as_str()))
+        };
+        let unstored = |member: &String| {
+            let mro = self.mro(member);
+            let frozen = mro.iter().any(|c| {
+                self.read(|k| note(&mut k.class_facts, c));
+                self.frozen.contains(c)
+            }) || self.model_setting_of(member, PYDANTIC_MODELS, |d| &d.model_frozen)
+                == MergedSetting::Set(Some("True"));
+            if frozen {
+                // Only a store past the class's `__setattr__` rebinds the field.
+                return !self.attr_stored_past_guard(attr)
+                    && !mro
+                        .iter()
+                        .any(|c| self.attr_stored_elsewhere_past_guard(c, attr));
+            }
+            !self.stored_outside_constructor(member, attr)
+                && mro.iter().all(|c| {
+                    self.class(c).is_none_or(|d| {
+                        !d.rebound_attrs.contains(attr)
+                            && self.attr_store(c, d, attr).is_none()
+                            && !self.stores_any_attr(c, d)
+                    })
+                })
+        };
+        (family.iter())
+            .all(|m| immutable(m) && unstored(m))
+            .then_some(cap)
     }
 
     /// The module-relative qualname of the project class `fqn` (`Outer.Inner`).
@@ -11459,6 +11531,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         let (kw_only_keyword, init_keyword) = (flag("kw_only"), flag("init"));
         let passes_keywords = class.keywords.iter().any(|(k, _)| k != "metaclass");
         let regex_engine = model_setting(input.source, class, &decls, "regex_engine");
+        let model_frozen = model_setting(input.source, class, &decls, "frozen");
         // PEP 728: `extra_items=Never` closes a `TypedDict` as `closed=True` does.
         let extra_items_never = keyword("extra_items")
             .and_then(|v| decls.resolve_dotted(v, false))
@@ -11497,6 +11570,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.init_keyword = init_keyword;
             c.passes_keywords = passes_keywords;
             c.regex_engine = regex_engine;
+            c.model_frozen = model_frozen;
             c.closed_keyword = closed_keyword;
             c.opens_typed_dict_keys = opens_typed_dict_keys;
             c.members = members;
@@ -12176,6 +12250,18 @@ fn attr_displays(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 
 /// The pydantic field specifiers whose `max_length=` constructing an instance validates.
 const PYDANTIC_FIELDS: &[&str] = &["pydantic.Field", "pydantic.fields.Field"];
+
+/// The pydantic classes a model derives from, whose configuration [`ProjectDecls::held_len`]
+/// reads.
+const PYDANTIC_MODELS: &[&str] = &["pydantic.BaseModel", "pydantic.main.BaseModel"];
+
+/// The sequence classes whose instances no code changes in place ([`ProjectDecls::held_len`]).
+const IMMUTABLE_SEQUENCES: &[&str] = &[
+    "builtins.tuple",
+    "builtins.frozenset",
+    "builtins.str",
+    "builtins.bytes",
+];
 
 /// `ClassDecl::field_len_caps` and `ClassDecl::init_len_caps` of the module's classes: the
 /// `max_length=` of a pydantic `Field(...)` call a class body binds to a name, an integer

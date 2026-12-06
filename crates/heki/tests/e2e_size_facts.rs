@@ -1632,6 +1632,7 @@ fn a_star_import_may_bind_the_builtins_a_size_rests_on() {
 const VALIDATED_LENGTHS: &str = r#"import sqlite3
 from dataclasses import dataclass
 
+import pandas as pd
 import requests
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -1654,6 +1655,12 @@ def join_request(req: Request, rows: list[str], found: list[str]):
                 found.append(r)
 
 
+def grow_request(req: Request, df: pd.DataFrame, chunk: pd.DataFrame):
+    for t in req.tags:
+        df = pd.concat([df, chunk])
+    return df
+
+
 class FrozenRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
     tags: tuple[str, ...] = Field(max_length=3)
@@ -1672,6 +1679,72 @@ def join_frozenrequest(req: FrozenRequest, rows: list[str], found: list[str]):
             if r == t:
                 found.append(r)
 
+
+def grow_frozenrequest(req: FrozenRequest, df: pd.DataFrame, chunk: pd.DataFrame):
+    for t in req.tags:
+        df = pd.concat([df, chunk])
+    return df
+
+
+class ConfigRequest(BaseModel):
+    tags: tuple[str, ...] = Field(max_length=3)
+
+    class Config:
+        frozen = True
+
+
+def run_configrequest(req: ConfigRequest, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+class TupleRequest(BaseModel):
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+def run_tuplerequest(req: TupleRequest, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+@dataclass
+class TuplePlan:
+    nodes: tuple[str, ...]
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+def run_tupleplan(plan: TuplePlan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+
+
+@dataclass
+class StoredPlan:
+    nodes: tuple[str, ...]
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+def extend_storedplan(plan: StoredPlan, more: tuple[str, ...]):
+    plan.nodes = plan.nodes + more
+
+
+def run_storedplan(plan: StoredPlan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
 
 class WideRequest(BaseModel):
     tags: list[str] = Field(max_length=17)
@@ -1707,6 +1780,12 @@ def join_openrequest(req: OpenRequest, rows: list[str], found: list[str]):
         for r in rows:
             if r == t:
                 found.append(r)
+
+
+def grow_openrequest(req: OpenRequest, df: pd.DataFrame, chunk: pd.DataFrame):
+    for t in req.tags:
+        df = pd.concat([df, chunk])
+    return df
 
 
 @dataclass
@@ -1791,53 +1870,134 @@ def run_openplan(plan: OpenPlan, conn: sqlite3.Connection, order: list[str]):
         requests.Session().get(n)
         conn.execute("SELECT ?", (n,))
         order.index(n)
+
+
+FROZEN = True
+
+
+class KeywordRequest(BaseModel, frozen=True):
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+class OpenConfigRequest(BaseModel):
+    tags: tuple[str, ...] = Field(max_length=3)
+
+    class Config:
+        frozen = FROZEN
+
+
+class PlainConfigRequest(BaseModel):
+    tags: tuple[str, ...] = Field(max_length=3)
+
+    class Config:
+        extra = "forbid"
+
+
+def retag(a: KeywordRequest, b: OpenConfigRequest, c: PlainConfigRequest):
+    a.tags = ()
+    b.tags = ()
+    c.tags = ()
+
+
+def run_configs(a: KeywordRequest, b: OpenConfigRequest, c: PlainConfigRequest, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_untyped(req, conn: sqlite3.Connection):
+    for t in req.tags:
+        conn.execute("SELECT ?", (t,))
 "#;
+
+/// `(file:line, rule)` as [`reported`] gives them, with ` [heuristic]` after the code of every
+/// heuristic report, of any rule.
+fn reported_tiers(p: &Project, version: &str) -> Vec<(String, String)> {
+    let (code, stdout, stderr) = p.check(&[
+        "--output-format",
+        "json",
+        "--select",
+        "EFF102,EFF103,OPT112,OPT113,DATA101",
+        "--heuristic",
+        "--target-version",
+        version,
+    ]);
+    assert!(code == 0 || code == 1, "exit {code}: {stderr}");
+    let diags: Vec<Value> =
+        serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}"));
+    let mut out: Vec<(String, String)> = (diags.iter())
+        .map(|d| {
+            let code = d["rule_code"].as_str().unwrap();
+            let label = match d["certainty"].as_str() {
+                Some("heuristic") => format!("{code} [heuristic]"),
+                _ => code.to_owned(),
+            };
+            (format!("{}:{}", d["path"].as_str().unwrap(), d["line"]), label)
+        })
+        .collect();
+    out.sort();
+    out
+}
 
 #[test]
 fn a_length_construction_checks_makes_the_size_rules_heuristic() {
     // A list whose length constructing the instance checks at 16 or fewer, by a pydantic
     // `Field(max_length=3)` or a `__post_init__` raising above three items, may still grow after
-    // construction: EFF102, EFF103 and OPT113 report a loop over it read through a parameter as
-    // heuristic, not exact (lines 14-22 and 98-100; this listing tiers EFF103 only). So does a frozen class holding a tuple
-    // (lines 33-41 and 120-122). A cap of 17 (lines 51-59 and 142-144) and no check (lines 69-77
-    // and 160-162) stay exact. A loop through `self` was heuristic before and stays so.
+    // construction: EFF102, EFF103, OPT113 and DATA101 report a loop over it as heuristic, not
+    // exact (lines 15-29 and 177-179; OPT112 is heuristic only). An immutable field no code
+    // stores after construction keeps the checked length for good and is not reported: a
+    // frozen pydantic model (`model_config`, lines 38-56; `class Config`, lines 65-70), a
+    // pydantic model or dataclass no code stores the tuple of (lines 76-80, 92-97), and a frozen
+    // dataclass (lines 190-202). A store after construction (lines 108-116) leaves it heuristic.
+    // A cap of 17 (lines 122-134 and 215-223) and no check (lines 140-158 and 233-241) stay
+    // exact. A loop through `self` (lines 171, 215, 233) was heuristic before and stays so. Of
+    // three frozen models a function stores the tuple of, the one frozen by its class keyword is
+    // not reported (line 273); a `Config` frozen by a value heki does not read or not frozen
+    // leaves the store open (lines 275, 277). A receiver of no class heki knows stays exact
+    // (line 282).
     let p = Project::new("sizes_validated_lengths");
     p.write("validated.py", VALIDATED_LENGTHS);
-    let c = |line: u32| format!("validated.py:{line}");
-    let expected: Vec<(String, &str)> = vec![
-        (c(14), "EFF102"),
-        (c(15), "EFF103 [heuristic]"),
-        (c(16), "OPT112"),
-        (c(22), "OPT113"),
-        (c(33), "EFF102"),
-        (c(34), "EFF103 [heuristic]"),
-        (c(35), "OPT112"),
-        (c(41), "OPT113"),
-        (c(51), "EFF102"),
-        (c(52), "EFF103"),
-        (c(53), "OPT112"),
-        (c(59), "OPT113"),
-        (c(69), "EFF102"),
-        (c(70), "EFF103"),
-        (c(71), "OPT112"),
-        (c(77), "OPT113"),
-        (c(92), "OPT113"),
-        (c(98), "EFF102"),
-        (c(99), "EFF103 [heuristic]"),
-        (c(100), "OPT112"),
-        (c(114), "OPT113"),
-        (c(120), "EFF102"),
-        (c(121), "EFF103 [heuristic]"),
-        (c(122), "OPT112"),
-        (c(136), "OPT113"),
-        (c(142), "EFF102"),
-        (c(143), "EFF103"),
-        (c(144), "OPT112"),
-        (c(154), "OPT113"),
-        (c(160), "EFF102"),
-        (c(161), "EFF103"),
-        (c(162), "OPT112"),
+    let h = |line: u32, rule: &str| (format!("validated.py:{line}"), format!("{rule} [heuristic]"));
+    let e = |line: u32, rule: &str| (format!("validated.py:{line}"), rule.to_owned());
+    let mut expected = vec![
+        h(15, "EFF102"),
+        h(16, "EFF103"),
+        h(17, "OPT112"),
+        h(23, "OPT113"),
+        h(29, "DATA101"),
+        h(114, "EFF102"),
+        h(115, "EFF103"),
+        h(116, "OPT112"),
+        e(124, "EFF102"),
+        e(125, "EFF103"),
+        h(126, "OPT112"),
+        e(132, "OPT113"),
+        e(142, "EFF102"),
+        e(143, "EFF103"),
+        h(144, "OPT112"),
+        e(150, "OPT113"),
+        e(156, "DATA101"),
+        h(171, "OPT113"),
+        h(177, "EFF102"),
+        h(178, "EFF103"),
+        h(179, "OPT112"),
+        h(215, "OPT113"),
+        e(221, "EFF102"),
+        e(222, "EFF103"),
+        h(223, "OPT112"),
+        h(233, "OPT113"),
+        e(239, "EFF102"),
+        e(240, "EFF103"),
+        h(241, "OPT112"),
+        h(275, "EFF103"),
+        h(277, "EFF103"),
+        e(282, "EFF103"),
     ];
-    let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
-    assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &expected);
+    expected.sort();
+    for version in ["py311", "py312"] {
+        assert_eq!(reported_tiers(&p, version), expected, "{version}");
+    }
 }

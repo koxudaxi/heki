@@ -459,7 +459,8 @@ impl<'a, 'c> Sizes<'a, 'c> {
     }
 
     /// How many items a load of a global or an attribute gives, when the declarations fix it
-    /// and this function does not grow it, or a call at most, when the code fixes it
+    /// and this function does not grow it, an attribute keeping for good the length
+    /// construction checked (`TypeCtx::held_len`), or a call at most, when the code fixes it
     /// (`TypeCtx::fixed_call_items`).
     fn leaf_len(&self, inst: &Inst) -> Option<u32> {
         if let InstKind::Call { .. } | InstKind::MethodCall { .. } = inst.kind {
@@ -467,8 +468,9 @@ impl<'a, 'c> Sizes<'a, 'c> {
                 .tcx
                 .fixed_call_items(self.types(), &|v| self.ix.shape.inst(v), inst);
         }
-        let d = self.leaf_display(inst, self.attr_trips)?;
-        self.ix.load_unchanged(inst.kind.dst()?).then_some(d.len)
+        let len = (self.leaf_display(inst, self.attr_trips).map(|d| d.len))
+            .or_else(|| self.tcx.held_len(self.types(), inst))?;
+        self.ix.load_unchanged(inst.kind.dst()?).then_some(len)
     }
 
     /// How many items a load or a call gives at most, for the exact tier of the size rules:
