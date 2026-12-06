@@ -2642,6 +2642,18 @@ impl EffectSummary {
             .unwrap_or(&ownership::NO_RETURN_ORIGINS)
     }
 
+    /// Drop what a function of a call cycle past its pass budget cannot establish: it may call
+    /// anything, read anything it is handed, and raise more than it says (when the raise facts
+    /// are kept), and it holds no task scope.
+    pub(crate) fn lose_cycle_facts(&mut self, raises_kept: bool) {
+        if raises_kept {
+            self.raises.get_or_insert_with(Default::default).open = true;
+        }
+        self.unknown_calls = true;
+        self.only_read_params = 0;
+        self.holds_task_scope = task_scopes::HoldsScope::None;
+    }
+
     /// Add the facts of the typed write sites of `func` (this summary's function) to
     /// `typed_field_writes`, also for what iterating its result runs (propagation adds those of
     /// the callees).
