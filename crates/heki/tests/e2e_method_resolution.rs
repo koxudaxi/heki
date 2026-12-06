@@ -1479,7 +1479,7 @@ class Tokens:
 
     def get(self, context: str) -> str:
         self._lock.acquire()
-        return AwaitableText(context)
+        return context
 
 
 class AsyncTokens:
