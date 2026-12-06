@@ -2243,11 +2243,10 @@ impl<'a> FnIndex<'a> {
     /// `MakeIter` its header's `IterNext` advances (`None` for a `while` loop).
     pub fn loop_iterable(&self, lp: &NaturalLoop) -> Option<VarId> {
         let first = self.f.block(lp.header).insts.first()?;
-        let InstKind::IterNext { iter, .. } = first.kind else {
+        let InstKind::IterNext { dst, .. } = first.kind else {
             return None;
         };
-        // The iterator is a `MakeIter`, whose one operand is the iterable.
-        self.shape.inst(iter)?.kind.operands().first().copied()
+        self.shape.iterated_by(dst)
     }
 
     /// How many times the loop `f.loops[li]` runs at most, when the code fixes it: its

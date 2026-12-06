@@ -163,6 +163,15 @@ impl<'a> FnShape<'a> {
         self.defining(v).map(|(_, inst)| inst)
     }
 
+    /// The iterable whose iterator the `IterNext` defining `v` advances (`it` of `for x in
+    /// it`): the builder makes that iterator a `MakeIter`, whose one operand is the iterable.
+    pub fn iterated_by(&self, v: VarId) -> Option<VarId> {
+        let InstKind::IterNext { iter, .. } = self.inst(v)?.kind else {
+            return None;
+        };
+        self.inst(iter)?.kind.operands().first().copied()
+    }
+
     /// The string constant `v` is ([`IrFunction::const_str`]).
     pub fn str_const(&self, v: VarId) -> Option<&'a str> {
         match self.literal(v)? {

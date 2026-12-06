@@ -31,6 +31,7 @@ use super::{
     MadeBy, MadeHook, ModuleDecls, ProjectDecls, Symbol, Ty, TypeCtx, complete_decls,
 };
 use crate::ModuleInput;
+use heki_ast::Span;
 use crate::infer::ParamCells;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, KeySet, Sparse, Visit, fixpoint, reach};
 use heki_ir::{
@@ -69,7 +70,7 @@ fn own_hook<'m>(
     decls: &ModuleDecls,
     kb: &EffectiveEcosystemKb,
     functions: &PlainFunctions<'_>,
-) -> Option<Result<(&'m IrFunction, Decided), MadeBy>> {
+) -> Option<Result<(&'m IrFunction, VarId, Decided), MadeBy>> {
     // A module whose hook caches what it serves may rebind any definition behind the IR as
     // its declarations say, but the hook binds only names missing from the module: there the
     // statements binding the hook's name decide.
@@ -99,7 +100,7 @@ fn own_hook<'m>(
         project: &completed,
         module: &decls.module_name,
     };
-    Some(Ok((hook, decider.hook_serves(&shape, name, None, &[])?)))
+    Some(Ok((hook, name, decider.hook_serves(&shape, name, None, &[])?)))
 }
 
 /// [`ModuleDecls::getattr_exports`] of the module `input` declares as `decls`, after its return
@@ -109,11 +110,11 @@ fn own_hook<'m>(
 /// (`__getattr__ = other`) may hold another hook: they serve none.
 fn getattr_exports(
     decls: &ModuleDecls,
-    own: Option<Result<(&IrFunction, Decided), MadeBy>>,
+    own: Option<Result<(&IrFunction, VarId, Decided), MadeBy>>,
 ) -> Option<GetattrExports> {
     let hook_global = format!("{}.__getattr__", decls.module_name);
     let (hook, decided) = match own? {
-        Ok(read) => read,
+        Ok((hook, _, decided)) => (hook, decided),
         Err(made) => {
             return Some(GetattrExports {
                 served: BTreeMap::new(),
@@ -1563,18 +1564,18 @@ fn lazy_listing(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     functions: &PlainFunctions<'_>,
-    own: Option<&Result<(&IrFunction, Decided), MadeBy>>,
+    own: Option<&Result<(&IrFunction, VarId, Decided), MadeBy>>,
 ) -> Option<LazyListing> {
     let ir = input.ir;
     let (served, binds_served, warns, globals) = match own? {
-        Ok((hook, decided)) => {
+        Ok((hook, name, decided)) => {
             // A name the module binds only under `if TYPE_CHECKING:` is no name it binds.
             let unbound =
                 |key: &&String| !decls.binds(key) || decls.type_checking_only.contains(*key);
             let served: Box<[String]> = decided.names.iter().filter(unbound).cloned().collect();
             let warns =
                 (std::iter::once(*hook).chain(loaded_functions(functions, hook))).any(calls_warn);
-            let binds = binds_every_served(ir, &served, decls, hook);
+            let binds = binds_every_served(ir, &served, decls, hook, *name);
             let mut globals = own_globals(&FnShape::new(hook), decls);
             globals.push(format!("{}.__getattr__", decls.module_name));
             (served, binds, warns, globals.into())
@@ -1599,15 +1600,12 @@ fn lazy_listing(
             let Terminator::Return(Some(v)) = f.block(*b).terminator else {
                 continue;
             };
-            let Some((join, table, dropped)) = returned_join(ir, &served, &shape, v) else {
-                continue;
-            };
-            let Some(inst) = shape.inst(join) else {
+            let Some((span, table, dropped)) = returned_join(ir, &served, &shape, v) else {
                 continue;
             };
             listings.push(DirListing {
                 function: f.qualname.clone(),
-                span: inst.span,
+                span,
                 table: table.to_owned(),
                 dropped_prefixes: dropped.into(),
             });
@@ -1623,7 +1621,8 @@ fn lazy_listing(
     })
 }
 
-/// Whether the hook `hook` binds the name it is called with in the module before every
+/// Whether the hook `hook` binds the name it is called with (its parameter `name`) in the
+/// module before every
 /// `return` of a value: a store into `globals()` under the name, or `setattr` of the module
 /// itself (`sys.modules[__name__]`), in a block every such `return` passes.
 fn binds_every_served(
@@ -1631,10 +1630,8 @@ fn binds_every_served(
     served: &[String],
     decls: &ModuleDecls,
     hook: &IrFunction,
+    name: VarId,
 ) -> bool {
-    let Some((_, name)) = heki_ir::module_getattr_hook(ir) else {
-        return false;
-    };
     let shape = FnShape::new(hook);
     let is_name = |v: VarId| shape.copy_root(v) == name;
     let kind = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
@@ -1781,12 +1778,18 @@ fn table_global<'f>(
     chain_end(owner, shape, v, link_of).flatten()
 }
 
-/// The table global a list `v` joins with the module's namespace: a list or tuple display
+/// The table global a list `v` joins with the module's namespace, and the span of the join: a list or tuple display
 /// unpacking both (`[*globals(), *_LAZY]`, `(*globals(), *__all__)`, each keeping every
 /// element), or their concatenation (`list(globals()) + __all__`).
-fn joined<'f>(ir: &ModuleIr, served: &[String], shape: &FnShape<'f>, v: VarId) -> Option<&'f str> {
+fn joined<'f>(
+    ir: &ModuleIr,
+    served: &[String],
+    shape: &FnShape<'f>,
+    v: VarId,
+) -> Option<(Span, &'f str)> {
     let v = shape.copy_root(v);
-    match &shape.inst(v)?.kind {
+    let inst = shape.inst(v)?;
+    let table = match &inst.kind {
         InstKind::AllocBuiltin {
             kind: BuiltinKind::List | BuiltinKind::Tuple,
             elems,
@@ -1814,7 +1817,8 @@ fn joined<'f>(ir: &ModuleIr, served: &[String], shape: &FnShape<'f>, v: VarId) -
             _ => None,
         },
         _ => None,
-    }
+    };
+    table.map(|table| (inst.span, table))
 }
 
 /// The join of the namespace with a table ([`joined`]) that `v`, a value the function returns,
@@ -1826,12 +1830,12 @@ fn returned_join<'f>(
     served: &[String],
     shape: &FnShape<'f>,
     v: VarId,
-) -> Option<(VarId, &'f str, Vec<String>)> {
+) -> Option<(Span, &'f str, Vec<String>)> {
     let owner = "heki_effect::resolver::getattr_exports::returned_join";
     let link_of = |x: VarId| {
         let x = shape.copy_root(x);
-        if let Some(table) = joined(ir, served, shape, x) {
-            return Ok(Some((x, table, Vec::new())));
+        if let Some((span, table)) = joined(ir, served, shape, x) {
+            return Ok(Some((span, table, Vec::new())));
         }
         match shape.inst(x).map(|i| &i.kind) {
             Some(InstKind::Call {
@@ -1869,7 +1873,7 @@ fn comprehension_join<'f>(
     served: &[String],
     shape: &FnShape<'f>,
     acc: VarId,
-) -> Option<(VarId, &'f str, Vec<String>)> {
+) -> Option<(Span, &'f str, Vec<String>)> {
     let f = shape.f;
     let kind = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
     let mut element = None;
@@ -1889,14 +1893,10 @@ fn comprehension_join<'f>(
         }
     }
     let element = element?;
-    let Some(InstKind::IterNext { iter, .. }) = kind(element) else {
+    let Some(iterable) = shape.iterated_by(element) else {
         return None;
     };
-    let Some(InstKind::MakeIter { iterable, .. }) = kind(*iter) else {
-        return None;
-    };
-    let join = shape.copy_root(*iterable);
-    let table = joined(ir, served, shape, join)?;
+    let (span, table) = joined(ir, served, shape, shape.copy_root(iterable))?;
     let mut dropped = Vec::new();
     for b in &f.blocks {
         let Terminator::Branch { cond, .. } = b.terminator else {
@@ -1927,7 +1927,7 @@ fn comprehension_join<'f>(
         };
         dropped.push(prefix.to_owned());
     }
-    Some((join, table, dropped))
+    Some((span, table, dropped))
 }
 
 /// [`is_builtin_load`] for the listing reads: in a module whose only binding behind the IR is
