@@ -300,6 +300,47 @@ class Others:
 }
 
 #[test]
+fn a_store_of_a_key_found_missing_from_a_list_the_function_returns_is_a_change() {
+    let p = project("memo_keys_returned", "");
+    p.write(
+        "app.py",
+        r#"from functools import cached_property
+
+
+def fetch(path: str) -> bytes:
+    return path.encode()
+
+
+class Store:
+    def __init__(self) -> None:
+        self._blobs: dict[str, bytes] = {}
+
+    def load(self, paths: list[str]) -> None:
+        wanted = [p for p in paths if p not in self._blobs]
+        for p in wanted:
+            self._blobs[p] = fetch(p)
+
+    def returned(self, paths: list[str]) -> list[str]:
+        wanted = [p for p in paths if p not in self._blobs]
+        for p in wanted:
+            self._blobs[p] = fetch(p)
+        return wanted
+
+    @cached_property
+    def head(self) -> bytes:
+        return self._blobs["head"]
+"#,
+    );
+    // `returned` hands the list of the keys found missing to its caller, and a list other code
+    // receives is not taken as one filled only with keys found missing: its stores are changes
+    // the getter sees. `load` keeps the list to itself.
+    assert_eq!(
+        reports(&p, "MUT101"),
+        vec![at("app.py", 20, "Store.returned")]
+    );
+}
+
+#[test]
 fn an_in_place_change_of_an_attribute_of_several_container_types_is_a_change() {
     let p = project("union_container", "");
     p.write(
