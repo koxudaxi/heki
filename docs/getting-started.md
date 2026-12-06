@@ -188,18 +188,23 @@ $ heki inspect app.store.Cart.add
 Cart.add  (app.store)
   app/store.py:10-13  method
   impure: effects, changes_self, changes_globals
+
 effects
   blocking_net (called), 2 calls down, whenever it runs
     app/store.py:13     Cart.notify
     app/store.py:16     requests.post
+
 changes
   self.items     directly
   global _CACHE  directly: app/store.py:12
-callees   1
+
+callees  1
   Cart.notify  app/store.py:13
-callers   1
+
+callers  1
   web.handle  app/web.py:7  (in a loop)
-reports   none
+
+reports  none
 ```
 
 The sections are what it reaches (`effects`, with the chain of calls to each), what it changes,
@@ -297,8 +302,11 @@ On a terminal, the `full` and `concise` output and `--diff` are colored as Ruff 
 output: paths in bold, rule codes in red, the severity, the source frame and its caret, and the
 lines a diff removes and adds. The summary after the reports is colored on a terminal too: the
 count line in bold with the errors and warnings in their colors, the notes that do not fail the
-run dimmed, and the rules reported as rows with their codes in red. The text report of `heki
-recommend` takes the same styles and the same `--color` option. The same variables and option
+run dimmed, and the rules reported as rows with their codes in red. The text output of `heki
+recommend`, `heki inspect`, `heki assumptions`, `heki baseline summary` and `upgrade`, `heki
+snapshot --write`, and `heki library-types show` takes the same styles and the same `--color`
+option: titles in bold, rows aligned, rule codes in red, locations as a report writes them,
+and what a reader may skip dimmed. The same variables and option
 as Ruff's decide it, for stdout and stderr each, each row over the rows above it:
 
 | Setting | Colors |
@@ -308,8 +316,8 @@ as Ruff's decide it, for stdout and stderr each, each row over the rows above it
 | `FORCE_COLOR` set to anything but the empty string, or `CLICOLOR_FORCE` to anything but `0` | on (for a CI log that shows colors) |
 | `--color always` / `--color never` | on / off |
 
-`json`, `github`, and `sarif` output, `heki recommend --output-format json`, and `heki recommend
---diff` never hold colors, and the errors heki writes to stderr are not colored.
+`json`, `github`, and `sarif` output, every command's `--output-format json` (and `heki
+assumptions --json`), the summary snapshot, and `heki recommend --diff` never hold colors, and the errors heki writes to stderr are not colored.
 
 ## Exit codes
 

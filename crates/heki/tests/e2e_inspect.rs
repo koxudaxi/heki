@@ -111,6 +111,22 @@ fn users_project(name: &str) -> Project {
     p
 }
 
+/// `text` with the runs of spaces inside each line collapsed, the indentation kept: the text form
+/// aligns its columns.
+fn flat(text: &str) -> String {
+    let out: Vec<String> = (text.split('\n'))
+        .map(|line| {
+            let rest = line.trim_start();
+            let indent = &line[..line.len() - rest.len()];
+            format!(
+                "{indent}{}",
+                rest.split_whitespace().collect::<Vec<_>>().join(" ")
+            )
+        })
+        .collect();
+    out.join("\n")
+}
+
 #[test]
 fn symbols_resolve_by_name_suffix_glob_line_and_file() {
     let p = users_project("inspect_resolve");
@@ -1034,7 +1050,7 @@ fn an_initializer_and_its_helpers_write_the_object_it_constructs() {
     }
     let (code, out, err) = p.heki(&["inspect", "constructs", "--extend-select", "MUT112"]);
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("changes   none"), "{out}");
+    assert!(flat(&out).contains("\nchanges none\n"), "{out}");
 }
 
 #[test]
@@ -1843,12 +1859,12 @@ fn contracts_name_the_contracts_of_the_reports_shown() {
     assert_eq!(r["contracts"], serde_json::json!([]), "{r:#}");
     let (_, out, _) = p.heki(&["inspect", "pkg.model.bad"]);
     assert!(
-        out.contains("contracts that name it, or that a report above is of (`reported`)\n  write-owners through-ledger: reported\n"),
+        out.contains("\ncontracts  that name it, or that a report above is of (`reported`)\n  write-owners through-ledger: reported\n"),
         "{out}"
     );
     let (_, out, _) = p.heki(&["inspect", "pkg.model.fine"]);
     assert!(
-        out.contains("contracts none name it, and no report above is of one\n"),
+        flat(&out).contains("\ncontracts none name it, and no report above is of one\n"),
         "{out}"
     );
 }
@@ -1863,6 +1879,7 @@ Loader.load  (pkg.users)
   pkg/users.py:11-15  method
   impure: effects, changes_self, changes_globals
   assumes: libraries outside the ecosystem catalog have no effects; objects of unknown origin changed in place are not tracked
+
 effects
   blocking_net (called), 2 calls down, whenever it runs
     pkg/users.py:15     users.fetch
@@ -1873,21 +1890,27 @@ effects
   unpooled_client_alloc (called), 2 calls down, whenever it runs
     pkg/users.py:15     users.fetch
     pkg/users.py:35     requests.get
+
 changes
   self.items     pkg/users.py:14 Loader._remember -> pkg/users.py:18
   global CACHE   directly: pkg/users.py:13
   other objects  not computed (an ownership contract, MUT108, MUT112, or MUT120 propagates them)
-retains   stores url; what it keeps is not computed (needs an ownership contract)
-returns   value: state that outlives the call
-callees   2
+
+retains  stores url; what it keeps is not computed (needs an ownership contract)
+returns  value: state that outlives the call
+
+callees  2
   Loader._remember  pkg/users.py:14
   fetch             pkg/users.py:15
-callers   1
+
+callers  1
   handler  pkg/users.py:39
+
 reports
-  pkg/users.py:39  EFF101 `pkg.users.Loader.load` always runs the waiting call `requests.get` on the event loop (2 calls down, on every path)
-  pkg/users.py:39  EFF101 `pkg.users.Loader.load` always runs the waiting call `time.sleep` on the event loop (2 calls down, on every path)
-contracts none name it, and no report above is of one
+  pkg/users.py:39  EFF101  `pkg.users.Loader.load` always runs the waiting call `requests.get` on the event loop (2 calls down, on every path)
+  pkg/users.py:39  EFF101  `pkg.users.Loader.load` always runs the waiting call `time.sleep` on the event loop (2 calls down, on every path)
+
+contracts  none name it, and no report above is of one
 ";
     assert_eq!(out, expected);
 }
@@ -2426,7 +2449,9 @@ fn the_text_form_shows_every_kind_of_fact() {
         assert_eq!(code, 0, "{err}");
         out
     };
-    let has = |out: &str, line: &str| assert!(out.contains(line), "`{line}` not in:\n{out}");
+    let has = |out: &str, line: &str| {
+        assert!(flat(out).contains(&flat(line)), "`{line}` not in:\n{out}");
+    };
     let maybe = text("facts.maybe", &[]);
     has(&maybe, "blocking_net (called), directly, only when live");
     has(&text("m.nothing_unless", &[]), "only when x is None");
@@ -3046,9 +3071,7 @@ fn parameters_only_read_by_the_function_and_every_call_they_are_handed_to() {
     let text = |symbol: &str| {
         let (code, out, err) = p.heki(&["inspect", symbol]);
         assert_eq!(code, 0, "{err}");
-        out.lines()
-            .find(|l| l.starts_with("only reads"))
-            .map(str::to_owned)
+        out.lines().find(|l| l.starts_with("only reads")).map(flat)
     };
     assert_eq!(text("m.reads").as_deref(), Some("only reads xs, d, s"));
     assert_eq!(
@@ -3530,4 +3553,37 @@ fn changes_land_on_the_object_the_call_hands_over() {
     // What a change of `**kwargs` is to the caller: the values it holds.
     let touch = report(&p, "m.touch");
     assert_eq!(touch["changes"]["params"][0]["what"], json!(["[]"]));
+}
+
+#[test]
+fn the_text_form_is_colored_as_heki_check_colors() {
+    let p = users_project("inspect_color");
+    let function = [
+        "inspect",
+        "--heuristic",
+        "pkg.users.Loader.load",
+        "--callers",
+    ];
+    for args in [&function[..], &["inspect", "--imports", "pkg.users"]] {
+        let (_, plain, _) = p.heki(args);
+        let colored = [args, &["--color", "always"]].concat();
+        let (code, out, err) = p.heki(&colored);
+        assert_eq!(code, 0, "{err}");
+        assert!(!plain.contains('\x1b'), "{plain}");
+        assert_eq!(common::uncolored(&out), plain);
+        let json = [&colored[..], &["--output-format", "json"]].concat();
+        assert!(!p.heki(&json).1.contains('\x1b'));
+    }
+    let (_, out, _) = p.heki(&[&function[..], &["--color", "always"]].concat());
+    for styled in [
+        "\x1b[1mLoader.load\x1b[0m  \x1b[2m(pkg.users)\x1b[0m\n",
+        "  \x1b[1mpkg/users.py\x1b[0m\x1b[36m:\x1b[0m11-15  method\n",
+        "\n\x1b[1meffects\x1b[0m\n",
+        "\n\x1b[1mretains\x1b[0m  stores url",
+        "  \x1b[1mpkg/users.py\x1b[0m\x1b[36m:\x1b[0m39  \x1b[1m\x1b[31mEFF101\x1b[0m  `pkg.users.Loader.load`",
+    ] {
+        assert!(out.contains(styled), "{styled:?} in\n{out}");
+    }
+    let (_, out, _) = p.heki(&["inspect", "--imports", "pkg.users", "--color", "always"]);
+    assert!(out.starts_with("\x1b[1mpkg.users\x1b[0m \x1b[2m(pkg/users.py, open code)\x1b[0m\n  \x1b[1mimports:\x1b[0m\n"), "{out}");
 }

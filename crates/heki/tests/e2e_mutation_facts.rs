@@ -2188,8 +2188,14 @@ def test_hook() -> None:
     assert_eq!(stderr.matches("note: MUT101").count(), 2, "{stderr}");
     let (code, stdout, stderr) = p.heki(&["assumptions", "."]);
     assert_eq!(code, 0, "{stdout}{stderr}");
-    let line = "hooks.py:5:5 [hook] attribute hook: `__setattr__` bound on `models.Both`, `models.Prod` after its body, and on `models.Sub`, `models.Tested`, for the code of test modules: MUT101 and MUT111 report no write on instances of these classes and their subclasses";
-    assert!(stdout.contains(line), "{line}\n{stdout}");
+    let rows: Vec<String> = (stdout.lines())
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    let line = "hooks.py:5:5 attribute hook: `__setattr__` bound on `models.Both`, `models.Prod` after its body, and on `models.Sub`, `models.Tested`, for the code of test modules: MUT101 and MUT111 report no write on instances of these classes and their subclasses";
+    assert!(
+        (rows.iter()).any(|r| r.starts_with(line) && r.ends_with(" in hook")),
+        "{line}\n{stdout}"
+    );
     assert!(stderr.contains("1 attribute hook(s)"), "{stderr}");
 }
 
@@ -2286,15 +2292,34 @@ def test_install() -> None:
     assert!(!stderr.contains(" at hooks.py"), "{stderr}");
     let (code, stdout, stderr) = p.heki(&["assumptions", "."]);
     assert_eq!(code, 0, "{stdout}{stderr}");
-    for line in [
-        "hooks.py:6:5 [install] attribute hook: `__setattr__` bound through a value that may be any class object",
-        "hooks.py:10:5 [install_unrelated] attribute hook: `__setattr__` bound on `hooks.Unrelated` after its body",
-        "parser.py:31:1 [<module>] attribute hook: `__setattr__` bound on `parser.Hooked` after its body",
-        "tests/test_hooks.py:5:5 [test_install] attribute hook: `__setattr__` bound on `parser.Parser` after its body, for the code of test modules",
+    let rows: Vec<String> = (stdout.lines())
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    for (line, function) in [
+        (
+            "hooks.py:6:5 attribute hook: `__setattr__` bound through a value that may be any class object",
+            "install",
+        ),
+        (
+            "hooks.py:10:5 attribute hook: `__setattr__` bound on `hooks.Unrelated` after its body",
+            "install_unrelated",
+        ),
+        (
+            "parser.py:31:1 attribute hook: `__setattr__` bound on `parser.Hooked` after its body",
+            "<module>",
+        ),
+        (
+            "tests/test_hooks.py:5:5 attribute hook: `__setattr__` bound on `parser.Parser` after its body, for the code of test modules",
+            "test_install",
+        ),
     ] {
-        assert!(stdout.contains(line), "{line}\n{stdout}");
+        let function = format!(" in {function}");
+        assert!(
+            (rows.iter()).any(|r| r.starts_with(line) && r.ends_with(&function)),
+            "{line}\n{stdout}"
+        );
     }
-    assert!(stderr.contains("4 attribute hook(s)"), "{stderr}");
+    assert!(stderr.contains(" and 4 attribute hook(s) in "), "{stderr}");
     // A hook stored through a parameter binds on the classes a class decorator naming the
     // function, or a call of it, hands that parameter: their writes are dropped, while the
     // stores through `install`, which nothing hands a class, keep `Parser`'s reports.

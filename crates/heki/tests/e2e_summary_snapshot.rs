@@ -56,7 +56,13 @@ fn a_snapshot_is_not_rewritten_while_a_module_cannot_be_analyzed() {
     let p = Project::new("snapshot_partial");
     p.write("a.py", "def fa(xs):\n    xs.append(1)\n")
         .write("b.py", "def fb(xs):\n    xs.append(1)\n");
-    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    let (code, _, stderr) = p.heki(&["snapshot", "--write", "--color", "always"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.starts_with("\x1b[1mWrote summary snapshot ")
+            && stderr.ends_with(" (2 function(s)).\x1b[0m\n"),
+        "{stderr}"
+    );
     let before = p.read(".heki-summary-snapshot.json");
 
     p.write("b.py", "def fb(xs:\n");

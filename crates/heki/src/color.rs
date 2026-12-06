@@ -1,4 +1,5 @@
-//! When heki colors its text output: `--color` (`heki check`, `heki recommend`) as Ruff decides
+//! When heki colors its text output: `--color` (`heki check`, `heki recommend`, and the other
+//! commands that print text for a person) as Ruff decides
 //! it, for stdout and for the summary heki writes to stderr, and how the summary is laid out. The
 //! styles themselves are [`Stylesheet`]'s, one set for every command (docs/development.md, Text
 //! output).

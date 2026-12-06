@@ -387,7 +387,7 @@ fn a_function_past_its_ir_budget_is_one_opaque_call() {
     p.write("m.py", &src);
     let (code, stdout, stderr) = p.heki(&["assumptions", "."]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(stdout.contains("[nested] A1 hazard: unmodeled"), "{stdout}");
+    assert!(stdout.contains("  unmodeled  in nested\n"), "{stdout}");
     let (code, _, stderr) = p.check(&[]);
     assert_eq!(code, 0, "{stderr}");
 }

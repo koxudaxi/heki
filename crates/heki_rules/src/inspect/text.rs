@@ -3,6 +3,7 @@
 //! project root, as the header gives the function's, and the line.
 
 use super::{Hop, InspectReport, Location, ParamChangeInfo};
+use heki_diagnostics::{Cell, Stylesheet};
 use std::fmt::Write;
 
 /// A name without its module: the part after the module prefix, or the last two components.
@@ -35,42 +36,54 @@ fn callee_text(name: &str) -> String {
         .join(".")
 }
 
-fn hop_text(h: &Hop) -> String {
+/// `path:line`, padded to `width` characters.
+fn place(s: &Stylesheet, path: &str, line: u32, width: usize) -> String {
+    let pad = width.saturating_sub(path.chars().count() + 1 + line.to_string().len());
+    format!("{}{}", s.path_line(path, line), " ".repeat(pad))
+}
+
+fn hop_text(s: &Stylesheet, h: &Hop) -> String {
     let candidates = if h.candidates > 1 {
-        format!("  (1 of {} candidates)", h.candidates)
+        format!(
+            "  {}",
+            s.dim(format_args!("(1 of {} candidates)", h.candidates))
+        )
     } else {
         String::new()
     };
-    let place = format!("{}:{}", h.path, h.line);
-    format!("{place:<19} {}{candidates}", callee_text(&h.calls))
+    let place = place(s, &h.path, h.line, 19);
+    format!("{place} {}{candidates}", callee_text(&h.calls))
 }
 
 /// One line per hop, the middle of a long chain folded.
-fn chain_lines(out: &mut String, indent: &str, chain: &[Hop]) {
+fn chain_lines(s: &Stylesheet, out: &mut String, indent: &str, chain: &[Hop]) {
     if chain.len() <= 4 {
         for h in chain {
-            let _ = writeln!(out, "{indent}{}", hop_text(h));
+            let _ = writeln!(out, "{indent}{}", hop_text(s, h));
         }
         return;
     }
     for h in &chain[..2] {
-        let _ = writeln!(out, "{indent}{}", hop_text(h));
+        let _ = writeln!(out, "{indent}{}", hop_text(s, h));
     }
     let _ = writeln!(
         out,
-        "{indent}... {} more (--output-format json lists every hop)",
-        chain.len() - 4
+        "{indent}{}",
+        s.dim(format_args!(
+            "... {} more (--output-format json lists every hop)",
+            chain.len() - 4
+        ))
     );
     for h in &chain[chain.len() - 2..] {
-        let _ = writeln!(out, "{indent}{}", hop_text(h));
+        let _ = writeln!(out, "{indent}{}", hop_text(s, h));
     }
 }
 
 /// A chain on one line: `file:line callee -> ... -> file:line` of the change.
-fn inline_chain(chain: &[Hop], at: Option<&Location>) -> String {
+fn inline_chain(s: &Stylesheet, chain: &[Hop], at: Option<&Location>) -> String {
     let mut parts: Vec<String> = chain
         .iter()
-        .map(|h| format!("{}:{} {}", h.path, h.line, callee_text(&h.calls)))
+        .map(|h| format!("{} {}", s.path_line(&h.path, h.line), callee_text(&h.calls)))
         .collect();
     if parts.len() > 3 {
         let last = parts.split_off(parts.len() - 1);
@@ -79,20 +92,81 @@ fn inline_chain(chain: &[Hop], at: Option<&Location>) -> String {
         parts.extend(last);
     }
     if let Some(at) = at {
-        parts.push(format!("{}:{}", at.path, at.line));
+        parts.push(s.path_line(&at.path, at.line).to_string());
     }
     parts.join(" -> ")
 }
 
-pub fn render_text(r: &InspectReport) -> String {
+/// A part of the text form below the function's header: a title and a value on one line, the
+/// lines under it, or both.
+struct Section {
+    title: &'static str,
+    value: Option<String>,
+    lines: String,
+}
+
+impl Section {
+    fn new(title: &'static str, value: impl Into<Option<String>>, lines: String) -> Self {
+        Self {
+            title,
+            value: value.into(),
+            lines,
+        }
+    }
+}
+
+/// `sections` after the header, each after a blank line, the title in bold. Sections of one line
+/// in a row form one block, their values aligned.
+fn sections_text(s: &Stylesheet, out: &mut String, sections: Vec<Section>) {
+    let mut block: Vec<Section> = Vec::new();
+    let flush = |out: &mut String, block: &mut Vec<Section>| {
+        if block.is_empty() {
+            return;
+        }
+        out.push('\n');
+        let width = block.iter().map(|b| b.title.len()).max().unwrap_or(0);
+        for b in block.drain(..) {
+            let pad = " ".repeat(width - b.title.len());
+            let value = b.value.unwrap_or_default();
+            let _ = writeln!(out, "{}{pad}  {value}", s.heading(b.title));
+        }
+    };
+    for section in sections {
+        if section.lines.is_empty() {
+            block.push(section);
+            continue;
+        }
+        flush(out, &mut block);
+        out.push('\n');
+        match &section.value {
+            Some(value) => writeln!(out, "{}  {value}", s.heading(section.title)),
+            None => writeln!(out, "{}", s.heading(section.title)),
+        }
+        .unwrap_or_default();
+        out.push_str(&section.lines);
+    }
+    flush(out, &mut block);
+}
+
+/// The text form of `r`: a header (the function, where it is, its verdict and what the verdict
+/// assumes), then one section per fact, in `styles`.
+pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
+    let s = styles;
     let mut out = String::new();
     let f = &r.function;
-    let _ = writeln!(out, "{}  ({})", f.qualname, f.module);
+    let _ = writeln!(
+        out,
+        "{}  {}",
+        s.heading(&f.qualname),
+        s.dim(format_args!("({})", f.module))
+    );
     let decorators: String = f.decorators.iter().map(|d| format!("  @{d}")).collect();
     let _ = writeln!(
         out,
-        "  {}:{}-{}  {}{decorators}",
-        f.path, f.line, f.end_line, f.kind
+        "  {}-{}  {}{decorators}",
+        s.path_line(&f.path, f.line),
+        f.end_line,
+        f.kind
     );
     let reasons = r.purity.because.join(", ");
     let _ = if reasons.is_empty() {
@@ -100,37 +174,45 @@ pub fn render_text(r: &InspectReport) -> String {
     } else {
         writeln!(out, "  {}: {reasons}", r.purity.verdict)
     };
-    unknown_reach_text(&mut out, r);
-    let _ = writeln!(out, "  assumes: {}", r.purity.assumes.join("; "));
-    if r.effects.is_empty() {
-        out.push_str("effects   none\n");
-    } else {
-        out.push_str("effects\n");
-        for e in &r.effects {
-            let how = if e.direct {
-                "directly".to_owned()
-            } else {
-                format!("{} calls down", e.chain.len())
-            };
-            let _ = writeln!(
-                out,
-                "  {} ({}), {how}, {}",
-                e.effect,
-                e.runs,
-                guards_text(e)
+    unknown_reach_text(s, &mut out, r);
+    let _ = writeln!(
+        out,
+        "  {}",
+        s.dim(format_args!("assumes: {}", r.purity.assumes.join("; ")))
+    );
+    let mut sections = Vec::new();
+    let mut effects = String::new();
+    for e in &r.effects {
+        let how = if e.direct {
+            "directly".to_owned()
+        } else {
+            format!("{} calls down", e.chain.len())
+        };
+        let _ = writeln!(
+            effects,
+            "  {} ({}), {how}, {}",
+            e.effect,
+            e.runs,
+            guards_text(e)
+        );
+        chain_lines(s, &mut effects, "    ", &e.chain);
+        for sub in &e.via_subclasses {
+            let _ = write!(
+                effects,
+                "    through subclass {} of `{}`",
+                sub.class, sub.param
             );
-            chain_lines(&mut out, "    ", &e.chain);
-            for s in &e.via_subclasses {
-                let _ = write!(out, "    through subclass {} of `{}`", s.class, s.param);
-                for also in &s.also {
-                    let _ = write!(out, " and subclass {} of `{}`", also.class, also.param);
-                }
-                let _ = writeln!(out, ":");
-                chain_lines(&mut out, "      ", &s.chain);
+            for also in &sub.also {
+                let _ = write!(effects, " and subclass {} of `{}`", also.class, also.param);
             }
+            let _ = writeln!(effects, ":");
+            chain_lines(s, &mut effects, "      ", &sub.chain);
         }
     }
-    changes_text(&mut out, r);
+    let none = |lines: &String| lines.is_empty().then(|| "none".to_owned());
+    sections.push(Section::new("effects", none(&effects), effects));
+    let changes = changes_text(s, r);
+    sections.push(Section::new("changes", none(&changes), changes));
     let stored = if r.retains.stored.is_empty() {
         "stores no parameter".to_owned()
     } else {
@@ -141,7 +223,11 @@ pub fn render_text(r: &InspectReport) -> String {
         Some(k) => format!("keeps {}", k.join(", ")),
         None => "what it keeps is not computed (needs an ownership contract)".to_owned(),
     };
-    let _ = writeln!(out, "retains   {stored}; {kept}");
+    sections.push(Section::new(
+        "retains",
+        format!("{stored}; {kept}"),
+        String::new(),
+    ));
     let reads = &r.only_reads;
     if !reads.containers.is_empty() {
         let others: Vec<&str> = (reads.containers.iter())
@@ -153,8 +239,9 @@ pub fn render_text(r: &InspectReport) -> String {
             (false, true) => reads.params.join(", "),
             (false, false) => format!("{} (not {})", reads.params.join(", "), others.join(", ")),
         };
-        let _ = writeln!(out, "only reads {only}");
+        sections.push(Section::new("only reads", only, String::new()));
     }
+    let mut registered = String::new();
     for c in &r.registered {
         let cond = &c.condition;
         let others = if cond.others_open {
@@ -164,15 +251,23 @@ pub fn render_text(r: &InspectReport) -> String {
         };
         let at = &c.registration;
         let _ = writeln!(
-            out,
-            "registered {} as {} by {} ({}:{}), when {} == {:?}{others}",
-            c.param, c.class, at.function, at.path, at.line, cond.selector, cond.equals,
+            registered,
+            "  {} as {} by {} ({}), when {} == {:?}{others}",
+            c.param,
+            c.class,
+            at.function,
+            s.path_line(&at.path, at.line),
+            cond.selector,
+            cond.equals,
         );
         for p in &c.changes {
-            for (name, how) in param_change_lines(p, |_| false) {
-                let _ = writeln!(out, "  then changes {name}: {how}");
+            for (name, how) in param_change_lines(s, p, |_| false) {
+                let _ = writeln!(registered, "    then changes {name}: {how}");
             }
         }
+    }
+    if !registered.is_empty() {
+        sections.push(Section::new("registered", None, registered));
     }
     let ret = &r.returns;
     let origins = match &ret.origins {
@@ -190,76 +285,95 @@ pub fn render_text(r: &InspectReport) -> String {
             what.join(" or ")
         }
     };
-    let _ = writeln!(out, "returns   {}: {origins}", ret.kind);
-    if let Some(s) = &ret.shared_with {
-        let _ = writeln!(out, "  shared with read-only producer {}", s.producer);
+    let mut returns = String::new();
+    if let Some(shared) = &ret.shared_with {
+        let _ = writeln!(
+            returns,
+            "  shared with read-only producer {}",
+            shared.producer
+        );
     }
     if !ret.iterated_effects.is_empty() {
         let _ = writeln!(
-            out,
+            returns,
             "  iterating it runs: {}",
             ret.iterated_effects.join(", ")
         );
     }
-    callees_text(&mut out, r);
+    sections.push(Section::new(
+        "returns",
+        format!("{}: {origins}", ret.kind),
+        returns,
+    ));
+    let callees = callees_text(s, r);
+    let count = (!callees.is_empty()).then(|| r.callees.len().to_string());
+    sections.push(Section::new(
+        "callees",
+        count.or_else(|| none(&callees)),
+        callees,
+    ));
     let c = &r.callers;
-    if c.entries.is_empty() {
-        out.push_str("callers   none in the checked files\n");
+    let mut callers = String::new();
+    for e in &c.entries {
+        let mut notes = Vec::new();
+        if e.in_loop {
+            notes.push("in a loop".to_owned());
+        }
+        if e.awaited {
+            notes.push("awaited".to_owned());
+        }
+        if e.role != "call" {
+            notes.push(e.role.to_owned());
+        }
+        if e.candidates > 1 {
+            notes.push(format!("1 of {} candidates", e.candidates));
+        }
+        let notes = if notes.is_empty() {
+            String::new()
+        } else {
+            format!("  ({})", notes.join(", "))
+        };
+        let _ = writeln!(
+            callers,
+            "  {}{}  {}{notes}",
+            "  ".repeat(e.depth - 1),
+            short(&e.fqn, &f.module),
+            s.path_line(&e.path, e.line),
+        );
+    }
+    let value = if c.entries.is_empty() {
+        "none in the checked files".to_owned()
     } else {
         let more = if c.truncated { " (truncated)" } else { "" };
-        let _ = writeln!(out, "callers   {}{more}", c.count);
-        for e in &c.entries {
-            let mut notes = Vec::new();
-            if e.in_loop {
-                notes.push("in a loop".to_owned());
-            }
-            if e.awaited {
-                notes.push("awaited".to_owned());
-            }
-            if e.role != "call" {
-                notes.push(e.role.to_owned());
-            }
-            if e.candidates > 1 {
-                notes.push(format!("1 of {} candidates", e.candidates));
-            }
-            let notes = if notes.is_empty() {
-                String::new()
-            } else {
-                format!("  ({})", notes.join(", "))
-            };
-            let _ = writeln!(
-                out,
-                "  {}{}  {}:{}{notes}",
-                "  ".repeat(e.depth - 1),
-                short(&e.fqn, &f.module),
-                e.path,
-                e.line
-            );
-        }
-    }
-    if r.reports.is_empty() {
-        out.push_str("reports   none\n");
-    } else {
-        out.push_str("reports\n");
-        for d in &r.reports {
+        format!("{}{more}", c.count)
+    };
+    sections.push(Section::new("callers", value, callers));
+    let rows: Vec<Vec<(Cell, String)>> = (r.reports.iter())
+        .map(|d| {
             let baseline = d.baseline.map(|b| format!(" [{b}]")).unwrap_or_default();
-            let _ = writeln!(
-                out,
-                "  {}:{}  {} {}{baseline}",
-                d.diagnostic.path.to_string_lossy(),
-                d.diagnostic.line,
-                d.diagnostic.rule_code,
-                d.diagnostic.message
-            );
-        }
+            let path = d.diagnostic.path.to_string_lossy();
+            vec![
+                (Cell::Location, format!("{path}:{}", d.diagnostic.line)),
+                (Cell::RuleCode, d.diagnostic.rule_code.to_string()),
+                (Cell::Plain, format!("{}{baseline}", d.diagnostic.message)),
+            ]
+        })
+        .collect();
+    let reports: String = (s.rows(&rows).iter()).map(|l| format!("  {l}\n")).collect();
+    sections.push(Section::new("reports", none(&reports), reports));
+    let mut contracts = String::new();
+    for c in &r.contracts {
+        let _ = writeln!(contracts, "  {} {}: {}", c.kind, c.name, c.roles.join(", "));
     }
-    if r.contracts.is_empty() {
-        out.push_str("contracts none name it, and no report above is of one\n");
+    let value = if contracts.is_empty() {
+        "none name it, and no report above is of one"
     } else {
-        out.push_str("contracts that name it, or that a report above is of (`reported`)\n");
-        for c in &r.contracts {
-            let _ = writeln!(out, "  {} {}: {}", c.kind, c.name, c.roles.join(", "));
-        }
+        "that name it, or that a report above is of (`reported`)"
+    };
+    sections.push(Section::new("contracts", value.to_owned(), contracts));
+    sections_text(s, &mut out, sections);
+    if !r.errors.is_empty() {
+        out.push('\n');
     }
     for e in &r.errors {
         let _ = writeln!(out, "error: {e}");
@@ -268,28 +382,32 @@ pub fn render_text(r: &InspectReport) -> String {
 }
 
 /// The project functions the function calls, one line per function a call may run.
-fn callees_text(out: &mut String, r: &InspectReport) {
-    if r.callees.is_empty() {
-        out.push_str("callees   none\n");
-        return;
-    }
-    let _ = writeln!(out, "callees   {}", r.callees.len());
+fn callees_text(s: &Stylesheet, r: &InspectReport) -> String {
+    let mut out = String::new();
     let names: Vec<String> = (r.callees.iter())
         .map(|e| short(&e.fqn, &r.function.module))
         .collect();
     let width = names.iter().map(String::len).max().unwrap_or(0).min(40);
     for (name, e) in names.iter().zip(&r.callees) {
         let candidates = if e.candidates > 1 {
-            format!("  (1 of {} candidates)", e.candidates)
+            format!(
+                "  {}",
+                s.dim(format_args!("(1 of {} candidates)", e.candidates))
+            )
         } else {
             String::new()
         };
-        let _ = writeln!(out, "  {name:<width$}  {}:{}{candidates}", e.path, e.line);
+        let _ = writeln!(
+            out,
+            "  {name:<width$}  {}{candidates}",
+            s.path_line(&e.path, e.line)
+        );
     }
+    out
 }
 
 /// The functions heki cannot follow, one line each with the chain to it.
-fn unknown_reach_text(out: &mut String, r: &InspectReport) {
+fn unknown_reach_text(s: &Stylesheet, out: &mut String, r: &InspectReport) {
     let reach = &r.purity.unknown_reach;
     if reach.entries.is_empty() {
         return;
@@ -310,7 +428,7 @@ fn unknown_reach_text(out: &mut String, r: &InspectReport) {
         let how = if u.chain.is_empty() {
             "itself".to_owned()
         } else {
-            inline_chain(&u.chain, None)
+            inline_chain(s, &u.chain, None)
         };
         let _ = writeln!(out, "    {name:<width$}  {how}");
     }
@@ -351,16 +469,17 @@ fn guards_text(e: &super::EffectInfo) -> String {
 /// `(what, how)` of each object a parameter's change record names, but those `listed`
 /// elsewhere: the paths below the parameter, then the containers held in its items.
 fn param_change_lines(
+    s: &Stylesheet,
     p: &ParamChangeInfo,
     listed: impl Fn(&String) -> bool,
 ) -> Vec<(String, String)> {
     let how = if p.direct {
         p.at.as_ref().map_or_else(
             || "directly".to_owned(),
-            |at| format!("directly: {}:{}", at.path, at.line),
+            |at| format!("directly: {}", s.path_line(&at.path, at.line)),
         )
     } else {
-        inline_chain(&p.chain, p.at.as_ref())
+        inline_chain(s, &p.chain, p.at.as_ref())
     };
     let mut lines = Vec::new();
     for what in p.what.iter().filter(|w| !listed(w)) {
@@ -380,7 +499,8 @@ fn param_change_lines(
     lines
 }
 
-fn changes_text(out: &mut String, r: &InspectReport) {
+/// The lines of the `changes` section: what the function changes and how.
+fn changes_text(s: &Stylesheet, r: &InspectReport) -> String {
     let c = &r.changes;
     let mut lines: Vec<(String, String)> = Vec::new();
     let method = r.function.class.is_some() && r.function.kind == "method";
@@ -388,7 +508,7 @@ fn changes_text(out: &mut String, r: &InspectReport) {
         // A method's own `self` attributes are listed below, each with its chain.
         let listed =
             |what: &String| method && p.index == 0 && c.self_attrs.iter().any(|a| &a.attr == what);
-        lines.extend(param_change_lines(p, listed));
+        lines.extend(param_change_lines(s, p, listed));
     }
     for a in &c.self_attrs {
         let name = match &a.key {
@@ -398,7 +518,7 @@ fn changes_text(out: &mut String, r: &InspectReport) {
         let how = if a.direct {
             "directly".to_owned()
         } else {
-            inline_chain(&a.chain, a.at.as_ref())
+            inline_chain(s, &a.chain, a.at.as_ref())
         };
         lines.push((name, how));
     }
@@ -411,9 +531,9 @@ fn changes_text(out: &mut String, r: &InspectReport) {
             None => format!("global {}", g.name),
         };
         let how = if g.direct {
-            format!("directly: {}:{}", g.at.path, g.at.line)
+            format!("directly: {}", s.path_line(&g.at.path, g.at.line))
         } else {
-            inline_chain(&g.chain, Some(&g.at))
+            inline_chain(s, &g.chain, Some(&g.at))
         };
         lines.push((name, how));
     }
@@ -435,11 +555,7 @@ fn changes_text(out: &mut String, r: &InspectReport) {
                 .to_owned(),
         )),
     }
-    if lines.is_empty() {
-        out.push_str("changes   none\n");
-        return;
-    }
-    out.push_str("changes\n");
+    let mut out = String::new();
     let width = lines
         .iter()
         .map(|(n, _)| n.len())
@@ -450,4 +566,5 @@ fn changes_text(out: &mut String, r: &InspectReport) {
         let line = format!("  {name:<width$}  {how}");
         let _ = writeln!(out, "{}", line.trim_end());
     }
+    out
 }

@@ -9,6 +9,7 @@
 use crate::check::{
     baseline_path, load_and_index, selectors, shown_errors, warn_files_not_analyzed,
 };
+use crate::color::stdout_styles;
 use crate::{InspectArgs, OutputFormat, ReportFormat};
 use anyhow::{Context, Result};
 use heki_diagnostics::{Diagnostic, path_text};
@@ -132,7 +133,10 @@ fn run_imports(args: &InspectArgs) -> Result<ExitCode> {
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        print!("{}", render_imports_text(&report));
+        print!(
+            "{}",
+            render_imports_text(&report, &stdout_styles(args.color.color))
+        );
     }
     crate::check::finish(OutputFormat::Full, &problems, ExitCode::SUCCESS)
 }
@@ -254,7 +258,7 @@ fn print(
                     if std::mem::replace(&mut sections, true) {
                         println!();
                     }
-                    print!("{}", render_text(&report));
+                    print!("{}", render_text(&report, &stdout_styles(args.color.color)));
                 }
             }
             Err(failure) => {

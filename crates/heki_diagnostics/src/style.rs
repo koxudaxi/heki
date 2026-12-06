@@ -140,7 +140,8 @@ impl Stylesheet {
     }
 
     /// `rows` as aligned lines: each column as wide as its widest cell, two spaces between
-    /// columns, a column no row fills left out, and no padding after a row's last cell.
+    /// columns, a column no row fills left out, a count right-aligned, and no padding after a
+    /// row's last cell.
     pub fn rows(&self, rows: &[Vec<(Cell, String)>]) -> Vec<String> {
         let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
         let widths: Vec<usize> = (0..columns)
@@ -156,21 +157,46 @@ impl Stylesheet {
                 let cells: Vec<String> = (row.iter().zip(&widths).enumerate())
                     .filter(|(_, (_, width))| **width > 0)
                     .map(|(i, ((cell, text), &width))| {
-                        let style = match cell {
-                            Cell::Plain => Style::new(),
-                            Cell::RuleCode => self.rule_code,
-                            Cell::Dim => self.dim,
-                        };
-                        if i + 1 == row.len() {
-                            paint(style, text).to_string()
-                        } else {
-                            paint(style, format_args!("{text:<width$}")).to_string()
+                        let pad = " ".repeat(width - text.chars().count());
+                        let painted = self.cell(*cell, text);
+                        match cell {
+                            Cell::Count => format!("{pad}{painted}"),
+                            _ if i + 1 == row.len() => painted,
+                            _ => format!("{painted}{pad}"),
                         }
                     })
                     .collect();
                 cells.join("  ")
             })
             .collect()
+    }
+
+    /// `text` in the style of a cell of kind `cell`.
+    fn cell(&self, cell: Cell, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let style = match cell {
+            Cell::Plain | Cell::Count => Style::new(),
+            Cell::RuleCode => self.rule_code,
+            Cell::Dim => self.dim,
+            Cell::Heading => self.heading,
+            Cell::Location => {
+                // `path:line:column`, `path:line` or a path: the path may hold a `:` itself.
+                let mut parts = text.rsplitn(3, ':').collect::<Vec<_>>();
+                parts.reverse();
+                let numeric = |s: &&&str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+                let numbers = parts.iter().skip(1).rev().take_while(numeric).count();
+                let split = parts.len() - numbers;
+                let separator = paint(self.separator, ':').to_string();
+                let path = paint(self.path, parts[..split].join(":")).to_string();
+                let tail: String = (parts[split..].iter())
+                    .map(|n| format!("{separator}{n}"))
+                    .collect();
+                return format!("{path}{tail}");
+            }
+        };
+        paint(style, text).to_string()
     }
 
     /// `path` as a report's location writes it.
@@ -209,6 +235,13 @@ pub enum Cell {
     RuleCode,
     /// A command or a page beside the cell a row is about.
     Dim,
+    /// The title of a column.
+    Heading,
+    /// A number, right-aligned.
+    Count,
+    /// `path:line:column` (or `path:line`) as a report's location writes it, without the last
+    /// `:`.
+    Location,
 }
 
 /// `text` between the code of `style` and its reset; the text alone when `style` is empty.

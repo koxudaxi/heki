@@ -4,7 +4,7 @@
 use crate::check::shown_text;
 use crate::{BaselineSummaryArgs, ReportFormat};
 use anyhow::Result;
-use heki_diagnostics::{BaselineVersion, EntryContract, RatchetBaseline, Tally};
+use heki_diagnostics::{BaselineVersion, Cell, EntryContract, RatchetBaseline, Stylesheet, Tally};
 use heki_env::{Docs, Problem};
 use heki_rules::project::ProjectOptions;
 use schemars::JsonSchema;
@@ -217,7 +217,10 @@ pub(crate) fn run(args: &BaselineSummaryArgs) -> Result<ExitCode> {
     let summary = summarize(&shown, &baseline);
     match args.output_format {
         ReportFormat::Json => println!("{}", serde_json::to_string_pretty(&summary)?),
-        ReportFormat::Text => print!("{}", text(&summary)),
+        ReportFormat::Text => print!(
+            "{}",
+            text(&summary, &crate::color::stdout_styles(args.color.color))
+        ),
     }
     let unnamed: u64 = (summary.contracts.iter())
         .filter(|c| c.name.is_none() && c.position.is_none())
@@ -233,13 +236,16 @@ pub(crate) fn run(args: &BaselineSummaryArgs) -> Result<ExitCode> {
         } else {
             "`heki check --update-baseline` over the whole project names them".to_owned()
         };
-        eprintln!("note: {unnamed} entry(ies) of contract rules name no contract: {names_them}");
+        crate::color::print_part([format!(
+            "note: {unnamed} entry(ies) of contract rules name no contract: {names_them}"
+        )]);
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// The text output: the totals, then a table of the rules and one of the contracts.
-fn text(summary: &BaselineSummary) -> String {
+/// The text output: the totals as a title, then a table of the rules and one of the contracts,
+/// each after a blank line.
+fn text(summary: &BaselineSummary, styles: &Stylesheet) -> String {
     let writer = (summary.written_by.as_ref())
         .map_or_else(String::new, |w| format!(", written by heki {w}"));
     let Count {
@@ -249,52 +255,97 @@ fn text(summary: &BaselineSummary) -> String {
         heuristic,
     } = summary.total;
     let mut out = format!(
-        "Ratchet baseline {} (version {}{writer}): {entries} entry(ies), {sites} site(s), {exact} exact, {heuristic} heuristic\n",
-        summary.baseline, summary.baseline_version
+        "{}\n",
+        styles.heading(format_args!(
+            "Ratchet baseline {} (version {}{writer}): {entries} entry(ies), {sites} site(s), {exact} exact, {heuristic} heuristic",
+            summary.baseline, summary.baseline_version
+        ))
     );
-    let rules: Vec<(String, Count)> = (summary.rules.iter())
+    let rules: Vec<[(Cell, String); 2]> = (summary.rules.iter())
         .map(|r| {
             let name = heki_rules::find_rule(&r.rule_code).map_or("", |rule| rule.slug);
-            (
-                format!("{} {name}", r.rule_code).trim_end().to_owned(),
-                r.count,
-            )
+            [
+                (Cell::RuleCode, r.rule_code.clone()),
+                (Cell::Plain, name.to_owned()),
+            ]
         })
         .collect();
-    let contracts: Vec<(String, Count)> = (summary.contracts.iter())
+    let contracts: Vec<[(Cell, String); 2]> = (summary.contracts.iter())
         .map(|c| {
-            let label = match (&c.name, c.position) {
-                (Some(name), _) => format!("{} `{name}`", c.kind),
-                (None, Some(position)) => format!("{} at position {position}", c.kind),
-                (None, None) => format!("{}, no contract named", c.kind),
+            let name = match (&c.name, c.position) {
+                (Some(name), _) => format!("`{name}`"),
+                (None, Some(position)) => format!("at position {position}"),
+                (None, None) => "no contract named".to_owned(),
             };
-            (label, c.count)
+            [(Cell::Plain, c.kind.to_owned()), (Cell::Plain, name)]
         })
         .collect();
-    // The two tables share their columns.
-    let width = (rules.iter().chain(&contracts))
-        .map(|(label, _)| label.len())
-        .chain(["Contract".len()])
+    let counts = |c: &Count| {
+        [c.entries, c.sites, c.exact, c.heuristic].map(|n| (Cell::Count, n.to_string()))
+    };
+    let rule_counts = summary.rules.iter().map(|r| counts(&r.count));
+    let contract_counts = summary.contracts.iter().map(|c| counts(&c.count));
+    // The two tables share their columns: the label of each is as wide as the widest of both.
+    let label = |first: &str, rows: &[[(Cell, String); 2]]| {
+        let first_column = (rows.iter().map(|[(_, a), _]| a.len())).chain([first.len()]);
+        let first_column = first_column.max().unwrap_or_default();
+        let second = rows
+            .iter()
+            .map(|[_, (_, b)]| b.len())
+            .max()
+            .unwrap_or_default();
+        (first_column, second)
+    };
+    let widths = [label("Rule", &rules), label("Contract", &contracts)];
+    let width = widths
+        .iter()
+        .map(|(a, b)| a + 2 + b)
         .max()
         .unwrap_or_default();
-    table(&mut out, "Rule", &rules, width);
-    table(&mut out, "Contract", &contracts, width);
+    let pad = |(first, _): (usize, usize)| width - first - 2;
+    table(
+        &mut out,
+        styles,
+        ("Rule", pad(widths[0])),
+        rules.into_iter().zip(rule_counts),
+    );
+    let contract_rows = contracts.into_iter().zip(contract_counts);
+    table(
+        &mut out,
+        styles,
+        ("Contract", pad(widths[1])),
+        contract_rows,
+    );
     out
 }
 
-/// A table of `rows` under the heading `first`, after a blank line, the labels `width` wide;
-/// nothing without rows.
-fn table(out: &mut String, first: &str, rows: &[(String, Count)], width: usize) {
-    if rows.is_empty() {
+/// A table of `rows` under the heading `first`, after a blank line: the label in two columns,
+/// the second at least `second` wide, then the counts; nothing without rows.
+fn table(
+    out: &mut String,
+    styles: &Stylesheet,
+    (first, second): (&str, usize),
+    rows: impl Iterator<Item = ([(Cell, String); 2], [(Cell, String); 4])>,
+) {
+    let mut table: Vec<Vec<(Cell, String)>> = vec![
+        [
+            first,
+            &" ".repeat(second),
+            "Entries",
+            "Sites",
+            "Exact",
+            "Heuristic",
+        ]
+        .map(|title| (Cell::Heading, title.to_owned()))
+        .to_vec(),
+    ];
+    table.extend(rows.map(|(label, counts)| label.into_iter().chain(counts).collect()));
+    if table.len() == 1 {
         return;
     }
-    out.push_str(&format!(
-        "\n{first:<width$}  Entries  Sites  Exact  Heuristic\n"
-    ));
-    for (label, c) in rows {
-        out.push_str(&format!(
-            "{label:<width$}  {:>7}  {:>5}  {:>5}  {:>9}\n",
-            c.entries, c.sites, c.exact, c.heuristic
-        ));
+    out.push('\n');
+    for line in styles.rows(&table) {
+        out.push_str(&line);
+        out.push('\n');
     }
 }

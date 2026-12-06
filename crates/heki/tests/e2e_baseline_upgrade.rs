@@ -38,6 +38,13 @@ def walk(x: Store):
 
 /// A project with a strict `call-owners` contract on the methods of `pkg/store.py`, whose
 /// baseline is `base.toml`, `pkg/use.py` holding `use_py`.
+/// `stderr` with the spaces of each line collapsed: the rows of the changes are aligned.
+fn flat(stderr: &str) -> String {
+    (stderr.lines())
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ") + "\n")
+        .collect()
+}
+
 fn project(name: &str, use_py: &str, lint: &str) -> Project {
     let p = Project::new(name);
     p.write(
@@ -129,11 +136,11 @@ fn an_entry_takes_the_key_of_the_report_one_part_away_and_keeps_its_group() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("  re-keyed, function changed: MUT204 1\n"),
+        flat(&stderr).contains("re-keyed, function changed: MUT204 1\n"),
         "{stderr}"
     );
     assert!(
-        stderr.contains("  re-keyed, target changed: MUT204 1\n"),
+        flat(&stderr).contains("re-keyed, target changed: MUT204 1\n"),
         "{stderr}"
     );
     assert!(
@@ -205,7 +212,15 @@ def fresh(x: Store):
         "pkg/io.py",
         "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
     );
-    let (code, stdout, stderr) = upgrade(&p, &[]);
+    // Colored as `heki check` colors its summary: the count line in bold, the codes in red.
+    let (code, stdout, colored) = upgrade(&p, &["--color", "always"]);
+    for styled in [
+        "\x1b[1mUpgraded Ratchet baseline base.toml from heki 0.0.1",
+        ":  \x1b[1m\x1b[31mMUT204\x1b[0m  1",
+    ] {
+        assert!(colored.contains(styled), "{styled:?} in\n{colored}");
+    }
+    let stderr = common::uncolored(&colored);
     assert_eq!(code, 0, "{stdout}{stderr}");
     for line in [
         format!("Upgraded Ratchet baseline base.toml from heki 0.0.1 to {RUNNING} (5 entries)."),
@@ -216,7 +231,10 @@ def fresh(x: Store):
         "  removed, matched no report: MUT204 1".to_owned(),
         format!("The recorded reports are in group `heki-{RUNNING}`"),
     ] {
-        assert!(stderr.contains(&line), "{line:?} in\n{stderr}");
+        assert!(
+            flat(&stderr).contains(line.trim_start()),
+            "{line:?} in\n{stderr}"
+        );
     }
     let group = format!(", group = \"heki-{RUNNING}\"");
     let expected = format!(
@@ -339,11 +357,11 @@ def run(x: Store):
         assert_eq!(code, 0, "{name}: {stdout}{stderr}");
         assert!(!stderr.contains("re-keyed"), "{name}:\n{stderr}");
         assert!(
-            stderr.contains(&format!("  recorded, new report: {recorded}\n")),
+            flat(&stderr).contains(&format!("recorded, new report: {recorded}\n")),
             "{name}:\n{stderr}"
         );
         assert!(
-            stderr.contains(&format!("  removed, matched no report: {removed}\n")),
+            flat(&stderr).contains(&format!("removed, matched no report: {removed}\n")),
             "{name}:\n{stderr}"
         );
     }
@@ -365,7 +383,7 @@ fn an_entry_of_the_other_code_of_a_family_passes_to_the_report_with_its_group() 
     let (code, stdout, stderr) = upgrade(&p, &[]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
-        stderr.contains("  re-keyed, code changed: MUT204 1\n"),
+        flat(&stderr).contains("re-keyed, code changed: MUT204 1\n"),
         "{stderr}"
     );
     let written = p.read("base.toml");
@@ -388,7 +406,7 @@ fn a_group_entry_passes_to_the_smaller_group_of_its_modules() {
     let (code, stdout, stderr) = upgrade(&p, &["--heuristic"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
-        stderr.contains("  re-keyed, target changed: IMP101 1\n"),
+        flat(&stderr).contains("re-keyed, target changed: IMP101 1\n"),
         "{stderr}"
     );
     let written = p.read("base.toml");
@@ -422,7 +440,7 @@ fn baselines_of_versions_1_to_6_upgrade_to_version_7() {
         let (code, stdout, stderr) = upgrade(&p, &[]);
         assert_eq!(code, 0, "{version}: {stdout}{stderr}");
         assert!(
-            stderr.contains("  re-keyed, function changed: MUT204 1\n"),
+            flat(&stderr).contains("re-keyed, function changed: MUT204 1\n"),
             "{version}:\n{stderr}"
         );
         let written = p.read("base.toml");
@@ -660,7 +678,7 @@ fn an_upgrade_is_refused_where_the_selection_leaves_out_rules_the_configuration_
         let (code, stdout, stderr) = upgrade(&p, args);
         assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
         assert!(
-            stderr.contains("removed, matched no report: EFF102 1"),
+            flat(&stderr).contains("removed, matched no report: EFF102 1"),
             "{args:?}: {stderr}"
         );
     }
@@ -722,7 +740,7 @@ fn an_import_cycle_group_entry_is_refused_where_the_selection_leaves_out_its_rul
         let (code, stdout, stderr) = upgrade(&p, args);
         assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
         assert!(
-            stderr.contains("removed, matched no report: IMP101 1"),
+            flat(&stderr).contains("removed, matched no report: IMP101 1"),
             "{stderr}"
         );
     }
@@ -750,7 +768,7 @@ fn entries_the_configuration_turns_off_or_that_name_no_rule_go_as_before() {
         let (code, stdout, stderr) = upgrade(&p, args);
         assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
         assert!(
-            stderr.contains("removed, matched no report: EFF102 1, EFF103 1, GONE101 1"),
+            flat(&stderr).contains("removed, matched no report: EFF102 1 EFF103 1 GONE101 1"),
             "{args:?}: {stderr}"
         );
     }
@@ -782,7 +800,7 @@ fn an_upgrade_is_refused_where_no_heuristic_leaves_out_the_rules_the_configurati
     let (code, stdout, stderr) = upgrade(&p, &[]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
-        stderr.contains("removed, matched no report: OPT112 1"),
+        flat(&stderr).contains("removed, matched no report: OPT112 1"),
         "{stderr}"
     );
 
@@ -791,7 +809,7 @@ fn an_upgrade_is_refused_where_no_heuristic_leaves_out_the_rules_the_configurati
     let (code, stdout, stderr) = upgrade(&p, &["--no-heuristic"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
-        stderr.contains("removed, matched no report: OPT112 1"),
+        flat(&stderr).contains("removed, matched no report: OPT112 1"),
         "{stderr}"
     );
 }

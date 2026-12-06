@@ -263,28 +263,50 @@ fn alternatives(
     }
 }
 
-/// The text form of `report`.
-pub fn render_imports_text(report: &ImportsReport) -> String {
+/// The text form of `report`, in `styles`: per module a header, then its imports and what it
+/// loads, the titles in bold.
+pub fn render_imports_text(
+    report: &ImportsReport,
+    styles: &heki_diagnostics::Stylesheet,
+) -> String {
+    let s = styles;
     let mut out = String::new();
     for (i, m) in report.modules.iter().enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        let _ = writeln!(out, "{} ({}, {} code)", m.module, m.path, m.kind.as_str());
+        let _ = writeln!(
+            out,
+            "{} {}",
+            s.heading(&m.module),
+            s.dim(format_args!("({}, {} code)", m.path, m.kind.as_str()))
+        );
         match &m.imports {
-            None => out.push_str(
-                "  imports: unknown (a typing stub, whose imports never run, or a file heki could not read)\n",
-            ),
-            Some(sites) if sites.is_empty() => out.push_str("  imports: none\n"),
+            None => {
+                let _ = writeln!(
+                    out,
+                    "  {} unknown (a typing stub, whose imports never run, or a file heki could not read)",
+                    s.heading("imports:")
+                );
+            }
+            Some(sites) if sites.is_empty() => {
+                let _ = writeln!(out, "  {} none", s.heading("imports:"));
+            }
             Some(sites) => {
-                out.push_str("  imports:\n");
-                for s in sites {
-                    let _ = writeln!(out, "    {}", site_text(s));
+                let _ = writeln!(out, "  {}", s.heading("imports:"));
+                for site in sites {
+                    let _ = writeln!(out, "    {}", site_text(s, site));
                 }
             }
         }
         match &m.loads {
-            None => out.push_str("  loads while it loads: unknown (past the walks' budget)\n"),
+            None => {
+                let _ = writeln!(
+                    out,
+                    "  {} unknown (past the walks' budget)",
+                    s.heading("loads while it loads:")
+                );
+            }
             Some(loads) => {
                 let list = |names: &[String]| {
                     if names.is_empty() {
@@ -293,7 +315,7 @@ pub fn render_imports_text(report: &ImportsReport) -> String {
                         names.join(", ")
                     }
                 };
-                out.push_str("  loads while it loads, at least:\n");
+                let _ = writeln!(out, "  {}", s.heading("loads while it loads, at least:"));
                 let _ = writeln!(out, "    project modules: {}", list(&loads.project));
                 let _ = writeln!(out, "    other modules: {}", list(&loads.external));
             }
@@ -302,7 +324,7 @@ pub fn render_imports_text(report: &ImportsReport) -> String {
     out
 }
 
-fn site_text(s: &SiteReport) -> String {
+fn site_text(styles: &heki_diagnostics::Stylesheet, s: &SiteReport) -> String {
     let what = match (&s.target, &s.missing) {
         (Some(target), _) => format!("{target} ({})", s.group.unwrap_or_default()),
         (None, Some(missing)) if missing.is_empty() => {
@@ -334,10 +356,9 @@ fn site_text(s: &SiteReport) -> String {
         notes.push("unconditional".to_owned());
     }
     let mut text = format!(
-        "{}:{}  {form}: {what}  [{}]",
-        s.line,
-        s.column,
-        notes.join(", ")
+        "{}  {form}: {what}  {}",
+        styles.number(format_args!("{}:{}", s.line, s.column)),
+        styles.dim(format_args!("[{}]", notes.join(", ")))
     );
     if !s.may_load.is_empty() {
         let _ = write!(text, "\n      may load: {}", s.may_load.join(", "));
