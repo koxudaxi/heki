@@ -3378,3 +3378,51 @@ def rebound():
     let flows = data_flows(&files, &patches, "pkg.m", "rebound");
     assert_eq!(flows, ["load pkg.m.Schema.default: return"], "{flows:#?}");
 }
+
+/// An exception class of the project derives from its bases and their MROs in the class rows;
+/// a library class has the MRO of its class row; a class placed nowhere is taken by
+/// `except BaseException` only.
+#[test]
+fn exception_classes_are_placed_through_the_project_and_the_class_rows() {
+    use crate::exc_classes::ExcClasses;
+    use crate::handlers::Takes;
+    let index = project(&[(
+        "errors.py",
+        "import json\nfrom outside import Missing\n\nclass Bad(ValueError):\n    pass\n\n\
+         class Worse(Bad, json.JSONDecodeError):\n    pass\n\nclass Lost(Missing):\n    pass\n",
+    )]);
+    let decls = index.project_decls();
+    let kb = kb();
+    let classes = ExcClasses::new(&decls, kb.stubs());
+    let worse = classes.mro("errors.Worse").unwrap();
+    assert_eq!(worse[0], "errors.Worse");
+    assert_eq!(
+        worse.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        set(&[
+            "errors.Worse",
+            "errors.Bad",
+            "builtins.ValueError",
+            "builtins.Exception",
+            "builtins.BaseException",
+            "json.decoder.JSONDecodeError",
+            "builtins.object",
+        ])
+    );
+    assert_eq!(
+        classes.mro("json.JSONDecodeError").unwrap(),
+        [
+            "json.decoder.JSONDecodeError",
+            "builtins.ValueError",
+            "builtins.Exception",
+            "builtins.BaseException",
+        ]
+    );
+    assert_eq!(classes.mro("errors.Lost"), None);
+    assert_eq!(classes.mro("outside.Missing"), None);
+    let takes = |clause, raised| classes.takes(clause, raised);
+    assert_eq!(takes("builtins.ValueError", "errors.Worse"), Takes::Yes);
+    assert_eq!(takes("json.JSONDecodeError", "errors.Worse"), Takes::Yes);
+    assert_eq!(takes("builtins.OSError", "errors.Bad"), Takes::No);
+    assert_eq!(takes("builtins.Exception", "errors.Lost"), Takes::Unknown);
+    assert_eq!(takes("builtins.BaseException", "errors.Lost"), Takes::Yes);
+}

@@ -559,6 +559,30 @@ impl DataKind {
     }
 }
 
+/// An exception a catalogued call raises by design, as the library's documentation says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RaisesRow {
+    /// The class, as the typeshed class rows or one of their aliases spell it.
+    pub class: String,
+    /// What makes the call raise it.
+    pub on: RaisesOn,
+    /// The first Python version that no longer raises it from this call (`"3.13"`), when one
+    /// does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+}
+
+/// What makes a call raise an exception of a [`RaisesRow`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RaisesOn {
+    /// A value the call is given: text it parses, a number it converts, an encoding it looks up.
+    Input,
+    /// The machine the program runs on: a file that is missing, a permission it lacks.
+    Environment,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EcosystemEntry {
@@ -633,6 +657,9 @@ pub struct EcosystemEntry {
     /// (`validate_default=True`, or the model's `validate_default` setting) then holds what the
     /// validation returns, which need not be that object.
     pub keeps_hashable_defaults: bool,
+    /// The exceptions the call raises by design ([`RaisesRow`]), for the may-raise facts of the
+    /// effect summary.
+    pub raises: Vec<RaisesRow>,
     pub opaque_to_layer3: bool,
     /// Optional instance class returned by a factory function or method
     /// (e.g. `sqlite3.connect` -> `sqlite3.Connection`, `sqlite3.Connection.cursor` -> `sqlite3.Cursor`),
@@ -8341,6 +8368,45 @@ mod tests {
                 assert_eq!(split_items(t).1.named(), None, "{symbol} -> {t}");
             }
         }
+    }
+
+    /// Every class a `raises` row names is an exception class of the typeshed class rows (its
+    /// MRO ends in `BaseException`), and a version a row stops at is a Python 3 release.
+    #[test]
+    fn layer2_raises_rows_name_exception_classes() {
+        let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
+        let mut rows = 0;
+        for (symbol, e) in &kb.entries {
+            for row in &e.raises {
+                rows += 1;
+                let mro = kb.stubs().class_mro(&row.class);
+                assert_eq!(
+                    mro.and_then(|m| m.last().copied()),
+                    Some("builtins.BaseException"),
+                    "{symbol}: {}",
+                    row.class
+                );
+                let minor = row.before.as_deref().map(|v| v.strip_prefix("3."));
+                assert!(
+                    minor.is_none_or(|m| m.is_some_and(|m| m.parse::<u8>().is_ok())),
+                    "{symbol}: {:?}",
+                    row.before
+                );
+            }
+        }
+        assert!(rows > 0);
+        let e = &kb.entries["pathlib.Path.resolve"];
+        assert_eq!(
+            e.raises,
+            [RaisesRow {
+                class: "builtins.RuntimeError".to_owned(),
+                on: RaisesOn::Environment,
+                before: Some("3.13".to_owned()),
+            }]
+        );
+        let wrong = "[[entries]]\nsymbol = \"m.f\"\nraises = [{ class = \"builtins.ValueError\", on = \"user\" }]\n";
+        let err = toml::from_str::<EcosystemKbFile>(wrong).unwrap_err();
+        assert!(err.to_string().contains("unknown variant `user`"), "{err}");
     }
 
     /// A call handing back what its callable returns returns a future holding it, or is an

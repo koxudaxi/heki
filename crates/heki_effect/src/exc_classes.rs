@@ -1,0 +1,74 @@
+//! The classes of exceptions: where a class a `raise` or a catalog `raises` row names stands
+//! among the others, for the question whether an `except` clause takes it.
+//!
+//! - **MRO**: a class of the project has the bases its class statement names
+//!   ([`ProjectDecls::mro_of`]), each base from outside the project followed by its own MRO in
+//!   the typeshed class rows ([`StubLayers::class_mro`]). Any other class has the MRO its class
+//!   row lists. A class placed in neither has none: heki does not know what it derives from.
+//! - **Taken**: `except C` takes an exception of class `R` when `C` is on the MRO of `R`, as
+//!   CPython's `issubclass` decides it for classes without a `__subclasscheck__`. A class with
+//!   no MRO is taken by `except BaseException` only, and is `Unknown` for every other clause.
+
+use crate::handlers::Takes;
+use crate::resolver::ProjectDecls;
+use heki_kb::StubLayers;
+
+/// The class every exception derives from: its clause takes any exception.
+const BASE_EXCEPTION: &str = "builtins.BaseException";
+
+/// The exception classes heki can place: those of the project and those of the stubs it reads.
+#[derive(Clone, Copy)]
+pub struct ExcClasses<'a> {
+    decls: &'a ProjectDecls,
+    stubs: &'a dyn StubLayers,
+}
+
+impl<'a> ExcClasses<'a> {
+    pub fn new(decls: &'a ProjectDecls, stubs: &'a dyn StubLayers) -> Self {
+        Self { decls, stubs }
+    }
+
+    /// The classes on the MRO of the class `fqn`, the class first (the order of the others is
+    /// not the MRO's when the project's classes derive from library classes), spelled as the
+    /// class rows spell the classes from outside the project, or `None` when a class on it is
+    /// placed nowhere ([`self`]).
+    pub fn mro(&self, fqn: &str) -> Option<Vec<String>> {
+        if !self.decls.is_project_class(fqn) {
+            let own = self.stubs.class_mro(fqn)?;
+            let head = self.stubs.canonical(fqn);
+            return Some(
+                std::iter::once(head)
+                    .chain(own)
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+        let mut out: Vec<String> = Vec::new();
+        for class in self.decls.mro_of(fqn) {
+            let outside = if self.decls.is_project_class(&class) || class == "builtins.object" {
+                vec![class]
+            } else {
+                self.mro(&class)?
+            };
+            for c in outside {
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether `except clause` takes an exception of class `raised`, both by fqn.
+    pub fn takes(&self, clause: &str, raised: &str) -> Takes {
+        if clause == BASE_EXCEPTION {
+            return Takes::Yes;
+        }
+        let clause = self.stubs.canonical(clause);
+        match self.mro(raised) {
+            Some(mro) if mro.iter().any(|c| c == clause) => Takes::Yes,
+            Some(_) => Takes::No,
+            None => Takes::Unknown,
+        }
+    }
+}

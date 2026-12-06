@@ -358,6 +358,18 @@ pub trait StubLayers {
         self.layer(name).0.get(Tag::Alias, name).unwrap_or(name)
     }
 
+    /// The classes after the library class `class` along its MRO, as its class row lists them
+    /// (type arguments dropped), or `None` when the rows hold no class of that name.
+    fn class_mro(&self, class: &str) -> Option<Vec<&str>> {
+        let class = self.canonical(class);
+        let bases = self.layer(class).0.get(Tag::Base, class)?;
+        Some(
+            (bases.split('\t'))
+                .map(|base| base.split_once('[').map_or(base, |(head, _)| head))
+                .collect(),
+        )
+    }
+
     /// The library class whose members an instance of `class` has: `class` itself, or the
     /// library class it is a state of when the layers know one (a catalog class:
     /// `zipfile.ZipFile(path)`, a `zipfile.ZipFile` opened on a path).
