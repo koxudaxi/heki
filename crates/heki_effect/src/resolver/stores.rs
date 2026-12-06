@@ -6470,7 +6470,7 @@ pub(crate) fn slot_stores(
     project: &ProjectDecls,
     kb: &EffectiveEcosystemKb,
 ) -> Vec<crate::slots::SlotStore> {
-    use crate::slots::{SlotPart, SlotValue};
+    use crate::slots::{SlotAdds, SlotPart, SlotValue};
     use crate::types::{Container, Elem};
     let cx = TypeCtx::new(input, project, kb);
     let fns = storing_functions(input, &cx);
@@ -6507,6 +6507,7 @@ pub(crate) fn slot_stores(
             continue;
         }
         let types = cx.infer_types(s.f);
+        let budget = Budget::of_function("slot stores", s.f);
         let classifier = Classifier::new(&cx, decls, s, &types, &declared, &unfixed);
         let own_class =
             (s.selfs.as_ref()).map(|(class, _)| format!("{}.{class}", input.module_name));
@@ -6553,21 +6554,21 @@ pub(crate) fn slot_stores(
                 .iter())
             .filter_map(|o| Container::of_class(&o.class))
             .next();
-            let mut added: Vec<(SlotPart, SlotValue)> = Vec::new();
-            match s.changes.as_ref() {
-                Answer::Known(changes) => {
-                    let mut seen: FxHashSet<VarId> = FxHashSet::default();
-                    let mut next = vec![load.dst];
-                    while let Some(v) = next.pop() {
-                        if !seen.insert(v) {
-                            continue;
-                        }
-                        next.extend(changes.aliased_by.get(&v).into_iter().flatten());
+            // What the changes of the load's value and of every value aliasing it add.
+            let mut open = SlotAdds::default();
+            open.add(SlotPart::Items, SlotValue::Open);
+            open.add(SlotPart::Values, SlotValue::Open);
+            let added = s.changes.as_ref().and_then(|changes| {
+                Closure::new().ask(
+                    &budget,
+                    load.dst,
+                    |v| {
+                        let mut adds = SlotAdds::default();
                         for inst in changes.by_receiver.get(&v).into_iter().flatten() {
                             let at = line(inst.span.start);
                             let Some((_, change)) = Change::of(&inst.kind) else {
-                                added.push((SlotPart::Items, SlotValue::Open));
-                                added.push((SlotPart::Values, SlotValue::Open));
+                                adds.add(SlotPart::Items, SlotValue::Open);
+                                adds.add(SlotPart::Values, SlotValue::Open);
                                 continue;
                             };
                             let kinds = match kind {
@@ -6579,8 +6580,9 @@ pub(crate) fn slot_stores(
                                     continue;
                                 };
                                 if k != Container::Map {
-                                    added
-                                        .extend(value_of(&first, at).map(|v| (SlotPart::Items, v)));
+                                    if let Some(v) = value_of(&first, at) {
+                                        adds.add(SlotPart::Items, v);
+                                    }
                                     continue;
                                 }
                                 let Some(value) = value_of(&second, at) else {
@@ -6591,20 +6593,21 @@ pub(crate) fn slot_stores(
                                     ..
                                 } = &inst.kind
                                 {
-                                    added.push((SlotPart::Key(key.clone()), value.clone()));
+                                    adds.add(SlotPart::Key(key.clone()), value.clone());
                                 }
-                                added.push((SlotPart::Values, value));
+                                adds.add(SlotPart::Values, value);
                             }
                         }
-                    }
-                }
-                Answer::Open => {
-                    added.push((SlotPart::Items, SlotValue::Open));
-                    added.push((SlotPart::Values, SlotValue::Open));
-                }
-            }
+                        adds
+                    },
+                    |v, out| out.extend(changes.aliased_by.get(&v).into_iter().flatten()),
+                )
+            });
+            // Past the budget, or when heki cannot list the changes, they add what heki cannot
+            // type.
+            let added = added.open_means(Rc::new(open));
             for holder in &holders {
-                for (part, value) in &added {
+                for (part, value) in &added.0 {
                     add(holder, attr, part.clone(), value.clone());
                 }
             }

@@ -67,6 +67,36 @@ impl SlotValue {
     }
 }
 
+/// What the changes of one value add to each part of its container, joined over the values
+/// that alias it (a [`heki_ir::walk::Closure`] fact).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SlotAdds(pub(crate) BTreeMap<SlotPart, SlotValue>);
+
+impl SlotAdds {
+    pub(crate) fn add(&mut self, part: SlotPart, value: SlotValue) {
+        match self.0.get_mut(&part) {
+            Some(joined) => joined.join(&value),
+            None => {
+                self.0.insert(part, value);
+            }
+        }
+    }
+}
+
+impl heki_ir::walk::Join for SlotAdds {
+    fn join(&mut self, other: &Self) -> bool {
+        let before = self.clone();
+        for (part, value) in &other.0 {
+            self.add(part.clone(), value.clone());
+        }
+        *self != before
+    }
+
+    fn weight(&self) -> usize {
+        self.0.len().max(1)
+    }
+}
+
 /// One entry of [`crate::OptInTables::slot_stores`]: what the file's changes add to `part` of
 /// the attribute `attr` of the instances of `class` (fqn, canonical).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
