@@ -217,9 +217,6 @@ pub(super) fn placed_functions<'a, 'r, K: Copy + 'r>(
     wanted: impl Fn(&K) -> bool,
 ) -> Vec<(&'a FuncKey, &'a Path, &'a EffectSummary, Vec<K>)> {
     let allowances: Vec<(K, &Allowance)> = allowances.filter(|(k, _)| wanted(k)).collect();
-    if allowances.is_empty() {
-        return Vec::new();
-    }
     place_functions_with(cx, |key| {
         let placed: Vec<K> = (allowances.iter())
             .filter(|(_, a)| a.names_place(key))
