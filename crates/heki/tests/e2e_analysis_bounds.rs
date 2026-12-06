@@ -40,7 +40,7 @@ mod common;
 use common::lsp::{Lsp, codes, uri};
 use common::{Project, SIZE_DEPENDENT_OPT_RULES, wait_or_hang};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
@@ -434,6 +434,37 @@ fn declared_results_of_a_long_chain_take_linear_steps() {
         p.write("m.py", &chain_of_declared_results(links));
         p
     });
+}
+
+/// `n` call-graph components that call none of each other: two functions calling each other,
+/// one of which always blocks, a helper calling into them, and a handler on the event loop
+/// calling the helper.
+fn independent_components(n: usize) -> String {
+    let mut source = String::from("import time\n");
+    for k in 0..n {
+        source += &format!(
+            "\n\ndef ping_{k}(depth: int) -> None:\n    if depth:\n        pong_{k}(depth - 1)\n    time.sleep(0.1)\n\n\ndef pong_{k}(depth: int) -> None:\n    if depth:\n        ping_{k}(depth - 1)\n\n\ndef helper_{k}() -> None:\n    ping_{k}(3)\n\n\nasync def handler_{k}() -> None:\n    helper_{k}()\n"
+        );
+    }
+    source
+}
+
+/// Propagation solves the components of one level of the call graph together and each of them
+/// once: the steps grow with the components, and every handler is reported through its own
+/// helper and cycle, however many components share a level.
+#[test]
+fn many_independent_call_graph_components_take_linear_steps() {
+    let n = 400;
+    let found = check_linear(n, |n| {
+        let p = Project::new(&format!("bounds_components_{n}"));
+        p.write("m.py", &independent_components(n));
+        p
+    });
+    let handlers: BTreeSet<String> = (found.iter())
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| d["qualname"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(handlers.len(), n, "{found:#?}");
 }
 
 /// A class whose `__init__` binds an attribute to a client, then `links` attributes in turn each

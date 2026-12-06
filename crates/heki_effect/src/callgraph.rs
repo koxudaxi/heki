@@ -24,6 +24,7 @@ use crate::{
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Join, Sparse, fixpoint};
 use heki_kb::ExecEffectKind;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::ControlFlow;
@@ -195,53 +196,129 @@ pub(crate) fn propagate_with_budget(
         vec![Membership::Off; nodes.len()]
     };
 
-    for scc in tarjan_scc(nodes.len(), &succ) {
-        let members: FxHashSet<usize> = scc.iter().copied().collect();
-        let mut queue: VecDeque<usize> = scc.iter().copied().collect();
-        let mut queued: FxHashSet<usize> = members.clone();
-        let budget = max_iterations_per_member * scc.len();
-        let mut steps = 0;
-        let mut converged = true;
-        while let Some(i) = queue.pop_front() {
-            queued.remove(&i);
-            steps += 1;
-            if steps > budget {
-                converged = false;
-                break;
+    let sccs = tarjan_scc(nodes.len(), &succ);
+    for level in scc_levels(&sccs, &succ) {
+        // A component of one function that does not call itself takes one step of the worklist:
+        // its new facts are read off the index as the levels below left it. A step reads the
+        // facts of its own component and of the functions its call sites call only, which are
+        // all below this level, so the components of one level never read each other's facts
+        // and every lone one is solved at once, then stored.
+        let (alone, cycles): (Vec<usize>, Vec<usize>) = level.into_iter().partition(|&c| {
+            matches!(sccs[c][..], [i] if max_iterations_per_member > 0 && succ[i].binary_search(&i).is_err())
+        });
+        // A slice of them at a time, keeping only the facts that changed: the new facts of a
+        // level of thousands of functions are never all held beside those in the index.
+        for slice in alone.chunks(SOLVED_AT_ONCE) {
+            let shared: &ProjectIndex = index;
+            let solved: Vec<Solved> = slice
+                .par_iter()
+                .filter_map(|&c| {
+                    let i = sccs[c][0];
+                    let in_scc = |k: &FuncKey| pos.get(k) == Some(&i);
+                    let new = recompute(shared, &out, &nodes[i], &in_scc, &on_cycle[i]);
+                    let resolver = Resolver {
+                        index: shared,
+                        in_scc: &in_scc,
+                    };
+                    let fresh = resolver.resolve_fresh_return(&nodes[i]);
+                    let fresh = (shared.fresh_return(&nodes[i]) != fresh.as_ref()).then_some(fresh);
+                    let new = (shared.summary(&nodes[i]) != Some(&new)).then_some(new);
+                    (new.is_some() || fresh.is_some()).then_some((i, new, fresh))
+                })
+                .collect();
+            for (i, new, fresh) in solved {
+                if let Some(fresh) = fresh {
+                    store_fresh_return(index, &nodes[i], fresh);
+                }
+                if let Some(new) = new {
+                    store(index, &nodes[i], new);
+                }
             }
-            let in_scc = |k: &FuncKey| pos.get(k).is_some_and(|j| members.contains(j));
-            let new = recompute(index, &out, &nodes[i], &in_scc, &on_cycle[i]);
-            let fresh = Resolver {
-                index,
-                in_scc: &in_scc,
+        }
+        for c in cycles {
+            let scc = &sccs[c];
+            let members: FxHashSet<usize> = scc.iter().copied().collect();
+            let mut queue: VecDeque<usize> = scc.iter().copied().collect();
+            let mut queued: FxHashSet<usize> = members.clone();
+            let budget = max_iterations_per_member * scc.len();
+            let mut steps = 0;
+            let mut converged = true;
+            while let Some(i) = queue.pop_front() {
+                queued.remove(&i);
+                steps += 1;
+                if steps > budget {
+                    converged = false;
+                    break;
+                }
+                let in_scc = |k: &FuncKey| pos.get(k).is_some_and(|j| members.contains(j));
+                let new = recompute(index, &out, &nodes[i], &in_scc, &on_cycle[i]);
+                let fresh = Resolver {
+                    index,
+                    in_scc: &in_scc,
+                }
+                .resolve_fresh_return(&nodes[i]);
+                let fresh_changed = index.fresh_return(&nodes[i]) != fresh.as_ref();
+                if fresh_changed {
+                    store_fresh_return(index, &nodes[i], fresh);
+                }
+                let summary_changed = index.summary(&nodes[i]) != Some(&new);
+                if summary_changed {
+                    store(index, &nodes[i], new);
+                }
+                if summary_changed || fresh_changed {
+                    for &p in &preds[i] {
+                        if members.contains(&p) && queued.insert(p) {
+                            queue.push_back(p);
+                        }
+                    }
+                }
             }
-            .resolve_fresh_return(&nodes[i]);
-            let fresh_changed = index.fresh_return(&nodes[i]) != fresh.as_ref();
-            if fresh_changed {
-                store_fresh_return(index, &nodes[i], fresh);
-            }
-            let summary_changed = index.summary(&nodes[i]) != Some(&new);
-            if summary_changed {
-                store(index, &nodes[i], new);
-            }
-            if summary_changed || fresh_changed {
-                for &p in &preds[i] {
-                    if members.contains(&p) && queued.insert(p) {
-                        queue.push_back(p);
+            if !converged {
+                for &i in scc {
+                    if let Some(mut s) = index.summary(&nodes[i]).cloned() {
+                        // Past the pass limit nothing the cycle reads is established.
+                        s.lose_cycle_facts(index.opt_in.raises);
+                        store(index, &nodes[i], s);
                     }
                 }
             }
         }
-        if !converged {
-            for &i in &scc {
-                if let Some(mut s) = index.summary(&nodes[i]).cloned() {
-                    // Past the pass limit nothing the cycle reads is established.
-                    s.lose_cycle_facts(index.opt_in.raises);
-                    store(index, &nodes[i], s);
-                }
-            }
+    }
+}
+
+/// How many lone components of a level [`propagate_with_budget`] solves before it stores their
+/// facts: enough for every thread, and few enough that the facts it holds stay small.
+const SOLVED_AT_ONCE: usize = 256;
+
+/// A lone component solved: its function, and its new summary and fresh return where they
+/// changed.
+type Solved = (usize, Option<EffectSummary>, Option<Option<FreshReturn>>);
+
+/// The components `sccs` (in [`tarjan_scc`] order, callees first) of the graph `succ` by level,
+/// each level in that order: a component calling no other is on level 0, any other one level
+/// above the highest component it calls. A level calls only the levels below it.
+fn scc_levels(sccs: &[Vec<usize>], succ: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut component = vec![0; succ.len()];
+    for (c, scc) in sccs.iter().enumerate() {
+        for &i in scc {
+            component[i] = c;
         }
     }
+    let mut level_of = vec![0; sccs.len()];
+    let mut levels: Vec<Vec<usize>> = Vec::new();
+    for (c, scc) in sccs.iter().enumerate() {
+        let callees = scc.iter().flat_map(|&i| &succ[i]).map(|&j| component[j]);
+        let level = (callees.filter(|&d| d != c))
+            .map(|d| level_of[d] + 1)
+            .max()
+            .unwrap_or(0);
+        level_of[c] = level;
+        if levels.len() <= level {
+            levels.resize_with(level + 1, Vec::new);
+        }
+        levels[level].push(c);
+    }
+    levels
 }
 
 /// Whether a context-manager generator with the local `facts` holds a task scope across its
