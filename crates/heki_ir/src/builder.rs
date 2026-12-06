@@ -4402,11 +4402,15 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 let Some(Expr::Name(n)) = p.default.as_deref() else {
                     return None;
                 };
-                let name = n.id.as_str();
+                let spelling = n.id.as_str();
                 // A module body reads its own variables as locals; elsewhere the name must not
                 // be a variable of this scope or of an enclosing function.
-                let global = self.is_module_body || self.resolves_to_global(name);
-                (global && self.module.module_globals.contains(name)).then(|| (i, name.to_owned()))
+                let global = self.is_module_body || self.resolves_to_global(spelling);
+                // A class body reads a private name mangled with its class (`__seen` is
+                // `_C__seen`), the global it names.
+                let name = self.scope_name(spelling);
+                (global && self.module.module_globals.contains(name.as_ref()))
+                    .then(|| (i, name.into_owned()))
             })
             .collect()
     }

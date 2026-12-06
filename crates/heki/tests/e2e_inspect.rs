@@ -1009,6 +1009,27 @@ def outer(name: str) -> None:
         seen.add(name)
 
     inner()
+
+
+__seen: set[str] = set()
+_Mangled__seen: set[str] = set()
+_Only__kept: set[str] = set()
+
+
+class Mangled:
+    def add(self, name, seen=__seen):
+        seen.add(name)
+
+    def run(self, name):
+        self.add(name)
+
+
+class Only:
+    def add(self, name, kept=__kept):
+        kept.add(name)
+
+    def run(self, name):
+        self.add(name)
 "#;
 
 const DEFAULT_GLOBAL_USER: &str = r#"from pkg.m import via_default
@@ -1065,6 +1086,9 @@ fn a_default_naming_a_module_global_is_handed_where_the_call_leaves_it() {
     for symbol in ["pkg.m.Plain.run", "pkg.m.outer"] {
         assert_eq!(changed(symbol).0, ["_other"], "{symbol}");
     }
+    // A class body's default naming a private name names the global mangled with the class.
+    assert_eq!(changed("pkg.m.Mangled.run").0, ["_Mangled__seen"]);
+    assert_eq!(changed("pkg.m.Only.run").0, ["_Only__kept"]);
     // From another module, the global is named with its module.
     assert_eq!(changed("pkg.user.caller_other").0, ["pkg.m._reported"]);
     // A caller passing its own object hands no global.
