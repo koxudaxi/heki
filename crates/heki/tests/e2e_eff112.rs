@@ -2171,3 +2171,75 @@ fn heki_rule_explains_it() {
     assert!(stdout.contains("Writes in order"));
     assert!(stdout.contains("experimental"));
 }
+
+/// The paths a listing names below `/proc` only through a call keeping its first argument and
+/// with no absolute part joined to it; a filter's result assigned to a local is still only
+/// tested.
+const LISTED_PATHS: &str = r#"import os
+from pathlib import Path
+
+
+def parent_of_proc() -> None:
+    print(os.listdir(os.path.dirname("/proc")))
+
+
+def cwd_of(pid: str) -> None:
+    print(os.listdir(os.readlink(os.path.join("/proc", pid, "cwd"))))
+
+
+def joined_absolute() -> None:
+    print(os.listdir(os.path.join("/proc", "/etc")))
+
+
+def divided_absolute() -> None:
+    print([p.name for p in (Path("/proc") / "/etc").iterdir()])
+
+
+def fds(pid: str) -> None:
+    print(os.listdir(os.path.join("/proc", pid, "fd")))
+
+
+def filtered(directory: Path) -> None:
+    for p in directory.iterdir():
+        keep = p.is_file()
+        if keep:
+            print(p.name)
+"#;
+
+#[test]
+fn listings_named_through_other_calls_and_filters_in_locals_are_reported() {
+    let p = Project::new("eff112_listed_paths");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/paths.py", LISTED_PATHS);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/paths.py",
+                6,
+                "parent_of_proc",
+                "parent_of_proc:6->builtins.print"
+            ),
+            d("pkg/paths.py", 10, "cwd_of", "cwd_of:10->builtins.print"),
+            d(
+                "pkg/paths.py",
+                14,
+                "joined_absolute",
+                "joined_absolute:14->builtins.print"
+            ),
+            d(
+                "pkg/paths.py",
+                18,
+                "divided_absolute",
+                "divided_absolute:18->builtins.print"
+            ),
+            d(
+                "pkg/paths.py",
+                26,
+                "filtered",
+                "filtered:26->builtins.print"
+            ),
+        ]
+    );
+}

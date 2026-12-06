@@ -7526,6 +7526,38 @@ fn an_order_returned_up_thousands_of_functions_is_decided_once_each() {
     assert_eq!(found, 1);
 }
 
+/// A loop over a directory listing printing each entry ten thousand times: the calls working
+/// on the entry are found once for the function, not once per print.
+#[test]
+fn thousands_of_prints_of_one_entry_find_the_work_calls_once() {
+    const N: usize = 10_000;
+    let name = "bounds_order_progress_lines";
+    let source = |n: usize| {
+        let mut lines = vec![SET_ORDER_HEAD.to_owned()];
+        lines.push("def listing(directory: Path) -> None:".to_owned());
+        lines.push("    for p in directory.iterdir():".to_owned());
+        lines.extend((0..n).map(|_| "        print(p.name)".to_owned()));
+        lines.join("\n") + "\n"
+    };
+    // The walk budgets do not count this loop: the time of ten times the size grows about
+    // linearly, as in the source-rows shape.
+    let timed = |n: usize| {
+        let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.check(&["--output-format", "json"]);
+        let elapsed = started.elapsed();
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found = diags.iter().filter(|d| d["rule_code"] == "EFF112").count();
+        (found, elapsed)
+    };
+    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+    assert_eq!((small_found, found), (1, 1));
+}
+
 /// A value in a set's order handed down four thousand helpers to the one that writes it: each
 /// helper's written parameter comes from its callee's summary once.
 #[test]
