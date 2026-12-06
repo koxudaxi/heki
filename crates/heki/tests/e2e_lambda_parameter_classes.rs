@@ -502,6 +502,67 @@ class Dropped:
         self.__dict__.update(state)
 
 
+class Kept:
+    with_import: bool = False
+
+    def __init__(self) -> None:
+        self.data: list[int] = []
+
+    def __getstate__(self) -> dict:
+        state = {\"models\": self.data}
+        if self.with_import:
+            del state[\"models\"]
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Early:
+    with_import: bool = False
+
+    def __init__(self) -> None:
+        self.data: list[int] = []
+
+    def __getstate__(self) -> dict:
+        state = {\"models\": self.data}
+        if self.with_import:
+            return state
+        state.pop(\"models\")
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Gone:
+    with_import: bool = False
+
+    def __init__(self) -> None:
+        self.data: list[int] = []
+
+    def __getstate__(self) -> dict:
+        state = {\"models\": self.data}
+        del state[\"models\"]
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class ByValue:
+    with_import: bool = False
+
+    def __init__(self) -> None:
+        self.models: list[int] = []
+
+    def __getstate__(self) -> dict:
+        return {k: v for k, v in self.__dict__.items() if v != \"models\"}
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
 class Restorer:
     with_import: bool = False
 
@@ -540,8 +601,9 @@ class Unlisted:
 
 /// A `__getstate__` that renames or adds keys gives a restoring class the names it lists, and a
 /// `super().__setstate__` handed a dict built in the method gives the family any name. A
-/// comprehension leaving keys out of the namespace, and a `super()` call handing the state on,
-/// give none.
+/// comprehension leaving keys out of the namespace, a deletion every `return` runs past, and a
+/// `super()` call handing the state on, give none. A deletion under a condition or past an
+/// earlier `return`, and a filter on the entry's value, leave the key in the state.
 #[test]
 fn restores_of_renamed_keys_and_built_states_give_their_names() {
     let class = |name: &str| {
@@ -558,6 +620,10 @@ fn restores_of_renamed_keys_and_built_states_give_their_names() {
         (&["Added"][..], true),
         (&["Restorer", "Handed"][..], true),
         (&["Dropped"][..], false),
+        (&["Kept"][..], true),
+        (&["Early"][..], true),
+        (&["Gone"][..], false),
+        (&["ByValue"][..], true),
         (&["Keeper", "Passed"][..], false),
         (&["Unlisted"][..], true),
     ] {

@@ -1490,6 +1490,58 @@ fn the_keys_of_returned_states_stay_within_the_budget_of_the_method() {
     );
 }
 
+/// A `__getstate__` whose loop over the instance's namespace stores each entry under
+/// `filters` branches on its key (`if k != "f1": state[k] = v`), and a `__setstate__` that
+/// restores the state. Each store reads every filter of the method.
+fn state_stored_under_filters(filters: usize) -> String {
+    let mut lines = vec![
+        "import httpx".to_owned(),
+        String::new(),
+        String::new(),
+        "class Restoring:".to_owned(),
+        "    def __init__(self) -> None:".to_owned(),
+        "        self.client = httpx.Client()".to_owned(),
+        String::new(),
+        "    def __getstate__(self):".to_owned(),
+        "        state = {}".to_owned(),
+        "        for k, v in self.__dict__.items():".to_owned(),
+    ];
+    for f in 0..filters {
+        lines.push(format!("            if k != \"f{f}\":"));
+        lines.push("                state[k] = v".to_owned());
+    }
+    lines.extend([
+        "        return state".to_owned(),
+        String::new(),
+        "    def __setstate__(self, state) -> None:".to_owned(),
+        "        self.__dict__.update(state)".to_owned(),
+        String::new(),
+        "    async def handle(self) -> None:".to_owned(),
+        "        self.client.get(\"https://example.com\")".to_owned(),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// The filters each store of a namespace entry reads are taken from the method's budget: past
+/// it the state's keys are open, so the restore may give `client` any value and EFF101 claims
+/// nothing.
+#[test]
+fn the_filters_of_stored_entries_stay_within_the_budget_of_the_method() {
+    let found = check_past_budgets(2_400, &["store targets"], |filters| {
+        let p = Project::new(&format!("bounds_state_filters_{filters}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n",
+        )
+        .write("m.py", &state_stored_under_filters(filters));
+        p
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF101"),
+        "{found:?}"
+    );
+}
+
 /// A list comprehension that stores `names` variables with assignment expressions in its
 /// element, and the function reads each one: a single block in the comprehension's scope, so the
 /// walks over its cells grow with the number of cells alone.

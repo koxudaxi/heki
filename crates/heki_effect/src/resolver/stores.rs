@@ -4404,6 +4404,7 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
     let shape = FnShape::new(f);
     // One budget for the states of every `return`: each walks the copies of its dict again.
     let budget = Budget::of_function("store targets", f);
+    let flow = std::cell::OnceCell::new();
     let builtin = |v: VarId, name: &str| matches!(types.ty(v), Some(Ty::Ref(s)) if s == name);
     // A value read from the instance, or a constant.
     let own_value = |v: VarId| match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
@@ -4430,7 +4431,8 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
         if namespace(root) {
             return StateKeys::Namespace;
         }
-        let keys = |base: DictBase| dict_keys(&shape, &budget, root, base, &own_value, &namespace);
+        let keys =
+            |base: DictBase| dict_keys(&shape, &budget, &flow, root, base, &own_value, &namespace);
         match shape.inst(root).map(|i| &i.kind) {
             // What else the copy stores keeps its values the instance's.
             Some(InstKind::MethodCall {
@@ -4499,12 +4501,14 @@ enum DictBase {
 /// copies, each store of a value `own_value` accepts under a string constant (`d["k"] = v`)
 /// adds its key, one under another key makes them unlisted, a store of an entry of the
 /// namespace (a comprehension over `ns.items()`) makes them the namespace's, leaving out what
-/// its filter does, and a deletion or `pop` by name removes a key. `None` when anything else
-/// uses the dict (a call, another store, a return of something else), or once `budget` (the
-/// method's, shared by its `return`s) is spent.
+/// its filter does, and a deletion or `pop` by name removes a key when every `return` of the
+/// dict runs past it. `None` when anything else uses the dict (a call, another store, a return
+/// of something else), or once `budget` (the method's, shared by its `return`s) is spent.
+/// `flow` is the method's [`StateFlow`], built by the first state that needs it.
 fn dict_keys(
     shape: &FnShape<'_>,
     budget: &Budget,
+    flow: &std::cell::OnceCell<StateFlow>,
     dict: VarId,
     base: DictBase,
     own_value: &dyn Fn(VarId) -> bool,
@@ -4516,7 +4520,11 @@ fn dict_keys(
         DictBase::Only(keys) => (false, keys, false),
         DictBase::Unlisted => (false, BTreeSet::new(), true),
     };
-    let (mut added, mut removed) = (BTreeSet::<Box<str>>::new(), BTreeSet::<Box<str>>::new());
+    let flow = || flow.get_or_init(|| StateFlow::of(shape));
+    let mut added = BTreeSet::<Box<str>>::new();
+    // Each key deleted, with the block of the deletion.
+    let mut deleted: Vec<(Box<str>, BlockId)> = Vec::new();
+    let mut returns: Vec<BlockId> = Vec::new();
     let mut entries_left_out: Option<BTreeSet<Box<str>>> = None;
     let mut held: Vec<VarId> = Vec::new();
     let next = |v: VarId, out: &mut Vec<VarId>| {
@@ -4540,7 +4548,10 @@ fn dict_keys(
         for u in shape.readers(v) {
             let (b, i) = match *u {
                 Use::Inst(b, i) => (b, i),
-                Use::Terminator(b) if returned(b) => continue,
+                Use::Terminator(b) if returned(b) => {
+                    returns.push(b);
+                    continue;
+                }
                 _ => return None,
             };
             match &f.blocks[b.0 as usize].insts[i as usize].kind {
@@ -4562,7 +4573,12 @@ fn dict_keys(
                         continue;
                     }
                     let item = namespace_entry(shape, *index, *value, namespace)?;
-                    let filtered = entry_filter(shape, b, item);
+                    let flow = flow();
+                    // Each store reads every filter of the method.
+                    if !budget.take(flow.filters.len()) {
+                        return None;
+                    }
+                    let filtered = flow.left_out(b, item);
                     entries_left_out = Some(match entries_left_out {
                         Some(keys) => keys.intersection(&filtered).cloned().collect(),
                         None => filtered,
@@ -4572,21 +4588,24 @@ fn dict_keys(
                     obj,
                     key_const: Some(k),
                     ..
-                } if *obj == v => {
-                    removed.insert(Box::from(k.as_str()));
-                }
+                } if *obj == v => deleted.push((Box::from(k.as_str()), b)),
                 InstKind::MethodCall {
                     recv, method, args, ..
                 } if *recv == v && method == "pop" => {
                     let k = args
                         .first()
                         .and_then(|a| shape.str_const(shape.copy_root(*a)))?;
-                    removed.insert(Box::from(k));
+                    deleted.push((Box::from(k), b));
                 }
                 _ => return None,
             }
         }
     }
+    let removed = if deleted.is_empty() {
+        BTreeSet::new()
+    } else {
+        flow().deleted_on_return(deleted, returns)
+    };
     // A key stored beside the namespace's keys may be one the namespace lacks, and a key both
     // removed and stored may be there: heki does not order the two.
     let beside_namespace = copies_namespace || entries_left_out.is_some();
@@ -4637,66 +4656,123 @@ fn namespace_entry(
     None
 }
 
-/// The keys a filter leaves out of the store in block `store` of an entry of `item`: each
-/// branch on the entry's key against string constants (`k != "a"`, `k not in ("a", "b")`)
-/// through whose `then` edge every path to the store runs.
-fn entry_filter(shape: &FnShape<'_>, store: BlockId, item: VarId) -> BTreeSet<Box<str>> {
-    let f = shape.f;
-    let mut out = BTreeSet::new();
-    let of_item = |v: VarId| {
-        matches!(shape.inst(shape.copy_root(v)).map(|i| &i.kind),
-            Some(InstKind::SubscriptLoad { obj, .. }) if shape.copy_root(*obj) == item)
-    };
-    let consts = |v: VarId| -> Option<Vec<&str>> {
-        let root = shape.copy_root(v);
-        if let Some(k) = shape.str_const(root) {
-            return Some(vec![k]);
-        }
-        match shape.inst(root).map(|i| &i.kind) {
-            Some(InstKind::AllocBuiltin {
-                kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
-                elems,
-                ..
-            }) => elems
-                .iter()
-                .map(|e| shape.str_const(shape.copy_root(*e)))
-                .collect(),
+/// What the deletions and the filters of a `__getstate__` are read against ([`dict_keys`]),
+/// built once for the method: its dominator tree, and its branches on the key of an entry of an
+/// iteration against string constants (`k != "a"`, `k not in ("a", "b")`) that keep the entry
+/// on their `then` edge, each with the item of the iteration, the `then` block and the keys
+/// the branch leaves out, when that edge is the only way into the block.
+struct StateFlow {
+    dom: heki_ir::DominatorTree,
+    filters: Vec<(VarId, BlockId, Vec<Box<str>>)>,
+}
+
+impl StateFlow {
+    fn of(shape: &FnShape<'_>) -> Self {
+        let f = shape.f;
+        let dom = heki_ir::DominatorTree::of(shape);
+        // The item whose key `v` is (part 0 of the item).
+        let key_of = |v: VarId| match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
+            Some(InstKind::SubscriptLoad { obj, index, .. })
+                if matches!(
+                    shape.inst(*index).map(|i| &i.kind),
+                    Some(InstKind::Const {
+                        literal: heki_ir::ConstLiteral::Int(0),
+                        ..
+                    })
+                ) =>
+            {
+                Some(shape.copy_root(*obj))
+            }
             _ => None,
-        }
-    };
-    for block in &f.blocks {
-        let Terminator::Branch {
-            cond,
-            then_bb,
-            else_bb,
-        } = block.terminator
-        else {
-            continue;
         };
-        let Some(InstKind::Compare { op, lhs, rhs, .. }) =
-            shape.inst(shape.copy_root(cond)).map(|i| &i.kind)
-        else {
-            continue;
+        let consts = |v: VarId| -> Option<Vec<Box<str>>> {
+            let root = shape.copy_root(v);
+            if let Some(k) = shape.str_const(root) {
+                return Some(vec![Box::from(k)]);
+            }
+            match shape.inst(root).map(|i| &i.kind) {
+                Some(InstKind::AllocBuiltin {
+                    kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
+                    elems,
+                    ..
+                }) => elems
+                    .iter()
+                    .map(|e| shape.str_const(shape.copy_root(*e)).map(Box::from))
+                    .collect(),
+                _ => None,
+            }
         };
-        // A filter keeping the entry on its `then` edge: `==` and `in` keep only the keys they
-        // list, which leaves out none heki lists.
-        if !matches!(
-            op,
-            heki_ir::CompareOpKind::NotEq | heki_ir::CompareOpKind::NotIn
-        ) {
-            continue;
+        let mut filters = Vec::new();
+        for block in &f.blocks {
+            let Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } = block.terminator
+            else {
+                continue;
+            };
+            let Some(InstKind::Compare { op, lhs, rhs, .. }) =
+                shape.inst(shape.copy_root(cond)).map(|i| &i.kind)
+            else {
+                continue;
+            };
+            // A filter keeping the entry on its `then` edge: `==` and `in` keep only the keys
+            // they list, which leaves out none heki lists.
+            if !matches!(
+                op,
+                heki_ir::CompareOpKind::NotEq | heki_ir::CompareOpKind::NotIn
+            ) {
+                continue;
+            }
+            // Every path into the `then` block runs through the edge when each other edge into
+            // it comes from a block it dominates (a loop's back edge): the block dominates
+            // exactly what the edge does.
+            let only_way_in = then_bb != else_bb
+                && then_bb != f.blocks[0].id
+                && shape
+                    .preds(then_bb)
+                    .iter()
+                    .all(|p| *p == block.id || dom.dominates(then_bb, *p));
+            if let Some(item) = key_of(*lhs).filter(|_| only_way_in)
+                && let Some(keys) = consts(*rhs)
+            {
+                filters.push((item, then_bb, keys));
+            }
         }
-        let kept = then_bb;
-        let Some(keys) = consts(*rhs).filter(|_| of_item(*lhs) && then_bb != else_bb) else {
-            continue;
-        };
-        let from = block.id;
-        let past = heki_ir::DominatorTree::over(shape, |a, b| !(a == from && b == kept));
-        if past.number(store).is_none() {
-            out.extend(keys.into_iter().map(Box::from));
-        }
+        Self { dom, filters }
     }
-    out
+
+    /// The keys the filters leave out of the store in block `store` of an entry of `item`: those
+    /// of each filter through whose `then` edge every path to the store runs.
+    fn left_out(&self, store: BlockId, item: VarId) -> BTreeSet<Box<str>> {
+        self.filters
+            .iter()
+            .filter(|(of, kept, _)| *of == item && self.dom.dominates(*kept, store))
+            .flat_map(|(_, _, keys)| keys.iter().cloned())
+            .collect()
+    }
+
+    /// The keys of `deleted` (each with the block of its deletion) whose deletion every path to
+    /// one of the `returns` of the dict runs through: a deletion under a condition, or one an
+    /// earlier `return` skips, may leave its key in the state.
+    fn deleted_on_return(
+        &self,
+        deleted: Vec<(Box<str>, BlockId)>,
+        returns: Vec<BlockId>,
+    ) -> BTreeSet<Box<str>> {
+        // The deletions that dominate the nearest common dominator of the returns dominate
+        // each return. A return the entry does not reach never runs.
+        let exit = returns
+            .into_iter()
+            .filter(|r| self.dom.number(*r).is_some())
+            .reduce(|a, b| self.dom.common(a, b));
+        deleted
+            .into_iter()
+            .filter(|(_, at)| exit.is_some_and(|e| self.dom.dominates(*at, e)))
+            .map(|(k, _)| k)
+            .collect()
+    }
 }
 
 /// What the `__setstate__` method `f` gives its instance ([`RestoreStores`]) by name, read
