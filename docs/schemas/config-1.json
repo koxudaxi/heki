@@ -5662,6 +5662,21 @@
           ],
           "type": "string"
         },
+        "exceptions": {
+          "additionalProperties": false,
+          "description": "`[lint.exceptions]`: where an exception the rules about escaping exceptions follow\n(`EFF121`) ends.",
+          "properties": {
+            "entries": {
+              "default": [],
+              "description": "Functions that count as entry points besides the `[project.scripts]` and\n`[project.gui-scripts]` the project declares and its `if __name__ == \"__main__\":` blocks,\nwritten as an entry point names its object: `\"pkg.api:generate\"`, `\"pkg.cli:App.run\"`.\nAn exception that ends one of them ends the program, or reaches its caller as the error\nof the call (a library's public function). Defaults to none.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
         "extend-select": {
           "default": [],
           "items": {
