@@ -4747,6 +4747,8 @@ impl<'a> Extractor<'a> {
             return Some(class);
         }
         match self.val(v)? {
+            // A class object a library attribute holds (`pool.BROKEN`, `type[BrokenThreadPool]`).
+            Val::Class(class) => (!resolver::of_any_class(class)).then(|| class.clone()),
             Val::Ref(symbol) => {
                 (matches!(self.cx.project.symbol(symbol), resolver::Symbol::External)
                     && (self.cx)
