@@ -14946,3 +14946,83 @@ fn a_long_chain_of_data_value_calls_is_resolved_in_linear_steps() {
         .collect();
     assert_eq!(merged, [8 + links as u64], "{found:?}");
 }
+
+/// A class whose `__init__` stores `n` attributes and whose class method makes an instance with
+/// `cls.__new__(cls)`, hands it through `n` copies and stores the `n` attributes: the forward
+/// walk of the construction site follows each copy once. Beside it, sites whose object reaches
+/// a branch, a phi, a call and another object, and stores through `self` in other methods,
+/// through a receiver of the class, under names heki cannot read, and through an untyped
+/// receiver (`stores::record_construction_facts`).
+fn construction_sites(n: usize) -> Project {
+    let mut lines = vec![
+        "class Box:".to_owned(),
+        "    def __init__(self):".to_owned(),
+    ];
+    lines.extend((0..n).map(|i| format!("        self.a{i} = {i}")));
+    lines.extend(
+        [
+            "        for name in (\"p\", \"q\"):",
+            "            setattr(self, name, 0)",
+            "",
+            "    def later(self, other: \"Box\", name: str) -> None:",
+            "        self.b = 1",
+            "        other.c = 1",
+            "        setattr(self, name, 1)",
+            "",
+            "    def __setstate__(self, state):",
+            "        self.d = state",
+            "",
+            "    @classmethod",
+            "    def make(cls):",
+            "        box = cls.__new__(cls)",
+            "        copy0 = box",
+        ]
+        .map(str::to_owned),
+    );
+    lines.extend((1..n).map(|i| format!("        copy{i} = copy{}", i - 1)));
+    lines.extend((0..n).map(|i| format!("        copy{}.a{i} = {i}", n - 1)));
+    lines.extend(
+        [
+            &format!("        return copy{}", n - 1) as &str,
+            "",
+            "    @classmethod",
+            "    def branched(cls):",
+            "        box = cls.__new__(cls)",
+            "        if box:",
+            "            return None",
+            "        return box",
+            "",
+            "    @classmethod",
+            "    def joined(cls, flag):",
+            "        box = cls.__new__(cls)",
+            "        if flag:",
+            "            box = None",
+            "        return box",
+            "",
+            "    @classmethod",
+            "    def handed(cls):",
+            "        box = cls.__new__(cls)",
+            "        box.me = box",
+            "        print(box)",
+            "        return box",
+            "",
+            "",
+            "def untyped(obj):",
+            "    obj.e = 1",
+            "",
+            "",
+            "def plain():",
+            "    return object.__new__(Box)",
+        ]
+        .map(str::to_owned),
+    );
+    let p = Project::new(&format!("bounds_construction_sites_{n}"));
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    p.write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+#[test]
+fn construction_sites_walk_in_linear_steps() {
+    check_linear(800, construction_sites);
+}

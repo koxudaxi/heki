@@ -1481,6 +1481,47 @@ impl StateKeys {
     }
 }
 
+/// What a module's code does with the instances of classes outside their `__init__`: the
+/// objects it makes without running `__init__` and the attributes it stores, read by one pass
+/// over its functions through the one recognition of attribute stores
+/// (`stores::record_construction_facts`). `MUT121` reads them with the restore facts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConstructionFacts {
+    /// The calls `cls.__new__(cls)`, `C.__new__(C)` and `object.__new__(C)` outside a
+    /// `__new__`, in source order.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub sites: Box<[ConstructionSite]>,
+    /// By class qualname, the attributes its `__init__` or `__post_init__` stores through
+    /// `self` (`*` for a name heki cannot read).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub init: BTreeMap<String, BTreeSet<String>>,
+    /// The attributes the module's code stores otherwise, by the canonical fqn of the class of
+    /// the receiver (`*` for a receiver of no class heki knows): through `self` in a method other
+    /// than `__init__`, `__post_init__` and `__setstate__` (whose stores the restore facts hold),
+    /// or through another receiver. `*` as an attribute: a store under a name heki cannot read.
+    /// A store into the object of a construction site is the site's own ([`ConstructionSite`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub later: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// A call making an instance of a project class without its `__init__`, and what the function
+/// stores into the object before it hands it on ([`ConstructionFacts::sites`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConstructionSite {
+    /// The qualname of the function making it.
+    pub function: Box<str>,
+    /// The canonical fqn of the class.
+    pub class: Box<str>,
+    /// The `__new__` call.
+    pub span: heki_ast::Span,
+    /// The attributes the function stores into the object, by name, sorted.
+    pub stores: Box<[Box<str>]>,
+    /// The object reaches more than attribute stores into it and `return`s: a call, another
+    /// object, a branch, a raise (or the walk passed its budget). Code there may store any
+    /// attribute.
+    pub escapes: bool,
+}
+
 /// What a class's own `__setstate__` gives its instance, read off the method once
 /// (`stores::restore_stores`). The definitions under one name join: every list and flag holds
 /// what any of them may do. A store under a name heki cannot read of anything but the state is
@@ -2165,6 +2206,10 @@ pub struct ModuleDecls {
     /// ([`ProjectDecls::restores_hold`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub calls_setstate: bool,
+    /// Where the module's code makes instances without their `__init__` and stores their
+    /// attributes ([`ConstructionFacts`], `stores::record_construction_facts`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub construction: Option<Box<ConstructionFacts>>,
     /// The names a star import of the module binds when the module fixes them: its `__all__`,
     /// bound once to a tuple or an unchanged list of string literals (`stores::exported_names`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2579,6 +2624,7 @@ impl ModuleDecls {
     /// the module's text has only the functions' own calls and no annotated stores.
     pub fn structural(&self) -> Self {
         let mut out = self.clone();
+        out.construction = None;
         for class in out.classes.values_mut() {
             class.attr_types.clear();
             class.attr_stores = Box::default();
@@ -15547,6 +15593,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     field_values: None,
     store_fallbacks: None,
     calls_setstate: false,
+    construction: None,
     exports: None,
     star_imports: None,
     late_stars: None,
