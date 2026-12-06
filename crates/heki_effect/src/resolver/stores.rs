@@ -6539,14 +6539,16 @@ pub(crate) fn slot_stores(
             if holders.is_empty() {
                 continue;
             }
-            // The container kind the load gives, when the inference knows one.
-            let kind = (types
-                .ty(load.dst)
-                .map(Ty::members)
-                .unwrap_or_default()
-                .iter())
-            .filter_map(|o| Container::of_class(&o.class))
-            .next();
+            // The container kinds the load may give (every kind of a union), or every kind when
+            // the inference knows none.
+            let all = [Container::Sequence, Container::Set, Container::Map];
+            let members = types.ty(load.dst).map(Ty::members).unwrap_or_default();
+            let mut kinds: Vec<Container> = (all.into_iter())
+                .filter(|&k| (members.iter()).any(|o| Container::of_class(&o.class) == Some(k)))
+                .collect();
+            if kinds.is_empty() {
+                kinds = all.to_vec();
+            }
             // What the changes of the load's value and of every value aliasing it add.
             let mut open = SlotAdds::default();
             open.add(SlotPart::Items, SlotValue::Open);
@@ -6562,11 +6564,7 @@ pub(crate) fn slot_stores(
                             .filter_map(|inst| Some((inst, Change::of(&inst.kind)?.1)));
                         for (inst, change) in known {
                             let at = line(inst.span.start);
-                            let kinds = match kind {
-                                Some(k) => vec![k],
-                                None => vec![Container::Sequence, Container::Set, Container::Map],
-                            };
-                            for k in kinds {
+                            for &k in &kinds {
                                 let Some((first, second)) = k.added(&change, &*types) else {
                                     continue;
                                 };

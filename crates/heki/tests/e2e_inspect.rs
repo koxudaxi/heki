@@ -4483,6 +4483,42 @@ class Holder:
     );
 }
 
+/// An attribute whose type is a union of container kinds: a store valid for each kind adds to
+/// the part of each.
+#[test]
+fn slots_of_a_union_of_container_kinds_take_every_kind() {
+    let p = Project::new("inspect_slot_union");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/holder.py",
+        r#"from typing import Any
+
+
+class A:
+    pass
+
+
+class Holder:
+    def __init__(self, data: dict[int, Any] | list[Any]) -> None:
+        self.data = data
+
+    def put(self) -> None:
+        self.data[0] = A()
+"#,
+    );
+    let v = report(&p, "pkg.holder.Holder.__init__");
+    let slots: Vec<String> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| format!("{} {} {}", s["attr"], s["part"], s["classes"]))
+        .collect();
+    let a = r#"[{"class":"pkg.holder.A","sites":["pkg/holder.py:13"]}]"#;
+    assert_eq!(
+        slots,
+        [
+            format!(r#""data" "items" {a}"#),
+            format!(r#""data" "values" {a}"#)
+        ]
+    );
+}
+
 /// Past 16 literal keys, a slot keeps the values of its further keys only as its values.
 #[test]
 fn slots_keep_at_most_sixteen_literal_keys() {
