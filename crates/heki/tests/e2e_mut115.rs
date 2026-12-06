@@ -1315,6 +1315,55 @@ def displays() -> None:
 "#;
 
 #[test]
+fn mut115_reads_init_copies_of_class_methods_and_merges_with_readable_keys_only() {
+    let p = Project::new("mut115_init_and_merge_limits");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/forms.py",
+        r#"class Table:
+    def __init__(self, rows: list[list[int]]) -> None:
+        self.rows = list(rows)
+
+    def grow(self) -> None:
+        self.rows[0].append(1)
+
+    def grow_and_drop(self) -> None:
+        self.rows[0].append(1)
+        del self.rows
+
+
+def make_class() -> type:
+    def __init__(self, rows):
+        self.rows = list(rows)
+
+    def grow(self):
+        self.rows[0].append(1)
+
+    return type("Made", (), {"__init__": __init__, "grow": grow})
+
+
+def merged(opts: dict[str, list[int]], extra: dict[str, list[int]]) -> None:
+    out = opts | {**extra}
+    out["a"].append(1)
+
+
+def merged_known(opts: dict[str, list[int]]) -> None:
+    out = opts | {"b": []}
+    out["a"].append(1)
+"#,
+    );
+    let diags = diagnostics(&p);
+    // `grow_and_drop` also deletes `self.rows`, and a method that stores or deletes the
+    // attribute is not taken to read the copy `__init__` stored there. An `__init__` outside a
+    // class body stores on no class MUT115 knows. A display with `**extra` has keys it cannot
+    // read, so that merge is no copy it follows.
+    assert_eq!(
+        claims(&diags, "pkg/forms.py"),
+        vec![(6, false), (30, false)],
+        "{diags:#?}"
+    );
+}
+
+#[test]
 fn mut115_leaves_comprehensions_and_merges_holding_their_own_objects_alone() {
     let p = Project::new("mut115_not_copies");
     p.write("pkg/__init__.py", "")
