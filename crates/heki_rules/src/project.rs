@@ -789,19 +789,8 @@ fn discovered_files(
 /// hold (by project-relative path), in the order of a walk sorted by name: at most `limit` of
 /// them, among the first `max_entries` entries of the walk. Returns them with whether the walk
 /// saw every entry: an entry it cannot read leaves them a lower bound.
-pub fn files_left_out(
-    root: &Path,
-    exclude: &ExcludeSet,
-    analyzed: &dyn Fn(&str) -> bool,
-    limit: usize,
-    max_entries: usize,
-) -> (Vec<PathBuf>, bool) {
-    let (found, complete) = files_left_out_rel(root, exclude, analyzed, limit, max_entries);
-    (found.into_iter().map(|(path, _)| path).collect(), complete)
-}
-
-/// [`files_left_out`], each file with its project-relative path.
-fn files_left_out_rel(
+/// Each comes with its project-relative path.
+fn files_left_out(
     root: &Path,
     exclude: &ExcludeSet,
     analyzed: &dyn Fn(&str) -> bool,
@@ -874,7 +863,7 @@ fn paths_left_out_rel<T, C>(
         .collect();
     let exclude = exclude_set(&env.cfg)?;
     let analyzed = |rel: &str| analyzed.contains(rel);
-    Ok(files_left_out_rel(
+    Ok(files_left_out(
         &env.root,
         &exclude,
         &analyzed,
