@@ -523,7 +523,7 @@ const HELD_WRITE: &str = "from typing import Any, cast\n\nfrom pkg.held.model im
 
 // `MUT120`: a read-only view (a protocol of properties without a setter) in one module, helpers
 // that do not see its type in a second, and a function holding the view in a third.
-const RO_VIEW: &str = "from typing import Protocol\n\n\nclass FieldView(Protocol):\n    @property\n    def required(self) -> bool: ...\n\n    @property\n    def extras(self) -> dict[str, object]: ...\n";
+const RO_VIEW: &str = "from collections.abc import Mapping\nfrom typing import Protocol\n\n\nclass FieldView(Protocol):\n    @property\n    def required(self) -> bool: ...\n\n    @property\n    def extras(self) -> Mapping[str, object]: ...\n";
 const RO_VIEW_HELPERS: &str = "def flip(field):\n    return field.required\n\n\ndef tag(field):\n    field.extras[\"k\"] = 1\n";
 const RO_VIEW_DECIDE: &str = "from pkg.roview.helpers import flip, tag\nfrom pkg.roview.model import FieldView\n\n\ndef decide(field: FieldView) -> None:\n    flip(field)\n    tag(field)\n";
 
@@ -6369,7 +6369,10 @@ fn steps_mut108() -> Vec<Step> {
 /// rebinding a property of a read-only view the caller hands it, then moves the write to a
 /// function of its own and back while its summary stays the same (the chain ends at the first
 /// function whose body rebinds the property, `heki_rules::ChainFacts`), and the view in a third
-/// module gains a setter, which makes it no read-only view.
+/// module gains a setter, which makes it no read-only view. With the helper only reading the
+/// property, the view's `Mapping` property that a second helper changes in place is annotated
+/// `dict` and back: a property annotated with a mutable container hands out one meant to be
+/// changed.
 fn steps_mut120() -> Vec<Step> {
     let rebinding = |flip: &str| {
         format!(
@@ -6417,6 +6420,19 @@ fn steps_mut120() -> Vec<Step> {
         Step::new(
             "the helper only reads the view again",
             vec![save("pkg/roview/helpers.py", RO_VIEW_HELPERS)],
+        )
+        .present(&[("pkg/roview/decide.py", "MUT120")]),
+        Step::new(
+            "the view annotates the property the second helper changes with `dict`",
+            vec![Action::Save(
+                "pkg/roview/model.py",
+                RO_VIEW.replace("Mapping[str, object]", "dict[str, object]"),
+            )],
+        )
+        .absent(&[("pkg/roview/decide.py", "MUT120")]),
+        Step::new(
+            "the property is annotated `Mapping` again",
+            vec![save("pkg/roview/model.py", RO_VIEW)],
         )
         .present(&[("pkg/roview/decide.py", "MUT120")]),
     ]

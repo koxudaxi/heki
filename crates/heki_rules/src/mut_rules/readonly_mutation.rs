@@ -194,14 +194,15 @@ impl Rule<'_, '_> {
         }
     }
 
-    /// `(class, attr)` is a read-only attribute holding a container, of a kind a selected rule
-    /// reports, and `kind` an in-place change.
+    /// `(class, attr)` is a read-only attribute holding a container whose contents are
+    /// read-only too ([`ReadOnlyAttr::guards_contents`]), of a kind a selected rule reports, and
+    /// `kind` an in-place change.
     fn protected(&self, class: &str, attr: &str, kind: WriteKind) -> Option<ReadOnlyAttr> {
         IN_PLACE
             .contains(&kind)
             .then(|| self.readonly(class, attr))
             .flatten()
-            .filter(|ro| ro.holds_container)
+            .filter(ReadOnlyAttr::guards_contents)
     }
 
     /// `(class, attr)` is read-only, of a kind a selected rule reports: a field or declaration
@@ -475,7 +476,10 @@ impl Rule<'_, '_> {
         obj: u64,
         out: &mut Vec<Diagnostic>,
     ) {
-        let Some(ro) = self.readonly(class, attr).filter(|ro| ro.holds_container) else {
+        let Some(ro) = self
+            .readonly(class, attr)
+            .filter(ReadOnlyAttr::guards_contents)
+        else {
             return;
         };
         let recorded = call.callee.typed_field_writes.iter().any(|t| {

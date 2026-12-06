@@ -627,6 +627,20 @@ pub(crate) enum NeedAtCall {
 /// [`NeedAtCall`] of the callee's test `g` at the call at `site` binding `bc`: decided by a
 /// constant, or by the class the caller types the argument with ([`instance_outcome`]).
 pub(crate) fn need_at_call(g: &InputGuard, site: &CallSite, bc: &BoundCallee) -> NeedAtCall {
+    need_at_call_typed(g, site, bc, None)
+}
+
+/// [`need_at_call`], where `annotated` gives, for a caller parameter passed as itself, the MRO
+/// of the class its annotation names (R2: the argument is an instance of it or of a subclass),
+/// and an `isinstance` test of a container ABC is decided by the family of the argument's class
+/// too ([`family_outcome`]). Without `annotated`, a test of a parameter passed as itself is the
+/// caller's callers' to decide.
+pub(crate) fn need_at_call_typed(
+    g: &InputGuard,
+    site: &CallSite,
+    bc: &BoundCallee,
+    annotated: Option<&dyn Fn(u8) -> Option<Vec<String>>>,
+) -> NeedAtCall {
     let arg = bc.params.get(usize::from(g.subject.param));
     let Some(b) = arg.and_then(|a| a.binding.as_ref()) else {
         return NeedAtCall::Open;
@@ -634,12 +648,37 @@ pub(crate) fn need_at_call(g: &InputGuard, site: &CallSite, bc: &BoundCallee) ->
     let of_param = matches!(b.input, Some(GuardSubject { attr: None, .. }));
     let outcome = (b.fact.as_deref())
         .and_then(|f| fact_outcome(f, &g.test, of_param))
-        .or_else(|| arg.and_then(|a| instance_outcome(a, &g.test)));
+        .or_else(|| arg.and_then(|a| instance_outcome(a, &g.test)))
+        .or_else(|| {
+            annotated
+                .zip(arg)
+                .and_then(|(by, a)| typed_outcome(g, b, a, by))
+        });
     match test_at_call(g, outcome, b.input.as_ref(), b.input_changed, &site.guards) {
         TestAtCall::Fails => NeedAtCall::Fails,
         TestAtCall::Caller(t) => NeedAtCall::Caller(t),
         TestAtCall::Holds | TestAtCall::Open => NeedAtCall::Open,
     }
+}
+
+/// The outcome of the callee's test `g` on the argument `a` bound as `b`, by the family of the
+/// class it is an instance of ([`family_outcome`]): the class the caller's annotation names for
+/// a caller parameter passed as itself (`annotated`), else the class the caller types the
+/// argument with.
+fn typed_outcome(
+    g: &InputGuard,
+    b: &ArgBinding,
+    a: &ArgOrigin,
+    annotated: &dyn Fn(u8) -> Option<Vec<String>>,
+) -> Option<bool> {
+    let line = match (&b.input, a.class.as_deref()) {
+        (Some(GuardSubject { param, attr: None }), _) if g.subject.attr.is_none() => {
+            annotated(*param)?
+        }
+        (_, Some(line)) => line.mro.clone(),
+        _ => return None,
+    };
+    family_outcome(&line, &g.test)
 }
 
 /// The outcome of the `isinstance` test `test` on an argument of the class the caller types it
@@ -653,6 +692,30 @@ fn instance_outcome(arg: &ArgOrigin, test: &GuardTest) -> Option<bool> {
         return Some(true);
     }
     (arg.exact && t.nominal).then_some(false)
+}
+
+/// The outcome of the `isinstance` test `test` on an instance of the first class of `mro` or of
+/// a subclass: true when a tested class is on `mro`, or is a class of a container family
+/// (`list`, `dict`, `set`, their `typing` aliases and ABCs) at a level that admits a class of
+/// `mro` (`isinstance(x, Mapping)` for a `dict`: CPython registers `dict` with `Mapping`, and a
+/// subclass keeps it). Nothing else is decided: a subclass may derive from more classes.
+pub(crate) fn family_outcome(mro: &[String], test: &GuardTest) -> Option<bool> {
+    let GuardTest::IsInstance(t) = test else {
+        return None;
+    };
+    let members: Vec<_> = mro
+        .iter()
+        .filter_map(|c| crate::ContainerFamily::of(c))
+        .collect();
+    let holds = t.classes.iter().any(|c| {
+        mro.contains(c)
+            || crate::ContainerFamily::level_of(c).is_some_and(|(kind, level)| {
+                members
+                    .iter()
+                    .any(|m| m.kind == kind && level.admits(m.role))
+            })
+    });
+    holds.then_some(true)
 }
 
 /// What a callee's effect becomes in the caller at one call site.

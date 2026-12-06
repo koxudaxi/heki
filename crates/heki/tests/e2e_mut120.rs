@@ -1,11 +1,11 @@
 //! `MUT120` (`readonly-view-mutation`) end to end: a value held through a read-only view (a
 //! protocol or class of properties without a setter) handed to a helper that rebinds or deletes
-//! a property, one and two calls deep, and the container a property returns changed in place,
-//! directly, through an alias, and through a helper, also on the elements of a `Sequence` of
-//! views another view returns; every exclusion (a setter, a plain attribute, a method, a cached
-//! property, a helper whose parameter is the view, a `Sequence` / `Mapping` / `AbstractSet`
-//! property changed directly, copies, undeclared attributes, the implementing class), the split
-//! from `MUT108`, the opt-in selection, suppressions, and `heki rule`. The incremental language
+//! a property, one and two calls deep, and the container a `Sequence` / `Mapping` /
+//! `AbstractSet` property returns changed in place through a helper; every exclusion (a setter, a
+//! plain attribute, a method, a cached property, a helper whose parameter is the view, a
+//! `Sequence` / `Mapping` / `AbstractSet` property changed directly, a property annotated with a
+//! mutable container type changed in any way, copies, undeclared attributes, the implementing
+//! class), the split from `MUT108`, the opt-in selection, suppressions, and `heki rule`. The incremental language
 //! server's steps are in `lsp_oracle.rs` (`mut120`).
 
 mod common;
@@ -329,16 +329,13 @@ fn mut120_helper_writes_and_returned_containers() {
                 "writes_through_the_view",
                 "FieldView.required"
             ),
-            d("MUT120", 34, "changes_a_viewed_dict", "FieldView.extras"),
+            // A property annotated `dict` / `list` hands out a container meant to be changed:
+            // `changes_a_viewed_dict`, `alias`, `slot_helper`, `inherited`, `generic`, and
+            // `abstract_base` change one, directly or through a helper.
             d("MUT120", 38, "deletes", "FieldView.required"),
             d("MUT120", 42, "sets_by_name", "FieldView.required"),
             d("MUT120", 46, "two_deep", "FieldView.required"),
             d("MUT120", 50, "any_helper", "FieldView.required"),
-            d("MUT120", 55, "alias", "FieldView.extras"),
-            d("MUT120", 59, "slot_helper", "FieldView.extras"),
-            d("MUT120", 63, "inherited", "FieldView.extras"),
-            d("MUT120", 67, "generic", "BoxView.items"),
-            d("MUT120", 71, "abstract_base", "TagsView.tags"),
             // Through a helper, a property annotated `Mapping` counts.
             d("MUT120", 75, "read_only_type_to_helper", "FieldView.kwargs"),
         ]
@@ -366,15 +363,8 @@ fn mut120_helper_writes_and_returned_containers() {
         ]
     );
     assert_eq!(
-        at(&diags, 34)["message"],
-        "`changes_a_viewed_dict` changes `FieldView.extras`, a property of a read-only view, in place"
-    );
-    assert!(
-        at(&diags, 59)["message"]
-            .as_str()
-            .unwrap()
-            .ends_with("in place via `pkg.helpers.set_extra`"),
-        "{diags:#?}"
+        at(&diags, 75)["message"],
+        "`read_only_type_to_helper` changes `FieldView.kwargs`, a property of a read-only view, in place via `pkg.use.set_kwargs`"
     );
 }
 
@@ -383,13 +373,14 @@ fn mut120_and_mut108_report_their_own_kinds() {
     let p = Project::new("mut120_split");
     p.write("pkg/__init__.py", "").write(
         "pkg/m.py",
-        r#"from dataclasses import dataclass, field
+        r#"from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Protocol
 
 
 class View(Protocol):
     @property
-    def tags(self) -> list[str]: ...
+    def tags(self) -> Sequence[str]: ...
 
 
 @dataclass(frozen=True)
@@ -397,8 +388,12 @@ class Frozen:
     labels: list[str] = field(default_factory=list)
 
 
+def grow(items):
+    items.append("a")
+
+
 def f(v: View, c: Frozen) -> None:
-    v.tags.append("a")
+    grow(v.tags)
     c.labels.append("a")
 "#,
     );
@@ -406,17 +401,17 @@ def f(v: View, c: Frozen) -> None:
     assert_eq!(
         found(&diagnostics(&p, &both)),
         vec![
-            d("MUT120", 16, "f", "View.tags"),
-            d("MUT108", 17, "f", "Frozen.labels")
+            d("MUT120", 21, "f", "View.tags"),
+            d("MUT108", 22, "f", "Frozen.labels")
         ]
     );
     assert_eq!(
         found(&diagnostics(&p, &["--select", "MUT108"])),
-        vec![d("MUT108", 17, "f", "Frozen.labels")]
+        vec![d("MUT108", 22, "f", "Frozen.labels")]
     );
     assert_eq!(
         found(&diagnostics(&p, &["--select", "MUT120"])),
-        vec![d("MUT120", 16, "f", "View.tags")]
+        vec![d("MUT120", 21, "f", "View.tags")]
     );
 }
 
@@ -425,13 +420,13 @@ fn mut120_is_opt_in_and_honors_suppressions() {
     let p = Project::new("mut120_opt_in");
     p.write("pkg/__init__.py", "").write(
         "pkg/v.py",
-        "from typing import Protocol\n\n\nclass View(Protocol):\n    @property\n    def tags(self) -> list[str]: ...\n\n\ndef f(v: View) -> None:\n    v.tags.append(\"a\")\n    v.tags.append(\"b\")  # heki: ignore[MUT120]\n    v.tags.append(\"c\")  # noqa: MUT120\n    v.tags.append(\"d\")  # heki: ignore[readonly-view-mutation]\n",
+        "from collections.abc import Sequence\nfrom typing import Protocol\n\n\nclass View(Protocol):\n    @property\n    def tags(self) -> Sequence[str]: ...\n\n\ndef grow(items):\n    items.append(\"a\")\n\n\ndef f(v: View) -> None:\n    grow(v.tags)\n    grow(v.tags)  # heki: ignore[MUT120]\n    grow(v.tags)  # noqa: MUT120\n    grow(v.tags)  # heki: ignore[readonly-view-mutation]\n",
     );
     // Neither the default rules, `ALL`, nor the `MUT` prefix enable it; its code or slug does.
     assert!(diagnostics(&p, &[]).is_empty());
     assert!(diagnostics(&p, &["--select", "MUT"]).is_empty());
     assert!(diagnostics(&p, &["--select", "ALL"]).is_empty());
-    let expected = vec![d("MUT120", 10, "f", "View.tags")];
+    let expected = vec![d("MUT120", 15, "f", "View.tags")];
     assert_eq!(
         found(&diagnostics(&p, &["--extend-select", "MUT120"])),
         expected
@@ -509,5 +504,81 @@ fn mut120_reads_set_abc_properties_as_read_only() {
     assert_eq!(
         diags[0]["message"],
         "`handed_to_a_helper` changes `TagsView.tags`, a property of a read-only view, in place via `pkg.views.tag`"
+    );
+}
+
+/// A property annotated with a mutable container type (`dict`, `list`, their `typing` aliases, a
+/// mutable ABC) hands out a container meant to be changed: changed directly, through an alias,
+/// or through a helper, it is no report. A read-only property changed through a helper that does
+/// not see its type, and a property rebound through such a helper, still are.
+const MUTABLE_VIEW: &str = r#"from collections.abc import Mapping, MutableMapping, Sequence
+from typing import Any, Dict, List, Protocol
+
+
+class View(Protocol):
+    @property
+    def merged(self) -> dict[int, list[str]]: ...
+
+    @property
+    def tags(self) -> List[str]: ...
+
+    @property
+    def extra(self) -> Dict[str, int]: ...
+
+    @property
+    def table(self) -> MutableMapping[str, int]: ...
+
+    @property
+    def names(self) -> Sequence[str]: ...
+
+    @property
+    def opts(self) -> Mapping[str, int]: ...
+
+    @property
+    def flag(self) -> bool: ...
+
+
+def _grow(items: Any) -> None:
+    items.append("x")
+
+
+def _fill(items: Any) -> None:
+    items["k"] = 1
+
+
+def _reset(view: Any) -> None:
+    view.extra.clear()
+
+
+def _flip(view: Any) -> None:
+    view.flag = True
+
+
+def use(view: View, key: int) -> None:
+    view.merged.setdefault(key, []).append("x")
+    view.tags.append("x")
+    tags = view.tags
+    tags.append("y")
+    _fill(view.extra)
+    _reset(view)
+    view.table["k"] = 1
+    _grow(view.names)
+    _fill(view.opts)
+    _flip(view)
+"#;
+
+#[test]
+fn mut120_leaves_out_properties_annotated_with_mutable_containers() {
+    let p = Project::new("mut120_mutable_view");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/views.py", MUTABLE_VIEW);
+    let diags = diagnostics(&p, &["--select", "MUT120"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d("MUT120", 52, "use", "View.names"),
+            d("MUT120", 53, "use", "View.opts"),
+            d("MUT120", 54, "use", "View.flag"),
+        ]
     );
 }
