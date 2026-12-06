@@ -15,8 +15,8 @@
 //! a Layer 1 file (or a Layer 1 field written into a Layer 2 file) fails to load.
 
 use heki_env::{
-    ContextTokenSetting, CopySanitizerSetting, Docs, EcosystemOverride, Explain, Problem,
-    PythonVersion, Setting,
+    ContextTokenSetting, CopySanitizerSetting, DataValueSetting, Docs, EcosystemOverride, Explain,
+    Problem, PythonVersion, Setting,
 };
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,8 @@ pub enum KbError {
         "invalid context-token reset `{0}` in user ecosystem override (a method name or a dotted function path)"
     )]
     InvalidTokenReset(String),
+    #[error("invalid data-value `{0}` in user ecosystem override (`\"json\"` or `false`)")]
+    InvalidDataValue(String),
 }
 
 impl Explain for KbError {
@@ -127,6 +129,11 @@ impl Explain for KbError {
                     value: Some(reset.clone()),
                     ..Setting::default()
                 }),
+            // `true` is no string the value lookup can find: the report points at the key.
+            Self::InvalidDataValue(value) => problem.one_of(value, &["json"]).setting(Setting {
+                value: (value != "true").then(|| value.clone()),
+                ..entry("data-value", value)
+            }),
             Self::AttributeTypeWithCallKeys(symbol) => problem
                 .help("describe reading the attribute and calling what it gives in two entries: one with `attribute-type`, one with the call's keys for the class it names")
                 .setting(entry("symbol", symbol)),
@@ -535,6 +542,23 @@ impl<'de> Deserialize<'de> for ContextToken {
     }
 }
 
+/// The kind of data value a loader builds (`EcosystemEntry::data_value`). A JSON value is
+/// `None`, a `bool`, an `int`, a `float`, a `str`, a `list` of JSON values, or a `dict` from `str`
+/// to JSON values: `true` and `1` stay apart in the data and merge in Python (`True == 1`, one
+/// hash). YAML and TOML loaders build the same kinds (TOML adds dates and times).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DataKind {
+    Json,
+}
+
+impl DataKind {
+    /// The kind `name` spells (`"json"`), as the catalog and `data-value` write it.
+    pub fn from_name(name: &str) -> Option<Self> {
+        (name == "json").then_some(Self::Json)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EcosystemEntry {
@@ -668,6 +692,12 @@ pub struct EcosystemEntry {
     /// it returns is handed to its reset (`contextvars.ContextVar.set`, `opentelemetry.context.attach`).
     /// A generator suspended at a `yield` in between leaves it set for the code iterating it.
     pub context_token: Option<ContextToken>,
+    /// The call returns a data value of this kind, or reading the attribute `symbol` gives one
+    /// (`json.loads`, `yaml.safe_load`, `tomllib.load`, a project's declared schema field).
+    pub data_value: Option<DataKind>,
+    /// The call's result keeps a data value's kinds apart: a key or comparator function that
+    /// tells `true` from `1` (a project's `key(v)` returning `(type(v).__name__, v)`).
+    pub data_key: bool,
     /// The library API a method of a catalog class is, as reports name it: the class of what a
     /// call returns in one case (`sqlite3.connect(":memory:")`) has the methods of a library
     /// class (`sqlite3.Connection.execute`).
@@ -1426,6 +1456,9 @@ pub struct EcosystemPatch {
     pub wraps_generator: Option<ArgSlot>,
     /// `Some(None)`: the call sets no context variable.
     pub context_token: Option<Option<ContextToken>>,
+    /// `Some(None)`: the symbol gives no data value.
+    pub data_value: Option<Option<DataKind>>,
+    pub data_key: Option<bool>,
     /// The `[[attributes]]` row of `symbol` ([`AttributeType`]); a patch setting it sets
     /// nothing else.
     pub attribute_type: Option<String>,
@@ -1472,6 +1505,12 @@ impl EcosystemPatch {
         if let Some(v) = &self.context_token {
             entry.context_token.clone_from(v);
         }
+        if let Some(v) = self.data_value {
+            entry.data_value = v;
+        }
+        if let Some(v) = self.data_key {
+            entry.data_key = v;
+        }
     }
 }
 
@@ -1509,6 +1548,16 @@ impl TryFrom<&EcosystemOverride> for EcosystemPatch {
                     .ok_or_else(|| KbError::InvalidTokenReset(r.reset.clone()))?,
             ))),
         };
+        let data_value = match &value.data_value {
+            None => None,
+            Some(DataValueSetting::Flag(false)) => Some(None),
+            Some(DataValueSetting::Flag(true)) => {
+                return Err(KbError::InvalidDataValue("true".to_owned()));
+            }
+            Some(DataValueSetting::Kind(name)) => Some(Some(
+                DataKind::from_name(name).ok_or_else(|| KbError::InvalidDataValue(name.clone()))?,
+            )),
+        };
         let patch = Self {
             symbol: value.symbol.clone(),
             effects,
@@ -1536,11 +1585,16 @@ impl TryFrom<&EcosystemOverride> for EcosystemPatch {
                 param: w.param.clone(),
             }),
             context_token,
+            data_value,
+            data_key: value.data_key,
             attribute_type: value.attribute_type.clone(),
         };
+        // `data-value` also describes reading an attribute, so it may stand beside
+        // `attribute-type`.
         let sets_call_keys = Self {
             symbol: String::new(),
             attribute_type: None,
+            data_value: None,
             ..patch.clone()
         } != Self::default();
         if patch.attribute_type.is_some() && sets_call_keys {
@@ -2160,7 +2214,11 @@ impl EffectiveEcosystemKb {
         for patch in overrides {
             if let Some(class) = &patch.attribute_type {
                 attributes.insert(patch.symbol.clone(), class.clone());
-                continue;
+                // `data-value` is the one entry key that may stand beside it (what reading the
+                // attribute gives).
+                if patch.data_value.is_none() {
+                    continue;
+                }
             }
             let package = top_level_package(&patch.symbol);
             let entry = raw
@@ -3751,6 +3809,7 @@ mod tests {
             data_libraries(),
             locks_and_transactions(),
             context_tokens(),
+            data_loaders(),
             pandas_url_readers(),
             synchronous_waits(),
             lazy_iterators(),
@@ -3939,6 +3998,27 @@ mod tests {
                 reset("structlog.contextvars.reset_contextvars"),
             ),
         ]
+    }
+
+    /// The loaders whose result is a JSON value: the JSON, YAML and TOML parsers.
+    fn data_loaders() -> Vec<(Vec<String>, EcosystemEntry)> {
+        vec![(
+            s(&[
+                "json.load",
+                "json.loads",
+                "tomllib.load",
+                "tomllib.loads",
+                "yaml.safe_load",
+                "yaml.load",
+                "yaml.full_load",
+                "yaml.unsafe_load",
+                "orjson.loads",
+            ]),
+            EcosystemEntry {
+                data_value: Some(DataKind::Json),
+                ..entry(&[])
+            },
+        )]
     }
 
     /// The calls that turn a generator function they are handed into a context manager.
@@ -8519,6 +8599,25 @@ mod tests {
         }
     }
 
+    /// `data_value` is a kind name and `data_key` a flag; another kind fails to load.
+    #[test]
+    fn layer2_data_value_reads_a_kind() {
+        let read = |key: &str, value: &str| {
+            let text = format!("[[entries]]\nsymbol = \"m.f\"\n{key} = {value}\n");
+            parse_ecosystem_file("test.toml", &text).map(|f| f.entries[0].clone())
+        };
+        assert_eq!(
+            read("data_value", "\"json\"").unwrap().data_value,
+            Some(DataKind::Json)
+        );
+        assert!(read("data_key", "true").unwrap().data_key);
+        for bad in ["\"yaml\"", "true", "1"] {
+            assert!(read("data_value", bad).is_err(), "{bad}");
+        }
+        assert_eq!(DataKind::from_name("json"), Some(DataKind::Json));
+        assert_eq!(DataKind::from_name("toml"), None);
+    }
+
     #[test]
     fn builtin_files_have_no_duplicate_symbols() {
         let mut seen = BTreeSet::new();
@@ -8784,6 +8883,25 @@ mod tests {
                 context_token: Some(None),
                 ..patch("opentelemetry.context.attach")
             },
+            // A project attribute and key function of data values, and a loader taken off them.
+            EcosystemPatch {
+                data_value: Some(Some(DataKind::Json)),
+                ..patch("mypkg.kinds.Schema.default")
+            },
+            EcosystemPatch {
+                data_key: Some(true),
+                ..patch("mypkg.kinds.key")
+            },
+            EcosystemPatch {
+                data_value: Some(None),
+                ..patch("json.loads")
+            },
+            // A library attribute of a declared class whose value is also a data value.
+            EcosystemPatch {
+                attribute_type: Some("builtins.dict".into()),
+                data_value: Some(Some(DataKind::Json)),
+                ..patch("vendor.Event.payload")
+            },
         ];
         let kb = EffectiveEcosystemKb::load_builtin(&overrides).unwrap();
         let got = |symbol: &str| kb.lookup(symbol).cloned().unwrap();
@@ -8800,6 +8918,21 @@ mod tests {
                     .cloned()
                     .unwrap()
             }
+        );
+        assert_eq!(
+            got("mypkg.kinds.Schema.default").data_value,
+            Some(DataKind::Json)
+        );
+        assert!(got("mypkg.kinds.key").data_key);
+        assert_eq!(
+            builtin.lookup("json.loads").unwrap().data_value,
+            Some(DataKind::Json)
+        );
+        assert_eq!(got("json.loads").data_value, None);
+        assert_eq!(got("vendor.Event.payload").data_value, Some(DataKind::Json));
+        assert_eq!(
+            kb.attribute_type("vendor.Event", "payload"),
+            Some("builtins.dict")
         );
         assert!(builtin.lookup("asyncio.timeout").unwrap().task_scope);
         assert_eq!(
@@ -8908,14 +9041,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             [vec![UnpooledClientAlloc], vec![UnpooledClientAlloc]]
         );
-        assert_eq!(kb.entries.len(), builtin.entries.len() + 7);
+        assert_eq!(kb.entries.len(), builtin.entries.len() + 10);
         assert_eq!(
             kb.attribute_type("vendor.Client", "chat"),
             Some("vendor.Chat")
         );
-        assert_eq!(kb.attributes.len(), builtin.attributes.len() + 1);
+        assert_eq!(kb.attributes.len(), builtin.attributes.len() + 2);
         assert!(kb.types_attribute_named("chat") && !kb.types_attribute_named("Client"));
         assert_eq!(kb.declared("vendor.Client.chat"), None);
+        assert_eq!(kb.declared("vendor.Event.payload"), None);
         // Only what the configuration names is a declaration of project code.
         assert!(kb.declared("mypkg.db.open").is_some());
         assert!(kb.declared("time.sleep").is_some());
@@ -9180,6 +9314,8 @@ mod tests {
                 param: Some("factory".into()),
             }),
             context_token: Some(ContextTokenSetting::Flag(true)),
+            data_value: Some(DataValueSetting::Kind("json".into())),
+            data_key: Some(true),
             attribute_type: None,
         };
         assert_eq!(
@@ -9207,6 +9343,8 @@ mod tests {
                     param: Some("factory".into()),
                 }),
                 context_token: Some(Some(ContextToken::Scoped)),
+                data_value: Some(Some(DataKind::Json)),
+                data_key: Some(true),
                 attribute_type: None,
             }
         );
@@ -9232,6 +9370,36 @@ mod tests {
             EcosystemPatch::try_from(&mixed),
             Err(KbError::AttributeTypeWithCallKeys(s)) if s == "vendor.Client.chat"
         ));
+        // What reading the attribute gives may also be a data value.
+        let data = EcosystemOverride {
+            data_value: Some(DataValueSetting::Kind("json".into())),
+            ..read.clone()
+        };
+        assert_eq!(
+            EcosystemPatch::try_from(&data).unwrap().data_value,
+            Some(Some(DataKind::Json))
+        );
+        // `false` takes a data value off; `true` and another kind name none.
+        let data_value = |setting: DataValueSetting| EcosystemOverride {
+            symbol: "json.loads".into(),
+            data_value: Some(setting),
+            ..EcosystemOverride::default()
+        };
+        assert_eq!(
+            EcosystemPatch::try_from(&data_value(DataValueSetting::Flag(false)))
+                .unwrap()
+                .data_value,
+            Some(None)
+        );
+        for (setting, shown) in [
+            (DataValueSetting::Flag(true), "true"),
+            (DataValueSetting::Kind("yaml".into()), "yaml"),
+        ] {
+            assert!(matches!(
+                EcosystemPatch::try_from(&data_value(setting)),
+                Err(KbError::InvalidDataValue(v)) if v == shown
+            ));
+        }
         for (name, kind) in [
             ("always", OneAtATime::Always),
             ("unbinds", OneAtATime::Unbinds),

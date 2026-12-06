@@ -311,6 +311,8 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"{ arg = 0, param = "dependency" }"#,
     ),
     ("ecosystem.context-token", "true"),
+    ("ecosystem.data-value", r#""json""#),
+    ("ecosystem.data-key", "true"),
     ("ecosystem.attribute-type", r#""mypkg.client.Chat""#),
     ("ecosystem.writes-in-order.arg", "0"),
     ("ecosystem.writes-in-order.param", r#""data""#),
@@ -322,10 +324,16 @@ const EXAMPLES: &[(&str, &str)] = &[
 
 /// What a key that takes values of more than one type takes, by `table.key`: its example shows
 /// one of them.
-const FORMS: &[(&str, &str)] = &[(
-    "ecosystem.context-token",
-    "`true`, `false`, or a table naming the reset (`{ reset = \"opentelemetry.context.detach\" }`)",
-)];
+const FORMS: &[(&str, &str)] = &[
+    (
+        "ecosystem.context-token",
+        "`true`, `false`, or a table naming the reset (`{ reset = \"opentelemetry.context.detach\" }`)",
+    ),
+    (
+        "ecosystem.data-value",
+        "a kind of data value (`\"json\"`) or `false`",
+    ),
+];
 
 /// A line that sets the key `key` of `table` to a value it takes, and what that value is (`a
 /// string`): `select = ["EFF", "MUT101"]`, or the header of a table key (`[tool.heki.lint]`).

@@ -598,6 +598,8 @@ excluded = true               # never reported
 | `task-scope` | A `with` over the result of this call, or over an instance of this class, holds a cancel scope of the task that enters it until the `with` exits: a task group, a nursery, a timeout, or a cancel scope (`asyncio.timeout`, `anyio.create_task_group`, `trio.open_nursery`). While the `with` is open, a cancellation of the scope (its deadline, a failing child task) cancels that task. |
 | `wraps-generator` | The call turns the generator function passed to it into a context manager, which runs the generator to its first `yield` on entry and resumes it on exit (`fastapi.Depends`, `contextlib.contextmanager(f)` called by hand, Starlette's `lifespan=`). `{ arg = 0, param = "dependency" }` names the argument: a position not counting the receiver, or a keyword. |
 | `context-token` | The call sets a context variable (a value of the current `contextvars.Context`) for the code that runs after it in the same context. `true`: a `with` over the result of this call, or over an instance of this class, sets it on entry and takes it back on exit (`opentelemetry.trace.use_span`, `Tracer.start_as_current_span`, `structlog.contextvars.bound_contextvars`, `sentry_sdk.new_scope`, `logfire.span`). `{ reset = "opentelemetry.context.detach" }`: the call sets it and returns a token, and the value stays set until the token is handed to `reset`, a function by its dotted path, or a method of the same receiver by its name (`contextvars.ContextVar.set` takes `reset = "reset"`). A generator suspended at a `yield` in between leaves the value set for the code iterating it. `false` takes a built-in entry's off. |
+| `data-value` | The call returns a data value, or reading the attribute `symbol` gives one: `"json"`, a value a JSON, YAML or TOML loader builds (`None`, a `bool`, an `int`, a `float`, a `str`, and lists and `str`-keyed dicts of them). The data keeps `true` and `1` apart; Python merges them under hashing and equality (`True == 1`, `{1, True} == {1}`). The built-in catalog marks `json.load` and `json.loads`, `tomllib.load` and `tomllib.loads`, PyYAML's `yaml.safe_load`, `load`, `full_load` and `unsafe_load`, and `orjson.loads`. `false` takes a built-in entry's off. |
+| `data-key` | The call's result keeps a data value's kinds apart: a key or comparator function that tells `true` from `1` (one returning `(type(v).__name__, v)`). |
 
 - An override sets the keys it lists on the built-in entry for the same symbol. The keys it leaves
   out keep their built-in values; `effects = []` removes every effect.
@@ -613,6 +615,8 @@ For a project function:
 | `async-safe` | keeps the blocking effects of the body from its callers |
 | `return-type` | types its result, over its annotation |
 | `offloads-blocking-arg` | the parameter the body offloads, counted as for a library method |
+| `data-value` | its result is a data value; on an attribute of a project class (`mypkg.schema.Schema.default`), what reading it gives |
+| `data-key` | its result keeps a data value's kinds apart |
 | `copy-sanitizer`, `sync-lock-or-tx`, `non-reentrant-lock`, `one-at-a-time`, `writes-in-order`, `task-scope`, `wraps-generator`, `context-token`, `attribute-type` | not read: library symbols only (the project's own declarations type its attributes) |
 
 ## Inline suppressions

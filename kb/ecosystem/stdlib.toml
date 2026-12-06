@@ -7,8 +7,8 @@ opaque_packages = [
     "builtins", "asyncio", "socket", "ssl", "subprocess", "time", "io", "os",
     "pathlib", "shutil", "sqlite3", "urllib", "http", "logging", "copy", "functools",
     "itertools", "collections", "threading", "multiprocessing", "concurrent", "dataclasses",
-    "queue", "contextlib", "importlib", "platform", "sys", "sysconfig", "html", "json", "re",
-    "pprint", "atexit", "signal", "weakref", "typing", "contextvars", "tempfile", "glob", "ftplib", "unittest",
+    "queue", "contextlib", "importlib", "platform", "sys", "sysconfig", "html", "json", "tomllib",
+    "re", "pprint", "atexit", "signal", "weakref", "typing", "contextvars", "tempfile", "glob", "ftplib", "unittest",
     "zipfile",
 ]
 
@@ -4988,3 +4988,28 @@ object = 0
 dotted = { target = 0 }
 patcher = true
 options = ["spec", "spec_set", "create", "autospec", "new_callable"]
+
+# --- Data values (opt-in) ---
+# The loaders build a JSON value: `None`, `bool`, `int`, `float`, `str`, lists and `str`-keyed
+# dicts of them. `true` and `1` stay apart in the data, as a `bool` and an `int`; Python merges
+# them under hashing and equality (`True == 1`). TOML adds dates and times and has no null.
+
+[[entries]]
+symbol = "json.load"
+data_value = "json"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "json.loads"
+data_value = "json"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tomllib.load"
+data_value = "json"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tomllib.loads"
+data_value = "json"
+opaque_to_layer3 = true

@@ -2541,6 +2541,21 @@
             ],
             "description": "`copy-sanitizer`: the depth of the copy the call returns (`\"shallow\"` / `\"deep\"`, validated\nby `heki_kb`), or `true` for a shallow copy and `false` for none."
           },
+          "data-key": {
+            "description": "The call's result keeps a data value's kinds apart (a key or comparator function that\ntells `true` from `1`).",
+            "type": "boolean"
+          },
+          "data-value": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "`data-value`: the kind of data value (`\"json\"`, validated by `heki_kb`), or `false` for none."
+          },
           "effects": {
             "items": {
               "type": "string"

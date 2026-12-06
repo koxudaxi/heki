@@ -29,6 +29,7 @@ opaque_packages = [
     "channels", "asyncpg", "websockets", "yaml", "motor", "duckdb", "celery", "openai",
     "anthropic", "google", "polars", "torch", "psutil", "fsspec", "xinference_client", "supabase",
     "postgrest", "curl_cffi", "playwright", "loguru", "rich", "async_timeout", "pydantic_ai", "mcp", "trio_websocket",
+    "orjson",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -9728,6 +9729,45 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "yaml.safe_dump"
 writes_in_order = { arg = 0, param = "data", sorted_by = "sort_keys", sorted_by_default = true }
+opaque_to_layer3 = true
+
+# --- Data values (opt-in): PyYAML and orjson ---
+# The loaders build a JSON value, `true` and `1` kept apart as a `bool` and an `int`. PyYAML
+# resolves scalars by YAML 1.1 (`yes` is `true` too); `yaml.load` takes the loader to use.
+
+[[distributions]]
+name = "PyYAML"
+packages = ["yaml"]
+verified = ">=6.0.2,<7"
+
+[[distributions]]
+name = "orjson"
+packages = ["orjson"]
+verified = ">=3.10,<4"
+
+[[entries]]
+symbol = "yaml.safe_load"
+data_value = "json"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "yaml.load"
+data_value = "json"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "yaml.full_load"
+data_value = "json"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "yaml.unsafe_load"
+data_value = "json"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "orjson.loads"
+data_value = "json"
 opaque_to_layer3 = true
 
 # --- Processes and system state: psutil ---
