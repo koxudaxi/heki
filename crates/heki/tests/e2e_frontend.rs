@@ -1852,6 +1852,20 @@ fn ir_records_a1_hazards() {
 }
 
 #[test]
+fn assumptions_says_so_when_no_file_holds_a_hazard() {
+    let p = Project::new("fe_assumptions_none");
+    p.write("pkg/clean.py", "def f():\n    return 1\n");
+    let (code, stdout, stderr) = p.heki(&["assumptions", "pkg"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.contains("No A1 hazards (1 file(s)).\n\nChecked 1 file(s) and "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Found "), "{stderr}");
+}
+
+#[test]
 fn assumptions_lists_a1_hazards_as_text_and_json() {
     let p = Project::new("fe_assumptions");
     p.write("pkg/tour.py", &common::repo_file(TOUR))
