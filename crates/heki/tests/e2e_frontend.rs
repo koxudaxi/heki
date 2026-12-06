@@ -2398,7 +2398,8 @@ fn symtable_verifier_fails_when_it_compares_nothing() {
         )
     };
     let heki = common::heki_exe();
-    let (code, stderr) = verify(&["--heki", heki.to_str().unwrap(), "no_such_dir"]);
+    let heki = heki.to_str().unwrap();
+    let (code, stderr) = verify(&["--heki", heki, "no_such_dir"]);
     assert_eq!(code, 1);
     assert!(
         stderr.contains("target `no_such_dir` does not exist"),
