@@ -849,9 +849,7 @@ fn version_prints_the_changelog_of_the_release() {
     assert_eq!(out, format!("heki {}\n", env!("CARGO_PKG_VERSION")));
     let (code, out, _) = p.heki(&["version", "--changelog"]);
     assert_eq!(code, 0);
-    let changelog =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../CHANGELOG.md"))
-            .unwrap();
+    let changelog = common::repo_file("CHANGELOG.md");
     let heading = format!("\n## [{}]", env!("CARGO_PKG_VERSION"));
     let rest = &changelog[changelog.find(&heading).unwrap() + 1..];
     let section = rest[..rest[3..].find("\n## [").map_or(rest.len(), |n| n + 3)].trim_end();

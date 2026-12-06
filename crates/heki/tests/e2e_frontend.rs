@@ -2368,7 +2368,7 @@ fn corpus_agrees_with_cpython_symtable() {
     let out = Command::new(python())
         .arg(root.join("tests/symtable_verify/verify_symtable.py"))
         .arg("--heki")
-        .arg(env!("CARGO_BIN_EXE_heki"))
+        .arg(common::heki_exe())
         .arg(root.join("tests/corpus"))
         .output()
         .unwrap_or_else(|e| panic!("cannot run `{}` (set HEKI_TEST_PYTHON): {e}", python()));
@@ -2397,8 +2397,8 @@ fn symtable_verifier_fails_when_it_compares_nothing() {
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     };
-    let heki = env!("CARGO_BIN_EXE_heki");
-    let (code, stderr) = verify(&["--heki", heki, "no_such_dir"]);
+    let heki = common::heki_exe();
+    let (code, stderr) = verify(&["--heki", heki.to_str().unwrap(), "no_such_dir"]);
     assert_eq!(code, 1);
     assert!(
         stderr.contains("target `no_such_dir` does not exist"),

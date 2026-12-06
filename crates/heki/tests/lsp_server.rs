@@ -1298,7 +1298,7 @@ fn lsp_a_file_of_nested_workspace_folders_shows_the_inner_folders_diagnostics() 
     assert_eq!(stats["dependent_reanalyses"], 1, "{stats}");
     assert_eq!(lsp.latest[&m], Vec::<Value>::new(), "{stats}");
     let check = |dir: &Path| {
-        let out = Command::new(env!("CARGO_BIN_EXE_heki"))
+        let out = Command::new(common::heki_exe())
             .args(["check", "--output-format", "concise"])
             .current_dir(dir)
             .output()

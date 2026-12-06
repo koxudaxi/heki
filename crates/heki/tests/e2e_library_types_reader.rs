@@ -51,8 +51,7 @@ fn rows_of<'a>(rows: &'a [String], name: &str) -> Vec<&'a str> {
 
 #[test]
 fn the_fixture_tree_gives_a_row_of_each_kind() {
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/library_types/fixtures/rows");
+    let fixture = common::repo_root().join("tests/library_types/fixtures/rows");
     let (code, out, err) = Project::new("reader_fixture").heki(&[
         "dump-library-types",
         fixture.to_str().unwrap(),

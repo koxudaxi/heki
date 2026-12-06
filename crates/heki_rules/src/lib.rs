@@ -3257,6 +3257,12 @@ mod registry_tests {
     }
 }
 
+// The workspace paths the tests read when they run, shared with the end-to-end tests: the test
+// binaries also run from a copy of the workspace at another path (`common::paths`).
+#[cfg(test)]
+#[path = "../../heki/tests/common/paths.rs"]
+mod test_paths;
+
 #[cfg(test)]
 mod docs_links {
     use super::CORE_RULES;
@@ -3307,7 +3313,7 @@ mod docs_links {
     /// that `<a id>` where a section moved to another page and its old anchor stays.
     #[test]
     fn every_printed_link_names_a_page_and_a_heading() {
-        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+        let docs = crate::test_paths::repo_root().join("docs");
         let rule_pages = CORE_RULES.iter().map(|r| r.page_url());
         let docs_pages = Docs::ALL.iter().map(|d| d.url());
         for url in docs_pages.chain(rule_pages) {
