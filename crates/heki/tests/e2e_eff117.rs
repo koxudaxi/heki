@@ -2688,7 +2688,7 @@ import os
 import sys
 import threading
 import warnings
-from os import environ
+from os import chdir, environ
 
 LOCK = threading.Lock()
 
@@ -2732,11 +2732,16 @@ def deleted() -> None:
     del os.environ["HOME"]
 
 
+def moved() -> None:
+    chdir("/c")
+
+
 def start(log, fds, fd) -> None:
     threading.Thread(target=locked, args=(log, fds)).start()
     threading.Thread(target=unlocked, args=(log, fds, fd)).start()
     threading.Thread(target=updated).start()
     threading.Thread(target=deleted).start()
+    threading.Thread(target=moved).start()
 "#;
 
 #[test]
@@ -2767,6 +2772,7 @@ fn every_piece_of_process_state_is_its_own_shared_state() {
             "sys.stdout->pkg.pieces.LOCK",
         ),
         row("os.chdir(\"/b\")", "the working directory"),
+        in_fn("chdir(\"/c\")", "moved", "the working directory"),
         row("sys.path.insert", "sys.path"),
         row("sys.modules.pop", "sys.modules"),
         row("warnings.filterwarnings", "the warning filters"),
