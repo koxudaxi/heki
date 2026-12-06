@@ -324,6 +324,16 @@ def in_lists(rows: list[list[str]], refs: list[str]) -> int:
                 n += 1
                 break
     return n
+
+
+def untyped(rows, refs: list[str]) -> int:
+    n = 0
+    for ref in refs:
+        for row in rows:
+            if ref in row:
+                n += 1
+                break
+    return n
 "#;
 
 #[test]
@@ -370,6 +380,12 @@ fn opt113_joins_on_membership_in_the_inner_item() {
                 81,
                 "exact".to_owned(),
                 "each time the loop over `rows` runs inside the loop over `refs`, it tests `ref in row` and does nothing else for an item that does not match | if the items of each element of `rows` are hashable, index the items of each element of `rows` in a `dict` from each item to the first element holding it before the outer loop, then look each outer key up in it".to_owned(),
+            ),
+            // An element of no known type may be a `str` too, so the join stays a guess (line 91).
+            (
+                91,
+                "heuristic".to_owned(),
+                "nested loops join `refs` and `rows` on `ref in row` | if each element of `rows` is a `list`, `tuple`, `set`, `frozenset` or `dict` and the items of each element of `rows` are hashable, index the items of each element of `rows` in a `dict` from each item to the first element holding it before the outer loop, then look each outer key up in it".to_owned(),
             ),
         ],
         "{found:#?}"
