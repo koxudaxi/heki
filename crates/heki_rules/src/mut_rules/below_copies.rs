@@ -123,6 +123,10 @@ pub(super) struct InitCopy {
     /// How the message names the copied value.
     original: String,
     attr: String,
+    /// [`CopySite::given`] of the copy.
+    given: Option<BTreeSet<String>>,
+    /// [`CopySite::shares_attributes`] of the copy: an instance's, not a builtin container's.
+    shares_attributes: bool,
 }
 
 /// `(class qualname, attribute) -> copy` of the module's classes: the shallow copies their
@@ -154,7 +158,9 @@ impl CopySite<'_> {
     /// Whether the copy may share what the copied value holds at an attribute
     /// ([`Step::AttrHolder`]).
     fn shares_attributes(&self) -> bool {
-        !matches!(self.kind, CopyKind::Container { .. })
+        (self.init).map_or(!matches!(self.kind, CopyKind::Container { .. }), |init| {
+            init.shares_attributes
+        })
     }
 
     /// Whether the copy is given a value of its own at `level` when it is made: an attribute
@@ -393,7 +399,9 @@ impl<'a> Mut202Fn<'a> {
     }
 
     /// The shallow copies `__init__` (the function, a method of a project class) stores on
-    /// `self` (`self.rows = list(rows)`) of state that outlives its call, by attribute.
+    /// `self` (`self.rows = list(rows)`) of state that outlives its call, by attribute. A copy
+    /// that another store of the attribute may replace on a path after it is not kept: `self`
+    /// may hold an object of its own there when `__init__` returns.
     pub(super) fn init_copies(&self, out: &mut InitCopies) {
         let (Some(class), Some(this)) = (&self.f.owner_class_qualname, self.f.params.first())
         else {
@@ -401,25 +409,63 @@ impl<'a> Mut202Fn<'a> {
         };
         let facts = self.copy_facts();
         let shape = &self.ix.shape;
-        for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
-            let InstKind::AttrStore { obj, attr, value } = &inst.kind else {
-                continue;
-            };
-            let site = facts.by_dst.get(&shape.copy_root(*value)).copied();
-            if shape.copy_root(*obj) == this.var
-                && let Some(site) = site.filter(|s| facts.borrowed[*s].0)
-            {
-                let copy = &facts.sites[site];
-                out.entry((class.clone(), attr.clone()))
-                    .or_insert_with(|| InitCopy {
-                        maker: self.key.clone(),
-                        span: copy.inst.span,
-                        form: copy.form.clone(),
-                        original: self.value_text(copy.copied),
-                        attr: attr.clone(),
-                    });
+        // The stores into `self.<attr>`, by attribute: where each is, and the copy it stores.
+        type Store = (BlockId, usize, Option<usize>);
+        let mut stores: FxHashMap<&str, Vec<Store>> = FxHashMap::default();
+        for (b, block) in self.f.blocks.iter().enumerate() {
+            for (i, inst) in block.insts.iter().enumerate() {
+                let InstKind::AttrStore { obj, attr, value } = &inst.kind else {
+                    continue;
+                };
+                if shape.copy_root(*obj) == this.var {
+                    let site = facts.by_dst.get(&shape.copy_root(*value)).copied();
+                    let site = site.filter(|s| facts.borrowed[*s].0);
+                    let at = (BlockId(b as u32), i, site);
+                    stores.entry(attr.as_str()).or_default().push(at);
+                }
             }
         }
+        let mut attrs: Vec<_> = stores.into_iter().collect();
+        attrs.sort_unstable_by_key(|(attr, _)| *attr);
+        for (attr, stores) in attrs {
+            let replacements: Vec<(BlockId, usize)> = (stores.iter())
+                .filter(|(_, _, site)| site.is_none())
+                .map(|&(b, i, _)| (b, i))
+                .collect();
+            let replaced = |b: BlockId, i: usize| {
+                !replacements.is_empty()
+                    && (replacements.iter().any(|&(rb, ri)| rb == b && ri > i)
+                        || self.reaches_any(&facts.budget, b, &replacements))
+            };
+            let kept = (stores.iter()).find_map(|&(b, i, site)| site.filter(|_| !replaced(b, i)));
+            let Some(site) = kept else {
+                continue;
+            };
+            let copy = &facts.sites[site];
+            out.entry((class.clone(), attr.to_owned()))
+                .or_insert_with(|| InitCopy {
+                    maker: self.key.clone(),
+                    span: copy.inst.span,
+                    form: copy.form.clone(),
+                    original: self.value_text(copy.copied),
+                    attr: attr.to_owned(),
+                    given: copy.given.clone(),
+                    shares_attributes: copy.shares_attributes(),
+                });
+        }
+    }
+
+    /// Whether a path from the end of the block `from` reaches one of the blocks of `stores`
+    /// (`from` itself when a loop runs it again): `true` once the walk spends `budget`.
+    fn reaches_any(&self, budget: &Budget, from: BlockId, stores: &[(BlockId, usize)]) -> bool {
+        let shape = &self.ix.shape;
+        let next = |b: BlockId, out: &mut Vec<BlockId>| out.extend(shape.succs(b));
+        let visit = |b: BlockId| match stores.iter().any(|(s, _)| *s == b) {
+            true => Visit::Stop(()),
+            false => Visit::Expand,
+        };
+        let reached = reach(budget, shape.succs(from), next, visit);
+        reached.open_means(Some(())).is_some()
     }
 
     /// The copy `__init__` stored on `self` that the load `inst` of `self.<attr>` reads, in a
@@ -469,7 +515,7 @@ impl<'a> Mut202Fn<'a> {
             copied: *obj,
             kind: CopyKind::Other,
             form: init.form.clone(),
-            given: Some(BTreeSet::new()),
+            given: init.given.clone(),
             keywords_known: false,
             init: Some(init),
         })
