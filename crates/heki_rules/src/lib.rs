@@ -715,7 +715,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: the iteration order of a set of strings, which changes between runs, reaches a file, a stream, a serializer, or a raised exception's message across a call.",
+        summary: "Opt-in: the iteration order of a set of strings, which changes between runs, reaches a file, a stream, a serializer, or a raised exception's message.",
         doc: include_str!("../rule-docs/EFF112.md"),
     },
     RuleMeta {
@@ -1823,6 +1823,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
     }),
     ProjectRun::PerCheck(mut_rules::mut208),
     ProjectRun::Shared(mut_rules::mut205),
+    ProjectRun::Shared(eff_rules::eff112),
     ProjectRun::PerCheck(mut_rules::mut201),
     ProjectRun::Shared(mut_rules::mut203),
     ProjectRun::Shared(mut_rules::mut204),
@@ -1984,7 +1985,6 @@ pub fn check_project(
         eff_rules::eff107(&cx, u, &mut d);
         eff_rules::eff109(&cx, u, &mut d);
         eff_rules::eff110(&cx, u, &mut d);
-        eff_rules::eff112(&cx, u, &mut d);
         eff_rules::eff114(&cx, u, &mut d);
         eff_rules::eff115(&cx, u, &mut d);
         eff_rules::eff116(&cx, u, &mut d);

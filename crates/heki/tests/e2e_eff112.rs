@@ -1,8 +1,9 @@
 //! `EFF112` (`set-order-output`) end to end: the iteration order of a set of strings reaching an
-//! output across a call (a value returned up to the caller that writes it, through helpers and
-//! pass-through functions; a value handed down to a writer; a pick; a generator expression; a
-//! module constant; a stream; a raised message; one element at a time printed), the writers'
-//! sorting switches, and the shapes left silent: a flow inside one function, a set of other
+//! output (a value returned up to the caller that writes it, through helpers and pass-through
+//! functions; a value handed down to a writer; a value written in the function taking the order;
+//! a value kept in an attribute of an object and written by another function; a pick; a
+//! generator expression; a module constant; a stream; a raised message; one element at a time
+//! printed), the writers' sorting switches, and the shapes left silent: a set of other
 //! values, a sorted value, an order-free use, a set bounded to one element, one element written
 //! per file, `logging` and `warnings`, and a switch heki cannot evaluate; both lowerings of
 //! comprehensions (a function of their own before Python 3.12), the opt-in selection, and
@@ -131,7 +132,7 @@ def write_option(path: Path, **arguments: object) -> None:
     path.write_text(json.dumps(option(**arguments)), encoding="utf-8")
 "#;
 
-/// The forms a linter decides from one expression: no report.
+/// Messages and picks in one function: no report.
 const MESSAGES: &str = r#"from __future__ import annotations
 
 
@@ -1158,6 +1159,12 @@ fn expected() -> Vec<(String, u64, String, String)> {
         ),
         d(
             "pkg/narrowed.py",
+            200,
+            "read_on_one_side",
+            "read_on_one_side:200->builtins.print",
+        ),
+        d(
+            "pkg/narrowed.py",
             208,
             "show_read_on_one_side",
             "read_on_one_side:200->json.dumps",
@@ -1239,9 +1246,21 @@ fn expected() -> Vec<(String, u64, String, String)> {
         d("pkg/shapes.py", 103, "kinds", "kinds:103->json.dumps"),
         d(
             "pkg/shapes.py",
+            127,
+            "local_only",
+            "local_only:127->pathlib.Path.write_text",
+        ),
+        d(
+            "pkg/shapes.py",
             136,
             "per_line",
             "per_line:136->builtins.print",
+        ),
+        d(
+            "pkg/shapes.py",
+            147,
+            "streamed",
+            "streamed:147->open().write",
         ),
     ]
 }
@@ -1296,6 +1315,410 @@ fn a_template_carries_the_order_of_its_values() {
             ),
         ]
     );
+}
+
+/// Orders kept in an attribute of an object: stored by a function, a method, a constructor a
+/// value is handed to, and a method filling the list the attribute holds, then written by another
+/// method, a method of a derived class, or a function of another module given the object. An
+/// attribute stored sorted, sorted where it is read, written with sorted keys, or measured, and
+/// the attribute of the same name of another class, are not reported.
+const KEPT: &str = r#"import json
+from pathlib import Path
+
+
+class Field:
+    def __init__(self, extras: dict[str, object]) -> None:
+        self.extras = extras
+        self.extra_json: dict[str, object] = {}
+        self.sorted_json: dict[str, object] = {}
+
+
+class Other:
+    def __init__(self) -> None:
+        self.extra_json: dict[str, object] = {}
+
+
+def collect(field: Field, names: list[str]) -> None:
+    keys = {n for n in names if n in field.extras}
+    field.extra_json = {k: field.extras[k] for k in keys}
+    field.sorted_json = {k: field.extras[k] for k in sorted(keys)}
+
+
+def render(field: Field) -> str:
+    return ", ".join(f"{k}={v!r}" for k, v in field.extra_json.items())
+
+
+class Registry:
+    def __init__(self, names: list[str]) -> None:
+        self.keys = {n: 1 for n in set(names)}
+
+    def dump(self, out: Path) -> None:
+        out.write_text(json.dumps(self.keys))
+
+    def dump_sorted(self, out: Path) -> None:
+        out.write_text(json.dumps(self.keys, sort_keys=True))
+
+
+class Holder:
+    def __init__(self, items: list[str]) -> None:
+        self.items = items
+
+
+def build(names: list[str]) -> Holder:
+    return Holder(list({n for n in names}))
+
+
+class Lines:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def fill(self, names: set[str]) -> None:
+        for n in names:
+            self.lines.append(n)
+
+
+class Base:
+    def __init__(self, names: list[str]) -> None:
+        self.tags = [n for n in set(names)]
+
+
+class Derived(Base):
+    def show(self) -> None:
+        print(", ".join(self.tags))
+
+
+def collect_again(field: Field, names: list[str]) -> None:
+    field.extra_json = {k: 1 for k in set(names)}
+
+
+class Index:
+    def __init__(self) -> None:
+        self.by_name: dict[str, int] = {}
+
+    def fill(self, names: set[str]) -> None:
+        for n in names:
+            self.by_name[n] = 1
+
+    def dump(self, out: Path) -> None:
+        out.write_text(json.dumps(self.by_name))
+
+
+def stash(obj, names: list[str]) -> None:
+    obj.kept = list(set(names))
+"#;
+
+const KEPT_USE: &str = r#"import json
+from pathlib import Path
+
+from pkg.kept import Field, Holder, Lines, Other, render
+
+
+def write(field: Field, out: Path) -> None:
+    out.write_text(render(field))
+
+
+def write_sorted(field: Field, out: Path) -> None:
+    out.write_text(json.dumps(field.sorted_json))
+
+
+def write_resorted(field: Field, out: Path) -> None:
+    out.write_text(", ".join(sorted(field.extra_json)))
+
+
+def write_other(other: Other, out: Path) -> None:
+    out.write_text(json.dumps(other.extra_json))
+
+
+def show(holder: Holder) -> None:
+    print(", ".join(holder.items))
+
+
+def emit(lines: Lines, out: Path) -> None:
+    out.write_text("\n".join(lines.lines))
+
+
+def count(lines: Lines) -> None:
+    print(len(lines.lines))
+"#;
+
+/// Orders written in the function taking them, and the forms that do not write one: sorted keys,
+/// a sorted value, and a list filtered by a set, which keeps the list's order.
+const LOCAL: &str = r#"import json
+from pathlib import Path
+
+
+def same_function(names: list[str], out: Path) -> None:
+    out.write_text(", ".join({n.upper() for n in names}))
+
+
+def dict_dump(names: list[str], out: Path) -> None:
+    keys = {n for n in names}
+    out.write_text(json.dumps({k: 1 for k in keys}))
+
+
+def dict_dump_sorted(names: list[str], out: Path) -> None:
+    keys = {n for n in names}
+    out.write_text(json.dumps({k: 1 for k in keys}, sort_keys=True))
+
+
+def joined_sorted(names: list[str], out: Path) -> None:
+    out.write_text(", ".join(sorted({n.upper() for n in names})))
+
+
+def filtered(names: list[str], out: Path) -> None:
+    wanted = set(names)
+    out.write_text(", ".join(n for n in names if n in wanted))
+"#;
+
+#[test]
+fn orders_kept_on_objects_and_written_where_taken_are_reported() {
+    let p = Project::new("eff112_kept");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/kept.py", KEPT)
+        .write("pkg/kept_use.py", KEPT_USE)
+        .write("pkg/local.py", LOCAL);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d(
+                    "pkg/kept.py",
+                    32,
+                    "Registry.dump",
+                    "Registry.__init__:29->json.dumps"
+                ),
+                d(
+                    "pkg/kept.py",
+                    63,
+                    "Derived.show",
+                    "Base.__init__:58->builtins.print"
+                ),
+                d("pkg/kept.py", 79, "Index.dump", "Index.fill:75->json.dumps"),
+                d(
+                    "pkg/kept_use.py",
+                    8,
+                    "write",
+                    "collect:19->pathlib.Path.write_text"
+                ),
+                d("pkg/kept_use.py", 24, "show", "build:44->builtins.print"),
+                d(
+                    "pkg/kept_use.py",
+                    28,
+                    "emit",
+                    "Lines.fill:52->pathlib.Path.write_text"
+                ),
+                d(
+                    "pkg/local.py",
+                    6,
+                    "same_function",
+                    "same_function:6->pathlib.Path.write_text"
+                ),
+                d("pkg/local.py", 11, "dict_dump", "dict_dump:11->json.dumps"),
+            ],
+            "{version}"
+        );
+    }
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    let written = diags
+        .iter()
+        .find(|d| d["path"] == "pkg/kept_use.py" && d["line"] == 8)
+        .expect("the write of the kept order is reported");
+    assert!(written["message"].as_str().unwrap().contains(
+        "taken by iterating a set at line 19 in `collect`, kept in `Field.extra_json`, reaches"
+    ));
+    assert!(
+        written["related"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["message"] == "`collect` stores it in `Field.extra_json`")
+    ); // A file the configuration leaves out of the rule keeps no report of its own.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint.per-file-ignores]\n\"pkg/local.py\" = [\"EFF112\"]\n",
+    );
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert!(
+        found(&diags)
+            .iter()
+            .all(|(path, ..)| path != "pkg/local.py")
+    );
+    assert_eq!(found(&diags).len(), 6);
+}
+
+const NARROW: &str = r#"import json
+
+
+def sorted_copy(names: list[str]) -> None:
+    items = list({n.upper() for n in names})
+    items.sort()
+    print(", ".join(items))
+
+
+def filled_then_sorted(names: list[str]) -> list[str]:
+    out = []
+    for k in {n.upper() for n in names}:
+        out.append(k)
+    out.sort(key=len)
+    return out
+
+
+def show_filled(names: list[str]) -> None:
+    print(", ".join(filled_then_sorted(names)))
+
+
+class Sorted:
+    def __init__(self, names: list[str]) -> None:
+        self.names = []
+        for k in {n.upper() for n in names}:
+            self.names.append(k)
+        self.names.sort()
+
+    def show(self) -> None:
+        print(", ".join(self.names))
+
+
+def upper_names(names: list[str]) -> list[str]:
+    return list({n.upper() for n in names})
+
+
+def picked_message(names: list[str]) -> None:
+    raise ValueError(f"unknown {upper_names(names)[0]}")
+
+
+def next_message(names: list[str]) -> None:
+    raise ValueError("unknown " + next(iter(upper_names(names))))
+
+
+def picked_printed(names: list[str]) -> None:
+    print(list({n.upper() for n in names})[0])
+
+
+def sliced_printed(names: list[str]) -> None:
+    print(list({n.upper() for n in names})[:2])
+
+
+def first_failing(names: list[str]) -> None:
+    for k in upper_names(names):
+        if k.startswith("_"):
+            raise ValueError("bad name {}".format(k.lower()))
+
+
+def first_parts(names: list[str]) -> None:
+    for k in upper_names(names):
+        raise ValueError(f"bad {k.split('.')}")
+
+
+class Table:
+    def __init__(self, names: list[str]) -> None:
+        self.table = {k: 1 for k in {n.upper() for n in names}}
+        self.db = {}
+        self.db["names"] = list({n.lower() for n in names})
+
+    def listed(self) -> None:
+        print(list(self.table))
+
+    def dump(self) -> None:
+        print(json.dumps(self.db))
+
+
+class Lookup:
+    def __init__(self, table) -> None:
+        self.table = table
+
+    def show(self, name) -> None:
+        print(self.table[name])
+
+    def show_all(self) -> None:
+        print(list(self.table))
+
+
+def make_lookup(names: list[str]) -> Lookup:
+    return Lookup({k: 1 for k in {n.upper() for n in names}})
+
+
+class Base:
+    def __init__(self) -> None:
+        self._kinds: list[str] = []
+
+    @property
+    def kinds(self) -> list[str]:
+        return self._kinds
+
+    def get_kinds(self) -> list[str]:
+        return self._kinds
+
+
+class Stores(Base):
+    def __init__(self, names: list[str]) -> None:
+        super().__init__()
+        self._kinds = list({n.upper() for n in names})
+
+    def show(self) -> None:
+        print(", ".join(self.get_kinds()))
+
+
+class Sibling(Base):
+    def show(self) -> None:
+        print(", ".join(self.get_kinds()))
+"#;
+
+/// The shapes the judged corpus sample showed false or one element only: a list sorted in
+/// place, one element reaching a raised message (a pick, `next()`, a loop raising for the
+/// first element it finds), a read by key of an attribute's mapping, a store at a constant key,
+/// and a store in a sibling class read through the common base's method. A pick printed and a
+/// slice stay reported, and so do a mapping's keys listed and the storing class's own read.
+#[test]
+fn sorted_in_place_single_elements_and_keyed_reads_are_not_reported() {
+    let p = Project::new("eff112_narrow");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/narrow.py", NARROW);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d(
+                    "pkg/narrow.py",
+                    46,
+                    "picked_printed",
+                    "picked_printed:46->builtins.print"
+                ),
+                d(
+                    "pkg/narrow.py",
+                    50,
+                    "sliced_printed",
+                    "sliced_printed:50->builtins.print"
+                ),
+                d(
+                    "pkg/narrow.py",
+                    71,
+                    "Table.listed",
+                    "Table.__init__:66->builtins.print"
+                ),
+                d(
+                    "pkg/narrow.py",
+                    85,
+                    "Lookup.show_all",
+                    "make_lookup:89->builtins.print"
+                ),
+                d(
+                    "pkg/narrow.py",
+                    110,
+                    "Stores.show",
+                    "Stores.__init__:107->builtins.print"
+                ),
+            ],
+            "{version}"
+        );
+    }
 }
 
 #[test]
@@ -1398,4 +1821,43 @@ fn heki_rule_explains_it() {
     assert!(stdout.contains("set-order-output"));
     assert!(stdout.contains("Writes in order"));
     assert!(stdout.contains("experimental"));
+}
+
+/// A pick handed to a project writer is written as the whole value is, as where it is taken
+/// (`save(list(set(names))[0], path)`); one handed to a helper raising it in a builtin
+/// exception's message names one element only.
+const PICKED_HANDED: &str = r#"from pathlib import Path
+
+
+def save(value: str, path: Path) -> None:
+    path.write_text(value)
+
+
+def fail(value: str) -> None:
+    raise ValueError(value)
+
+
+def first(names: list[str], path: Path) -> None:
+    save(list(set(names))[0], path)
+
+
+def check(names: list[str]) -> None:
+    fail(list(set(names))[0])
+"#;
+
+#[test]
+fn a_pick_handed_to_a_project_writer_is_reported() {
+    let p = Project::new("eff112_picked_handed");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/picked.py", PICKED_HANDED);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![d(
+            "pkg/picked.py",
+            13,
+            "first",
+            "first:13->pathlib.Path.write_text"
+        )]
+    );
 }

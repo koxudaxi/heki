@@ -1327,6 +1327,12 @@ const ORDER_SRC: &str =
 const ORDER_SRC_SORTED: &str = "def table(d: dict[str, int]) -> dict[str, int]:\n    return {k: d[k] for k in sorted(set(d))}\n";
 const ORDER_USE: &str = "import json\nfrom pathlib import Path\n\nfrom pkg.order_src import table\n\n\ndef save(d: dict[str, int], path: Path) -> None:\n    path.write_text(json.dumps(table(d)))\n";
 const ORDER_USE_SORTED: &str = "import json\nfrom pathlib import Path\n\nfrom pkg.order_src import table\n\n\ndef save(d: dict[str, int], path: Path) -> None:\n    path.write_text(json.dumps(table(d), sort_keys=True))\n";
+// A dict built in a set's order and kept in an attribute of an object in one module, written
+// by a function of another module reading the attribute (`EFF112`): the module storing it sorts
+// and stops.
+const ORDER_KEEP: &str = "class Field:\n    def __init__(self) -> None:\n        self.extra: dict[str, int] = {}\n\n\ndef collect(field: Field, names: list[str]) -> None:\n    field.extra = {k: 1 for k in set(names)}\n";
+const ORDER_KEEP_SORTED: &str = "class Field:\n    def __init__(self) -> None:\n        self.extra: dict[str, int] = {}\n\n\ndef collect(field: Field, names: list[str]) -> None:\n    field.extra = {k: 1 for k in sorted(set(names))}\n";
+const ORDER_KEPT_USE: &str = "import json\nfrom pathlib import Path\n\nfrom pkg.order_keep import Field\n\n\ndef dump(field: Field, path: Path) -> None:\n    path.write_text(json.dumps(field.extra))\n";
 // A clause around a call into another module (`EFF114`): the call cycle closes and opens there.
 const REC_HANDLER: &str = "from pkg.rec_walk import descend\n\n\ndef visit(node):\n    return descend(node)\n\n\ndef measure(node):\n    try:\n        return visit(node)\n    except Exception:\n        return 0\n";
 // A handler reporting the error and returning its exit status through a constant of another
@@ -1535,6 +1541,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/fan_use.py", FAN_USE),
         ("pkg/order_src.py", ORDER_SRC),
         ("pkg/order_use.py", ORDER_USE),
+        ("pkg/order_keep.py", ORDER_KEEP),
+        ("pkg/order_kept_use.py", ORDER_KEPT_USE),
         ("pkg/rec_handler.py", REC_HANDLER),
         ("pkg/rec_walk.py", REC_WALK),
         ("pkg/rec_status.py", REC_STATUS),
@@ -9716,9 +9724,21 @@ fn steps_eff110() -> Vec<Step> {
 
 /// `EFF112`: whether a call's result is in a set's order comes from the callee's summary
 /// (`EffectSummary::set_order`), and whether the writer keeps it from the writer's own call: the
-/// builder in another module sorts and stops sorting, the writer sorts the keys and stops.
+/// builder in another module sorts and stops sorting, the writer sorts the keys and stops. An
+/// attribute holds the order stored in it for the readers of every module: the module storing
+/// it sorts and stops sorting, which no summary of the reader's calls shows.
 fn steps_eff112() -> Vec<Step> {
     vec![
+        Step::new(
+            "the module storing the attribute sorts the set first",
+            vec![save("pkg/order_keep.py", ORDER_KEEP_SORTED)],
+        )
+        .absent(&[("pkg/order_kept_use.py", "EFF112")]),
+        Step::new(
+            "it stores the set's order again",
+            vec![save("pkg/order_keep.py", ORDER_KEEP)],
+        )
+        .present(&[("pkg/order_kept_use.py", "EFF112")]),
         Step::new(
             "the builder in another module sorts the set first",
             vec![save("pkg/order_src.py", ORDER_SRC_SORTED)],
@@ -10654,6 +10674,7 @@ fn steps_initial_index() -> Vec<Step> {
         ("pkg/lock_use.py", "EFF109"),
         ("pkg/fan_use.py", "EFF110"),
         ("pkg/order_use.py", "EFF112"),
+        ("pkg/order_kept_use.py", "EFF112"),
     ])]
 }
 

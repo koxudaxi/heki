@@ -7553,6 +7553,53 @@ fn an_order_handed_down_thousands_of_helpers_is_decided_once_each() {
     assert_eq!(found, 1);
 }
 
+/// Twenty thousand unrelated classes in two hundred modules, each keeping a set's order in an
+/// attribute of one name, each read and printed by a method of its class: a read looks up its
+/// own class and the classes it derives from, never every attribute kept.
+#[test]
+fn reads_of_thousands_of_attributes_of_one_name_look_up_their_classes() {
+    const N: usize = 20_000;
+    let name = "bounds_order_kept_attrs";
+    // One module of a hundred classes.
+    let source = |n: usize| {
+        let mut lines = vec![SET_ORDER_HEAD.to_owned()];
+        for i in 0..n.min(100) {
+            lines.extend([
+                format!("class C{i}:"),
+                "    def __init__(self, table: dict[str, int]) -> None:".to_owned(),
+                "        self.items = [k for k in names(table)]".to_owned(),
+                String::new(),
+                "    def show(self) -> None:".to_owned(),
+                "        print(self.items)".to_owned(),
+                String::new(),
+                String::new(),
+            ]);
+        }
+        lines.join("\n") + "\n"
+    };
+    // The walk budgets do not count this loop: the time of ten times the size grows about
+    // linearly, as in the source-rows shape.
+    let timed = |n: usize| {
+        let p = Project::new(&format!("{name}_{n}"));
+        p.write("pyproject.toml", EFF112_CONFIG);
+        for m in 0..n / 100 {
+            p.write(&format!("m{m}.py"), &source(100));
+        }
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.check(&["--select", "EFF112", "--output-format", "json"]);
+        let elapsed = started.elapsed();
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found = diags.iter().filter(|d| d["rule_code"] == "EFF112").count();
+        (found, elapsed)
+    };
+    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+    assert_eq!((small_found, found), (N / 10, N));
+}
+
 /// Five hundred comprehensions over one set (each a loop the summaries model too), each handed
 /// to one writer through one list: the flows of one function share their nodes.
 #[test]

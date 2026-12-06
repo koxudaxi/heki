@@ -1,72 +1,217 @@
 //! `EFF112` (`set-order-output`, opt-in): the order of a set whose elements' hashes change
-//! between runs (`str`, `bytes`, tuples of them) reaches an output in that order, across a call:
-//! a function returns a value it builds in a set's order and its caller writes it, or a
-//! function hands such a value to a call that writes it. A flow inside one function is a
-//! linter's (one expression and its type decide it) and is not reported.
+//! between runs (`str`, `bytes`, tuples of them) reaches an output in that order: a function
+//! writes a value it builds in a set's order, returns it and its caller writes it, hands it to a
+//! call that writes it, or stores it in an attribute of an object that another function reads
+//! and writes.
 //!
 //! The facts are `heki_effect::order_flow`'s: the report is decided from the summaries of the
-//! function and of its callees, at the function where the ordered value meets the output.
+//! function and of its callees, at the function where the ordered value meets the output. An
+//! attribute keeps the order of every value stored in it, for every reader of the attribute on
+//! an instance of the class or of a class derived from it or from which it derives: the rule
+//! judges the whole index at once ([`crate::ProjectRun::Shared`]).
 
-use crate::{CheckContext, ModuleUnit};
+use crate::{CheckContext, RuleConfigError};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::order_flow::{OrderEnd, OrderOrigin, OrderSource, Resolver};
-use heki_effect::{FuncKey, SharedChain};
+use heki_effect::order_flow::{
+    AttrRef, Carried, OrderEnd, OrderOrigin, OrderSource, Resolver, TakeKind, is_builtin_exception,
+};
+use heki_effect::{EffectSummary, FuncKey, SharedChain};
+use rustc_hash::FxHashMap;
+use std::path::Path;
+use std::sync::Arc;
 
-pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
-    if !cx.enabled("EFF112", unit) {
-        return;
+/// Where an attribute's order comes from: the first origin stored in it, with the function
+/// storing it and the place (the store, or the call storing it).
+type Kept = (Arc<OrderOrigin>, FuncKey, std::path::PathBuf, Span);
+
+pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<(), RuleConfigError> {
+    if !cx.selection.is_enabled("EFF112") {
+        return Ok(());
     }
     let summary_of = |k: &FuncKey| cx.index.summary(k);
     let resolver = Resolver::new(&summary_of);
-    let path = &unit.input.path;
-    for f in &unit.input.ir.functions {
-        let key = CheckContext::key(unit, f);
-        let Some(facts) = cx.index.summary(&key).and_then(|s| s.set_order.as_deref()) else {
-            continue;
-        };
-        let carried = resolver.carried(&key, path, facts);
-        for (flow, carries) in facts.flows.iter().zip(&carried) {
-            // A value that came back from a call crosses a boundary wherever it is written;
-            // one taken here crosses only into a call that writes it. A parameter's order is
-            // its callers'.
-            let (at, returned) = match &flow.source {
-                OrderSource::Take(take) => (take.span, false),
-                OrderSource::Result { span, .. } => (*span, true),
-                OrderSource::Param(_) => continue,
-            };
-            let Some(origin) = &carries.origin else {
+    let mut paths: Vec<&Path> = cx.index.files.keys().map(|p| p.as_path()).collect();
+    paths.sort_unstable();
+    let mut functions: Vec<(&Path, &FuncKey, &EffectSummary)> = Vec::new();
+    for path in paths {
+        let file = &cx.index.files[path];
+        let mut own: Vec<(&FuncKey, &EffectSummary)> = (file.functions.iter())
+            .chain(&file.local_functions)
+            .filter(|(_, s)| s.set_order.is_some())
+            .map(|(k, s)| (k, &**s))
+            .collect();
+        own.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        functions.extend(own.into_iter().map(|(k, s)| (path, k, s)));
+    }
+    let carried: Vec<Vec<Carried>> = (functions.iter())
+        .map(|(path, key, s)| {
+            let facts = s.set_order.as_deref().expect("filtered above");
+            resolver.carried(key, path, facts)
+        })
+        .collect();
+    // What each attribute holds in a set's order: the first origin stored in it.
+    let mut kept: FxHashMap<&AttrRef, Kept> = FxHashMap::default();
+    let mut stored_flows = Vec::new();
+    for ((path, key, s), carried) in functions.iter().zip(&carried) {
+        let facts = s.set_order.as_deref().expect("filtered above");
+        for (flow, carries) in facts.flows.iter().zip(carried) {
+            // An attribute keeps an order taken where the value stored is built: a pick, or what
+            // a call returns (which may be one element of the set, the first a loop finds), is
+            // not kept.
+            let Some(origin) = (carries.origin.as_ref())
+                .filter(|o| o.via.is_empty() && o.take.how != TakeKind::Picked)
+            else {
                 continue;
             };
-            let chain = flow
-                .ends
-                .iter()
-                .filter(|end| returned || matches!(end, OrderEnd::Arg { .. }))
-                .filter_map(|end| resolver.output_chain(&key, path, end))
-                .min_by_key(Vec::len);
-            if let Some(chain) = chain {
-                report(cx, unit, &key, at, origin, &chain, out);
+            for end in &flow.ends {
+                let at = match end {
+                    OrderEnd::Stored { span, .. } => *span,
+                    OrderEnd::Arg { site, .. } => *site,
+                    _ => continue,
+                };
+                stored_flows.push((resolver.stored_attrs(end), origin, *key, *path, at));
             }
         }
     }
+    for (attrs, origin, key, path, at) in &stored_flows {
+        for attr in attrs {
+            let candidate = (Arc::clone(origin), (*key).clone(), path.to_path_buf(), *at);
+            match kept.get(attr) {
+                Some(k) if (&k.0, &k.1, &k.3) <= (&candidate.0, &candidate.1, &candidate.3) => {}
+                _ => {
+                    kept.insert(attr, candidate);
+                }
+            }
+        }
+    }
+    // The attribute `read` holds the order stored in `stored`: the same attribute of the same
+    // class, of one derived from it, or of one it derives from.
+    let holds = |read: &AttrRef, stored: &AttrRef| {
+        read.attr == stored.attr
+            && (cx.decls.derives_from(&read.class, &stored.class)
+                || cx.decls.derives_from(&stored.class, &read.class))
+    };
+    // Indexed once by the attribute and the classes of the class storing it (its MRO, itself
+    // first), so a read looks up its own class and the classes it derives from instead of
+    // testing every attribute kept.
+    let mut kept_at: KeptBy = FxHashMap::default();
+    let mut kept_below: KeptBy = FxHashMap::default();
+    for (stored, k) in &kept {
+        for (i, class) in cx.decls.mro_of(&stored.class).into_iter().enumerate() {
+            if i == 0 {
+                keep_first(&mut kept_at, class.clone(), (k, *stored));
+            }
+            keep_first(&mut kept_below, class, (k, *stored));
+        }
+    }
+    let kept_in = |attrs: &std::collections::BTreeSet<AttrRef>| {
+        (attrs.iter())
+            .flat_map(|read| {
+                let line = cx.decls.mro_of(&read.class);
+                let below = (line.first())
+                    .and_then(|c| kept_below.get(&(c.clone(), read.attr.as_str())).copied());
+                let above = (line.into_iter())
+                    .filter_map(|c| kept_at.get(&(c, read.attr.as_str())).copied());
+                below.into_iter().chain(above).collect::<Vec<_>>()
+            })
+            .filter(|(_, stored)| (attrs.iter()).any(|read| holds(read, stored)))
+            .reduce(first_kept)
+    };
+    for ((path, key, s), carried) in functions.iter().zip(&carried) {
+        let facts = s.set_order.as_deref().expect("filtered above");
+        for (flow, carries) in facts.flows.iter().zip(carried) {
+            // A value taken here crosses a boundary only into a call that writes it, and is
+            // written in this function when it reaches an output call here. One that came back
+            // from a call, or out of an attribute, crosses one wherever it is written. A
+            // parameter's order is its callers'.
+            let at = match &flow.source {
+                OrderSource::Take(take) => take.span,
+                OrderSource::Result { span, .. } | OrderSource::Attr { span, .. } => *span,
+                OrderSource::Param(_) => continue,
+            };
+            let (origin, store) = match &carries.origin {
+                Some(origin) => (Arc::clone(origin), None),
+                None => match kept_in(&carries.attrs) {
+                    Some((k, attr)) => (Arc::clone(&k.0), Some((k, attr))),
+                    None => continue,
+                },
+            };
+            // A message of an exception raised in the function taking the order is left out
+            // (`raise ValueError(f"expected one of {choices}")`): it shows only when the error
+            // happens, and every such message would be reported.
+            let taken_here = matches!(flow.source, OrderSource::Take(_));
+            let chain = (flow.ends.iter())
+                .filter(|end| {
+                    !taken_here
+                        || !matches!(end, OrderEnd::Output { symbol, .. } if is_builtin_exception(symbol))
+                })
+                .filter_map(|end| resolver.output_chain(key, path, end))
+                .min_by_key(Vec::len);
+            if let Some(chain) = chain {
+                let found = Found {
+                    key,
+                    path,
+                    at,
+                    origin: &origin,
+                    store,
+                    chain: &chain,
+                };
+                report(cx, &found, out);
+            }
+        }
+    }
+    Ok(())
 }
 
-fn report(
-    cx: &CheckContext<'_>,
-    unit: &ModuleUnit<'_>,
-    key: &FuncKey,
+/// By a class and an attribute's name, the attribute keeping an order a report names there.
+type KeptBy<'k> = FxHashMap<(String, &'k str), (&'k Kept, &'k AttrRef)>;
+
+/// Keeps `(k, stored)` for `class` in `table` when it comes before the one kept
+/// ([`first_kept`]).
+fn keep_first<'k>(table: &mut KeptBy<'k>, class: String, (k, stored): (&'k Kept, &'k AttrRef)) {
+    let slot = table.entry((class, stored.attr.as_str()));
+    slot.and_modify(|e| *e = first_kept(*e, (k, stored)))
+        .or_insert((k, stored));
+}
+
+/// Of two attributes keeping an order, the one a report names: the earliest origin, then
+/// function, then place, then attribute.
+fn first_kept<'k>(
+    a: (&'k Kept, &'k AttrRef),
+    b: (&'k Kept, &'k AttrRef),
+) -> (&'k Kept, &'k AttrRef) {
+    let rank = |(k, attr): (&'k Kept, &'k AttrRef)| (&k.0, &k.1, &k.3, attr);
+    if rank(b) < rank(a) { b } else { a }
+}
+
+/// One report: the function and the place where the ordered value meets the output, where the
+/// order is taken, the attribute it was kept in on the way, and the calls down to the output.
+struct Found<'a> {
+    key: &'a FuncKey,
+    path: &'a Path,
     at: Span,
-    origin: &OrderOrigin,
-    chain: &SharedChain,
-    out: &mut Vec<Diagnostic>,
-) {
+    origin: &'a OrderOrigin,
+    store: Option<(&'a Kept, &'a AttrRef)>,
+    chain: &'a SharedChain,
+}
+
+fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
+    let Found {
+        key,
+        path,
+        at,
+        origin,
+        store,
+        chain,
+    } = *found;
     let output = chain
         .last()
         .expect("an output chain ends at the output call");
     let origin_path = cx
         .index
         .file_of(&origin.function)
-        .unwrap_or(&unit.input.path)
+        .unwrap_or(path)
         .to_path_buf();
     let origin_line = cx
         .related_at(&origin_path, origin.take.span, String::new())
@@ -82,11 +227,13 @@ fn report(
         [first, _, ..] => format!(" through `{}`", first.callee),
         _ => String::new(),
     };
-    let d = cx
-        .emit(
+    let kept = store.map_or(",".to_owned(), |(_, attr)| {
+        format!(", kept in `{}`,", attr.shown())
+    });
+    let Some(d) = cx.emit_in(
             out,
             "EFF112",
-            unit,
+            path,
             at,
             &key.qualname,
             format!(
@@ -94,7 +241,7 @@ fn report(
                 origin.function.qualname, origin_line, output.callee
             ),
             format!(
-                "the order of a set of strings, taken by {} at line {origin_line} in `{}`, reaches {written} (line {output_line}){through}: it changes between runs, as string hashes are randomized per process",
+                "the order of a set of strings, taken by {} at line {origin_line} in `{}`{kept} reaches {written} (line {output_line}){through}: it changes between runs, as string hashes are randomized per process",
                 origin.take.how.describe(),
                 origin.function.qualname,
             ),
@@ -103,7 +250,9 @@ fn report(
             ),
             &[],
         )
-        .expect("`run` checked that EFF112 runs on the unit");
+    else {
+        return;
+    };
     let mut related = vec![cx.related_at(
         &origin_path,
         origin.take.span,
@@ -119,6 +268,10 @@ fn report(
         );
         cx.related_at(&hop.path, hop.span, message)
     }));
+    if let Some(((_, storing, store_path, store_span), attr)) = store {
+        let message = format!("`{}` stores it in `{}`", storing.qualname, attr.shown());
+        related.push(cx.related_at(store_path, *store_span, message));
+    }
     let (last, calls) = chain.split_last().expect("checked above");
     related.extend(calls.iter().map(|hop| {
         let message = format!("`{}` calls `{}`", hop.caller.qualname, hop.callee);
