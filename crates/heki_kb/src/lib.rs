@@ -3927,6 +3927,7 @@ mod tests {
             environment_reads(),
             process_state_writes(),
             ordered_outputs(),
+            output_writes(),
             unawaited_calls(),
             pydantic_models(),
             llm_requests(),
@@ -5140,15 +5141,11 @@ mod tests {
     fn ordered_outputs() -> Vec<(Vec<String>, EcosystemEntry)> {
         vec![
             (
-                s(&[
-                    "builtins.print",
-                    "json.dump",
-                    "pprint.pprint",
-                    "pprint.pformat",
-                    "pprint.pp",
-                    "yaml.dump",
-                    "yaml.safe_dump",
-                ]),
+                s(&["builtins.print", "pprint.pprint", "pprint.pp"]),
+                entry(&[Output]),
+            ),
+            (
+                s(&["json.dump", "pprint.pformat", "yaml.dump", "yaml.safe_dump"]),
                 entry(&[]),
             ),
             (s(&["json.dumps"]), returning("builtins.str", entry(&[]))),
@@ -5158,6 +5155,22 @@ mod tests {
                 entry(&[]),
             ),
         ]
+    }
+
+    /// The warnings, stream writes and traceback printing that write to the output (`output`).
+    fn output_writes() -> Vec<(Vec<String>, EcosystemEntry)> {
+        vec![(
+            s(&[
+                "warnings.warn",
+                "warnings.warn_explicit",
+                "sys.stdout.write",
+                "sys.stderr.write",
+                "traceback.print_exc",
+                "traceback.print_exception",
+                "traceback.print_stack",
+            ]),
+            entry(&[Output]),
+        )]
     }
 
     /// The calls and module attributes `reads-environment` effect boundaries forbid; they carry
@@ -5601,6 +5614,20 @@ mod tests {
                             "debug",
                             "info",
                             "warning",
+                            "warn",
+                            "error",
+                            "critical",
+                            "exception",
+                            "log",
+                        ],
+                    ),
+                    with_prefix(
+                        "logging.LoggerAdapter",
+                        &[
+                            "debug",
+                            "info",
+                            "warning",
+                            "warn",
                             "error",
                             "critical",
                             "exception",
@@ -5613,6 +5640,7 @@ mod tests {
                             "debug",
                             "info",
                             "warning",
+                            "warn",
                             "error",
                             "critical",
                             "exception",
@@ -5621,7 +5649,10 @@ mod tests {
                     ),
                 ]
                 .concat(),
-                excluded,
+                EcosystemEntry {
+                    effects: vec![Output],
+                    ..excluded
+                },
             ),
             (
                 s(&["copy.deepcopy", "pydantic.BaseModel.__deepcopy__"]),

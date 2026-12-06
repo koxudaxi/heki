@@ -9,7 +9,7 @@ opaque_packages = [
     "itertools", "collections", "threading", "multiprocessing", "concurrent", "dataclasses",
     "queue", "contextlib", "importlib", "platform", "sys", "sysconfig", "html", "json", "tomllib",
     "re", "pprint", "atexit", "signal", "weakref", "typing", "contextvars", "tempfile", "glob", "ftplib", "unittest",
-    "zipfile", "warnings", "locale",
+    "zipfile", "warnings", "locale", "traceback",
 ]
 
 # --- Sleep ---
@@ -2851,7 +2851,8 @@ opaque_to_layer3 = true
 # --- Writes to the output (`output`) ---
 # A warning, a log record, or text written to `sys.stdout` or `sys.stderr`. `heki inspect`
 # shows it (`impure: writes_output`); no rule reads it yet. `print`, `pprint`, and the logging
-# members listed above carry the effect where they are listed.
+# members listed above carry the effect where they are listed. The logging members here are
+# excluded as those are: an excluded entry keeps only its write to the output.
 
 [[entries]]
 symbol = "warnings.warn"
@@ -2891,51 +2892,61 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "logging.warn"
 effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.Logger.warn"
 effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.LoggerAdapter.debug"
 effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.LoggerAdapter.info"
 effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.LoggerAdapter.warning"
 effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.LoggerAdapter.warn"
 effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.LoggerAdapter.error"
 effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.LoggerAdapter.exception"
 effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.LoggerAdapter.critical"
 effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.LoggerAdapter.log"
 effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 # --- Regular expressions and URLs ---
