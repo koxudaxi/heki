@@ -56,8 +56,8 @@ fn eff(line: u64, message: &str) -> (u64, String, String) {
 
 const CANNOT: &str = "so effect boundary `f` cannot tell what it does there";
 
-/// The shapes of #846: a computed name written through `sys.modules.get(name)`,
-/// `sys.modules[__name__]`, `sys.modules[name]`, the values, `setdefault` and `pop`.
+/// A computed name written through `sys.modules.get(name)`, `sys.modules[__name__]`,
+/// `sys.modules[name]`, the values, `setdefault` and `pop`.
 const SHAPES: &str = r#"import sys
 
 
@@ -335,5 +335,41 @@ fn module_values_write_namespace_targets() {
             .1
             .contains("writes `X` (by attribute) in a module heki cannot name"),
         "{mut205:#?}"
+    );
+}
+
+const IN_PLACE: &str = r#"import sys
+
+
+class Node:
+    REGISTRY: list[object] = []
+
+
+def f40(name: str, plugin: object) -> None:
+    module = sys.modules[name]
+    module.REGISTRY.append(plugin)
+
+
+def f41(name: str, more: list[object]) -> None:
+    module = sys.modules[name]
+    module.REGISTRY += more
+"#;
+
+#[test]
+fn module_values_change_in_place_no_class_attribute() {
+    let p = project(
+        "sysmod_in_place",
+        "Node.REGISTRY",
+        &[("pkg/m.py", IN_PLACE)],
+        "",
+    );
+    // Today such a change through a module of unknown module writes no namespace target: the
+    // call is reported unresolved, the augmented form nothing.
+    assert_eq!(
+        found(&p),
+        vec![eff(
+            10,
+            &format!("`f40` reaches a call heki cannot resolve (`append`), {CANNOT}")
+        )]
     );
 }
