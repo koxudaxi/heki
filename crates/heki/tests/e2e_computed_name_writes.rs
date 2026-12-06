@@ -260,19 +260,20 @@ def f04_constant_on_an_object_of_unknown_class(thing: object) -> None:
 "#;
 
 /// A store under a name heki cannot read on a module from `sys.modules` (the issue's shape)
-/// may rebind any module variable, `sys.modules` included, so the modules read from it after
-/// such a store anywhere are of unknown class.
+/// writes a variable of some module. Only a store by name rebinds a variable of a library
+/// module (the next input), so the modules read from `sys.modules` stay modules, and neither
+/// store reaches an attribute of a project class.
 const MODULE_WRITES_UNKNOWN_NAME: &str = r#"import sys
 
 
 def f01_constant_on_a_module_from_get(name: str) -> None:
     if (module := sys.modules.get(name)) is not None:
-        setattr(module, "flag", None)  # unknown:flag
+        setattr(module, "flag", None)
 
 
 def f03_name_unknown(name: str, child: str) -> None:
     if (module := sys.modules.get(name)) is not None:
-        setattr(module, child, None)  # unknown:*
+        setattr(module, child, None)
 "#;
 
 /// A store of `modules` on a module may rebind `sys.modules` itself.
