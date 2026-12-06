@@ -62,7 +62,9 @@ It does not report:
   returning `None` after `isinstance(error, KeyError)`) is reported. A value merged from
   branches carries the exception only on the paths whose branch brings it: `result = error if
   verbose else None` then `return result` drops it when `verbose` is false and is reported,
-  while a branch that logged the exception before setting `None` has handed it on already.
+  while a branch that logged the exception before setting `None`, or a loop whose test
+  passed it on before the body did (`while retry(error): error = None`), has handed it on
+  already.
   Printing the traceback without binding the exception is judged as a CLI boundary, below.
 - a CLI boundary: a clause that reports the error (`print(..., file=sys.stderr)`,
   `sys.stderr.write`, `traceback.print_exc()`, or a `logging` call with the exception:
