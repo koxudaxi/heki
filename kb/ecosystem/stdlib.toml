@@ -5084,7 +5084,6 @@ symbol = "json.load"
 data_value = "json"
 opaque_to_layer3 = true
 raises = [{ class = "json.JSONDecodeError", on = "input" }]
-opaque_to_layer3 = true
 
 [[entries]]
 symbol = "json.loads"
