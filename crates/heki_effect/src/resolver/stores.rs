@@ -4768,8 +4768,9 @@ enum DictBase {
 /// adds its key, one under another key makes them unlisted, a store of an entry of the
 /// namespace (a comprehension over `ns.items()`) makes them the namespace's, leaving out what
 /// its filter does, and a deletion or `pop` by name removes a key when every `return` of the
-/// dict runs past it and no such store of an entry may run after it. `None` when anything else uses the dict (a call, another store, a return
-/// of something else), or once `budget` (the method's, shared by its `return`s) is spent.
+/// dict runs past it and no such store of an entry may run after it. `None` when anything else
+/// uses the dict (a call, another store, a return of something else), or once `budget` (the
+/// method's, shared by its `return`s) is spent.
 /// `flow` is the method's [`StateFlow`], built by the first state that needs it.
 fn dict_keys(
     shape: &FnShape<'_>,
@@ -5171,8 +5172,8 @@ fn restore_stores(cx: &TypeCtx<'_>, f: &IrFunction) -> RestoreStores {
                     continue;
                 }
                 let setdefault = matches!(&inst.kind, InstKind::MethodCall { method, .. } if method == "setdefault");
-                // `ns.setdefault(k)`: a default of `None`, which [`namespace_op`] reads as no store
-                // (no type comes of it), and yet the key is there after it.
+                // `ns.setdefault(k)`: a default of `None`, which [`namespace_op`] reads as no
+                // store (no type comes of it), and yet the key is there after it.
                 let none_default = match &inst.kind {
                     InstKind::MethodCall { args, kwargs, .. }
                         if setdefault && args.len() == 1 && kwargs.is_empty() =>
