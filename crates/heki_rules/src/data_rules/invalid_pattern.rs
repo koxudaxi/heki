@@ -35,17 +35,13 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
                 continue;
             }
             for found in heki_ast::keyword_strings(text, "pattern") {
-                let (head, rest) = found.callee.split_once('.').unwrap_or((&found.callee, ""));
+                let head = found.callee.split('.').next().unwrap_or(&found.callee);
                 // A name the class body binds is no import.
                 if members.is_some_and(|m| m.contains(head)) {
                     continue;
                 }
-                let Some(target) = module.and_then(|m| m.fixed_import(head)) else {
+                let Some(symbol) = module.and_then(|m| m.fixed_import_dotted(&found.callee)) else {
                     continue;
-                };
-                let symbol = match rest {
-                    "" => target.clone(),
-                    _ => format!("{target}.{rest}"),
                 };
                 let Some(row) = cx.kb.pattern_parameter(&symbol) else {
                     continue;

@@ -161,7 +161,7 @@ The premises the rules use:
   iterations at 16 or fewer. heki counts a size it cannot bound as data-sized, so this premise
   is open whenever no bound is found. An exact report never claims a size: a bound of 16 or
   fewer only removes reports, and a larger fixed bound is no evidence either way. A length that constructing an
-  instance checks (a pydantic `Field(max_length=3)`, a `__post_init__` raising above three items)
+  instance checks (a pydantic `Field(max_length=3)`, also in `Annotated[...]`, or `conlist(str, max_length=3)`, a `__post_init__` raising above three items)
   removes the exact tier only: the list may grow afterwards, so the report stays, as heuristic.
   An immutable field (`tuple[str, ...]`) of a frozen class, or one no code stores after
   construction, keeps that length for good: no report.

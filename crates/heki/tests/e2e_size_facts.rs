@@ -1923,6 +1923,99 @@ class DottedRequest(pydantic.BaseModel):
 def run_dotted(req: DottedRequest, conn: sqlite3.Connection):
     for t in req.tags:
         conn.execute("SELECT ?", (t,))
+
+
+import pydantic as pyd
+from typing import Annotated, Optional
+from pydantic import conlist
+
+
+class AliasRequest(pyd.BaseModel):
+    tags: list[str] = pyd.Field(max_length=3)
+
+
+class AnnotatedRequest(BaseModel):
+    tags: Annotated[list[str], Field(max_length=3)]
+
+
+class ConlistRequest(BaseModel):
+    tags: conlist(str, max_length=3)
+
+
+class DottedConlistRequest(BaseModel):
+    tags: Optional[pydantic.conlist(str, max_length=3)] = None
+
+
+class ItemCapRequest(BaseModel):
+    tags: list[conlist(str, max_length=3)]
+
+
+class NamedCapRequest(BaseModel):
+    tags: list[str] = Field(max_length=MAX_TAGS)
+
+
+class ShadowedRequest(BaseModel):
+    from limits import Field
+
+    tags: list[str] = Field(max_length=3)
+
+
+MAX_TAGS = 3
+
+
+def run_annotated(a: AliasRequest, b: AnnotatedRequest, c: ConlistRequest, d: DottedConlistRequest, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in d.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_unread(a: ItemCapRequest, b: NamedCapRequest, c: ShadowedRequest, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+@dataclass
+class GuardedPlan:
+    nodes: list
+
+    def __post_init__(self):
+        if len(DEFAULT_PLAN.nodes) > 3:
+            raise ValueError(DEFAULT_PLAN)
+        if len(self.nodes) > 20:
+            raise ValueError(self.nodes)
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+@dataclass
+class LenientPlan:
+    nodes: list
+    lenient: bool = False
+
+    def __post_init__(self):
+        if self.lenient:
+            return
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+DEFAULT_PLAN = GuardedPlan([])
+
+
+def run_plans(a: GuardedPlan, b: LenientPlan, conn: sqlite3.Connection):
+    for n in a.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in b.nodes:
+        conn.execute("SELECT ?", (n,))
 "#;
 
 /// `(file:line, rule)` as [`reported`] gives them, with ` [heuristic]` after the code of every
@@ -1933,7 +2026,7 @@ fn reported_tiers(p: &Project, version: &str) -> Vec<(String, String)> {
         "json",
         "--select",
         "EFF102,EFF103,OPT112,OPT113,DATA101",
-                "--target-version",
+        "--target-version",
         version,
     ]);
     assert!(code == 0 || code == 1, "exit {code}: {stderr}");
@@ -1971,7 +2064,13 @@ fn a_length_construction_checks_makes_the_size_rules_heuristic() {
     // three frozen models a function stores the tuple of, the one frozen by its class keyword is
     // not reported (line 273); a `Config` frozen by a value heki does not read or not frozen
     // leaves the store open (lines 275, 277). A receiver of no class heki knows stays exact
-    // (line 282). `pydantic.Field` through a module import is not read yet and stays exact (line 294).
+    // (line 282). The cap is read through a module import (`pydantic.Field`, line 294; an alias,
+    // line 337), in `Annotated[...]` metadata (line 339), and as `conlist(...)`, also inside
+    // `Optional[...]` (lines 341, 343). A cap of each item (`list[conlist(...)]`), a cap heki does
+    // not read as an integer, and a `Field` the class body binds itself stay exact (lines 348-352).
+    // A `__post_init__` guard of another receiver's attribute caps nothing, and of two guards of
+    // one attribute the tighter decides (line 385); a return no guard reaches leaves the loop
+    // exact (line 387).
     let p = Project::new("sizes_validated_lengths");
     p.write("validated.py", VALIDATED_LENGTHS);
     let h = |line: u32, rule: &str| {
@@ -2014,7 +2113,16 @@ fn a_length_construction_checks_makes_the_size_rules_heuristic() {
         h(275, "EFF103"),
         h(277, "EFF103"),
         e(282, "EFF103"),
-        e(294, "EFF103"),
+        h(294, "EFF103"),
+        h(337, "EFF103"),
+        h(339, "EFF103"),
+        h(341, "EFF103"),
+        h(343, "EFF103"),
+        e(348, "EFF103"),
+        e(350, "EFF103"),
+        e(352, "EFF103"),
+        h(385, "EFF103"),
+        e(387, "EFF103"),
     ];
     expected.sort();
     for version in ["py311", "py312"] {

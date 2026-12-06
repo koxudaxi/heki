@@ -476,6 +476,89 @@ fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
     }
 }
 
+/// A call an annotated statement makes at a place that types what it binds, passing a length
+/// cap ([`len_cap_calls`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapCall {
+    /// The callee as a dotted name (`Field`, `pydantic.conlist`).
+    pub callee: String,
+    /// The names the annotation subscripts on the way down to the call, outermost first
+    /// (`["Optional", "Annotated"]` for `Optional[Annotated[list[str], Field(...)]]`).
+    pub heads: Vec<String>,
+    /// The first keyword argument the call passes among the asked ones, when it is an integer
+    /// literal that fits `u32`.
+    pub cap: Option<u32>,
+}
+
+/// The calls of the annotated statement `text` that pass one of `keywords`, at the places that
+/// type the value it binds: its value (`tags: list[str] = Field(max_length=3)`), its annotation,
+/// the items of a subscript the annotation is, recursively (`Annotated[list[str],
+/// Field(max_length=3)]`, `Optional[conlist(str, max_length=3)]`), and either side of a `| None`
+/// union. Only a call whose callee is a dotted name counts. Text that is no annotated statement
+/// gives none.
+pub fn len_cap_calls(text: &str, keywords: &[&str]) -> Vec<CapCall> {
+    use ruff_python_ast::{Expr, Number, Operator, Stmt};
+    fn walk(expr: &Expr, keywords: &[&str], heads: &mut Vec<String>, found: &mut Vec<CapCall>) {
+        match expr {
+            Expr::Call(call) => {
+                let Some(callee) = dotted_name(&call.func) else {
+                    return;
+                };
+                let given = (call.arguments.keywords.iter()).find(|k| {
+                    k.arg
+                        .as_ref()
+                        .is_some_and(|a| keywords.contains(&a.as_str()))
+                });
+                if let Some(given) = given {
+                    let cap = match &given.value {
+                        Expr::NumberLiteral(n) => match &n.value {
+                            Number::Int(i) => i.as_u64().and_then(|n| u32::try_from(n).ok()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    found.push(CapCall {
+                        callee,
+                        heads: heads.clone(),
+                        cap,
+                    });
+                }
+            }
+            Expr::Subscript(s) => {
+                let Some(head) = dotted_name(&s.value) else {
+                    return;
+                };
+                heads.push(head);
+                match &*s.slice {
+                    Expr::Tuple(t) => (t.elts.iter()).for_each(|e| walk(e, keywords, heads, found)),
+                    item => walk(item, keywords, heads, found),
+                }
+                heads.pop();
+            }
+            Expr::BinOp(b) if b.op == Operator::BitOr => {
+                for (side, other) in [(&b.left, &b.right), (&b.right, &b.left)] {
+                    if other.is_none_literal_expr() {
+                        walk(side, keywords, heads, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let Ok(parsed) = parse_module(text) else {
+        return Vec::new();
+    };
+    let [Stmt::AnnAssign(stmt)] = parsed.suite() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    walk(&stmt.annotation, keywords, &mut Vec::new(), &mut found);
+    if let Some(value) = &stmt.value {
+        walk(value, keywords, &mut Vec::new(), &mut found);
+    }
+    found
+}
+
 /// What the body of a class statement binds a configuration name to, read for one key
 /// ([`class_setting`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -621,6 +704,68 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn len_cap_calls_read_the_places_that_type_the_value() {
+        let call = |callee: &str, heads: &[&str], cap: Option<u32>| CapCall {
+            callee: callee.to_owned(),
+            heads: heads.iter().map(|h| (*h).to_owned()).collect(),
+            cap,
+        };
+        let cases: &[(&str, Vec<CapCall>)] = &[
+            (
+                "tags: list[str] = Field(max_length=3)",
+                vec![call("Field", &[], Some(3))],
+            ),
+            (
+                "tags: list[str] = pydantic.Field(default=[], max_items=2, max_length=9)",
+                vec![call("pydantic.Field", &[], Some(2))],
+            ),
+            (
+                "tags: Annotated[list[str], Field(max_length=3)]",
+                vec![call("Field", &["Annotated"], Some(3))],
+            ),
+            (
+                "tags: conlist(str, max_length=3)",
+                vec![call("conlist", &[], Some(3))],
+            ),
+            (
+                "tags: t.Optional[pd.conlist(str, max_length=3)] = None",
+                vec![call("pd.conlist", &["t.Optional"], Some(3))],
+            ),
+            (
+                "tags: None | conlist(str, max_length=3)",
+                vec![call("conlist", &[], Some(3))],
+            ),
+            ("tags: conlist(str, max_length=3) | list[int]", vec![]),
+            (
+                "tags: list[str] = Field(max_length=LIMIT)",
+                vec![call("Field", &[], None)],
+            ),
+            (
+                "tags: list[str] = Field(max_length=3.0)",
+                vec![call("Field", &[], None)],
+            ),
+            (
+                "tags: list[str] = Field(max_length=-1)",
+                vec![call("Field", &[], None)],
+            ),
+            ("tags: list[str] = Field(min_length=1)", vec![]),
+            ("tags: list[str] = make()(max_length=3)", vec![]),
+            ("tags: types()[conlist(str, max_length=3)]", vec![]),
+            ("tags: list[str] = [Field(max_length=3)]", vec![]),
+            ("tags = Field(max_length=3)", vec![]),
+            ("tags: list[str]", vec![]),
+            ("tags: list[str = (", vec![]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                &len_cap_calls(text, &["max_items", "max_length"]),
+                expected,
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn class_setting_reads_literals_and_a_nested_config_class() {

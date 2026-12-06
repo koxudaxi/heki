@@ -19,7 +19,7 @@ iteration already works in proportion to the value's size, and there are no unch
 collect and combine once. A loop whose trip count the code fixes is not reported either
 (`for is_p_wave in [False, True]`, `for _ in range(steps)` with `steps = 8`): it copies a fixed
 number of times, whatever the input. A list whose length constructing its instance checks at 16 or fewer (a pydantic
-`Field(max_length=3)`, a `__post_init__` raising above three items) may still grow afterwards, so a loop over it
+`Field(max_length=3)`, also in `Annotated[...]`, or `conlist(str, max_length=3)`, a `__post_init__` raising above three items) may still grow afterwards, so a loop over it
 is reported as heuristic, not exact; an immutable field nothing rebinds after construction is not reported.
 
 ## What a report states

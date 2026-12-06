@@ -2718,6 +2718,18 @@ impl ModuleDecls {
         })
     }
 
+    /// The fqn the dotted name `text` reads through a runtime import of the module that no
+    /// statement rebinds (`pydantic.Field` after `import pydantic`, `pd.Field` after `import
+    /// pydantic as pd`): [`Self::fixed_import`] of its first name, the rest appended.
+    pub fn fixed_import_dotted(&self, text: &str) -> Option<String> {
+        let (head, rest) = text.split_once('.').unwrap_or((text, ""));
+        let target = self.fixed_import(head)?;
+        Some(match rest {
+            "" => target.clone(),
+            _ => format!("{target}.{rest}"),
+        })
+    }
+
     /// The fqn a function of the module reads as the global `name`: what its runtime import
     /// binds ([`Self::fixed_import`]), or the module's own global (`ReturnFact::ty_globals`).
     pub fn global_read(&self, name: &str) -> String {
@@ -12251,8 +12263,28 @@ fn attr_displays(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     }
 }
 
-/// The pydantic field specifiers whose `max_length=` constructing an instance validates.
-const PYDANTIC_FIELDS: &[&str] = &["pydantic.Field", "pydantic.fields.Field"];
+/// The pydantic callables whose length cap constructing an instance validates: a field
+/// specifier (`Field(max_length=3)`) and a constrained list type (`conlist(str, max_length=3)`).
+const PYDANTIC_LEN_CAPS: &[&str] = &[
+    "pydantic.Field",
+    "pydantic.fields.Field",
+    "pydantic.conlist",
+    "pydantic.types.conlist",
+];
+
+/// The keywords of [`PYDANTIC_LEN_CAPS`] that cap a length: `max_items` is pydantic 1's name,
+/// which pydantic 2's `Field` still reads.
+const LEN_CAP_KEYWORDS: &[&str] = &["max_length", "max_items"];
+
+/// The subscripted names an annotation may wrap a capped type in and still type the field
+/// with it ([`heki_ast::CapCall::heads`]): `Annotated[list[str], Field(max_length=3)]`,
+/// `Optional[conlist(str, max_length=3)]`.
+const CAP_WRAPPERS: &[&str] = &[
+    "typing.Annotated",
+    "typing_extensions.Annotated",
+    "typing.Optional",
+    "typing_extensions.Optional",
+];
 
 /// The pydantic classes a model derives from, whose configuration [`ProjectDecls::held_len`]
 /// reads.
@@ -12267,44 +12299,34 @@ const IMMUTABLE_SEQUENCES: &[&str] = &[
 ];
 
 /// `ClassDecl::field_len_caps` and `ClassDecl::init_len_caps` of the module's classes: the
-/// `max_length=` of a pydantic `Field(...)` call a class body binds to a name, an integer
-/// constant of 0 or more, and the attributes a `__post_init__` caps through `self` at every
-/// return.
+/// integer literal cap of a pydantic `Field(...)` or `conlist(...)` an annotated statement of
+/// a class body types the field with ([`heki_ast::len_cap_calls`]: its value, its annotation,
+/// inside `Annotated[...]` or `Optional[...]`), and the attributes a `__post_init__` caps
+/// through `self` at every return.
 fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     for f in &input.ir.functions {
         if f.is_class_body {
-            let shape = FnShape::new(f);
-            let pydantic_field = |callee: &str| {
-                let (head, rest) = callee.split_once('.').map_or((callee, ""), |(h, r)| (h, r));
-                decls.fixed_import(head).is_some_and(|fqn| {
-                    let full = if rest.is_empty() {
-                        fqn.clone()
-                    } else {
-                        format!("{fqn}.{rest}")
-                    };
-                    PYDANTIC_FIELDS.contains(&full.as_str())
-                })
+            let members = decls.classes.get(&f.qualname).map(|c| &c.members);
+            let imported = |dotted: &str, among: &[&str]| {
+                let head = dotted.split('.').next().unwrap_or(dotted);
+                // A name the class body binds is no import.
+                if members.is_some_and(|m| m.contains(head)) {
+                    return false;
+                }
+                (decls.fixed_import_dotted(dotted)).is_some_and(|fqn| among.contains(&fqn.as_str()))
             };
             let mut caps: Vec<(Box<str>, u32)> = Vec::new();
-            for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-                let InstKind::Copy { dst, src } = inst.kind else {
+            for a in (f.local_annotations.iter()).filter(|a| !a.target.contains('.')) {
+                let text = &input.source[a.span.start as usize..a.span.end as usize];
+                if !LEN_CAP_KEYWORDS.iter().any(|k| text.contains(k)) {
                     continue;
-                };
-                let cap = shape.inst(src).and_then(|call| match &call.kind {
-                    InstKind::Call { callee, kwargs, .. } if pydantic_field(callee) => kwargs
-                        .iter()
-                        .find(|(k, _)| k.as_deref() == Some("max_length"))
-                        .and_then(|(_, v)| match shape.inst(*v).map(|i| &i.kind) {
-                            Some(InstKind::Const {
-                                literal: ConstLiteral::Int(n),
-                                ..
-                            }) => u32::try_from(*n).ok(),
-                            _ => None,
-                        }),
-                    _ => None,
-                });
-                if let (Some(name), Some(cap)) = (f.var_name(dst), cap) {
-                    caps.push((name.into(), cap));
+                }
+                for call in heki_ast::len_cap_calls(text, LEN_CAP_KEYWORDS) {
+                    let read = imported(&call.callee, PYDANTIC_LEN_CAPS)
+                        && call.heads.iter().all(|h| imported(h, CAP_WRAPPERS));
+                    if let (true, Some(cap)) = (read, call.cap) {
+                        caps.push((a.target.as_str().into(), cap));
+                    }
                 }
             }
             caps.sort();
