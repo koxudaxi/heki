@@ -1472,6 +1472,11 @@ pub(crate) fn opt113(
                 let outer_iter = squash(slice(unit.source, j.outer.iter_span));
                 let inner_iter = squash(slice(unit.source, inner.iter_span));
                 let types = types.get_or_insert_with(|| tcx.infer(f));
+                // In a `str` or `bytes`, `in` finds a substring (in `bytes`, also an integer), which
+                // no index of the items an iteration gives finds.
+                if j.membership && may_be_text(types, j.inner_side) {
+                    continue;
+                }
                 // A `set` or `dict` cannot hold an unhashable key. The keys of a membership test
                 // are the outer key and the inner item's items, not the inner item.
                 let keys: &[VarId] = if j.membership {
@@ -1517,6 +1522,22 @@ pub(crate) fn opt113(
                 };
                 if unhashable.is_none() && !defs.hashable(key, types) {
                     conditions.push("the keys are hashable".to_owned());
+                }
+                // The index of a membership test holds the inner item's items: it finds what `in`
+                // finds when `in` compares the items by equality, as in a builtin collection, and
+                // holds them only when they hash, as the items of a `set` and the keys of a `dict`
+                // do.
+                if j.membership {
+                    if !known_instance(types, j.inner_side, ITEM_COLLECTIONS) {
+                        conditions.push(format!(
+                            "each element of `{inner_iter}` is a `list`, `tuple`, `set`, `frozenset` or `dict`"
+                        ));
+                    }
+                    if !known_instance(types, j.inner_side, HASHED_COLLECTIONS) {
+                        conditions.push(format!(
+                            "the items of each element of `{inner_iter}` are hashable"
+                        ));
+                    }
                 }
                 let advice = if let Some((k, kind)) = unhashable {
                     let key = defs.element_text(unit.source, k);
@@ -1633,6 +1654,30 @@ pub(crate) fn opt113(
                 }
             }
         }
+    }
+}
+
+/// Builtin collections whose `in` compares the key with their items by equality (with the keys
+/// of a `dict`), as an index of those items does.
+const ITEM_COLLECTIONS: &[&str] = &[
+    "builtins.list",
+    "builtins.tuple",
+    "builtins.set",
+    "builtins.frozenset",
+    "builtins.dict",
+];
+
+/// Builtin collections whose items (a `dict`'s keys) all hash.
+const HASHED_COLLECTIONS: &[&str] = &["builtins.set", "builtins.frozenset", "builtins.dict"];
+
+/// Whether `v` may be a `str`, `bytes` or `bytearray` by its inferred type, for which `in` tests
+/// a substring.
+fn may_be_text(types: &FxHashMap<VarId, Val>, v: VarId) -> bool {
+    const TEXT: &[&str] = &["builtins.str", "builtins.bytes", "builtins.bytearray"];
+    match types.get(&v) {
+        Some(Val::Inst(class, _)) => TEXT.contains(&class.as_str()),
+        Some(Val::Union(members)) => members.iter().any(|c| TEXT.contains(&c.as_str())),
+        _ => false,
     }
 }
 

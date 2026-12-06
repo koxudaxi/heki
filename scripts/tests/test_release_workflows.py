@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,25 @@ def test_every_action_is_pinned_and_values_reach_scripts_through_the_environment
         assert re.findall(r"\$\{\{(.*?)\}\}", step.get("run", "")) == [], step.get("name")
         if step.get("uses", "").startswith("actions/checkout@"):
             assert step["with"]["persist-credentials"] is False
+
+
+def test_jemalloc_build_options_reach_only_the_targets_they_are_for(release: dict[str, Any]) -> None:
+    # jemalloc's build script takes a variable that is set but empty as given: `--with-lg-page=` fails to compile.
+    # So no wheel build gets a `JEMALLOC_*` variable from an expression that is empty for the other targets.
+    wheels = release["jobs"]["wheels"]
+    for each in wheels["steps"]:
+        assert [key for key in each.get("env", {}) if key.startswith("JEMALLOC_")] == [], each.get("name")
+    page = step(wheels, "Build jemalloc for 64 KiB pages")
+    assert page["if"] == "startsWith(matrix.target, 'aarch64-unknown-linux')"
+    assert page["run"] == 'echo "JEMALLOC_SYS_WITH_LG_PAGE=16" >> "$GITHUB_ENV"'
+
+
+def test_the_source_distribution_carries_the_cargo_configuration() -> None:
+    includes = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["maturin"]["include"]
+    configs = sorted(path.name for path in (ROOT / ".cargo").iterdir())
+    assert configs
+    for name in configs:
+        assert {"path": f".cargo/{name}", "format": "sdist"} in includes, name
 
 
 def test_every_job_that_builds_writes_the_release_version_first(release: dict[str, Any]) -> None:
