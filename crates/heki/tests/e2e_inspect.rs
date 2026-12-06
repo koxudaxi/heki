@@ -3975,7 +3975,13 @@ fn raises_through_calls_and_except_clauses() {
         "{text}"
     );
     let (_, text, _) = p.heki(&["inspect", "pkg.low.unknown"]);
-    assert!(text.contains("raises  unknown, maybe others\n"), "{text}");
+    // A section of one line: its value aligned with the other one-line sections around it.
+    let raises = text.lines().find_map(|l| l.strip_prefix("raises "));
+    assert_eq!(
+        raises.map(str::trim_start),
+        Some("unknown, maybe others"),
+        "{text}"
+    );
     let (_, text, _) = p.heki(&["inspect", "pkg.low.parse"]);
     assert!(
         text.contains("  json.JSONDecodeError by call of json.loads at pkg/low.py:8\n"),
