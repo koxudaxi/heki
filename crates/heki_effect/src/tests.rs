@@ -3460,6 +3460,16 @@ fn a_cycle_past_its_iteration_budget_may_raise_anything() {
     crate::callgraph::reset_to_local(&mut index, &all);
     crate::callgraph::propagate_with_budget(&mut index, &all, 1);
     assert!(raises(&index).open);
+    // With the raise facts off, the cycle past its budget leaves them unset.
+    let opt_in = OptInFacts {
+        raises: false,
+        ..OptInFacts::ALL
+    };
+    let mut index =
+        analyze_project_for(&inputs, &[], &kb(), None, None, TypedWrites::default(), opt_in);
+    crate::callgraph::reset_to_local(&mut index, &all);
+    crate::callgraph::propagate_with_budget(&mut index, &all, 1);
+    assert!(summary(&index, "ring", "f0").raises.is_none());
 }
 
 /// Early Cutoff reads the data-value facts without their spans: a comment that moves the truth
