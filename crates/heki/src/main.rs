@@ -224,8 +224,8 @@ enum Commands {
 #[derive(Debug, Args)]
 struct CheckArgs {
     /// Directories to analyze, and files to report on: a file is checked in its project, as
-    /// `--touched` does from the project root (with directories, the directories are analyzed).
-    /// A file outside any project is analyzed alone.
+    /// `--touched` does from the project root. With directories, every path given is analyzed
+    /// and every report shown. A file outside any project is analyzed alone.
     #[arg(default_value = ".")]
     paths: Vec<PathBuf>,
     /// Apply `safe` + `unconditional` fixes (`OPT101`/`OPT102`).

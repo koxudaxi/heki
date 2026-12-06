@@ -84,7 +84,7 @@ Usage: heki check [OPTIONS] [PATHS]...
 
 Arguments:
   [PATHS]...
-          Directories to analyze, and files to report on: a file is checked in its project, as `--touched` does from the project root (with directories, the directories are analyzed). A file outside any project is analyzed alone
+          Directories to analyze, and files to report on: a file is checked in its project, as `--touched` does from the project root. With directories, every path given is analyzed and every report shown. A file outside any project is analyzed alone
           
           [default: .]
 

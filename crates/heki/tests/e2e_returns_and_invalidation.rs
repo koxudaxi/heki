@@ -1183,11 +1183,9 @@ fn mut202_comprehension_collecting_wrapper_results_mutates_nothing() {
         .write("pkg/collecting.py", COLLECTING);
     // A comprehension appends its element, the result of the element's own call: no argument of
     // that call. Handing the shared value to a helper that changes it is a mutation. Python 3.11
-    // runs a comprehension in a frame of its own, 3.12 inlines it (PEP 709).
-    for (version, qualname) in [
-        ("py311", "change_each.<locals>.<listcomp>"),
-        ("py312", "change_each"),
-    ] {
+    // runs a comprehension in a frame of its own, 3.12 inlines it (PEP 709): the report names
+    // the function holding it in both.
+    for (version, qualname) in [("py311", "change_each"), ("py312", "change_each")] {
         let diags = diagnostics(&p, &["--select", "MUT202", "--target-version", version]);
         assert_eq!(
             found(&diags),

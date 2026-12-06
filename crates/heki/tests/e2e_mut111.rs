@@ -554,3 +554,59 @@ fn mut111_is_opt_in_and_counts_suppressed_writes() {
         .collect();
     assert!(positions.is_sorted(), "{doc}");
 }
+
+/// Python 3.11 runs a list, set, or dict comprehension in a scope of its own, and Python 3.12 in
+/// the function holding it. A read in one is a read of that function under every target version,
+/// with one report per function and property, whatever the paths of the run: a package that
+/// types the object read in the comprehension adds no report of the comprehension's own.
+#[test]
+fn a_read_in_a_comprehension_is_one_of_the_function_around_it() {
+    let p = Project::new("mut111_comprehension_scopes");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\nrequires-python = \">=3.11\"\n",
+    )
+    .write("pkgb/__init__.py", "")
+    .write(
+        "pkgb/check.py",
+        r#"from functools import cached_property
+
+
+class Check:
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+
+    @cached_property
+    def table(self) -> dict[str, int]:
+        return {n: len(n) for n in self.names}
+
+    def rename(self, name: str) -> None:
+        self.names.append(name)
+
+    def compare(self) -> list[int]:
+        return [self.table[n] for n in self.names]
+
+    def mixed(self) -> list[str]:
+        from pkgc.factory import other
+
+        return [n for n in self.table if n in {k for k in other().table}]
+"#,
+    )
+    .write("pkgc/__init__.py", "")
+    .write(
+        "pkgc/factory.py",
+        "from pkgb.check import Check\n\n\ndef other() -> Check:\n    return Check([])\n",
+    );
+    let expected = vec![
+        d("pkgb/check.py", 16, "Check.compare", "Check.table"),
+        d("pkgb/check.py", 21, "Check.mixed", "Check.table"),
+    ];
+    for version in ["py311", "py312"] {
+        for paths in [&["pkgb"][..], &["pkgb", "pkgc"]] {
+            let mut args = paths.to_vec();
+            args.extend(["--select", "MUT111", "--target-version", version]);
+            let diags = diagnostics(&p, &args);
+            assert_eq!(reads(&diags), expected, "{version} {paths:?}: {diags:#?}");
+        }
+    }
+}

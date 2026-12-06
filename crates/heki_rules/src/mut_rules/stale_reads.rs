@@ -25,7 +25,10 @@ use std::path::Path;
 /// instance of.
 struct CachedRead<'a> {
     unit: &'a ModuleUnit<'a>,
-    reader: &'a FuncKey,
+    /// The function the read is in, as the source holds it: the one around a comprehension
+    /// for a read in the comprehension ([`heki_ir::source_scope`]), so that the report names
+    /// the same function whatever the target version.
+    reader: FuncKey,
     site: &'a TypedFieldReadSite,
     /// The code the reader is in: the subclasses whose instances it may hold, and the tier of
     /// the writes it reads after ([`StaleWrite::exact_for`]).
@@ -147,7 +150,10 @@ impl<'a> CachedReads<'a> {
             if !props.is_empty() {
                 out.reads.push(CachedRead {
                     unit,
-                    reader,
+                    reader: FuncKey {
+                        module: reader.module.clone(),
+                        qualname: heki_ir::source_scope(&reader.qualname).into_owned(),
+                    },
                     site,
                     asker,
                     props,
@@ -240,7 +246,7 @@ impl<'a> CachedReads<'a> {
         let mut exact_reads: FxHashSet<(&FuncKey, &str, Span)> = FxHashSet::default();
         for read in &self.reads {
             if self.exact_read(cx, read, stale) {
-                exact_reads.insert((read.reader, read.site.attr.as_str(), read.site.span));
+                exact_reads.insert((&read.reader, read.site.attr.as_str(), read.site.span));
             }
             let mut writes = Writes::new();
             for (class, getter) in &read.props {
@@ -262,7 +268,7 @@ impl<'a> CachedReads<'a> {
                 continue;
             }
             let entry = found
-                .entry((read.reader, read.site.attr.as_str()))
+                .entry((&read.reader, read.site.attr.as_str()))
                 .or_insert_with(|| (read.site.span, read.unit, Writes::new()));
             entry.0 = entry.0.min(read.site.span);
             for (place, (foreign, w)) in writes {

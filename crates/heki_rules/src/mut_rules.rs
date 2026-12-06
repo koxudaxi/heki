@@ -5867,6 +5867,12 @@ enum Change<'i> {
 }
 
 impl<'a> Mut202Fn<'a> {
+    /// The function the reports name: the one around a comprehension for one in a
+    /// comprehension's scope ([`heki_ir::source_scope`]), whatever the target version.
+    fn shown_name(&self) -> std::borrow::Cow<'_, str> {
+        heki_ir::source_scope(&self.key.qualname)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         cx: &'a CheckContext<'a>,
@@ -6559,11 +6565,12 @@ impl<'a> Mut202Fn<'a> {
                 "MUT202",
                 self.unit,
                 inst.span,
-                &self.key.qualname,
+                &self.shown_name(),
                 r.producer.clone(),
                 format!(
                     "`{}` mutates the shared object returned by read-only producer `{}`{through}",
-                    self.key.qualname, r.producer
+                    self.shown_name(),
+                    r.producer
                 ),
                 Some("change a copy (`copy.deepcopy(...)`) instead".to_owned()),
                 &related,
@@ -6583,7 +6590,7 @@ impl<'a> Mut202Fn<'a> {
             Some((key, cached)) => (
                 format!(
                     "`{}` changes in place the {kind} that `{}` returned; `{}` {}",
-                    self.key.qualname,
+                    self.shown_name(),
                     key.qualname,
                     key.qualname,
                     self.kept_by(key, cached.keeper),
@@ -6594,7 +6601,8 @@ impl<'a> Mut202Fn<'a> {
             None => (
                 format!(
                     "`{}` mutates the shared object returned by cached function `{}`{through}",
-                    self.key.qualname, r.producer
+                    self.shown_name(),
+                    r.producer
                 ),
                 "change a copy (`copy.deepcopy(...)`) instead".to_owned(),
             ),
@@ -6604,7 +6612,7 @@ impl<'a> Mut202Fn<'a> {
             "MUT114",
             self.unit,
             inst.span,
-            &self.key.qualname,
+            &self.shown_name(),
             exact.map_or_else(|| r.producer.clone(), |(key, _)| key.fqn()),
             message,
             Some(help),
