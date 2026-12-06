@@ -1421,6 +1421,15 @@ pub enum StateKeys {
 }
 
 impl StateKeys {
+    /// Whether a state with these keys may hold `attr`, taken from an instance that held it.
+    pub fn may_hold(&self, attr: &str) -> bool {
+        match self {
+            Self::Namespace | Self::Unlisted | Self::Open => true,
+            Self::NamespaceBut(left_out) => !left_out.iter().any(|k| &**k == attr),
+            Self::Only(keys) => keys.iter().any(|k| &**k == attr),
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         *self == Self::Open
     }
@@ -1520,6 +1529,30 @@ pub struct ConstructionSite {
     /// object, a branch, a raise (or the walk passed its budget). Code there may store any
     /// attribute.
     pub escapes: bool,
+}
+
+/// A way an instance of a project class comes to exist without its `__init__` running, which
+/// leaves out attributes `__init__` stores ([`ProjectDecls::unset_attributes`], `MUT121`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnsetPath {
+    /// pickle, and `copy` too when `copies`, rebuild the instance from a state.
+    Restore { by: RestoredBy, copies: bool },
+    /// A construction site in the class's module ([`ConstructionSite`]).
+    Site {
+        function: Box<str>,
+        span: heki_ast::Span,
+    },
+}
+
+/// The method that decides what a restore leaves out ([`UnsetPath::Restore`]), by the canonical
+/// fqn of the class defining it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoredBy {
+    /// The first `__setstate__` of the MRO, which sets none of the attributes.
+    SetState(String),
+    /// With no `__setstate__`, the first `__getstate__` of the MRO, whose state lacks them: the
+    /// default restore only updates `__dict__`.
+    GetState(String),
 }
 
 /// What a class's own `__setstate__` gives its instance, read off the method once

@@ -12,10 +12,10 @@
 
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ConstructionFacts, ConstructionSite,
-    HookSite, ModuleDecls, ProjectDecls, RestoreStores, StateKeys, StoreDependency, StoreFallbacks,
-    StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, aliases_of,
-    is_any_callable, is_summarized_function, kept_in_declarations, note, of_any_class,
-    own_class_swap, self_aliases,
+    HookSite, ModuleDecls, ProjectDecls, RestoreStores, RestoredBy, StateKeys, StoreDependency,
+    StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx,
+    UnsetPath, aliases_of, is_any_callable, is_summarized_function, kept_in_declarations, note,
+    of_any_class, own_class_swap, self_aliases,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -6070,6 +6070,139 @@ impl ProjectDecls {
                     .own_method(class, "__getstate__")
                     .is_none_or(|key| of_self(&key))
         })
+    }
+
+    /// The attributes an instance of the project class `class` lacks for good when a path that
+    /// skips `__init__` builds it ([`UnsetPath`], `MUT121`), each path with the attributes it
+    /// leaves out, sorted.
+    ///
+    /// An attribute counts when an `__init__` or `__post_init__` of the MRO stores it through
+    /// `self` (P1), nothing else may store it (P3: no store through a receiver of a class of the
+    /// MRO outside those methods and `__setstate__`, in their modules or another, none through a
+    /// receiver of no class heki knows, and no store under a name heki cannot read but the
+    /// restore's), and nothing gives it a value (P4: no class-body binding, property or method of
+    /// the name). The MRO holds project classes and `object` only, with no metaclass and no
+    /// `__getattr__`, `__getattribute__` or `__new__`.
+    ///
+    /// The restore path (P2, P5): a class of the MRO defines `__getstate__` or `__setstate__`, none
+    /// defines `__reduce__` or `__reduce_ex__`, no `copyreg` registration names the class, and no
+    /// project code calls `__setstate__` itself ([`Self::restores_hold`]). An attribute is left
+    /// out when no `__setstate__` of the MRO stores it, defaults it, calls `__init__` or stores a
+    /// whole state that may hold it ([`StateKeys::may_hold`] of the first `__getstate__`), or with
+    /// no `__setstate__`, when the state cannot hold it. A site path: a construction site of the
+    /// class in its own module whose object reaches only stores into it and `return`s, with the
+    /// attributes it does not store.
+    pub fn unset_attributes(&self, class: &str) -> Vec<(UnsetPath, Vec<String>)> {
+        let class = self.canonical(class);
+        let mro = self.mro_of(&class);
+        let mut decls = Vec::new();
+        for c in mro.iter().filter(|c| *c != "builtins.object") {
+            let Some(d) = self.class(c) else {
+                return Vec::new();
+            };
+            decls.push((c.as_str(), d));
+        }
+        let hooks = ["__getattr__", "__getattribute__", "__new__"];
+        if decls.iter().any(|(_, d)| {
+            d.metaclass.is_some()
+                || d.custom_metaclass
+                || hooks.iter().any(|h| d.members.contains(*h))
+        }) {
+            return Vec::new();
+        }
+        let facts: Vec<Option<(&ConstructionFacts, &str)>> = (decls.iter())
+            .map(|(c, _)| {
+                self.split_module(c)
+                    .and_then(|(m, qualname)| Some((m.construction.as_deref()?, qualname)))
+            })
+            .collect();
+        let init: BTreeSet<&str> = (facts.iter().flatten())
+            .filter_map(|(f, qualname)| f.init.get(*qualname))
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let defaulted = |x: &str| {
+            decls
+                .iter()
+                .any(|(_, d)| d.body_attrs.iter().any(|a| &**a == x) || d.properties.contains(x))
+        };
+        let stored_later = |x: &str| {
+            self.attr_stored_untyped(x)
+                || decls.iter().zip(&facts).any(|((c, d), f)| {
+                    self.attr_stored_elsewhere(c, x)
+                        || self.stores_any_attr(c, d) && !d.restores_state
+                        || f.is_some_and(|(f, _)| {
+                            [*c, "*"].iter().any(|r| {
+                                (f.later.get(*r)).is_some_and(|a| a.contains(x) || a.contains("*"))
+                            })
+                        })
+                })
+        };
+        let candidates: Vec<&str> = (init.into_iter())
+            .filter(|x| *x != "*" && !defaulted(x) && !stored_later(x))
+            .collect();
+        let mut out = Vec::new();
+        if candidates.is_empty() {
+            return out;
+        }
+        let first =
+            |name: &str| (decls.iter()).find_map(|(c, _)| Some((*c, self.own_method(c, name)?)));
+        let (getstate, setstate) = (first("__getstate__"), first("__setstate__"));
+        let family: Vec<String> = decls.iter().map(|(c, _)| (*c).to_owned()).collect();
+        let by = (setstate.map(|(c, _)| RestoredBy::SetState(c.to_owned()))).or_else(|| {
+            getstate
+                .as_ref()
+                .map(|(c, _)| RestoredBy::GetState((*c).to_owned()))
+        });
+        if let Some(by) = by
+            && self.restores_hold(&family, |_| true)
+            && !self.copy_registered(&class)
+        {
+            let keys = (getstate.as_ref()).and_then(|(_, key)| self.function_decl(key));
+            let in_state = |x: &str| keys.is_none_or(|d| d.state_keys.may_hold(x));
+            let restores: Vec<&RestoreStores> = (decls.iter())
+                .filter_map(|(_, d)| d.restore_stores.as_deref())
+                .collect();
+            let restored = |x: &str| {
+                restores.iter().any(|r| {
+                    r.calls_init
+                        || r.named.iter().chain(&r.defaults).any(|n| &**n == x)
+                        || r.whole_state && in_state(x)
+                })
+            };
+            let left: Vec<String> = (candidates.iter())
+                .filter(|x| {
+                    if restores.is_empty() {
+                        !in_state(x)
+                    } else {
+                        !restored(x)
+                    }
+                })
+                .map(|x| (*x).to_owned())
+                .collect();
+            if !left.is_empty() {
+                let copies = !decls.iter().any(|(_, d)| {
+                    d.members.contains("__copy__") || d.members.contains("__deepcopy__")
+                });
+                let path = UnsetPath::Restore { by, copies };
+                out.push((path, left));
+            }
+        }
+        let sites = (facts.first().into_iter().flatten()).flat_map(|(f, _)| f.sites.iter());
+        for site in sites.filter(|s| *s.class == *class && !s.escapes) {
+            let left: Vec<String> = (candidates.iter())
+                .filter(|x| !site.stores.iter().any(|s| &**s == **x))
+                .map(|x| (*x).to_owned())
+                .collect();
+            if !left.is_empty() {
+                let path = UnsetPath::Site {
+                    function: site.function.clone(),
+                    span: site.span,
+                };
+                out.push((path, left));
+            }
+        }
+        out
     }
 
     /// Whether the definition of `attr` that the project class `class` has itself is a

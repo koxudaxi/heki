@@ -29,7 +29,7 @@ const CONFIG: &str = r#"[project]
 name = "t"
 
 [tool.heki.lint]
-extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
+extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
 
 [[tool.heki.write-owners]]
 name = "registry"
@@ -530,6 +530,50 @@ const CONFIGURE: &str = "from pkg.frozen.helpers import add_default, clear_names
 // `MUT108` of a field every construction fills with an object rejecting changes
 // (`ModuleDecls::field_values`): the construction in another module switches between a
 // `MappingProxyType` and a dict.
+/// `MUT121` (opt-in, enabled in the project's configuration): a class in one module whose
+/// `__getstate__` leaves `_lock` out, and a subclass in another that reads it. The base's
+/// `__init__` stops and starts storing `_lock` (the cross-module init fact), then the base gains
+/// a `__setstate__` that sets it again.
+fn steps_mut121() -> Vec<Step> {
+    let base = |init: &str, more: &str| {
+        format!(
+            "import threading\n\n\nclass Base:\n    def __init__(self) -> None:\n{init}\n\n    def __getstate__(self):\n        return {{}}\n{more}"
+        )
+    };
+    let stores = "        self._lock = threading.Lock()";
+    let child = "from pkg.restored.base import Base\n\n\nclass Child(Base):\n    def use(self) -> None:\n        with self._lock:\n            pass\n";
+    let setstate = "\n    def __setstate__(self, state) -> None:\n        self.__dict__.update(state)\n        self._lock = threading.Lock()\n";
+    vec![
+        Step::new(
+            "a subclass in another module reads what the base's state leaves out",
+            vec![
+                Action::Create("pkg/restored/__init__.py", String::new()),
+                Action::Create("pkg/restored/base.py", base(stores, "")),
+                Action::Create("pkg/restored/child.py", child.to_owned()),
+            ],
+        )
+        .present(&[("pkg/restored/child.py", "MUT121")]),
+        Step::new(
+            "the base's __init__ no longer stores the attribute",
+            vec![Action::Save(
+                "pkg/restored/base.py",
+                base("        pass", ""),
+            )],
+        )
+        .absent(&[("pkg/restored/child.py", "MUT121")]),
+        Step::new(
+            "the base's __init__ stores it again",
+            vec![Action::Save("pkg/restored/base.py", base(stores, ""))],
+        )
+        .present(&[("pkg/restored/child.py", "MUT121")]),
+        Step::new(
+            "the base gains a __setstate__ that sets it",
+            vec![Action::Save("pkg/restored/base.py", base(stores, setstate))],
+        )
+        .absent(&[("pkg/restored/child.py", "MUT121")]),
+    ]
+}
+
 const HELD_MODEL: &str = "from collections.abc import Mapping\nfrom dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Held:\n    meta: Mapping[str, int]\n";
 const HELD_MAKE: &str = "from types import MappingProxyType\n\nfrom pkg.held.model import Held\n\n\ndef make() -> Held:\n    return Held(MappingProxyType({}))\n";
 const HELD_WRITE: &str = "from typing import Any, cast\n\nfrom pkg.held.model import Held\n\n\ndef write(held: Held) -> None:\n    cast(\"Any\", held.meta)[\"n\"] = 1\n";
@@ -13484,6 +13528,7 @@ sessions!(editing, Session::start, {
     only_read: steps_only_read,
     registrations: steps_registrations,
     mut120: steps_mut120,
+    mut121: steps_mut121,
     aliases_and_getters: steps_aliases_and_getters,
     protocol_reads: steps_protocol_reads,
     body_runs: steps_body_runs,

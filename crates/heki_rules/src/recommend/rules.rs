@@ -81,6 +81,7 @@ pub const RULE_POLICY: &[(&str, RulePolicy)] = &[
     ("EFF118", RulePolicy::List),
     ("EFF119", RulePolicy::List),
     ("DATA104", RulePolicy::List),
+    ("MUT121", RulePolicy::List),
     ("EFF105", RulePolicy::List),
     ("EFF106", RulePolicy::Enable),
     ("EFF107", RulePolicy::Enable),
