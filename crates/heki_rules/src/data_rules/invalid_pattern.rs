@@ -19,13 +19,15 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
     let module = cx.decls.module(module_name);
     for f in (unit.input.ir.functions.iter()).filter(|f| f.is_class_body) {
         let class = format!("{module_name}.{}", f.qualname);
-        let members = module
-            .and_then(|m| m.classes.get(&f.qualname))
-            .map(|c| &c.members);
+        let decl = module.and_then(|m| m.classes.get(&f.qualname));
+        let members = decl.map(|c| &c.members);
+        // A `ClassVar` is no field: pydantic builds no field of it and compiles no pattern.
+        let class_var =
+            |name: &str| decl.is_some_and(|c| c.class_vars.iter().any(|v| &**v == name));
         for a in f
             .local_annotations
             .iter()
-            .filter(|a| !a.target.contains('.'))
+            .filter(|a| !a.target.contains('.') && !class_var(&a.target))
         {
             let start = a.span.start as usize;
             let text = &unit.source[start..a.span.end as usize];
