@@ -4,6 +4,8 @@
 //! empty alternative stands for the globs it expands to.
 
 use globset::{Glob, GlobMatcher, GlobSetBuilder};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 /// How many globs one pattern may stand for. Each group with an empty alternative doubles them,
 /// so a pattern of many such groups is refused instead of expanded.
@@ -27,7 +29,23 @@ const BACKSLASH_ESCAPES: bool = cfg!(not(windows));
 /// A pattern: the globs it stands for, one of which has to match.
 #[derive(Debug, Clone)]
 pub struct AnyGlob {
-    matchers: Vec<GlobMatcher>,
+    matchers: Vec<Matcher>,
+}
+
+/// One glob and the form it is matched in.
+#[derive(Debug, Clone)]
+struct Matcher {
+    glob: Glob,
+    form: Form,
+}
+
+#[derive(Debug, Clone)]
+enum Form {
+    /// A glob whose only syntax is `*` ([`Stars::of`]), matched without an automaton.
+    Stars(Stars),
+    /// Any other glob, matched by `globset`, compiled once for every pattern holding it
+    /// ([`shared_matcher`]).
+    Compiled(Arc<GlobMatcher>),
 }
 
 /// Matchers compiled from the same globs match the same names.
@@ -41,17 +59,116 @@ impl Eq for AnyGlob {}
 
 impl AnyGlob {
     pub fn new(pattern: &str) -> Result<Self, Error> {
-        let matchers = globs(pattern)?.iter().map(Glob::compile_matcher).collect();
+        let matchers = (globs(pattern)?.into_iter())
+            .map(|glob| {
+                let form = match Stars::of(glob.glob()) {
+                    Some(stars) => Form::Stars(stars),
+                    None => Form::Compiled(shared_matcher(&glob)),
+                };
+                Matcher { glob, form }
+            })
+            .collect();
         Ok(Self { matchers })
     }
 
     pub fn is_match(&self, name: &str) -> bool {
-        self.matchers.iter().any(|glob| glob.is_match(name))
+        self.matchers.iter().any(|m| match &m.form {
+            Form::Stars(stars) => stars.is_match(name),
+            Form::Compiled(glob) => glob.is_match(name),
+        })
     }
 
     pub fn globs(&self) -> impl Iterator<Item = &Glob> {
-        self.matchers.iter().map(GlobMatcher::glob)
+        self.matchers.iter().map(|m| &m.glob)
     }
+}
+
+/// A glob without a character `globset` reads as syntax other than `*`: the literal pieces
+/// between its stars. `globset` (default options, as [`Glob::new`] sets them) matches such a glob
+/// as the regex `^piece(.*piece)*$` with `.` matching any byte, a newline too: no separator is
+/// literal and case counts. A run of stars is one star there: `**` is the recursive form only
+/// next to a `/`, which a glob of this form does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stars {
+    /// The text before the first star, the whole glob without one.
+    first: Box<str>,
+    /// The text after each star.
+    rest: Box<[Box<str>]>,
+}
+
+/// The characters that leave a glob to `globset`: its syntax besides `*` (an escape, a class, a
+/// group and the comma separating its alternatives, `?`), and the path separators that give
+/// `**` another meaning.
+const COMPILED_ONLY: [char; 8] = ['?', '[', ']', '{', '}', ',', '\\', '/'];
+
+impl Stars {
+    /// The pieces of `glob`, or `None` when it needs `globset`.
+    fn of(glob: &str) -> Option<Self> {
+        if glob.contains(COMPILED_ONLY) {
+            return None;
+        }
+        let mut pieces = glob.split('*').map(Box::from);
+        Some(Self {
+            first: pieces.next().unwrap_or_default(),
+            rest: pieces.collect(),
+        })
+    }
+
+    fn is_match(&self, name: &str) -> bool {
+        let Some((last, middle)) = self.rest.split_last() else {
+            return name == &*self.first;
+        };
+        let Some(mut tail) = name.strip_prefix(&*self.first) else {
+            return false;
+        };
+        // The leftmost place of each middle piece leaves the most text for the pieces after it.
+        for piece in middle {
+            let Some(at) = tail.find(&**piece) else {
+                return false;
+            };
+            tail = &tail[at + piece.len()..];
+        }
+        tail.ends_with(&**last)
+    }
+}
+
+/// How many compiled globs [`shared_matcher`] keeps: past it, it starts over (a matcher in use
+/// stays with the patterns holding it), so a long session that reloads its configuration keeps
+/// no more than this.
+const MAX_SHARED: usize = 4096;
+
+/// The globs compiled so far, by their text.
+static SHARED: LazyLock<Mutex<HashMap<String, Arc<GlobMatcher>>>> = LazyLock::new(Mutex::default);
+
+/// The matcher of `glob`, compiled once for every pattern holding the same glob: the contracts
+/// read one configured pattern in several places.
+fn shared_matcher(glob: &Glob) -> Arc<GlobMatcher> {
+    let lock = || SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(found) = lock().get(glob.glob()) {
+        return Arc::clone(found);
+    }
+    // Compiled outside the lock: another thread may compile the same glob meanwhile, and the
+    // first one kept is shared.
+    let compiled = Arc::new(glob.compile_matcher());
+    keep(&mut lock(), glob.glob(), compiled, MAX_SHARED)
+}
+
+/// Keep `compiled` as the matcher of `text` in `shared` unless it holds one, emptying it first
+/// when it holds `max`, and return the matcher kept.
+fn keep(
+    shared: &mut HashMap<String, Arc<GlobMatcher>>,
+    text: &str,
+    compiled: Arc<GlobMatcher>,
+    max: usize,
+) -> Arc<GlobMatcher> {
+    if let Some(found) = shared.get(text) {
+        return Arc::clone(found);
+    }
+    if shared.len() >= max {
+        shared.clear();
+    }
+    shared.insert(text.to_owned(), Arc::clone(&compiled));
+    compiled
 }
 
 /// A key of `per-file-ignores`: a pattern, or with a leading `!` every name the pattern does not
@@ -339,6 +456,83 @@ mod tests {
         add_to_set(&mut set, "a{,b}").unwrap();
         assert!(set.build().unwrap().is_match("a"));
         assert!(AnyGlob::new("a{,b").is_err());
+    }
+
+    /// Every text of up to `len` characters of `alphabet`.
+    fn texts(alphabet: &[char], len: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut longest = vec![String::new()];
+        for _ in 0..len {
+            longest = (longest.iter())
+                .flat_map(|text| alphabet.iter().map(move |c| format!("{text}{c}")))
+                .collect();
+            all.extend(longest.iter().cloned());
+        }
+        all
+    }
+
+    #[test]
+    fn globs_of_stars_match_the_names_globset_matches() {
+        let names = texts(&['a', '.', 'é', '\n', '/', '\\'], 4);
+        let mut stars_globs = 0;
+        for glob in texts(&['a', '.', '*', 'é', '?', '/', ']'], 5) {
+            let compiled = Glob::new(&glob).unwrap().compile_matcher();
+            let Some(stars) = Stars::of(&glob) else {
+                assert!(glob.contains(['?', '/', ']']), "{glob:?}");
+                continue;
+            };
+            stars_globs += 1;
+            for name in &names {
+                let expected = compiled.is_match(name);
+                assert_eq!(stars.is_match(name), expected, "{glob:?} {name:?}");
+            }
+        }
+        assert_eq!(stars_globs, 1 + 4 + 16 + 64 + 256 + 1024);
+    }
+
+    #[test]
+    fn patterns_with_other_syntax_match_as_globset_matches_them() {
+        let names = [
+            "", "a", "_a", "__a", "a.b", "b", "{a}", "a,b", "a/b", "?", "a]",
+        ];
+        for pattern in [
+            "*", "_[!_]*", "a?", "{a,b}", "a{,.*}", "[ab]*", "\\{a\\}", "a,b", "a/*", "**/b", "a]",
+        ] {
+            let any = AnyGlob::new(pattern).unwrap();
+            for name in names {
+                let expected = globs(pattern)
+                    .unwrap()
+                    .iter()
+                    .any(|glob| glob.compile_matcher().is_match(name));
+                assert_eq!(any.is_match(name), expected, "{pattern:?} {name:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_glob_is_compiled_once_for_every_pattern_holding_it() {
+        let compiled = |any: &AnyGlob| -> Vec<Arc<GlobMatcher>> {
+            (any.matchers.iter())
+                .filter_map(|m| match &m.form {
+                    Form::Compiled(glob) => Some(Arc::clone(glob)),
+                    Form::Stars(_) => None,
+                })
+                .collect()
+        };
+        let one = compiled(&AnyGlob::new("a{,[!_]*}").unwrap());
+        let two = compiled(&AnyGlob::new("b{[!_]*,}").unwrap());
+        let three = compiled(&AnyGlob::new("a[!_]*").unwrap());
+        assert_eq!(one.len(), 1);
+        assert!(!Arc::ptr_eq(&one[0], &two[0]) && Arc::ptr_eq(&one[0], &three[0]));
+        let mut shared = HashMap::new();
+        let first = Arc::new(Glob::new("[a]").unwrap().compile_matcher());
+        let kept = keep(&mut shared, "[a]", Arc::clone(&first), 1);
+        assert!(Arc::ptr_eq(&kept, &first));
+        let again = Arc::new(Glob::new("[a]").unwrap().compile_matcher());
+        assert!(Arc::ptr_eq(&keep(&mut shared, "[a]", again, 1), &first));
+        let other = Arc::new(Glob::new("[b]").unwrap().compile_matcher());
+        keep(&mut shared, "[b]", other, 1);
+        assert_eq!(shared.keys().collect::<Vec<_>>(), ["[b]"]);
     }
 
     #[test]
