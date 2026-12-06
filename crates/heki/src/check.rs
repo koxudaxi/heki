@@ -2431,8 +2431,9 @@ pub(crate) fn hook_places(indexed: &Indexed) -> Vec<HookPlace> {
 }
 
 /// The notes `heki check` prints for the attribute hooks that drop reports of the selected
-/// rules among `MUT101` and `MUT111`: one per store, naming the rules, the hook, the classes, and
-/// the place.
+/// rules among `MUT101` and `MUT111`: per store, one for the classes whose writes every module
+/// sees hooked and one for those only test modules see hooked, each naming the rules, the hook,
+/// the classes, and the place.
 fn attr_hook_notes(indexed: &Indexed) -> Vec<String> {
     let rules: Vec<&str> = (["MUT101", "MUT111"].into_iter())
         .filter(|r| indexed.selection.is_enabled(r))
@@ -2450,26 +2451,34 @@ fn attr_hook_notes(indexed: &Indexed) -> Vec<String> {
         let names: Vec<String> = names.iter().map(|c| format!("`{c}`")).collect();
         names.join(", ")
     };
-    (hook_places(indexed).into_iter())
-        .filter(|p| !p.note.dropped_for.is_empty())
-        .map(|p| {
-            let n = &p.note;
-            let scope = if n.in_tests {
-                " (a test module: for the writes of test modules)"
-            } else {
-                ""
-            };
-            format!(
+    let mut notes = Vec::new();
+    for p in hook_places(indexed) {
+        let n = &p.note;
+        let test_scope = if n.in_tests {
+            " (a test module: for the writes of test modules)"
+        } else {
+            " (handed over in a test module: for the writes of test modules)"
+        };
+        let groups = [
+            (&n.dropped_for, &n.classes, ""),
+            (&n.test_dropped_for, &n.test_classes, test_scope),
+        ];
+        for (dropped_for, classes, scope) in groups {
+            if dropped_for.is_empty() {
+                continue;
+            }
+            notes.push(format!(
                 "note: {rules} {verb} no write of the attributes of {}: `{}` is bound on {} after its body at {}:{}:{}{scope}",
-                quoted(&n.dropped_for),
+                quoted(dropped_for),
                 n.name,
-                quoted(&n.classes),
+                quoted(classes),
                 p.path,
                 p.line,
                 p.column
-            )
-        })
-        .collect()
+            ));
+        }
+    }
+    notes
 }
 
 #[cfg(test)]

@@ -7702,13 +7702,20 @@ pub struct AttrHookNote {
     pub start: u32,
     /// `__setattr__` or `__delattr__`.
     pub name: String,
-    /// The project classes it binds the hook on, with their subclasses: those of its receiver,
-    /// or those a class decorator or a call hands the parameter it stores through. Empty when
-    /// none is known (the receiver may be any class object).
+    /// The project classes it binds the hook on for the writes of every module, with their
+    /// subclasses: those of its receiver, or those a class decorator or a call hands the
+    /// parameter it stores through. Empty, with `test_classes`, when none is known (the receiver
+    /// may be any class object).
     pub classes: Vec<String>,
-    /// The classes with a `@cached_property` that inherit the hook: `MUT101` and `MUT111` drop
-    /// the writes of their attributes.
+    /// The project classes it binds the hook on for the writes of test modules only: every class
+    /// of a store in a test module, and a class only test modules hand over.
+    pub test_classes: Vec<String>,
+    /// The classes with a `@cached_property` that inherit the hook from `classes`: `MUT101` and
+    /// `MUT111` drop the writes of their attributes.
     pub dropped_for: Vec<String>,
+    /// The other classes with a `@cached_property` that inherit the hook from `test_classes`:
+    /// `MUT101` and `MUT111` drop the writes of their attributes in test modules only.
+    pub test_dropped_for: Vec<String>,
     /// The store is in a test module: only the writes of test modules see it.
     pub in_tests: bool,
 }
@@ -7716,7 +7723,8 @@ pub struct AttrHookNote {
 /// The stores binding an attribute hook after a class body
 /// ([`heki_effect::ProjectDecls::attr_hook_sites`]), each with the classes holding a
 /// `@cached_property` whose writes `MUT101` and `MUT111` drop for it: those along whose MRO it
-/// binds the hook ([`heki_effect::WriteHook::OnClass`]). A store through a receiver that may be
+/// binds the hook ([`heki_effect::WriteHook::OnClass`]), split by the writers that see it there
+/// ([`heki_effect::ProjectDecls::hook_site_classes`]). A store through a receiver that may be
 /// any class drops none: it only keeps the writes' reports heuristic.
 pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
     let mut sites: Vec<(&Path, bool, &heki_effect::HookSite)> = (index.files.values())
@@ -7744,16 +7752,30 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
     let mros: Vec<(&String, Vec<String>)> = cached.iter().map(|c| (c, decls.mro_of(c))).collect();
     (sites.into_iter())
         .map(|(path, in_tests, site)| {
-            let classes = decls.hook_site_classes(site);
+            let (all, tests): (Vec<_>, Vec<_>) = (decls
+                .hook_site_classes(site, Asker::of(in_tests)))
+            .into_iter()
+            .partition(|(_, by)| *by == Asker::Production);
+            let classes: Vec<String> = all.into_iter().map(|(c, _)| c).collect();
+            let test_classes: Vec<String> = tests.into_iter().map(|(c, _)| c).collect();
+            let inherits = |from: &[String]| -> Vec<String> {
+                (mros.iter())
+                    .filter(|(_, mro)| mro.iter().any(|c| from.contains(c)))
+                    .map(|(c, _)| (*c).clone())
+                    .collect()
+            };
+            let dropped_for = inherits(&classes);
+            let test_dropped_for = (inherits(&test_classes).into_iter())
+                .filter(|c| !dropped_for.contains(c))
+                .collect();
             AttrHookNote {
                 path: path.to_path_buf(),
                 start: site.start,
                 name: site.name.clone(),
-                dropped_for: (mros.iter())
-                    .filter(|(_, mro)| mro.iter().any(|c| classes.contains(c)))
-                    .map(|(c, _)| (*c).clone())
-                    .collect(),
                 classes,
+                test_classes,
+                dropped_for,
+                test_dropped_for,
                 in_tests,
             }
         })

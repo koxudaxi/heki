@@ -4481,8 +4481,9 @@ pub(super) struct Elsewhere {
     /// ([`StoresElsewhere::handed_classes`]).
     hooked_classes: FxHashMap<String, Asker>,
     /// The canonical project classes handed to each parameter a hook is stored through: as a
-    /// class decorator's first parameter, or by a call.
-    hook_param_classes: FxHashMap<(String, u8), BTreeSet<String>>,
+    /// class decorator's first parameter, or by a call, each with the code that sees the hook
+    /// bound on it (as in [`Self::hooked_classes`], for this parameter's stores alone).
+    hook_param_classes: FxHashMap<(String, u8), FxHashMap<String, Asker>>,
 }
 
 /// Note that a module whose code `by` names stores under `key`. A test module's store runs only
@@ -4815,12 +4816,10 @@ impl ProjectDecls {
         };
         for (key, by) in hook_params {
             for (class, handed_by) in handed.get(key).into_iter().flatten() {
-                seen_by(
-                    &mut out.hooked_classes,
-                    class.clone(),
-                    both(*by, *handed_by),
-                );
-                (out.hook_param_classes.entry(key.clone()).or_default()).insert(class.clone());
+                let seen = both(*by, *handed_by);
+                seen_by(&mut out.hooked_classes, class.clone(), seen);
+                let on_param = out.hook_param_classes.entry(key.clone()).or_default();
+                seen_by(on_param, class.clone(), seen);
             }
         }
         for m in self.modules.values() {
@@ -4832,24 +4831,33 @@ impl ProjectDecls {
                     };
                     let class = self.canonical(&format!("{}.{qualname}", m.module_name));
                     let key = (self.canonical(&d.head), 0);
-                    (out.hook_param_classes.entry(key))
-                        .or_default()
-                        .insert(class.clone());
-                    seen_by(&mut out.hooked_classes, class, both(*by, class_by));
+                    let seen = both(*by, class_by);
+                    seen_by(
+                        out.hook_param_classes.entry(key).or_default(),
+                        class.clone(),
+                        seen,
+                    );
+                    seen_by(&mut out.hooked_classes, class, seen);
                 }
             }
         }
     }
 
     /// The classes a hook stored through the parameter `site` names binds on
-    /// ([`HookSite::through_param`]), or the classes of its receiver.
-    pub fn hook_site_classes(&self, site: &HookSite) -> Vec<String> {
-        match &site.through_param {
+    /// ([`HookSite::through_param`]), or the classes of its receiver, in name order, each with
+    /// the code that sees the hook bound on it: for a store in a module whose code `by` names,
+    /// the code that sees both the store and the handover of the class ([`seen_by`]).
+    pub fn hook_site_classes(&self, site: &HookSite, by: Asker) -> Vec<(String, Asker)> {
+        let mut classes: Vec<(String, Asker)> = match &site.through_param {
             Some((fqn, k)) => (self.elsewhere.hook_param_classes)
                 .get(&(self.canonical(fqn), *k))
-                .map_or_else(Vec::new, |c| c.iter().cloned().collect()),
-            None => site.classes.clone(),
-        }
+                .map_or_else(Vec::new, |c| {
+                    c.iter().map(|(c, by)| (c.clone(), *by)).collect()
+                }),
+            None => site.classes.iter().map(|c| (c.clone(), by)).collect(),
+        };
+        classes.sort_by(|a, b| a.0.cmp(&b.0));
+        classes
     }
 
     /// Whether a hook ([`ATTR_HOOKS`]) is stored on the canonical project class `class` after

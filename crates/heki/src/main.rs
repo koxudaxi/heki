@@ -1154,23 +1154,33 @@ fn run_assumptions(args: AssumptionsArgs) -> Result<ExitCode> {
     let mut hook_records = Vec::new();
     for place in check::hook_places(&indexed) {
         let n = &place.note;
-        let classes: Vec<String> = n.classes.iter().map(|c| format!("`{c}`")).collect();
-        let tests = if n.in_tests {
-            ", for the code of test modules"
-        } else {
-            ""
+        let quoted = |names: &[String]| {
+            let names: Vec<String> = names.iter().map(|c| format!("`{c}`")).collect();
+            names.join(", ")
         };
-        let kind = if classes.is_empty() {
-            format!(
-                "`{}` bound through a value that may be any class object{tests}: MUT101 and MUT111 keep the reports on the writes of every class heuristic",
-                n.name
-            )
-        } else {
-            format!(
+        let tests = ", for the code of test modules";
+        let kind = match (n.classes.is_empty(), n.test_classes.is_empty()) {
+            (true, true) => format!(
+                "`{}` bound through a value that may be any class object{}: MUT101 and MUT111 keep the reports on the writes of every class heuristic",
+                n.name,
+                if n.in_tests { tests } else { "" }
+            ),
+            (false, true) => format!(
+                "`{}` bound on {} after its body: MUT101 and MUT111 report no write on instances of these classes and their subclasses",
+                n.name,
+                quoted(&n.classes)
+            ),
+            (true, false) => format!(
                 "`{}` bound on {} after its body{tests}: MUT101 and MUT111 report no write on instances of these classes and their subclasses",
                 n.name,
-                classes.join(", ")
-            )
+                quoted(&n.test_classes)
+            ),
+            (false, false) => format!(
+                "`{}` bound on {} after its body, and on {}{tests}: MUT101 and MUT111 report no write on instances of these classes and their subclasses",
+                n.name,
+                quoted(&n.classes),
+                quoted(&n.test_classes)
+            ),
         };
         hook_records.push(AssumptionRecord {
             path: place.path,
