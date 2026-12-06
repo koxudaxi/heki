@@ -16693,9 +16693,11 @@ impl<'a> TypeCtx<'a> {
     /// holds the class ([`ProjectDecls::holds_definition`]): the class object covers neither an
     /// object another binding puts in the name nor one heki cannot name. An open value joins as
     /// the type it holds, and the result is open ([`Ty::opened`]). A module the name names joined
-    /// with a value that may be any module is that value: every module is a `types.ModuleType`
-    /// (`sys.modules.setdefault(name, sys.modules[__name__])`).
+    /// with a value that may be any module is that value ([`Self::module_join`]).
     pub(crate) fn join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        if let Some(any) = self.module_join(a, b) {
+            return Some(any);
+        }
         match (a, b) {
             (Ty::Open(_), _) | (_, Ty::Open(_)) => self
                 .join(a.through_open(), b.through_open())
@@ -16705,13 +16707,19 @@ impl<'a> TypeCtx<'a> {
             {
                 Some(Ty::Class(class.clone()))
             }
-            (Ty::Ref(name), any @ Ty::Inst(o)) | (any @ Ty::Inst(o), Ty::Ref(name))
-                if is_any_module(&o.class) && self.project.names_module(name) =>
-            {
-                Some(any.clone())
-            }
             _ => a.join(b),
         }
+    }
+
+    /// A module the name names joined with a value that may be any module: that value, since
+    /// every module is a `types.ModuleType` (`sys.modules.setdefault(name,
+    /// sys.modules[__name__])`). `None` for any other pair.
+    fn module_join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        let ((Ty::Ref(name), any @ Ty::Inst(o)) | (any @ Ty::Inst(o), Ty::Ref(name))) = (a, b)
+        else {
+            return None;
+        };
+        (is_any_module(&o.class) && self.project.names_module(name)).then(|| any.clone())
     }
 
     /// Instance produced by calling the object `fqn` as the call reaches it (`through`), if
