@@ -2746,7 +2746,11 @@ heki reports: `Subscriptions._cycle` suspends at a `yield` while iterating `self
 | [`MUT112`](https://heki.koxudaxi.dev/rules/conditional-ownership-mutation/) | an in-place change of a value that is new on one path and borrowed state on another, and `raise X from Y` where `X` is a new object on one path and the exception an `except ... as e` clause caught on another: there the raise replaces the cause of the caught exception | heuristic, experimental, opt-in |
 | [`MUT101`](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/), [`MUT111`](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | an attribute that a `@cached_property` reads, changed without invalidating the cache, and a read of such a stale property | exact, experimental, opt-in |
 
+`MUT112` takes a parameter the caller hands on as itself to be of the class its annotation names, unless the annotation allows `None` (also through a nullable type alias or a renamed `Optional`), and an `isinstance` test of a container ABC to hold for a container of its family (`isinstance(x, Mapping)` for a `dict`): a callee that copies a `Mapping` and returns anything else as it is returns a new object for a `dict` parameter. It does not report a value whose only borrowed state is a parameter the function has already changed in place itself on every path to the change, as the function changes the caller's object on purpose. `MUT120` reports a change of the container a property returns only when the property is annotated with a read-only container type (`Sequence`, `Mapping`, `AbstractSet`) and a helper that does not see the view's type makes the change: a property annotated with a mutable container type hands out a container meant to be changed. Tier: heuristic, experimental, opt-in.
+
 A write is a plain store, one premise of an exact `MUT101` or `MUT111` report, only when every base of the class is a project class, a plain one, or a library base the ecosystem catalog lists as keeping what its subclasses' code stores in the instance. Django's `models.Model` is one: neither it nor its metaclass defines attribute hooks, so a write of an attribute a model's code sets (in `__init__` or a method) is a plain store, and a stale `@cached_property` over it is an exact report once the rules are switched on. A class-body field (`expires = models.DateTimeField()`, which Django replaces with a descriptor) and `pk` (a property of `Model`) keep the report heuristic.
+
+A `__setattr__` or `__delattr__` bound on a class after its body drops the writes of that class and its subclasses only, in `MUT101` and `MUT111`: a store through the class object (`Parser.__setattr__ = hook`, `setattr(Parser, name, hook)`, `cls` in a class method or an `__init_subclass__`), or through a parameter of a function that a class decorator of the class names or that a call of the project hands the class (`install(Parser)`). Every such store keeps the reports of the other classes, heuristic, as code outside the project may hand the parameter any class. A store in a test module, or through a parameter only test modules hand a class, counts only for the writes of test modules. `heki check` prints a note for each store that drops reports, naming the classes and the place, one for the classes whose writes every module sees hooked and one for those only test modules see hooked, and `heki assumptions` lists every such store. Tier: exact, experimental, opt-in; the reports such a store keeps are heuristic.
 
 A cached value that holds the attribute's object itself sees the changes made to it in place, so `MUT101` and `MUT111` do not report them: the getter returns the object, puts it into a display or container it returns, or hands it to the construction of a project class whose own `__init__` only stores it (`AdjView(self._adj)`). More than ten `MUT111` readers of one property after the same writes are shown as one report with a count.
 
@@ -2867,7 +2871,7 @@ A call cycle (`EFF114`) that a method has only through a subclass override count
 
 `EFF114` reads `except*` clauses as it reads `except` clauses: an `except* RecursionError:` around a recursion takes the `RecursionError` too. Every `except*` clause whose classes match part of the exception group runs, so what one clause raises goes on past the other clauses of the same `try` to the handlers around it, and so does what no clause takes.
 
-`EFF114` leaves out a clause that binds the exception and hands it on on every path through it: passes it, or text formatted from it, to a call, stores it outside the function's locals, yields it, or returns it. The too-deep input then shows as a failure. A clause that drops it on some path (`continue`, `return None`, a branch without it) is still reported.
+`EFF114` leaves out a clause that binds the exception and hands it on on every path through it: passes it, or text formatted from it, to a call, stores it outside the function's locals, yields it, or returns it. The too-deep input then shows as a failure. A clause that drops it on some path (`continue`, `return None`, a branch without it, a merge such as `error if verbose else None` returned) is still reported.
 
 The typeshed stubs of `dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect`, `reportlab`, `setuptools`, `six` and `tensorflow` are bundled, so a call on what these libraries return resolves with no stubs installed: `parser.isoparse(text).isoformat()`, `six.ensure_str(value).upper()`, `load_workbook(path).copy_worksheet(sheet).title`, and an attribute of a value annotated with a library class (`ValidationError.message`). The types are those of the release range the stubs describe (assumption R10 in [Rule Precision](https://heki.koxudaxi.dev/precision/)). They give types and signatures only, never an effect: a catalog row or a `[[tool.heki.ecosystem]]` entry answers first, a project module of the same name is the project's, and a library class with a lowercase name (`pexpect.spawn(...)`) stays untyped. An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
@@ -2954,7 +2958,7 @@ extend-select = ["EFF105", "EFF107"]
 | [`EFF114`](https://heki.koxudaxi.dev/rules/recursion-error-as-value/) | an `except` around a recursion that takes the `RecursionError` and goes on, so the result depends on the stack depth | heuristic, experimental, opt-in |
 | [`EFF115`](https://heki.koxudaxi.dev/rules/async-def-as-sync-callback/) | an `async def` handed to a library call that does not await it (a thread target, an executor function, a signal handler), so the body never runs | heuristic, experimental, opt-in |
 
-`EFF112` follows the order through formatting, string concatenation, the iteration of an ordered value, the calls of the project, and attributes of objects: an attribute keeps the order stored in it for every function reading it on an instance of the class, of a class derived from it, or of a class it derives from, in any module. It also follows template strings: a template holds the values of its replacement fields in order, and `string.templatelib.convert` formats one as `repr()` does. Tier: heuristic, experimental, opt-in.
+`EFF112` follows the order through formatting, string concatenation, the iteration of an ordered value, the calls of the project, and attributes of objects: an attribute keeps the order stored in it for every function reading it on an instance of the class, of a class derived from it, or of a class it derives from, in any module. It also follows template strings: a template holds the values of its replacement fields in order, and `string.templatelib.convert` formats one as `repr()` does. A sort ends the order only when its key tells every pair apart: no key, a key ending with the element (`key=lambda n: (n.lower(), n)`), the key of a mapping's items, or the name of an entry listed from one directory. A sort by any other key (`key=str.lower`, `key=len`, a named function) keeps the elements of a tie in the set's or the listing's order, and the report names the key. Tier: heuristic, experimental, opt-in.
 
 Experimental rules can change or go away between releases. [Experimental Features](https://heki.koxudaxi.dev/experimental/) says why each one is marked.
 
@@ -6309,7 +6313,7 @@ containers can differ in it.
 | ------------- | ----- | --------- | ---------- |
 | Unconditional (faster from the first iteration) | `OPT101`, `OPT102` | exact (the proven reports) | `heki check --fix` |
 | Size-dependent | `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` (opt-in) | exact (the proven reports over a loop the data sizes) | `heki check --fix --include-size-dependent` |
-| Size-dependent, no rewrite | `OPT103` (opt-in), `OPT112`, `OPT113` | `OPT103` exact (the proven reports over a loop the data sizes), `OPT113` exact (its exact tier), `OPT112` heuristic | none: suggestion only |
+| Size-dependent, no rewrite | `OPT103` (opt-in), `OPT112`, `OPT113` | `OPT103` exact (the proven reports over a loop the data sizes), `OPT113` exact (its exact tier; a join on `==` or on `in` against the inner item), `OPT112` heuristic | none: suggestion only |
 
 ### When the size is fixed
 
@@ -10121,8 +10125,9 @@ follows only those whose parameters can bind the call's arguments: Python raises
 instead of running the others. A call that unpacks with `*`, or with `**` a mapping heki does
 not build, keeps every method its arguments might bind, and a call none of them can take keeps
 them all. Where the call is awaited (`await obj.get()`), heki also drops a plain `def` declared to return only instances that cannot be
-awaited (a builtin type such as `str`, or a project class without `__await__` in it or a
-subclass): its body runs, but the `await` raises `TypeError`.
+awaited (a builtin type such as `str`, or a project class without `__await__`, where no
+project subclass of either defines `__await__`): its body runs, but the `await` raises
+`TypeError`.
 
 ## When heki cannot tell
 

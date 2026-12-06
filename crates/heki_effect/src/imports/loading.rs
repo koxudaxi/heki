@@ -624,6 +624,7 @@ impl AnnotationLoads {
             })
         };
         let lines = std::cell::OnceCell::new();
+        let scopes = std::cell::OnceCell::new();
         for g in (ir.functions.iter()).filter(|g| !g.is_module_body) {
             let readers = if g.is_class_body {
                 field_readers(cx, g)
@@ -652,7 +653,8 @@ impl AnnotationLoads {
                     .map(|c| c.scope)
             } else {
                 let lines = lines.get_or_init(|| heki_ast::LineIndex::from_source(source));
-                (cx.semantic).function_scope(&g.name, lines.line(g.undecorated.start))
+                let scopes = scopes.get_or_init(|| cx.semantic.function_scopes());
+                scopes.get(&g.name, lines.line(g.undecorated.start))
             };
             let bound = |name: &str| {
                 scope.is_some_and(|scope| {
