@@ -28,7 +28,7 @@ version, run `heki baseline upgrade` once
 ### Changed
 
 - `heki check` propagates the call graph level by level and solves the functions of a level that are not on a call cycle in parallel. Propagation takes 12 to 28 % less wall time on large projects. Output is unchanged (#1535).
-<!-- corpus paragraph: orchestrator -->
+- On the corpus of 378 projects, the default output of 0.23.0 holds 526 reports in 90 projects, the same reports as 0.22.0 held on the same machine. With every rule selected, the output holds 18,468 reports, 2,630 exact and 15,838 heuristic, where 0.22.0 held 18,650, 2,630 and 16,020. No exact report is added, removed or changed. 21 heuristic reports are added: 18 `EFF117` on state of the process (#1523), 2 `EFF112` and 1 `EFF105`. 203 are removed: 169 `MUT115` comprehensions that only find items (#1536), 31 `EFF112` (#1539, #1540), 2 `OPT113` (#1538) and 1 `EFF102` (#1532). 6 `MUT115` reports change only their message, which now names the copied value (#1537). The downstream project with contracts that each release is checked on loses 5 heuristic `MUT205` reports, writes with a computed name through `sys.modules` values that heki now types as modules (#1533). Its other reports are the same.
 
 ### Fixed
 
