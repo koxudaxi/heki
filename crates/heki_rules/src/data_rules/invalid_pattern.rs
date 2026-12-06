@@ -16,12 +16,12 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
         return;
     }
     let module_name = &unit.input.module_name;
-    let Some(module) = cx.decls.module(module_name) else {
-        return;
-    };
+    let module = cx.decls.module(module_name);
     for f in (unit.input.ir.functions.iter()).filter(|f| f.is_class_body) {
         let class = format!("{module_name}.{}", f.qualname);
-        let members = module.classes.get(&f.qualname).map(|c| &c.members);
+        let members = module
+            .and_then(|m| m.classes.get(&f.qualname))
+            .map(|c| &c.members);
         for a in f
             .local_annotations
             .iter()
@@ -38,7 +38,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
                 if members.is_some_and(|m| m.contains(head)) {
                     continue;
                 }
-                let Some(target) = module.fixed_import(head) else {
+                let Some(target) = module.and_then(|m| m.fixed_import(head)) else {
                     continue;
                 };
                 let symbol = match rest {
