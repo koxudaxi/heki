@@ -110,10 +110,10 @@ jobs:
     needs: changes
     if: &full-run >-
       needs.changes.outputs.class == 'code'
-      && github.event.pull_request.draft != true
+      && (github.event.pull_request.draft != true
       && (github.event.pull_request.stack == null
       || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
-      || github.event.pull_request.stack.position == github.event.pull_request.stack.size)
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -505,10 +505,10 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.class == 'docs'
-      && github.event.pull_request.draft != true
+      && (github.event.pull_request.draft != true
       && (github.event.pull_request.stack == null
       || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
-      || github.event.pull_request.stack.position == github.event.pull_request.stack.size)
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size))
     runs-on: ubuntu-24.04
     env:
       CARGO_LLVM_COV_TARGET_DIR: coverage/target

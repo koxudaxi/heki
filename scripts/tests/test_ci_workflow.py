@@ -485,3 +485,13 @@ def test_linux_runs_its_tests_once_from_the_source_distribution(workflow: dict[s
     for name in runners:
         assert "--workspace-remap sdist-tree" in step(name, "cargo nextest run")["run"], name
         assert step(name, "tar -xzf dist/")["run"] == unpack, name
+
+
+def test_a_draft_runs_only_the_always_on_jobs(workflow: dict[str, Any]) -> None:
+    # A stack opened as drafts and marked ready once it is linked runs its middle pull requests
+    # as the middle of a stack: the ready event carries the stack.
+    assert "ready_for_review" in workflow[True]["pull_request"]["types"]
+    stack_full = workflow["jobs"]["release-scripts"]["if"]
+    assert stack_full.startswith("github.event.pull_request.draft != true && (")
+    gate_env = workflow["jobs"]["gate"]["steps"][0]["env"]
+    assert gate_env["STACK_FULL"] == "${{ " + stack_full + " }}"
