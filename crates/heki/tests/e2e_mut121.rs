@@ -8,8 +8,9 @@
 //! `setdefault` and `__init__` in `__setstate__`. The project targets Python 3.11, so a
 //! comprehension filtering the namespace runs in a frame of its own (`Tally`, `FilteredBase`);
 //! one building a list, keeping each item as the value, over another object's namespace, or
-//! keeping every key leaves nothing out. The language server's step is in `lsp_oracle.rs`
-//! (`mut121`).
+//! keeping every key leaves nothing out, or looping over `zip(keys, values)` (not the
+//! namespace) says nothing about what the state leaves out. The language server's step is in
+//! `lsp_oracle.rs` (`mut121`).
 
 mod common;
 
@@ -590,6 +591,22 @@ class AllItems:
 
     def __getstate__(self):
         return {k: v for k, v in self.__dict__.items()}
+
+    def use(self) -> None:
+        with self._lock:
+            pass
+
+
+class ZippedState:
+    """The loop's iterable is not a method call, so its keys are not the namespace's."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        keys = ["a", "b"]
+        values = [1, 2]
+        return {k: v for k, v in zip(keys, values)}
 
     def use(self) -> None:
         with self._lock:
