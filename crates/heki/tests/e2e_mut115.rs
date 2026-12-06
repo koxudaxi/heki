@@ -2382,9 +2382,9 @@ class Beside:
     );
 }
 
-/// A copied value the builder names itself (the result of `a or b`, of `a if c else b`, an
-/// or-pattern's capture) is named the way the source writes it: the expression's text, the
-/// capture's name. A plain variable keeps its name.
+/// A copied value the builder names itself (the result of `a or b`, of `a if c else b`) is
+/// called "the copied value", never by the internal temporary's name. An or-pattern's capture
+/// and a plain variable keep the name the source writes.
 const BUILDER_NAMED: &str = r#"def run(work_items):
     items = list(work_items or [])
     items[0].claimed = True
@@ -2413,27 +2413,37 @@ def same(a, b):
 "#;
 
 #[test]
-fn mut115_names_a_copied_value_the_builder_names_itself_as_the_source_writes_it() {
+fn mut115_never_prints_the_name_of_a_temporary_the_builder_names_itself() {
     let p = Project::new("mut115_builder_named");
     p.write("pkg/__init__.py", "")
         .write("pkg/named.py", BUILDER_NAMED);
     let diags = diagnostics(&p);
-    let copied: Vec<(u64, &str)> = (diags.iter())
+    let copied: Vec<(u64, String)> = (diags.iter())
         .filter(|d| d["rule_code"] == "MUT115")
         .map(|d| {
             let message = d["message"].as_str().unwrap();
-            let (_, rest) = message.split_once("shallow copy of `").unwrap();
-            (d["line"].as_u64().unwrap(), rest.split_once('`').unwrap().0)
+            assert!(
+                !message.contains(".boolop_")
+                    && !message.contains(".ifexpr_")
+                    && !message.contains(".or_"),
+                "{message}"
+            );
+            let (_, rest) = message.split_once("shallow copy of ").unwrap();
+            let name = match rest.strip_prefix('`') {
+                Some(quoted) => format!("`{}`", quoted.split_once('`').unwrap().0),
+                None => rest.split(',').next().unwrap().to_owned(),
+            };
+            (d["line"].as_u64().unwrap(), name)
         })
         .collect();
     assert_eq!(
         copied,
         vec![
-            (3, "work_items or []"),
-            (8, "a if b else []"),
-            (13, "(a or b).rows"),
-            (20, "rows"),
-            (25, "a"),
+            (3, "the copied value".to_owned()),
+            (8, "the copied value".to_owned()),
+            (13, "the copied value".to_owned()),
+            (20, "`rows`".to_owned()),
+            (25, "`a`".to_owned()),
         ],
         "{diags:#?}"
     );

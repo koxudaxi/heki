@@ -1015,11 +1015,6 @@ pub struct IrFunction {
     /// it builds and `ALTER TABLE ` of `f"ALTER TABLE {name}"`, in the order of the variables.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub str_heads: Vec<(VarId, String)>,
-    /// The source spans of the values the builder names itself for an expression (the result
-    /// of `a or b`, of `a if c else b`, of `a < b < c`): the value and the span of the
-    /// expression it stands for ([`IrFunction::expr_span`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub expr_spans: Vec<(VarId, Span)>,
     /// The templates the function's t-strings build (PEP 750), each with the tuple of the values
     /// of its replacement fields (`Template.values`), in the order of the templates. A template
     /// holds those values themselves, unconverted and unformatted, so a later change of one is
@@ -1140,12 +1135,6 @@ impl IrFunction {
             Some(source) => Some(source),
             None => (!name.starts_with('.')).then_some(name),
         }
-    }
-
-    /// The span of the expression the value `var` the builder names itself stands for
-    /// ([`IrFunction::expr_spans`]).
-    pub fn expr_span(&self, var: VarId) -> Option<Span> {
-        (self.expr_spans.iter()).find_map(|&(v, span)| (v == var).then_some(span))
     }
 
     /// Whether `var` is a starred display element (the copy named [`UNPACKED`]): the display

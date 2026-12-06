@@ -253,7 +253,6 @@ fn release_spare_capacity(f: &mut IrFunction) {
     f.deletion_marks.shrink_to_fit();
     f.shape_patterns.shrink_to_fit();
     f.str_heads.shrink_to_fit();
-    f.expr_spans.shrink_to_fit();
     f.str_tails.shrink_to_fit();
     f.templates.shrink_to_fit();
     f.class_patterns.shrink_to_fit();
@@ -524,7 +523,6 @@ impl<'a> ModuleLowerer<'a> {
             deletion_marks: Vec::new(),
             shape_patterns: Vec::new(),
             str_heads: Vec::new(),
-            expr_spans: Vec::new(),
             str_tails: Vec::new(),
             templates: Vec::new(),
             class_patterns: Vec::new(),
@@ -857,8 +855,6 @@ struct FnBuilder<'m, 'a> {
     class_bases: Vec<(VarId, u32)>,
     /// `IrFunction::str_heads`.
     str_heads: Vec<(VarId, String)>,
-    /// `IrFunction::expr_spans`.
-    expr_spans: Vec<(VarId, Span)>,
     /// `IrFunction::str_tails`.
     str_tails: Vec<(VarId, String)>,
     /// `IrFunction::templates`.
@@ -977,7 +973,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             shape_patterns: Vec::new(),
             class_bases: Vec::new(),
             str_heads: Vec::new(),
-            expr_spans: Vec::new(),
             str_tails: Vec::new(),
             templates: Vec::new(),
             class_patterns: Vec::new(),
@@ -1333,17 +1328,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             span,
         );
         dst
-    }
-
-    /// The value of the temporary `name` the builder joins an expression's result in at `bb`
-    /// (`.boolop_2`), recorded with the expression's `span` when the join makes a value of
-    /// that name ([`IrFunction::expr_spans`]).
-    fn read_expr_temp(&mut self, name: &str, bb: BlockId, span: Span) -> VarId {
-        let v = self.read_local_ssa(name, bb, span);
-        if self.var_names.get(v.0 as usize).and_then(|n| n.as_deref()) == Some(name) {
-            self.expr_spans.push((v, span));
-        }
-        v
     }
 
     fn read_local_ssa(&mut self, name: &str, bb: BlockId, span: Span) -> VarId {
@@ -3530,7 +3514,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 }
                 self.seal_block(merge_bb);
                 self.switch_to(merge_bb);
-                self.read_expr_temp(&temp_name, merge_bb, span)
+                self.read_local_ssa(&temp_name, merge_bb, span)
             }
             Expr::Compare(c) => self.lower_compare(c),
             Expr::If(if_expr) => {
@@ -3560,7 +3544,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
 
                 self.seal_block(merge_bb);
                 self.switch_to(merge_bb);
-                self.read_expr_temp(&temp_name, merge_bb, span)
+                self.read_local_ssa(&temp_name, merge_bb, span)
             }
             Expr::Attribute(attr) => {
                 let obj = self.lower_expr(&attr.value);
@@ -3954,7 +3938,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         }
         self.seal_block(merge_bb);
         self.switch_to(merge_bb);
-        self.read_expr_temp(&result_name, merge_bb, whole)
+        self.read_local_ssa(&result_name, merge_bb, whole)
     }
 
     fn lower_call(&mut self, call: &'a ast::ExprCall, is_awaited: bool) -> VarId {
@@ -4498,7 +4482,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.starred.clear();
         self.class_bases.clear();
         self.str_heads.clear();
-        self.expr_spans.clear();
         self.str_tails.clear();
         self.templates.clear();
         self.shape_patterns.clear();
@@ -4623,7 +4606,6 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             deletion_marks: self.deletion_marks,
             shape_patterns: self.shape_patterns,
             str_heads: self.str_heads,
-            expr_spans: self.expr_spans,
             str_tails: self.str_tails,
             templates: self.templates,
             class_patterns: self.class_patterns,
