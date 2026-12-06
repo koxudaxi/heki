@@ -5146,7 +5146,14 @@ mod tests {
             ),
             (s(&["json.dumps"]), returning("builtins.str", entry(&[]))),
             (
-                s(&["tomllib.load", "tomllib.loads", "json.load", "json.loads"]),
+                s(&[
+                    "tomllib.load",
+                    "tomllib.loads",
+                    "json.load",
+                    "json.loads",
+                    "builtins.str.encode",
+                    "builtins.bytes.decode",
+                ]),
                 entry(&[]),
             ),
         ]
@@ -7901,6 +7908,20 @@ mod tests {
         (
             "json.loads",
             &[("json.JSONDecodeError", RaisesOn::Input, None)],
+        ),
+        (
+            "builtins.str.encode",
+            &[
+                ("builtins.UnicodeError", RaisesOn::Input, None),
+                ("builtins.LookupError", RaisesOn::Input, None),
+            ],
+        ),
+        (
+            "builtins.bytes.decode",
+            &[
+                ("builtins.UnicodeError", RaisesOn::Input, None),
+                ("builtins.LookupError", RaisesOn::Input, None),
+            ],
         ),
     ];
 

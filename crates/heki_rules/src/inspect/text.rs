@@ -269,6 +269,7 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
     if !registered.is_empty() {
         sections.push(Section::new("registered", None, registered));
     }
+    sections.extend(raises_section(s, &r.raises));
     let ret = &r.returns;
     let origins = match &ret.origins {
         None => "a constant or a value of unknown origin".to_owned(),
@@ -567,4 +568,40 @@ fn changes_text(s: &Stylesheet, r: &InspectReport) -> String {
         let _ = writeln!(out, "{}", line.trim_end());
     }
     out
+}
+
+/// The `raises` section: the classes a call may raise (`maybe others` when the list is open),
+/// then each class with the places it is raised.
+fn raises_section(s: &Stylesheet, r: &crate::inspect::Raises) -> Option<Section> {
+    if r.classes.is_empty() && !r.open {
+        return None;
+    }
+    let open = if r.open { ", maybe others" } else { "" };
+    let names: Vec<&str> = r.classes.iter().map(|c| c.class.as_str()).collect();
+    let listed = if names.is_empty() {
+        "unknown".to_owned()
+    } else {
+        names.join(", ")
+    };
+    let mut lines = String::new();
+    for c in &r.classes {
+        for w in &c.ways {
+            let what = match &w.callee {
+                Some(callee) => format!("call of {callee}"),
+                None => "raise".to_owned(),
+            };
+            let doubt = if w.maybe_taken {
+                ", a clause may take it"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                lines,
+                "  {} by {what} at {}{doubt}",
+                c.class,
+                s.path_line(&w.at.path, w.at.line)
+            );
+        }
+    }
+    Some(Section::new("raises", format!("{listed}{open}"), lines))
 }

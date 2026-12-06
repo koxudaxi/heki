@@ -15026,3 +15026,55 @@ fn construction_sites(n: usize) -> Project {
 fn construction_sites_walk_in_linear_steps() {
     check_linear(800, construction_sites);
 }
+
+/// What a function may raise keeps at most four ways per class, the shortest of each origin,
+/// and says it left ways out, in its callers too; a call cycle ends with every member raising
+/// what the cycle raises (`heki_effect::raises`).
+#[test]
+fn raises_keep_four_ways_and_cycles_end() {
+    let p = Project::new("bounds_raises");
+    let mut many = String::from("def many(n: int) -> None:\n");
+    for i in 0..5 {
+        many.push_str(&format!(
+            "    if n == {i}:\n        raise ValueError(\"{i}\")\n"
+        ));
+    }
+    many.push_str("\n\ndef calls_many() -> None:\n    many(1)\n");
+    many.push_str("\n\ndef ping(n: int) -> int:\n    if n < 0:\n        raise KeyError(n)\n    return pong(n - 1)\n");
+    many.push_str("\n\ndef pong(n: int) -> int:\n    if n > 100:\n        raise IndexError(n)\n    return ping(n + 1)\n");
+    many.push_str("\n\ndef leaf() -> None:\n    raise LookupError(\"x\")\n\n\ndef mid() -> None:\n    leaf()\n\n\ndef both() -> None:\n    mid()\n    leaf()\n");
+    p.write("pkg/__init__.py", "").write("pkg/m.py", &many);
+    let inspect = |symbol: &str| {
+        let (code, out, err) = p.heki(&["inspect", symbol, "--output-format", "json"]);
+        assert_eq!(code, 0, "{err}");
+        serde_json::from_str::<Value>(&out).unwrap()["raises"].clone()
+    };
+    for symbol in ["pkg.m.many", "pkg.m.calls_many"] {
+        let r = inspect(symbol);
+        let class = &r["classes"][0];
+        assert_eq!(class["class"], json!("builtins.ValueError"), "{symbol}");
+        assert_eq!(class["ways"].as_array().unwrap().len(), 4, "{symbol}");
+        assert_eq!(class["more"], json!(true), "{symbol}");
+    }
+    for symbol in ["pkg.m.ping", "pkg.m.pong"] {
+        let r = inspect(symbol);
+        let classes: Vec<&str> = (r["classes"].as_array().unwrap().iter())
+            .map(|c| c["class"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            classes,
+            ["builtins.IndexError", "builtins.KeyError"],
+            "{symbol}"
+        );
+        assert_eq!(r["open"], json!(false), "{symbol}");
+    }
+    let both = inspect("pkg.m.both");
+    assert_eq!(both["classes"][0]["ways"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        both["classes"][0]["ways"][0]["chain"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

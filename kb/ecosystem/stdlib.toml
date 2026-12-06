@@ -5102,3 +5102,17 @@ symbol = "tomllib.loads"
 data_value = "json"
 opaque_to_layer3 = true
 raises = [{ class = "tomllib.TOMLDecodeError", on = "input" }]
+
+# Raises: https://docs.python.org/3/library/stdtypes.html#str.encode and
+# https://docs.python.org/3/library/stdtypes.html#bytes.decode (UnicodeError for text the codec
+# cannot convert under the default `strict` errors, LookupError for an unknown encoding).
+
+[[entries]]
+symbol = "builtins.str.encode"
+raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "builtins.bytes.decode"
+raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input" }]
+opaque_to_layer3 = true

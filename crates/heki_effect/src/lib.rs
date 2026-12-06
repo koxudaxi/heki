@@ -51,6 +51,7 @@ pub mod library_types;
 pub mod locks;
 pub mod one_at_a_time;
 mod only_read;
+pub mod raises;
 pub use only_read::{
     AnnotationFacts, AnnotationReads, ContainerParams, LiteralAnnotation, ParamAnnotation,
     ReadKinds, ReadOverride, read_override,
@@ -1820,6 +1821,10 @@ pub struct EffectSummary {
     /// ([`Contracts::decorated_roles`]); a local fact, `None` while they say nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_roles: Option<Box<OverrideRoles>>,
+    /// What the function may raise ([`raises::MayRaise`]); `None` when it raises nothing heki
+    /// knows of, and while no reader asks for it ([`OptInFacts::raises`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raises: Option<Box<raises::MayRaise>>,
 }
 
 /// The shared state a function changes ([`EffectSummary::shared_state`]). The lists are sorted
@@ -2462,6 +2467,9 @@ impl EffectSummary {
             }
         }
         out.param_inplace_sites.clear();
+        if let Some(r) = &mut out.raises {
+            r.without_locations();
+        }
         out.retyped_param_changes = None;
         out.guarded = out.guarded.map(|g| Box::new(g.without_locations()));
         if let Some(t) = &mut out.task_scopes {
@@ -4309,6 +4317,9 @@ pub struct OptInFacts {
     /// [`OptInTables::class_owners`], which the contracts naming owners and `heki recommend`'s
     /// contract candidates read.
     pub class_owners: bool,
+    /// [`EffectSummary::raises`], which `heki inspect` shows and the language server keeps
+    /// current.
+    pub raises: bool,
 }
 
 impl OptInFacts {
@@ -4337,6 +4348,7 @@ impl OptInFacts {
         suggestions: false,
         dispatch: false,
         class_owners: false,
+        raises: true,
     };
 
     /// Whether the call sites carry [`CallSite::complete`] and [`CallSite::on_every_return`]

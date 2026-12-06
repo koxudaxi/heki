@@ -3436,3 +3436,22 @@ fn exception_classes_are_placed_through_the_project_and_the_class_rows() {
     assert_eq!(takes("errors.Stop", "errors.Stop"), Takes::Yes);
     assert_eq!(takes("builtins.Exception", "errors.Stop"), Takes::No);
 }
+
+/// A cycle past its iteration budget may raise more than its members say.
+#[test]
+fn a_cycle_past_its_iteration_budget_may_raise_anything() {
+    let mut src = String::new();
+    for i in 0..24 {
+        src.push_str(&format!(
+            "def f{i}(n: int) -> int:\n    if n == {i}:\n        raise ValueError(n)\n    return f{}(n - 1)\n\n",
+            (i + 1) % 24
+        ));
+    }
+    let mut index = project(&[("ring.py", &src)]);
+    let raises = |index: &ProjectIndex| summary(index, "ring", "f0").raises.clone().unwrap();
+    assert!(!raises(&index).open);
+    let all: FxHashSet<FuncKey> = index.all_functions().collect();
+    crate::callgraph::reset_to_local(&mut index, &all);
+    crate::callgraph::propagate_with_budget(&mut index, &all, 1);
+    assert!(raises(&index).open);
+}

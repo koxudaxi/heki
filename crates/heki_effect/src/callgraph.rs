@@ -239,6 +239,9 @@ pub(crate) fn propagate_with_budget(
                     // Past the pass limit nothing the cycle reads is established.
                     s.only_read_params = 0;
                     s.holds_task_scope = HoldsScope::None;
+                    if index.opt_in.raises {
+                        s.raises.get_or_insert_with(Default::default).open = true;
+                    }
                     store(index, &nodes[i], s);
                 }
             }
@@ -710,8 +713,33 @@ fn recompute(
         let sites = out.get(func).map(Vec::as_slice).unwrap_or(&[]);
         crate::invalidation::propagate_facts(index, c, func, sites, &mut s);
     }
+    if index.opt_in.raises {
+        join_raises(index, out.get(func).map_or(&[], Vec::as_slice), &mut s);
+    }
     s.refresh_typed_field_writes(func);
     s
+}
+
+/// [`EffectSummary::raises`]: the local fact joined with what each call running a callee's body
+/// there lets through its clauses ([`crate::raises::MayRaise::join_call`]).
+fn join_raises(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut EffectSummary) {
+    let mut may = s.raises.take().map_or_else(Default::default, |b| *b);
+    for (path, i) in sites {
+        let site = &index.files[path].call_sites[*i];
+        // A callee summarized nowhere is no function heki reads: it raises nothing it knows of.
+        let callees = (site.project_callees().iter())
+            .filter_map(|bc| Some((bc, index.summary(&bc.callee)?)))
+            .filter_map(|(bc, callee)| Some((bc, callee, callee.raises.as_deref()?)));
+        for (bc, callee, raised) in callees {
+            if body_runs_on_stack(site, callee) {
+                let hop = Arc::new(site_hop(site, path, bc.callee.fqn()));
+                may.join_call(site.span, raised, &hop);
+            }
+        }
+    }
+    if may != crate::raises::MayRaise::default() {
+        s.raises = Some(Box::new(may));
+    }
 }
 
 /// [`EffectSummary::param_calls`] of the parameters the function hands on ([`crate::HandedOn`]): its own
