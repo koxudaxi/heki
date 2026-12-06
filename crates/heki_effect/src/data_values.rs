@@ -60,8 +60,9 @@ const HASHING_BUILTINS: &[&str] = &[
 /// Methods that hash their first argument (`s.add(v)`).
 const HASHING_METHODS: &[&str] = &["builtins.set.add"];
 
-/// Methods that put an argument into the list they are called on (`out.append(v)`).
-const LIST_PUTS: &[&str] = &["builtins.list.append", "builtins.list.insert"];
+/// Methods that put an argument into the list they are called on (`out.append(v)`), with its place
+/// (`out.insert(i, v)` stores `v`, not `i`).
+const LIST_PUTS: &[(&str, usize)] = &[("builtins.list.append", 0), ("builtins.list.insert", 1)];
 
 /// Methods of a data value whose result is a data value again.
 const VALUE_METHODS: &[&str] = &["get", "values", "items", "copy", "pop", "setdefault"];
@@ -763,7 +764,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 s if HOLDING_BUILTINS.contains(&s) && args.contains(&v) => {
                     out.push(Step::To(dst, kind.holding()));
                 }
-                s if LIST_PUTS.contains(&s) && args.contains(&v) => {
+                s if (LIST_PUTS.iter()).any(|&(put, i)| put == s && args.get(i) == Some(&v)) => {
                     out.extend(recv.map(|r| Step::To(r, kind.holding())));
                 }
                 _ => {}

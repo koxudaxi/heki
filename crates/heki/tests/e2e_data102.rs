@@ -2,8 +2,9 @@
 //! fixture marks the lines it expects a report on with a trailing `# DATA102` or `# DATA103`
 //! comment (`heuristic` after it for a report with an open premise): every other line must stay
 //! quiet. A code generator's toy project with its two catalog rows, each site kind (displays, `add`,
-//! `dict.fromkeys`, subscripts, `append`, `in`, `==`, `!=`, a project callee, `functools`
-//! caches with and without `typed=True` or a size), kind tests on every path and in the same
+//! `dict.fromkeys`, subscripts, `append`, `insert` of a value (not of an index), `in`, `==`, `!=`,
+//! a project callee, `functools` caches with and without `typed=True` or a size), kind tests on
+//! every path and in the same
 //! condition, constants and `str` values that never merge, a call heki cannot resolve
 //! (`unresolved-call`), truthiness of loaded values and of a callee's parameter, a declared
 //! container, and the default run, which computes nothing.
@@ -148,6 +149,20 @@ def appended(path):
     for v in json.loads(path.read_text()):
         out.append(v)
     return set(out)  # DATA102
+
+
+def inserted(path):
+    out = []
+    for v in json.loads(path.read_text()):
+        out.insert(0, v)
+    return set(out)  # DATA102
+
+
+def inserted_at(path):
+    doc = json.loads(path.read_text())
+    out = []
+    out.insert(doc["at"], "x")
+    return set(out)
 
 
 def compared(path, name: str):
