@@ -1957,7 +1957,9 @@ pub struct Indexed {
     pub selection: RuleSelection,
     pub snapshot: Option<SummarySnapshot>,
     pub index: ProjectIndex,
-    /// The declarations of `index` ([`ProjectIndex::project_decls`]), built once with it.
+    /// The declarations of `index` ([`ProjectIndex::project_decls`]), built once with it. Code
+    /// that puts an index of other files in `index` puts their declarations here (`heki
+    /// recommend`'s trial of edited files).
     pub decls: Arc<ProjectDecls>,
     /// Where the rules mark the allowance entries that allow an access, when a contract judges
     /// its allowances (`unused-allowances`).
