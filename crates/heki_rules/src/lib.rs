@@ -817,6 +817,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/EFF119.md"),
     },
     RuleMeta {
+        code: "EFF121",
+        slug: "input-error-escapes-entry",
+        family: RuleFamily::Eff,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::MinorBug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "Opt-in: a call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message.",
+        doc: include_str!("../rule-docs/EFF121.md"),
+    },
+    RuleMeta {
         code: "EFF201",
         slug: "effect-boundary-violation",
         family: RuleFamily::Eff,
@@ -2087,6 +2101,8 @@ pub fn check_project(
     // The references handing project functions on, by function: one pass over the index per
     // check, read by `EFF119` per generator function.
     let hand_ons = (cx.selection.is_enabled("EFF119")).then(|| cx.index.hand_ons());
+    // The entry points `EFF121` follows exceptions to: one pass over the index per check.
+    let entries = (cx.selection.is_enabled("EFF121")).then(|| eff_rules::Entries::of(&cx));
     let check_unit = |u: &ModuleUnit<'_>| {
         let u = &UnitRun::new(u);
         let mut d = Vec::new();
@@ -2099,6 +2115,9 @@ pub fn check_project(
             eff_rules::eff119(&cx, hand_ons, u, &mut d);
         }
         imp_rules::imp105_imp106(&cx, u, &mut d);
+        if let Some(entries) = &entries {
+            eff_rules::eff121(&cx, entries, u, &mut d);
+        }
         project::exemption_without_reason(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);

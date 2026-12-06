@@ -29,7 +29,10 @@ const CONFIG: &str = r#"[project]
 name = "t"
 
 [tool.heki.lint]
-extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
+extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
+
+[tool.heki.lint.exceptions]
+entries = ["pkg.escaping_cli:main"]
 
 [[tool.heki.write-owners]]
 name = "registry"
@@ -1507,6 +1510,12 @@ const CLEANUP_HELPERS: &str =
     "import anyio\n\n\nasync def stop() -> None:\n    await anyio.sleep(1)\n";
 const CLEANUP_USE: &str = "from pkg.cleanup_helpers import stop\n\n\nasync def close() -> None:\n    try:\n        pass\n    finally:\n        await stop()\n        print(\"stopped\")\n";
 const CLEANUP_CALLER: &str = "import anyio\n\nfrom pkg.cleanup_use import close\n\n\nasync def shutdown() -> None:\n    with anyio.CancelScope(shield=True):\n        await close()\n";
+
+// A function reading a file, and the entry point of another module calling it (`EFF121`).
+const ESCAPING_LOAD: &str = "from pathlib import Path\n\n\ndef read(path: str) -> str:\n    return Path(path).read_text()\n";
+const ESCAPING_CLI: &str = "import sys\n\nfrom pkg.escaping_load import read\n\n\ndef main() -> None:\n    print(read(sys.argv[1]))\n";
+const ESCAPING_MID: &str =
+    "from pkg.escaping_load import read\n\n\ndef relay(path: str) -> str:\n    return read(path)\n";
 
 // `MUT115`: the declarations of a copied class and of the builtin containers' subclasses in
 // other modules, and a helper in another module, decide whether a change below a copy states
@@ -10641,6 +10650,65 @@ fn steps_data_values() -> Vec<Step> {
     ]
 }
 
+/// `EFF121`: whether the reader's failure on input reaches an entry point untaken comes from the
+/// entry, in another module (`lint.exceptions.entries`), whose `except` starts and stops taking
+/// it, and from the reader, which takes it itself.
+fn steps_eff121() -> Vec<Step> {
+    let taken = ESCAPING_CLI.replace(
+        "    print(read(sys.argv[1]))\n",
+        "    try:\n        print(read(sys.argv[1]))\n    except Exception as exc:\n        print(exc, file=sys.stderr)\n",
+    );
+    let relayed = ESCAPING_CLI
+        .replace("escaping_load import read", "escaping_mid import relay")
+        .replace("read(sys.argv[1])", "relay(sys.argv[1])");
+    let relayed_taken = taken
+        .replace("escaping_load import read", "escaping_mid import relay")
+        .replace("read(sys.argv[1])", "relay(sys.argv[1])");
+    let handled = ESCAPING_LOAD.replace(
+        "    return Path(path).read_text()\n",
+        "    try:\n        return Path(path).read_text()\n    except (OSError, UnicodeDecodeError):\n        return \"\"\n",
+    );
+    vec![
+        Step::new(
+            "an entry point calls a function of another module that reads a file",
+            vec![
+                Action::Create("pkg/escaping_load.py", ESCAPING_LOAD.to_owned()),
+                Action::Create("pkg/escaping_cli.py", ESCAPING_CLI.to_owned()),
+            ],
+        )
+        .present(&[("pkg/escaping_load.py", "EFF121")]),
+        Step::new(
+            "the entry point takes every exception of the call",
+            vec![save("pkg/escaping_cli.py", &taken)],
+        )
+        .absent(&[("pkg/escaping_load.py", "EFF121")]),
+        Step::new(
+            "the entry point stops taking them",
+            vec![save("pkg/escaping_cli.py", ESCAPING_CLI)],
+        )
+        .present(&[("pkg/escaping_load.py", "EFF121")]),
+        Step::new(
+            "the reader takes the failures itself",
+            vec![save("pkg/escaping_load.py", &handled)],
+        )
+        .absent(&[("pkg/escaping_load.py", "EFF121")]),
+        Step::new(
+            "the entry point takes every exception of a call reaching the reader through a third module",
+            vec![
+                Action::Create("pkg/escaping_mid.py", ESCAPING_MID.to_owned()),
+                save("pkg/escaping_cli.py", &relayed_taken),
+                save("pkg/escaping_load.py", ESCAPING_LOAD),
+            ],
+        )
+        .absent(&[("pkg/escaping_load.py", "EFF121")]),
+        Step::new(
+            "the entry point stops taking them, two calls above the reader",
+            vec![save("pkg/escaping_cli.py", &relayed)],
+        )
+        .present(&[("pkg/escaping_load.py", "EFF121")]),
+    ]
+}
+
 /// `EFF119`: whether a yield is inside a task scope comes from a project context manager of
 /// another module (whose yield moves out of its task group and back), from the references of
 /// another module (handing the generator to `Depends` makes a context manager of it), and from
@@ -13655,6 +13723,7 @@ sessions!(editing, Session::start, {
     eff119: steps_eff119,
     data_values: steps_data_values,
     data104: steps_data104,
+    eff121: steps_eff121,
     attribute_types: steps_attribute_types,
     builtin_receivers: steps_builtin_receivers,
     receiver_typing: steps_receiver_typing,

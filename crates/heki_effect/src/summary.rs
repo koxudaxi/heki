@@ -269,6 +269,15 @@ fn extract_module(
         content_hash: input.content_hash.clone(),
         ..FileSummary::default()
     };
+    if opt_in.raises {
+        let guards = (input.semantic.guards.iter())
+            .filter(|g| g.kind == heki_semantic::GuardKind::MainGuard)
+            .map(|g| g.span);
+        let guards: Vec<Span> = guards.collect();
+        if !guards.is_empty() {
+            file.opt_in_tables_mut().main_guards = guards;
+        }
+    }
     let lambda_scopes = contracts.map_or(&[][..], |c| c.lambda_scopes());
     // The constants of a call that the row filters read: a configuration without filters keeps
     // none.
@@ -1392,6 +1401,8 @@ struct Extractor<'a> {
     sites: Vec<CallSite>,
     /// The calls of catalog entries with `raises` rows ([`Self::raise_facts`]).
     raise_calls: Vec<raises::CatalogCall>,
+    /// [`raises::MayRaise::exits_with_one`]: a `return 1` or a `sys.exit(1)` was seen.
+    exits_with_one: bool,
     /// Resolved callee of every `Call` / `MethodCall` by position (for the iteration flow).
     callees: FxHashMap<(BlockId, usize), Callee>,
     /// Whether each call of a held callable (a bound method, `m = obj.method; m(...)`, or a
@@ -1973,6 +1984,7 @@ impl<'a> Extractor<'a> {
             one_thread_steps: OnceCell::new(),
             shields: OnceCell::new(),
             raise_calls: Vec::new(),
+            exits_with_one: false,
             redelivery_budget: OnceCell::new(),
             state_tests: OnceCell::new(),
             guards: LocalGuards::default(),
@@ -4240,7 +4252,18 @@ impl<'a> Extractor<'a> {
             span,
             callee: entry.api.clone().unwrap_or_else(|| symbol.to_owned()),
             rows,
+            constant,
         });
+    }
+
+    /// Whether `v` is the literal `1` (an exit status).
+    fn is_one(&self, v: Option<&VarId>) -> bool {
+        v.is_some_and(|v| self.arg_fact(*v).literal == Some(heki_kb::LiteralValue::Int(1)))
+    }
+
+    /// Whether the call `def` passes the literal `1` first (`SystemExit(1)`).
+    fn passes_one(&self, def: &InstKind) -> bool {
+        matches!(def, InstKind::Call { args, .. } if self.is_one(args.first()))
     }
 
     /// [`EffectSummary::raises`]: the function's `raise` statements and catalog calls, each
@@ -4248,9 +4271,17 @@ impl<'a> Extractor<'a> {
     /// functions ([`raises::LocalRaises`]).
     fn raise_facts(&mut self) {
         let local = raises::LocalRaises::new(self.shape, self.cx);
+        // `return 1`: the exit status of a result, for an entry point (51-3 (b)).
+        for bb in &self.f.blocks {
+            if let Terminator::Return(Some(v)) = bb.terminator {
+                self.pos = (bb.id, bb.insts.len());
+                self.exits_with_one |= self.is_one(Some(&v));
+            }
+        }
         let classes = crate::exc_classes::ExcClasses::new(self.cx.project, self.cx.kb.stubs());
         let mut may = raises::MayRaise {
             open: self.summary.unknown_calls,
+            exits_with_one: self.exits_with_one,
             ..raises::MayRaise::default()
         };
         let path = self.path.to_path_buf();
@@ -4297,6 +4328,9 @@ impl<'a> Extractor<'a> {
                     continue;
                 }
             };
+            if class == "builtins.SystemExit" && def.is_some_and(|d| self.passes_one(d)) {
+                may.exits_with_one = true;
+            }
             let origin = raises::Origin {
                 path: path.clone(),
                 span: statement,
@@ -4318,6 +4352,7 @@ impl<'a> Extractor<'a> {
                     kind: raises::OriginKind::Catalog {
                         callee: call.callee.clone(),
                         on: *on,
+                        constant: call.constant,
                     },
                 };
                 add(&mut may, call.block, class, origin, vec![hop.clone()]);
@@ -12191,6 +12226,9 @@ impl<'a> Extractor<'a> {
                 None => self.computed_read(&owner, kind, span),
             }
             return;
+        }
+        if self.opt_in.raises && symbol == "sys.exit" && self.is_one(passed.args.first()) {
+            self.exits_with_one = true;
         }
         let Some(entry) = self.cx.catalog(&symbol) else {
             return;

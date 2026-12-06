@@ -159,6 +159,8 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.set-order-output-warnings", "true"),
     ("lint.baseline-exact", "true"),
     ("lint.baseline-reasons", r#""required""#),
+    ("lint.exceptions", r#"{ entries = ["pkg.api:generate"] }"#),
+    ("lint.exceptions.entries", r#"["pkg.api:generate"]"#),
     ("name", r#""generation-store""#),
     ("targets", r#"["pkg.model.DataModel.fields"]"#),
     ("message", r#""use GenerationStore.set_fields() instead""#),

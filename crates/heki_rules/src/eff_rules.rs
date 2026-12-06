@@ -1107,6 +1107,7 @@ impl Repeats<'_> {
     }
 }
 
+mod escaping_input;
 mod fanout_exclusive;
 mod held_across_io;
 mod lock_retaken;
@@ -1120,6 +1121,7 @@ mod unretained_task;
 mod unshielded_cleanup;
 mod yield_in_scope;
 
+pub(crate) use escaping_input::Entries;
 pub use unlocked_writes::GuardedView;
 
 /// `EFF106` (opt-in): `await` / blocking network I/O while a sync lock or DB transaction is
@@ -1237,6 +1239,18 @@ pub(crate) fn eff119(
     out: &mut Vec<Diagnostic>,
 ) {
     yield_in_scope::run(cx, hand_ons, unit, out);
+}
+
+/// `EFF121` (opt-in, heuristic): a call raising on input from outside whose exception no
+/// `except` takes on the way up to an entry point. `entries`: [`Entries::of`] the project,
+/// built once per check.
+pub(crate) fn eff121(
+    cx: &CheckContext<'_>,
+    entries: &Entries,
+    unit: &ModuleUnit<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    escaping_input::run(cx, entries, unit, out);
 }
 
 /// `forbid` tokens of `[[tool.heki.effect-boundaries]]` and the execution effects each one

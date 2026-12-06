@@ -1485,6 +1485,18 @@ impl Workspace {
         affected.extend(self.reading(change));
         affected.extend(self.callee_files(callers.0, callers.1));
         affected.extend(self.handed_over_files(&update.changed));
+        // `EFF121` reports at the origins of an entry point's exceptions, in the files below
+        // it: a function's changed fact changes the reports at the origins it lets through. One
+        // it stops letting through is re-checked by its report, whose related locations hold
+        // the calls on the way.
+        if self.selection.is_enabled("EFF121") {
+            let origins = (update.affected_callers.iter().chain(&update.changed))
+                .filter_map(|k| self.index.summary(k)?.raises.as_deref())
+                .flat_map(|may| may.classes.values())
+                .flat_map(|ways| &ways.ways)
+                .map(|way| way.origin.path.clone());
+            affected.extend(origins);
+        }
         let changed: Vec<&FuncKey> = callers
             .0
             .keys()

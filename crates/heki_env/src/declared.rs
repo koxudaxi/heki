@@ -45,6 +45,9 @@ pub struct EntryPoint {
     pub name: String,
     /// The module it imports (`pkg.cli` of `pkg.cli:main`).
     pub module: String,
+    /// The object it calls in that module, by its qualified name (`main` of `pkg.cli:main`,
+    /// `App.run` of `pkg.cli:App.run`), or `None` for a reference naming only a module.
+    pub object: Option<String>,
 }
 
 impl EntryPoint {
@@ -172,11 +175,12 @@ impl Declared {
         }
         for (name, target) in table_entries(poetry.get("scripts")) {
             let reference = target.as_str().or_else(|| target.get("callable")?.as_str());
-            if let Some(module) = reference.and_then(entry_point_module) {
+            if let Some((module, object)) = reference.and_then(entry_point_target) {
                 self.entry_points.push(EntryPoint {
                     group: "console_scripts".to_owned(),
                     name: name.clone(),
                     module,
+                    object,
                 });
             }
         }
@@ -190,11 +194,12 @@ impl Declared {
 
     fn add_entry_points(&mut self, group: &str, points: Option<&Value>) {
         for (name, reference) in table_entries(points) {
-            if let Some(module) = reference.as_str().and_then(entry_point_module) {
+            if let Some((module, object)) = reference.as_str().and_then(entry_point_target) {
                 self.entry_points.push(EntryPoint {
                     group: group.to_owned(),
                     name: name.clone(),
                     module,
+                    object,
                 });
             }
         }
@@ -225,11 +230,17 @@ pub fn requirement_name(requirement: &str) -> Option<String> {
     Some(normalize_distribution(&requirement[..end])).filter(|name| !name.is_empty())
 }
 
-/// The module an entry point reference imports: `pkg.cli` of `pkg.cli:main` and of `pkg.cli`
-/// (the extras of `pkg.cli:main [extra]` aside).
-fn entry_point_module(reference: &str) -> Option<String> {
-    let module = reference.split([':', '[']).next()?.trim();
-    (!module.is_empty()).then(|| module.to_owned())
+/// The module an entry point reference imports and the object it names there: `pkg.cli` and
+/// `main` of `pkg.cli:main`, `pkg.cli` and no object of `pkg.cli` (the extras of
+/// `pkg.cli:main [extra]` aside).
+fn entry_point_target(reference: &str) -> Option<(String, Option<String>)> {
+    let reference = reference.split('[').next()?;
+    let (module, object) = match reference.split_once(':') {
+        Some((module, object)) => (module.trim(), Some(object.trim())),
+        None => (reference.trim(), None),
+    };
+    let object = object.filter(|o| !o.is_empty()).map(str::to_owned);
+    (!module.is_empty()).then(|| (module.to_owned(), object))
 }
 
 /// PEP 735 `[dependency-groups]`: the entries of each group, by its normalized name (the
@@ -349,17 +360,17 @@ mod tests {
                 "{requirement}"
             );
         }
-        for (reference, module) in [
-            ("pkg.cli:main", Some("pkg.cli")),
-            ("pkg.cli", Some("pkg.cli")),
-            ("pkg.cli:main [extra]", Some("pkg.cli")),
+        for (reference, target) in [
+            ("pkg.cli:main", Some(("pkg.cli", Some("main")))),
+            ("pkg.cli", Some(("pkg.cli", None))),
+            ("pkg.cli:main [extra]", Some(("pkg.cli", Some("main")))),
+            ("pkg.cli:App.run", Some(("pkg.cli", Some("App.run")))),
+            ("pkg.cli:", Some(("pkg.cli", None))),
             (":main", None),
         ] {
-            assert_eq!(
-                entry_point_module(reference).as_deref(),
-                module,
-                "{reference}"
-            );
+            let got = entry_point_target(reference);
+            let got = (got.as_ref()).map(|(m, o)| (m.as_str(), o.as_deref()));
+            assert_eq!(got, target, "{reference}");
         }
     }
 
@@ -463,15 +474,18 @@ packages = ["src/acme_hatch/", "plain"]
             ])
         );
         assert_eq!(declared.dynamic, set(&["version"]));
-        let points: Vec<(&str, &str, &str)> = (declared.entry_points.iter())
-            .map(|p| (p.group.as_str(), p.name.as_str(), p.module.as_str()))
+        let points: Vec<(&str, &str, &str, Option<&str>)> = (declared.entry_points.iter())
+            .map(|p| {
+                let object = p.object.as_deref();
+                (p.group.as_str(), p.name.as_str(), p.module.as_str(), object)
+            })
             .collect();
         assert_eq!(
             points,
             vec![
-                ("console_scripts", "acme", "acme.cli"),
-                ("gui_scripts", "acme-gui", "acme.gui"),
-                ("acme.plugins", "csv", "acme.plugins.csv"),
+                ("console_scripts", "acme", "acme.cli", Some("main")),
+                ("gui_scripts", "acme-gui", "acme.gui", None),
+                ("acme.plugins", "csv", "acme.plugins.csv", Some("Plugin")),
             ]
         );
         assert_eq!(

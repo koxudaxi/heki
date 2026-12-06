@@ -219,6 +219,22 @@ pub struct LintConfig {
     /// reasons) fails `heki check`. Defaults to `"optional"`.
     #[schemars(extend("default" = Reasons::default()))]
     pub baseline_reasons: Option<Reasons>,
+    /// `[lint.exceptions]`: where an exception the rules about escaping exceptions follow
+    /// (`EFF121`) ends.
+    pub exceptions: ExceptionsConfig,
+}
+
+/// `[tool.heki.lint.exceptions]`: settings of the rules that follow an exception to where it
+/// ends (`EFF121`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ExceptionsConfig {
+    /// Functions that count as entry points besides the `[project.scripts]` and
+    /// `[project.gui-scripts]` the project declares and its `if __name__ == "__main__":` blocks,
+    /// written as an entry point names its object: `"pkg.api:generate"`, `"pkg.cli:App.run"`.
+    /// An exception that ends one of them ends the program, or reaches its caller as the error
+    /// of the call (a library's public function). Defaults to none.
+    pub entries: Vec<String>,
 }
 
 impl LintConfig {

@@ -1019,7 +1019,7 @@ impl<'i> Builder<'_, 'i> {
                             OriginKind::Raise { message } => {
                                 ("raise", None, None, Some(message.name()))
                             }
-                            OriginKind::Catalog { callee, on } => {
+                            OriginKind::Catalog { callee, on, .. } => {
                                 let on = match on {
                                     heki_kb::RaisesOn::Input => "input",
                                     heki_kb::RaisesOn::Environment => "environment",

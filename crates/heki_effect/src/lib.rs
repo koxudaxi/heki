@@ -3756,6 +3756,11 @@ pub struct OptInTables {
     /// functions its reference sites do not list ([`OptInFacts::task_scopes`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub references_open: bool,
+    /// The bodies of the module's outermost `if __name__ == "__main__":` clauses, in source
+    /// order: the module body's code there runs only when the module runs as a script, an entry
+    /// point of the program ([`OptInFacts::raises`]). Read through [`FileSummary::main_guards`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main_guards: Vec<Span>,
 }
 
 /// A class whose `class` statement the module body runs ([`OptInTables::class_owners`]).
@@ -3865,6 +3870,11 @@ impl FileSummary {
             .filter(|c| c.span.start <= span.start && span.end <= c.span.end)
             .min_by_key(|c| c.span.end - c.span.start)
             .map(|c| &c.class)
+    }
+
+    /// [`OptInTables::main_guards`].
+    pub fn main_guards(&self) -> &[Span] {
+        (self.opt_in_tables.as_ref()).map_or(&[], |t| &t.main_guards)
     }
 
     /// The opt-in tables of the file, made when it first has one of their facts.
