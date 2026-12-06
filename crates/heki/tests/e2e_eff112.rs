@@ -2229,6 +2229,79 @@ fn a_sort_key_that_ties_two_elements_keeps_the_order() {
     );
 }
 
+/// A choice between a listing of one directory and a deeper one, sorted by the entry's name, is
+/// decided per branch: names differ among the entries of one directory, so that branch's order
+/// ends at the sort, while names may tie across the directories of `rglob` or `**`, whose order
+/// a stable sort keeps. Also chosen by an `if` statement and sorted in place. Two directories'
+/// listings joined into one list may tie names too.
+const CHOSEN: &str = r#"from pathlib import Path
+
+
+def chosen(root: Path, deep: bool) -> None:
+    paths = root.rglob("*") if deep else root.iterdir()
+    for p in sorted(paths, key=lambda p: p.name):
+        print(p.name)
+
+
+def chosen_by_branch(root: Path, deep: bool) -> None:
+    if deep:
+        paths = list(root.rglob("*"))
+    else:
+        paths = list(root.iterdir())
+    print([p.name for p in sorted(paths, key=lambda p: p.name)])
+
+
+def chosen_in_place(root: Path, deep: bool) -> None:
+    paths = list(root.glob("**/*.json")) if deep else list(root.glob("*.json"))
+    paths.sort(key=lambda p: p.name)
+    print([p.name for p in paths])
+
+
+def joined(a: Path, b: Path) -> None:
+    paths = list(a.iterdir()) + list(b.iterdir())
+    print([p.name for p in sorted(paths, key=lambda p: p.name)])
+"#;
+
+#[test]
+fn a_choice_of_listings_sorted_by_name_is_decided_per_branch() {
+    let p = Project::new("eff112_chosen");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/chosen.py", CHOSEN);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d("pkg/chosen.py", 5, "chosen", "chosen:5->builtins.print"),
+                d(
+                    "pkg/chosen.py",
+                    12,
+                    "chosen_by_branch",
+                    "chosen_by_branch:12->builtins.print"
+                ),
+                d(
+                    "pkg/chosen.py",
+                    19,
+                    "chosen_in_place",
+                    "chosen_in_place:19->builtins.print"
+                ),
+                d("pkg/chosen.py", 25, "joined", "joined:25->builtins.print"),
+                d("pkg/chosen.py", 25, "joined", "joined:25->builtins.print"),
+            ],
+            "{version}"
+        );
+        // On the lines holding both branches, the deeper listing is the one reported.
+        let columns: Vec<u64> = (diags.iter())
+            .filter(|d| d["rule_code"] == "EFF112" && (d["line"] == 5 || d["line"] == 19))
+            .map(|d| d["column"].as_u64().unwrap())
+            .collect();
+        assert_eq!(columns, vec![13, 18], "{version}");
+    }
+}
+
 /// The key a report names: a variable of the enclosing function (`key`) and a name read before
 /// it is bound (`k`); a lambda with a second, defaulted parameter is not proven to tell the
 /// elements apart, not even on the names of one directory; a lambda whose tuple ends with the

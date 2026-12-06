@@ -383,10 +383,11 @@ enum Kind {
     Picked,
 }
 
-/// A value of the flow with the kind of order it carries, and the sort on the way whose key may
-/// tie two elements (an index into [`LocalFlow::ties`]): a stable sort keeps a tie's elements in
-/// the order it was handed, so the order flows on past it.
-type Node = (VarId, Kind, Option<u32>);
+/// A value of the flow with the kind of order it carries, the sort on the way whose key may tie
+/// two elements (an index into [`LocalFlow::ties`]): a stable sort keeps a tie's elements in the
+/// order it was handed, so the order flows on past it; and whether the value holds the entries
+/// of one directory on this branch ([`LocalFlow::keeps_entries`]), whose names differ.
+type Node = (VarId, Kind, Option<u32>, bool);
 
 /// The builtins that end an order unless their key may give two elements the same key, with
 /// the kind of order their result keeps then: `sorted` the whole value, `min` and `max` one
@@ -483,7 +484,7 @@ pub(crate) fn local_facts(
     for (source, v, kind) in sources {
         let reached = closure.ask(
             &budget,
-            (v, kind, None),
+            (v, kind, None, false),
             |node| {
                 let (own, next) = flow.order_node(node, &mut ends_of, &mut end_ids);
                 next_of.borrow_mut().insert(node, next);
@@ -593,6 +594,9 @@ struct Sorts {
     /// The lists sorted in place by a key that may tie two elements, with the key: they keep
     /// the order of a tie's elements.
     tied: FxHashMap<VarId, String>,
+    /// Those of them sorted by the name of an entry: no tie when the list holds the entries of
+    /// one directory on the branch the flow came by.
+    named: FxHashSet<VarId>,
 }
 
 /// A branch on a test of a length: its block, its condition, and its two sides.
@@ -677,7 +681,10 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         continue;
                     }
                     let root = self.shape.copy_root(*recv);
-                    if let Some(ties) = self.key_ties(*recv, kwargs) {
+                    if let Some(ties) = self.key_ties(*recv, kwargs, false) {
+                        if self.name_keyed(kwargs) {
+                            sorts.named.insert(root);
+                        }
                         sorts.tied.entry(root).or_insert(ties);
                         continue;
                     }
@@ -721,8 +728,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// tells every pair apart: no key, `key=None`, a lambda returning the element or a tuple
     /// whose last item is the element (`lambda n: (n.lower(), n)`), or for the items of a
     /// mapping (`d.items()`), its key (`lambda kv: kv[0]`, `operator.itemgetter(0)`), and for
-    /// the entries of one directory (`list(path.iterdir())`), their name.
-    fn key_ties(&self, arg: VarId, kwargs: &[(Option<String>, VarId)]) -> Option<String> {
+    /// the entries of one directory (`list(path.iterdir())`, or `entries`: the flow came by a
+    /// branch holding them, [`Node`]), their name.
+    fn key_ties(
+        &self,
+        arg: VarId,
+        kwargs: &[(Option<String>, VarId)],
+        entries: bool,
+    ) -> Option<String> {
         let (_, key) = kwargs.iter().find(|(n, _)| n.as_deref() == Some("key"))?;
         let root = self.shape.copy_root(*key);
         let items = matches!(
@@ -745,8 +758,15 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             }
             _ => false,
         };
-        let total = total || self.name_key(root) && self.lists_one_directory(arg);
+        let total = total || self.name_key(root) && (entries || self.lists_one_directory(arg));
         (!total).then(|| self.key_shown(root).unwrap_or_default())
+    }
+
+    /// Whether the `key` keyword is the name of an entry ([`Self::name_key`]).
+    fn name_keyed(&self, kwargs: &[(Option<String>, VarId)]) -> bool {
+        (kwargs.iter()).any(|(n, key)| {
+            n.as_deref() == Some("key") && self.name_key(self.shape.copy_root(*key))
+        })
     }
 
     /// Whether the key `key` is the name of an entry: `lambda p: p.name`,
@@ -1005,7 +1025,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         if let Some((symbol, kind)) = keyed
                             && let [arg] = args.as_slice()
                             && self.order_taken(*arg, bb.id)
-                            && let Some(ties) = self.key_ties(*arg, kwargs)
+                            && let Some(ties) = self.key_ties(*arg, kwargs, false)
                         {
                             let how = match *symbol {
                                 "builtins.sorted" => TakeKind::Sorted,
@@ -1676,7 +1696,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// The ends at node `node` and the nodes its order passes on to.
     fn order_node(
         &self,
-        (v, kind, tie): Node,
+        (v, kind, tie, entries): Node,
         ends_of: &mut Vec<(OrderEnd, Option<u32>)>,
         end_ids: &mut FxHashMap<(OrderEnd, Option<u32>), usize>,
     ) -> (KeySet<usize>, Vec<Node>) {
@@ -1687,12 +1707,26 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         if kind != Kind::Element && self.sorted_in_place(v) {
             return (own, next);
         }
+        // The entries of one directory on the branch the flow came by (`paths = root.iterdir()
+        // if flat else root.rglob("*")`): their names differ there, whatever the other branch
+        // holds.
+        let entries = kind == Kind::Ordered && (entries || self.lists_one_directory(v));
+        if entries && (self.sorts().named).contains(&self.shape.copy_root(v)) {
+            return (own, next);
+        }
         let tie = match tie {
             None if kind != Kind::Element => self.tied_in_place(v),
             tie => tie,
         };
         for u in self.shape.readers(v) {
             let mut steps = Vec::new();
+            // A choice, a copy or `list()` keeps the entries the value holds.
+            let kept = entries
+                && match *u {
+                    Use::Phi(..) => true,
+                    Use::Inst(b, i) => self.keeps_entries((b, i as usize), v),
+                    Use::Terminator(_) => false,
+                };
             match *u {
                 Use::Phi(b, i) => steps.push(Step::To(self.f.block(b).phis[i as usize].dst, kind)),
                 Use::Terminator(b) => {
@@ -1702,13 +1736,17 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         steps.push(Step::End(OrderEnd::Return));
                     }
                 }
-                Use::Inst(b, i) => self.order_uses((b, i as usize), v, kind, &mut steps),
+                Use::Inst(b, i) => {
+                    self.order_uses((b, i as usize), (v, kind, entries), &mut steps);
+                }
             }
             for step in steps {
                 match step {
-                    Step::To(w, k) => next.push((w, k, tie)),
+                    Step::To(w, k) => next.push((w, k, tie, kept)),
                     // The first tying sort on the way names the key.
-                    Step::Tie(w, k, key) => next.push((w, k, tie.or(Some(self.tie_id(&key))))),
+                    Step::Tie(w, k, key) => {
+                        next.push((w, k, tie.or(Some(self.tie_id(&key))), false));
+                    }
                     Step::End(end) => {
                         let id = *end_ids.entry((end.clone(), tie)).or_insert_with(|| {
                             ends_of.push((end, tie));
@@ -1722,8 +1760,26 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         (own, next)
     }
 
-    /// What the instruction at `at` does with the order `v` carries.
-    fn order_uses(&self, at: (BlockId, usize), v: VarId, kind: Kind, out: &mut Vec<Step>) {
+    /// Whether the instruction at `at` passes on the entries of one directory `v` holds: a copy,
+    /// `list(v)`.
+    fn keeps_entries(&self, at: (BlockId, usize), v: VarId) -> bool {
+        match &self.inst_at(at).kind {
+            InstKind::Copy { .. } => true,
+            InstKind::Call { args, .. } => {
+                args.as_slice() == [v] && self.external_callee(at) == Some("builtins.list")
+            }
+            _ => false,
+        }
+    }
+
+    /// What the instruction at `at` does with the order `v` carries (`entries`: `v` holds the
+    /// entries of one directory, [`Node`]).
+    fn order_uses(
+        &self,
+        at: (BlockId, usize),
+        (v, kind, entries): (VarId, Kind, bool),
+        out: &mut Vec<Step>,
+    ) {
         let inst = self.inst_at(at);
         let derived = |dst: VarId| Step::To(dst, kind);
         // One element (of a loop, or picked): what is built of it holds that element only.
@@ -1843,7 +1899,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 if self.keeping_method(at, method) {
                     out.push(derived(*dst));
                 } else {
-                    self.order_call(at, (*dst, args, kwargs), v, kind, out);
+                    self.order_call(at, (*dst, args, kwargs), (v, kind, entries), out);
                 }
             }
             InstKind::MethodCall { recv, method, .. }
@@ -1886,7 +1942,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             }
             | InstKind::MethodCall {
                 dst, args, kwargs, ..
-            } => self.order_call(at, (*dst, args, kwargs), v, kind, out),
+            } => self.order_call(at, (*dst, args, kwargs), (v, kind, entries), out),
             _ => {}
         }
     }
@@ -1940,8 +1996,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         &self,
         at: (BlockId, usize),
         (dst, args, kwargs): CallParts<'_>,
-        v: VarId,
-        kind: Kind,
+        (v, kind, entries): (VarId, Kind, bool),
         out: &mut Vec<Step>,
     ) {
         let span = self.inst_at(at).span;
@@ -1983,7 +2038,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 if let Some((_, next)) = KEYED_BUILTINS.iter().find(|(k, _)| k == symbol)
                     && kind == Kind::Ordered
                     && args == [v]
-                    && let Some(ties) = self.key_ties(v, kwargs)
+                    && let Some(ties) = self.key_ties(v, kwargs, entries)
                 {
                     out.push(Step::Tie(dst, *next, ties));
                     return;
