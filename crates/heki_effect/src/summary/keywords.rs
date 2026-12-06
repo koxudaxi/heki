@@ -543,7 +543,10 @@ impl<'a> Extractor<'a> {
     /// parameters every call of it binds: it is called as defined, no other definition of the
     /// name differs ([`FunctionDecl::definitions_differ`]), and it is no `__init__`, which a
     /// construction passes what the metaclass's `__call__` passes. A call no target can take
-    /// keeps them all: what it resolves to is then all heki has of what it runs.
+    /// keeps them all: what it resolves to is then all heki has of what it runs. Where the
+    /// call is awaited (`await obj.get()`), a function whose result cannot be
+    /// awaited ([`FunctionDecl::result_never_awaitable`]) is dropped too: its body runs, but the
+    /// `await` then raises `TypeError`, so the code that works never runs it there.
     pub(super) fn callable_targets(&self, callee: Callee, call: &Call<'_>) -> Callee {
         let Callee::Project(keys, binds_recv) = callee else {
             return callee;
@@ -553,8 +556,13 @@ impl<'a> Extractor<'a> {
             return Callee::Project(keys, binds_recv);
         }
         let passed = self.passed_keywords(call);
+        let awaited = call.is_awaited;
+        let (project, asker, kb) = (self.cx.project, self.cx.asker(), self.cx.kb);
         let takes = |key: &FuncKey| {
-            self.cx.project.function_decl(key).is_none_or(|decl| {
+            project.function_decl(key).is_none_or(|decl| {
+                if awaited && decl.result_never_awaitable(project, asker, kb) {
+                    return false;
+                }
                 let offset = usize::from(binds_recv && !decl.is_staticmethod);
                 let judged = decl.called_as_defined
                     && !decl.definitions_differ
