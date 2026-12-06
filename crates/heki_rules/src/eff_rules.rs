@@ -2658,6 +2658,9 @@ enum Unjudged {
     Writes(Option<String>, Option<String>),
     /// A write of a name computed at run time in the namespace of a project module (fqn).
     ModuleWrites(String),
+    /// A write of a name (`None`: one computed at run time) in the namespace of a module heki
+    /// does not name, through a value that may be any module.
+    AnyModuleWrites(Option<String>),
     /// A read of an attribute the boundary names on an object of unknown class (by name), or
     /// under a name computed at run time on an object that may have one (`None`).
     Reads(Option<String>),
@@ -3914,6 +3917,7 @@ impl<'a> Reach<'a> {
             }
             Unresolved::Module(module) => (Some(MemberHolder::Module(module)), None),
             Unresolved::Anything => (None, None),
+            Unresolved::AnyModule(name) => (None, name.clone()),
             Unresolved::Items(_) => (None, Some(heki_effect::ITEMS_ATTR.to_owned())),
         };
         let entries = named.iter().copied();
@@ -3931,6 +3935,9 @@ impl<'a> Reach<'a> {
             },
         };
         let unjudged = match holder {
+            _ if matches!(w.what, Unresolved::AnyModule(_)) => {
+                Unjudged::AnyModuleWrites(attr.clone())
+            }
             Some(MemberHolder::Module(module)) => Unjudged::ModuleWrites(module.to_owned()),
             Some(MemberHolder::Class(class)) => {
                 Unjudged::Writes(Some(class.to_owned()), attr.clone())
@@ -4422,6 +4429,20 @@ impl<'a> Reach<'a> {
                         via_callee(0)
                     );
                     ("unresolved-writes:*".to_owned(), message)
+                }
+                Unjudged::AnyModuleWrites(name) => {
+                    let what = name.as_deref().map_or_else(
+                        || "a name named at run time".to_owned(),
+                        |n| format!("`{n}`"),
+                    );
+                    let message = format!(
+                        "`{}` writes {what} in a module heki cannot name ({}{}), so {cannot}",
+                        key.qualname,
+                        found.kind,
+                        via_callee(0)
+                    );
+                    let target = format!("unresolved-writes:{}", name.as_deref().unwrap_or("*"));
+                    (target, message)
                 }
                 Unjudged::Reads(attr) => {
                     let what = attr.as_deref().map_or_else(

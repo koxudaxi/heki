@@ -776,6 +776,16 @@ pub struct StoresElsewhere {
     /// ([`ProjectDecls::class_binding`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub untyped_deleted: BTreeSet<String>,
+    /// The names it stores by name through a value that may be any module (`m.stdout = x`,
+    /// `setattr(m, "modules", x)` with `m` a `types.ModuleType` or `sys.modules[name]`): a
+    /// global of a module heki does not name, which may rebind that variable of a module outside
+    /// the project ([`ProjectDecls::followed_module_variable`]). Such a value is no instance of a
+    /// project class but of a project subclass of `types.ModuleType`, whose attributes the
+    /// store files as a store through an instance of the class, so class attribute facts do not
+    /// read these. A store under a name heki cannot read through such a value is not kept: no
+    /// real code rebinds a library module's variable so.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub any_module_globals: BTreeSet<String>,
     /// The names it stores under, here or in its own module, through a receiver that may be a
     /// class object: one heki does not establish as an instance (`Child.__setattr__ = hook`,
     /// `setattr(cls, "__setattr__", hook)` in a class method, `target.__setattr__ = hook` with
@@ -7191,7 +7201,11 @@ impl ProjectDecls {
     /// of its tables (`os.environ.copy`, `unittest.mock.patch.dict`), which answers first as for
     /// any name; and when a project module stores
     /// the variable's name through a receiver of no class heki knows (`sys.stdout = Tee()`),
-    /// which may bind it to an object of another class.
+    /// or through a value that may be any module (`setattr(m, "stdout", Tee())` with
+    /// `m = sys.modules["sys"]`), which may bind it to an object of another class. Only a store
+    /// naming the variable counts: no real code rebinds `sys.modules` or `sys.stdout` under a
+    /// name known only at run time (`setattr(obj, name, v)`), which stores many attributes of
+    /// many objects.
     pub(crate) fn followed_module_variable(
         &self,
         fqn: &str,
@@ -7207,7 +7221,8 @@ impl ProjectDecls {
         }
         let declared = crate::stub_types::module_variable(types, fqn)?;
         let (_, name) = fqn.rsplit_once('.')?;
-        (!self.attr_stored_untyped(name)).then_some(declared)
+        let rebound = self.attr_stored_untyped_by_name(name) || self.global_stored_any_module(name);
+        (!rebound).then_some(declared)
     }
 
     fn class(&self, fqn: &str) -> Option<&ClassDecl> {
@@ -16677,8 +16692,12 @@ impl<'a> TypeCtx<'a> {
     /// a class object of that class (`factory or Base`) is the class object only while the name
     /// holds the class ([`ProjectDecls::holds_definition`]): the class object covers neither an
     /// object another binding puts in the name nor one heki cannot name. An open value joins as
-    /// the type it holds, and the result is open ([`Ty::opened`]).
+    /// the type it holds, and the result is open ([`Ty::opened`]). A module the name names joined
+    /// with a value that may be any module is that value ([`Self::module_join`]).
     pub(crate) fn join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        if let Some(any) = self.module_join(a, b) {
+            return Some(any);
+        }
         match (a, b) {
             (Ty::Open(_), _) | (_, Ty::Open(_)) => self
                 .join(a.through_open(), b.through_open())
@@ -16690,6 +16709,17 @@ impl<'a> TypeCtx<'a> {
             }
             _ => a.join(b),
         }
+    }
+
+    /// A module the name names joined with a value that may be any module: that value, since
+    /// every module is a `types.ModuleType` (`sys.modules.setdefault(name,
+    /// sys.modules[__name__])`). `None` for any other pair.
+    fn module_join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        let ((Ty::Ref(name), any @ Ty::Inst(o)) | (any @ Ty::Inst(o), Ty::Ref(name))) = (a, b)
+        else {
+            return None;
+        };
+        (is_any_module(&o.class) && self.project.names_module(name)).then(|| any.clone())
     }
 
     /// Instance produced by calling the object `fqn` as the call reaches it (`through`), if

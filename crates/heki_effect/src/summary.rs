@@ -1107,6 +1107,9 @@ struct Owner {
     /// Heki knows nothing of the object's class ([`Extractor::unknown_class`] of `var`): a write
     /// heki cannot name is unresolved.
     unknown_class: bool,
+    /// The object may be any module ([`Extractor::any_module`] of `var`): a write is one of a
+    /// name of a module heki does not name.
+    any_module: bool,
     /// The object's classes are heki's guess at its type ([`Extractor::guessed_classes`]), not
     /// what a declaration or a check states.
     guessed: bool,
@@ -3667,13 +3670,43 @@ impl<'a> Extractor<'a> {
         Owner {
             is_self: self.self_vars.contains(&var),
             param: self.param_alias.get(&var).cloned(),
-            typed_classes: self.project_classes(var),
+            typed_classes: self.owner_classes(var),
             may_params: self.may_params.get(&var).copied().unwrap_or(0),
             fresh: self.is_fresh(var),
             reach: self.reach_of(var),
             var: Some(var),
             unknown_class: self.unknown_class(var),
+            any_module: self.any_module(var),
             guessed: self.guessed_classes(var),
+        }
+    }
+
+    /// The project classes `var`'s object may be an instance of ([`Self::project_classes`]),
+    /// and, when it may be any module, each project subclass of `types.ModuleType`
+    /// (`sys.modules[__name__].__class__ = LazyModule`), as the store walk files a store
+    /// through such a value.
+    fn owner_classes(&self, var: VarId) -> Vec<String> {
+        let mut out = self.project_classes(var);
+        if self.any_module(var) {
+            let project = self.cx.project;
+            let modules = project.subclasses_of("types.ModuleType", self.cx.asker());
+            out.extend(
+                modules
+                    .into_iter()
+                    .filter(|c| !out.contains(c))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        out
+    }
+
+    /// Whether `var`'s object may be any module (`types.ModuleType`, the values of
+    /// `sys.modules`): a module heki does not name.
+    fn any_module(&self, var: VarId) -> bool {
+        match self.val(var) {
+            Some(Val::Inst(c, _)) => resolver::is_any_module(c),
+            Some(Val::Union(cs)) => cs.iter().any(|c| resolver::is_any_module(c)),
+            _ => false,
         }
     }
 
@@ -8391,6 +8424,10 @@ impl<'a> Extractor<'a> {
         if owner.unknown_class {
             self.unresolved(Unresolved::Receiver(attr.to_owned()), owner.var, kind, span);
         }
+        if owner.any_module {
+            let what = Unresolved::AnyModule(Some(attr.to_owned()));
+            self.unresolved(what, owner.var, kind, span);
+        }
     }
 
     /// Whether `class` is a project protocol whose implementations heki cannot list for the
@@ -8595,6 +8632,10 @@ impl<'a> Extractor<'a> {
             .and_then(|(module, project)| project.then(|| module.to_owned()));
         if let Some(module) = module {
             self.unresolved(Unresolved::Module(module), None, kind, span);
+        }
+        // Any name of a module heki does not name.
+        if owner.any_module {
+            self.unresolved(Unresolved::AnyModule(None), owner.var, kind, span);
         }
         // A name heki cannot read may be any attribute of the object.
         match owner.param.clone() {
@@ -13575,7 +13616,10 @@ fn joined_owner<'m>(inputs: impl IntoIterator<Item = Option<&'m Owner>>) -> Opti
         match &mut found {
             None => found = Some(o.clone()),
             Some(f) => {
-                if f.typed_classes != o.typed_classes || f.unknown_class != o.unknown_class {
+                if f.typed_classes != o.typed_classes
+                    || f.unknown_class != o.unknown_class
+                    || f.any_module != o.any_module
+                {
                     return None;
                 }
                 f.reach = f.reach.join(o.reach);

@@ -1205,6 +1205,11 @@ impl ContractTarget {
             }
             // Any name of the module: a namespace target naming a name of it.
             Unresolved::Module(module) => self.names_names_of(module),
+            // A name of a module heki does not name: a namespace target naming the name, or any
+            // namespace target for a name heki cannot read.
+            Unresolved::AnyModule(name) => {
+                self.namespace.is_some() && name.as_deref().is_none_or(|n| self.matches_attr(n))
+            }
             Unresolved::Items(key) => {
                 self.names_items()
                     && match (&self.key, key) {
@@ -1516,7 +1521,8 @@ pub fn class_member_names(index: &ProjectIndex) -> BTreeSet<MemberName<&str>> {
                     Unresolved::Existing(_)
                     | Unresolved::Anything
                     | Unresolved::Items(_)
-                    | Unresolved::Module(_) => {}
+                    | Unresolved::Module(_)
+                    | Unresolved::AnyModule(_) => {}
                 }
             }
         }

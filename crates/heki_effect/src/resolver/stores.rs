@@ -14,8 +14,8 @@ use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ConstructionFacts, ConstructionSite,
     HookSite, ModuleDecls, ProjectDecls, RestoreStores, RestoredBy, StateKeys, StoreDependency,
     StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx,
-    UnsetPath, aliases_of, is_any_callable, is_summarized_function, kept_in_declarations, note,
-    of_any_class, own_class_swap, self_aliases,
+    UnsetPath, aliases_of, is_any_callable, is_any_module, is_summarized_function,
+    kept_in_declarations, note, of_any_class, own_class_swap, self_aliases,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -201,6 +201,12 @@ const PAST_GUARD_UNNAMED_KEY: &str = "~~";
 /// dash, which no fqn starts with.
 fn untyped_deleted_key(attr: &str) -> String {
     format!("-{attr}")
+}
+
+/// The key an answer of [`ProjectDecls::global_stored_any_module`] notes: the name after a
+/// percent sign, which no fqn starts with.
+fn any_module_key(name: &str) -> String {
+    format!("%{name}")
 }
 
 /// The key an answer of [`ProjectDecls::bound_on_classes`] notes for a store under the constant
@@ -771,6 +777,7 @@ struct Foreign {
     untyped_unnamed: bool,
     untyped_unnamed_past_guard: bool,
     untyped_deleted: BTreeSet<String>,
+    any_module_globals: BTreeSet<String>,
     on_classes: BTreeSet<StoredName>,
     unnamed_on_classes: BTreeSet<String>,
     handed_on: BTreeSet<String>,
@@ -851,6 +858,7 @@ impl Foreign {
             untyped_unnamed: self.untyped_unnamed,
             untyped_unnamed_past_guard: self.untyped_unnamed_past_guard,
             untyped_deleted: self.untyped_deleted,
+            any_module_globals: self.any_module_globals,
             on_classes: self.on_classes,
             unnamed_on_classes: self.unnamed_on_classes,
             handed_on: self.handed_on,
@@ -864,6 +872,7 @@ impl Foreign {
             && out.through_globals.is_empty()
             && !out.untyped_unnamed
             && out.untyped_deleted.is_empty()
+            && out.any_module_globals.is_empty()
             && out.on_classes.is_empty()
             && out.unnamed_on_classes.is_empty()
             && out.handed_on.is_empty()
@@ -2163,6 +2172,10 @@ enum Holder<'h> {
     Class(String),
     /// A project module, by name.
     Module(String),
+    /// A value that may be any module (`types.ModuleType`, `sys.modules[name]`): the globals
+    /// of a module heki does not name, in the project or outside it
+    /// ([`StoresElsewhere::any_module_globals`]). It is no instance of a project class.
+    AnyModule,
 }
 
 /// The name an attribute operation names ([`key_name`] for one computed at run time).
@@ -3399,6 +3412,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
                             let attrs = out.foreign.attrs.entry(class).or_default();
                             attrs.entry(attr.to_owned()).or_default().changed_by(added);
                         }
+                        // A change in place rebinds no global, as through a receiver of no
+                        // class.
+                        Holder::AnyModule => {}
                     }
                 }
             }
@@ -3529,6 +3545,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     let attrs = out.foreign.attrs.entry(class).or_default();
                     attrs.entry(attr.to_owned()).or_default().in_place = true;
                 }
+                // A change in place rebinds no global, as through a receiver of no class.
+                Holder::AnyModule => {}
             }
         }
     }
@@ -3778,8 +3796,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }];
         }
         match self.types.ty(obj) {
-            Some(Ty::Inst(o)) => self.instance(&o.class).into_iter().collect(),
-            Some(Ty::Union(os)) => os.iter().filter_map(|o| self.instance(&o.class)).collect(),
+            Some(Ty::Inst(o)) => self.instance_holders(&o.class),
+            Some(Ty::Union(os)) => (os.iter())
+                .flat_map(|o| self.instance_holders(&o.class))
+                .collect(),
             // `super()` in a method stands for its `self`.
             Some(Ty::Super(_)) => self
                 .s
@@ -3806,6 +3826,21 @@ impl<'c, 'f> Classifier<'c, 'f> {
             return None;
         };
         self.cx.project.split_module(fqn).map(|_| fqn.clone())
+    }
+
+    /// The holders of an instance of the class `class`: [`Self::instance`]; for a value that
+    /// may be any module, [`Holder::AnyModule`] and each project subclass of `types.ModuleType`
+    /// (`sys.modules[__name__].__class__ = LazyModule`), as a receiver of the class is.
+    fn instance_holders(&self, class: &str) -> Vec<Holder<'c>> {
+        if !is_any_module(class) {
+            return self.instance(class).into_iter().collect();
+        }
+        let subclasses = self.cx.project.subclasses_of(class, self.cx.asker());
+        let mut out: Vec<Holder<'c>> = (subclasses.iter())
+            .filter_map(|c| self.instance(c))
+            .collect();
+        out.push(Holder::AnyModule);
+        out
     }
 
     /// The holder of an instance of the class `class` ([`ProjectDecls::instance_store_class`]).
@@ -3935,6 +3970,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     stored.none |= may_be_none;
                     stored.past_guard |= guarded == Guard::Skipped;
                 }
+                Holder::AnyModule => {
+                    out.foreign.any_module_globals.insert(attr.to_owned());
+                }
             }
         }
     }
@@ -3977,7 +4015,8 @@ impl<'c, 'f> Classifier<'c, 'f> {
                     (Some(class), self.cx.project.canonical(&fqn))
                 }
                 Holder::Class(class) => (None, class),
-                Holder::Module(_) => continue,
+                // A read of a global after its deletion raises.
+                Holder::Module(_) | Holder::AnyModule => continue,
             };
             let instances = self.instance_classes(&class);
             let attrs = match &named {
@@ -4089,6 +4128,10 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 Holder::Module(fqn) | Holder::Class(fqn) => {
                     out.foreign.unnamed.insert(fqn);
                 }
+                // No real code rebinds a variable of a module outside the project under a name
+                // known only at run time (`setattr(sys.modules["sys"], name, x)`), and no
+                // project module's global reads a store through a module heki does not name.
+                Holder::AnyModule => {}
             }
         }
     }
@@ -5168,6 +5211,9 @@ pub(super) struct Elsewhere {
     /// The attributes some module deletes through such a receiver
     /// ([`StoresElsewhere::untyped_deleted`]).
     untyped_deleted: FxHashSet<String>,
+    /// The names some module stores by name through a value that may be any module
+    /// ([`StoresElsewhere::any_module_globals`]).
+    any_module_globals: FxHashSet<String>,
     /// The constant names some module stores under through a receiver that may be a class
     /// object ([`StoresElsewhere::on_classes`]), with the code that sees the store ([`seen_by`]).
     on_classes: FxHashMap<String, Asker>,
@@ -5317,6 +5363,8 @@ impl Elsewhere {
         }
         let deleted = (self.untyped_deleted).symmetric_difference(&after.untyped_deleted);
         out.extend(deleted.map(|attr| untyped_deleted_key(attr)));
+        let any_module = (self.any_module_globals).symmetric_difference(&after.any_module_globals);
+        out.extend(any_module.map(|name| any_module_key(name)));
         let on_classes = changed_keys(&self.on_classes, &after.on_classes);
         out.extend(on_classes.iter().map(|name| on_classes_key(name)));
         if on_classes.iter().any(|name| name.starts_with('_')) {
@@ -5405,6 +5453,8 @@ impl ProjectDecls {
             out.untyped_unnamed_past_guard |= stores.untyped_unnamed_past_guard;
             out.untyped_deleted
                 .extend(stores.untyped_deleted.iter().cloned());
+            out.any_module_globals
+                .extend(stores.any_module_globals.iter().cloned());
             let by = Asker::of(m.test_module);
             for name in &stores.on_classes {
                 match name {
@@ -5761,6 +5811,15 @@ impl ProjectDecls {
     pub(super) fn attr_stored_untyped_by_name(&self, attr: &str) -> bool {
         self.read(|k| note(&mut k.grown_globals, &untyped_key(attr)));
         self.elsewhere.untyped_attrs.contains(attr)
+    }
+
+    /// Whether some module stores the name `name` through a value that may be any module
+    /// (`m.stdout = x`, `setattr(m, "modules", x)` with `m` a `types.ModuleType`), which may
+    /// rebind that variable of a module outside the project
+    /// ([`StoresElsewhere::any_module_globals`]).
+    pub(super) fn global_stored_any_module(&self, name: &str) -> bool {
+        self.read(|k| note(&mut k.grown_globals, &any_module_key(name)));
+        self.elsewhere.any_module_globals.contains(name)
     }
 
     /// Whether another module stores into `attr` of the instances of the canonical class `class`

@@ -1253,7 +1253,8 @@ def versioned(obj: Versioned) -> None:
 /// a global or serving a list of the value, a function bound under the name without a call
 /// (here an item of a tuple), and
 /// a string or a pair entry (which `_load` imports by name, as no hook heki follows does) leave
-/// the class unknown.
+/// the class unknown. The hook's own store into a module from `sys.modules` writes a module
+/// variable, not the target's attribute, so it is no report.
 #[test]
 fn a_module_getattr_a_project_factory_makes_serves_what_its_hook_returns() {
     let hook = "__getattr__, __dir__ = module_hooks(__name__, _EXPORTS)";
@@ -1371,7 +1372,6 @@ fn a_module_getattr_a_project_factory_makes_serves_what_its_hook_returns() {
             "popped",
             "stringed",
             // The hook's `setattr` when `cache` is true.
-            "module_hooks.<locals>.module_getattr",
         ])
     );
 }
@@ -1477,10 +1477,7 @@ fn store_guards_are_decided_together_and_read_only_calls_name_the_builtin() {
         .map(|(f, t)| (f.as_str(), t.as_str()))
         .collect();
     let p = project("getattr_guards", &files);
-    assert_eq!(
-        unknown_receivers(&p),
-        names(&["both", "shadowed", "nested_hooks.<locals>.module_getattr"])
-    );
+    assert_eq!(unknown_receivers(&p), names(&["both", "shadowed"]));
 }
 
 /// A factory returning a function of its module reads that name: another module rebinding it
@@ -1506,10 +1503,7 @@ def versioned(obj: Versioned) -> None:
         ("use.py", use_version),
     ];
     let plain = project("getattr_version_plain", &base);
-    assert_eq!(
-        unknown_receivers(&plain),
-        names(&["module_hooks.<locals>.module_getattr"])
-    );
+    assert_eq!(unknown_receivers(&plain), names(&[]));
     let other = "async def _version_getattr(name):\n    return None\n";
     for duplicate in [format!("{other}\n{HOOKS}"), format!("{HOOKS}\n{other}")] {
         plain.write("pkg/hooks.py", &duplicate);
