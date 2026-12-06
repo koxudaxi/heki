@@ -1696,10 +1696,34 @@ fn calls_warn(f: &IrFunction) -> bool {
     })
 }
 
+/// The answer at the end of a chain of values each made from one other: `link_of` gives a
+/// value's answer (`Ok`), or the value it is made from (`Err`: `x` for `list(x)`). The chain is
+/// walked with the engine on `owner`'s budget of the function, each value once; a chain that
+/// ends with no answer (a cycle, or past the budget) answers `None`.
+fn chain_end<T>(
+    owner: &'static str,
+    shape: &FnShape<'_>,
+    v: VarId,
+    mut link_of: impl FnMut(VarId) -> Result<T, VarId>,
+) -> Option<T> {
+    let budget = Budget::of_function(owner, shape.f);
+    let made_from = std::cell::Cell::new(None);
+    let next = |_: VarId, out: &mut Vec<VarId>| out.extend(made_from.take());
+    let visit = |x: VarId| match link_of(x) {
+        Ok(answer) => Visit::Stop(answer),
+        Err(from) => {
+            made_from.set(Some(from));
+            Visit::Expand
+        }
+    };
+    reach(&budget, [v], next, visit).open_means(None)
+}
+
 /// Whether `v` is the module's namespace as the names it holds: `globals()`, its `keys()`, or
 /// `list` of either.
 fn is_namespace(ir: &ModuleIr, served: &[String], shape: &FnShape<'_>, v: VarId) -> bool {
-    match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
+    let owner = "heki_effect::resolver::getattr_exports::is_namespace";
+    let link_of = |x: VarId| match shape.inst(shape.copy_root(x)).map(|i| &i.kind) {
         Some(InstKind::Call {
             callee_var,
             callee,
@@ -1709,9 +1733,9 @@ fn is_namespace(ir: &ModuleIr, served: &[String], shape: &FnShape<'_>, v: VarId)
             ..
         }) if kwargs.is_empty() && listing_builtin(ir, shape, served, *callee_var, callee) => {
             match (callee.as_str(), &args[..]) {
-                ("globals", []) => true,
-                ("list", [a]) => is_namespace(ir, served, shape, *a),
-                _ => false,
+                ("globals", []) => Ok(true),
+                ("list", [a]) => Err(*a),
+                _ => Ok(false),
             }
         }
         Some(InstKind::MethodCall {
@@ -1720,14 +1744,10 @@ fn is_namespace(ir: &ModuleIr, served: &[String], shape: &FnShape<'_>, v: VarId)
             args,
             kwargs,
             ..
-        }) => {
-            method == "keys"
-                && args.is_empty()
-                && kwargs.is_empty()
-                && is_namespace(ir, served, shape, *recv)
-        }
-        _ => false,
-    }
+        }) if method == "keys" && args.is_empty() && kwargs.is_empty() => Err(*recv),
+        _ => Ok(false),
+    };
+    chain_end(owner, shape, v, link_of).unwrap_or(false)
 }
 
 /// The module global `v` holds as a list of its names: the global itself, or `list` of it.
@@ -1737,26 +1757,28 @@ fn table_global<'f>(
     shape: &FnShape<'f>,
     v: VarId,
 ) -> Option<&'f str> {
-    match &shape.inst(shape.copy_root(v))?.kind {
-        InstKind::LoadGlobal { name, .. } => Some(name),
-        InstKind::Call {
+    let owner = "heki_effect::resolver::getattr_exports::table_global";
+    let link_of = |x: VarId| match shape.inst(shape.copy_root(x)).map(|i| &i.kind) {
+        Some(InstKind::LoadGlobal { name, .. }) => Ok(Some(name.as_str())),
+        Some(InstKind::Call {
             callee_var,
             callee,
             args,
             kwargs,
             star_from: None,
             ..
-        } if callee == "list"
+        }) if callee == "list"
             && kwargs.is_empty()
             && listing_builtin(ir, shape, served, *callee_var, callee) =>
         {
             match &args[..] {
-                [a] => table_global(ir, served, shape, *a),
-                _ => None,
+                [a] => Err(*a),
+                _ => Ok(None),
             }
         }
-        _ => None,
-    }
+        _ => Ok(None),
+    };
+    chain_end(owner, shape, v, link_of).flatten()
 }
 
 /// The table global a list `v` joins with the module's namespace: a list or tuple display
@@ -1805,34 +1827,38 @@ fn returned_join<'f>(
     shape: &FnShape<'f>,
     v: VarId,
 ) -> Option<(VarId, &'f str, Vec<String>)> {
-    let v = shape.copy_root(v);
-    if let Some(table) = joined(ir, served, shape, v) {
-        return Some((v, table, Vec::new()));
-    }
-    match &shape.inst(v)?.kind {
-        InstKind::Call {
-            callee_var,
-            callee,
-            args,
-            kwargs,
-            star_from: None,
-            ..
-        } if matches!(callee.as_str(), "sorted" | "list")
-            && kwargs.is_empty()
-            && listing_builtin(ir, shape, served, *callee_var, callee) =>
-        {
-            match &args[..] {
-                [a] => returned_join(ir, served, shape, *a),
-                _ => None,
-            }
+    let owner = "heki_effect::resolver::getattr_exports::returned_join";
+    let link_of = |x: VarId| {
+        let x = shape.copy_root(x);
+        if let Some(table) = joined(ir, served, shape, x) {
+            return Ok(Some((x, table, Vec::new())));
         }
-        InstKind::AllocBuiltin {
-            kind: BuiltinKind::List,
-            elems,
-            ..
-        } if elems.is_empty() => comprehension_join(ir, served, shape, v),
-        _ => None,
-    }
+        match shape.inst(x).map(|i| &i.kind) {
+            Some(InstKind::Call {
+                callee_var,
+                callee,
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            }) if matches!(callee.as_str(), "sorted" | "list")
+                && kwargs.is_empty()
+                && listing_builtin(ir, shape, served, *callee_var, callee) =>
+            {
+                match &args[..] {
+                    [a] => Err(*a),
+                    _ => Ok(None),
+                }
+            }
+            Some(InstKind::AllocBuiltin {
+                kind: BuiltinKind::List,
+                elems,
+                ..
+            }) if elems.is_empty() => Ok(comprehension_join(ir, served, shape, x)),
+            _ => Ok(None),
+        }
+    };
+    chain_end(owner, shape, v, link_of).flatten()
 }
 
 /// [`returned_join`] for the list `acc` a comprehension builds: its one change appends the
