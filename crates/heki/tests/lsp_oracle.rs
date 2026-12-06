@@ -7390,18 +7390,20 @@ fn steps_small_displays() -> Vec<Step> {
         )
         .present(&[("pkg/join_user.py", "OPT113")]),
         // `ProjectDecls::mro_method` for `__contains__`: a membership join over a subclass of
-        // `set` stops being proposed when its base in another module defines its own
-        // `__contains__`, and comes back when the base keeps the builtin one again.
+        // `set` is a heuristic report, which this project's selection does not show, so the
+        // steps check that the server re-analyzes the joining file when its base in another
+        // module defines its own `__contains__`, and again when the base keeps the builtin one.
         Step::new(
             "a base class in another module gains a __contains__ the joined items inherit",
             vec![save("pkg/span_base.py", SPAN_BASE_CONTAINS)],
         )
+        .propagates()
         .absent(&[("pkg/span_user.py", "OPT113")]),
         Step::new(
             "the base keeps the builtin __contains__ again",
             vec![save("pkg/span_base.py", SPAN_BASE)],
         )
-        .present(&[("pkg/span_user.py", "OPT113 [heuristic]")]),
+        .propagates(),
         // `ProjectDecls::plain_attr`: the compared key turns into a property in another module
         // and back.
         Step::new(
