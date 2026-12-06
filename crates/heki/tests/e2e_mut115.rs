@@ -2431,7 +2431,7 @@ fn mut115_never_prints_the_name_of_a_temporary_the_builder_names_itself() {
             let (_, rest) = message.split_once("shallow copy of ").unwrap();
             let name = match rest.strip_prefix('`') {
                 Some(quoted) => format!("`{}`", quoted.split_once('`').unwrap().0),
-                None => rest.split(',').next().unwrap().to_owned(),
+                None => rest.split(" (").next().unwrap().to_owned(),
             };
             (d["line"].as_u64().unwrap(), name)
         })
