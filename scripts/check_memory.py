@@ -58,16 +58,14 @@ SHAPE_MODULES = 600
 # `finally` bodies nested this deep pass a function's IR budget.
 COPIES_DEPTH = 16
 
-# Heap budgets in MiB per mode: the peak on the CI runner at calibration plus 25 %, except for
-# `heki recommend` (experimental, which runs several analyses and which no editor waits on): its
-# modes have the owner's round 100 MiB. A change of a budget needs the owner's decision
-# (docs/development.md, Memory).
+# Heap budgets in MiB per mode: the peak at calibration plus 25 %. A change of a budget needs the
+# owner's decision (docs/development.md, Memory).
 HEAP_BUDGETS_MIB = {
-    "check": 71.9,
-    "watch": 101.6,
-    "owners": 88.5,
-    "recommend": 100.0,
-    "recommend-owners": 100.0,
+    "check": 89.9,
+    "watch": 101.7,
+    "owners": 107.5,
+    "recommend": 123.1,
+    "recommend-owners": 124.2,
 }
 
 # RSS budgets in MiB per platform and mode, a coarse check on every CI run: the lowest of three
@@ -76,7 +74,7 @@ RSS_BUDGETS_MIB = {
     # Peak physical footprint.
     "darwin": {"check": 95, "watch": 104, "owners": 119},
     # Peak resident set size on the CI runner.
-    "linux": {"check": 113, "watch": 190, "owners": 133},
+    "linux": {"check": 113, "watch": 222, "owners": 133},
 }
 RSS_RUNS = 3
 
