@@ -4304,3 +4304,127 @@ fn a_write_to_the_output_makes_the_function_impure() {
     let (code, out, err) = p.heki(&["check", "--heuristic", "."]);
     assert_eq!(code, 0, "{out}\n{err}");
 }
+
+/// The slots of a holder class (dcg request 62, Shape B): what the project's changes in place add
+/// to the containers its instances' attributes hold, listed on each of its methods, also where
+/// an annotation names the items as `Any`. `self` added in a method is that method's class.
+#[test]
+fn slots_list_the_classes_stored_into_a_container_attribute() {
+    let p = Project::new("inspect_slot_classes");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/graph.py",
+            r#"from typing import Any
+
+
+class Reference:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.children: list[Any] = []
+        self.table: dict[str, Any] = {}
+        self.untyped = []
+        self.many = []
+
+
+class DataType:
+    def __init__(self, reference: Reference | None) -> None:
+        if reference is not None:
+            reference.children.append(self)
+
+    def replace_reference(self, reference: Reference) -> None:
+        reference.children.append(self)
+        reference.table["kind"] = self
+        reference.table[reference.path] = 1
+
+
+class A:
+    pass
+
+
+class B:
+    pass
+
+
+def fill(r: Reference, value) -> None:
+    r.untyped.append(value)
+    r.many.append(A())
+    r.many.append(B())
+    r.many.append(1)
+    r.many.append("x")
+"#,
+        )
+        .write(
+            "pkg/model.py",
+            r#"from pkg.graph import Reference
+
+
+class DataModel:
+    def __init__(self, reference: Reference, base: Reference | None = None) -> None:
+        self.reference = reference
+        if base is not None:
+            base.children.append(self)
+"#,
+        );
+    let v = report(&p, "pkg.graph.Reference.__init__");
+    let slots: Vec<String> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| {
+            let classes = s["classes"].as_array().map_or_else(
+                || "open".to_owned(),
+                |cs| {
+                    (cs.iter())
+                        .map(|c| {
+                            format!(
+                                "{} {}",
+                                c["class"].as_str().unwrap(),
+                                strings(&c["sites"]).join(" ")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+            );
+            format!(
+                "{} {}: {classes}",
+                s["attr"].as_str().unwrap(),
+                s["part"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            "children items: pkg.graph.DataType pkg/graph.py:16 pkg/graph.py:19, pkg.model.DataModel pkg/model.py:8",
+            "many items: open",
+            "table values: builtins.int pkg/graph.py:21, pkg.graph.DataType pkg/graph.py:20",
+            "table [\"kind\"]: pkg.graph.DataType pkg/graph.py:20",
+            "untyped items: open",
+        ],
+    );
+    // A function that is no method lists none.
+    assert!(report(&p, "pkg.graph.fill").get("slots").is_none());
+    let (_, out, _) = p.heki(&["inspect", "pkg.graph.Reference.__init__"]);
+    assert!(
+        out.contains("slots\n  children items: pkg.graph.DataType (pkg/graph.py:16, pkg/graph.py:19), pkg.model.DataModel (pkg/model.py:8)\n  many items: values heki gives no class\n"),
+        "{out}"
+    );
+}
+
+/// Past 16 literal keys, a slot keeps the values of its further keys only as its values.
+#[test]
+fn slots_keep_at_most_sixteen_literal_keys() {
+    let p = Project::new("inspect_slot_keys");
+    let stores: String = (0..18)
+        .map(|i| format!("        self.table[\"k{i:02}\"] = 1\n"))
+        .collect();
+    p.write("pkg/__init__.py", "").write(
+        "pkg/table.py",
+        &format!("class Table:\n    def __init__(self) -> None:\n        self.table = {{}}\n\n    def fill(self) -> None:\n{stores}"),
+    );
+    let v = report(&p, "pkg.table.Table.fill");
+    let parts: Vec<&str> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| s["part"].as_str().unwrap())
+        .collect();
+    assert_eq!(parts.len(), 17, "{parts:?}");
+    assert_eq!(parts[0], "values");
+    assert_eq!(parts[16], "[\"k15\"]");
+}

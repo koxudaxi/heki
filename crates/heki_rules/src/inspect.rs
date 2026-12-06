@@ -399,6 +399,11 @@ pub struct InspectReport {
     pub registered: Vec<RegisteredContext>,
     /// The exceptions the function may raise.
     pub raises: Raises,
+    /// For a method, what the project stores into the containers the attributes of its class's
+    /// instances hold, by attribute and part (`heki_effect::slots`): an annotation naming item
+    /// types (`list[Any]`) does not hide the stores. Absent for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<SlotInfo>,
 }
 
 /// The exceptions a function may raise: those of `raise` statements of the project and of calls
@@ -444,6 +449,30 @@ pub struct RaiseWay {
     pub chain: Vec<Hop>,
     /// An `except` clause on the way may take it: heki cannot place its class or the clause's.
     pub maybe_taken: bool,
+}
+
+/// What the project stores into one part of the container an attribute holds
+/// ([`InspectReport::slots`]).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SlotInfo {
+    /// The attribute.
+    pub attr: String,
+    /// `items` (of a list, deque or set), `values` (of a dict), or `["k"]` (the value of a dict under one string-literal key).
+    pub part: String,
+    /// The classes stored, each with the stores adding one; absent when a store adds a value heki gives no class, or more than 3 classes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classes: Option<Vec<SlotClassInfo>>,
+}
+
+/// A class stored into a slot ([`SlotInfo::classes`]).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SlotClassInfo {
+    /// The class, by fully qualified name.
+    pub class: String,
+    /// The stores adding one, as `path:line`.
+    pub sites: Vec<String>,
 }
 
 /// A registration that may reach the function with one of its parameters bound to the
@@ -1182,6 +1211,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let purity = purity(b, key, summary, &effects, &changes, function.stub);
         let registered = self.registered(key, &params);
         let raises = b.raises(summary);
+        let slots = self.slots(key, summary);
         InspectReport {
             version: INSPECT_VERSION,
             heki: env!("CARGO_PKG_VERSION"),
@@ -1203,7 +1233,42 @@ impl<'a, 'i> Inspector<'a, 'i> {
             contracts,
             registered,
             raises,
+            slots,
         }
+    }
+
+    /// [`InspectReport::slots`] of a method's class.
+    fn slots(&self, key: &FuncKey, summary: &heki_effect::EffectSummary) -> Vec<SlotInfo> {
+        let b = &self.0;
+        let Some(class) = summary.owner_class_qualname.as_deref() else {
+            return Vec::new();
+        };
+        let (index, decls) = (b.inputs.index, b.inputs.decls);
+        let class = decls.canonical(&format!("{}.{class}", key.module));
+        let root = b.inputs.root;
+        let shown = |path: &str| {
+            let path = std::path::Path::new(path);
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned()
+        };
+        (index.slot_classes(decls, &class).into_iter())
+            .map(|slot| SlotInfo {
+                attr: slot.attr,
+                part: slot.part.text(),
+                classes: slot.classes.map(|classes| {
+                    (classes.into_iter())
+                        .map(|c| SlotClassInfo {
+                            class: c.class,
+                            sites: (c.sites.iter())
+                                .map(|(path, line)| format!("{}:{line}", shown(path)))
+                                .collect(),
+                        })
+                        .collect()
+                }),
+            })
+            .collect()
     }
 
     /// The registration contexts reaching `key`, each with the change record of its parameter

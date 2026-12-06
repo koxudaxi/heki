@@ -1994,6 +1994,9 @@ struct Step {
     /// `(function, classes)`: the exception classes `heki inspect` says the function may raise
     /// after the step.
     raises: Option<(&'static str, &'static [&'static str])>,
+    /// `(function, slots)`: the slots `heki inspect` lists on the method after the step, each as
+    /// `attr part: class, class` (classes sorted).
+    slots: Option<(&'static str, &'static [&'static str])>,
 }
 
 type Registered = &'static [(&'static str, &'static [&'static str])];
@@ -2014,10 +2017,16 @@ impl Step {
             reads: None,
             registered: None,
             raises: None,
+            slots: None,
         }
     }
     fn raises(mut self, function: &'static str, classes: &'static [&'static str]) -> Self {
         self.raises = Some((function, classes));
+        self
+    }
+
+    fn slots(mut self, function: &'static str, slots: &'static [&'static str]) -> Self {
+        self.slots = Some((function, slots));
         self
     }
 
@@ -11312,6 +11321,57 @@ const DISPATCHED: &str = "pkg.reg.views.Page.store";
 /// the signature the adapter fills, and the final write are edited across files and restored:
 /// each owner's context follows its own registration only, every file's diagnostics stay equal
 /// to `heki check`'s, and a comment keeps the facts (Early Cutoff).
+const SL_GRAPH: &str = "from typing import Any
+
+
+class Reference:
+    def __init__(self) -> None:
+        self.children: list[Any] = []
+
+
+class DataType:
+    def __init__(self, reference: Reference) -> None:
+        reference.children.append(self)
+";
+
+const SL_MODEL: &str = "from pkg.sl_graph import Reference
+
+
+class DataModel:
+    def __init__(self, base: Reference) -> None:
+        base.children.append(self)
+";
+
+/// dcg request 62: the classes another module's changes add to a slot (`heki inspect`'s
+/// `slots`) follow an edit of that module.
+fn steps_slot_classes() -> Vec<Step> {
+    const HOLDER: &str = "pkg.sl_graph.Reference.__init__";
+    const BOTH: &[&str] = &["children items: pkg.sl_graph.DataType, pkg.sl_model.DataModel"];
+    vec![
+        Step::new(
+            "two modules add instances of their classes to one list",
+            vec![
+                Action::Create("pkg/sl_graph.py", SL_GRAPH.to_owned()),
+                Action::Create("pkg/sl_model.py", SL_MODEL.to_owned()),
+            ],
+        )
+        .slots(HOLDER, BOTH),
+        Step::new(
+            "the other module stops adding",
+            vec![save(
+                "pkg/sl_model.py",
+                &SL_MODEL.replace("base.children.append(self)", "self.base = base"),
+            )],
+        )
+        .slots(HOLDER, &["children items: pkg.sl_graph.DataType"]),
+        Step::new(
+            "the other module adds again",
+            vec![save("pkg/sl_model.py", SL_MODEL)],
+        )
+        .slots(HOLDER, BOTH),
+    ]
+}
+
 fn steps_registrations() -> Vec<Step> {
     let owners = |edits: &[(&str, &str, &str)]| panels_file("owners.py", edits);
     let keyword_only = (
@@ -13584,6 +13644,28 @@ impl Session {
                 ));
             }
         }
+        if let Some((function, expected)) = step.slots {
+            let (code, json, err) = self
+                .p
+                .heki(&["inspect", function, "--output-format", "json"]);
+            assert_eq!(code, 0, "step `{}`: {err}", step.name);
+            let report: Value = serde_json::from_str(&json).unwrap();
+            let found: Vec<String> = (report["slots"].as_array().into_iter().flatten())
+                .map(|s| {
+                    let classes = (s["classes"].as_array().into_iter().flatten())
+                        .map(|c| c["class"].as_str().unwrap().to_owned())
+                        .collect::<Vec<_>>();
+                    let (attr, part) = (s["attr"].as_str().unwrap(), s["part"].as_str().unwrap());
+                    format!("{attr} {part}: {}", classes.join(", "))
+                })
+                .collect();
+            if found != expected {
+                out.push(format!(
+                    "step `{}`: `heki inspect {function}` lists the slots {found:?}, not {expected:?}",
+                    step.name
+                ));
+            }
+        }
         if let Some((function, expected)) = step.registered {
             let (code, json, err) = self
                 .p
@@ -13847,6 +13929,7 @@ sessions!(editing, Session::start, {
     only_read: steps_only_read,
     raises: steps_raises,
     registrations: steps_registrations,
+    slot_classes: steps_slot_classes,
     mut120: steps_mut120,
     mut121: steps_mut121,
     aliases_and_getters: steps_aliases_and_getters,
