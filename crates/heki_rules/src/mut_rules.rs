@@ -6,7 +6,7 @@ use crate::premises::{self, OpenCause, Told};
 use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, source_targets};
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, NamePart, RuleConfigError, SitesByCaller,
-    SitesBySpan, def_spellings, has_glob_syntax, last_name, qualname_spellings, split_last_dot,
+    SitesBySpan, has_glob_syntax, last_name, module_of, qualname_spellings, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
@@ -2507,27 +2507,11 @@ impl FunctionMatcher {
         &self.whole
     }
 
-    /// Whether the whole text names a project function or class (`fqn` is `module.qualname`).
-    /// A glob in the last segment matches the last name only, and the rest of the text what
-    /// holds it: `pkg.api_*` names `pkg.api_commit`, not `pkg.api_helpers.api_reset`.
+    /// Whether the whole text names a project function or class (`fqn` is `module.qualname`), or
+    /// an external symbol (`fqn` and `qualname` both the symbol): [`Self::names_parts`] of the
+    /// module and the qualname.
     pub(crate) fn names_def(&self, fqn: &str, qualname: &str) -> bool {
-        if self.outside.is_some() {
-            return false;
-        }
-        let Some((holder, member)) = &self.member else {
-            return self.whole.matches_def(fqn, qualname);
-        };
-        def_spellings(fqn, qualname).any(|(fqn, qualname)| {
-            [fqn.as_ref(), qualname.as_ref()].into_iter().any(|name| {
-                match (holder, name.rsplit_once('.')) {
-                    (None, split) => member.matches(split.map_or(name, |(_, last)| last)),
-                    (Some(holder), Some((held_by, last))) => {
-                        member.matches(last) && holder.matches(held_by)
-                    }
-                    (Some(_), None) => false,
-                }
-            })
-        })
+        self.names_parts(module_of(fqn, qualname), qualname)
     }
 
     /// Whether the text names `symbol`, a function, class, or module attribute outside the
@@ -2561,29 +2545,47 @@ impl FunctionMatcher {
         self.names_key(key) || self.in_method_family(key) || self.lists(key)
     }
 
-    /// [`Self::names_def`] of the project function `key`, without building its fqn unless a
-    /// glob reads the whole name or a holder pattern what holds the member in it.
+    /// [`Self::names_parts`] of the project function `key`.
     fn names_key(&self, key: &FuncKey) -> bool {
+        self.names_parts(Some(&key.module), &key.qualname)
+    }
+
+    /// Whether the whole text names the definition `qualname` of the project module `module`,
+    /// or the external symbol `qualname` (`module` is `None`), without building its fqn unless
+    /// a glob reads the whole name or a holder pattern what holds the member in it. A glob in
+    /// the last segment matches the last name only, and the rest of the text what holds it:
+    /// `pkg.api_*` names `pkg.api_commit`, not `pkg.api_helpers.api_reset`. A class member is
+    /// named either way it is spelled ([`crate::def_spellings`]); an external symbol has one
+    /// spelling.
+    fn names_parts(&self, module: Option<&str>, qualname: &str) -> bool {
         if self.outside.is_some() {
             return false;
         }
         let Some((holder, member)) = &self.member else {
-            return self.whole.matches_key(&key.module, &key.qualname);
+            return match module {
+                Some(module) => self.whole.matches_key(module, qualname),
+                None => self.whole.matches_def(qualname, qualname),
+            };
         };
-        qualname_spellings(&key.qualname).any(|qualname| {
-            let (head, last) =
-                (qualname.rsplit_once('.')).map_or((None, &*qualname), |(h, l)| (Some(h), l));
-            DottedPattern::matches(member, last)
-                && holder.as_ref().is_none_or(|holder| {
-                    // What holds the member in the fqn (`module.head`, or the module), and in
-                    // the qualname.
-                    let in_fqn = head.map_or(Cow::Borrowed(key.module.as_str()), |head| {
-                        Cow::Owned(format!("{}.{head}", key.module))
-                    });
-                    DottedPattern::matches(holder, &in_fqn)
-                        || head.is_some_and(|head| DottedPattern::matches(holder, head))
-                })
-        })
+        let spellings = if module.is_some() { 2 } else { 1 };
+        qualname_spellings(qualname)
+            .take(spellings)
+            .any(|qualname| {
+                let (head, last) =
+                    (qualname.rsplit_once('.')).map_or((None, &*qualname), |(h, l)| (Some(h), l));
+                DottedPattern::matches(member, last)
+                    && holder.as_ref().is_none_or(|holder| {
+                        // What holds the member in the fqn (`module.head`, or the module; an
+                        // external symbol is its own fqn), and in the qualname.
+                        let in_fqn = module.map(|module| {
+                            head.map_or(Cow::Borrowed(module), |head| {
+                                Cow::Owned(format!("{module}.{head}"))
+                            })
+                        });
+                        in_fqn.is_some_and(|in_fqn| DottedPattern::matches(holder, &in_fqn))
+                            || head.is_some_and(|head| DottedPattern::matches(holder, head))
+                    })
+            })
     }
 
     /// What the [`Matchers`] index files the entry under: the module of a literal module part,
