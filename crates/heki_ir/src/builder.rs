@@ -3253,7 +3253,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         captures: &mut Vec<(&'a str, VarId, Span)>,
     ) {
         let join_bb = self.new_block(false);
-        let prefix = format!(".or_{}", self.var_names.len());
+        let pattern = self.var_names.len();
         let mut bound: Vec<(&'a str, Span)> = Vec::new();
         for (idx, alt) in mo.patterns.iter().enumerate() {
             let alt_fail = if idx + 1 == mo.patterns.len() {
@@ -3264,7 +3264,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             let mut alt_captures = Vec::new();
             self.lower_pattern(alt, subject, alt_fail, &mut alt_captures);
             for (name, value, span) in alt_captures {
-                self.write_local(&format!("{prefix}_{name}"), self.cur_bb, value);
+                self.write_local(&crate::or_capture(pattern, name), self.cur_bb, value);
                 if !bound.iter().any(|(n, _)| *n == name) {
                     bound.push((name, span));
                 }
@@ -3278,7 +3278,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.seal_block(join_bb);
         self.switch_to(join_bb);
         for (name, span) in bound {
-            let value = self.read_local_ssa(&format!("{prefix}_{name}"), join_bb, span);
+            let value = self.read_local_ssa(&crate::or_capture(pattern, name), join_bb, span);
             captures.push((name, value, span));
         }
     }

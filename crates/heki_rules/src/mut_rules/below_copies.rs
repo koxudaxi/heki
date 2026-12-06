@@ -1485,7 +1485,7 @@ impl<'a> Mut202Fn<'a> {
         related.extend(helper);
         let target = self
             .f
-            .var_name(copy.dst)
+            .source_var_name(copy.dst)
             .map_or_else(|| original.trim_matches('`').to_owned(), str::to_owned);
         let tier = if exact {
             heki_diagnostics::Certainty::Exact
@@ -1828,7 +1828,8 @@ impl<'a> Mut202Fn<'a> {
     }
 
     /// How a message names the value `v`: a parameter or a variable by its name, an attribute
-    /// of one (`self.options`), a global by its name.
+    /// of one (`self.options`), a global by its name. A value without a name the source writes
+    /// (one the builder names itself, such as the result of `a or b`) is "the copied value".
     fn value_text(&self, v: VarId) -> String {
         let shape = &self.ix.shape;
         let mut parts = Vec::new();
@@ -1845,7 +1846,7 @@ impl<'a> Mut202Fn<'a> {
                     break;
                 }
                 _ => {
-                    match self.f.var_name(at) {
+                    match self.f.source_var_name(at) {
                         Some(name) => parts.push(name.to_owned()),
                         None => return "the copied value".to_owned(),
                     }

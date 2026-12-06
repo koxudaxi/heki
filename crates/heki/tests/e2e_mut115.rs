@@ -2381,3 +2381,70 @@ class Beside:
         "{diags:#?}"
     );
 }
+
+/// A copied value the builder names itself (the result of `a or b`, of `a if c else b`) is
+/// called "the copied value", never by the internal temporary's name. An or-pattern's capture
+/// and a plain variable keep the name the source writes.
+const BUILDER_NAMED: &str = r#"def run(work_items):
+    items = list(work_items or [])
+    items[0].claimed = True
+
+
+def chosen(a, b):
+    items = list(a if b else [])
+    items[0].claimed = True
+
+
+def read_from(a, b):
+    items = list((a or b).rows)
+    items[0].claimed = True
+
+
+def matched(box):
+    match box:
+        case {"a": rows} | {"b": rows}:
+            mine = list(rows)
+            mine[0].append(1)
+
+
+def same(a, b):
+    items = list(a if b else a)
+    items[0].claimed = True
+"#;
+
+#[test]
+fn mut115_never_prints_the_name_of_a_temporary_the_builder_names_itself() {
+    let p = Project::new("mut115_builder_named");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/named.py", BUILDER_NAMED);
+    let diags = diagnostics(&p);
+    let copied: Vec<(u64, String)> = (diags.iter())
+        .filter(|d| d["rule_code"] == "MUT115")
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            assert!(
+                !message.contains(".boolop_")
+                    && !message.contains(".ifexpr_")
+                    && !message.contains(".or_"),
+                "{message}"
+            );
+            let (_, rest) = message.split_once("shallow copy of ").unwrap();
+            let name = match rest.strip_prefix('`') {
+                Some(quoted) => format!("`{}`", quoted.split_once('`').unwrap().0),
+                None => rest.split(" (").next().unwrap().to_owned(),
+            };
+            (d["line"].as_u64().unwrap(), name)
+        })
+        .collect();
+    assert_eq!(
+        copied,
+        vec![
+            (3, "the copied value".to_owned()),
+            (8, "the copied value".to_owned()),
+            (13, "the copied value".to_owned()),
+            (20, "`rows`".to_owned()),
+            (25, "`a`".to_owned()),
+        ],
+        "{diags:#?}"
+    );
+}
