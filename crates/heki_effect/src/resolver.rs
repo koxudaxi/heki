@@ -28,7 +28,7 @@ use heki_ast::Span;
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Use, Visit, reach};
 use heki_ir::{
-    BinOpKind, BlockId, BuiltinKind, ConstLiteral, DictEntry, FnIndex, FunctionId, FunctionKind,
+    BinOpKind, BlockId, BuiltinKind, CheckedLen, ConstLiteral, DictEntry, FnIndex, FunctionId, FunctionKind,
     GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator,
     VarId,
 };
@@ -1139,15 +1139,16 @@ pub struct ClassDecl {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attr_displays: BTreeMap<String, Option<SmallDisplay>>,
     /// The attributes whose length a pydantic `Field(max_length=N)` the class body binds caps
-    /// (`tags: list[str] = Field(max_length=3)`), each with `N`, sorted: what constructing an
-    /// instance validates ([`ProjectDecls::validated_len`]).
+    /// (`tags: list[str] = Field(max_length=3)`), each with `N` (`CheckedLen::Unread` when heki
+    /// does not read it), sorted: what constructing an instance validates
+    /// ([`ProjectDecls::validated_len`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub field_len_caps: Box<[(Box<str>, u32)]>,
+    pub field_len_caps: Box<[(Box<str>, CheckedLen)]>,
     /// The attributes whose length the class's own `__post_init__` caps through `self` at every
     /// return (`if len(self.nodes) > 3: raise`, `heki_ir::FnIndex::attr_len_caps_at_returns`),
     /// each with the cap, sorted ([`ProjectDecls::validated_len`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub init_len_caps: Box<[(Box<str>, u32)]>,
+    pub init_len_caps: Box<[(Box<str>, CheckedLen)]>,
     /// What the class's own body and methods store in its attributes (`attr = v` in the body,
     /// `self.attr = v` in a method), for the attributes one store of which is a queue (a
     /// construction of a catalogued queue class, or a parameter annotated with one) or, for a
@@ -7466,18 +7467,26 @@ impl ProjectDecls {
         (!along.iter().any(stored)).then_some(display)
     }
 
-    /// The most items attribute `attr` of an instance of the project class `class` holds once
-    /// constructing it ran a check, when every class an instance may be of has one capping it at
-    /// [`heki_ir::SMALL_MAX`] or fewer (the largest counts): a pydantic `Field(max_length=N)`
-    /// the first class along its MRO declaring the field binds (`ClassDecl::field_len_caps`), or
-    /// a test the first `__post_init__` along its MRO passes at every return
-    /// (`ClassDecl::init_len_caps`). Only construction checks it: a list may grow through any
-    /// alias afterwards, and assigning the attribute again is not validated.
+    /// The most items attribute `attr` of an instance of the project class `class` may hold
+    /// once constructing it ran a check, when every class an instance may be of has one capping
+    /// it at [`heki_ir::SMALL_MAX`] or fewer (the largest counts) or at a value heki does not
+    /// read, which may be that small too ([`heki_ir::SMALL_MAX`] then): a pydantic
+    /// `Field(max_length=N)` the first class along its MRO declaring the field binds
+    /// (`ClassDecl::field_len_caps`), or a test the first `__post_init__` along its MRO passes
+    /// at every return (`ClassDecl::init_len_caps`). Only construction checks it: a list may
+    /// grow through any alias afterwards, and assigning the attribute again is not validated.
     pub fn validated_len(&self, class: &str, attr: &str, asker: Asker) -> Option<u32> {
+        let cap = self.checked_len(class, attr, asker)?;
+        (cap.small()).or((cap == CheckedLen::Unread).then_some(heki_ir::SMALL_MAX))
+    }
+
+    /// The cap of [`Self::validated_len`], of any value, when every class an instance of
+    /// `class` may be of has one.
+    fn checked_len(&self, class: &str, attr: &str, asker: Asker) -> Option<CheckedLen> {
         let class = self.canonical(class);
         let mut family = self.subclasses_of(&class, asker);
         family.push(class);
-        let mut out: Option<u32> = None;
+        let mut out: Option<CheckedLen> = None;
         for member in &family {
             let mro = self.mro(member);
             let first = |has: &dyn Fn(&ClassDecl) -> bool| {
@@ -7492,14 +7501,14 @@ impl ProjectDecls {
                 field.and_then(|d| len_cap(&d.field_len_caps, attr)),
                 init.and_then(|d| len_cap(&d.init_len_caps, attr)),
             ];
-            let cap = cap.into_iter().flatten().min()?;
-            out = Some(out.map_or(cap, |c| c.max(cap)));
+            let cap = cap.into_iter().flatten().reduce(CheckedLen::both)?;
+            out = Some(out.map_or(cap, |c| c.either(cap)));
         }
-        out.filter(|cap| *cap <= heki_ir::SMALL_MAX)
+        out
     }
 
-    /// [`Self::validated_len`] where the attribute keeps for good the value construction
-    /// checked, in every class an instance of `class` may be of: the first class along its MRO
+    /// [`Self::validated_len`] of a cap heki reads where the attribute keeps for good the value
+    /// construction checked, in every class an instance of `class` may be of: the first class along its MRO
     /// annotating the field gives an immutable sequence (`tuple[str, ...]`, `frozenset`, `str`,
     /// `bytes`), so no alias grows it, and no store rebinds it after construction. That is: a
     /// class along its MRO is frozen (`@dataclass(frozen=True)`, a `NamedTuple`) or its pydantic
@@ -7508,7 +7517,7 @@ impl ProjectDecls {
     /// code of the project stores the field at all, the class's own methods included
     /// ([`Self::stored_outside_constructor`], [`Self::attr_store`]).
     pub fn held_len(&self, class: &str, attr: &str, asker: Asker) -> Option<u32> {
-        let cap = self.validated_len(class, attr, asker)?;
+        let cap = self.checked_len(class, attr, asker)?.small()?;
         let class = self.canonical(class);
         let mut family = self.subclasses_of(&class, asker);
         family.push(class);
@@ -12298,11 +12307,12 @@ const IMMUTABLE_SEQUENCES: &[&str] = &[
     "builtins.bytes",
 ];
 
-/// `ClassDecl::field_len_caps` and `ClassDecl::init_len_caps` of the module's classes: the
-/// integer literal cap of a pydantic `Field(...)` or `conlist(...)` an annotated statement of
-/// a class body types the field with ([`heki_ast::len_cap_calls`]: its value, its annotation,
-/// inside `Annotated[...]` or `Optional[...]`), and the attributes a `__post_init__` caps
-/// through `self` at every return.
+/// `ClassDecl::field_len_caps` and `ClassDecl::init_len_caps` of the module's classes: the cap
+/// of a pydantic `Field(...)` or `conlist(...)` an annotated statement of a class body types
+/// the field with ([`heki_ast::len_cap_calls`]: its value, its annotation, inside
+/// `Annotated[...]` or `Optional[...]`), an integer literal or a module constant
+/// ([`heki_ir::ModuleConstants::ints`]) the class body does not bind, and the attributes a
+/// `__post_init__` caps through `self` at every return. Any other cap is `CheckedLen::Unread`.
 fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     for f in &input.ir.functions {
         if f.is_class_body {
@@ -12315,7 +12325,18 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 }
                 (decls.fixed_import_dotted(dotted)).is_some_and(|fqn| among.contains(&fqn.as_str()))
             };
-            let mut caps: Vec<(Box<str>, u32)> = Vec::new();
+            let value = |cap: heki_ast::CapValue| match cap {
+                heki_ast::CapValue::Int(n) => CheckedLen::At(n),
+                // A name the class body binds is that binding.
+                heki_ast::CapValue::Name(name) => (members.is_none_or(|m| !m.contains(&name)))
+                    .then(|| input.ir.constants.ints.get(&name))
+                    .flatten()
+                    .map_or(CheckedLen::Unread, |n| {
+                        CheckedLen::At(u32::try_from((*n).max(0)).unwrap_or(u32::MAX))
+                    }),
+                heki_ast::CapValue::Other => CheckedLen::Unread,
+            };
+            let mut caps: Vec<(Box<str>, CheckedLen)> = Vec::new();
             for a in (f.local_annotations.iter()).filter(|a| !a.target.contains('.')) {
                 // A module input built from other text than its IR (a unit test's) holds no
                 // statement there.
@@ -12329,12 +12350,12 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 for call in heki_ast::len_cap_calls(text, LEN_CAP_KEYWORDS) {
                     let read = imported(&call.callee, PYDANTIC_LEN_CAPS)
                         && call.heads.iter().all(|h| imported(h, CAP_WRAPPERS));
-                    if let (true, Some(cap)) = (read, call.cap) {
-                        caps.push((a.target.as_str().into(), cap));
+                    if read {
+                        caps.push((a.target.as_str().into(), value(call.cap)));
                     }
                 }
             }
-            caps.sort();
+            caps.sort_by(|a, b| a.0.cmp(&b.0));
             if let Some(class) = decls.classes.get_mut(&f.qualname) {
                 class.field_len_caps = caps.into();
             }
@@ -12355,9 +12376,12 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     }
 }
 
-/// The cap `caps` (`ClassDecl::field_len_caps`, `ClassDecl::init_len_caps`) lists for `attr`.
-fn len_cap(caps: &[(Box<str>, u32)], attr: &str) -> Option<u32> {
-    caps.iter().find(|(a, _)| &**a == attr).map(|(_, cap)| *cap)
+/// The cap `caps` (`ClassDecl::field_len_caps`, `ClassDecl::init_len_caps`) lists for `attr`:
+/// of two (`Annotated[list[str], Field(max_length=3)] = Field(max_length=5)`), both hold.
+fn len_cap(caps: &[(Box<str>, CheckedLen)], attr: &str) -> Option<CheckedLen> {
+    (caps.iter().filter(|(a, _)| &**a == attr))
+        .map(|(_, cap)| *cap)
+        .reduce(CheckedLen::both)
 }
 
 /// External bases whose instances read the attributes of their subclasses as plain ones: a

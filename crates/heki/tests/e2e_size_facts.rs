@@ -2066,8 +2066,9 @@ fn a_length_construction_checks_makes_the_size_rules_heuristic() {
     // leaves the store open (lines 275, 277). A receiver of no class heki knows stays exact
     // (line 282). The cap is read through a module import (`pydantic.Field`, line 294; an alias,
     // line 337), in `Annotated[...]` metadata (line 339), and as `conlist(...)`, also inside
-    // `Optional[...]` (lines 341, 343). A cap of each item (`list[conlist(...)]`), a cap heki does
-    // not read as an integer, and a `Field` the class body binds itself stay exact (lines 348-352).
+    // `Optional[...]` (lines 341, 343), and through a module constant (line 350). A cap of each
+    // item (`list[conlist(...)]`) and a `Field` the class body binds itself stay exact (lines 348,
+    // 352).
     // A `__post_init__` guard of another receiver's attribute caps nothing, and of two guards of
     // one attribute the tighter decides (line 385); a return no guard reaches leaves the loop
     // exact (line 387).
@@ -2119,10 +2120,198 @@ fn a_length_construction_checks_makes_the_size_rules_heuristic() {
         h(341, "EFF103"),
         h(343, "EFF103"),
         e(348, "EFF103"),
-        e(350, "EFF103"),
+        h(350, "EFF103"),
         e(352, "EFF103"),
         h(385, "EFF103"),
         e(387, "EFF103"),
+    ];
+    expected.sort();
+    for version in ["py311", "py312"] {
+        assert_eq!(reported_tiers(&p, version), expected, "{version}");
+    }
+}
+
+const CAP_VALUES: &str = r#"import sqlite3
+from dataclasses import dataclass
+
+from pydantic import BaseModel, Field, conlist
+
+from limits import IMPORTED_CAP
+
+SMALL_CAP = 3
+WIDE_CAP = 100
+REBOUND_CAP = 3
+REBOUND_CAP = 4
+
+
+class SmallField(BaseModel):
+    tags: list[str] = Field(max_length=SMALL_CAP)
+
+
+class WideField(BaseModel):
+    tags: list[str] = Field(max_length=WIDE_CAP)
+
+
+class ReboundField(BaseModel):
+    tags: list[str] = Field(max_length=REBOUND_CAP)
+
+
+class ImportedField(BaseModel):
+    tags: list[str] = Field(max_length=IMPORTED_CAP)
+
+
+class SmallConlist(BaseModel):
+    tags: conlist(str, max_length=SMALL_CAP)
+
+
+class WideConlist(BaseModel):
+    tags: conlist(str, max_length=WIDE_CAP)
+
+
+class ReboundConlist(BaseModel):
+    tags: conlist(str, max_length=REBOUND_CAP)
+
+
+class ImportedConlist(BaseModel):
+    tags: conlist(str, max_length=IMPORTED_CAP)
+
+
+@dataclass
+class SmallGuard:
+    tags: list
+
+    def __post_init__(self):
+        if len(self.tags) > SMALL_CAP:
+            raise ValueError(self.tags)
+
+
+@dataclass
+class WideGuard:
+    tags: list
+
+    def __post_init__(self):
+        if len(self.tags) > WIDE_CAP:
+            raise ValueError(self.tags)
+
+
+@dataclass
+class ReboundGuard:
+    tags: list
+
+    def __post_init__(self):
+        if len(self.tags) > REBOUND_CAP:
+            raise ValueError(self.tags)
+
+
+@dataclass
+class ImportedGuard:
+    tags: list
+
+    def __post_init__(self):
+        if len(self.tags) > IMPORTED_CAP:
+            raise ValueError(self.tags)
+
+
+class ClassBoundCap(BaseModel):
+    WIDE_CAP = 3
+
+    tags: list[str] = Field(max_length=WIDE_CAP)
+
+
+@dataclass
+class WideAndImportedGuard:
+    tags: list
+
+    def __post_init__(self):
+        if len(self.tags) > WIDE_CAP:
+            raise ValueError(self.tags)
+        if len(self.tags) > IMPORTED_CAP:
+            raise ValueError(self.tags)
+
+
+def run_fields(a: SmallField, b: WideField, c: ReboundField, d: ImportedField, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in d.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_conlists(a: SmallConlist, b: WideConlist, c: ReboundConlist, d: ImportedConlist, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in d.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_guards(a: SmallGuard, b: WideGuard, c: ReboundGuard, d: ImportedGuard, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in d.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_others(a: ClassBoundCap, b: WideAndImportedGuard, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_local(raw: list, conn: sqlite3.Connection):
+    @dataclass
+    class LocalGuard:
+        tags: list
+
+        def __post_init__(self):
+            if len(self.tags) > 3:
+                raise ValueError(self.tags)
+
+    local = LocalGuard(raw)
+    for t in local.tags:
+        conn.execute("SELECT ?", (t,))
+"#;
+
+#[test]
+fn a_cap_heki_does_not_read_may_be_small() {
+    // A cap is read through a module constant bound once to an integer: 3 makes the report
+    // heuristic, 100 leaves it exact, for `Field(max_length=...)` (lines 101, 103), `conlist`
+    // (lines 112, 114) and a `__post_init__` guard (lines 123, 125). A name bound twice or
+    // imported may be 16 or fewer, so the report is heuristic (lines 105, 107, 116, 118, 127,
+    // 129). A name the class body binds is not the module's constant (line 134). Of a guard at
+    // 100 and an unread one, the unread one may be the tighter (line 136). A dataclass defined
+    // in a function is a class of the declarations too: its guard caps the loop (line 150).
+    let p = Project::new("sizes_cap_values");
+    p.write("caps.py", CAP_VALUES);
+    let h = |line: u32| (format!("caps.py:{line}"), "EFF103 [heuristic]".to_owned());
+    let e = |line: u32| (format!("caps.py:{line}"), "EFF103".to_owned());
+    let mut expected = vec![
+        h(101),
+        e(103),
+        h(105),
+        h(107),
+        h(112),
+        e(114),
+        h(116),
+        h(118),
+        h(123),
+        e(125),
+        h(127),
+        h(129),
+        h(134),
+        h(136),
+        h(150),
     ];
     expected.sort();
     for version in ["py311", "py312"] {

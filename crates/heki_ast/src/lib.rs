@@ -485,9 +485,19 @@ pub struct CapCall {
     /// The names the annotation subscripts on the way down to the call, outermost first
     /// (`["Optional", "Annotated"]` for `Optional[Annotated[list[str], Field(...)]]`).
     pub heads: Vec<String>,
-    /// The first keyword argument the call passes among the asked ones, when it is an integer
-    /// literal that fits `u32`.
-    pub cap: Option<u32>,
+    /// The value of the first keyword argument the call passes among the asked ones.
+    pub cap: CapValue,
+}
+
+/// The value a [`CapCall`] passes as its cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapValue {
+    /// An integer literal, `u32::MAX` for one past it.
+    Int(u32),
+    /// A name, which only its binding gives a value.
+    Name(String),
+    /// Any other expression (`-1`, `3.0`, `limits.TAGS`, `cap()`).
+    Other,
 }
 
 /// The calls of the annotated statement `text` that pass one of `keywords`, at the places that
@@ -512,10 +522,13 @@ pub fn len_cap_calls(text: &str, keywords: &[&str]) -> Vec<CapCall> {
                 if let Some(given) = given {
                     let cap = match &given.value {
                         Expr::NumberLiteral(n) => match &n.value {
-                            Number::Int(i) => i.as_u64().and_then(|n| u32::try_from(n).ok()),
-                            _ => None,
+                            Number::Int(i) => CapValue::Int(
+                                (i.as_u64().and_then(|n| u32::try_from(n).ok())).unwrap_or(u32::MAX),
+                            ),
+                            _ => CapValue::Other,
                         },
-                        _ => None,
+                        Expr::Name(n) => CapValue::Name(n.id.to_string()),
+                        _ => CapValue::Other,
                     };
                     found.push(CapCall {
                         callee,
@@ -707,7 +720,7 @@ mod tests {
 
     #[test]
     fn len_cap_calls_read_the_places_that_type_the_value() {
-        let call = |callee: &str, heads: &[&str], cap: Option<u32>| CapCall {
+        let call = |callee: &str, heads: &[&str], cap: CapValue| CapCall {
             callee: callee.to_owned(),
             heads: heads.iter().map(|h| (*h).to_owned()).collect(),
             cap,
@@ -715,40 +728,48 @@ mod tests {
         let cases: &[(&str, Vec<CapCall>)] = &[
             (
                 "tags: list[str] = Field(max_length=3)",
-                vec![call("Field", &[], Some(3))],
+                vec![call("Field", &[], CapValue::Int(3))],
             ),
             (
                 "tags: list[str] = pydantic.Field(default=[], max_items=2, max_length=9)",
-                vec![call("pydantic.Field", &[], Some(2))],
+                vec![call("pydantic.Field", &[], CapValue::Int(2))],
             ),
             (
                 "tags: Annotated[list[str], Field(max_length=3)]",
-                vec![call("Field", &["Annotated"], Some(3))],
+                vec![call("Field", &["Annotated"], CapValue::Int(3))],
             ),
             (
                 "tags: conlist(str, max_length=3)",
-                vec![call("conlist", &[], Some(3))],
+                vec![call("conlist", &[], CapValue::Int(3))],
             ),
             (
                 "tags: t.Optional[pd.conlist(str, max_length=3)] = None",
-                vec![call("pd.conlist", &["t.Optional"], Some(3))],
+                vec![call("pd.conlist", &["t.Optional"], CapValue::Int(3))],
             ),
             (
                 "tags: None | conlist(str, max_length=3)",
-                vec![call("conlist", &[], Some(3))],
+                vec![call("conlist", &[], CapValue::Int(3))],
             ),
             ("tags: conlist(str, max_length=3) | list[int]", vec![]),
             (
                 "tags: list[str] = Field(max_length=LIMIT)",
-                vec![call("Field", &[], None)],
+                vec![call("Field", &[], CapValue::Name("LIMIT".to_owned()))],
             ),
             (
                 "tags: list[str] = Field(max_length=3.0)",
-                vec![call("Field", &[], None)],
+                vec![call("Field", &[], CapValue::Other)],
             ),
             (
                 "tags: list[str] = Field(max_length=-1)",
-                vec![call("Field", &[], None)],
+                vec![call("Field", &[], CapValue::Other)],
+            ),
+            (
+                "tags: list[str] = Field(max_length=4294967296)",
+                vec![call("Field", &[], CapValue::Int(u32::MAX))],
+            ),
+            (
+                "tags: list[str] = Field(max_length=99999999999999999999)",
+                vec![call("Field", &[], CapValue::Int(u32::MAX))],
             ),
             ("tags: list[str] = Field(min_length=1)", vec![]),
             ("tags: list[str] = make()(max_length=3)", vec![]),
