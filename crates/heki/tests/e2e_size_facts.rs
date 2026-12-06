@@ -2403,5 +2403,9 @@ def make(conn: sqlite3.Connection):
 fn a_length_check_of_a_dataclass_made_in_a_function_is_kept_in_no_class() {
     let p = Project::new("sizes_local_dataclass");
     p.write("local.py", LOCAL_DATACLASS);
-    assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &[("local.py:16", "EFF103 [heuristic]")]);
+    assert_both_versions(
+        &p,
+        "EFF102,EFF103,OPT112,OPT113",
+        &[("local.py:16", "EFF103 [heuristic]")],
+    );
 }
