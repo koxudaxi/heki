@@ -2951,7 +2951,14 @@ impl<'a> FnIndex<'a> {
         (unfixed_small.caps_at_returns(receiver).into_iter())
             .map(|(attr, cap)| {
                 let read = cap > SMALL_MAX || fixed.contains(&(attr.clone(), cap));
-                (attr, if read { CheckedLen::At(cap) } else { CheckedLen::Unread })
+                (
+                    attr,
+                    if read {
+                        CheckedLen::At(cap)
+                    } else {
+                        CheckedLen::Unread
+                    },
+                )
             })
             .collect()
     }

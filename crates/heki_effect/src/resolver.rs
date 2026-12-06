@@ -28,9 +28,9 @@ use heki_ast::Span;
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Use, Visit, reach};
 use heki_ir::{
-    BinOpKind, BlockId, BuiltinKind, CheckedLen, ConstLiteral, DictEntry, FnIndex, FunctionId, FunctionKind,
-    GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator,
-    VarId,
+    BinOpKind, BlockId, BuiltinKind, CheckedLen, ConstLiteral, DictEntry, FnIndex, FunctionId,
+    FunctionKind, GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay,
+    Terminator, VarId,
 };
 use heki_kb::StubLayers;
 use heki_kb::sqlite::part_names_file;

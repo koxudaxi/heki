@@ -523,7 +523,8 @@ pub fn len_cap_calls(text: &str, keywords: &[&str]) -> Vec<CapCall> {
                     let cap = match &given.value {
                         Expr::NumberLiteral(n) => match &n.value {
                             Number::Int(i) => CapValue::Int(
-                                (i.as_u64().and_then(|n| u32::try_from(n).ok())).unwrap_or(u32::MAX),
+                                (i.as_u64().and_then(|n| u32::try_from(n).ok()))
+                                    .unwrap_or(u32::MAX),
                             ),
                             _ => CapValue::Other,
                         },

@@ -2281,6 +2281,57 @@ def run_local(raw: list, conn: sqlite3.Connection):
     local = LocalGuard(raw)
     for t in local.tags:
         conn.execute("SELECT ?", (t,))
+
+
+DEFAULTS = ["a", "b"]
+
+
+class FieldAndGuard:
+    tags: list[str] = Field(max_length=100)
+
+    def __post_init__(self):
+        if len(self.tags) > 3:
+            raise ValueError(self.tags)
+
+
+class ExprCap:
+    tags: list[str] = Field(max_length=len(DEFAULTS))
+
+
+class SumCap:
+    tags: list[str] = Field(max_length=2 + 1)
+
+
+class LooseBase:
+    tags: list[str] = Field(max_length=3)
+
+
+class LooseChild(LooseBase):
+    tags: list[str] = Field(max_length=100)
+
+
+def run_combined(a: FieldAndGuard, b: ExprCap, c: SumCap, d: LooseBase, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in d.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+class UnreadAndWide:
+    tags: list[str] = Field(max_length=len(DEFAULTS))
+
+    def __post_init__(self):
+        if len(self.tags) > 100:
+            raise ValueError(self.tags)
+
+
+def run_unread_and_wide(a: UnreadAndWide, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
 "#;
 
 #[test]
@@ -2291,7 +2342,9 @@ fn a_cap_heki_does_not_read_may_be_small() {
     // imported may be 16 or fewer, so the report is heuristic (lines 105, 107, 116, 118, 127,
     // 129). A name the class body binds is not the module's constant (line 134). Of a guard at
     // 100 and an unread one, the unread one may be the tighter (line 136). A dataclass defined
-    // in a function is a class of the declarations too: its guard caps the loop (line 150).
+    // in a function is a class of the declarations too: its guard caps the loop (line 150). A
+    // field cap beside a guard gives the tighter (line 182), a cap that is a call or a sum is not
+    // read (lines 184, 186), and of a base capped at 3 and a child at 100 the looser holds (line 188). An unread field cap beside a guard at 100 may be the tighter (line 201).
     let p = Project::new("sizes_cap_values");
     p.write("caps.py", CAP_VALUES);
     let h = |line: u32| (format!("caps.py:{line}"), "EFF103 [heuristic]".to_owned());
@@ -2312,6 +2365,11 @@ fn a_cap_heki_does_not_read_may_be_small() {
         h(134),
         h(136),
         h(150),
+        h(182),
+        h(184),
+        h(186),
+        e(188),
+        h(201),
     ];
     expected.sort();
     for version in ["py311", "py312"] {
