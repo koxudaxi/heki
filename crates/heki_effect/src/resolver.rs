@@ -2125,6 +2125,13 @@ pub struct ModuleDecls {
     /// ([`ProjectDecls::table`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tables: BTreeMap<String, Table>,
+    /// The other tables the module body binds as it binds [`Self::tables`], whose values are no
+    /// named objects (`_LAZY = {"Engine": "pkg._impl"}`): their keys alone, each with an unknown
+    /// value, in order (`stores::record`). Only a reader of the key set reads them
+    /// ([`ProjectDecls::table_or_keys`], [`Self::table_or_keys`]): the names a module's
+    /// `__getattr__` serves.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_tables: BTreeMap<String, Table>,
     /// The annotations of the module globals that declare their items (`SLOTS: dict[str, Slot]`,
     /// `HANDLERS: dict[str, Callable]`), by name: what another module changing the object in
     /// place leaves of the type, whose items the values stored may refine
@@ -2451,6 +2458,12 @@ pub struct LazyListing {
     /// The statement binding the module's literal `__all__` ([`ModuleDecls::exports`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all: Option<Span>,
+    /// The module's own globals the hook reads (fqns), the hook's own name among them: another
+    /// module rebinding one, or storing into one (its table), may make the hook serve other
+    /// names ([`ProjectDecls::getattr_open`]). Empty for a hook a factory makes, whose globals
+    /// [`GetattrExports`] holds.
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub globals: Box<[String]>,
     /// The list joins of the namespace with a table that `__dir__` or another module
     /// function returns.
     #[serde(default, skip_serializing_if = "<[DirListing]>::is_empty")]
@@ -2491,10 +2504,7 @@ impl LazyModule<'_> {
                 .map(String::as_str)
                 .collect();
         }
-        let entries = m
-            .tables
-            .get(table)
-            .or_else(|| m.hook_cache_tables.get(table));
+        let entries = (m.table_or_keys(table)).or_else(|| m.hook_cache_tables.get(table));
         (entries.into_iter().flat_map(|e| e.iter()))
             .map(|(key, _)| &**key)
             .collect()
@@ -2699,6 +2709,12 @@ impl ModuleDecls {
             .unwrap_or_else(|| format!("{}.{name}", self.module_name))
     }
 
+    /// The table the global `name` holds ([`Self::tables`]), or its keys alone
+    /// ([`Self::key_tables`]).
+    pub fn table_or_keys(&self, name: &str) -> Option<&Table> {
+        self.tables.get(name).or_else(|| self.key_tables.get(name))
+    }
+
     /// Whether a statement of the module itself binds the module global `name` at run time: an
     /// import, a `def` or `class` statement, a module alias, or any other store or deletion.
     pub fn binds(&self, name: &str) -> bool {
@@ -2761,6 +2777,8 @@ impl ModuleDecls {
         }
         out.global_types.clear();
         out.tables.clear();
+        out.key_tables.clear();
+        out.hook_cache_tables.clear();
         out.declared_items.clear();
         out.stores_elsewhere = None;
         out.field_values = None;
@@ -6485,13 +6503,27 @@ impl ProjectDecls {
         // The hook's own name and the factories it calls are among its globals (another module
         // may replace their code), and a store under a name heki cannot read touches every
         // global of the module.
+        // A hook whose names only a listing reads ([`ModuleDecls::lazy_listing`]) counts too.
+        // There the hook's own module binding a name behind the IR is the listing's to decide
+        // (a hook caching what it serves binds only names missing from the module): only
+        // another module's binding or store counts.
+        let touched_elsewhere = |fqn: &str| {
+            self.rebound_elsewhere.contains(fqn)
+                || self.rebound_elsewhere.contains(&format!("{fqn}.__code__"))
+                || self.rebound_by_getattr(fqn)
+                || (self.split_module(fqn))
+                    .is_some_and(|(m, _)| self.global_stored_elsewhere(m, fqn, Asker::Production))
+        };
         (self.modules.values())
             .filter(|m| {
+                let listed = (m.lazy_listing.as_deref())
+                    .is_some_and(|listing| listing.globals.iter().any(|g| touched_elsewhere(g)));
                 let Some(exports) = m.getattr_exports.as_deref() else {
-                    return false;
+                    return listed;
                 };
                 let made = (exports.made_by.as_deref()).and_then(|made| self.made_hook(m, made));
-                exports.globals.iter().any(|g| touched(g))
+                listed
+                    || exports.globals.iter().any(|g| touched(g))
                     || made.is_some_and(|made| made.globals().iter().any(|g| touched(g)))
             })
             .map(|m| m.module_name.clone())
@@ -15735,6 +15767,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     hook_factories: None,
     lazy_listing: None,
     hook_cache_tables: BTreeMap::new(),
+    key_tables: BTreeMap::new(),
     path_changes: None,
     str_constants: BTreeMap::new(),
     literal_constants: BTreeMap::new(),

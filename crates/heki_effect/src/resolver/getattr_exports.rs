@@ -587,7 +587,7 @@ impl<'h> Hook<'h> {
             let (m, _) = d.project.split_module(&fqn)?;
             Some(&**m.hook_cache_tables.get(global)?)
         };
-        let table = (d.project.table(&fqn, Asker::Production)).or_else(cached)?;
+        let table = (d.project.table_or_keys(&fqn, Asker::Production)).or_else(cached)?;
         Some((table, false))
     }
 
@@ -1465,7 +1465,7 @@ impl<'p> Instance<'p> {
         let table = match &hook.table {
             Some((param, serves)) => match bound(made, param) {
                 Bound::Arg(HookArg::Global(name)) => {
-                    let entries = m.tables.get(name)?;
+                    let entries = m.table_or_keys(name)?;
                     Some((format!("{}.{name}", m.module_name), &entries[..], *serves))
                 }
                 _ => return None,
@@ -1566,7 +1566,7 @@ fn lazy_listing(
     own: Option<&Result<(&IrFunction, Decided), MadeBy>>,
 ) -> Option<LazyListing> {
     let ir = input.ir;
-    let (served, binds_served, warns) = match own? {
+    let (served, binds_served, warns, globals) = match own? {
         Ok((hook, decided)) => {
             // A name the module binds only under `if TYPE_CHECKING:` is no name it binds.
             let unbound =
@@ -1575,9 +1575,11 @@ fn lazy_listing(
             let warns =
                 (std::iter::once(*hook).chain(loaded_functions(functions, hook))).any(calls_warn);
             let binds = binds_every_served(ir, &served, decls, hook);
-            (served, binds, warns)
+            let mut globals = own_globals(&FnShape::new(hook), decls);
+            globals.push(format!("{}.__getattr__", decls.module_name));
+            (served, binds, warns, globals.into())
         }
-        Err(_) => (Box::default(), false, false),
+        Err(_) => (Box::default(), false, false, Box::default()),
     };
     let body = ir.function(ir.module_fn);
     let all = (decls.exports.is_some())
@@ -1616,6 +1618,7 @@ fn lazy_listing(
         binds_served,
         warns,
         all,
+        globals,
         listings: listings.into(),
     })
 }
@@ -1756,13 +1759,14 @@ fn table_global<'f>(
     }
 }
 
-/// The table global a list `v` joins with the module's namespace: a list display unpacking
-/// both (`[*globals(), *_LAZY]`), or their concatenation (`list(globals()) + __all__`).
+/// The table global a list `v` joins with the module's namespace: a list or tuple display
+/// unpacking both (`[*globals(), *_LAZY]`, `(*globals(), *__all__)`, each keeping every
+/// element), or their concatenation (`list(globals()) + __all__`).
 fn joined<'f>(ir: &ModuleIr, served: &[String], shape: &FnShape<'f>, v: VarId) -> Option<&'f str> {
     let v = shape.copy_root(v);
     match &shape.inst(v)?.kind {
         InstKind::AllocBuiltin {
-            kind: BuiltinKind::List,
+            kind: BuiltinKind::List | BuiltinKind::Tuple,
             elems,
             ..
         } => {
