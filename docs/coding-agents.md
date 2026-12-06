@@ -508,6 +508,11 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
   object under construction `fresh`, and the text form leaves them out. Such an object is one the
   function allocates and fills, or the `self` of a class's own initialization, written by the
   initializer or by a helper it passes `self` to (`Node(...)` running `_link(self)`).
+- A parameter whose default is a module global (`def add(name, seen=_seen)`) is handed that
+  global by a call that leaves the parameter out, or that passes an unpacking which may leave it
+  out (`add(*args)`): the caller's `changes.globals` lists the global if the function changes the
+  parameter, and its `purity` counts the change. A private name in a class body (`seen=__seen`
+  in `class C`) names the global Python reads, `_C__seen`.
 - `purity.unknown_reach.entries` lists the functions heki cannot follow among the function and
   its callees (a call it cannot resolve, or a body only a stub declares), nearest first, at most
   100. `truncated` says there are more. `purity.unknown_at` is the first of them. Both are given
