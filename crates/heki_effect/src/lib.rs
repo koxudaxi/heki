@@ -1136,6 +1136,12 @@ pub enum Unresolved {
     /// `m.__dict__.popitem()`, `vars(m).update(other)` with a mapping whose keys heki cannot
     /// read.
     Module(String),
+    /// A name written in the namespace of a module heki does not name, through a value that
+    /// may be any module (`types.ModuleType`, `sys.modules[name]`): `m.X = v` (the name), or
+    /// `setattr(m, name, v)` (`None`: any name). Only a namespace target may be one: a module is
+    /// no instance of a project class, and a project subclass of `types.ModuleType` is written
+    /// as that class.
+    AnyModule(Option<String>),
 }
 
 /// A read or a call heki cannot tie to a class (`MUT206`, `MUT207`): an attribute read, or a

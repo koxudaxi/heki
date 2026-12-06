@@ -801,7 +801,10 @@ impl<'a> ProjectNames<'a> {
                     Unresolved::Anything => {}
                     // A name the instance has already: it adds none; an item is no name, and a
                     // module's name no class's.
-                    Unresolved::Existing(_) | Unresolved::Items(_) | Unresolved::Module(_) => {}
+                    Unresolved::Existing(_)
+                    | Unresolved::Items(_)
+                    | Unresolved::Module(_)
+                    | Unresolved::AnyModule(_) => {}
                 }
             }
             let mut parts: Vec<Cow<'a, str>> = key.module.split('.').map(Cow::Borrowed).collect();
