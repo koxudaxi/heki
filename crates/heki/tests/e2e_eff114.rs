@@ -1635,7 +1635,8 @@ fn a_lazy_mapping_chain_goes_down_the_receivers_own_recursion() {
 /// drop it on a path: no binding, a local name only, `del`, its text kept in a local, a method of
 /// the exception itself, a container that is dropped, a branch that returns without it, and a
 /// merge returned whose other side is `None`. A merge whose other side comes only after the
-/// exception was logged hands it on, and so does text built from it in a loop. A
+/// exception was logged hands it on, so does a loop whose test passes it on before the body sets
+/// `None`, and so does text built from it in a loop. A
 /// clause logging it on one path only and returning an exit status is a CLI boundary.
 const HANDED_ON: &str = r#"import logging
 from typing import Any
@@ -1895,6 +1896,16 @@ def merged_after_logging(node, verbose):
         else:
             result = exc
         return result
+
+
+def retried_with_the_error(node, retry):
+    try:
+        return depth(node)
+    except Exception as exc:
+        error = exc
+        while retry(error):
+            error = None
+        return None
 
 
 def text_built_in_a_loop(node, parts):
