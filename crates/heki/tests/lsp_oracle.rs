@@ -8146,7 +8146,10 @@ fn steps_aliases_and_getters() -> Vec<Step> {
                 save(
                     "pkg/restoring.py",
                     &RESTORING
-                        .replace("import httpx\n", "import httpx\n\nfrom pkg.restore_base import Base\n")
+                        .replace(
+                            "import httpx\n",
+                            "import httpx\n\nfrom pkg.restore_base import Base\n",
+                        )
                         .replace("class Restoring:", "class Restoring(Base):"),
                 ),
             ],

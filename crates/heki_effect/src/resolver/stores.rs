@@ -4406,6 +4406,8 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
     let selfs = self_aliases(f, this);
     let types = cx.infer_types(f);
     let shape = FnShape::new(f);
+    // One budget for the states of every `return`: each walks the copies of its dict again.
+    let budget = Budget::of_function("store targets", f);
     let builtin = |v: VarId, name: &str| matches!(types.ty(v), Some(Ty::Ref(s)) if s == name);
     // A value read from the instance, or a constant.
     let own_value = |v: VarId| match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
@@ -4432,7 +4434,7 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
         if namespace(root) {
             return StateKeys::Namespace;
         }
-        let keys = |base: DictBase| dict_keys(&shape, root, base, &own_value, &namespace);
+        let keys = |base: DictBase| dict_keys(&shape, &budget, root, base, &own_value, &namespace);
         match shape.inst(root).map(|i| &i.kind) {
             // What else the copy stores keeps its values the instance's.
             Some(InstKind::MethodCall {
@@ -4502,16 +4504,17 @@ enum DictBase {
 /// adds its key, one under another key makes them unlisted, a store of an entry of the
 /// namespace (a comprehension over `ns.items()`) makes them the namespace's, leaving out what
 /// its filter does, and a deletion or `pop` by name removes a key. `None` when anything else
-/// uses the dict (a call, another store, a return of something else).
+/// uses the dict (a call, another store, a return of something else), or once `budget` (the
+/// method's, shared by its `return`s) is spent.
 fn dict_keys(
     shape: &FnShape<'_>,
+    budget: &Budget,
     dict: VarId,
     base: DictBase,
     own_value: &dyn Fn(VarId) -> bool,
     namespace: &dyn Fn(VarId) -> bool,
 ) -> Option<StateKeys> {
     let f = shape.f;
-    let budget = Budget::of_function("store targets", f);
     let (copies_namespace, mut listed, mut unlisted) = match base {
         DictBase::Namespace => (true, BTreeSet::new(), false),
         DictBase::Only(keys) => (false, keys, false),
@@ -4529,12 +4532,13 @@ fn dict_keys(
             }
         }
     };
-    let complete = reach(&budget, [dict], next, |v| {
+    let complete = reach(budget, [dict], next, |v| {
         held.push(v);
         Visit::<()>::Expand
     });
-    // The reach visits each copy once, which the function's budget covers.
-    (!complete.is_open()).then_some(())?;
+    if complete.is_open() {
+        return None;
+    }
     let returned = |b: BlockId| matches!(f.blocks[b.0 as usize].terminator, Terminator::Return(_));
     for v in held {
         for u in shape.readers(v) {

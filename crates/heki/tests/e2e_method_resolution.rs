@@ -5646,6 +5646,93 @@ class OtherItems:
         self.client.get("https://example.com")
 
 
+class BranchedItem:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        pair = (make(), make()) if make() else (make(), make())
+        state = {}
+        state[pair[0]] = pair[1]
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class BranchedItems:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        items = self.__dict__.items() if make() else {}.items()
+        state = {}
+        for k, v in items:
+            state[k] = v
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class HeldPairs:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+        self.pairs = [("a", make())]
+
+    def __getstate__(self):
+        state = {}
+        for k, v in self.pairs:
+            state[k] = v
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class NamespaceValues:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = {}
+        for k, v in self.__dict__.values():
+            state[k] = v
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class ItemsWithArgument:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = {}
+        for k, v in self.__dict__.items(1):
+            state[k] = v
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
 class FilteredByAttr:
     skip = "lock"
 
@@ -5676,7 +5763,8 @@ fn getstate_keys_keep_restores_of_what_an_instance_held() {
         "restored_keys_joined",
         &[("pkg/restored_keys.py", joined.as_str())],
         &["EFF101"],
-    );    check_marks(
+    );
+    check_marks(
         "restored_keys_more",
         &[("pkg/restored_keys.py", RESTORED_KEYS_MORE)],
         &["EFF101"],
