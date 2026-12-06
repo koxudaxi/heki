@@ -2507,6 +2507,40 @@ def before_its_own_change(schema: dict[str, Any], nillable: bool) -> dict[str, A
 "#;
 
 #[test]
+fn mut112_leaves_a_callee_undecided_for_an_annotation_naming_several_classes() {
+    let p = Project::new("mut112_union_annotation");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/rewrite.py", REWRITE)
+        .write(
+            "pkg/schemas.py",
+            r#"from typing import Any
+
+from pkg.rewrite import rewrite
+
+
+def renamed(schema: dict[str, Any]) -> Any:
+    out = rewrite(schema)
+    out["title"] = "x"
+    return out
+
+
+def renamed_union(schema: dict[str, Any] | list[Any]) -> Any:
+    out = rewrite(schema)
+    out["title"] = "x"
+    return out
+"#,
+        );
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    // Handed a `dict`, `rewrite` returns a new object. An annotation naming two classes types
+    // the parameter by neither, so the isinstance tests of `rewrite` stay undecided and it may
+    // return the parameter itself.
+    assert_eq!(
+        found(&diags),
+        vec![d("pkg/schemas.py", 14, "renamed_union", "out")]
+    );
+}
+
+#[test]
 fn mut112_reads_the_callers_annotation_and_its_own_changes_of_the_parameter() {
     let p = Project::new("mut112_borrowed_views");
     p.write("pkg/__init__.py", "")
