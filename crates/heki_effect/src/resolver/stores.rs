@@ -6475,9 +6475,9 @@ pub(crate) fn slot_stores(
     let cx = TypeCtx::new(input, project, kb);
     let fns = storing_functions(input, &cx);
     // The semantic model declares every module the analysis summarizes.
-    let Some(decls) = project.module(&input.module_name) else {
-        return Vec::new();
-    };
+    let decls = project
+        .module(&input.module_name)
+        .unwrap_or(&super::EMPTY_DECLS);
     let unfixed = Unfixed::of(input, project, &fns);
     let declared = |_: &str| None;
     let line = |start: u32| {
@@ -6509,8 +6509,6 @@ pub(crate) fn slot_stores(
         let types = cx.infer_types(s.f);
         let budget = Budget::of_function("slot stores", s.f);
         let classifier = Classifier::new(&cx, decls, s, &types, &declared, &unfixed);
-        let own_class =
-            (s.selfs.as_ref()).map(|(class, _)| format!("{}.{class}", input.module_name));
         // The classes of a value added, at the line of its store.
         let value_of = |elem: &Elem, at: u32| -> Option<SlotValue> {
             let t = match elem {
@@ -6518,14 +6516,9 @@ pub(crate) fn slot_stores(
                 Elem::Unknown => return Some(SlotValue::Open),
                 Elem::Of(t) => t,
             };
-            let classes: Vec<String> = match t {
-                Ty::SelfType => own_class.iter().cloned().collect(),
-                t => t
-                    .members()
-                    .iter()
-                    .map(|o| project.canonical(&o.class))
-                    .collect(),
-            };
+            let classes: Vec<String> = (t.members().iter())
+                .map(|o| project.canonical(&o.class))
+                .collect();
             if classes.is_empty() {
                 return Some(SlotValue::Open);
             }
@@ -6564,13 +6557,11 @@ pub(crate) fn slot_stores(
                     load.dst,
                     |v| {
                         let mut adds = SlotAdds::default();
-                        for inst in changes.by_receiver.get(&v).into_iter().flatten() {
+                        // The receivers of `by_receiver` are the changes `Change::of` knows.
+                        let known = (changes.by_receiver.get(&v).into_iter().flatten())
+                            .filter_map(|inst| Some((inst, Change::of(&inst.kind)?.1)));
+                        for (inst, change) in known {
                             let at = line(inst.span.start);
-                            let Some((_, change)) = Change::of(&inst.kind) else {
-                                adds.add(SlotPart::Items, SlotValue::Open);
-                                adds.add(SlotPart::Values, SlotValue::Open);
-                                continue;
-                            };
                             let kinds = match kind {
                                 Some(k) => vec![k],
                                 None => vec![Container::Sequence, Container::Set, Container::Map],

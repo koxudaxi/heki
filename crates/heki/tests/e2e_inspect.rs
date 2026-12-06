@@ -2365,10 +2365,10 @@ def outer(target):
 
 
 def chain1(x):
-    return chain2(x)
+    return chaiclassless(x)
 
 
-def chain2(x):
+def chaiclassless(x):
     return chain3(x)
 
 
@@ -2671,7 +2671,7 @@ fn the_text_form_shows_every_kind_of_fact() {
     has(&text("callers.leaf", &[]), "callees   none\n");
     let unknown = text("facts.Mixin.execute", &[]);
     has(&unknown, "  pure");
-    let top = text("m.chain2", &[]);
+    let top = text("m.chaiclassless", &[]);
     has(&top, "impure: effects");
     let owned = Project::new("inspect_text_owned");
     owned
@@ -4410,6 +4410,76 @@ class DataModel:
     assert!(
         out.contains("slots\n  children items: pkg.graph.DataType (pkg/graph.py:16, pkg/graph.py:19), pkg.model.DataModel (pkg/model.py:8)\n  many items: values heki gives no class\n"),
         "{out}"
+    );
+}
+
+/// What a store adds when its value has no class (a function), when one value takes two
+/// stores, and when two files add classes to one holder (four classes are open).
+#[test]
+fn slots_join_self_typed_classless_and_repeated_stores() {
+    let p = Project::new("inspect_slot_shapes");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/holder.py",
+            r#"from typing import Self
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.selfs = []
+        self.classless = []
+        self.twice = []
+        self.across = []
+
+    def add(self, other: Self) -> None:
+        self.selfs.append(other)
+        self.classless.append(print)
+        items = self.twice
+        items.append(Holder())
+        items.append(Holder())
+"#,
+        )
+        .write(
+            "pkg/one.py",
+            "from pkg.holder import Holder\n\n\nclass A:\n    pass\n\n\nclass B:\n    pass\n\n\ndef fill(h: Holder) -> None:\n    h.across.append(A())\n    h.across.append(B())\n",
+        )
+        .write(
+            "pkg/two.py",
+            "from pkg.holder import Holder\n\n\nclass C:\n    pass\n\n\nclass D:\n    pass\n\n\ndef fill(h: Holder) -> None:\n    h.across.append(C())\n    h.across.append(D())\n",
+        );
+    let v = report(&p, "pkg.holder.Holder.__init__");
+    let slots: Vec<String> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| {
+            let classes = s["classes"].as_array().map_or_else(
+                || "open".to_owned(),
+                |cs| {
+                    (cs.iter())
+                        .map(|c| {
+                            format!(
+                                "{} {}",
+                                c["class"].as_str().unwrap(),
+                                strings(&c["sites"]).join(" ")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+            );
+            format!(
+                "{} {}: {classes}",
+                s["attr"].as_str().unwrap(),
+                s["part"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            "across items: open",
+            "classless items: open",
+            "selfs items: pkg.holder.Holder pkg/holder.py:12",
+            "twice items: pkg.holder.Holder pkg/holder.py:15 pkg/holder.py:16",
+        ],
     );
 }
 
