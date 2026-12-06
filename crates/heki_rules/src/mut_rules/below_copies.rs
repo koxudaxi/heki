@@ -1485,7 +1485,7 @@ impl<'a> Mut202Fn<'a> {
         related.extend(helper);
         let target = self
             .f
-            .var_name(copy.dst)
+            .source_var_name(copy.dst)
             .map_or_else(|| original.trim_matches('`').to_owned(), str::to_owned);
         let tier = if exact {
             heki_diagnostics::Certainty::Exact
@@ -1828,7 +1828,9 @@ impl<'a> Mut202Fn<'a> {
     }
 
     /// How a message names the value `v`: a parameter or a variable by its name, an attribute
-    /// of one (`self.options`), a global by its name.
+    /// of one (`self.options`), a global by its name. A value the builder names itself (the
+    /// result of `a or b`, of `a if c else b`) is named by its expression's text, as the source
+    /// writes it (`work_items or []`).
     fn value_text(&self, v: VarId) -> String {
         let shape = &self.ix.shape;
         let mut parts = Vec::new();
@@ -1845,9 +1847,11 @@ impl<'a> Mut202Fn<'a> {
                     break;
                 }
                 _ => {
-                    match self.f.var_name(at) {
-                        Some(name) => parts.push(name.to_owned()),
-                        None => return "the copied value".to_owned(),
+                    match (self.f.source_var_name(at), self.f.expr_span(at)) {
+                        (Some(name), _) => parts.push(name.to_owned()),
+                        (None, Some(span)) if parts.is_empty() => parts.push(self.text_at(span)),
+                        (None, Some(span)) => parts.push(format!("({})", self.text_at(span))),
+                        (None, None) => return "the copied value".to_owned(),
                     }
                     break;
                 }
@@ -1855,6 +1859,12 @@ impl<'a> Mut202Fn<'a> {
         }
         parts.reverse();
         format!("`{}`", parts.join("."))
+    }
+
+    /// The source text at `span`, on one line.
+    fn text_at(&self, span: heki_ast::Span) -> String {
+        let text = &self.unit.source[span.start as usize..span.end as usize];
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 }
 

@@ -858,6 +858,19 @@ pub(crate) fn comprehension_target(comprehension: u32, name: &str) -> String {
     format!(".comp{comprehension}_{name}")
 }
 
+/// The name the alternatives of an or-pattern (`case A(x) | B(x):`) bind the capture `name`
+/// under before it joins them, apart from `name` itself: `pattern` numbers the or-pattern.
+pub(crate) fn or_capture(pattern: usize, name: &str) -> String {
+    format!(".or_{pattern}_{name}")
+}
+
+/// The capture's source name of a name made by [`or_capture`] (`x` of `.or_7_x`); `None` for
+/// any other name.
+pub fn or_capture_source(name: &str) -> Option<&str> {
+    let (pattern, source) = name.strip_prefix(".or_")?.split_once('_')?;
+    (!pattern.is_empty() && pattern.bytes().all(|b| b.is_ascii_digit())).then_some(source)
+}
+
 /// The source name of an inlined comprehension's iteration variable named by
 /// [`comprehension_target`] (`x` of `.comp3_x`); `None` for any other name.
 pub fn comprehension_target_source(name: &str) -> Option<&str> {
@@ -1002,6 +1015,11 @@ pub struct IrFunction {
     /// it builds and `ALTER TABLE ` of `f"ALTER TABLE {name}"`, in the order of the variables.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub str_heads: Vec<(VarId, String)>,
+    /// The source spans of the values the builder names itself for an expression (the result
+    /// of `a or b`, of `a if c else b`, of `a < b < c`): the value and the span of the
+    /// expression it stands for ([`IrFunction::expr_span`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expr_spans: Vec<(VarId, Span)>,
     /// The templates the function's t-strings build (PEP 750), each with the tuple of the values
     /// of its replacement fields (`Template.values`), in the order of the templates. A template
     /// holds those values themselves, unconverted and unformatted, so a later change of one is
@@ -1110,6 +1128,24 @@ impl IrFunction {
         self.var_names
             .get(var.0 as usize)
             .and_then(|o| o.as_deref())
+    }
+
+    /// The name the source writes for `var`: its variable's name, the source name of an inlined
+    /// comprehension's iteration variable ([`comprehension_target_source`]), and `None` for a
+    /// value the builder names itself (`.boolop_2` of `a or b`, `.ifexpr_3`, `.compare_4`, the
+    /// `.0` iterator of a comprehension scope), whose number shifts as the file is edited.
+    pub fn source_var_name(&self, var: VarId) -> Option<&str> {
+        let name = self.var_name(var)?;
+        match comprehension_target_source(name).or_else(|| or_capture_source(name)) {
+            Some(source) => Some(source),
+            None => (!name.starts_with('.')).then_some(name),
+        }
+    }
+
+    /// The span of the expression the value `var` the builder names itself stands for
+    /// ([`IrFunction::expr_spans`]).
+    pub fn expr_span(&self, var: VarId) -> Option<Span> {
+        (self.expr_spans.iter()).find_map(|&(v, span)| (v == var).then_some(span))
     }
 
     /// Whether `var` is a starred display element (the copy named [`UNPACKED`]): the display

@@ -2381,3 +2381,60 @@ class Beside:
         "{diags:#?}"
     );
 }
+
+/// A copied value the builder names itself (the result of `a or b`, of `a if c else b`, an
+/// or-pattern's capture) is named the way the source writes it: the expression's text, the
+/// capture's name. A plain variable keeps its name.
+const BUILDER_NAMED: &str = r#"def run(work_items):
+    items = list(work_items or [])
+    items[0].claimed = True
+
+
+def chosen(a, b):
+    items = list(a if b else [])
+    items[0].claimed = True
+
+
+def read_from(a, b):
+    items = list((a or b).rows)
+    items[0].claimed = True
+
+
+def matched(box):
+    match box:
+        case {"a": rows} | {"b": rows}:
+            mine = list(rows)
+            mine[0].append(1)
+
+
+def same(a, b):
+    items = list(a if b else a)
+    items[0].claimed = True
+"#;
+
+#[test]
+fn mut115_names_a_copied_value_the_builder_names_itself_as_the_source_writes_it() {
+    let p = Project::new("mut115_builder_named");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/named.py", BUILDER_NAMED);
+    let diags = diagnostics(&p);
+    let copied: Vec<(u64, &str)> = (diags.iter())
+        .filter(|d| d["rule_code"] == "MUT115")
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            let (_, rest) = message.split_once("shallow copy of `").unwrap();
+            (d["line"].as_u64().unwrap(), rest.split_once('`').unwrap().0)
+        })
+        .collect();
+    assert_eq!(
+        copied,
+        vec![
+            (3, "work_items or []"),
+            (8, "a if b else []"),
+            (13, "(a or b).rows"),
+            (20, "rows"),
+            (25, "a"),
+        ],
+        "{diags:#?}"
+    );
+}
