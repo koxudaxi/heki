@@ -7560,6 +7560,38 @@ fn an_order_returned_up_thousands_of_functions_is_decided_once_each() {
     assert_eq!(found, 1);
 }
 
+/// A loop over a directory listing printing each entry ten thousand times: the calls working
+/// on the entry are found once for the function, not once per print.
+#[test]
+fn thousands_of_prints_of_one_entry_find_the_work_calls_once() {
+    const N: usize = 10_000;
+    let name = "bounds_order_progress_lines";
+    let source = |n: usize| {
+        let mut lines = vec![SET_ORDER_HEAD.to_owned()];
+        lines.push("def listing(directory: Path) -> None:".to_owned());
+        lines.push("    for p in directory.iterdir():".to_owned());
+        lines.extend((0..n).map(|_| "        print(p.name)".to_owned()));
+        lines.join("\n") + "\n"
+    };
+    // The walk budgets do not count this loop: the time of ten times the size grows about
+    // linearly, as in the source-rows shape.
+    let timed = |n: usize| {
+        let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.check(&["--output-format", "json"]);
+        let elapsed = started.elapsed();
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found = diags.iter().filter(|d| d["rule_code"] == "EFF112").count();
+        (found, elapsed)
+    };
+    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+    assert_eq!((small_found, found), (1, 1));
+}
+
 /// A value in a set's order handed down four thousand helpers to the one that writes it: each
 /// helper's written parameter comes from its callee's summary once.
 #[test]
@@ -7585,6 +7617,53 @@ fn an_order_handed_down_thousands_of_helpers_is_decided_once_each() {
         lines.join("\n") + "\n"
     });
     assert_eq!(found, 1);
+}
+
+/// Twenty thousand unrelated classes in two hundred modules, each keeping a set's order in an
+/// attribute of one name, each read and printed by a method of its class: a read looks up its
+/// own class and the classes it derives from, never every attribute kept.
+#[test]
+fn reads_of_thousands_of_attributes_of_one_name_look_up_their_classes() {
+    const N: usize = 20_000;
+    let name = "bounds_order_kept_attrs";
+    // One module of a hundred classes.
+    let source = |n: usize| {
+        let mut lines = vec![SET_ORDER_HEAD.to_owned()];
+        for i in 0..n.min(100) {
+            lines.extend([
+                format!("class C{i}:"),
+                "    def __init__(self, table: dict[str, int]) -> None:".to_owned(),
+                "        self.items = [k for k in names(table)]".to_owned(),
+                String::new(),
+                "    def show(self) -> None:".to_owned(),
+                "        print(self.items)".to_owned(),
+                String::new(),
+                String::new(),
+            ]);
+        }
+        lines.join("\n") + "\n"
+    };
+    // The walk budgets do not count this loop: the time of ten times the size grows about
+    // linearly, as in the source-rows shape.
+    let timed = |n: usize| {
+        let p = Project::new(&format!("{name}_{n}"));
+        p.write("pyproject.toml", EFF112_CONFIG);
+        for m in 0..n / 100 {
+            p.write(&format!("m{m}.py"), &source(100));
+        }
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.check(&["--select", "EFF112", "--output-format", "json"]);
+        let elapsed = started.elapsed();
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found = diags.iter().filter(|d| d["rule_code"] == "EFF112").count();
+        (found, elapsed)
+    };
+    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+    assert_eq!((small_found, found), (N / 10, N));
 }
 
 /// Five hundred comprehensions over one set (each a loop the summaries model too), each handed
@@ -7983,6 +8062,70 @@ fn chains_down_more_helpers_than_the_budget_steps_are_not_reported() {
         .map(|d| d["qualname"].clone())
         .collect();
     assert_eq!(reported, ["within"]);
+}
+
+/// A function calling itself inside a `try` whose clause hands the exception on through a chain
+/// of `links` merges: `v = exc`, then `links` times `if c == i:` handing `v` on and setting it to
+/// `None`, then `failures.append(v)`. Each merge carries the exception once the branch before it
+/// is known to hand it on, so the clause's walks decide one merge a round. `reads` reads of the
+/// exception before the chain are values carrying it that every round's walk over those values
+/// visits; `tests` tests after the chain are blocks that every round's walk over the paths
+/// visits.
+fn merges_carrying_the_exception_one_a_round(links: usize, reads: usize, tests: usize) -> String {
+    let mut lines = vec![
+        "def shape(x, failures, c):".to_owned(),
+        "    try:".to_owned(),
+        "        shape(x, failures, c)".to_owned(),
+        "    except Exception as exc:".to_owned(),
+        "        v = exc".to_owned(),
+    ];
+    lines.extend((0..reads).map(|_| "        w = exc.args".to_owned()));
+    for i in 0..links {
+        lines.extend([
+            format!("        if c == {i}:"),
+            "            failures.append(v)".to_owned(),
+            "            v = None".to_owned(),
+        ]);
+    }
+    for _ in 0..tests {
+        lines.extend(["        if c:", "            print()"].map(str::to_owned));
+    }
+    lines.push("        failures.append(v)".to_owned());
+    lines.join("\n") + "\n"
+}
+
+/// A clause handing the exception on through a chain of merges decided one a round, after
+/// sixty reads of the exception for each merge ([`merges_carrying_the_exception_one_a_round`]):
+/// the rounds' walks over the values carrying the exception spend the function's budget, and the
+/// clause, open, is not reported.
+#[test]
+fn values_carrying_the_exception_past_the_budget_leave_the_clause_open() {
+    let found = check_past_budgets(200, &["EFF114"], |n| {
+        eff114_project(
+            "bounds_carrying_values_past_the_budget",
+            n,
+            &merges_carrying_the_exception_one_a_round(n, 60 * n, 0),
+        )
+    });
+    let reported = found.iter().filter(|d| d["rule_code"] == "EFF114").count();
+    assert_eq!(reported, 0);
+}
+
+/// A clause handing the exception on through a chain of merges decided one a round, before
+/// ten tests for each merge ([`merges_carrying_the_exception_one_a_round`]): the rounds'
+/// walks over the paths through the clause spend the function's budget, and the clause, open,
+/// is not reported.
+#[test]
+fn paths_through_a_clause_past_the_budget_leave_the_clause_open() {
+    let found = check_past_budgets(250, &["EFF114"], |n| {
+        eff114_project(
+            "bounds_clause_paths_past_the_budget",
+            n,
+            &merges_carrying_the_exception_one_a_round(n, 0, 10 * n),
+        )
+    });
+    let reported = found.iter().filter(|d| d["rule_code"] == "EFF114").count();
+    assert_eq!(reported, 0);
 }
 
 /// A clause of a tuple of three thousand classes, the last one taking `RecursionError`: each
