@@ -394,22 +394,38 @@ fn the_oracle_base_shapes_report_and_its_counterexamples_do_not() {
         // sides, `sorted` of no operand, a comprehension's list copied or read again, an
         // element no loop takes, a filter other than `not n.startswith(...)`; and a `setattr`
         // on no module.
-        ("other_builtin", hook(false) + &dir("sorted([*vars(), *_LAZY])")),
-        ("keys", hook(false) + &dir("sorted([*globals().keys(), *_LAZY])")),
-        ("listed_table", hook(false) + &dir("[*globals(), *list(_LAZY)]")),
+        (
+            "other_builtin",
+            hook(false) + &dir("sorted([*vars(), *_LAZY])"),
+        ),
+        (
+            "keys",
+            hook(false) + &dir("sorted([*globals().keys(), *_LAZY])"),
+        ),
+        (
+            "listed_table",
+            hook(false) + &dir("[*globals(), *list(_LAZY)]"),
+        ),
         ("empty_list", hook(false) + &dir("[*globals(), *list()]")),
-        ("table_first", hook(false) + &dir("__all__ + list(globals())")),
+        (
+            "table_first",
+            hook(false) + &dir("__all__ + list(globals())"),
+        ),
         ("tables", hook(false) + &dir("__all__ + __all__")),
         ("sorted_nothing", hook(false) + &dir("sorted()")),
         (
             "copied",
             hook(false)
-                + &lines("names = [n for n in [*globals(), *_LAZY]]\n    kept = names\n    return kept"),
+                + &lines(
+                    "names = [n for n in [*globals(), *_LAZY]]\n    kept = names\n    return kept",
+                ),
         ),
         (
             "read_again",
             hook(false)
-                + &lines("names = [n for n in [*globals(), *_LAZY]]\n    print(names)\n    return names"),
+                + &lines(
+                    "names = [n for n in [*globals(), *_LAZY]]\n    print(names)\n    return names",
+                ),
         ),
         (
             "constant",
