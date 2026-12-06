@@ -4327,6 +4327,9 @@ pub struct OptInFacts {
     /// The cancellation checkpoints awaits reach (`ExecEffectKind::Checkpoint`) and
     /// [`CallSite::shield`] (`EFF118`).
     pub checkpoints: bool,
+    /// The writes to the output catalog calls make (`ExecEffectKind::Output`), which
+    /// `heki inspect` shows; no rule reads them yet.
+    pub output: bool,
     /// [`EffectSummary::holds_task_scope`], and the references handing a project function on
     /// ([`FileSummary::reference_sites`]) with the ones that hand a generator function to a call
     /// making it a context manager ([`CallSite::into_wrapper`]) (`EFF119`).
@@ -4373,6 +4376,7 @@ impl OptInFacts {
         unawaited_handoffs: true,
         guarded: true,
         checkpoints: true,
+        output: true,
         task_scopes: true,
         fresh_returns: true,
         imports: true,
@@ -4382,6 +4386,12 @@ impl OptInFacts {
         class_owners: false,
         raises: true,
     };
+
+    /// Whether the summaries keep the effect `e` of the catalog calls and declared functions:
+    /// the writes to the output only while a reader of them runs ([`Self::output`]).
+    pub fn keeps(self, e: ExecEffectKind) -> bool {
+        e != ExecEffectKind::Output || self.output
+    }
 
     /// Whether the call sites carry [`CallSite::complete`] and [`CallSite::on_every_return`]
     /// (`EFF114` builds its cycles over complete calls; `EFF119`'s scope held through a project

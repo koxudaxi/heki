@@ -12340,6 +12340,7 @@ impl<'a> Extractor<'a> {
             .filter(|e| {
                 *e != ExecEffectKind::Checkpoint || self.checkpoint_counts(&symbol, is_awaited)
             })
+            .filter(|e| self.opt_in.keeps(*e))
             .filter(|e| !(ddl && *e == ExecEffectKind::DbQuery))
             .filter(|e| !(setting && *e == ExecEffectKind::BlockingDb))
             .collect();
@@ -12660,7 +12661,7 @@ impl<'a> Extractor<'a> {
         } else {
             BTreeSet::new()
         };
-        for &e in &entry.effects {
+        for &e in entry.effects.iter().filter(|e| self.opt_in.keeps(**e)) {
             let had = !self.summary.direct_exec_effects.insert(e);
             guards::add_occurrence(
                 &mut self.summary.exec_guards,

@@ -255,6 +255,9 @@ pub enum ExecEffectKind {
     /// An await where a cancelled AnyIO or Trio scope raises its cancellation (`EFF118`): kept
     /// only on an awaited call, and only while a rule reading it runs.
     Checkpoint,
+    /// A write to the program's output: a warning, a log record, `print`, a write to
+    /// `sys.stdout` or `sys.stderr`. Kept only while a reader of it runs (`heki inspect`).
+    Output,
 }
 
 impl ExecEffectKind {
@@ -280,6 +283,7 @@ impl ExecEffectKind {
         Self::DbQuery,
         Self::QuadraticRealloc,
         Self::Checkpoint,
+        Self::Output,
     ];
 
     /// The effect's name in the catalogs and in `[[tool.heki.ecosystem]]` (`blocking_net`).
@@ -295,6 +299,7 @@ impl ExecEffectKind {
             Self::DbQuery => "db_query",
             Self::QuadraticRealloc => "quadratic_realloc",
             Self::Checkpoint => "checkpoint",
+            Self::Output => "output",
         }
     }
 
@@ -306,7 +311,8 @@ impl ExecEffectKind {
     /// Whether a catalog call with the effect has had it once it was made, also when it raised:
     /// a blocking call has waited and a statement has gone out before the call fails, and a
     /// checkpoint is where the cancellation is raised. A constructor that raised may have made
-    /// no client, and a reallocation that raised has copied nothing.
+    /// no client, a reallocation that raised has copied nothing, and a write to the output that
+    /// raised may have written nothing.
     pub const fn had_when_raised(self) -> bool {
         match self {
             Self::BlockingNet
@@ -317,7 +323,7 @@ impl ExecEffectKind {
             | Self::BlockingFs
             | Self::DbQuery
             | Self::Checkpoint => true,
-            Self::UnpooledClientAlloc | Self::QuadraticRealloc => false,
+            Self::UnpooledClientAlloc | Self::QuadraticRealloc | Self::Output => false,
         }
     }
 
@@ -333,7 +339,8 @@ impl ExecEffectKind {
             Self::UnpooledClientAlloc
             | Self::DbQuery
             | Self::QuadraticRealloc
-            | Self::Checkpoint => None,
+            | Self::Checkpoint
+            | Self::Output => None,
         }
     }
 
