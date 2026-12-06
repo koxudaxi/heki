@@ -4,7 +4,9 @@
 //! - **MRO**: a class of the project has the bases its class statement names
 //!   ([`ProjectDecls::mro_of`]), each base from outside the project followed by its own MRO in
 //!   the typeshed class rows ([`StubLayers::class_mro`]). Any other class has the MRO its class
-//!   row lists. A class placed in neither has none: heki does not know what it derives from.
+//!   row lists. The rows list the bases after `object`, so `BaseException`, which derives from
+//!   `object` alone, has no row: its MRO is itself. A class placed in neither has none: heki does
+//!   not know what it derives from.
 //! - **Taken**: `except C` takes an exception of class `R` when `C` is on the MRO of `R`, as
 //!   CPython's `issubclass` decides it for classes without a `__subclasscheck__`. A class with
 //!   no MRO is taken by `except BaseException` only, and is `Unknown` for every other clause.
@@ -55,10 +57,11 @@ impl<'a> ExcClasses<'a> {
     }
 
     /// The MRO of the library class `fqn` as its class row lists it, the class first, or `None`
-    /// when the rows hold no class of that name.
+    /// when the rows hold no class of that name. `BaseException` has no row ([`self`]).
     fn library_mro(&self, fqn: &str) -> Option<Vec<String>> {
-        let own = self.stubs.class_mro(fqn)?;
         let head = self.stubs.canonical(fqn);
+        let root = || (head == BASE_EXCEPTION).then(Vec::new);
+        let own = self.stubs.class_mro(fqn).or_else(root)?;
         Some(
             std::iter::once(head)
                 .chain(own)
