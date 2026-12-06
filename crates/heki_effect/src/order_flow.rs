@@ -298,14 +298,13 @@ pub enum OrderEnd {
     /// The output call at `span` writes it in order (`symbol`: the catalog symbol, or the
     /// builtin exception class whose message it is).
     Output { span: Span, symbol: String },
-    /// It is argument `param` of `callee` at the project call at `site`; `each`: one element of
-    /// the set at a time (the call runs once per element, so only an output that appends what
-    /// each call writes, a stream, writes the set's order).
+    /// It is argument `param` of `callee` at the project call at `site`, carrying `handed` of
+    /// the set's order.
     Arg {
         site: Span,
         callee: FuncKey,
         param: u8,
-        each: bool,
+        handed: Handed,
     },
     /// It is stored at `span` in the attribute of an object of one of the project classes
     /// `attrs` names (`obj.attr = value`), or put in order into the container the attribute
@@ -315,6 +314,19 @@ pub enum OrderEnd {
     /// also works on the element (`print(f"removing {path}")` before `path.unlink()`). Not
     /// reported for an order taken in the same function, nor for a directory listing.
     Progress { span: Span, symbol: String },
+}
+
+/// How much of a set's order an argument of a project call carries ([`OrderEnd::Arg`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Handed {
+    /// The whole value, in the set's order.
+    Ordered,
+    /// One element picked by the order: the callee writes it as it writes the whole value, but
+    /// a raised message holding it names one element only.
+    Picked,
+    /// One element of the set at a time: the call runs once per element, so only an output
+    /// that appends what each call writes, a stream, writes the set's order.
+    Each,
 }
 
 /// Where a set's order a value has was taken: in `function`, at `take`, reached from the
@@ -399,6 +411,7 @@ pub(crate) fn local_facts(
         item_reads: std::cell::OnceCell::new(),
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
+        work_calls: std::cell::OnceCell::new(),
         budget: &budget,
     };
     let mut sources: Vec<(OrderSource, VarId, Kind)> = Vec::new();
@@ -499,8 +512,26 @@ struct LocalFlow<'f, 'c> {
     /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
     /// attributes read for one (`self.items.sort()`: the copy root of the object, the name).
     sorts: std::cell::OnceCell<Sorts>,
+    /// The calls working on each loop element ([`LocalFlow::work_calls`]).
+    work_calls: std::cell::OnceCell<WorkCalls>,
     budget: &'c Budget,
 }
+
+/// By a loop's element, the calls working on it, each with the copy root of its result.
+type WorkCalls = FxHashMap<VarId, Vec<((BlockId, usize), VarId)>>;
+
+/// What a path made of a path names: a path made from it (`pathlib.Path`), its text (`str`,
+/// `os.fspath`), or it joined with more parts (`os.path.join`), the first argument.
+const PATH_KEEPING: &[&str] = &[
+    "pathlib.Path",
+    "pathlib.PurePath",
+    "pathlib.PosixPath",
+    "pathlib.PurePosixPath",
+    "os.path.join",
+    "posixpath.join",
+    "builtins.str",
+    "os.fspath",
+];
 
 /// The lists a function sorts in place ([`LocalFlow::sorts`]).
 #[derive(Default)]
@@ -766,9 +797,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         args.first().is_some_and(|a| self.procfs_path(*a))
     }
 
-    /// Whether `v` is the text `/proc` or a path below it, or a path made of one
-    /// (`Path("/proc")`, `Path("/proc") / pid`, `os.path.join("/proc", pid)`).
+    /// Whether `v` is the text `/proc` or a path below it, or a path made of one by a call
+    /// keeping it ([`PATH_KEEPING`]) or by `/` (`Path("/proc")`, `Path("/proc") / pid`,
+    /// `os.path.join("/proc", pid)`). An absolute part joined to it names a path of its own
+    /// (`os.path.join("/proc", "/etc")`).
     fn procfs_path(&self, v: VarId) -> bool {
+        let absolute = |x: &VarId| {
+            (self.shape.str_const(self.shape.copy_root(*x))).is_some_and(|t| t.starts_with('/'))
+        };
         let mut at = v;
         loop {
             let root = self.shape.copy_root(at);
@@ -777,17 +813,21 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 return true;
             }
             at = match self.shape.inst(root).map(|i| &i.kind) {
-                Some(InstKind::Call { args, .. } | InstKind::MethodCall { args, .. }) => {
-                    match args.first() {
-                        Some(a) => *a,
-                        None => return false,
+                Some(InstKind::Call { args, .. } | InstKind::MethodCall { args, .. })
+                    if matches!(self.shape.def(root), heki_ir::walk::Def::Inst(b, i)
+                        if self.external_callee((b, i as usize)).is_some_and(|s| PATH_KEEPING.contains(&s))) =>
+                {
+                    match args.split_first() {
+                        Some((a, rest)) if !rest.iter().any(absolute) => *a,
+                        _ => return false,
                     }
                 }
                 Some(InstKind::BinOp {
                     op: BinOpKind::Div,
                     lhs,
+                    rhs,
                     ..
-                }) => *lhs,
+                }) if !absolute(rhs) => *lhs,
                 _ => return false,
             };
         }
@@ -834,42 +874,78 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 Some(InstKind::IterNext { .. })
             )
         });
-        elements.any(|&e| {
-            // The element and what is read from it (`entry.path`), by their copy roots.
-            let mut held = vec![e];
-            for bb in &self.f.blocks {
-                for inst in &bb.insts {
-                    if let InstKind::AttrLoad { dst, obj, .. } = &inst.kind
-                        && self.shape.copy_root(*obj) == e
-                    {
-                        held.push(*dst);
-                    }
-                }
-            }
-            (self.f.blocks.iter()).any(|bb| {
-                (0..bb.insts.len())
-                    .any(|i| (bb.id, i) != at && self.works_on((bb.id, i), &held, &roots))
+        // A call other than this output whose result is not written. Each call's result is its
+        // own value, so at most one call per written value is passed over.
+        let work = self.work_calls();
+        elements.any(|e| {
+            (work.get(e)).is_some_and(|calls| {
+                (calls.iter()).any(|(site, result)| *site != at && !roots.contains(result))
             })
         })
     }
 
-    /// Whether the call at `at` works on one of `held` ([`Self::progress_line`]).
-    fn works_on(&self, at: (BlockId, usize), held: &[VarId], written: &[VarId]) -> bool {
-        let on = |x: &VarId| held.contains(&self.shape.copy_root(*x));
-        let (dst, method, operands) = match &self.inst_at(at).kind {
-            InstKind::Call { dst, args, .. } => (*dst, None, args.iter().any(on)),
-            InstKind::MethodCall {
-                dst,
-                recv,
-                method,
-                args,
-                ..
-            } => (*dst, Some(method.as_str()), on(recv) || args.iter().any(on)),
-            _ => return false,
-        };
-        if !operands || written.contains(&self.shape.copy_root(dst)) {
-            return false;
-        }
+    /// By a loop's element, the calls working on it or on what is read from it (`entry.path`)
+    /// ([`Self::works`]), each with the copy root of its result: found once per function.
+    fn work_calls(&self) -> &WorkCalls {
+        self.work_calls.get_or_init(|| {
+            let element = |x: VarId| {
+                let root = self.shape.copy_root(x);
+                matches!(
+                    self.shape.inst(root).map(|i| &i.kind),
+                    Some(InstKind::IterNext { .. })
+                )
+                .then_some(root)
+            };
+            let mut read_from: FxHashMap<VarId, VarId> = FxHashMap::default();
+            for bb in &self.f.blocks {
+                for inst in &bb.insts {
+                    if let InstKind::AttrLoad { dst, obj, .. } = &inst.kind
+                        && let Some(e) = element(*obj)
+                    {
+                        read_from.insert(*dst, e);
+                    }
+                }
+            }
+            let held = |x: &VarId| {
+                element(*x).or_else(|| read_from.get(&self.shape.copy_root(*x)).copied())
+            };
+            let mut work = WorkCalls::default();
+            for bb in &self.f.blocks {
+                for (i, inst) in bb.insts.iter().enumerate() {
+                    let (dst, method, operands): (_, _, Vec<VarId>) = match &inst.kind {
+                        InstKind::Call { dst, args, .. } => {
+                            (*dst, None, args.iter().filter_map(held).collect())
+                        }
+                        InstKind::MethodCall {
+                            dst,
+                            recv,
+                            method,
+                            args,
+                            ..
+                        } => (
+                            *dst,
+                            Some(method.as_str()),
+                            std::iter::once(recv).chain(args).filter_map(held).collect(),
+                        ),
+                        _ => continue,
+                    };
+                    if operands.is_empty() || !self.works((bb.id, i), dst, method) {
+                        continue;
+                    }
+                    // An element handed twice is listed twice: no answer changes.
+                    for e in operands {
+                        let call = ((bb.id, i), self.shape.copy_root(dst));
+                        work.entry(e).or_default().push(call);
+                    }
+                }
+            }
+            work
+        })
+    }
+
+    /// Whether the call at `at`, with the result `dst` (`method`: of a method call), works on
+    /// what it is handed ([`Self::progress_line`]).
+    fn works(&self, at: (BlockId, usize), dst: VarId, method: Option<&str>) -> bool {
         if method.is_some_and(|m| self.keeping_method(at, m)) {
             return false;
         }
@@ -891,11 +967,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// Whether `v` is only tested: every reader branches on it, negates it, or joins it into a
     /// value (`a and b`) only tested in turn, `depth` joins deep.
     fn only_tested(&self, v: VarId, depth: u8) -> bool {
-        // The values joined so far, one level of joins per round.
+        // The values joined so far, one level of joins per round; a local holding one
+        // (`keep = p.is_file()`) is the value again, in the same round.
         let mut level = vec![v];
         for round in 0..=depth {
             let mut joined = Vec::new();
-            for &v in &level {
+            let mut k = 0;
+            while let Some(&v) = level.get(k) {
+                k += 1;
                 let readers = self.shape.readers(v);
                 if readers.is_empty() {
                     return false;
@@ -912,6 +991,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         }
                         Use::Inst(b, i) => match &self.f.block(b).insts[i as usize].kind {
                             InstKind::UnaryOp { dst, .. } if round < depth => joined.push(*dst),
+                            InstKind::Copy { dst, .. } => level.push(*dst),
                             _ => return false,
                         },
                         Use::Phi(b, i) => {
@@ -1689,7 +1769,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         site: call.span,
                         callee: callee.clone(),
                         param,
-                        each: kind != Kind::Ordered,
+                        handed: match kind {
+                            Kind::Ordered => Handed::Ordered,
+                            Kind::Picked => Handed::Picked,
+                            Kind::Element => Handed::Each,
+                        },
                     }));
                 }
             }
@@ -2068,7 +2152,7 @@ impl<'i> Resolver<'i> {
                     site,
                     callee,
                     param,
-                    each,
+                    handed,
                 } = end
                 else {
                     continue;
@@ -2077,7 +2161,7 @@ impl<'i> Resolver<'i> {
                     .facts(callee)
                     .is_some_and(|cf| cf.returns_params & (1u64 << param) != 0);
                 if let Some(&i) = result_at.get(site).filter(|_| returned) {
-                    feeds[i].push((j, *each));
+                    feeds[i].push((j, *handed != Handed::Ordered));
                     fed[j].push(i);
                 }
             }
@@ -2124,7 +2208,7 @@ impl<'i> Resolver<'i> {
             OrderEnd::Arg {
                 callee,
                 param,
-                each: false,
+                handed: Handed::Ordered,
                 ..
             } => (self.facts(callee).into_iter())
                 .flat_map(|cf| &cf.stores_params)
@@ -2157,13 +2241,24 @@ impl<'i> Resolver<'i> {
                 site,
                 callee,
                 param,
-                each,
+                handed,
             } => {
+                // As where the order is taken: one element at a time reaches only a stream, a
+                // picked one any output but a raised message.
                 let chain = self
                     .facts(callee)?
                     .writes_params
                     .get(param)
-                    .filter(|chain| !each || chain.last().is_some_and(|o| appends(&o.callee)))?;
+                    .filter(|chain| {
+                        let output = chain.last().map(|o| o.callee.as_str());
+                        match handed {
+                            Handed::Ordered => true,
+                            Handed::Picked => {
+                                output.is_some_and(|o| appends(o) || !is_builtin_exception(o))
+                            }
+                            Handed::Each => output.is_some_and(appends),
+                        }
+                    })?;
                 let hop = Arc::new(CallHop {
                     caller: function.clone(),
                     callee: callee.fqn(),
