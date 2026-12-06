@@ -718,11 +718,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         ));
                     }
                     // A directory listing comes in the order the file system keeps its entries.
-                    InstKind::Call { dst, .. } | InstKind::MethodCall { dst, .. }
+                    InstKind::Call { dst, args, .. } | InstKind::MethodCall { dst, args, .. }
                         if self
                             .external_callee(at)
                             .is_some_and(|s| self.lists_directory(s))
-                            && !self.lists_procfs(&inst.kind) =>
+                            && !self.lists_procfs(&inst.kind, args) =>
                     {
                         out.push((
                             OrderSource::Take(take(TakeKind::Listed)),
@@ -751,19 +751,18 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
     }
 
-    /// Whether a listing call lists `/proc` or a directory below it (`os.listdir("/proc")`,
-    /// `Path("/proc").iterdir()`): procfs lists its entries (process ids) in a fixed order, not
-    /// in the order a file system keeps.
-    fn lists_procfs(&self, kind: &InstKind) -> bool {
-        match kind {
-            InstKind::Call { args, .. } => args.first().is_some_and(|a| self.procfs_path(*a)),
-            // `os.listdir("/proc")` calls a method of the module, `Path("/proc").iterdir()`
-            // one of the path.
-            InstKind::MethodCall { recv, args, .. } => {
-                self.procfs_path(*recv) || args.first().is_some_and(|a| self.procfs_path(*a))
-            }
-            _ => false,
+    /// Whether a listing call `kind`, with the arguments `args`, lists `/proc` or a directory
+    /// below it (`os.listdir("/proc")`, `Path("/proc").iterdir()`): procfs lists its entries
+    /// (process ids) in a fixed order, not in the order a file system keeps. The directory is the
+    /// path whose method is called, or the first argument (also of `os.listdir`, a method of the
+    /// module).
+    fn lists_procfs(&self, kind: &InstKind, args: &[VarId]) -> bool {
+        if let InstKind::MethodCall { recv, .. } = kind
+            && self.procfs_path(*recv)
+        {
+            return true;
         }
+        args.first().is_some_and(|a| self.procfs_path(*a))
     }
 
     /// Whether `v` is the text `/proc` or a path below it, or a path made of one

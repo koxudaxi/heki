@@ -1553,7 +1553,12 @@ fn orders_kept_on_objects_and_written_where_taken_are_reported() {
 /// Directory listings, whose entries come in the order the file system keeps them: every
 /// catalog call listing a directory, reaching an output through a call or in the function
 /// itself, and the uses that do not keep the order: sorted, only tested for membership, reduced
-/// (`any`, `all`, `len`, `sum`), and one entry written per file.
+/// (`any`, `all`, `len`, `sum`), and one entry written per file. A listing of `/proc` is no
+/// listing, also called as a function imported from `os`; a listing of a directory made by a call
+/// without arguments is one. A loop printing a line made of the element (formatted, added,
+/// through a method or a call) while it works on the element writes a progress line, also when
+/// it returns or keeps what the work gave; a loop only filtering, also under `not`, lists. A test
+/// nested more than three joins deep is not proven only a test: the loop counts as working.
 const LISTING: &str = r#"import glob
 import os
 from pathlib import Path
@@ -1697,6 +1702,67 @@ def show_pids() -> None:
 
 def show_tasks(pid: str) -> None:
     print([p.name for p in (Path("/proc") / pid / "task").iterdir()])
+
+
+def imported_names(directory: str) -> None:
+    from os import listdir
+
+    print(listdir(directory))
+
+
+def imported_pids() -> None:
+    from os import listdir
+
+    print(listdir("/proc"))
+
+
+def here() -> None:
+    print([p.name for p in Path.cwd().iterdir()])
+
+
+def deleting(pattern: str) -> None:
+    for name in glob.glob(pattern):
+        print("deleting " + name)
+        os.remove(name)
+
+
+def unlinking(directory: Path) -> None:
+    for p in directory.iterdir():
+        print("unlinking", p.name.lower())
+        p.unlink()
+
+
+def removing_named(pattern: str) -> None:
+    for name in glob.glob(pattern):
+        print("removing", str(name))
+        os.remove(name)
+
+
+def load_first(directory: Path) -> str:
+    for p in directory.iterdir():
+        print("loading", p.name)
+        return p.read_text()
+    return ""
+
+
+def backing_up(directory: Path, root: Path) -> None:
+    for p in directory.iterdir():
+        print("backing up", p.name)
+        data = p.read_bytes()
+        (root / p.name).write_bytes(data)
+
+
+def files_only(directory: Path) -> None:
+    for p in directory.iterdir():
+        if not p.is_file():
+            continue
+        print(p.name)
+
+
+def deeply_filtered(directory: Path) -> None:
+    for p in directory.iterdir():
+        if (not (p.is_file() and p.suffix == ".py") or p.is_dir()) and p.name != "x":
+            print(p.name)
 "#;
 
 #[test]
@@ -1771,6 +1837,19 @@ fn directory_listings_reaching_an_output_are_reported() {
                     101,
                     "filtered_listing",
                     "filtered_listing:101->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    149,
+                    "imported_names",
+                    "imported_names:149->builtins.print"
+                ),
+                d("pkg/listing.py", 159, "here", "here:159->builtins.print"),
+                d(
+                    "pkg/listing.py",
+                    195,
+                    "files_only",
+                    "files_only:195->builtins.print"
                 ),
             ],
             "{version}"
@@ -1919,7 +1998,8 @@ class Sibling(Base):
 #[test]
 fn sorted_in_place_single_elements_and_keyed_reads_are_not_reported() {
     let p = Project::new("eff112_narrow");
-    p.write("pkg/__init__.py", "").write("pkg/narrow.py", NARROW);
+    p.write("pkg/__init__.py", "")
+        .write("pkg/narrow.py", NARROW);
     for version in ["py311", "py312"] {
         let diags = diagnostics(
             &p,
