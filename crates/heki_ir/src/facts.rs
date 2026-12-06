@@ -2188,8 +2188,9 @@ impl<'a> FnIndex<'a> {
                     edges.push((cond, holds, to));
                 }
             }
-            let decided: Answer<FxHashMap<(VarId, bool), Vec<VarId>>> =
-                (decided.into_iter()).map(|(k, a)| a.map(|v| (k, v))).collect();
+            let decided: Answer<FxHashMap<(VarId, bool), Vec<VarId>>> = (decided.into_iter())
+                .map(|(k, a)| a.map(|v| (k, v)))
+                .collect();
             // Past the budget no test counts.
             decided
                 .map(|decided| {
@@ -2210,7 +2211,12 @@ impl<'a> FnIndex<'a> {
     /// bounds (`v > N` for `N` of -1 or more, `v >= N` for `N` of 0 or more, either side,
     /// negated when the test fails), also through `not` and a name the test is bound to.
     /// Open past `budget`.
-    fn implies_non_negative(&self, cond: VarId, holds: bool, budget: &Budget) -> Answer<Vec<VarId>> {
+    fn implies_non_negative(
+        &self,
+        cond: VarId,
+        holds: bool,
+        budget: &Budget,
+    ) -> Answer<Vec<VarId>> {
         // The test a name or a `not` stands for, with the outcome it has there.
         let stands_for = |(test, holds): (VarId, bool)| match self.shape.inst(test).map(|i| &i.kind)
         {

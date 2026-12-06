@@ -15128,3 +15128,38 @@ fn calls_under_one_handler_take_linear_steps() {
     });
     assert_eq!(f0["raises"]["classes"], json!([]), "{f0}");
 }
+
+/// The tests that leave an integer at 0 or more (`FnIndex::sign_tests`) are read once for the
+/// function, each test once for each outcome, on one budget: hundreds of tests each the `not` of
+/// a name bound to a chain of thousands of `not`s take a step per link each. Past the budget no
+/// test counts, so the `if c0:` above the loop no longer makes `n` 0 or more, the slice stop
+/// `min(n, 3)` may count from the end, and the loop stays data-sized. One test per 12.5 links
+/// spends the budget at both sizes (from 80 tests over 1,000 links): fewer tests leave the small
+/// shape decided, and a chain this long with as many tests as links is past the units the IR
+/// lowers a function in.
+#[test]
+fn hundreds_of_tests_through_a_chain_of_nots_stay_within_the_budget() {
+    let shape = |k: usize| {
+        let mut body = String::from("    c0 = n > 0\n");
+        for i in 1..=k {
+            body.push_str(&format!("    c{i} = not c{}\n", i - 1));
+        }
+        for j in 0..k * 2 / 25 {
+            body.push_str(&format!(
+                "    d{j} = not c{k}\n    if d{j}:\n        conn.commit()\n"
+            ));
+        }
+        let p = Project::new(&format!("bounds_sign_tests_{k}"));
+        p.write(
+            "m.py",
+            &format!(
+                "import sqlite3\n\n\ndef capped(conn: sqlite3.Connection, rows, n):\n{body}    if c0:\n        for r in rows[:min(n, 3)]:\n            conn.execute(\"SELECT ?\", (r,))\n"
+            ),
+        );
+        p
+    };
+    let owner = "heki_ir::facts::FnIndex::implies_non_negative";
+    let found = check_past_budgets(8_000, &[owner], shape);
+    let codes: Vec<&str> = (found.iter()).map(common::tiered_code).collect();
+    assert!(codes.contains(&"EFF103"), "{codes:?}");
+}
