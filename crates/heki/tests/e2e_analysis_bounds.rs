@@ -1923,18 +1923,24 @@ fn copies_around_a_loop_no_path_enters_form_no_cycle() {
 const MUT112_CONFIG: &str =
     "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT112\"]\n";
 
-/// A handler raising a value that is the caught exception on one path from behind three thousand
-/// `is` tests of it, each test followed by a raise: each raise reads the tests of its value from
-/// one index and asks the dominator tree once for each, and the tests the raises read spend the
-/// function's budget, past which a raise is not reported.
+/// A handler raising a value that is the caught exception on one path (`wrap` returns its
+/// argument for a `Wrapped`) from behind a thousand `is` tests of it, each test followed by a
+/// raise: each raise reads the tests of its value from one index and asks the dominator tree once
+/// for each, and the tests the raises read spend the function's budget, past which a raise is not
+/// reported. (A thousand: at three thousand the handler passes the lowering's unit budget and is
+/// left unmodeled, so no raise of it would be read.)
 #[test]
 fn raises_behind_many_identity_tests_of_the_raised_value_read_an_index() {
-    let found = check_linear(3_000, |n| {
+    let found = check_past_budgets(1_000, &["MUT112 erased causes"], |n| {
         let mut lines = vec![
-            "def wrap(e):".to_owned(),
-            "    if isinstance(e, ValueError):".to_owned(),
+            "class Wrapped(Exception):".to_owned(),
+            "    pass".to_owned(),
+            String::new(),
+            String::new(),
+            "def wrap(e: Exception) -> Exception:".to_owned(),
+            "    if isinstance(e, Wrapped):".to_owned(),
             "        return e".to_owned(),
-            "    return RuntimeError(\"wrapped\")".to_owned(),
+            "    return Wrapped(\"wrapped\")".to_owned(),
             String::new(),
             String::new(),
             "def shape(cb, c):".to_owned(),
@@ -1960,8 +1966,11 @@ fn raises_behind_many_identity_tests_of_the_raised_value_read_an_index() {
         .filter(|d| d["rule_code"] == "MUT112")
         .map(|d| d["line"].as_u64().unwrap())
         .collect();
-    // Only the raise before the first test.
-    assert_eq!(lines, vec![13]);
+    // The first raise reads its tests within the budget (the budget is past one read of every
+    // test) and is reported. Every later raise is behind an `is` test that found the value is not
+    // the caught exception, so it is not reported, whether its tests were read or the budget was
+    // spent before it.
+    assert_eq!(lines, vec![17]);
 }
 
 /// A `try` with three thousand `except` clauses binding the exception, each naming a class of
