@@ -29,7 +29,9 @@ mod paths;
 pub use origin::{Carries, ItemOrigin, ItemOrigins, ItemSource};
 pub use paths::{Decided, ModuleBindings, Must, PathReader, Paths, Progress};
 
-use crate::walk::{Answer, Budget, Def, FnShape, Recursion, Use, Visit, reach};
+use crate::walk::{
+    Answer, Budget, Def, Facts, FnShape, Recursion, Sparse, Use, Visit, fixpoint, reach,
+};
 use crate::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
     FunctionKind, Inst, InstKind, IrFunction, LenCap, LoopBound, NaturalLoop, Terminator,
@@ -538,6 +540,9 @@ pub struct FnIndex<'a> {
     /// The blocks every path to another block passes, over the path facts' graph
     /// ([`Self::every_path_passes`]); `None` past the budget of the walk.
     block_dominators: OnceCell<Option<paths::BlockDominators>>,
+    /// The edges whose test leaves a value at 0 or more ([`Self::sign_tests`]); `None` past the
+    /// budget of the walk.
+    sign_tests: OnceCell<Option<FxHashMap<VarId, Vec<BlockId>>>>,
     /// The fixed trip counts `f.loops` record were decided with these constants (see
     /// [`Self::redeciding_trips`]).
     recorded_trips: bool,
@@ -632,6 +637,16 @@ enum SizeQuestion {
     Trips(usize),
 }
 
+/// How [`FnIndex::non_negative`] decides an integer: a constant, `len(...)`, `max(...)` or
+/// `min(...)` of the builtin over operands it decides in turn, or a test on the paths to it.
+enum SignShape<'a> {
+    Fixed(i64),
+    Len,
+    Max(&'a [VarId]),
+    Min(&'a [VarId]),
+    Tested,
+}
+
 /// The stop [`FnIndex::int_cap`] caps: a negative `range` stop gives no items, a negative slice
 /// stop counts from the end.
 #[derive(Clone, Copy)]
@@ -722,6 +737,7 @@ impl<'a> FnIndex<'a> {
             guards: OnceCell::new(),
             decided: OnceCell::new(),
             block_dominators: OnceCell::new(),
+            sign_tests: OnceCell::new(),
             recorded_trips: true,
         }
     }
@@ -2020,7 +2036,8 @@ impl<'a> FnIndex<'a> {
     /// [`Self::fixed_int`] fixes, or `min(...)` of the builtin with such an operand (`min(count,
     /// MAX_PER_RUN)`). The cap holds for the stop of a `range` whatever the other operands are,
     /// as a negative stop gives no items. A slice stop counts from the end when it is negative,
-    /// so for one the cap holds only when every operand is a constant of 0 or more.
+    /// so for one the cap holds only when every operand is 0 or more where the `min` runs
+    /// ([`Self::non_negative`]).
     fn int_cap(&self, v: VarId, stop: CappedStop) -> Option<i64> {
         if let Some(n) = self.fixed_int(v) {
             return Some(n);
@@ -2041,12 +2058,208 @@ impl<'a> FnIndex<'a> {
             && (0..args.len()).all(|i| !self.f.is_starred(*dst, i))
             && self.builtin(*callee_var, callee) == Some("min"))
         .then_some(())?;
-        let counts_from_end = matches!(stop, CappedStop::Slice)
-            && !args
-                .iter()
-                .all(|a| self.fixed_int(*a).is_some_and(|n| n >= 0));
+        let at = self.shape.defining(self.shape.copy_root(v)).map(|(b, _)| b);
+        let counts_from_end =
+            matches!(stop, CappedStop::Slice) && !args.iter().all(|a| self.non_negative(*a, at));
         (!counts_from_end).then_some(())?;
         args.iter().filter_map(|a| self.fixed_int(*a)).min()
+    }
+
+    /// Whether the integer `v` is 0 or more wherever the block `at` runs (`None`: no test
+    /// counts): a constant of 0 or more, `len(...)` of the builtin, `max(...)` of the builtin
+    /// with such an operand, `min(...)` of the builtin with only such operands, or a value a
+    /// test on every path to `at` finds above -1 ([`Self::tested_non_negative`]: `if n <= 0:
+    /// return`, a body under `if n > 0:`).
+    ///
+    /// The operands of nested `max` and `min` calls are decided once each, in one fixpoint over
+    /// the values they reach, on a budget of the function: open past it, which is no.
+    fn non_negative(&self, v: VarId, at: Option<BlockId>) -> bool {
+        let budget = Budget::of_function("heki_ir::facts::FnIndex::non_negative", self.f);
+        let operands = |x: VarId| match self.sign_shape(x) {
+            SignShape::Max(args) | SignShape::Min(args) => args,
+            _ => &[],
+        };
+        // The values `v` reaches through the operands of `max` and `min`, `v` first.
+        let mut nodes: Vec<VarId> = Vec::new();
+        let walked = reach(
+            &budget,
+            [v],
+            |x, out: &mut Vec<VarId>| out.extend(operands(x)),
+            |x| {
+                nodes.push(x);
+                Visit::<()>::Expand
+            },
+        );
+        if walked.is_open() {
+            return false;
+        }
+        let index: FxHashMap<VarId, usize> =
+            (nodes.iter().enumerate()).map(|(i, x)| (*x, i)).collect();
+        let mut readers: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+        for (i, x) in nodes.iter().enumerate() {
+            for a in operands(*x) {
+                readers[index[a]].push(i);
+            }
+        }
+        // A node is visited again only when an operand becomes 0 or more, once each.
+        let spec = Sparse {
+            nodes: nodes.len(),
+            readers: &|i, out| out.extend(&readers[i]),
+            max_visits: u32::try_from(nodes.len() + 1).unwrap_or(u32::MAX),
+        };
+        let facts = fixpoint(&budget, spec, |i, facts: &Facts<bool>| {
+            let holds = |a: &VarId| facts.get(index[a]).is_some_and(|known| *known);
+            let decided = match self.sign_shape(nodes[i]) {
+                SignShape::Fixed(n) => n >= 0,
+                SignShape::Len => true,
+                SignShape::Max(args) => args.iter().any(holds),
+                SignShape::Min(args) => args.iter().all(holds),
+                SignShape::Tested => at.is_some_and(|at| self.tested_non_negative(nodes[i], at)),
+            };
+            decided.then_some(true)
+        });
+        (facts.map(|f| f.get(0).is_some_and(|known| *known))).open_means(false)
+    }
+
+    /// The shape [`Self::non_negative`] decides `v` by.
+    fn sign_shape(&self, v: VarId) -> SignShape<'a> {
+        if let Some(n) = self.fixed_int(v) {
+            return SignShape::Fixed(n);
+        }
+        if let Some(InstKind::Call {
+            dst,
+            callee_var,
+            callee,
+            args,
+            kwargs,
+            ..
+        }) = self.source(v).map(|i| &i.kind)
+            && kwargs.is_empty()
+            && (0..args.len()).all(|i| !self.f.is_starred(*dst, i))
+        {
+            match self.builtin(*callee_var, callee) {
+                // CPython's `len` refuses a negative `__len__`.
+                Some("len") if args.len() == 1 => return SignShape::Len,
+                Some("max") if args.len() >= 2 => return SignShape::Max(args),
+                Some("min") if args.len() >= 2 => return SignShape::Min(args),
+                _ => {}
+            }
+        }
+        SignShape::Tested
+    }
+
+    /// Whether every path to the block `at` passes the edge into a block whose one predecessor
+    /// branches on a test of `v` whose outcome on that edge leaves `v` at 0 or more
+    /// ([`Self::sign_tests`]).
+    fn tested_non_negative(&self, v: VarId, at: BlockId) -> bool {
+        let v = self.shape.copy_root(v);
+        let Some(tests) = self.sign_tests() else {
+            return false;
+        };
+        (tests.get(&v).into_iter().flatten().copied())
+            .any(|to| to == at || self.every_path_passes(to, at))
+    }
+
+    /// The edges whose test leaves a value at 0 or more, by that value (after copies): the block
+    /// each edge goes to, when that block has the branching block as its one predecessor.
+    /// Decided once for the function, each test once for each outcome, on one budget of the
+    /// function: `None` past it, where no test counts.
+    fn sign_tests(&self) -> Option<&FxHashMap<VarId, Vec<BlockId>>> {
+        let tests = self.sign_tests.get_or_init(|| {
+            let budget =
+                Budget::of_function("heki_ir::facts::FnIndex::implies_non_negative", self.f);
+            let mut decided: FxHashMap<(VarId, bool), Answer<Vec<VarId>>> = FxHashMap::default();
+            let mut edges: Vec<(VarId, bool, BlockId)> = Vec::new();
+            for bb in &self.f.blocks {
+                let Terminator::Branch {
+                    cond,
+                    then_bb,
+                    else_bb,
+                } = bb.terminator
+                else {
+                    continue;
+                };
+                for (to, holds) in [(then_bb, true), (else_bb, false)] {
+                    if self.shape.preds(to) != [bb.id] {
+                        continue;
+                    }
+                    (decided.entry((cond, holds)))
+                        .or_insert_with(|| self.implies_non_negative(cond, holds, &budget));
+                    edges.push((cond, holds, to));
+                }
+            }
+            let decided: Answer<FxHashMap<(VarId, bool), Vec<VarId>>> = (decided.into_iter())
+                .map(|(k, a)| a.map(|v| (k, v)))
+                .collect();
+            // Past the budget no test counts.
+            decided
+                .map(|decided| {
+                    let mut tests: FxHashMap<VarId, Vec<BlockId>> = FxHashMap::default();
+                    for (cond, holds, to) in edges {
+                        for v in &decided[&(cond, holds)] {
+                            tests.entry(*v).or_default().push(to);
+                        }
+                    }
+                    Some(tests)
+                })
+                .open_means(None)
+        });
+        tests.as_ref()
+    }
+
+    /// The values `cond` being `holds` leaves at 0 or more: those a comparison with a constant
+    /// bounds (`v > N` for `N` of -1 or more, `v >= N` for `N` of 0 or more, either side,
+    /// negated when the test fails), also through `not` and a name the test is bound to.
+    /// Open past `budget`.
+    fn implies_non_negative(
+        &self,
+        cond: VarId,
+        holds: bool,
+        budget: &Budget,
+    ) -> Answer<Vec<VarId>> {
+        // The test a name or a `not` stands for, with the outcome it has there.
+        let stands_for = |(test, holds): (VarId, bool)| match self.shape.inst(test).map(|i| &i.kind)
+        {
+            Some(InstKind::Copy { src, .. }) => Some((*src, holds)),
+            Some(InstKind::UnaryOp {
+                op: UnaryOpKind::Not,
+                operand,
+                ..
+            }) => Some((*operand, !holds)),
+            _ => None,
+        };
+        let next = |test, out: &mut Vec<(VarId, bool)>| out.extend(stands_for(test));
+        let visit = |(test, holds): (VarId, bool)| match stands_for((test, holds)) {
+            Some(_) => Visit::Expand,
+            None => Visit::Stop(self.compared_non_negative(test, holds)),
+        };
+        reach(budget, [(cond, holds)], next, visit).map(|found| found.unwrap_or_default())
+    }
+
+    /// [`Self::implies_non_negative`] of a test `cond` that is a comparison: each side compared
+    /// with a constant that the outcome leaves at 0 or more (after copies).
+    fn compared_non_negative(&self, cond: VarId, holds: bool) -> Vec<VarId> {
+        use CompareOpKind::{Gt, GtE, Lt, LtE};
+        let Some(InstKind::Compare { op, lhs, rhs, .. }) = self.shape.inst(cond).map(|i| &i.kind)
+        else {
+            return Vec::new();
+        };
+        // As `v <op> n`: a constant on the left mirrors the operator.
+        [(*lhs, *op, *rhs), (*rhs, mirrored(*op), *lhs)]
+            .into_iter()
+            .filter(|(_, op, n)| {
+                // `v > n` leaves `v >= n + 1`, `v >= n` leaves `v >= n`.
+                let past = match (op, holds) {
+                    (Gt, true) | (LtE, false) => 1,
+                    (GtE, true) | (Lt, false) => 0,
+                    _ => return false,
+                };
+                self.fixed_int(*n)
+                    .and_then(|n| n.checked_add(past))
+                    .is_some_and(|least| least >= 0)
+            })
+            .map(|(v, _, _)| self.shape.copy_root(v))
+            .collect()
     }
 
     /// The most items `range(args)` yields, and whether the code fixes that count: every

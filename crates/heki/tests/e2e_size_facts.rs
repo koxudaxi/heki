@@ -1216,6 +1216,179 @@ fn a_min_with_a_constant_caps_a_range_and_a_slice_that_cannot_be_negative() {
     assert_both_versions(&p, "EFF103", &expected);
 }
 
+const NON_NEGATIVE: &str = r#"import sqlite3
+
+import requests
+
+LIMIT = 3
+BIG = 17
+
+
+def tested_positive(rows, n):
+    if n <= 0:
+        return
+    for r in rows[:min(n, LIMIT)]:
+        requests.Session().get(r)
+
+
+def under_a_positive_test(conn: sqlite3.Connection, rows, n):
+    if n > 0:
+        for r in rows[:min(n, LIMIT)]:
+            conn.execute("SELECT ?", (r,))
+
+
+def constant_on_the_left(conn: sqlite3.Connection, rows, n):
+    if not 0 <= n:
+        raise ValueError(n)
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def named_test(conn: sqlite3.Connection, rows, n):
+    ok = n >= 1
+    if not ok:
+        return
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def of_a_length(conn: sqlite3.Connection, rows, other):
+    for r in rows[:min(len(other), LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def of_a_max(conn: sqlite3.Connection, rows, n):
+    for r in rows[:min(max(n, 0), 2)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def of_a_min(conn: sqlite3.Connection, rows, other, m):
+    for r in rows[:min(min(len(other), 4), LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def join_capped(left, right, n):
+    if n < 1:
+        return []
+    out = []
+    for a in left:
+        for b in right[:min(n, LIMIT)]:
+            if a.k == b.k:
+                out.append((a, b))
+    return out
+
+
+def scan_capped(rows: list, keys, n):
+    if n <= 0:
+        return 0
+    total = 0
+    for k in keys[:min(n, LIMIT)]:
+        total += rows.index(k)
+    return total
+
+
+def untested(rows, n):
+    for r in rows[:min(n, LIMIT)]:
+        requests.Session().get(r)
+
+
+def tested_on_one_branch(conn: sqlite3.Connection, rows, n):
+    if n > 0:
+        print(n)
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def bound_from_above(conn: sqlite3.Connection, rows, n):
+    if n > 5:
+        return
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def past_minus_one(conn: sqlite3.Connection, rows, n):
+    if n > -2:
+        for r in rows[:min(n, LIMIT)]:
+            conn.execute("SELECT ?", (r,))
+
+
+def rebound_after_the_test(conn: sqlite3.Connection, rows, n, step):
+    if n <= 0:
+        return
+    n = n - step
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def max_of_unknowns(conn: sqlite3.Connection, rows, n, m):
+    for r in rows[:min(max(n, m), LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def min_of_one_unknown(conn: sqlite3.Connection, rows, other, m):
+    for r in rows[:min(min(len(other), m), LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def tested_past_sixteen(conn: sqlite3.Connection, rows, n):
+    if n <= 0:
+        return
+    for r in rows[:min(n, BIG)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def join_untested(left, right, n):
+    out = []
+    for a in left:
+        for b in right[:min(n, LIMIT)]:
+            if a.k == b.k:
+                out.append((a, b))
+    return out
+
+
+def scan_untested(rows: list, keys, n):
+    if not keys:
+        return 0
+    total = 0
+    for k in keys[:min(n, LIMIT)]:
+        total += rows.index(k)
+    return total
+
+
+def of_an_abs(conn: sqlite3.Connection, rows, n):
+    for r in rows[:min(abs(n), LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+"#;
+
+#[test]
+fn a_slice_stop_min_caps_is_capped_when_every_operand_is_not_negative() {
+    // Not reported: a slice stop `min` caps with a constant when every other operand is 0 or more
+    // where the `min` runs: a test on every path to it (`n <= 0` returning, a body under `n > 0`,
+    // a constant on the left, `not`, a name the test is bound to), `len(...)`, `max(...)` with a
+    // constant of 0 or more, and `min(...)` of such operands, for EFF102, EFF103, OPT112 and
+    // OPT113. Reported: no test, a test on one branch only, a test from above, `n > -2` (`n` may
+    // be -1), a name rebound after the test, `max` and `min` with an operand the code does not
+    // fix, `abs(...)`, and a cap past 16 (heuristic).
+    let p = Project::new("sizes_non_negative");
+    p.write("capped.py", NON_NEGATIVE);
+    let c = |line: u32| format!("capped.py:{line}");
+    let expected: Vec<(String, &str)> = vec![
+        (c(74), "EFF102"),
+        (c(81), "EFF103"),
+        (c(88), "EFF103"),
+        (c(94), "EFF103"),
+        (c(102), "EFF103"),
+        (c(107), "EFF103"),
+        (c(112), "EFF103"),
+        (c(119), "EFF103 [heuristic]"),
+        (c(126), "OPT113"),
+        (c(136), "OPT112"),
+        (c(142), "EFF103"),
+    ];
+    let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
+    assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &expected);
+}
+
 /// Two loops after an import line (`{import}`): one over the indices of a parameter, one over a
 /// constant range.
 const INDEXED: &str = r#"import sqlite3

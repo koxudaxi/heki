@@ -43,8 +43,11 @@ outside the project and no `__getattr__` or `__getattribute__`, and through
 most 16 steps (`range(ATTEMPTS - 1)`), what a builtin constructor, a comprehension, or a fixed
 loop of `append`s makes of those (`list(range(7))`, `[n.upper() for n in ("a", "b")]`), slices
 with a constant bound (`for case in cases[:3]`), a `range` stop that `min()` caps with a
-constant (`range(min(n, 5))`, but a slice needs a stop that cannot be negative, as a negative
-one counts from the end, so `rows[:min(n, 5)]` is data-sized), iterables a length test on every
+constant (`range(min(n, 5))`), a slice stop that `min()` caps with a constant when every
+other operand is 0 or more where the `min()` runs: a `len()`, a `max()` with a constant of 0 or
+more, or a value a test on every path finds positive (`if n <= 0: return` before
+`rows[:min(n, 5)]`; without one, a negative `n` counts from the end and the loop is
+data-sized), iterables a length test on every
 path to the loop caps (`if len(cases) > 3: raise ...`) or an equality with a fixed display or
 constant on every path fixes (`if tuple(ops) != NAMES: raise ...`), a `while` loop over a
 counter the code starts, steps, and limits with constants (`i = 1` ... `while i < 6:` ...
