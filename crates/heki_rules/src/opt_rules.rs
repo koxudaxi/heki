@@ -179,11 +179,9 @@ impl<'c, 'a> ElementHashes<'c, 'a> {
         let mut values: Vec<VarId> = Vec::new();
         let alias = forward_aliases(func, &[root]);
         for bb in &func.blocks {
-            for phi in bb.phis.iter().filter(|p| alias.contains(&p.dst)) {
-                if !phi.incoming.iter().all(|(_, v)| alias.contains(v)) {
-                    return None;
-                }
-            }
+            // A phi of the list that merges in a value from elsewhere: the list may hold anything.
+            let own = |phi: &PhiNode| phi.incoming.iter().all(|(_, v)| alias.contains(v));
+            (bb.phis.iter().filter(|p| alias.contains(&p.dst)).all(own)).then_some(())?;
             for inst in &bb.insts {
                 match &inst.kind {
                     // The proof asks only of lists and tuples, and a tuple display is small.
