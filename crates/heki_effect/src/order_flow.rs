@@ -163,13 +163,19 @@ pub struct SetOrderFacts {
     /// The parameters whose order may reach an output, with the calls from the function down
     /// to the output call, which is the last hop (propagated).
     pub writes_params: BTreeMap<u8, SharedChain>,
-    /// The attributes whose order the function may return (propagated).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub returns_attrs: BTreeSet<AttrRef>,
-    /// The parameters whose order the function stores in an attribute of an object itself
-    /// (propagated: the order of an argument a caller hands it).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub stores_params: BTreeMap<u8, BTreeSet<AttrRef>>,
+    /// The attributes whose order the function may return, sorted (propagated). What its own
+    /// flows decide (an attribute read it returns) is set with the local facts already
+    /// ([`attr_facts`]), so propagation adding nothing leaves the summary equal to the local
+    /// one, which the index then keeps once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returns_attrs: Vec<AttrRef>,
+    /// The parameters whose order the function stores in an attribute of an object itself,
+    /// each with the attribute, sorted (propagated: the order of an argument a caller hands
+    /// it). A parameter stored as it is handed is set with the local facts already, as for
+    /// [`Self::returns_attrs`]. A list, not a map of sets: most functions storing one store a
+    /// parameter or two (a constructor), and a map's nodes would take ten times the memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stores_params: Vec<(u8, AttrRef)>,
 }
 
 /// An attribute of the instances of a project class, which keeps the order of what is stored
@@ -433,8 +439,13 @@ pub(crate) fn local_facts(
             ends: reached.iter().map(|i| ends_of[*i].clone()).collect(),
         });
     }
+    // What the flows carry without the callees: a parameter's order, an attribute's.
+    let own: Vec<Carried> = (flows.iter()).map(|f| Carried::own(&f.source)).collect();
+    let (returns_attrs, stores_params) = attr_facts(&flows, &own);
     let facts = SetOrderFacts {
         flows,
+        returns_attrs,
+        stores_params,
         ..SetOrderFacts::default()
     };
     (!facts.is_empty() && !budget.spent()).then(|| Box::new(facts))
@@ -549,7 +560,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     let root = self.shape.copy_root(*recv);
                     sorts.roots.insert(root);
                     if let Some((obj, attr)) = self.attribute_read(root) {
-                        sorts.attrs.insert((self.shape.copy_root(obj), attr.to_owned()));
+                        sorts
+                            .attrs
+                            .insert((self.shape.copy_root(obj), attr.to_owned()));
                     }
                 }
             }
@@ -1598,6 +1611,48 @@ pub struct Carried {
     pub attrs: BTreeSet<AttrRef>,
 }
 
+impl Carried {
+    /// What a parameter's or an attribute read's flow carries, which no callee changes; nothing
+    /// for the other sources.
+    fn own(source: &OrderSource) -> Self {
+        match source {
+            OrderSource::Param(i) => Carried {
+                params: 1u64 << i,
+                ..Carried::default()
+            },
+            OrderSource::Attr { attrs, .. } => Carried {
+                attrs: attrs.iter().cloned().collect(),
+                ..Carried::default()
+            },
+            OrderSource::Take(_) | OrderSource::Result { .. } => Carried::default(),
+        }
+    }
+}
+
+/// The attributes whose order the function returns and the parameters it stores in an
+/// attribute itself ([`SetOrderFacts::returns_attrs`], [`SetOrderFacts::stores_params`]), from
+/// what each of its `flows` carries. Only a store of the function's own counts: a parameter
+/// stored further down a chain of calls (a constructor handing it on) is kept by objects the
+/// caller never sees.
+fn attr_facts(flows: &[OrderFlow], carried: &[Carried]) -> (Vec<AttrRef>, Vec<(u8, AttrRef)>) {
+    let mut returns = BTreeSet::new();
+    let mut stores = BTreeSet::new();
+    for (flow, carries) in flows.iter().zip(carried) {
+        for end in &flow.ends {
+            match end {
+                OrderEnd::Return => returns.extend(carries.attrs.iter().cloned()),
+                OrderEnd::Stored { attrs, .. } => {
+                    for i in (0..64u8).filter(|i| carries.params & (1u64 << i) != 0) {
+                        stores.extend(attrs.iter().map(|a| (i, a.clone())));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (returns.into_iter().collect(), stores.into_iter().collect())
+}
+
 impl Join for Carried {
     /// Join `other` in: whether this grew.
     fn join(&mut self, other: &Self) -> bool {
@@ -1643,14 +1698,7 @@ impl<'i> Resolver<'i> {
                     })),
                     ..Carried::default()
                 },
-                OrderSource::Param(i) => Carried {
-                    params: 1u64 << i,
-                    ..Carried::default()
-                },
-                OrderSource::Attr { attrs, .. } => Carried {
-                    attrs: attrs.iter().cloned().collect(),
-                    ..Carried::default()
-                },
+                OrderSource::Param(_) | OrderSource::Attr { .. } => Carried::own(&flow.source),
                 OrderSource::Result {
                     span,
                     callees,
@@ -1680,7 +1728,9 @@ impl<'i> Resolver<'i> {
                         .iter()
                         .filter_map(|callee| Some((callee, self.facts(callee)?)))
                         .flat_map(|(callee, cf)| {
-                            cf.returns_attrs.iter().flat_map(|a| on_receiver(a, callee, recv))
+                            cf.returns_attrs
+                                .iter()
+                                .flat_map(|a| on_receiver(a, callee, recv))
                         })
                         .collect(),
                 },
@@ -1763,11 +1813,10 @@ impl<'i> Resolver<'i> {
                 param,
                 each: false,
                 ..
-            } => (self.facts(callee))
-                .and_then(|cf| cf.stores_params.get(param))
-                .into_iter()
-                .flatten()
-                .cloned()
+            } => (self.facts(callee).into_iter())
+                .flat_map(|cf| &cf.stores_params)
+                .filter(|(stored, _)| stored == param)
+                .map(|(_, attr)| attr.clone())
                 .collect(),
             _ => Vec::new(),
         }
@@ -1827,7 +1876,7 @@ pub(crate) fn propagate<'i>(
     let carried = resolver.carried(function, path, facts);
     let mut returned = Carried::default();
     let mut writes_params: BTreeMap<u8, SharedChain> = BTreeMap::new();
-    let mut stores_params: BTreeMap<u8, BTreeSet<AttrRef>> = BTreeMap::new();
+    let (returns_attrs, stores_params) = attr_facts(&facts.flows, &carried);
     for (flow, carries) in facts.flows.iter().zip(&carried) {
         for end in &flow.ends {
             if *end == OrderEnd::Return {
@@ -1836,16 +1885,6 @@ pub(crate) fn propagate<'i>(
             }
             if carries.params == 0 {
                 continue;
-            }
-            // Only a store of the function's own: a parameter stored further down a chain of
-            // calls (a constructor handing it on) is kept by objects the caller never sees.
-            if let OrderEnd::Stored { attrs, .. } = end {
-                for i in (0..64u8).filter(|i| carries.params & (1u64 << i) != 0) {
-                    stores_params
-                        .entry(i)
-                        .or_default()
-                        .extend(attrs.iter().cloned());
-                }
             }
             let Some(chain) = resolver.output_chain(function, path, end) else {
                 continue;
@@ -1864,6 +1903,6 @@ pub(crate) fn propagate<'i>(
     facts.returns = returned.origin;
     facts.returns_params = returned.params;
     facts.writes_params = writes_params;
-    facts.returns_attrs = returned.attrs;
+    facts.returns_attrs = returns_attrs;
     facts.stores_params = stores_params;
 }
