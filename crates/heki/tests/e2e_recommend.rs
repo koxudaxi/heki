@@ -3167,7 +3167,7 @@ fn the_text_report_is_colored_as_heki_check_colors() {
         format!("\n\n{BOLD}Rules to turn on{RESET}\n"),
         format!("\n  {RULE_CODE}EFF101{RESET}        1      0  bug"),
         format!("\n  see the 3 report(s): {COMMAND}{check}{RESET}\n"),
-        format!("; {COMMAND}heki recommend --all{RESET} names the 26 heuristic one(s)\n"),
+        format!("; {COMMAND}heki recommend --all{RESET} names the 27 heuristic one(s)\n"),
         format!("\n\n{BOLD}Notes{RESET}\n"),
         format!("\n\n{BOLD}pyproject.toml: keys to add or change{RESET}\n"),
     ] {
