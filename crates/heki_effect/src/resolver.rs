@@ -6479,7 +6479,9 @@ impl ProjectDecls {
             let fqn = format!("{}.{table}", m.module_name);
             !self.table_changed_elsewhere(m, &fqn, Asker::Production)
         };
-        let listings = (listing.listings.iter()).filter(|l| fixed(&l.table)).collect();
+        let listings = (listing.listings.iter())
+            .filter(|l| fixed(&l.table))
+            .collect();
         let all = listing.all.filter(|_| fixed("__all__"));
         Some(LazyModule {
             listing,
