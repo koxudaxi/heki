@@ -4067,7 +4067,9 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     /// The module the `index` of `sys.modules`, the value of `obj`, names when it is a
-    /// constant: the import protocol keeps each module loaded under its name there.
+    /// constant, or the module's own `__name__` it binds no global for (`sys.modules[__name__]`,
+    /// [`TypeCtx::own_name`]): the import protocol keeps each module loaded under its name
+    /// there.
     fn loaded_entry(&self, obj: Option<&Ty>, index: VarId) -> Option<Ty> {
         let Some(Ty::Ref(holder)) = obj else {
             return None;
@@ -4075,7 +4077,10 @@ impl<'e, 'a> Engine<'e, 'a> {
         if holder != "sys.modules" {
             return None;
         }
-        let name = (self.cx).str_constant_in(self.shape, index, &FxHashMap::default())?;
+        let name = match (self.cx).own_name(self.shape.inst(index)) {
+            Some(own) => own.to_owned(),
+            None => (self.cx).str_constant_in(self.shape, index, &FxHashMap::default())?,
+        };
         let project = &self.cx.project;
         project.names_module(&name).then(|| self.cx.named(&name))
     }
@@ -4596,7 +4601,10 @@ impl<'e, 'a> Engine<'e, 'a> {
     fn container_method(&self, o: &Obj, method: &str, call: Passed<'_>) -> Option<Elem> {
         let view = |class: &str, item: Elem| Elem::Of(Ty::container(class, Args::items(item)));
         // A `None` default adds nothing.
-        let or_default = |v: &Elem| v.join(&self.passed_default(call, 1));
+        let or_default = |v: &Elem| match (v, self.passed_default(call, 1)) {
+            (Elem::Of(a), Elem::Of(b)) => Elem::of(self.cx.join(a, &b)),
+            (v, default) => v.join(&default),
+        };
         Some(match (&o.args, method) {
             (Args::Map(k, v), "items") => {
                 view("typing.ItemsView", pair((**k).clone(), (**v).clone()))
