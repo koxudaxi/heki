@@ -6480,10 +6480,10 @@ pub(crate) fn slot_stores(
         .unwrap_or(&super::EMPTY_DECLS);
     let unfixed = Unfixed::of(input, project, &fns);
     let declared = |_: &str| None;
+    // The module's lines, indexed at its first store.
+    let lines = std::cell::OnceCell::new();
     let line = |start: u32| {
-        let end = (start as usize).min(input.source.len());
-        let before = input.source.as_bytes()[..end].iter();
-        1 + u32::try_from(before.filter(|b| **b == b'\n').count()).unwrap_or(u32::MAX)
+        (lines.get_or_init(|| heki_ast::LineIndex::from_source(input.source))).line(start)
     };
     let mut out: BTreeMap<(String, String, SlotPart), SlotValue> = BTreeMap::new();
     let mut add = |class: &str, attr: &str, part: SlotPart, value: SlotValue| {
