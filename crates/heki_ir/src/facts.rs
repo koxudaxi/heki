@@ -29,7 +29,9 @@ mod paths;
 pub use origin::{Carries, ItemOrigin, ItemOrigins, ItemSource};
 pub use paths::{Decided, ModuleBindings, Must, PathReader, Paths, Progress};
 
-use crate::walk::{Answer, Budget, Def, FnShape, Recursion, Use, Visit, reach};
+use crate::walk::{
+    Answer, Budget, Def, Facts, FnShape, Recursion, Sparse, Use, Visit, fixpoint, reach,
+};
 use crate::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
     FunctionKind, Inst, InstKind, IrFunction, LenCap, LoopBound, NaturalLoop, Terminator,
@@ -630,6 +632,16 @@ enum SizeQuestion {
     Bound(VarId, u32),
     Display(VarId, Sink),
     Trips(usize),
+}
+
+/// How [`FnIndex::non_negative`] decides an integer: a constant, `len(...)`, `max(...)` or
+/// `min(...)` of the builtin over operands it decides in turn, or a test on the paths to it.
+enum SignShape<'a> {
+    Fixed(i64),
+    Len,
+    Max(&'a [VarId]),
+    Min(&'a [VarId]),
+    Tested,
 }
 
 /// The stop [`FnIndex::int_cap`] caps: a negative `range` stop gives no items, a negative slice
@@ -2043,8 +2055,8 @@ impl<'a> FnIndex<'a> {
             && self.builtin(*callee_var, callee) == Some("min"))
         .then_some(())?;
         let at = self.shape.defining(self.shape.copy_root(v)).map(|(b, _)| b);
-        let counts_from_end = matches!(stop, CappedStop::Slice)
-            && !args.iter().all(|a| self.non_negative(*a, at));
+        let counts_from_end =
+            matches!(stop, CappedStop::Slice) && !args.iter().all(|a| self.non_negative(*a, at));
         (!counts_from_end).then_some(())?;
         args.iter().filter_map(|a| self.fixed_int(*a)).min()
     }
@@ -2054,9 +2066,61 @@ impl<'a> FnIndex<'a> {
     /// with such an operand, `min(...)` of the builtin with only such operands, or a value a
     /// test on every path to `at` finds above -1 ([`Self::tested_non_negative`]: `if n <= 0:
     /// return`, a body under `if n > 0:`).
+    ///
+    /// The operands of nested `max` and `min` calls are decided once each, in one fixpoint over
+    /// the values they reach, on a budget of the function: open past it, which is no.
     fn non_negative(&self, v: VarId, at: Option<BlockId>) -> bool {
+        let budget = Budget::of_function("heki_ir::facts::FnIndex::non_negative", self.f);
+        let operands = |x: VarId| match self.sign_shape(x) {
+            SignShape::Max(args) | SignShape::Min(args) => args,
+            _ => &[],
+        };
+        // The values `v` reaches through the operands of `max` and `min`, `v` first.
+        let mut nodes: Vec<VarId> = Vec::new();
+        let walked = reach(
+            &budget,
+            [v],
+            |x, out: &mut Vec<VarId>| out.extend(operands(x)),
+            |x| {
+                nodes.push(x);
+                Visit::<()>::Expand
+            },
+        );
+        if walked.is_open() {
+            return false;
+        }
+        let index: FxHashMap<VarId, usize> =
+            (nodes.iter().enumerate()).map(|(i, x)| (*x, i)).collect();
+        let mut readers: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+        for (i, x) in nodes.iter().enumerate() {
+            for a in operands(*x) {
+                readers[index[a]].push(i);
+            }
+        }
+        // A node is visited again only when an operand becomes 0 or more, once each.
+        let spec = Sparse {
+            nodes: nodes.len(),
+            readers: &|i, out| out.extend(&readers[i]),
+            max_visits: u32::try_from(nodes.len() + 1).unwrap_or(u32::MAX),
+        };
+        let facts = fixpoint(&budget, spec, |i, facts: &Facts<bool>| {
+            let holds = |a: &VarId| facts.get(index[a]).is_some_and(|known| *known);
+            let decided = match self.sign_shape(nodes[i]) {
+                SignShape::Fixed(n) => n >= 0,
+                SignShape::Len => true,
+                SignShape::Max(args) => args.iter().any(holds),
+                SignShape::Min(args) => args.iter().all(holds),
+                SignShape::Tested => at.is_some_and(|at| self.tested_non_negative(nodes[i], at)),
+            };
+            decided.then_some(true)
+        });
+        (facts.map(|f| f.get(0).is_some_and(|known| *known))).open_means(false)
+    }
+
+    /// The shape [`Self::non_negative`] decides `v` by.
+    fn sign_shape(&self, v: VarId) -> SignShape<'a> {
         if let Some(n) = self.fixed_int(v) {
-            return n >= 0;
+            return SignShape::Fixed(n);
         }
         if let Some(InstKind::Call {
             dst,
@@ -2071,17 +2135,13 @@ impl<'a> FnIndex<'a> {
         {
             match self.builtin(*callee_var, callee) {
                 // CPython's `len` refuses a negative `__len__`.
-                Some("len") if args.len() == 1 => return true,
-                Some("max") if args.len() >= 2 => {
-                    return args.iter().any(|a| self.non_negative(*a, at));
-                }
-                Some("min") if args.len() >= 2 => {
-                    return args.iter().all(|a| self.non_negative(*a, at));
-                }
+                Some("len") if args.len() == 1 => return SignShape::Len,
+                Some("max") if args.len() >= 2 => return SignShape::Max(args),
+                Some("min") if args.len() >= 2 => return SignShape::Min(args),
                 _ => {}
             }
         }
-        at.is_some_and(|at| self.tested_non_negative(v, at))
+        SignShape::Tested
     }
 
     /// Whether every path to the block `at` passes the edge into a block whose one predecessor
@@ -2112,35 +2172,52 @@ impl<'a> FnIndex<'a> {
     /// (`v > N` for `N` of -1 or more, `v >= N` for `N` of 0 or more, either side, negated when
     /// the test fails), also through `not` and a name the test is bound to.
     fn implies_non_negative(&self, cond: VarId, holds: bool, v: VarId) -> bool {
-        use CompareOpKind::{Gt, GtE, Lt, LtE};
-        match self.shape.inst(cond).map(|i| &i.kind) {
-            Some(InstKind::Copy { src, .. }) => self.implies_non_negative(*src, holds, v),
+        let budget = Budget::of_function("heki_ir::facts::FnIndex::implies_non_negative", self.f);
+        // The test a name or a `not` stands for, with the outcome it has there.
+        let stands_for = |(test, holds): (VarId, bool)| match self.shape.inst(test).map(|i| &i.kind)
+        {
+            Some(InstKind::Copy { src, .. }) => Some((*src, holds)),
             Some(InstKind::UnaryOp {
                 op: UnaryOpKind::Not,
                 operand,
                 ..
-            }) => self.implies_non_negative(*operand, !holds, v),
-            Some(InstKind::Compare { op, lhs, rhs, .. }) => {
-                // As `v <op> n`: a constant on the left mirrors the operator.
-                let (op, n) = if self.shape.copy_root(*lhs) == v {
-                    (*op, *rhs)
-                } else if self.shape.copy_root(*rhs) == v {
-                    (mirrored(*op), *lhs)
-                } else {
-                    return false;
-                };
-                // `v > n` leaves `v >= n + 1`, `v >= n` leaves `v >= n`.
-                let past = match (op, holds) {
-                    (Gt, true) | (LtE, false) => 1,
-                    (GtE, true) | (Lt, false) => 0,
-                    _ => return false,
-                };
-                self.fixed_int(n)
-                    .and_then(|n| n.checked_add(past))
-                    .is_some_and(|least| least >= 0)
-            }
-            _ => false,
-        }
+            }) => Some((*operand, !holds)),
+            _ => None,
+        };
+        let next = |test, out: &mut Vec<(VarId, bool)>| out.extend(stands_for(test));
+        let visit = |(test, holds): (VarId, bool)| match stands_for((test, holds)) {
+            Some(_) => Visit::Expand,
+            None => Visit::Stop(self.compared_non_negative(test, holds, v)),
+        };
+        (reach(&budget, [(cond, holds)], next, visit))
+            .map(|found| found.unwrap_or(false))
+            .open_means(false)
+    }
+
+    /// [`Self::implies_non_negative`] of a test `cond` that is a comparison.
+    fn compared_non_negative(&self, cond: VarId, holds: bool, v: VarId) -> bool {
+        use CompareOpKind::{Gt, GtE, Lt, LtE};
+        let Some(InstKind::Compare { op, lhs, rhs, .. }) = self.shape.inst(cond).map(|i| &i.kind)
+        else {
+            return false;
+        };
+        // As `v <op> n`: a constant on the left mirrors the operator.
+        let (op, n) = if self.shape.copy_root(*lhs) == v {
+            (*op, *rhs)
+        } else if self.shape.copy_root(*rhs) == v {
+            (mirrored(*op), *lhs)
+        } else {
+            return false;
+        };
+        // `v > n` leaves `v >= n + 1`, `v >= n` leaves `v >= n`.
+        let past = match (op, holds) {
+            (Gt, true) | (LtE, false) => 1,
+            (GtE, true) | (Lt, false) => 0,
+            _ => return false,
+        };
+        self.fixed_int(n)
+            .and_then(|n| n.checked_add(past))
+            .is_some_and(|least| least >= 0)
     }
 
     /// The most items `range(args)` yields, and whether the code fixes that count: every
