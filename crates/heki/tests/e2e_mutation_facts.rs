@@ -2188,8 +2188,14 @@ def test_hook() -> None:
     assert_eq!(stderr.matches("note: MUT101").count(), 2, "{stderr}");
     let (code, stdout, stderr) = p.heki(&["assumptions", "."]);
     assert_eq!(code, 0, "{stdout}{stderr}");
-    let line = "hooks.py:5:5 [hook] attribute hook: `__setattr__` bound on `models.Both`, `models.Prod` after its body, and on `models.Sub`, `models.Tested`, for the code of test modules: MUT101 and MUT111 report no write on instances of these classes and their subclasses";
-    assert!(stdout.contains(line), "{line}\n{stdout}");
+    let rows: Vec<String> = (stdout.lines())
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    let line = "hooks.py:5:5 attribute hook: `__setattr__` bound on `models.Both`, `models.Prod` after its body, and on `models.Sub`, `models.Tested`, for the code of test modules: MUT101 and MUT111 report no write on instances of these classes and their subclasses";
+    assert!(
+        (rows.iter()).any(|r| r.starts_with(line) && r.ends_with(" in hook")),
+        "{line}\n{stdout}"
+    );
     assert!(stderr.contains("1 attribute hook(s)"), "{stderr}");
 }
 
