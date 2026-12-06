@@ -95,6 +95,9 @@ pub struct SlotClasses {
     pub classes: Option<Vec<StoredClass>>,
 }
 
+/// The sites of the stores of each class into one part of a slot, by class (`None`: open).
+type JoinedPart = Option<BTreeMap<String, Vec<(String, u32)>>>;
+
 /// The file's entries, joined by slot, past [`MAX_SLOT_KEYS`] literal keys of one slot kept as
 /// [`SlotPart::Values`] only (which every keyed store also joins).
 pub(crate) fn bounded(entries: BTreeMap<(String, String, SlotPart), SlotValue>) -> Vec<SlotStore> {
@@ -127,8 +130,7 @@ pub(crate) fn of_class<'f>(
     class: &str,
 ) -> Vec<SlotClasses> {
     let family: BTreeSet<String> = decls.instance_family(class).into_iter().collect();
-    let mut joined: BTreeMap<(String, SlotPart), Option<BTreeMap<String, Vec<(String, u32)>>>> =
-        BTreeMap::new();
+    let mut joined: BTreeMap<(String, SlotPart), JoinedPart> = BTreeMap::new();
     for (path, stores) in files {
         let path = path.to_string_lossy();
         for s in stores.iter().filter(|s| family.contains(&s.class)) {
