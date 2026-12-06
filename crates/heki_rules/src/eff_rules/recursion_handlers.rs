@@ -77,7 +77,7 @@ const TRACEBACK_PRINTS: &[&str] = &["traceback.print_exc", "traceback.print_exce
 
 /// Whether an `except` clause takes the exception a rule asks about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Takes {
+pub(crate) enum Takes {
     Yes,
     No,
     /// Its classes are not all known (a name bound to a tuple, a name from outside the project
@@ -89,7 +89,7 @@ pub(super) enum Takes {
 /// (with the `CatchException`), its classes (none for a bare `except`), the
 /// variable it binds the exception to, and its span.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Clause<'f> {
+pub(crate) struct Clause<'f> {
     pub(super) test: BlockId,
     body: BlockId,
     pub(super) types: Option<&'f CaughtTypes>,
@@ -345,7 +345,7 @@ impl<'f> Handlers<'f> {
 /// The clauses a dispatch block tests in turn, and the block that raises the exception again
 /// when none takes it (for `except*` clauses, the one raising the group again).
 /// `None` when the chain ends otherwise.
-pub(super) fn clause_chain<'f>(
+pub(crate) fn clause_chain<'f>(
     shape: &FnShape<'f>,
     dispatch: BlockId,
 ) -> (Vec<Clause<'f>>, Option<BlockId>) {
@@ -379,7 +379,7 @@ pub(super) fn clause_chain<'f>(
 /// otherwise the classes the clause names (a tuple display of them included) are asked one by one
 /// through `of_class`, given a class's value and the fqn it names ([`class_named`]). `Yes` for
 /// one class decides the clause; `Unknown` for one makes it unknown unless another takes it.
-pub(super) fn clause_takes(
+pub(crate) fn clause_takes(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
     decls: &ProjectDecls,
@@ -432,11 +432,60 @@ fn class_takes(decls: &ProjectDecls, fqn: &str) -> Takes {
     }
 }
 
+/// The classes the earlier `except` clauses of the same `try` name, by the variable each clause
+/// binds its exception to (`except E as e`), each by its fqn ([`class_named`]): Python takes the
+/// first clause that matches, so the exception a later clause binds is an instance of none of
+/// them. A class of no known fqn is left out (it rules out nothing heki can name).
+///
+/// The classes of one `try` are kept once, in clause order, and a clause's are the ones before
+/// it, so the classes of a `try` with many clauses take room in proportion to them.
+pub(crate) struct EarlierClauses {
+    names: Vec<String>,
+    /// Per variable, the range of `names` the clauses before its own name.
+    before: FxHashMap<VarId, std::ops::Range<usize>>,
+}
+
+impl EarlierClauses {
+    pub(crate) fn of(shape: &FnShape<'_>, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Self {
+        let f = shape.f;
+        let mut out = Self {
+            names: Vec::new(),
+            before: FxHashMap::default(),
+        };
+        let dispatches: FxHashSet<BlockId> = (f.blocks.iter())
+            .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
+            .collect();
+        for d in dispatches {
+            let (clauses, _) = clause_chain(shape, d);
+            let start = out.names.len();
+            for clause in &clauses {
+                if let Some(caught) = clause.caught {
+                    out.before.insert(caught, start..out.names.len());
+                }
+                let names = std::cell::RefCell::new(&mut out.names);
+                clause_takes(shape, tcx, decls, clause, |_, fqn| {
+                    names.borrow_mut().extend(fqn.map(str::to_owned));
+                    Takes::No
+                });
+            }
+        }
+        out
+    }
+
+    /// The classes the clauses before the one binding `caught` name: none for a variable no
+    /// clause binds.
+    pub(crate) fn before(&self, caught: VarId) -> &[String] {
+        self.before
+            .get(&caught)
+            .map_or(&[], |r| &self.names[r.clone()])
+    }
+}
+
 /// The fqn of the object the value `v` of a clause's class expression (computed in block
 /// `test`) names, through re-exports and module aliases: a module-level name, or an attribute of
 /// one naming a module (`builtins.RuntimeError`, `errors.Base` for `Base = Exception`); `None`
 /// for anything else (a local variable, a call).
-pub(super) fn class_named(
+pub(crate) fn class_named(
     shape: &FnShape<'_>,
     tcx: &TypeCtx<'_>,
     decls: &ProjectDecls,

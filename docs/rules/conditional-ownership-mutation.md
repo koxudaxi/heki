@@ -69,6 +69,13 @@ only when the receiver of the caller can be that subclass. An override in a sibl
 - a store of such a value in `self.<attr>` when a method of the class, of a subclass, or of a
   base class changes that attribute in place (`self.items.append(x)`, through an alias, or
   through a helper), at the store.
+- `raise X from Y`, which sets `X.__cause__` and `X.__suppress_context__`, when X is a new
+  exception on one path and the exception an `except ... as e` clause caught on another: the
+  raiser and every handler outside hold that exception, and on that path the raise replaces its
+  cause and hides its context. The usual shape is a helper that returns its argument when it is
+  already the library's error and wraps any other (`raise as_sdk_error(error) from None`). A way
+  of the helper that needs `isinstance(error, C)` does not count when an earlier clause of the
+  same `try` names `C` or a base of it (`except SDKError: raise` first).
 
 It does not report:
 
@@ -105,6 +112,10 @@ It does not report:
   copy of `x` shares those too (an item or attribute of a shallow copy of `x`, `dict(x)["k"]`,
   is the item of `x` it holds, borrowed).
 - `self` in its own methods, and paths a branch on a constant never takes (`while True:`).
+- `raise e from None` of the caught exception itself on every path: hiding the inner exception
+  is what it is written for. Nor a raise after an `is` test found the value is not the caught
+  exception (`if (failure := wrap(error)) is error: raise`, then `raise failure from None`), nor
+  `raise failure from failure.__cause__`, which keeps the cause.
 
 ## What a report states
 
@@ -118,6 +129,8 @@ Its premises:
 - **Borrowed on another**: the value comes from such state on another path. Established.
 - **Changed in place**: directly, through a helper, or in a closure, after the paths meet. Open
   through a helper: a change on one of its paths is enough.
+- **The cause matters** (`raise ... from`): the caught exception had a cause or a context worth
+  keeping. Open: heki does not know which exceptions a call raises, nor with what cause.
 
 ## Why is this bad?
 The function treats the value as its own on one path and changes a shared object on the other.
@@ -142,6 +155,10 @@ def collect(name: str, scopes: list[str] | None = None) -> list[str]:
 ```
 
 ## Known limitations
+- A function that only returns a caught exception (`except E as e: return e`) is not followed as
+  such into its callers, and a value written with a cause on purpose (`failure.__cause__ =
+  primary`, then returned) that is borrowed on every path is not reported when raised `from
+  None`.
 - The paths are not told apart by the tests on them: a value that an `if v is SENTINEL: return`
   excludes still counts, and so does a callee that returns its argument only when it is not a
   container, when the argument's class is not known (no annotation, `Any`, or one allowing

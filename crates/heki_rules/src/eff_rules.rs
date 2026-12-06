@@ -1095,7 +1095,7 @@ mod held_across_io;
 mod lock_retaken;
 mod never_iterated;
 mod path_boundaries;
-mod recursion_handlers;
+pub(crate) mod recursion_handlers;
 mod set_order_output;
 mod unawaited_callables;
 mod unlocked_writes;

@@ -2571,6 +2571,173 @@ fn mut112_reads_the_callers_annotation_and_its_own_changes_of_the_parameter() {
     );
 }
 
+/// `raise X from Y` where X is a new exception on one path and the caught one on another
+/// (`wrap` in another module returns its argument for an `SDKError`).
+const WRAP: &str = r#"class SDKError(Exception):
+    pass
+
+
+class Retry(SDKError):
+    pass
+
+
+def as_sdk_error(error: Exception) -> SDKError:
+    if isinstance(error, SDKError):
+        return error
+    failure = SDKError("callback failed")
+    failure.__cause__ = error
+    return failure
+
+
+def convert(error: Exception) -> SDKError:
+    return SDKError(f"failed: {error}")
+
+
+def kept_primary(primary: BaseException, failure: BaseException) -> BaseException:
+    if isinstance(primary, Exception) and not isinstance(failure, Exception):
+        if failure.__cause__ is None:
+            failure.__cause__ = primary
+        return failure
+    return primary
+"#;
+
+const CAUSES: &str = r#"from pkg.wrap import Retry, SDKError, as_sdk_error, convert, kept_primary
+
+
+class Call:
+    def classify(self, error: BaseException) -> BaseException:
+        if isinstance(error, OSError):
+            return SDKError("transport")
+        return error
+
+    def run(self, step):
+        try:
+            return step()
+        except Exception as error:
+            raise self.classify(error) from None
+
+
+def callback_reported(callback):
+    try:
+        return callback()
+    except Exception as error:
+        raise as_sdk_error(error) from None
+
+
+def callback_other_cause(callback):
+    try:
+        return callback()
+    except Exception as error:
+        wrapped = as_sdk_error(error)
+        raise wrapped from RuntimeError("callback")
+
+
+def callback_direct(callback):
+    try:
+        return callback()
+    except SDKError as error:
+        raise error from None
+
+
+def cleanup_reported(primary: Exception, close):
+    try:
+        close()
+    except BaseException as failure:
+        replaced = kept_primary(primary, failure)
+        raise replaced from None
+
+
+def callback_kept(callback):
+    try:
+        return callback()
+    except Exception as error:
+        if (failure := as_sdk_error(error)) is error:
+            raise
+        raise failure from None
+
+
+def callback_kept_cause(callback):
+    try:
+        return callback()
+    except Exception as error:
+        failure = as_sdk_error(error)
+        raise failure from failure.__cause__
+
+
+def callback_split(callback):
+    try:
+        return callback()
+    except SDKError:
+        raise
+    except Exception as error:
+        raise as_sdk_error(error) from None
+
+
+def callback_split_subclass(callback):
+    try:
+        return callback()
+    except (KeyError, Retry):
+        raise
+    except Exception as error:
+        raise as_sdk_error(error) from None
+
+
+def callback_new(callback):
+    try:
+        return callback()
+    except Exception as error:
+        raise convert(error) from None
+
+
+def callback_plain():
+    try:
+        int("x")
+    except ValueError:
+        raise SDKError("bad number") from None
+
+
+def callback_kept_either_side(callback):
+    try:
+        return callback()
+    except Exception as error:
+        failure = as_sdk_error(error)
+        if error is failure:
+            raise
+        if callback is not None:
+            raise failure from None
+        raise ValueError("no callback")
+"#;
+
+#[test]
+fn mut112_a_raise_from_replacing_the_cause_of_a_caught_exception() {
+    let p = Project::new("mut112_raise_from_caught");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/wrap.py", WRAP)
+        .write("pkg/causes.py", CAUSES);
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    let path = "pkg/causes.py";
+    // `Retry` subclasses `SDKError`: an earlier `except Retry` leaves `SDKError`s through.
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(path, 14, "Call.run", "self.classify(error)"),
+            d(path, 21, "callback_reported", "as_sdk_error(error)"),
+            d(path, 29, "callback_other_cause", "wrapped"),
+            d(path, 79, "callback_split_subclass", "as_sdk_error(error)"),
+        ]
+    );
+    let run = at(&diags, path, 14);
+    assert_eq!(
+        message(run),
+        "`Call.run` raises `self.classify(error)` from `None`, which is a new object on one path and the caught exception `error` on another: there the raise replaces the cause of `error` and hides its context"
+    );
+    assert!(run["help"].as_str().unwrap().contains("bare `raise`"));
+    assert!(message(at(&diags, path, 29)).contains("from `RuntimeError(\"callback\")`"));
+    // Not selected: no report.
+    let (_, stdout, _) = p.check(&["--output-format", "json"]);
+    assert!(!stdout.contains("MUT112"), "{stdout}");
+}
+
 /// A nullable type alias (`MaybeDict = dict[str, Any] | None`) and `Optional` imported under
 /// another name allow `None` as `Optional[...]` does: `rewrite` may return the argument itself.
 #[test]
