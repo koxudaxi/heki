@@ -3712,6 +3712,36 @@ fn steps_default_globals() -> Vec<Step> {
     ]
 }
 
+const OUTPUT_QUIET: &str = "import logging\n\n\ndef note():\n    pass\n";
+const OUTPUT_LOGS: &str = "import logging\n\n\ndef note():\n    logging.warning(\"x\")\n";
+const OUTPUT_USER: &str = "from pkg.output_helper import note\n\n\ndef run():\n    note()\n";
+
+/// A helper of another module comes to log a record, a write to the output
+/// (`ExecEffectKind::Output`, from an excluded catalog row): no rule reports it, but `heki
+/// inspect` shows it in the caller's effects, so the helper's edit is no Early Cutoff for the
+/// caller's file; nor is its undoing.
+fn steps_output_writes() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a helper of another module writes nothing",
+            vec![
+                Action::Create("pkg/output_helper.py", OUTPUT_QUIET.to_owned()),
+                Action::Create("pkg/output_user.py", OUTPUT_USER.to_owned()),
+            ],
+        ),
+        Step::new(
+            "the helper comes to log a warning",
+            vec![save("pkg/output_helper.py", OUTPUT_LOGS)],
+        )
+        .propagates(),
+        Step::new(
+            "the helper stops logging",
+            vec![save("pkg/output_helper.py", OUTPUT_QUIET)],
+        )
+        .propagates(),
+    ]
+}
+
 const MEMBER_SLOW: &str = "import time\n\n\ndef name():\n    time.sleep(1)\n";
 const MEMBER_QUIET: &str = "def name():\n    pass\n";
 const MEMBER_HELPERS: &str = "def apply(c):\n    c.name()\n";
@@ -13874,6 +13904,7 @@ sessions!(editing, Session::start, {
     handed_members: steps_handed_members,
     handed_items: steps_handed_items,
     default_globals: steps_default_globals,
+    output_writes: steps_output_writes,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     inline_suppressions: steps_inline_suppressions,
