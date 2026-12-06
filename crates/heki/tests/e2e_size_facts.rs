@@ -2321,6 +2321,20 @@ def run_calls(a: CallsPostInit, b: SuperInit, c: ValidatedHeld, conn: sqlite3.Co
         conn.execute("SELECT ?", (n,))
     for t in c.tags:
         conn.execute("SELECT ?", (t,))
+
+
+class FrozenBase(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+class FrozenChild(FrozenBase):
+    tags: tuple[str, ...] = Field(max_length=2)
+
+
+def run_family(a: FrozenBase, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
 "#;
 
 #[test]
@@ -2340,7 +2354,8 @@ fn a_construction_check_counts_only_where_construction_runs_it() {
     // both (lines 177, 179), and a plain class whose MRO heki resolves does neither (line 181).
     // An `__init__` that names `__post_init__` may call it (line 186), and one that calls
     // `super().__init__` may run the generated one, but is not proven to (line 188). A pydantic
-    // dataclass's tuple no code stores keeps its checked length (line 190, no report).
+    // dataclass's tuple no code stores keeps its checked length (line 190, no report), and so
+    // does a frozen model whose subclass holds its own cap (line 204: the looser, no report).
     let p = Project::new("sizes_construction_checks");
     p.write("checks.py", CONSTRUCTION_CHECKS);
     let h = |line: u32| (format!("checks.py:{line}"), "EFF103 [heuristic]".to_owned());
