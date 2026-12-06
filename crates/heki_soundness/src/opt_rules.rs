@@ -109,6 +109,9 @@ pub struct OptCandidate {
     /// The most times that loop runs, when the code fixes or caps it (`FnIndex::fixed_trips`).
     pub fixed_trips: Option<u32>,
     pub edits: Vec<TextEdit>,
+    /// The list a `set` would be built from, when the proof cannot tell whether its elements
+    /// hash (`ZeroTripExceptionSafe` not established): the Advisory lane may know their types.
+    pub unhashed_elements: Option<(FunctionId, VarId)>,
 }
 
 impl OptCandidate {
@@ -1016,6 +1019,7 @@ impl<'a, 'c> Rules<'a, 'c> {
                 Answer::Open => None,
             }),
             edits,
+            unhashed_elements: None,
         }
     }
 
@@ -2315,7 +2319,7 @@ impl<'a, 'c> Rules<'a, 'c> {
         {
             edits = e;
         }
-        Some(self.candidate(
+        let mut c = self.candidate(
             OptRule::Opt110,
             Some(lp),
             cmp.span,
@@ -2326,7 +2330,13 @@ impl<'a, 'c> Rules<'a, 'c> {
             not_profitable,
             self.exact_evidence(&st, lst, &[List, Tuple]),
             edits,
-        ))
+        );
+        c.unhashed_elements = self
+            .cx()
+            .elems_of(&st, lst)
+            .is_none()
+            .then_some((f.id, lst));
+        Some(c)
     }
 
     // ------------------------------------------------------------------------ OPT130
@@ -2635,7 +2645,7 @@ impl<'a, 'c> Rules<'a, 'c> {
             });
             edits = e;
         }
-        Some(self.candidate(
+        let mut c = self.candidate(
             OptRule::Opt111,
             Some(lp),
             cmp.span,
@@ -2646,7 +2656,13 @@ impl<'a, 'c> Rules<'a, 'c> {
             loop_bound_note(lp),
             self.exact_evidence(&st, seen, &[List]),
             edits,
-        ))
+        );
+        c.unhashed_elements = self
+            .cx()
+            .elems_of(&st, seen)
+            .is_none()
+            .then_some((f.id, seen));
+        Some(c)
     }
 
     // ----------------------------------------------------------------- OPT120 / OPT121
