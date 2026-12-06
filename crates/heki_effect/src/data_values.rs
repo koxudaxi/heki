@@ -102,6 +102,29 @@ pub struct DataValueFacts {
 }
 
 impl DataValueFacts {
+    /// The facts with every span zeroed, for the Early Cutoff comparison: an edit that only
+    /// moves code changes no fact ([`crate::EffectSummary::without_locations`]).
+    pub(crate) fn without_locations(&self) -> Self {
+        let zero = Span { start: 0, end: 0 };
+        let mut out = self.clone();
+        for flow in &mut out.flows {
+            match &mut flow.source {
+                DataSource::Load { span, .. }
+                | DataSource::Typed { span, .. }
+                | DataSource::Result { span, .. } => *span = zero,
+                DataSource::Param(_) => {}
+            }
+            for end in &mut flow.ends {
+                match end {
+                    DataEnd::Return => {}
+                    DataEnd::Site(site) => site.span = zero,
+                    DataEnd::Arg { site, .. } => *site = zero,
+                }
+            }
+        }
+        out
+    }
+
     fn is_empty(&self) -> bool {
         self.flows.is_empty()
             && !self.returns

@@ -3587,3 +3587,468 @@ fn the_text_form_is_colored_as_heki_check_colors() {
     let (_, out, _) = p.heki(&["inspect", "--imports", "pkg.users", "--color", "always"]);
     assert!(out.starts_with("\x1b[1mpkg.users\x1b[0m \x1b[2m(pkg/users.py, open code)\x1b[0m\n  \x1b[1mimports:\x1b[0m\n"), "{out}");
 }
+
+const RAISE_ERRORS: &str = "from external_lib import Base\n\n\nclass AppError(Exception):\n    pass\n\n\nclass ConfigError(AppError):\n    pass\n\n\nclass Weird(Base):\n    pass\n";
+
+const RAISE_LOW: &str = r#"import json
+from pathlib import Path
+
+from pkg.errors import AppError, ConfigError, Weird
+
+
+def parse(text: str) -> dict:
+    return json.loads(text)
+
+
+def parse_constant() -> dict:
+    return json.loads("{}")
+
+
+def read(path: Path) -> str:
+    return path.read_text()
+
+
+def check(value: int) -> int:
+    if value < 0:
+        raise ConfigError(f"negative: {value}")
+    if value == 0:
+        raise AppError("zero")
+    if value > 100:
+        raise ValueError
+    return value
+
+
+def unknown(make) -> None:
+    raise make()
+
+
+def weird() -> None:
+    raise Weird("w")
+
+
+async def later() -> None:
+    raise AppError("later")
+
+
+def raise_class(kind: type[AppError], bare: bool) -> None:
+    if bare:
+        raise ConfigError
+    raise kind
+
+
+def narrowed(error: Exception) -> None:
+    if isinstance(error, KeyError):
+        raise error
+    print(error)
+
+
+def caught_here() -> None:
+    try:
+        raise AppError("here")
+    except AppError:
+        pass
+
+
+def branching_cleanup(path, loud: bool) -> str:
+    try:
+        return read(path)
+    finally:
+        if loud:
+            print("loud")
+        else:
+            print("quiet")
+
+
+def raise_after_return(path) -> str:
+    return read(path)
+    raise AppError("never")
+
+
+def retried_cleanup(path) -> str:
+    try:
+        return read(path)
+    except OSError:
+        tries = 0
+        while tries < 2:
+            tries += 1
+        raise
+
+
+def retried_finally(path) -> str:
+    try:
+        return read(path)
+    finally:
+        tries = 0
+        while tries < 2:
+            tries += 1
+
+
+def rethrow() -> None:
+    raise
+"#;
+
+const RAISE_TOP: &str = r#"from pkg import low
+from pkg.errors import AppError
+
+
+def taken(value: int) -> int:
+    try:
+        return low.check(value)
+    except AppError:
+        return 0
+
+
+def handed_on(value: int) -> int:
+    try:
+        return low.check(value)
+    except AppError:
+        print("failed")
+        raise
+
+
+def reraised(value: int) -> int:
+    try:
+        return low.check(value)
+    except AppError as exc:
+        raise exc
+
+
+def converted(text: str) -> dict:
+    try:
+        return low.parse(text)
+    except ValueError as exc:
+        raise AppError(str(exc)) from exc
+
+
+def doubtful(value: int, errors: type[Exception]) -> int:
+    try:
+        return low.check(value)
+    except errors:
+        return 0
+
+
+def everything(value: int) -> int:
+    try:
+        return low.check(value)
+    except (KeyError, BaseException):
+        return 0
+
+
+def bare(value: int) -> int:
+    try:
+        return low.check(value)
+    except:  # noqa: E722
+        return 0
+
+
+def cleanup(path) -> str:
+    try:
+        return low.read(path)
+    finally:
+        print("done")
+
+
+def outer(path) -> str:
+    try:
+        return cleanup(path)
+    except OSError:
+        return ""
+
+
+def weird_caught() -> None:
+    try:
+        low.weird()
+    except AppError:
+        pass
+
+
+def starts() -> None:
+    low.later()
+
+
+def doubtful_first(value: int, errors: type[Exception]) -> int:
+    try:
+        return low.check(value)
+    except errors:
+        raise
+    except AppError:
+        return 0
+
+
+def swapped(value: int) -> int:
+    try:
+        return low.check(value)
+    except AppError:
+        try:
+            raise KeyError("swapped")
+        except KeyError:
+            raise
+
+
+def logged(path) -> str:
+    try:
+        return low.read(path)
+    except OSError:
+        try:
+            print("failed")
+        except ValueError:
+            pass
+        raise
+"#;
+
+/// One way a class is raised: origin, line, callee or message, chain length, maybe taken.
+type RaisedWay = (String, u64, String, usize, bool);
+
+/// The classes of the `raises` object, each with `(origin, line, callee or message, chain
+/// length, maybe taken)` per way.
+fn raised(v: &Value) -> Vec<(String, Vec<RaisedWay>)> {
+    v["raises"]["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let ways = c["ways"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| {
+                    let what = w["callee"].as_str().or(w["message"].as_str()).unwrap();
+                    (
+                        w["origin"].as_str().unwrap().to_owned(),
+                        w["at"]["line"].as_u64().unwrap(),
+                        what.to_owned(),
+                        w["chain"].as_array().unwrap().len(),
+                        w["maybe_taken"].as_bool().unwrap(),
+                    )
+                })
+                .collect();
+            (c["class"].as_str().unwrap().to_owned(), ways)
+        })
+        .collect()
+}
+
+fn class_names(v: &Value) -> Vec<String> {
+    raised(v).into_iter().map(|(c, _)| c).collect()
+}
+
+/// What a function may raise: `raise` statements and catalogued calls, less what the clauses on
+/// the way take by the class's MRO; a clause raising again hands it on, a clause of unknown
+/// class may take it, a `finally` lets it through, an input row needs an argument that is no
+/// constant, and a raise of a value of no known class leaves the fact open.
+#[test]
+fn raises_through_calls_and_except_clauses() {
+    let p = Project::new("inspect_raises");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/errors.py", RAISE_ERRORS)
+        .write("pkg/low.py", RAISE_LOW)
+        .write("pkg/top.py", RAISE_TOP);
+    let check = report(&p, "pkg.low.check");
+    assert_eq!(
+        raised(&check),
+        [
+            (
+                "builtins.ValueError".into(),
+                vec![("raise".into(), 25, "absent".into(), 0, false)]
+            ),
+            (
+                "pkg.errors.AppError".into(),
+                vec![("raise".into(), 23, "constant".into(), 0, false)]
+            ),
+            (
+                "pkg.errors.ConfigError".into(),
+                vec![("raise".into(), 21, "built".into(), 0, false)]
+            ),
+        ]
+    );
+    assert_eq!(check["raises"]["open"], json!(false));
+    let parse = report(&p, "pkg.low.parse");
+    assert_eq!(
+        raised(&parse),
+        [(
+            "json.JSONDecodeError".into(),
+            vec![("call".into(), 8, "json.loads".into(), 1, false)]
+        )]
+    );
+    assert_eq!(
+        parse["raises"]["classes"][0]["ways"][0]["on"],
+        json!("input")
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.parse_constant")),
+        Vec::<String>::new()
+    );
+    let read = report(&p, "pkg.low.read");
+    assert_eq!(
+        class_names(&read),
+        [
+            "builtins.FileNotFoundError",
+            "builtins.IsADirectoryError",
+            "builtins.PermissionError",
+            "builtins.UnicodeDecodeError"
+        ]
+    );
+    assert_eq!(
+        read["raises"]["classes"][0]["ways"][0]["on"],
+        json!("environment")
+    );
+    // A raise a clause around it takes raises nothing; a cleanup that branches before it raises again hands on all.
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.caught_here")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.branching_cleanup")),
+        class_names(&read)
+    );
+    // A raise after a return runs on no path: it adds nothing. A clause or a cleanup that loops
+    // before it raises again hands on what the call raises, as one that runs straight to the
+    // raise does.
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.raise_after_return")),
+        class_names(&read)
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.retried_cleanup")),
+        class_names(&read)
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.retried_finally")),
+        class_names(&read)
+    );
+    let unknown = report(&p, "pkg.low.unknown");
+    assert_eq!(unknown["raises"]["open"], json!(true));
+    // A class raised as it is, by name or as a value of `type[C]`, raises an instance of it.
+    let raise_class = report(&p, "pkg.low.raise_class");
+    assert_eq!(
+        raised(&raise_class),
+        [
+            (
+                "pkg.errors.AppError".into(),
+                vec![("raise".into(), 44, "absent".into(), 0, false)]
+            ),
+            (
+                "pkg.errors.ConfigError".into(),
+                vec![("raise".into(), 43, "absent".into(), 0, false)]
+            ),
+        ]
+    );
+    assert_eq!(raise_class["raises"]["open"], json!(false));
+    // The value raised is read where the statement is, narrowed by the check before it.
+    assert_eq!(
+        raised(&report(&p, "pkg.low.narrowed")),
+        [(
+            "builtins.KeyError".into(),
+            vec![("raise".into(), 49, "built".into(), 0, false)]
+        )]
+    );
+    let taken = report(&p, "pkg.top.taken");
+    assert_eq!(
+        raised(&taken),
+        [(
+            "builtins.ValueError".into(),
+            vec![("raise".into(), 25, "absent".into(), 1, false)]
+        )]
+    );
+    assert_eq!(
+        taken["raises"]["classes"][0]["ways"][0]["chain"][0]["calls"],
+        json!("pkg.low.check")
+    );
+    let all = [
+        "builtins.ValueError",
+        "pkg.errors.AppError",
+        "pkg.errors.ConfigError",
+    ];
+    assert_eq!(class_names(&report(&p, "pkg.top.handed_on")), all);
+    assert_eq!(class_names(&report(&p, "pkg.top.reraised")), all);
+    assert_eq!(
+        raised(&report(&p, "pkg.top.converted")),
+        [(
+            "pkg.errors.AppError".into(),
+            vec![("raise".into(), 31, "built".into(), 0, false)]
+        )]
+    );
+    let doubtful = raised(&report(&p, "pkg.top.doubtful"));
+    assert_eq!(doubtful.len(), 3);
+    assert!(
+        doubtful.iter().all(|(_, ways)| ways.iter().all(|w| w.4)),
+        "{doubtful:?}"
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.top.everything")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.top.bare")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.top.cleanup")),
+        class_names(&read)
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.top.outer")),
+        ["builtins.UnicodeDecodeError"]
+    );
+    assert_eq!(
+        raised(&report(&p, "pkg.top.weird_caught")),
+        [(
+            "pkg.errors.Weird".into(),
+            vec![("raise".into(), 34, "constant".into(), 1, true)]
+        )]
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.top.starts")),
+        Vec::<String>::new()
+    );
+    // A clause heki cannot decide that raises again may hand on what a later clause takes.
+    let doubtful_first = raised(&report(&p, "pkg.top.doubtful_first"));
+    assert_eq!(
+        doubtful_first
+            .iter()
+            .map(|(c, _)| c.as_str())
+            .collect::<Vec<_>>(),
+        all
+    );
+    assert!(
+        doubtful_first
+            .iter()
+            .all(|(_, ways)| ways.iter().all(|w| w.4)),
+        "{doubtful_first:?}"
+    );
+    // A bare `raise` raises the exception of the innermost clause around it: the clause around
+    // that one takes its own exception, and one after an inner `try` hands its own on.
+    assert_eq!(
+        class_names(&report(&p, "pkg.top.swapped")),
+        ["builtins.KeyError", "builtins.ValueError"]
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.top.logged")),
+        class_names(&read)
+    );
+    // A bare `raise` in no clause raises no class heki names.
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.rethrow")),
+        Vec::<String>::new()
+    );
+    let (_, text, _) = p.heki(&["inspect", "pkg.top.doubtful"]);
+    assert!(
+        text.contains("raises  builtins.ValueError, pkg.errors.AppError, pkg.errors.ConfigError\n")
+            && text.contains(
+                "  builtins.ValueError by raise at pkg/low.py:25, a clause may take it\n"
+            ),
+        "{text}"
+    );
+    let (_, text, _) = p.heki(&["inspect", "pkg.low.unknown"]);
+    // A section of one line: its value aligned with the other one-line sections around it.
+    let raises = text.lines().find_map(|l| l.strip_prefix("raises "));
+    assert_eq!(
+        raises.map(str::trim_start),
+        Some("unknown, maybe others"),
+        "{text}"
+    );
+    let (_, text, _) = p.heki(&["inspect", "pkg.low.parse"]);
+    assert!(
+        text.contains("  json.JSONDecodeError by call of json.loads at pkg/low.py:8\n"),
+        "{text}"
+    );
+}

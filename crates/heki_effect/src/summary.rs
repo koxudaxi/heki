@@ -29,6 +29,7 @@ use crate::order_flow;
 use crate::ownership::{self, LocalOrigins, Origins, ParamRole, ReturnOrigins, Source};
 use crate::partial::Partial;
 use crate::patches::{self, Holder, ItemContainer, Name, Named, PatchWrite};
+use crate::raises;
 use crate::readonly::{
     self, ContainerKind, ContractSharing, Derivation, ItemFlow, ProtectedReturn, ResultCache,
     ReturnStep, ReturnedItems, container_mutator,
@@ -1389,6 +1390,8 @@ struct Extractor<'a> {
     guards: LocalGuards,
     summary: EffectSummary,
     sites: Vec<CallSite>,
+    /// The calls of catalog entries with `raises` rows ([`Self::raise_facts`]).
+    raise_calls: Vec<raises::CatalogCall>,
     /// Resolved callee of every `Call` / `MethodCall` by position (for the iteration flow).
     callees: FxHashMap<(BlockId, usize), Callee>,
     /// Whether each call of a held callable (a bound method, `m = obj.method; m(...)`, or a
@@ -1969,6 +1972,7 @@ impl<'a> Extractor<'a> {
             thread_locks: OnceCell::new(),
             one_thread_steps: OnceCell::new(),
             shields: OnceCell::new(),
+            raise_calls: Vec::new(),
             redelivery_budget: OnceCell::new(),
             state_tests: OnceCell::new(),
             guards: LocalGuards::default(),
@@ -4067,6 +4071,9 @@ impl<'a> Extractor<'a> {
         if self.opt_in.task_scopes {
             self.task_scope_facts();
         }
+        if self.opt_in.raises {
+            self.raise_facts();
+        }
         self.resolve_construction();
         if self.opt_in.only_read {
             self.only_read_facts();
@@ -4205,6 +4212,128 @@ impl<'a> Extractor<'a> {
             fresh_return,
             class_runs: self.class_runs,
             references_open: self.references_open,
+        }
+    }
+
+    /// A call of the catalog entry `entry` with `raises` rows ([`EffectSummary::raises`]): a
+    /// row raised on input counts where some value the call is given is no constant.
+    fn catalog_raises(
+        &mut self,
+        bb: BlockId,
+        entry: &heki_kb::EcosystemEntry,
+        symbol: &str,
+        passed: Passed<'_>,
+        span: Span,
+    ) {
+        // The module or class the entry is reached through (`json.loads`) is no value it is given.
+        let recv = (passed.recv).filter(|r| !matches!(self.val(*r), Some(Val::Ref(_))));
+        let mut given =
+            (recv.iter().chain(passed.args)).chain(passed.kwargs.iter().map(|(_, v)| v));
+        let constant =
+            given.all(|v| self.arg_fact(*v).literal.is_some() || self.resolved_str(*v).is_some());
+        let rows = (entry.raises.iter())
+            .filter(|r| r.on == heki_kb::RaisesOn::Environment || !constant)
+            .map(|r| (r.class.clone(), r.on))
+            .collect();
+        self.raise_calls.push(raises::CatalogCall {
+            block: bb,
+            span,
+            callee: entry.api.clone().unwrap_or_else(|| symbol.to_owned()),
+            rows,
+        });
+    }
+
+    /// [`EffectSummary::raises`]: the function's `raise` statements and catalog calls, each
+    /// less what the clauses around it take, and the clauses around its calls of project
+    /// functions ([`raises::LocalRaises`]).
+    fn raise_facts(&mut self) {
+        let local = raises::LocalRaises::new(self.shape, self.cx);
+        let classes = crate::exc_classes::ExcClasses::new(self.cx.project, self.cx.kb.stubs());
+        let mut may = raises::MayRaise {
+            open: self.summary.unknown_calls,
+            ..raises::MayRaise::default()
+        };
+        let path = self.path.to_path_buf();
+        let add = |may: &mut raises::MayRaise, block, class: &str, origin, chain| {
+            let mro: Option<Arc<[String]>> = classes.mro(class).map(Arc::from);
+            let Some(doubt) = raises::past(&local.levels_at(block), mro.as_deref()) else {
+                return;
+            };
+            let way = raises::RaiseWay {
+                origin: Arc::new(origin),
+                chain,
+                maybe_taken: doubt,
+            };
+            may.add(class, mro.as_ref(), way);
+        };
+        for &(block, _) in &self.f.raises {
+            let bb = self.f.block(block);
+            // A raise in code no path reaches is recorded before its block becomes unreachable.
+            let (&Terminator::Raise(Some(exc)), Some(statement)) = (&bb.terminator, bb.term_span)
+            else {
+                continue;
+            };
+            let def = self.defs.get(&exc).map(|i| &i.kind);
+            if matches!(def, Some(InstKind::CatchException { .. })) {
+                // The caught exception raised again: its clause hands it on.
+                continue;
+            }
+            // The value as it is where the statement raises it (a check before narrows it).
+            self.pos = (block, bb.insts.len());
+            let message = match def {
+                Some(InstKind::Call { args, .. }) => match args.first() {
+                    None => raises::Message::Absent,
+                    Some(a) if self.resolved_str(*a).is_some() => raises::Message::Constant,
+                    Some(_) => raises::Message::Built,
+                },
+                _ => raises::Message::Built,
+            };
+            // Python constructs a class it is handed with no arguments.
+            let (class, message) = match (self.class_object_of(exc), self.val(exc)) {
+                (Some(class), _) => (class, raises::Message::Absent),
+                (None, Some(Val::Inst(class, _))) => (class.clone(), message),
+                _ => {
+                    may.open = true;
+                    continue;
+                }
+            };
+            let origin = raises::Origin {
+                path: path.clone(),
+                span: statement,
+                kind: raises::OriginKind::Raise { message },
+            };
+            add(&mut may, block, &class, origin, Vec::new());
+        }
+        let mut calls = std::mem::take(&mut self.raise_calls);
+        calls.sort_by(|a, b| {
+            (a.span.start, a.span.end, &a.callee).cmp(&(b.span.start, b.span.end, &b.callee))
+        });
+        calls.dedup_by(|a, b| a.span == b.span && a.callee == b.callee);
+        for call in calls {
+            let hop = Arc::new(self.hop(call.callee.clone(), call.span));
+            for (class, on) in &call.rows {
+                let origin = raises::Origin {
+                    path: path.clone(),
+                    span: call.span,
+                    kind: raises::OriginKind::Catalog {
+                        callee: call.callee.clone(),
+                        on: *on,
+                    },
+                };
+                add(&mut may, call.block, class, origin, vec![hop.clone()]);
+            }
+        }
+        let mut catches: Vec<(Span, Arc<[raises::Level]>)> = (self.project_calls.iter())
+            .filter_map(|c| {
+                let levels = local.levels_at(c.at.0);
+                (!levels.is_empty()).then(|| (self.sites[c.site].span, levels))
+            })
+            .collect();
+        catches.sort_by_key(|(s, _)| (s.start, s.end));
+        catches.dedup_by_key(|(s, _)| (s.start, s.end));
+        may.catches = catches;
+        if may != raises::MayRaise::default() {
+            self.summary.raises = Some(Box::new(may));
         }
     }
 
@@ -4553,25 +4682,30 @@ impl<'a> Extractor<'a> {
         let mut out = Vec::new();
         for &(block, cause) in &self.f.raises {
             let bb = self.f.block(block);
+            // A raise in code no path reaches is recorded before its block becomes unreachable.
             let (&Terminator::Raise(Some(exc)), Some(statement)) = (&bb.terminator, bb.term_span)
             else {
                 continue;
             };
             let within = |at: Span| statement.start <= at.start && at.end <= statement.end;
             let classes = std::iter::once(exc).chain(cause);
-            out.extend(classes.filter(|v| self.holds_class(*v)).map(|class| {
-                let def = self
-                    .defs
-                    .get(&class)
-                    .map(|i| i.span)
-                    .filter(|at| within(*at));
-                RaisedClass {
-                    at: (block, bb.insts.len()),
-                    class,
-                    span: def.unwrap_or(statement),
-                    statement,
-                }
-            }));
+            out.extend(
+                classes
+                    .filter(|v| self.class_object_of(*v).is_some())
+                    .map(|class| {
+                        let def = self
+                            .defs
+                            .get(&class)
+                            .map(|i| i.span)
+                            .filter(|at| within(*at));
+                        RaisedClass {
+                            at: (block, bb.insts.len()),
+                            class,
+                            span: def.unwrap_or(statement),
+                            statement,
+                        }
+                    }),
+            );
         }
         out
     }
@@ -4604,23 +4738,25 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Whether `v` is a class object: a class of the project (as a call of it constructs it,
-    /// [`Self::class_called`]), a value of a class object type (`cls`, `type[E]`, not
-    /// `type[Any]`), or a library name whose call heki types as an instance of that name
+    /// The class `v` holds when it is a class object: a class of the project (as a call of it
+    /// constructs it, [`Self::class_called`]), a value of a class object type (`cls`, `type[E]`,
+    /// not `type[Any]`), or a library name whose call heki types as an instance of that name
     /// (`AssertionError`).
-    fn holds_class(&self, v: VarId) -> bool {
-        if self.class_called(v).is_some() {
-            return true;
+    fn class_object_of(&self, v: VarId) -> Option<String> {
+        if let Some(class) = self.class_called(v) {
+            return Some(class);
         }
-        match self.val(v) {
-            Some(Val::Class(class)) => !resolver::of_any_class(class),
-            Some(Val::Ref(symbol)) => {
-                matches!(self.cx.project.symbol(symbol), resolver::Symbol::External)
+        match self.val(v)? {
+            // A class object a library attribute holds (`pool.BROKEN`, `type[BrokenThreadPool]`).
+            Val::Class(class) => (!resolver::of_any_class(class)).then(|| class.clone()),
+            Val::Ref(symbol) => {
+                (matches!(self.cx.project.symbol(symbol), resolver::Symbol::External)
                     && (self.cx)
                         .call_result(symbol, resolver::CalledThrough::Name, |_, _| None)
-                        .is_some_and(|t| t == Ty::inst(symbol))
+                        .is_some_and(|t| t == Ty::inst(symbol)))
+                .then(|| symbol.clone())
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -12061,6 +12197,9 @@ impl<'a> Extractor<'a> {
         };
         if entry.excluded {
             return;
+        }
+        if self.opt_in.raises && !entry.raises.is_empty() {
+            self.catalog_raises(bb, entry, &symbol, passed, span);
         }
         let case = entry.case_for(|i, k| passed.fact((i, k), |v| self.arg_fact(v)));
         // An awaited call never blocks the loop itself; loop-sensitive

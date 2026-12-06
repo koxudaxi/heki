@@ -957,6 +957,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         suggestions: false,
         dispatch: false,
         class_owners: false,
+        raises: false,
     }
 }
 
@@ -969,6 +970,7 @@ pub fn inspect_facts(selection: &RuleSelection) -> OptInFacts {
         shared_state: true,
         only_read: true,
         dispatch: true,
+        raises: true,
         ..opt_in_facts(selection)
     }
 }

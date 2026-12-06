@@ -397,6 +397,53 @@ pub struct InspectReport {
     pub contracts: Vec<ContractRole>,
     /// The registrations that may reach the function with a parameter bound to the registering object.
     pub registered: Vec<RegisteredContext>,
+    /// The exceptions the function may raise.
+    pub raises: Raises,
+}
+
+/// The exceptions a function may raise: those of `raise` statements of the project and of calls
+/// of catalogued library functions, less what the `except` clauses on the way take
+/// (`heki_effect::raises`).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct Raises {
+    /// It may raise more than `classes` lists: a call heki cannot resolve, a raise of a value of no known class, or a call cycle past its pass limit.
+    pub open: bool,
+    /// Per class, by name, the ways it leaves the function.
+    pub classes: Vec<RaisedClass>,
+}
+
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct RaisedClass {
+    /// The exception class.
+    pub class: String,
+    /// At most four ways, one per place it is raised: those no clause may take first, then the shortest.
+    pub ways: Vec<RaiseWay>,
+    /// More ways were left out.
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct RaiseWay {
+    /// `raise` for a raise statement of the project, `call` for a call of a catalogued library function.
+    #[schemars(extend("enum" = ["raise", "call"]))]
+    pub origin: &'static str,
+    /// Where it is raised.
+    pub at: Location,
+    /// The library function, for a call.
+    pub callee: Option<String>,
+    /// For a call: what makes it raise, `input` (a value it is given) or `environment` (a missing file, a permission).
+    #[schemars(extend("enum" = ["input", "environment", null]))]
+    pub on: Option<&'static str>,
+    /// For a raise: the message the exception is given, `absent`, `constant` (a string literal), or `built`.
+    #[schemars(extend("enum" = ["absent", "constant", "built", null]))]
+    pub message: Option<&'static str>,
+    /// The calls from the function to the place it is raised.
+    pub chain: Vec<Hop>,
+    /// An `except` clause on the way may take it: heki cannot place its class or the clause's.
+    pub maybe_taken: bool,
 }
 
 /// A registration that may reach the function with one of its parameters bound to the
@@ -953,6 +1000,52 @@ impl<'i> Builder<'_, 'i> {
     fn hops<'h>(&self, chain: impl IntoIterator<Item = &'h CallHop>) -> Vec<Hop> {
         chain.into_iter().map(|h| self.hop(h)).collect()
     }
+
+    /// What the function with the summary `summary` may raise ([`Raises`]).
+    fn raises(&self, summary: &heki_effect::EffectSummary) -> Raises {
+        use heki_effect::raises::OriginKind;
+        let Some(may) = summary.raises.as_deref() else {
+            return Raises {
+                open: false,
+                classes: Vec::new(),
+            };
+        };
+        let classes = (may.classes.iter())
+            .map(|(class, ways)| RaisedClass {
+                class: class.clone(),
+                ways: (ways.ways.iter())
+                    .map(|w| {
+                        let (origin, callee, on, message) = match &w.origin.kind {
+                            OriginKind::Raise { message } => {
+                                ("raise", None, None, Some(message.name()))
+                            }
+                            OriginKind::Catalog { callee, on } => {
+                                let on = match on {
+                                    heki_kb::RaisesOn::Input => "input",
+                                    heki_kb::RaisesOn::Environment => "environment",
+                                };
+                                ("call", Some(callee.clone()), Some(on), None)
+                            }
+                        };
+                        RaiseWay {
+                            origin,
+                            at: self.location(&w.origin.path, w.origin.span),
+                            callee,
+                            on,
+                            message,
+                            chain: self.hops(w.chain.iter().map(|h| &**h)),
+                            maybe_taken: w.maybe_taken,
+                        }
+                    })
+                    .collect(),
+                more: ways.more,
+            })
+            .collect();
+        Raises {
+            open: may.open,
+            classes,
+        }
+    }
 }
 
 /// The name of parameter `i` (`#i` past the known names).
@@ -1088,6 +1181,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let contracts = inputs.contracts.of(key, &shown);
         let purity = purity(b, key, summary, &effects, &changes, function.stub);
         let registered = self.registered(key, &params);
+        let raises = b.raises(summary);
         InspectReport {
             version: INSPECT_VERSION,
             heki: env!("CARGO_PKG_VERSION"),
@@ -1108,6 +1202,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
             reports,
             contracts,
             registered,
+            raises,
         }
     }
 

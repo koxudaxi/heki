@@ -1000,6 +1000,10 @@
           "description": "The symbol, as it was given.",
           "type": "string"
         },
+        "raises": {
+          "$ref": "#/$defs/Raises",
+          "description": "The exceptions the function may raise."
+        },
         "registered": {
           "description": "The registrations that may reach the function with a parameter bound to the registering object.",
           "items": {
@@ -1066,7 +1070,8 @@
         "callers",
         "reports",
         "contracts",
-        "registered"
+        "registered",
+        "raises"
       ],
       "type": "object"
     },
@@ -1293,6 +1298,124 @@
         "unknown_at",
         "unknown_reach",
         "assumes"
+      ],
+      "type": "object"
+    },
+    "RaiseWay": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Location",
+          "description": "Where it is raised."
+        },
+        "callee": {
+          "description": "The library function, for a call.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chain": {
+          "description": "The calls from the function to the place it is raised.",
+          "items": {
+            "$ref": "#/$defs/Hop"
+          },
+          "type": "array"
+        },
+        "maybe_taken": {
+          "description": "An `except` clause on the way may take it: heki cannot place its class or the clause's.",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "For a raise: the message the exception is given, `absent`, `constant` (a string literal), or `built`.",
+          "enum": [
+            "absent",
+            "constant",
+            "built",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on": {
+          "description": "For a call: what makes it raise, `input` (a value it is given) or `environment` (a missing file, a permission).",
+          "enum": [
+            "input",
+            "environment",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "description": "`raise` for a raise statement of the project, `call` for a call of a catalogued library function.",
+          "enum": [
+            "raise",
+            "call"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "origin",
+        "at",
+        "callee",
+        "on",
+        "message",
+        "chain",
+        "maybe_taken"
+      ],
+      "type": "object"
+    },
+    "RaisedClass": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "description": "The exception class.",
+          "type": "string"
+        },
+        "more": {
+          "description": "More ways were left out.",
+          "type": "boolean"
+        },
+        "ways": {
+          "description": "At most four ways, one per place it is raised: those no clause may take first, then the shortest.",
+          "items": {
+            "$ref": "#/$defs/RaiseWay"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "class",
+        "ways",
+        "more"
+      ],
+      "type": "object"
+    },
+    "Raises": {
+      "additionalProperties": false,
+      "description": "The exceptions a function may raise: those of `raise` statements of the project and of calls\nof catalogued library functions, less what the `except` clauses on the way take\n(`heki_effect::raises`).",
+      "properties": {
+        "classes": {
+          "description": "Per class, by name, the ways it leaves the function.",
+          "items": {
+            "$ref": "#/$defs/RaisedClass"
+          },
+          "type": "array"
+        },
+        "open": {
+          "description": "It may raise more than `classes` lists: a call heki cannot resolve, a raise of a value of no known class, or a call cycle past its pass limit.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "open",
+        "classes"
       ],
       "type": "object"
     },

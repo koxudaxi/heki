@@ -1975,6 +1975,9 @@ struct Step {
     /// `(function, [(type, records)])`: the registration contexts `heki inspect` gives the
     /// function after the step, with the slots of each change record under it.
     registered: Option<(&'static str, Registered)>,
+    /// `(function, classes)`: the exception classes `heki inspect` says the function may raise
+    /// after the step.
+    raises: Option<(&'static str, &'static [&'static str])>,
 }
 
 type Registered = &'static [(&'static str, &'static [&'static str])];
@@ -1994,7 +1997,12 @@ impl Step {
             only_reads: None,
             reads: None,
             registered: None,
+            raises: None,
         }
+    }
+    fn raises(mut self, function: &'static str, classes: &'static [&'static str]) -> Self {
+        self.raises = Some((function, classes));
+        self
     }
 
     fn registered(mut self, function: &'static str, contexts: Registered) -> Self {
@@ -11152,6 +11160,52 @@ fn steps_registrations() -> Vec<Step> {
     ]
 }
 
+const RAISES_LOW: &str =
+    "def parse(text):\n    if not text:\n        raise ValueError(\"empty\")\n    return text\n";
+const RAISES_TOP: &str = "from pkg.raising.low import parse\n\n\ndef load(text):\n    try:\n        return parse(text)\n    except KeyError:\n        return None\n";
+
+/// What a function may raise (`EffectSummary::raises`), which no diagnostic shows: a callee in
+/// another file starts raising a class the caller's clause does not take, or one it takes, and
+/// the caller's fact follows after the save, in the server's index (it re-analyzes the caller's
+/// file) and in `heki inspect` alike; an edit that only moves the raise stops at the file.
+fn steps_raises() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a caller calls a parser in another file that raises",
+            vec![
+                Action::Create("pkg/raising/__init__.py", String::new()),
+                Action::Create("pkg/raising/low.py", RAISES_LOW.to_owned()),
+                Action::Create("pkg/raising/top.py", RAISES_TOP.to_owned()),
+            ],
+        )
+        .raises("pkg.raising.top.load", &["builtins.ValueError"]),
+        Step::new(
+            "the parser raises a class the caller's clause takes",
+            vec![save(
+                "pkg/raising/low.py",
+                &RAISES_LOW.replace("ValueError", "KeyError"),
+            )],
+        )
+        .propagates()
+        .raises("pkg.raising.top.load", &[]),
+        Step::new(
+            "the parser raises the first class again",
+            vec![save("pkg/raising/low.py", RAISES_LOW)],
+        )
+        .propagates()
+        .raises("pkg.raising.top.load", &["builtins.ValueError"]),
+        Step::new(
+            "a comment moves the raise down a line",
+            vec![save(
+                "pkg/raising/low.py",
+                &RAISES_LOW.replace("def parse(text):\n", "def parse(text):\n    # checked\n"),
+            )],
+        )
+        .cutoff()
+        .raises("pkg.raising.top.load", &["builtins.ValueError"]),
+    ]
+}
+
 /// The parameters a function only reads (`EffectSummary::only_read_params`), which no
 /// diagnostic shows: a callee in another file starts changing its parameter, or keeping it,
 /// and the caller's fact goes after the save, in the server's index (it re-analyzes the
@@ -13355,6 +13409,25 @@ impl Session {
                 ));
             }
         }
+        if let Some((function, expected)) = step.raises {
+            let (code, json, err) = self
+                .p
+                .heki(&["inspect", function, "--output-format", "json"]);
+            assert_eq!(code, 0, "step `{}`: {err}", step.name);
+            let report: Value = serde_json::from_str(&json).unwrap();
+            let classes: Vec<&str> = report["raises"]["classes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["class"].as_str().unwrap())
+                .collect();
+            if classes != expected {
+                out.push(format!(
+                    "step `{}`: `heki inspect {function}` raises {classes:?}, not {expected:?}",
+                    step.name
+                ));
+            }
+        }
         if step.propagates && after["dependent_reanalyses"] == before["dependent_reanalyses"] {
             out.push(format!(
                 "step `{}`: no caller's file was re-analyzed: stats before {before}, after {after}",
@@ -13542,6 +13615,7 @@ sessions!(editing, Session::start, {
     mut110_chains: steps_mut110_chains,
     mut110_reexports: steps_mut110_reexports,
     only_read: steps_only_read,
+    raises: steps_raises,
     registrations: steps_registrations,
     mut120: steps_mut120,
     mut121: steps_mut121,
