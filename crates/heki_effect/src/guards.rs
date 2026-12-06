@@ -646,26 +646,39 @@ pub(crate) fn need_at_call_typed(
         return NeedAtCall::Open;
     };
     let of_param = matches!(b.input, Some(GuardSubject { attr: None, .. }));
-    let typed = |a: &ArgOrigin| {
-        let annotated = annotated?;
-        let mro = match (&b.input, a.class.as_deref()) {
-            (Some(GuardSubject { param, attr: None }), _) if g.subject.attr.is_none() => {
-                annotated(*param)?
-            }
-            (_, Some(line)) => line.mro.clone(),
-            _ => return None,
-        };
-        family_outcome(&mro, &g.test)
-    };
     let outcome = (b.fact.as_deref())
         .and_then(|f| fact_outcome(f, &g.test, of_param))
         .or_else(|| arg.and_then(|a| instance_outcome(a, &g.test)))
-        .or_else(|| arg.and_then(typed));
+        .or_else(|| {
+            annotated
+                .zip(arg)
+                .and_then(|(by, a)| typed_outcome(g, b, a, by))
+        });
     match test_at_call(g, outcome, b.input.as_ref(), b.input_changed, &site.guards) {
         TestAtCall::Fails => NeedAtCall::Fails,
         TestAtCall::Caller(t) => NeedAtCall::Caller(t),
         TestAtCall::Holds | TestAtCall::Open => NeedAtCall::Open,
     }
+}
+
+/// The outcome of the callee's test `g` on the argument `a` bound as `b`, by the family of the
+/// class it is an instance of ([`family_outcome`]): the class the caller's annotation names for
+/// a caller parameter passed as itself (`annotated`), else the class the caller types the
+/// argument with.
+fn typed_outcome(
+    g: &InputGuard,
+    b: &ArgBinding,
+    a: &ArgOrigin,
+    annotated: &dyn Fn(u8) -> Option<Vec<String>>,
+) -> Option<bool> {
+    let line = match (&b.input, a.class.as_deref()) {
+        (Some(GuardSubject { param, attr: None }), _) if g.subject.attr.is_none() => {
+            annotated(*param)?
+        }
+        (_, Some(line)) => line.mro.clone(),
+        _ => return None,
+    };
+    family_outcome(&line, &g.test)
 }
 
 /// The outcome of the `isinstance` test `test` on an argument of the class the caller types it
