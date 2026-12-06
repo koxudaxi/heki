@@ -280,3 +280,27 @@ def stop(text: str) -> object:
     expected.extend(main_block);
     assert_eq!(with, expected);
 }
+
+/// A script naming a function its package re-exports reaches that function, and a `__main__`
+/// block keeps the calls it makes when the module body makes the same call before it.
+#[test]
+fn reexported_scripts_and_main_blocks_after_the_same_call() {
+    let pyproject =
+        "[project]\nname = \"pkg\"\nversion = \"0\"\n\n[project.scripts]\npkg = \"pkg:main\"\n";
+    let cli =
+        "import json\nimport sys\n\n\ndef main() -> None:\n    print(json.loads(sys.argv[1]))\n";
+    let cmd = "import sys\nfrom pathlib import Path\n\n\ndef read(path: str) -> str:\n    return Path(path).read_text()\n\n\nDEFAULT = read(sys.argv[0])\n\n\nif __name__ == \"__main__\":\n    print(read(sys.argv[1]))\n";
+    let files = [
+        ("pkg/__init__.py", "from .cli import main\n"),
+        ("pkg/cli.py", cli),
+        ("pkg/cmd.py", cmd),
+    ];
+    let p = project("eff121_reexported", pyproject, &files);
+    assert_eq!(
+        reports(&p),
+        [
+            "pkg/cli.py:6: `json.loads` can raise `json.JSONDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback",
+            "pkg/cmd.py:6: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.cmd` takes it: the program ends in a traceback",
+        ]
+    );
+}

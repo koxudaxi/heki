@@ -1514,6 +1514,8 @@ const CLEANUP_CALLER: &str = "import anyio\n\nfrom pkg.cleanup_use import close\
 // A function reading a file, and the entry point of another module calling it (`EFF121`).
 const ESCAPING_LOAD: &str = "from pathlib import Path\n\n\ndef read(path: str) -> str:\n    return Path(path).read_text()\n";
 const ESCAPING_CLI: &str = "import sys\n\nfrom pkg.escaping_load import read\n\n\ndef main() -> None:\n    print(read(sys.argv[1]))\n";
+const ESCAPING_MID: &str =
+    "from pkg.escaping_load import read\n\n\ndef relay(path: str) -> str:\n    return read(path)\n";
 
 // `MUT115`: the declarations of a copied class and of the builtin containers' subclasses in
 // other modules, and a helper in another module, decide whether a change below a copy states
@@ -10656,6 +10658,12 @@ fn steps_eff121() -> Vec<Step> {
         "    print(read(sys.argv[1]))\n",
         "    try:\n        print(read(sys.argv[1]))\n    except Exception as exc:\n        print(exc, file=sys.stderr)\n",
     );
+    let relayed = ESCAPING_CLI
+        .replace("escaping_load import read", "escaping_mid import relay")
+        .replace("read(sys.argv[1])", "relay(sys.argv[1])");
+    let relayed_taken = taken
+        .replace("escaping_load import read", "escaping_mid import relay")
+        .replace("read(sys.argv[1])", "relay(sys.argv[1])");
     let handled = ESCAPING_LOAD.replace(
         "    return Path(path).read_text()\n",
         "    try:\n        return Path(path).read_text()\n    except (OSError, UnicodeDecodeError):\n        return \"\"\n",
@@ -10684,6 +10692,20 @@ fn steps_eff121() -> Vec<Step> {
             vec![save("pkg/escaping_load.py", &handled)],
         )
         .absent(&[("pkg/escaping_load.py", "EFF121")]),
+        Step::new(
+            "the entry point takes every exception of a call reaching the reader through a third module",
+            vec![
+                Action::Create("pkg/escaping_mid.py", ESCAPING_MID.to_owned()),
+                save("pkg/escaping_cli.py", &relayed_taken),
+                save("pkg/escaping_load.py", ESCAPING_LOAD),
+            ],
+        )
+        .absent(&[("pkg/escaping_load.py", "EFF121")]),
+        Step::new(
+            "the entry point stops taking them, two calls above the reader",
+            vec![save("pkg/escaping_cli.py", &relayed)],
+        )
+        .present(&[("pkg/escaping_load.py", "EFF121")]),
     ]
 }
 

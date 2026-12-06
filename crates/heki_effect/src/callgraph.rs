@@ -719,6 +719,52 @@ fn recompute(
 /// there lets through its clauses ([`crate::raises::MayRaise::join_call`]).
 fn join_raises(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut EffectSummary) {
     let mut may = s.raises.take().map_or_else(Default::default, |b| *b);
+    join_sites(index, sites, &mut may);
+    if may != crate::raises::MayRaise::default() {
+        s.raises = Some(Box::new(may));
+    }
+}
+
+impl ProjectIndex {
+    /// What the code of `func` whose calls `keep` accepts (by span) may raise, from the
+    /// function's fact `whole`: its ways whose first call `keep` accepts, and what each call
+    /// `keep` accepts lets through its clauses, joined as the whole fact joins them. The part
+    /// keeps a way of its own per origin, where the whole fact keeps one for the function: the
+    /// `__main__` blocks of a module body making a call the body also makes before them
+    /// (`EFF121`).
+    pub fn raises_of_part(
+        &self,
+        func: &FuncKey,
+        whole: &crate::raises::MayRaise,
+        keep: impl Fn(Span) -> bool,
+    ) -> crate::raises::MayRaise {
+        let mut part = crate::raises::MayRaise {
+            exits_with_one: whole.exits_with_one,
+            catches: whole.catches.clone(),
+            ..Default::default()
+        };
+        for (class, ways) in &whole.classes {
+            let kept = (ways.ways.iter()).filter(|w| w.chain.first().is_some_and(|h| keep(h.span)));
+            for way in kept {
+                part.add(class, ways.mro.as_ref(), way.clone());
+            }
+        }
+        let sites: Vec<(PathBuf, usize)> = (self.file_of(func).into_iter())
+            .flat_map(|path| {
+                (self.files[path].call_sites.iter().enumerate())
+                    .filter(|(_, s)| &s.caller == func && keep(s.span))
+                    .map(move |(i, _)| (path.to_path_buf(), i))
+            })
+            .collect();
+        join_sites(self, &sites, &mut part);
+        part.catches = Vec::new();
+        part
+    }
+}
+
+/// Join into `may` what each call of `sites` running a callee's body there lets through its
+/// clauses ([`crate::raises::MayRaise::join_call`]).
+fn join_sites(index: &ProjectIndex, sites: &[(PathBuf, usize)], may: &mut crate::raises::MayRaise) {
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
         // A callee summarized nowhere is no function heki reads: it raises nothing it knows of.
@@ -731,9 +777,6 @@ fn join_raises(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut EffectS
                 may.join_call(site.span, raised, &hop);
             }
         }
-    }
-    if may != crate::raises::MayRaise::default() {
-        s.raises = Some(Box::new(may));
     }
 }
 

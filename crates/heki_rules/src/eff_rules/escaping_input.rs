@@ -4,10 +4,13 @@
 //! ends in a traceback instead of a message.
 //!
 //! - **Entries** ([`Entries`]): the functions `[project.scripts]` and `[project.gui-scripts]`
-//!   name (`heki_env::EntryPoint::object`), the code of the `if __name__ == "__main__":` blocks
-//!   (`heki_effect::FileSummary::main_guards`), and the functions `[lint.exceptions] entries`
-//!   lists.
-//! - **Exceptions**: an entry's may-raise fact ([`heki_effect::raises::MayRaise`]): the ways of a
+//!   name (`heki_env::EntryPoint::object`), past the re-exports of the project's declarations
+//!   (`pkg:main` with `from .cli import main` in `pkg/__init__.py`), the code of the
+//!   `if __name__ == "__main__":` blocks (`heki_effect::FileSummary::main_guards`), and the
+//!   functions `[lint.exceptions] entries` lists.
+//! - **Exceptions**: an entry's may-raise fact ([`heki_effect::raises::MayRaise`]; for a
+//!   `__main__` block, the part of its module's fact its calls make,
+//!   `heki_effect::ProjectIndex::raises_of_part`): the ways of a
 //!   catalog origin given some value that is no constant, which no clause on the way takes or may
 //!   take. A project `raise` is no input failure, and a clause heki cannot decide gives no
 //!   report.
@@ -26,8 +29,32 @@ pub(crate) struct Entry {
     key: FuncKey,
     /// What makes it an entry, as a report names it.
     named: String,
-    /// For a module body: its `__main__` blocks, the only code of it that is an entry.
-    guards: Option<Vec<Span>>,
+    raised: Raised,
+}
+
+/// Where an entry's exceptions come from.
+enum Raised {
+    /// The function's may-raise fact.
+    Summary,
+    /// For a module body: what the code of its `__main__` blocks, the only code of it that is
+    /// an entry, may raise.
+    Part(Option<MayRaise>),
+}
+
+/// The function `module:object` names, past the re-exports of the project's declarations: the
+/// module of the name it chases to is its longest prefix with a function of that name.
+fn entry_key(cx: &CheckContext<'_>, module: &str, object: &str) -> FuncKey {
+    let fqn = cx.decls.canonical(&format!("{module}.{object}"));
+    let defined = (fqn.match_indices('.').rev())
+        .map(|(i, _)| FuncKey {
+            module: fqn[..i].to_owned(),
+            qualname: fqn[i + 1..].to_owned(),
+        })
+        .find(|k| cx.index.summary(k).is_some());
+    defined.unwrap_or_else(|| FuncKey {
+        module: module.to_owned(),
+        qualname: object.to_owned(),
+    })
 }
 
 /// Every entry point of the project, built once per check.
@@ -40,37 +67,36 @@ impl Entries {
         for point in points.filter(|p| p.is_script()) {
             if let Some(object) = &point.object {
                 entries.push(Entry {
-                    key: FuncKey {
-                        module: point.module.clone(),
-                        qualname: object.clone(),
-                    },
+                    key: entry_key(cx, &point.module, object),
                     named: format!("the script `{}`", point.name),
-                    guards: None,
+                    raised: Raised::Summary,
                 });
             }
         }
         for reference in &cx.config.lint.exceptions.entries {
             if let Some((module, object)) = reference.split_once(':') {
                 entries.push(Entry {
-                    key: FuncKey {
-                        module: module.trim().to_owned(),
-                        qualname: object.trim().to_owned(),
-                    },
+                    key: entry_key(cx, module.trim(), object.trim()),
                     named: format!("the entry `{reference}`"),
-                    guards: None,
+                    raised: Raised::Summary,
                 });
             }
         }
         for file in cx.index.files.values() {
             let guards = file.main_guards();
             if !guards.is_empty() {
+                let key = FuncKey {
+                    module: file.module_name.clone(),
+                    qualname: "<module>".to_owned(),
+                };
+                let inside =
+                    |s: Span| (guards.iter()).any(|g| g.start <= s.start && s.end <= g.end);
+                let part = (cx.index.summary(&key).and_then(|s| s.raises.as_deref()))
+                    .map(|whole| cx.index.raises_of_part(&key, whole, inside));
                 entries.push(Entry {
-                    key: FuncKey {
-                        module: file.module_name.clone(),
-                        qualname: "<module>".to_owned(),
-                    },
+                    key,
                     named: format!("the `__main__` block of `{}`", file.module_name),
-                    guards: Some(guards.to_vec()),
+                    raised: Raised::Part(part),
                 });
             }
         }
@@ -104,12 +130,16 @@ pub(super) fn run(
     }
     let mut found: BTreeMap<(u32, u32), Found<'_>> = BTreeMap::new();
     for entry in &entries.0 {
-        let Some(may) = (cx.index.summary(&entry.key)).and_then(|s| s.raises.as_deref()) else {
+        let may = match &entry.raised {
+            Raised::Summary => (cx.index.summary(&entry.key)).and_then(|s| s.raises.as_deref()),
+            Raised::Part(part) => part.as_ref(),
+        };
+        let Some(may) = may else {
             continue;
         };
         for (class, ways) in &may.classes {
             for way in &ways.ways {
-                if let Some(callee) = escapes(entry, unit, way) {
+                if let Some(callee) = escapes(unit, way) {
                     add(&mut found, (entry, may), class, callee, way);
                 }
             }
@@ -121,9 +151,8 @@ pub(super) fn run(
 }
 
 /// The catalog entry raising `way` when it is an input failure raised in `unit` that nothing
-/// takes on the way from `entry`: a catalog call given some value that is no constant, under a
-/// `__main__` block for a module body.
-fn escapes<'w>(entry: &Entry, unit: &ModuleUnit<'_>, way: &'w RaiseWay) -> Option<&'w str> {
+/// takes on the way: a catalog call given some value that is no constant.
+fn escapes<'w>(unit: &ModuleUnit<'_>, way: &'w RaiseWay) -> Option<&'w str> {
     // A project `raise` is no input failure; a call given only constants fails on no input.
     let OriginKind::Catalog {
         callee,
@@ -133,15 +162,7 @@ fn escapes<'w>(entry: &Entry, unit: &ModuleUnit<'_>, way: &'w RaiseWay) -> Optio
     else {
         return None;
     };
-    // A catalog way's chain holds at least the call raising it.
-    let in_guard = |guards: &Vec<Span>| {
-        (way.chain.first()).is_some_and(|h| {
-            (guards.iter()).any(|g| g.start <= h.span.start && h.span.end <= g.end)
-        })
-    };
-    let escapes = !way.maybe_taken
-        && way.origin.path == unit.input.path
-        && entry.guards.as_ref().is_none_or(in_guard);
+    let escapes = !way.maybe_taken && way.origin.path == unit.input.path;
     escapes.then_some(callee.as_str())
 }
 
