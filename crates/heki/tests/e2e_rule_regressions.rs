@@ -393,6 +393,10 @@ class Plain:
     pass
 
 
+class Derived(Outer):
+    pass
+
+
 def rows(xs: list[Row], picked: list[Row]):
     homes = [x for x in xs if x.section]
     return [x for x in picked if x not in homes]
@@ -482,6 +486,36 @@ def opened(xs, picked: list[Key]):
     return [x for x in picked if x not in homes]
 
 
+def derived(xs: list[Derived], picked: list[Derived]):
+    homes = []
+    for x in xs:
+        homes.insert(0, x)
+    return [x for x in picked if x not in homes]
+
+
+def rebuilt(xs: list[Key], a: Key, picked: list[Key], flag: bool):
+    homes = []
+    for x in xs:
+        homes.insert(0, x)
+    if flag:
+        homes = [a]
+    return [x for x in picked if x not in homes]
+
+
+def classes(xs: list[Key], picked: list[Key]):
+    homes = []
+    for x in xs:
+        homes.insert(0, Key)
+    return [x for x in picked if x not in homes]
+
+
+def either(xs: list[Key], rs: list[Row], picked: list[Key], flag: bool):
+    homes = []
+    for x in xs:
+        homes.insert(0, x if flag else rs[0])
+    return [x for x in picked if x not in homes]
+
+
 def seen(xs: list[Row]):
     out = []
     for x in xs:
@@ -524,6 +558,8 @@ fn opt110_help_reads_whether_the_elements_hash() {
     assert_eq!(help("rows"), no_set("Row", removed));
     assert_eq!(help("equals"), no_set("Equal", removed));
     assert_eq!(help("lists"), no_set("list", "a mutable builtin container"));
+    // A value that is one of two classes, one of which does not hash.
+    assert_eq!(help("either"), no_set("Row", removed));
     for (q, class) in [
         ("keys", "Key"),
         ("idents", "Ident"),
@@ -535,6 +571,7 @@ fn opt110_help_reads_whether_the_elements_hash() {
     }
     for q in [
         "holders", "unread", "outers", "extended", "handed", "starred", "given", "opened",
+        "derived", "rebuilt", "classes",
     ] {
         let h = help(q);
         assert!(
