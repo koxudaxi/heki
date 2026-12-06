@@ -5243,7 +5243,9 @@ async def handle_kept() -> None:
 /// `pop`, a comprehension filter, a loop that skips a key), what it lists, joined over its
 /// `return`s. A state of the instance's own values keeps the restore one of what an instance
 /// held, whatever `__setstate__` gives besides. `dict(self.__dict__)` hands the namespace to a
-/// call, which may store any attribute in the instance.
+/// call, which may store any attribute in the instance. A copy of the namespace that is handed
+/// to a call (`len(state)`), stores a value computed otherwise, or is joined with another dict
+/// under its name may hold any value.
 const RESTORED_KEYS: &str = r#"import httpx
 
 
@@ -5336,7 +5338,7 @@ class CopiedAndAdded:
         self.__dict__.update(state)
 
     async def handle(self) -> None:
-        self.client.get("https://example.com")  # EFF101
+        self.client.get("https://example.com")
 
 
 class CopiedAndStored:
@@ -5353,6 +5355,43 @@ class CopiedAndStored:
 
     async def handle(self) -> None:
         self.client.get("https://example.com")  # EFF101
+
+
+class CopiedAndReplaced:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["client"] = httpx.AsyncClient()
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class RebuiltAfterAnEarlyReturn:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+        self.plain = True
+        self.fresh = False
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        if self.plain:
+            return state
+        if self.fresh:
+            state = {"client": httpx.AsyncClient(), "plain": True, "fresh": True}
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
 
 
 class NamedByCall:

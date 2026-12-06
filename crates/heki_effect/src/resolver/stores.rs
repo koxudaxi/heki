@@ -4655,11 +4655,12 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
         let keys =
             |base: DictBase| dict_keys(&shape, &budget, &flow, root, base, &own_value, &items);
         match shape.inst(root).map(|i| &i.kind) {
-            // What else the copy stores keeps its values the instance's.
+            // A copy the walk cannot follow (a store of a value computed otherwise, a call
+            // handed the copy, a spent budget) may hold any value: its keys are open.
             Some(InstKind::MethodCall {
                 recv, method, args, ..
             }) if method == "copy" && args.is_empty() && namespace(shape.copy_root(*recv)) => {
-                keys(DictBase::Namespace).unwrap_or(StateKeys::Unlisted)
+                keys(DictBase::Namespace).unwrap_or(StateKeys::Open)
             }
             Some(InstKind::Call {
                 callee_var: Some(c),
@@ -4767,8 +4768,9 @@ enum DictBase {
 /// adds its key, one under another key makes them unlisted, a store of an entry of the
 /// namespace (a comprehension over `ns.items()`) makes them the namespace's, leaving out what
 /// its filter does, and a deletion or `pop` by name removes a key when every `return` of the
-/// dict runs past it. `None` when anything else uses the dict (a call, another store, a return
-/// of something else), or once `budget` (the method's, shared by its `return`s) is spent.
+/// dict runs past it and no such store of an entry may run after it. `None` when anything else
+/// uses the dict (a call, another store, a return of something else), or once `budget` (the
+/// method's, shared by its `return`s) is spent.
 /// `flow` is the method's [`StateFlow`], built by the first state that needs it.
 fn dict_keys(
     shape: &FnShape<'_>,
@@ -4787,11 +4789,13 @@ fn dict_keys(
     };
     let flow = || flow.get_or_init(|| StateFlow::of(shape));
     let mut added = BTreeSet::<Box<str>>::new();
-    // Each key deleted, with the block of the deletion.
-    let mut deleted: Vec<(Box<str>, BlockId)> = Vec::new();
+    // Each key deleted, with the block and the place in it of the deletion.
+    let mut deleted: Vec<(Box<str>, BlockId, u32)> = Vec::new();
     let mut returns: Vec<BlockId> = Vec::new();
     let mut entries_left_out: Option<BTreeSet<Box<str>>> = None;
     let mut held: Vec<VarId> = Vec::new();
+    // The blocks of the stores of namespace entries.
+    let mut entry_stores: Vec<BlockId> = Vec::new();
     let next = |v: VarId, out: &mut Vec<VarId>| {
         for u in shape.readers(v) {
             if let Use::Inst(b, i) = *u
@@ -4813,11 +4817,16 @@ fn dict_keys(
         for u in shape.readers(v) {
             let (b, i) = match *u {
                 Use::Inst(b, i) => (b, i),
-                Use::Terminator(b) if returned(b) => {
-                    returns.push(b);
+                // A return of the dict ends a path with it. A truth test (`if state:`) reads it
+                // and changes nothing, and `raise state` ends the path without it.
+                Use::Terminator(b) => {
+                    if returned(b) {
+                        returns.push(b);
+                    }
                     continue;
                 }
-                _ => return None,
+                // A name that joins the dict with another value.
+                Use::Phi(..) => return None,
             };
             match &f.blocks[b.0 as usize].insts[i as usize].kind {
                 InstKind::Copy { .. } => {}
@@ -4838,6 +4847,7 @@ fn dict_keys(
                         continue;
                     }
                     let item = namespace_entry(shape, *index, *value, items)?;
+                    entry_stores.push(b);
                     let flow = flow();
                     // Each store reads every filter of the method.
                     if !budget.take(flow.filters.len()) {
@@ -4853,22 +4863,46 @@ fn dict_keys(
                     obj,
                     key_const: Some(k),
                     ..
-                } if *obj == v => deleted.push((Box::from(k.as_str()), b)),
+                } if *obj == v => deleted.push((Box::from(k.as_str()), b, i)),
                 InstKind::MethodCall {
                     recv, method, args, ..
                 } if *recv == v && method == "pop" => {
                     let k = args
                         .first()
                         .and_then(|a| shape.str_const(shape.copy_root(*a)))?;
-                    deleted.push((Box::from(k), b));
+                    deleted.push((Box::from(k), b, i));
                 }
                 _ => return None,
             }
         }
     }
+    // A store of a namespace entry that may run after a deletion (its block reached from the
+    // deletion's, or the same block in a loop) may copy the key back. One walk back from the
+    // stores gives the blocks that reach one; past the budget no deletion counts.
+    let mut copying = FxHashSet::default();
+    let back = reach(
+        budget,
+        entry_stores,
+        |b, out| out.extend_from_slice(shape.preds(b)),
+        |b| {
+            copying.insert(b);
+            Visit::<()>::Expand
+        },
+    );
+    // A deletion in a `try` that an instruction before it in its block may raise past into a
+    // handler (`self.before_save()` then `del state["k"]`) may not run.
+    let raises_before = |at: BlockId, i: u32| {
+        let bb = f.block(at);
+        bb.exc_target.is_some()
+            && !(bb.insts[..i as usize].iter())
+                .all(|x| matches!(x.kind, InstKind::Const { .. } | InstKind::Copy { .. }))
+    };
+    deleted
+        .retain(|&(_, at, i)| !back.is_open() && !copying.contains(&at) && !raises_before(at, i));
     let removed = if deleted.is_empty() {
         BTreeSet::new()
     } else {
+        let deleted = deleted.into_iter().map(|(k, at, _)| (k, at)).collect();
         flow().deleted_on_return(deleted, returns)
     };
     // A key stored beside the namespace's keys may be one the namespace lacks, and a key both
@@ -5137,6 +5171,16 @@ fn restore_stores(cx: &TypeCtx<'_>, f: &IrFunction) -> RestoreStores {
                     continue;
                 }
                 let setdefault = matches!(&inst.kind, InstKind::MethodCall { method, .. } if method == "setdefault");
+                // `ns.setdefault(k)`: a default of `None`, which [`namespace_op`] reads as no
+                // store (no type comes of it), and yet the key is there after it.
+                let none_default = match &inst.kind {
+                    InstKind::MethodCall { args, kwargs, .. }
+                        if setdefault && args.len() == 1 && kwargs.is_empty() =>
+                    {
+                        Some(key(args[0]))
+                    }
+                    _ => None,
+                };
                 match namespace_op(&inst.kind, &held, key) {
                     NamespaceOp::Stores {
                         name: AttrName::Named(attr),
@@ -5154,6 +5198,12 @@ fn restore_stores(cx: &TypeCtx<'_>, f: &IrFunction) -> RestoreStores {
                                 .filter_map(|(k, _)| k.as_deref())
                                 .map(Box::from),
                         );
+                    }
+                    NamespaceOp::Reads => {
+                        if let Some(AttrName::Named(attr)) = none_default {
+                            defaults.insert(Box::from(&*attr));
+                            named.insert(Box::from(&*attr));
+                        }
                     }
                     _ => {}
                 }
