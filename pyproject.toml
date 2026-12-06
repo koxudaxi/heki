@@ -61,7 +61,8 @@ module-name = "heki"
 # builds and runs the Linux tests in the unpacked archive, so a file missing here fails a pull
 # request, not a release. The wheel does not carry CHANGELOG.md: maturin would install it as
 # `site-packages/CHANGELOG.md`. The binary embeds its release's section (`heki version
-# --changelog`), and the metadata links the changelog.
+# --changelog`), and the metadata links the changelog. `.cargo/config.toml` sets the options compiled into
+# the jemalloc that `heki` links, so a build from the source distribution gets the wheels' arena and decay limits.
 include = [
     { path = "kb/**/*.toml", format = "sdist" },
     { path = "kb/**/*.tsv", format = "sdist" },
@@ -78,6 +79,7 @@ include = [
     { path = "CHANGELOG.md", format = "sdist" },
     { path = "skills/**/*", format = "sdist" },
     { path = ".claude-plugin/*", format = "sdist" },
+    { path = ".cargo/config.toml", format = "sdist" },
 ]
 
 # The tools CI and the documentation run, locked in uv.lock. A workflow runs one group with
