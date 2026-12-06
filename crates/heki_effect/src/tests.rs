@@ -3437,7 +3437,8 @@ fn exception_classes_are_placed_through_the_project_and_the_class_rows() {
     assert_eq!(takes("builtins.Exception", "errors.Stop"), Takes::No);
 }
 
-/// A cycle past its iteration budget may raise more than its members say.
+/// A cycle past its iteration budget may raise more than its members say, also with the raise
+/// facts opted in (as EFF121 reads them), where the cycle marks each member's fact open.
 #[test]
 fn a_cycle_past_its_iteration_budget_may_raise_anything() {
     let mut src = String::new();
@@ -3447,11 +3448,44 @@ fn a_cycle_past_its_iteration_budget_may_raise_anything() {
             (i + 1) % 24
         ));
     }
-    let mut index = project(&[("ring.py", &src)]);
+    let built = [build("ring.py", &src)];
+    let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
+    let opt_in = OptInFacts::ALL;
+    assert!(opt_in.raises);
+    let mut index =
+        analyze_project_for(&inputs, &[], &kb(), None, None, TypedWrites::default(), opt_in);
     let raises = |index: &ProjectIndex| summary(index, "ring", "f0").raises.clone().unwrap();
     assert!(!raises(&index).open);
     let all: FxHashSet<FuncKey> = index.all_functions().collect();
     crate::callgraph::reset_to_local(&mut index, &all);
     crate::callgraph::propagate_with_budget(&mut index, &all, 1);
     assert!(raises(&index).open);
+}
+
+/// Early Cutoff reads the data-value facts without their spans: a comment that moves the truth
+/// test of a parameter of a mixed union (`bool | int`, a typed source) down a line changes no
+/// fact of the function.
+#[test]
+fn a_moved_truth_test_of_a_mixed_union_parameter_changes_no_fact() {
+    let src = "def parse(flag: bool | int) -> int:\n    if flag:\n        return 1\n    return 0\n";
+    let files = [("pkg/__init__.py", ""), ("pkg/m.py", src)];
+    let built: Vec<Built> = files.iter().map(|(rel, src)| build(rel, src)).collect();
+    let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
+    let mut index = analyze_project_for(
+        &inputs,
+        &[],
+        &kb(),
+        None,
+        None,
+        TypedWrites::default(),
+        OptInFacts::ALL,
+    );
+    let typed = |index: &ProjectIndex| {
+        let facts = summary(index, "pkg.m", "parse").data_values.as_deref().unwrap();
+        (facts.flows.iter()).any(|f| matches!(f.source, data_values::DataSource::Typed { .. }))
+    };
+    assert!(typed(&index));
+    let res = reanalyze(&mut index, "pkg/m.py", &format!("# moved\n{src}"));
+    assert!(res.changed.is_empty(), "{res:?}");
+    assert!(typed(&index));
 }
