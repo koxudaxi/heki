@@ -1633,7 +1633,9 @@ fn a_lazy_mapping_chain_goes_down_the_receivers_own_recursion() {
 /// Clauses that bind the exception and hand it on, on every path (passed to a call, stored,
 /// formatted into a value that is stored or returned, returned, yielded), next to clauses that
 /// drop it on a path: no binding, a local name only, `del`, its text kept in a local, a method of
-/// the exception itself, a container that is dropped, and a branch that returns without it. A
+/// the exception itself, a container that is dropped, a branch that returns without it, and a
+/// merge returned whose other side is `None`. A merge whose other side comes only after the
+/// exception was logged hands it on, and so does text built from it in a loop. A
 /// clause logging it on one path only and returning an exit status is a CLI boundary.
 const HANDED_ON: &str = r#"import logging
 from typing import Any
@@ -1866,6 +1868,44 @@ def status_formatted_on_one_path(node, log, verbose):
             log.warning(f"cannot measure: {exc!r}")
         return 1
     return 0
+
+def merged_with_none(node, verbose):
+    try:
+        return depth(node)
+    except Exception as exc:
+        result = exc if verbose else None
+        return result
+
+
+def merge_built_into_a_pair(node, verbose):
+    try:
+        return depth(node)
+    except Exception as exc:
+        first = exc if verbose else None
+        return (first, first)
+
+
+def merged_after_logging(node, verbose):
+    try:
+        return depth(node)
+    except Exception as exc:
+        if verbose:
+            logger.warning("failed: %s", exc)
+            result = None
+        else:
+            result = exc
+        return result
+
+
+def text_built_in_a_loop(node, parts):
+    try:
+        return depth(node)
+    except Exception as exc:
+        text = str(exc)
+        for part in parts:
+            text = text + part
+        logger.warning(text)
+        return None
 "#;
 
 /// Clauses binding the exception in a module body: the name is a global Python deletes at the
@@ -1905,6 +1945,8 @@ fn a_clause_handing_the_exception_on_on_every_path_is_not_reported() {
             "handed_on.py:noted",
             "handed_on.py:listed_and_dropped",
             "handed_on.py:one_branch_drops",
+            "handed_on.py:merged_with_none",
+            "handed_on.py:merge_built_into_a_pair",
             "module_body.py:<module>",
         ]
     );
