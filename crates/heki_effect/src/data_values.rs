@@ -280,17 +280,6 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
     }
 
-    /// The value `v` copies, through every `Copy` (each copy names an earlier value, so the
-    /// chain ends).
-    fn copy_root(&self, mut v: VarId) -> VarId {
-        while let Some(at) = self.defining(v)
-            && let InstKind::Copy { src, .. } = self.inst_kind(at)
-        {
-            v = *src;
-        }
-        v
-    }
-
     /// The builtin or library function the call at `at` calls.
     fn external(&self, at: (BlockId, usize)) -> Option<&'c str> {
         match self.input.callees.get(&at) {
@@ -345,7 +334,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     _ => None,
                 };
                 if let Some(v) = tested {
-                    out.push((self.copy_root(v), bb.id, i));
+                    out.push((self.input.shape.copy_root(v), bb.id, i));
                 }
             }
         }
@@ -368,7 +357,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// Whether a test of `v`'s kind runs on every path to the site at `at` (an instruction
     /// index, or `usize::MAX` for the block's terminator).
     fn kind_tested(&self, v: VarId, at: (BlockId, usize)) -> bool {
-        let root = self.copy_root(v);
+        let root = self.input.shape.copy_root(v);
         let dominators = self.input.shape.dominators();
         (self.kind_tests.iter()).any(|&(tested, b, i)| {
             tested == root
