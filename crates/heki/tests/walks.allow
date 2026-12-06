@@ -150,7 +150,6 @@ heki_rules::eff_rules::fanout_exclusive::Check::holder  W1  stage-2 debt (EFF110
 heki_rules::eff_rules::fanout_exclusive::Check::top_holder  W1  stage-2 debt (EFF110): recursion (calls itself): Memo or Closure
 heki_rules::eff_rules::unretained_task::TaskFlow::aliases  W2  worklist: reach, Closure, or fixpoint
 heki_rules::eff_rules::unretained_task::TaskFlow::of  W2  worklist: reach, Closure, or fixpoint
-heki_rules::mut_rules::FunctionMatcher::matches  W1  not recursive: `self.whole.matches` is a pattern's method of the same name
 heki_rules::mut_rules::Mut202Fn::propagate  W3  passes until nothing changes: fixpoint
 heki_rules::mut_rules::changes_param  W2  worklist: reach, Closure, or fixpoint
 heki_rules::mut_rules::conditional_ownership::FnCheck::fixpoint  W2  worklist: reach, Closure, or fixpoint

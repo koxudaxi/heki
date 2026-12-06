@@ -6,7 +6,7 @@ use crate::premises::{self, OpenCause, Told};
 use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, source_targets};
 use crate::{
     CheckContext, DottedPattern, FnSites, ModuleUnit, NamePart, RuleConfigError, SitesByCaller,
-    SitesBySpan, def_spellings, has_glob_syntax, last_name, split_last_dot,
+    SitesBySpan, has_glob_syntax, last_name, module_of, qualname_spellings, split_last_dot,
 };
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic, OpenPremise, OpenRecord};
@@ -949,7 +949,9 @@ mod lost_changes;
 mod sentinel_copies;
 mod stale_reads;
 
-use allowed_examples::{AllowedExamples, ExampleTable, contract_help, place_functions};
+use allowed_examples::{
+    AllowedExamples, ExampleTable, contract_help, place_functions, placed_functions,
+};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
 use guarded_by::{HeldLocks, LockSpec};
 pub(crate) use guarded_by::{guards_reads, guards_writes};
@@ -1217,12 +1219,24 @@ impl ContractTarget {
     /// protocol when all of them are of the target's class family ([`implemented_within`]) and
     /// the exclusions leave the attribute of one of them.
     pub(crate) fn matches_read(&self, decls: &ProjectDecls, read: &TypedFieldReadSite) -> bool {
+        self.matches_read_through(decls, read, &std::cell::OnceCell::new())
+    }
+
+    /// [`Self::matches_read`], keeping in `through` the answer of the protocol test, which is
+    /// the same for every target the read is tried against.
+    pub(crate) fn matches_read_through(
+        &self,
+        decls: &ProjectDecls,
+        read: &TypedFieldReadSite,
+        through: &std::cell::OnceCell<bool>,
+    ) -> bool {
         let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
         // The protocol test first: it is a lookup, and the attribute pattern a glob.
         self.matches(class, attr)
-            || (!read.class_object || read.implementer_class)
-                && decls.protocol_declares(class, attr)
-                && self.matches_attr(attr)
+            || *through.get_or_init(|| {
+                (!read.class_object || read.implementer_class)
+                    && decls.protocol_declares(class, attr)
+            }) && self.matches_attr(attr)
                 && implemented_within(decls, class, &self.classes)
                 && (decls.protocol_implementers(class, Asker::Tests))
                     .is_some_and(|found| found.iter().any(|c| !self.excludes(c, attr, None)))
@@ -1909,11 +1923,6 @@ pub(crate) fn patterns(
         .collect()
 }
 
-/// Whether an entry names `key` ([`FunctionMatcher::matches`]).
-fn names(entries: &[FunctionMatcher], key: &FuncKey) -> bool {
-    entries.iter().any(|p| p.matches(key))
-}
-
 /// Whether an entry names the project function `key` as a method of the class family it names
 /// with `include-overrides` ([`FunctionMatcher::overrides_in`]).
 pub(crate) fn overrides_in(
@@ -1942,14 +1951,14 @@ pub(crate) fn places(
 /// accesses by them are reported, and the allowed functions stay exceptions inside them.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Allowance {
-    allowed: Vec<FunctionMatcher>,
+    allowed: Matchers,
     exempt_names: FxHashSet<String>,
     /// `exempt-methods` entries with a dot or a glob.
-    exempt_patterns: Vec<FunctionMatcher>,
+    exempt_patterns: Matchers,
     /// Each `exempt-methods` entry in list order: a name of `exempt_names`, or the place of
     /// its pattern in `exempt_patterns`.
     exempt_entries: Vec<ExemptEntry>,
-    forbidden: Vec<FunctionMatcher>,
+    forbidden: Matchers,
     /// Functions the contract guards (`call-owners` targets): they are part of the guarded
     /// operation, whose calls are checked where they are made, so they may use each other.
     targets: Option<GuardedTargets>,
@@ -1977,6 +1986,91 @@ pub(crate) struct Allowance {
     /// ([`CheckContext::escaping_functions`]), which have callers heki does not see. Each judges
     /// its accesses itself, as if it had no callers ([`delegated_reports`]).
     escaping: Option<std::sync::Arc<FxHashSet<FuncKey>>>,
+}
+
+/// The entries of an `allowed-*`, `forbidden-*`, or `exempt-methods` key of an [`Allowance`], in
+/// list order, indexed by what limits the functions an entry can name
+/// ([`FunctionMatcher::index_key`]), so a function is tried only against the entries that can
+/// name it.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Matchers {
+    list: Vec<FunctionMatcher>,
+    /// The entries with a literal module part (`pkg.mod:*`), by that module: they name the
+    /// functions of that module only.
+    by_module: FxHashMap<String, Vec<usize>>,
+    /// The literal entries without a module part (`pkg.mod.Store.add`, `add`), by their last
+    /// name: they name the functions whose qualname ends in it, in either spelling.
+    by_last: FxHashMap<String, Vec<usize>>,
+    /// The other entries.
+    rest: Vec<usize>,
+}
+
+/// Where [`Matchers`] files an entry.
+enum MatcherKey<'m> {
+    Module(&'m str),
+    Last(&'m str),
+    Any,
+}
+
+impl Matchers {
+    fn new(list: Vec<FunctionMatcher>) -> Self {
+        let mut out = Self::default();
+        for (position, m) in list.iter().enumerate() {
+            match m.index_key() {
+                MatcherKey::Module(module) => {
+                    out.by_module
+                        .entry(module.to_owned())
+                        .or_default()
+                        .push(position);
+                }
+                MatcherKey::Last(last) => {
+                    out.by_last
+                        .entry(last.to_owned())
+                        .or_default()
+                        .push(position);
+                }
+                MatcherKey::Any => out.rest.push(position),
+            }
+        }
+        out.list = list;
+        out
+    }
+
+    /// The positions of the entries that can name `key` (some more than once), the others never
+    /// naming it ([`FunctionMatcher::matches`]).
+    fn candidates<'s>(&'s self, key: &'s FuncKey) -> impl Iterator<Item = usize> + 's {
+        let lasts = (qualname_spellings(&key.qualname))
+            .take(if self.by_last.is_empty() { 0 } else { 2 })
+            .filter_map(|q| self.by_last.get(q.rsplit('.').next().unwrap_or(&q)));
+        (self.by_module.get(&key.module).into_iter())
+            .chain(lasts)
+            .flatten()
+            .copied()
+            .chain(self.rest.iter().copied())
+    }
+
+    /// Whether an entry names `key`.
+    fn any(&self, key: &FuncKey) -> bool {
+        self.candidates(key).any(|i| self.list[i].matches(key))
+    }
+
+    /// The positions of the entries naming `key`, each once, ascending.
+    fn naming(&self, key: &FuncKey) -> Vec<usize> {
+        let mut out: Vec<usize> = (self.candidates(key))
+            .filter(|&i| self.list[i].matches(key))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+impl std::ops::Deref for Matchers {
+    type Target = [FunctionMatcher];
+
+    fn deref(&self) -> &[FunctionMatcher] {
+        &self.list
+    }
 }
 
 /// An `exempt-methods` entry of an [`Allowance`].
@@ -2413,27 +2507,11 @@ impl FunctionMatcher {
         &self.whole
     }
 
-    /// Whether the whole text names a project function or class (`fqn` is `module.qualname`).
-    /// A glob in the last segment matches the last name only, and the rest of the text what
-    /// holds it: `pkg.api_*` names `pkg.api_commit`, not `pkg.api_helpers.api_reset`.
+    /// Whether the whole text names a project function or class (`fqn` is `module.qualname`), or
+    /// an external symbol (`fqn` and `qualname` both the symbol): [`Self::names_parts`] of the
+    /// module and the qualname.
     pub(crate) fn names_def(&self, fqn: &str, qualname: &str) -> bool {
-        if self.outside.is_some() {
-            return false;
-        }
-        let Some((holder, member)) = &self.member else {
-            return self.whole.matches_def(fqn, qualname);
-        };
-        def_spellings(fqn, qualname).any(|(fqn, qualname)| {
-            [fqn.as_ref(), qualname.as_ref()].into_iter().any(|name| {
-                match (holder, name.rsplit_once('.')) {
-                    (None, split) => member.matches(split.map_or(name, |(_, last)| last)),
-                    (Some(holder), Some((held_by, last))) => {
-                        member.matches(last) && holder.matches(held_by)
-                    }
-                    (Some(_), None) => false,
-                }
-            })
-        })
+        self.names_parts(module_of(fqn, qualname), qualname)
     }
 
     /// Whether the text names `symbol`, a function, class, or module attribute outside the
@@ -2464,7 +2542,68 @@ impl FunctionMatcher {
     }
 
     pub(crate) fn matches(&self, key: &FuncKey) -> bool {
-        self.names_def(&key.fqn(), &key.qualname) || self.in_method_family(key) || self.lists(key)
+        self.names_key(key) || self.in_method_family(key) || self.lists(key)
+    }
+
+    /// [`Self::names_parts`] of the project function `key`.
+    fn names_key(&self, key: &FuncKey) -> bool {
+        self.names_parts(Some(&key.module), &key.qualname)
+    }
+
+    /// Whether the whole text names the definition `qualname` of the project module `module`,
+    /// or the external symbol `qualname` (`module` is `None`), without building its fqn unless
+    /// a glob reads the whole name or a holder pattern what holds the member in it. A glob in
+    /// the last segment matches the last name only, and the rest of the text what holds it:
+    /// `pkg.api_*` names `pkg.api_commit`, not `pkg.api_helpers.api_reset`. A class member is
+    /// named either way it is spelled ([`crate::def_spellings`]); an external symbol has one
+    /// spelling.
+    fn names_parts(&self, module: Option<&str>, qualname: &str) -> bool {
+        if self.outside.is_some() {
+            return false;
+        }
+        let Some((holder, member)) = &self.member else {
+            return match module {
+                Some(module) => self.whole.matches_key(module, qualname),
+                None => self.whole.matches_def(qualname, qualname),
+            };
+        };
+        let spellings = if module.is_some() { 2 } else { 1 };
+        qualname_spellings(qualname)
+            .take(spellings)
+            .any(|qualname| {
+                let (head, last) =
+                    (qualname.rsplit_once('.')).map_or((None, &*qualname), |(h, l)| (Some(h), l));
+                DottedPattern::matches(member, last)
+                    && holder.as_ref().is_none_or(|holder| {
+                        // What holds the member in the fqn (`module.head`, or the module; an
+                        // external symbol is its own fqn), and in the qualname.
+                        let in_fqn = module.map(|module| {
+                            head.map_or(Cow::Borrowed(module), |head| {
+                                Cow::Owned(format!("{module}.{head}"))
+                            })
+                        });
+                        in_fqn.is_some_and(|in_fqn| DottedPattern::matches(holder, &in_fqn))
+                            || head.is_some_and(|head| DottedPattern::matches(holder, head))
+                    })
+            })
+    }
+
+    /// What the [`Matchers`] index files the entry under: the module of a literal module part,
+    /// the last name of a literal text without one, or neither (tried for every function).
+    fn index_key(&self) -> MatcherKey<'_> {
+        let plain = self.outside.is_none()
+            && self.method.is_none()
+            && self.table.is_none()
+            && self.member.is_none();
+        match self.whole.module() {
+            _ if !plain => MatcherKey::Any,
+            Some(module) if module.glob().is_none() => MatcherKey::Module(module.text()),
+            None if self.whole.name().glob().is_none() => {
+                let text = self.whole.name().text();
+                MatcherKey::Last(text.rsplit('.').next().unwrap_or(text))
+            }
+            _ => MatcherKey::Any,
+        }
     }
 
     /// Whether `key` is a function the selector table selects, as listed when the contract
@@ -2548,8 +2687,8 @@ impl Allowance {
     /// [`FunctionMatcher::rows_moved`] of any entry of the allowance.
     pub(crate) fn rows_moved(&self, project: &ProjectDecls) -> bool {
         (self.allowed.iter())
-            .chain(&self.forbidden)
-            .chain(&self.exempt_patterns)
+            .chain(self.forbidden.iter())
+            .chain(self.exempt_patterns.iter())
             .any(|m| m.rows_moved(project))
     }
 
@@ -2560,11 +2699,11 @@ impl Allowance {
         overrides: Overrides<'_, '_>,
     ) -> Result<Self, RuleConfigError> {
         let mut out = Self {
-            allowed: places(keys.allowed.0, keys.allowed.1, overrides)?,
+            allowed: Matchers::new(places(keys.allowed.0, keys.allowed.1, overrides)?),
             exempt_names: FxHashSet::default(),
-            exempt_patterns: Vec::new(),
+            exempt_patterns: Matchers::default(),
             exempt_entries: Vec::new(),
-            forbidden: places(keys.forbidden.0, keys.forbidden.1, overrides)?,
+            forbidden: Matchers::new(places(keys.forbidden.0, keys.forbidden.1, overrides)?),
             targets: None,
             attribution: Attribution::CallGraph,
             own_receiver: false,
@@ -2576,17 +2715,18 @@ impl Allowance {
             marks: OwnerMarks::default(),
             escaping: None,
         };
+        let mut exempt_patterns = Vec::new();
         for entry in keys.exempt.0 {
             let e = entry.text();
             if entry.pattern().is_none() || e.contains(['.', ':']) || has_glob_syntax(e) {
-                (out.exempt_entries).push(ExemptEntry::Pattern(out.exempt_patterns.len()));
-                out.exempt_patterns
-                    .push(FunctionMatcher::entry(entry, keys.exempt.1, overrides)?);
+                (out.exempt_entries).push(ExemptEntry::Pattern(exempt_patterns.len()));
+                exempt_patterns.push(FunctionMatcher::entry(entry, keys.exempt.1, overrides)?);
             } else {
                 out.exempt_entries.push(ExemptEntry::Name(e.to_owned()));
                 out.exempt_names.insert(e.to_owned());
             }
         }
+        out.exempt_patterns = Matchers::new(exempt_patterns);
         Ok(out)
     }
 
@@ -2627,10 +2767,8 @@ impl Allowance {
         if !self.marks.is_on() {
             return;
         }
-        for (position, m) in self.allowed.iter().enumerate() {
-            if m.matches(key) {
-                self.marks.allowed.set(position);
-            }
+        for position in self.allowed.naming(key) {
+            self.marks.allowed.set(position);
         }
         let name = key.qualname.rsplit('.').next().unwrap_or(&key.qualname);
         for (position, e) in self.exempt_entries.iter().enumerate() {
@@ -2667,12 +2805,12 @@ impl Allowance {
     /// Whether `exempt-methods` names `key`.
     pub(crate) fn exempts(&self, key: &FuncKey) -> bool {
         let name = key.qualname.rsplit('.').next().unwrap_or(&key.qualname);
-        self.exempt_names.contains(name) || names(&self.exempt_patterns, key)
+        self.exempt_names.contains(name) || self.exempt_patterns.any(key)
     }
 
     /// Whether an `allowed-*` pattern names `key`.
     pub(crate) fn names_allowed(&self, key: &FuncKey) -> bool {
-        names(&self.allowed, key)
+        self.allowed.any(key)
     }
 
     /// Whether an `exempt-methods` or `allowed-*` pattern, and whether a `forbidden-*` pattern,
@@ -2931,7 +3069,7 @@ impl Allowance {
     /// Whether an access by `key` falls under the contract: every function without
     /// `forbidden-*`, else the functions they name.
     pub(crate) fn in_scope(&self, key: &FuncKey) -> bool {
-        self.forbidden.is_empty() || names(&self.forbidden, key)
+        self.forbidden.is_empty() || self.forbidden.any(key)
     }
 
     /// `outside the <owners> of <label>`, or `inside the forbidden <who> of <label>` for a
@@ -4900,13 +5038,11 @@ fn write_examples<'a>(
     rules: &[OwnerRule],
     examples: &mut AllowedExamples<'a, usize>,
 ) {
-    let owners = |k: &FuncKey| rules.iter().any(|r| r.allowance.names_place(k));
-    for (key, path, s) in place_functions(cx, owners) {
+    let allowances = rules.iter().map(|r| &r.allowance).enumerate();
+    for (key, path, s, placed) in placed_functions(cx, allowances, |r| examples.wants(r)) {
         for (_, a) in cx.external_accesses(key) {
-            for (r, rule) in rules.iter().enumerate() {
-                if !rule.allowance.names_place(key) {
-                    continue;
-                }
+            for &r in &placed {
+                let rule = &rules[r];
                 for ti in access_hits(&rule.targets, &rule.external, a, true) {
                     let t = &rule.targets[ti];
                     let named = format!("`{}`", matched_name(&t.text, || a.shown()));
@@ -4925,10 +5061,9 @@ fn write_examples<'a>(
             .iter()
             .filter(|w| w.via_chain.is_empty())
         {
-            for (r, rule) in rules.iter().enumerate() {
-                if !rule.allowance.names_place(key)
-                    || rule.allow_fresh && site.construction == Construction::Yes
-                {
+            for &r in &placed {
+                let rule = &rules[r];
+                if rule.allow_fresh && site.construction == Construction::Yes {
                     continue;
                 }
                 let (charged, hits) = write_hits(cx.decls, key, &rule.targets, site);
@@ -7198,9 +7333,10 @@ impl ReadTargets {
         if !through_protocol {
             return named;
         }
+        let through = std::cell::OnceCell::from(true);
         (rules.iter().enumerate())
             .flat_map(|(c, rule)| (0..rule.targets.len()).map(move |k| (c, k)))
-            .filter(|&(c, k)| rules[c].targets[k].matches_read(decls, read))
+            .filter(|&(c, k)| rules[c].targets[k].matches_read_through(decls, read, &through))
             .collect()
     }
 }
@@ -7394,13 +7530,11 @@ pub(crate) fn mut203<'c>(
         }
     }
     reports.emit(cx, ("MUT203", "allowed readers"), out, |examples| {
-        let owners = |k: &FuncKey| rules.iter().any(|r| r.allowance.names_place(k));
-        for (key, path, s) in place_functions(cx, owners) {
+        let allowances = rules.iter().map(|r| &r.allowance).enumerate();
+        for (key, path, s, placed) in placed_functions(cx, allowances, |c| examples.wants(c)) {
             for (_, a) in cx.external_accesses(key) {
-                for (contract, rule) in rules.iter().enumerate() {
-                    if !rule.allowance.names_place(key) {
-                        continue;
-                    }
+                for &contract in &placed {
+                    let rule = &rules[contract];
                     for k in access_hits(&rule.targets, &rule.external, a, false) {
                         let t = &rule.targets[k];
                         let named = format!("`{}`", matched_name(&t.text, || a.shown()));
@@ -7416,12 +7550,15 @@ pub(crate) fn mut203<'c>(
             }
             let own = s.typed_field_read_sites.iter();
             for read in own.filter(|r| r.counts_for_contracts()) {
-                for (contract, rule) in rules.iter().enumerate() {
-                    if !rule.allowance.names_place(key) {
-                        continue;
-                    }
+                // Whether a protocol the read goes through declares the attribute: asked once
+                // per read, when a target first asks it ([`ContractTarget::matches_read`]).
+                let through = std::cell::OnceCell::new();
+                for &contract in &placed {
+                    let rule = &rules[contract];
                     let hits = rule.targets.iter().enumerate();
-                    for (k, t) in hits.filter(|(_, t)| t.matches_read(cx.decls, read)) {
+                    let hits =
+                        hits.filter(|(_, t)| t.matches_read_through(cx.decls, read, &through));
+                    for (k, t) in hits {
                         let named = format!("`{}`", read_member(t, read));
                         let name = Named {
                             target: &t.text,
@@ -7802,4 +7939,62 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod matcher_index_tests {
+    use super::*;
+
+    /// The index tries a function against the entries that can name it only: it finds what a
+    /// scan of every entry finds.
+    #[test]
+    fn indexed_entries_name_what_a_scan_names() {
+        let texts = [
+            "pkg.store:Store.add",
+            "pkg.store:*",
+            "pkg.*:run",
+            "pkg.store.Store.add",
+            "Store.add",
+            "add",
+            "run",
+            "Store.__run",
+            "Store._Store__run",
+            "pkg.store:Store.__run",
+            "pkg.api_*",
+            "pkg.store:Store.add{,.*}",
+            "*.add",
+            "pkg.store.Store",
+        ];
+        let list: Vec<FunctionMatcher> = (texts.iter())
+            .map(|t| FunctionMatcher::place(t, "test", Overrides::Off, false).unwrap())
+            .collect();
+        let matchers = Matchers::new(list.clone());
+        assert!(!matchers.by_module.is_empty() && !matchers.by_last.is_empty());
+        for (module, qualname) in [
+            ("pkg.store", "Store.add"),
+            ("pkg.store", "Store.add.inner"),
+            ("pkg.store", "Store.__run"),
+            ("pkg.store", "Store._Store__run"),
+            ("pkg.store", "Store"),
+            ("pkg.jobs", "run"),
+            ("pkg", "api_commit"),
+            ("other", "add"),
+            ("other", "Other.add"),
+        ] {
+            let key = FuncKey {
+                module: module.to_owned(),
+                qualname: qualname.to_owned(),
+            };
+            let scanned: Vec<usize> = (list.iter().enumerate())
+                .filter(|(_, m)| m.matches(&key))
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(matchers.naming(&key), scanned, "{module}:{qualname}");
+            assert_eq!(
+                matchers.any(&key),
+                !scanned.is_empty(),
+                "{module}:{qualname}"
+            );
+        }
+    }
 }

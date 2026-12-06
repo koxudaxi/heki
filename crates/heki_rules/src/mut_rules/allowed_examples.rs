@@ -116,6 +116,12 @@ impl<'a, K: Ord + Clone> AllowedExamples<'a, K> {
         self.wanted.is_empty()
     }
 
+    /// Whether a function found under `key` can be kept ([`Self::add`]): some report under it
+    /// wants one, or every key is wanted.
+    pub(super) fn wants(&self, key: &K) -> bool {
+        self.every || self.wanted.contains_key(key)
+    }
+
     /// Record that `func`, defined in `path`, does what a report under `key` and `name`
     /// shows, from a place its contract allows.
     pub(crate) fn add(&mut self, (key, name): (&K, Named<'_>), func: &'a FuncKey, path: &'a Path) {
@@ -197,6 +203,35 @@ pub(super) fn place_functions<'a>(
     cx: &CheckContext<'a>,
     names: impl Fn(&FuncKey) -> bool,
 ) -> Vec<(&'a FuncKey, &'a Path, &'a EffectSummary)> {
+    let found = place_functions_with(cx, |key| names(key).then_some(()));
+    found.into_iter().map(|(k, p, s, ())| (k, p, s)).collect()
+}
+
+/// [`place_functions`] for the contracts whose allowances are `allowances`, each function with
+/// the contracts (`key` of their allowance, in the order given) that name it as a place
+/// ([`Allowance::names_place`]): one pass over the functions answers for every contract, and a
+/// contract `wanted` leaves out (one no report wants a function of) is not asked.
+pub(super) fn placed_functions<'a, 'r, K: Copy + 'r>(
+    cx: &CheckContext<'a>,
+    allowances: impl Iterator<Item = (K, &'r Allowance)>,
+    wanted: impl Fn(&K) -> bool,
+) -> Vec<(&'a FuncKey, &'a Path, &'a EffectSummary, Vec<K>)> {
+    let allowances: Vec<(K, &Allowance)> = allowances.filter(|(k, _)| wanted(k)).collect();
+    place_functions_with(cx, |key| {
+        let placed: Vec<K> = (allowances.iter())
+            .filter(|(_, a)| a.names_place(key))
+            .map(|&(k, _)| k)
+            .collect();
+        (!placed.is_empty()).then_some(placed)
+    })
+}
+
+/// The functions of [`place_functions`], each with what `names` finds for it (`None`: not a
+/// place).
+fn place_functions_with<'a, T>(
+    cx: &CheckContext<'a>,
+    names: impl Fn(&FuncKey) -> Option<T>,
+) -> Vec<(&'a FuncKey, &'a Path, &'a EffectSummary, T)> {
     cx.index
         .files
         .iter()
@@ -206,9 +241,8 @@ pub(super) fn place_functions<'a>(
                 .filter(move |(key, _)| declared(key))
                 .map(move |(key, s)| (key, path.as_path(), &**s))
         })
-        .filter(|(key, path, _)| {
-            cx.index.file_of(key) == Some(path) && public_function(key) && names(key)
-        })
+        .filter(|(key, path, _)| cx.index.file_of(key) == Some(path) && public_function(key))
+        .filter_map(|(key, path, s)| Some((key, path, s, names(key)?)))
         .collect()
 }
 

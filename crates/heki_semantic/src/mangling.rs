@@ -100,7 +100,9 @@ fn respell(
     input: Spelling,
     respell: impl Fn(&str, &str) -> Option<String>,
 ) -> Option<String> {
-    if !path.contains("__") {
+    // A member is respelled only when it is private (`__name`, `_Class__name`), never a dunder
+    // name (`__init__`), and only after the class holding it.
+    if !(path.split('.').skip(1)).any(|s| s.contains("__") && !s.ends_with("__")) {
         return None;
     }
     let segments: Vec<&str> = path.split('.').collect();
