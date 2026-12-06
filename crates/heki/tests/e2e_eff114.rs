@@ -1877,6 +1877,14 @@ def merged_with_none(node, verbose):
         return result
 
 
+def merge_built_into_a_pair(node, verbose):
+    try:
+        return depth(node)
+    except Exception as exc:
+        first = exc if verbose else None
+        return (first, first)
+
+
 def merged_after_logging(node, verbose):
     try:
         return depth(node)
@@ -1938,6 +1946,7 @@ fn a_clause_handing_the_exception_on_on_every_path_is_not_reported() {
             "handed_on.py:listed_and_dropped",
             "handed_on.py:one_branch_drops",
             "handed_on.py:merged_with_none",
+            "handed_on.py:merge_built_into_a_pair",
             "module_body.py:<module>",
         ]
     );
