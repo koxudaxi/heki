@@ -4587,8 +4587,6 @@ values = []
 
 [[invokes]]
 symbol = "builtins.str.encode"
-# Raises: https://docs.python.org/3/library/stdtypes.html#str.encode (UnicodeError with errors="strict", LookupError for an unknown encoding).
-raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input" }]
 values = []
 
 [[invokes]]
@@ -4617,8 +4615,6 @@ values = []
 
 [[invokes]]
 symbol = "builtins.bytes.decode"
-# Raises: https://docs.python.org/3/library/stdtypes.html#bytes.decode (UnicodeError with errors="strict", LookupError for an unknown encoding).
-raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input" }]
 values = []
 
 [[invokes]]
