@@ -393,6 +393,11 @@ const KEY_CLASS_REBIND: &str =
     "from pkg.key_class import Keys\n\n\ndef reset():\n    Keys.KEY = \"other\"\n";
 const KEY_SUBCLASS_REBIND: &str = "from pkg.key_class import Keys\n\n\nclass QuietKeys(Keys):\n    pass\n\n\nQuietKeys.KEY = \"other\"\n";
 const RESTORING: &str = "import httpx\n\n\nclass Restoring:\n    def __init__(self):\n        self.client = httpx.Client()\n\n    def __setstate__(self, state):\n        self.__dict__.update(state)\n\n    async def handle(self):\n        self.client.get(\"https://example.com\")\n";
+// A base class of another module whose `__getstate__` decides what the restore of `Restoring`
+// holds: a comprehension leaving a key out of the namespace keeps the instance's own values, a
+// state built from a call does not.
+const RESTORE_BASE_FILTERED: &str = "class Base:\n    def __getstate__(self):\n        return {k: v for k, v in self.__dict__.items() if k != \"lock\"}\n";
+const RESTORE_BASE_BUILT: &str = "class Base:\n    def __getstate__(self):\n        return {\"client\": make()}\n\n\ndef make():\n    return None\n";
 const SETSTATE_CALL: &str = "import httpx\n\nfrom pkg.restoring import Restoring\n\n\ndef load(target: Restoring):\n    target.__setstate__({\"client\": httpx.AsyncClient()})\n";
 const SETSTATE_READ: &str = "import httpx\n\nfrom pkg.restoring import Restoring\n\n\ndef load(target: Restoring):\n    restore = getattr(target, \"__setstate__\")\n    restore({\"client\": httpx.AsyncClient()})\n";
 // Another module reads the class constant on an instance, as the class's own method does.
@@ -8132,6 +8137,40 @@ fn steps_aliases_and_getters() -> Vec<Step> {
                 "pkg/setstate_read.py",
                 &SETSTATE_READ.replace("__setstate__", "__getstate__"),
             )],
+        )
+        .present(&[("pkg/restoring.py", "EFF101")]),
+        Step::new(
+            "the class gets a base of another module whose `__getstate__` builds its state",
+            vec![
+                Action::Create("pkg/restore_base.py", RESTORE_BASE_BUILT.to_owned()),
+                save(
+                    "pkg/restoring.py",
+                    &RESTORING
+                        .replace(
+                            "import httpx\n",
+                            "import httpx\n\nfrom pkg.restore_base import Base\n",
+                        )
+                        .replace("class Restoring:", "class Restoring(Base):"),
+                ),
+            ],
+        )
+        .absent(&[("pkg/restoring.py", "EFF101")]),
+        Step::new(
+            "the base's `__getstate__` leaves a key out of the namespace",
+            vec![save("pkg/restore_base.py", RESTORE_BASE_FILTERED)],
+        )
+        .present(&[("pkg/restoring.py", "EFF101")]),
+        Step::new(
+            "it builds its state again",
+            vec![save("pkg/restore_base.py", RESTORE_BASE_BUILT)],
+        )
+        .absent(&[("pkg/restoring.py", "EFF101")]),
+        Step::new(
+            "the class has no base and the base's module is deleted",
+            vec![
+                save("pkg/restoring.py", RESTORING),
+                Action::Delete("pkg/restore_base.py"),
+            ],
         )
         .present(&[("pkg/restoring.py", "EFF101")]),
     ]

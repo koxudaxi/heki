@@ -462,6 +462,196 @@ fn dynamic_attribute_sources_and_the_setstate_restore() {
     assert!(!found.iter().any(|t| t.contains("Restored")), "{found:?}");
 }
 
+const RESTORED_KEYS: &str = "
+
+class Renamed:
+    with_import: bool = False
+
+    def __init__(self) -> None:
+        self.data: list[int] = []
+
+    def __getstate__(self) -> dict:
+        return {\"models\": self.data}
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Added:
+    with_import: bool = False
+
+    def __getstate__(self) -> dict:
+        state = {\"with_import\": self.with_import}
+        state[\"models\"] = None
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Dropped:
+    with_import: bool = False
+
+    def __init__(self) -> None:
+        self.lock = object()
+
+    def __getstate__(self) -> dict:
+        return {k: v for k, v in self.__dict__.items() if k != \"lock\"}
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Kept:
+    with_import: bool = False
+
+    def __init__(self) -> None:
+        self.data: list[int] = []
+
+    def __getstate__(self) -> dict:
+        state = {\"models\": self.data}
+        if self.with_import:
+            del state[\"models\"]
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Early:
+    with_import: bool = False
+
+    def __init__(self) -> None:
+        self.data: list[int] = []
+
+    def __getstate__(self) -> dict:
+        state = {\"models\": self.data}
+        if self.with_import:
+            return state
+        state.pop(\"models\")
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Gone:
+    with_import: bool = False
+
+    def __init__(self) -> None:
+        self.data: list[int] = []
+
+    def __getstate__(self) -> dict:
+        state = {\"models\": self.data}
+        del state[\"models\"]
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class ByValue:
+    with_import: bool = False
+
+    def __init__(self) -> None:
+        self.models: list[int] = []
+
+    def __getstate__(self) -> dict:
+        return {k: v for k, v in self.__dict__.items() if v != \"models\"}
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Restorer:
+    with_import: bool = False
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Handed(Restorer):
+    def __setstate__(self, state: dict) -> None:
+        super().__setstate__({\"models\": state.get(\"with_import\")})
+
+
+class Keeper:
+    with_import: bool = False
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+class Passed(Keeper):
+    def __setstate__(self, state: dict) -> None:
+        state = dict(state)
+        super().__setstate__(state)
+
+
+class Unlisted:
+    with_import: bool = False
+    __attrs__ = (\"with_import\",)
+
+    def __getstate__(self) -> dict:
+        return {a: getattr(self, a, None) for a in self.__attrs__}
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+";
+
+/// A `__getstate__` that renames or adds keys gives a restoring class the names it lists, and a
+/// `super().__setstate__` handed a dict built in the method gives the family any name. A
+/// comprehension leaving keys out of the namespace, a deletion every `return` runs past, and a
+/// `super()` call handing the state on, give none. A deletion under a condition or past an
+/// earlier `return`, and a filter on the entry's value, leave the key in the state.
+#[test]
+fn restores_of_renamed_keys_and_built_states_give_their_names() {
+    let class = |name: &str| {
+        let start = RESTORED_KEYS.find(&format!("\nclass {name}")).unwrap();
+        let end = RESTORED_KEYS[start + 1..]
+            .find("\nclass ")
+            .map_or(RESTORED_KEYS.len(), |e| start + 1 + e);
+        RESTORED_KEYS[start..end].to_owned()
+    };
+    let mut wrong = Vec::new();
+    // A read through `Handed` is one of `Restorer`, the base whose restore it reaches.
+    for (names, gives) in [
+        (&["Renamed"][..], true),
+        (&["Added"][..], true),
+        (&["Restorer", "Handed"][..], true),
+        (&["Dropped"][..], false),
+        (&["Kept"][..], true),
+        (&["Early"][..], true),
+        (&["Gone"][..], false),
+        (&["ByValue"][..], true),
+        (&["Keeper", "Passed"][..], false),
+        (&["Unlisted"][..], true),
+    ] {
+        let checked = if names[0] == "Restorer" {
+            &names[..1]
+        } else {
+            names
+        };
+        let classes: String = names.iter().map(|n| class(n)).collect();
+        let universe: Vec<&str> = ["State", "Snapshot"].iter().chain(names).copied().collect();
+        let found = models_reads(
+            &format!(
+                "lambda_parameter_classes_restored_{}",
+                names[0].to_lowercase()
+            ),
+            &classes,
+            &universe,
+        );
+        for name in checked {
+            let target = format!("gate:reads:pkg.state.{name}.models");
+            if found.contains(&target) != gives {
+                wrong.push(format!("{name}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 const OPENED: &str = "
 
 class Meta(type):
