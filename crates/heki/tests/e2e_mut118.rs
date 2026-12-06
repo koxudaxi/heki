@@ -748,6 +748,143 @@ def isolated_pair(pair: Pair):
     assert_eq!(diags[0]["certainty"], "heuristic");
 }
 
+/// A container passed straight to `copy.deepcopy` copies its items: the items its type names are
+/// followed as in an attribute of that type (one level), as heuristic claims, a list display and
+/// a union of containers too. The members a check
+/// narrows the value away from, a copy hook of the items' class, `copy.copy`, items holding no
+/// tested sentinel, and a value of unknown type give none.
+#[test]
+fn a_container_of_instances_passed_to_deep_copy() {
+    let p = Project::new("mut118_containers");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/copies.py",
+        r#"from __future__ import annotations
+
+import copy
+from typing import Any
+
+UNDEFINED = object()
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.default: Any = UNDEFINED
+
+
+def is_unset(holder: Holder) -> bool:
+    return holder.default is UNDEFINED
+
+
+class Model:
+    def __init__(self, fields: list[Holder]) -> None:
+        self.fields = fields
+
+
+class Plain:
+    def __init__(self) -> None:
+        self.name = ""
+
+
+class Hooked:
+    def __init__(self) -> None:
+        self.default: Any = UNDEFINED
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Hooked:
+        return self
+
+
+def is_hooked_unset(hooked: Hooked) -> bool:
+    return hooked.default is UNDEFINED
+
+
+def m118(holder: Holder) -> Holder:
+    return copy.deepcopy(holder)
+
+
+def m118_nested(holders: list[Holder]) -> list[Holder]:
+    return copy.deepcopy(holders)
+
+
+def by_name(holders: dict[str, Holder]) -> dict[str, Holder]:
+    return copy.deepcopy(holders)
+
+
+def maybe(holders: tuple[Holder, int] | None) -> tuple[Holder, int] | None:
+    return copy.deepcopy(holders)
+
+
+def models(items: list[Model]) -> list[Model]:
+    return copy.deepcopy(items)
+
+
+def display(holder: Holder) -> list[Holder]:
+    return copy.deepcopy([holder])
+
+
+def either(value: list[Holder] | dict[str, Holder]) -> object:
+    return copy.deepcopy(value)
+
+
+def narrowed(value: list[Holder] | dict[str, Plain]) -> object:
+    if isinstance(value, dict):
+        return copy.deepcopy(value)
+    return value
+
+
+def plain(items: list[Plain]) -> list[Plain]:
+    return copy.deepcopy(items)
+
+
+def hooked(items: list[Hooked]) -> list[Hooked]:
+    return copy.deepcopy(items)
+
+
+def shallow(holders: list[Holder]) -> list[Holder]:
+    return copy.copy(holders)
+
+
+def untyped(holders):
+    return copy.deepcopy(holders)
+"#,
+    );
+    let diags = diagnostics(&p, &[]);
+    assert_eq!(
+        reported(&diags),
+        vec![
+            ("copies.py".to_owned(), 41),
+            ("copies.py".to_owned(), 45),
+            ("copies.py".to_owned(), 49),
+            ("copies.py".to_owned(), 53),
+            ("copies.py".to_owned(), 57),
+            ("copies.py".to_owned(), 61),
+            ("copies.py".to_owned(), 65),
+        ]
+    );
+    let messages: Vec<&str> = diags
+        .iter()
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert!(
+        messages[0].starts_with("`copy.deepcopy` receives an instance of `Holder`,"),
+        "{}",
+        messages[0]
+    );
+    assert_eq!(
+        messages[1],
+        "`copy.deepcopy` may copy an instance of `Holder` held in the container it receives, whose `default` can hold the `object()` sentinel `UNDEFINED` that `is_unset` tests by identity: the copy holds a new object there, which the test does not match"
+    );
+    assert!(
+        messages[4].starts_with(
+            "`copy.deepcopy` may copy an instance of `Holder` held in `fields` of an item of the container it receives, or in what that holds,"
+        ),
+        "{}",
+        messages[4]
+    );
+    for d in &diags[1..] {
+        assert_eq!(d["certainty"], "heuristic", "{}", d["message"]);
+    }
+}
+
 /// A module whose sentinel, bound by `binding`, a dataclass holds as a field default that a
 /// function tests by identity, with a deep copy of the dataclass (line 23) and one of a class
 /// holding it in a typed attribute (line 27, a heuristic `reference` claim).
