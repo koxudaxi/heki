@@ -85,6 +85,8 @@ sends a statement only in some state, a function an API runs for the call (a wor
 `asyncio.to_thread` or of a pool, which may run it after the call returns, or a builtin calling
 it per item).
 
+A list whose length constructing its instance checks at 16 or fewer (a pydantic `Field(max_length=3)`, a `__post_init__` raising above three items) may still grow afterwards, so a loop over it read through a parameter is reported as heuristic, not exact.
+
 ## What a report states
 
 A report states that every iteration of the loop that completes sends a database statement: the

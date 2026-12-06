@@ -136,6 +136,8 @@ covers constant arguments and the literal defaults of omitted ones (`False`, `No
 empty displays), tests the caller has already made on the same value (`isinstance`, `is None`,
 truthiness), and wrappers that pass the value on.
 
+A list whose length constructing its instance checks at 16 or fewer (a pydantic `Field(max_length=3)`, a `__post_init__` raising above three items) may still grow afterwards, so a loop over it read through a parameter is reported as heuristic, not exact.
+
 ## What a report states
 
 A report states that every iteration of the loop that completes makes a new client, session,

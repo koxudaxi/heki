@@ -37,6 +37,8 @@ not reported. Neither are:
 - calls after which the loop always ends (`return items.index(x)`, a `break` on every path).
 - `index(x, start)`, which scans from a position that usually moves forward.
 
+A list whose length constructing its instance checks at 16 or fewer (a pydantic `Field(max_length=3)`, a `__post_init__` raising above three items) may still grow afterwards, so a loop over it stays data-sized.
+
 ## What a report states
 
 A report states that `xs.index(...)`, `xs.remove(...)`, or `xs.count(...)`, in a loop, scans the

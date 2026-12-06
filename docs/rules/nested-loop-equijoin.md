@@ -45,6 +45,8 @@ its first matching comparison. It does not report:
   at most 16 steps (`range(10)`, `range(LIMIT)`), and an iterable a length test on every path
   caps (`if len(groups) > 8: raise ...`).
 
+A list whose length constructing its instance checks at 16 or fewer (a pydantic `Field(max_length=3)`, a `__post_init__` raising above three items) may still grow afterwards, so a loop over it read through a parameter is reported as heuristic, not exact.
+
 ## What a report states
 
 A report of the rule's exact tier states that, each time the outer loop runs the inner loop, the
