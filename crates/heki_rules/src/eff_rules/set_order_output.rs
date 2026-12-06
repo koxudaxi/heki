@@ -15,6 +15,7 @@ use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::order_flow::{
     AttrRef, Carried, OrderEnd, OrderOrigin, OrderSource, Resolver, TakeKind, is_builtin_exception,
+    warns,
 };
 use heki_effect::{EffectSummary, FuncKey, SharedChain};
 use rustc_hash::FxHashMap;
@@ -29,6 +30,10 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     if !cx.selection.is_enabled("EFF112") {
         return Ok(());
     }
+    // The message of a raised exception: of a builtin class, or of a project class reaching one
+    // (the order flow keeps only those as outputs).
+    let raised = |symbol: &str| is_builtin_exception(symbol) || cx.decls.is_project_class(symbol);
+    let warnings = cx.config.lint.set_order_output_warnings == Some(true);
     let summary_of = |k: &FuncKey| cx.index.summary(k);
     let resolver = Resolver::new(&summary_of);
     let mut paths: Vec<&Path> = cx.index.files.keys().map(|p| p.as_path()).collect();
@@ -137,9 +142,9 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                     None => continue,
                 },
             };
-            // A message of an exception raised in the function taking the order is left out
-            // (`raise ValueError(f"expected one of {choices}")`): it shows only when the error
-            // happens, and every such message would be reported.
+            // A message of an exception raised (or a warning given) in the function taking the
+            // order is left out (`raise ValueError(f"expected one of {choices}")`): it shows
+            // only when the error happens, and every such message would be reported.
             let taken_here = matches!(flow.source, OrderSource::Take(_));
             // A progress line, one per element the loop works on, is left out for an order
             // taken in the same function and for a directory listing: it logs the work, it is
@@ -148,10 +153,11 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             let chain = (flow.ends.iter())
                 .filter(|end| {
                     !taken_here
-                        || !matches!(end, OrderEnd::Output { symbol, .. } if is_builtin_exception(symbol))
+                        || !matches!(end, OrderEnd::Output { symbol, .. } if raised(symbol) || symbol == "warnings.warn")
                 })
                 .filter(|end| !progress_quiet || !matches!(end, OrderEnd::Progress { .. }))
                 .filter_map(|end| resolver.output_chain(key, path, end))
+                .filter(|chain| warnings || !warns(chain))
                 .min_by_key(Vec::len);
             if let Some(chain) = chain {
                 let found = Found {
@@ -223,7 +229,11 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
         .line;
     let output_line = cx.related_at(&output.path, output.span, String::new()).line;
     let written = match output.callee.strip_prefix("builtins.") {
-        Some(class) if class.ends_with("Error") || class.ends_with("Exception") => {
+        Some(class) if is_builtin_exception(&output.callee) => {
+            format!("the message of a raised `{class}`")
+        }
+        _ if cx.decls.is_project_class(&output.callee) => {
+            let class = output.callee.rsplit('.').next().unwrap_or(&output.callee);
             format!("the message of a raised `{class}`")
         }
         _ => format!("`{}`", output.callee),

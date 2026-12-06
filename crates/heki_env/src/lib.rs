@@ -205,6 +205,10 @@ pub struct LintConfig {
     /// the inherited attribute.
     #[schemars(extend("default" = false))]
     pub inherited_contract_entries: Option<bool>,
+    /// `true`: `EFF112` (`set-order-output`) also counts the text of `warnings.warn` as an
+    /// output, as it counts the message of a raised exception. Defaults to `false`.
+    #[schemars(extend("default" = false))]
+    pub set_order_output_warnings: Option<bool>,
     /// `true`: a baseline entry that allows more than the run found (a smaller count, fewer
     /// exact sites, a group of fewer modules) fails `heki check`, as one that matched no report
     /// does. Defaults to `false`: such an entry gets a note.

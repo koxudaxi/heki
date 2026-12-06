@@ -156,6 +156,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.unmatched-paths", r#""error""#),
     ("lint.unmatched-contract-entries", r#""error""#),
     ("lint.inherited-contract-entries", "true"),
+    ("lint.set-order-output-warnings", "true"),
     ("lint.baseline-exact", "true"),
     ("lint.baseline-reasons", r#""required""#),
     ("name", r#""generation-store""#),

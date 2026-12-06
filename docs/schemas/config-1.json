@@ -5748,6 +5748,11 @@
           },
           "type": "array"
         },
+        "set-order-output-warnings": {
+          "default": false,
+          "description": "`true`: `EFF112` (`set-order-output`) also counts the text of `warnings.warn` as an\noutput, as it counts the message of a raised exception. Defaults to `false`.",
+          "type": "boolean"
+        },
         "severity": {
           "additionalProperties": {
             "default": "error",
