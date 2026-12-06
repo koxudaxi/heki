@@ -9,6 +9,7 @@ use crate::cancellation;
 use crate::capacity::{self, Bound, CapacityOf, CapacityWait, SiteQueues, WhileFull};
 use crate::construction::{Escape, Pos, Recorder};
 use crate::consumption::{ItemArgs, IterFlow, PerItemCall, Roots, param_iteration};
+use crate::data_values;
 use crate::decorators::keeps_returned_value;
 use crate::environment::{self, AccessKind, ExternalAccess};
 use crate::fresh;
@@ -4098,6 +4099,28 @@ impl<'a> Extractor<'a> {
                     types: &self.types,
                     inferred: &self.inferred,
                     callees: &self.callees,
+                },
+                &calls,
+            );
+        }
+        if self.opt_in.data_values {
+            let calls: Vec<data_values::DataCall<'_>> = (self.project_calls.iter())
+                .map(|c| data_values::DataCall {
+                    at: c.at,
+                    dst: c.dst,
+                    span: self.sites[c.site].span,
+                    candidates: &c.params,
+                })
+                .collect();
+            self.summary.data_values = data_values::local_facts(
+                data_values::LocalInput {
+                    f,
+                    shape: self.shape,
+                    cx: self.cx,
+                    types: &self.types,
+                    inferred: &self.inferred,
+                    callees: &self.callees,
+                    isinstance_classes: &self.isinstance_classes,
                 },
                 &calls,
             );

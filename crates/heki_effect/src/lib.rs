@@ -53,6 +53,7 @@ pub use only_read::{
     AnnotationFacts, AnnotationReads, ContainerParams, LiteralAnnotation, ParamAnnotation,
     ReadKinds, ReadOverride, read_override,
 };
+pub mod data_values;
 pub mod dispatch;
 pub mod order_flow;
 pub mod ownership;
@@ -1806,6 +1807,10 @@ pub struct EffectSummary {
     /// [`OptInFacts::set_order`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_order: Option<Box<order_flow::SetOrderFacts>>,
+    /// Where the function's data values flow (`DATA102`, `DATA103`; `None` when it holds none,
+    /// as most functions, and while no rule reads them: [`OptInFacts::data_values`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_values: Option<Box<data_values::DataValueFacts>>,
     /// What the contracts with `include-overrides` say of the function as an override
     /// ([`Contracts::override_roles`]), and the roles its exempting decorators give
     /// ([`Contracts::decorated_roles`]); a local fact, `None` while they say nothing.
@@ -4259,6 +4264,8 @@ pub struct OptInFacts {
     pub kept_values: bool,
     pub blind_spots: bool,
     pub set_order: bool,
+    /// [`EffectSummary::data_values`] (`DATA102`, `DATA103`).
+    pub data_values: bool,
     pub call_cycles: bool,
     /// [`OptInTables::unawaited_handoffs`] (`EFF115`, `EFF116`).
     pub unawaited_handoffs: bool,
@@ -4305,6 +4312,7 @@ impl OptInFacts {
         kept_values: true,
         blind_spots: false,
         set_order: true,
+        data_values: true,
         call_cycles: true,
         unawaited_handoffs: true,
         guarded: true,
