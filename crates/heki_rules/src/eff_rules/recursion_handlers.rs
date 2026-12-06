@@ -30,7 +30,7 @@ use heki_effect::{
     BoundCallee, CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, Runner, SiteRole,
     TypeCtx, Val, call_cycle_parts,
 };
-use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
+use heki_ir::walk::{Answer, Budget, FnShape, Sparse, Visit, fixpoint, reach};
 use heki_ir::{
     BlockId, BuiltinKind, CaughtTypes, ConstLiteral, Inst, InstKind, IrFunction, Terminator, VarId,
     is_builtin_name,
@@ -180,11 +180,6 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
                 continue;
             };
             let clause = handlers.clauses[&dispatch][k];
-            let Answer::Known(Some(body)) =
-                completes_normally(f, &shape, &budget, clause.body, &exits)
-            else {
-                continue;
-            };
             let handed_on = HandedOn {
                 f,
                 shape: &shape,
@@ -192,12 +187,21 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
                 types: &types,
                 caught: clause.caught,
             };
-            match handed_on.on_every_path(&budget, clause.body, &body) {
-                Answer::Known(true) => continue,
-                // A walk spent the function's budget: the clause is open, and not reported.
-                Answer::Open => continue,
-                Answer::Known(false) => {}
-            }
+            // Two walks of the clause body: the paths through it that complete normally, then
+            // whether each of them hands the exception on. The body is kept when one does not.
+            // Past the function's budget in either walk, the clause is open and not reported.
+            let kept =
+                completes_normally(f, &shape, &budget, clause.body, &exits).and_then(|body| {
+                    match body {
+                        Some(body) => handed_on
+                            .on_every_path(&budget, clause.body, &body)
+                            .map(|handed| if handed { None } else { Some(body) }),
+                        None => Answer::Known(None),
+                    }
+                });
+            let Answer::Known(Some(body)) = kept else {
+                continue;
+            };
             if is_cli_boundary(f, &shape, &tcx, &types, &body, clause.caught) {
                 continue;
             }
@@ -1017,144 +1021,192 @@ struct HandedOn<'a, 'f> {
     caught: Option<VarId>,
 }
 
+/// A node of the fixpoint of [`HandedOn::on_every_path`]. The fact of a value: it is known not
+/// to carry the exception on a path that has not handed it on. The fact of a block: a path
+/// enters it with the exception not handed on, and passes it without handing it on.
+enum Handing<'f> {
+    /// A merge, with the value it takes from each block.
+    Merge(&'f [(BlockId, VarId)]),
+    /// A value built from these operands ([`HandedOn::carried_operands`]).
+    Built(Vec<VarId>),
+    /// A block of the clause body.
+    Block(BlockId),
+}
+
 impl HandedOn<'_, '_> {
     /// Whether every path through the clause body (`body`, entered at `start`, every path of
     /// which completes normally) hands the exception on before it leaves the body or returns.
     /// `Open` when a walk spends the function's budget.
     ///
-    /// A merge carries the exception on a path only by the value the path brings to it, so the
-    /// values carrying it are those every path still to decide carries it on: a merge carries it
-    /// when each value it takes from a block reached before the exception is handed on carries
-    /// it ([`Self::carrying_values`]). Each round finds the blocks reached that way with the
-    /// values of the round before, until no path drops the exception or the values stay the
-    /// same; the values only grow, a round for each merge at most.
+    /// A merge carries the exception on a path only by the value the path brings to it: it does
+    /// not carry it when a block passed with the exception not handed on yet brings a value that
+    /// does not (`result = exc if verbose else None` carries it on no path the `else` side
+    /// takes), while a block reached only after the exception was handed on brings nothing to
+    /// the merges after it. One fixpoint, whose facts only grow, finds the blocks passed so and,
+    /// of the values the exception flows into ([`Self::flowing_values`]), those known not to
+    /// carry it: a merge taking such a value from a block passed so, or a value built only from
+    /// such values. A block is passed so when a path enters it at `start` or from a block passed
+    /// so and it hands no carrying value on. A value carried around a loop by every pass keeps
+    /// carrying it.
     fn on_every_path(&self, budget: &Budget, start: BlockId, body: &[BlockId]) -> Answer<bool> {
         let inside: FxHashSet<BlockId> = body.iter().copied().collect();
         // In a module body, or under `global` or `nonlocal`, the clause binds its name by a store
         // of the exception under that name.
         let binding = self.caught.and_then(|v| self.f.var_name(v));
-        let mut undecided: Option<FxHashSet<BlockId>> = None;
-        let mut before: Option<FxHashSet<VarId>> = None;
-        loop {
-            let carried = match self.carrying_values(budget, body, undecided.as_ref()) {
-                Answer::Known(carried) => carried,
-                Answer::Open => return Answer::Open,
-            };
-            if before.as_ref() == Some(&carried) {
-                return Answer::Known(false);
-            }
-            let hands_on = |b: BlockId| {
+        self.flowing_values(budget, body).and_then(|flowing| {
+            // The nodes, block by block in the order of `body`: the values of the block the
+            // exception flows into, then the block. The exception itself always carries it.
+            let mut nodes: Vec<Handing<'_>> = Vec::new();
+            let mut value_node: FxHashMap<VarId, usize> = FxHashMap::default();
+            let mut block_node: FxHashMap<BlockId, usize> = FxHashMap::default();
+            for &b in body {
                 let block = self.f.block(b);
-                block
-                    .insts
-                    .iter()
-                    .any(|inst| self.hands_on(&inst.kind, &carried, binding))
-                    || matches!(block.terminator, Terminator::Return(Some(v)) if carried.contains(&v))
-            };
-            let mut reached = FxHashSet::default();
-            let mut drops = false;
-            let walk = reach(
-                budget,
-                [start],
-                |b, next| next.extend(self.f.block(b).terminator.successors()),
-                |b| {
-                    if !inside.contains(&b) {
-                        // The path left the clause body without handing the exception on.
-                        drops = true;
-                        return Visit::<()>::Prune;
+                for phi in block.phis.iter().filter(|phi| flowing.contains(&phi.dst)) {
+                    value_node.insert(phi.dst, nodes.len());
+                    nodes.push(Handing::Merge(&phi.incoming));
+                }
+                for inst in &block.insts {
+                    let Some(dst) = inst.kind.dst() else {
+                        continue;
+                    };
+                    if flowing.contains(&dst) && Some(dst) != self.caught {
+                        value_node.insert(dst, nodes.len());
+                        nodes.push(Handing::Built(self.carried_operands(&inst.kind)));
                     }
-                    if hands_on(b) {
-                        return Visit::Prune;
-                    }
-                    reached.insert(b);
-                    match self.f.block(b).terminator {
-                        Terminator::Return(_) => {
-                            drops = true;
-                            Visit::Prune
+                }
+                block_node.insert(b, nodes.len());
+                nodes.push(Handing::Block(b));
+            }
+            // The readers of each node, and the blocks of the body jumping to each block.
+            let mut readers: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+            let mut preds: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+            for (i, node) in nodes.iter().enumerate() {
+                let reads: Vec<usize> = match node {
+                    Handing::Merge(incoming) => (incoming.iter())
+                        .flat_map(|(from, v)| [block_node.get(from), value_node.get(v)])
+                        .flatten()
+                        .copied()
+                        .collect(),
+                    Handing::Built(operands) => operands
+                        .iter()
+                        .filter_map(|v| value_node.get(v).copied())
+                        .collect(),
+                    Handing::Block(b) => {
+                        let block = self.f.block(*b);
+                        for s in block.terminator.successors() {
+                            if let Some(&next) = block_node.get(&s) {
+                                preds[next].push(i);
+                            }
                         }
-                        _ => Visit::Expand,
+                        let returned = match block.terminator {
+                            Terminator::Return(value) => value,
+                            _ => None,
+                        };
+                        (block.insts.iter())
+                            .flat_map(|inst| inst.kind.operands())
+                            .chain(returned)
+                            .filter_map(|v| value_node.get(&v).copied())
+                            .collect()
                     }
-                },
-            );
-            if walk.is_open() {
-                return Answer::Open;
+                };
+                for r in reads {
+                    readers[r].push(i);
+                }
             }
-            if !drops {
-                return Answer::Known(true);
+            for (b, from) in preds.iter().enumerate() {
+                for &p in from {
+                    readers[p].push(b);
+                }
             }
-            undecided = Some(reached);
-            before = Some(carried);
-        }
+            // A fact turns true once, so a node is visited once, then once more for each node
+            // listing it as a reader whose fact turns true.
+            let most_read = (readers.iter().flatten())
+                .fold(vec![0usize; nodes.len()], |mut count, &r| {
+                    count[r] += 1;
+                    count
+                })
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+            let readers_of = |i: usize, out: &mut Vec<usize>| out.extend(&readers[i]);
+            let spec = Sparse {
+                nodes: nodes.len(),
+                readers: &readers_of,
+                max_visits: u32::try_from(most_read + 1).unwrap_or(u32::MAX),
+            };
+            let facts = fixpoint(budget, spec, |i, facts: &heki_ir::walk::Facts<bool>| {
+                let holds = |node: usize| facts.get(node) == Some(&true);
+                let passed = |b: &BlockId| block_node.get(b).is_some_and(|&n| holds(n));
+                let carries = |v: VarId| {
+                    Some(v) == self.caught || value_node.get(&v).is_some_and(|&n| !holds(n))
+                };
+                let known = match &nodes[i] {
+                    Handing::Merge(incoming) => {
+                        (incoming.iter()).any(|(from, v)| passed(from) && !carries(*v))
+                    }
+                    Handing::Built(operands) => operands.iter().all(|v| !carries(*v)),
+                    Handing::Block(b) => {
+                        (*b == start || preds[i].iter().any(|&p| holds(p)))
+                            && !self.hands_on_in(*b, &carries, binding)
+                    }
+                };
+                known.then_some(true)
+            });
+            facts.map(|facts| {
+                // No block passed with the exception not handed on returns or leaves the body.
+                !body.iter().any(|&b| {
+                    let terminator = &self.f.block(b).terminator;
+                    facts.get(block_node[&b]) == Some(&true)
+                        && (matches!(terminator, Terminator::Return(_))
+                            || terminator.successors().iter().any(|s| !inside.contains(s)))
+                })
+            })
+        })
     }
 
-    /// The values of `body` that carry the exception on every path through the blocks
-    /// `undecided` (every block when `None`): a merge carries it when each value it takes from
-    /// one of those blocks does (`result = exc if verbose else None` carries it on no path the
-    /// `else` side takes). From the values the exception flows into, the merges lacking one and
-    /// what is built only from them are taken out.
-    fn carrying_values(
-        &self,
-        budget: &Budget,
-        body: &[BlockId],
-        undecided: Option<&FxHashSet<BlockId>>,
-    ) -> Answer<FxHashSet<VarId>> {
+    /// The values of `body` the exception flows into: the exception, and the values built from
+    /// one of them ([`Self::carried_operands`]) or merging one.
+    fn flowing_values(&self, budget: &Budget, body: &[BlockId]) -> Answer<FxHashSet<VarId>> {
         let mut carried_by: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
-        let mut merges: FxHashMap<VarId, &[(BlockId, VarId)]> = FxHashMap::default();
-        let mut built_from: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
         for b in body {
             let block = self.f.block(*b);
             for phi in &block.phis {
-                merges.insert(phi.dst, &phi.incoming);
                 for (_, v) in &phi.incoming {
                     carried_by.entry(*v).or_default().push(phi.dst);
                 }
             }
             for inst in &block.insts {
                 if let Some(dst) = inst.kind.dst() {
-                    let operands = self.carried_operands(&inst.kind);
-                    for v in &operands {
-                        carried_by.entry(*v).or_default().push(dst);
+                    for v in self.carried_operands(&inst.kind) {
+                        carried_by.entry(v).or_default().push(dst);
                     }
-                    built_from.entry(dst).or_default().extend(operands);
                 }
             }
         }
-        let mut carried = FxHashSet::default();
+        let mut flowing = FxHashSet::default();
         let walk = reach(
             budget,
             self.caught,
             |v, next| next.extend(carried_by.get(&v).into_iter().flatten()),
             |v| {
-                carried.insert(v);
+                flowing.insert(v);
                 Visit::<()>::Expand
             },
         );
-        if walk.is_open() {
-            return Answer::Open;
-        }
-        let lacks = |v: VarId, carried: &FxHashSet<VarId>| match merges.get(&v) {
-            Some(incoming) => incoming.iter().any(|(from, value)| {
-                undecided.is_none_or(|u| u.contains(from)) && !carried.contains(value)
-            }),
-            None => {
-                Some(v) != self.caught
-                    && !(built_from.get(&v).into_iter().flatten()).any(|o| carried.contains(o))
-            }
-        };
-        let mut lacking: Vec<VarId> = (carried.iter().copied())
-            .filter(|v| merges.contains_key(v) && lacks(*v, &carried))
-            .collect();
-        while let Some(v) = lacking.pop() {
-            if !carried.remove(&v) {
-                continue;
-            }
-            for u in carried_by.get(&v).into_iter().flatten() {
-                if carried.contains(u) && lacks(*u, &carried) {
-                    lacking.push(*u);
-                }
-            }
-        }
-        Answer::Known(carried)
+        walk.map(|_| flowing)
+    }
+
+    /// Whether the block `b` hands on a value `carries` holds of: by an instruction
+    /// ([`Self::hands_on`]), or by returning it.
+    fn hands_on_in(
+        &self,
+        b: BlockId,
+        carries: &dyn Fn(VarId) -> bool,
+        binding: Option<&str>,
+    ) -> bool {
+        let block = self.f.block(b);
+        (block.insts.iter()).any(|inst| self.hands_on(&inst.kind, carries, binding))
+            || matches!(block.terminator, Terminator::Return(Some(v)) if carries(v))
     }
 
     /// The operands of `kind` whose value its result carries.
@@ -1192,12 +1244,17 @@ impl HandedOn<'_, '_> {
         }
     }
 
-    /// Whether the instruction `kind` hands on a value of `carried` ([`HandedOn`]).
+    /// Whether the instruction `kind` hands on a value `carries` holds of ([`HandedOn`]).
     /// `binding` is the name the clause binds the exception to: Python deletes it at the end of
     /// the clause, so a store under that name (a global in a module body, or a name declared
     /// `global` or `nonlocal`) hands nothing on.
-    fn hands_on(&self, kind: &InstKind, carried: &FxHashSet<VarId>, binding: Option<&str>) -> bool {
-        let given = |v: &VarId| carried.contains(v);
+    fn hands_on(
+        &self,
+        kind: &InstKind,
+        carries: &dyn Fn(VarId) -> bool,
+        binding: Option<&str>,
+    ) -> bool {
+        let given = |v: &VarId| carries(*v);
         match kind {
             InstKind::Call { args, kwargs, .. } => {
                 !self.only_reads(kind)
