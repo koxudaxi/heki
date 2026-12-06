@@ -11,10 +11,11 @@
 //! joined where the type is read ([`ModuleDecls::stores_elsewhere`], [`Elsewhere`]).
 
 use super::{
-    ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, HookSite, ModuleDecls, ProjectDecls,
-    RestoreStores, StateKeys, StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere,
-    StoredName, StoresElsewhere, Table, TypeCtx, aliases_of, is_any_callable,
-    is_summarized_function, kept_in_declarations, note, of_any_class, own_class_swap, self_aliases,
+    ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ConstructionFacts, ConstructionSite,
+    HookSite, ModuleDecls, ProjectDecls, RestoreStores, StateKeys, StoreDependency, StoreFallbacks,
+    StoreTarget, StoredElsewhere, StoredName, StoresElsewhere, Table, TypeCtx, aliases_of,
+    is_any_callable, is_summarized_function, kept_in_declarations, note, of_any_class,
+    own_class_swap, self_aliases,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -927,6 +928,7 @@ pub(super) fn record(
 ) {
     let cx = TypeCtx::new(input, project, kb);
     record_restore_facts(input, &cx, decls);
+    record_construction_facts(input, &cx, decls);
     let fns = storing_functions(input, &cx);
     if fns.is_empty() {
         return;
@@ -4380,6 +4382,142 @@ fn record_restore_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut M
             decl.restore_stores = Some(Box::new(restore));
         }
     }
+}
+
+/// [`ModuleDecls::construction`]: per function, the `__new__` calls making an instance of a
+/// class without its `__init__` ([`ConstructionSite`]), each followed forward through copies
+/// to the stores into the object and its `return`s; and the attribute stores of the module's
+/// code through the one recognition of stores ([`attr_op`]), by receiver.
+fn record_construction_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut ModuleDecls) {
+    let mut facts = ConstructionFacts::default();
+    let mut sites: Vec<ConstructionSite> = Vec::new();
+    for f in &input.ir.functions {
+        let shape = FnShape::new(f);
+        let types = cx.infer_types(f);
+        let vals = types.vals();
+        let def = |v: VarId| shape.inst(v);
+        let key = |v: VarId| key_name(cx, f, v, &def, &vals);
+        let class_of = |v: VarId| match types.ty(v) {
+            Some(Ty::Class(c)) => Some(cx.project.canonical(c)),
+            _ => None,
+        };
+        let budget = Budget::of_function("construction sites", f);
+        let mut own: FxHashSet<VarId> = FxHashSet::default();
+        for inst in insts(f) {
+            let InstKind::MethodCall {
+                dst,
+                recv,
+                method,
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            } = &inst.kind
+            else {
+                continue;
+            };
+            let class = (method == "__new__" && f.name != "__new__" && args.len() == 1)
+                .then(|| class_of(args[0]))
+                .flatten()
+                .filter(|c| {
+                    kwargs.is_empty()
+                        && class_of(*recv).is_some_and(|r| r == *c || r == "builtins.object")
+                });
+            let Some(class) = class else {
+                continue;
+            };
+            let mut held: Vec<VarId> = Vec::new();
+            let next = |v: VarId, out: &mut Vec<VarId>| {
+                for u in shape.readers(v) {
+                    if let Use::Inst(b, i) = *u
+                        && let InstKind::Copy { dst, .. } =
+                            &f.blocks[b.0 as usize].insts[i as usize].kind
+                    {
+                        out.push(*dst);
+                    }
+                }
+            };
+            let complete = reach(&budget, [*dst], next, |v| {
+                held.push(v);
+                Visit::<()>::Expand
+            });
+            let mut escapes = complete.is_open();
+            let mut stores: BTreeSet<Box<str>> = BTreeSet::new();
+            for &v in &held {
+                for u in shape.readers(v) {
+                    let (b, i) = match *u {
+                        Use::Inst(b, i) => (b, i),
+                        Use::Terminator(b) => {
+                            let returned =
+                                matches!(f.blocks[b.0 as usize].terminator, Terminator::Return(_));
+                            escapes |= !returned;
+                            continue;
+                        }
+                        Use::Phi(..) => {
+                            escapes = true;
+                            continue;
+                        }
+                    };
+                    match &f.blocks[b.0 as usize].insts[i as usize].kind {
+                        InstKind::Copy { .. } => {}
+                        InstKind::AttrStore { obj, attr, value }
+                            if *obj == v && !held.contains(value) =>
+                        {
+                            stores.insert(Box::from(attr.as_str()));
+                        }
+                        _ => escapes = true,
+                    }
+                }
+            }
+            own.extend(held);
+            sites.push(ConstructionSite {
+                function: Box::from(f.qualname.as_str()),
+                class: class.into(),
+                span: inst.span,
+                stores: stores.into_iter().collect(),
+                escapes,
+            });
+        }
+        let selfs = is_summarized_function(f)
+            .then(|| self_of(cx, f))
+            .flatten()
+            .filter(|_| f.owner_class_qualname.is_some());
+        for inst in insts(f) {
+            let Some(AttrOp::Store { obj, name, .. }) = attr_op(&inst.kind, |v| vals.get(&v), key)
+            else {
+                continue;
+            };
+            if own.contains(&obj) {
+                continue;
+            }
+            let names: Vec<String> = match name {
+                AttrName::Named(attr) => vec![attr.to_string()],
+                AttrName::OneOf(attrs) => attrs.iter().map(|a| a.to_string()).collect(),
+                _ => vec!["*".to_owned()],
+            };
+            let receiver = match &selfs {
+                Some((class, selfs)) if selfs.contains(&obj) => {
+                    if f.name == "__init__" || f.name == "__post_init__" {
+                        let init = facts.init.entry((*class).to_owned()).or_default();
+                        init.extend(names);
+                        continue;
+                    }
+                    if f.name == "__setstate__" {
+                        continue;
+                    }
+                    cx.project
+                        .canonical(&format!("{}.{class}", input.module_name))
+                }
+                _ => match types.ty(obj) {
+                    Some(Ty::Inst(o)) => cx.project.canonical(&o.class),
+                    _ => "*".to_owned(),
+                },
+            };
+            facts.later.entry(receiver).or_default().extend(names);
+        }
+    }
+    facts.sites = sites.into();
+    decls.construction = (facts != ConstructionFacts::default()).then(|| Box::new(facts));
 }
 
 /// The sorted names of `a` and `b`.
