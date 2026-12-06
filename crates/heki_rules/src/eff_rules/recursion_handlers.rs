@@ -430,34 +430,49 @@ fn class_takes(decls: &ProjectDecls, fqn: &str) -> Takes {
 /// binds its exception to (`except E as e`), each by its fqn ([`class_named`]): Python takes the
 /// first clause that matches, so the exception a later clause binds is an instance of none of
 /// them. A class of no known fqn is left out (it rules out nothing heki can name).
-pub(crate) fn ruled_out_by_earlier_clauses(
-    shape: &FnShape<'_>,
-    tcx: &TypeCtx<'_>,
-    decls: &ProjectDecls,
-) -> FxHashMap<VarId, Vec<String>> {
-    let f = shape.f;
-    let mut out: FxHashMap<VarId, Vec<String>> = FxHashMap::default();
-    let dispatches: FxHashSet<BlockId> = (f.blocks.iter())
-        .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
-        .collect();
-    for d in dispatches {
-        let (clauses, _) = clause_chain(shape, d);
-        let mut earlier: Vec<String> = Vec::new();
-        for clause in &clauses {
-            if let Some(caught) = clause.caught.filter(|_| !earlier.is_empty()) {
-                out.entry(caught)
-                    .or_default()
-                    .extend(earlier.iter().cloned());
+///
+/// The classes of one `try` are kept once, in clause order, and a clause's are the ones before
+/// it, so the classes of a `try` with many clauses take room in proportion to them.
+pub(crate) struct EarlierClauses {
+    names: Vec<String>,
+    /// Per variable, the range of `names` the clauses before its own name.
+    before: FxHashMap<VarId, std::ops::Range<usize>>,
+}
+
+impl EarlierClauses {
+    pub(crate) fn of(shape: &FnShape<'_>, tcx: &TypeCtx<'_>, decls: &ProjectDecls) -> Self {
+        let f = shape.f;
+        let mut out = Self {
+            names: Vec::new(),
+            before: FxHashMap::default(),
+        };
+        let dispatches: FxHashSet<BlockId> = (f.blocks.iter())
+            .filter_map(|b| b.exc_target.map(|h| shape.raised_into(h)))
+            .collect();
+        for d in dispatches {
+            let (clauses, _) = clause_chain(shape, d);
+            let start = out.names.len();
+            for clause in &clauses {
+                if let Some(caught) = clause.caught {
+                    out.before.insert(caught, start..out.names.len());
+                }
+                let names = std::cell::RefCell::new(&mut out.names);
+                clause_takes(shape, tcx, decls, clause, |_, fqn| {
+                    names.borrow_mut().extend(fqn.map(str::to_owned));
+                    Takes::No
+                });
             }
-            let named = std::cell::RefCell::new(Vec::new());
-            clause_takes(shape, tcx, decls, clause, |_, fqn| {
-                named.borrow_mut().extend(fqn.map(str::to_owned));
-                Takes::No
-            });
-            earlier.extend(named.into_inner());
         }
+        out
     }
-    out
+
+    /// The classes the clauses before the one binding `caught` name: none for a variable no
+    /// clause binds.
+    pub(crate) fn before(&self, caught: VarId) -> &[String] {
+        self.before
+            .get(&caught)
+            .map_or(&[], |r| &self.names[r.clone()])
+    }
 }
 
 /// The fqn of the object the value `v` of a clause's class expression (computed in block

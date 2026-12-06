@@ -1923,6 +1923,81 @@ fn copies_around_a_loop_no_path_enters_form_no_cycle() {
 const MUT112_CONFIG: &str =
     "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT112\"]\n";
 
+/// A handler raising a value that is the caught exception on one path from behind three thousand
+/// `is` tests of it, each test followed by a raise: each raise reads the tests of its value from
+/// one index and asks the dominator tree once for each, and the tests the raises read spend the
+/// function's budget, past which a raise is not reported.
+#[test]
+fn raises_behind_many_identity_tests_of_the_raised_value_read_an_index() {
+    let found = check_linear(3_000, |n| {
+        let mut lines = vec![
+            "def wrap(e):".to_owned(),
+            "    if isinstance(e, ValueError):".to_owned(),
+            "        return e".to_owned(),
+            "    return RuntimeError(\"wrapped\")".to_owned(),
+            String::new(),
+            String::new(),
+            "def shape(cb, c):".to_owned(),
+            "    try:".to_owned(),
+            "        return cb()".to_owned(),
+            "    except Exception as error:".to_owned(),
+            "        failure = wrap(error)".to_owned(),
+            "        if c == -1:".to_owned(),
+            "            raise failure from None".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push("        if failure is error:".to_owned());
+            lines.push("            raise".to_owned());
+            lines.push(format!("        if c == {i}:"));
+            lines.push("            raise failure from None".to_owned());
+        }
+        let p = Project::new(&format!("bounds_raise_identity_tests_{n}"));
+        p.write("pyproject.toml", MUT112_CONFIG)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let lines: Vec<u64> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT112")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    // Only the raise before the first test.
+    assert_eq!(lines, vec![13]);
+}
+
+/// A `try` with three thousand `except` clauses binding the exception, each naming a class of
+/// its own: the classes of the earlier clauses are kept once for the `try`, so they take room
+/// in proportion to the clauses.
+#[test]
+fn many_named_clauses_of_one_try_keep_their_classes_once() {
+    check_linear(3_000, |n| {
+        let mut lines = Vec::new();
+        for i in 0..n {
+            lines.push(format!("class E{i}(Exception):"));
+            lines.push("    pass".to_owned());
+        }
+        lines.extend(
+            [
+                "def wrap(e):",
+                "    if isinstance(e, E0):",
+                "        return e",
+                "    return RuntimeError()",
+                "def shape(cb):",
+                "    try:",
+                "        return cb()",
+            ]
+            .map(str::to_owned),
+        );
+        for i in 0..n {
+            lines.push(format!("    except E{i} as e{i}:"));
+            lines.push(format!("        raise wrap(e{i}) from None"));
+        }
+        let p = Project::new(&format!("bounds_many_named_clauses_{n}"));
+        p.write("pyproject.toml", MUT112_CONFIG)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+}
+
 /// Functions whose branches all test the last of a long chain of copies of one `is` test
 /// (`c3000 = c2999`, `if c3000:`): the test each copy is, through the chain, is found once per
 /// value for all the branches.
