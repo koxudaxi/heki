@@ -1095,7 +1095,7 @@ fn blocking_with_environment(p: &Project) -> Vec<String> {
         .current_dir(&p.dir)
         .env_remove("HEKI_NO_CACHE");
     let (_, out, err) = output(&mut command);
-    assert!(err.is_empty() || !err.contains("error"), "{err}");
+    assert!(err.is_empty() || !err.contains("error:"), "{err}");
     (out.lines())
         .filter(|line| line.contains("EFF101"))
         .map(|line| line.split(':').take(2).collect::<Vec<_>>().join(":"))

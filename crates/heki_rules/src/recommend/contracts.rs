@@ -26,7 +26,7 @@ use crate::eff_rules::names_function;
 use crate::mut_rules::{FunctionMatcher, Overrides};
 use crate::names_module_literally;
 use crate::selection::RuleSelection;
-use heki_diagnostics::Diagnostic;
+use heki_diagnostics::{Diagnostic, Stylesheet};
 use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{
@@ -2142,8 +2142,10 @@ pub(super) fn render(
     contracts: &[ContractAdvice],
     (rejected, not_tried, not_shown): (&[RejectedContract], &[NotTried], &[NotShown]),
     blockers: &ContractBlockers,
+    styles: &Stylesheet,
 ) {
-    out.push_str("\nRules the code already follows (contract candidates)\n");
+    let heading = "Rules the code already follows (contract candidates)";
+    let _ = writeln!(out, "\n{}", styles.heading(heading));
     if contracts.is_empty() && rejected.is_empty() {
         out.push_str("  None here.\n");
     }

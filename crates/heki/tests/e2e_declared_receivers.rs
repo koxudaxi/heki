@@ -47,7 +47,7 @@ fn project(name: &str, files: &[(&str, &str)]) -> Project {
 /// The functions `MUT205` reports a write on an object of unknown class in.
 fn unknown_receivers(p: &Project) -> BTreeSet<String> {
     let (_, out, err) = p.check(&["--config", "heki.toml", "--output-format", "concise", "pkg"]);
-    assert!(!err.contains("error"), "{err}");
+    assert!(!err.contains("error:"), "{err}");
     out.lines()
         .filter(|l| l.contains("MUT205") && l.contains("on an object of unknown class"))
         .map(|l| {
@@ -443,7 +443,7 @@ async def own_method(client: Client) -> None:
 /// The `EFF101` reports of `p`, each as its line and its tier ([`common::tiered_code`]).
 fn eff101_reports(p: &Project) -> BTreeSet<(u64, String)> {
     let (_, out, err) = p.check(&["--select", "EFF101", "--output-format", "json", "pkg"]);
-    assert!(!err.contains("error"), "{err}");
+    assert!(!err.contains("error:"), "{err}");
     let reports: Vec<serde_json::Value> =
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
     reports

@@ -13,7 +13,7 @@ use crate::blind_spots::{BlindSite, BlindSpots, CallCounts};
 use crate::contracts::{ConfiguredName, configured_names};
 use crate::project::{ParsedFile, Project, display_path, module_of, parse_source, rel_posix};
 use heki_ast::LineIndex;
-use heki_diagnostics::{Certainty, RatchetBaseline};
+use heki_diagnostics::{Certainty, RatchetBaseline, Stylesheet};
 use heki_effect::ProjectDeclarations;
 use heki_effect::code_kind::{is_sample, is_test_module, is_vendored};
 use heki_effect::{
@@ -1746,8 +1746,9 @@ fn unresolved_table(out: &mut String, section: &BlindSpotsSection) {
 }
 
 /// The section as the text prints it. `root` is the project root as the output writes it.
-pub(super) fn render(out: &mut String, section: &BlindSpotsSection) {
-    out.push_str("\nCode heki cannot see into (no report either way)\n");
+pub(super) fn render(out: &mut String, section: &BlindSpotsSection, styles: &Stylesheet) {
+    let heading = "Code heki cannot see into (no report either way)";
+    let _ = writeln!(out, "\n{}", styles.heading(heading));
     let t = &section.totals;
     let mut empty = true;
     let mut tables = false;

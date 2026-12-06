@@ -117,7 +117,8 @@ def test_two():
     // `exempt-decorators` is listed.
     let (_, _, full) = p.heki(&["check", "--output-format", "full"]);
     assert!(
-        full.ends_with("\nexemption-without-reason (exempt-decorators): https://heki.koxudaxi.dev/configuration/#contracts\n"),
+        full.contains("exemption-without-reason  exempt-decorators")
+            && full.ends_with("https://heki.koxudaxi.dev/configuration/#contracts\n"),
         "{full}"
     );
 }

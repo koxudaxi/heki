@@ -162,7 +162,7 @@ Options:
           [possible values: full, concise, json, github, sarif]
 
       --color <WHEN>
-          When to color the `full` and `concise` output and `--diff`, as Ruff does: `auto` colors them on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color them anywhere), `always`, or `never`
+          When to color the `full` and `concise` output, its summary, and `--diff`, as Ruff does: `auto` colors them on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color them anywhere), `always`, or `never`
           
           [default: auto]
           [possible values: auto, always, never]
@@ -590,6 +590,12 @@ Options:
 
       --only-private
           List, and with `--diff` apply, only the suggestion groups of private functions: a leading underscore on the function, an enclosing class, or a module along its name (a special method such as `__init__` is as public as its class)
+
+      --color <WHEN>
+          When to color the text report, as `heki check --color` decides it: `auto` colors it on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`. JSON output and `--diff` are never colored
+          
+          [default: auto]
+          [possible values: auto, always, never]
 
       --select <SELECT>
           Comma-separated rule codes, prefixes, or slugs to enable

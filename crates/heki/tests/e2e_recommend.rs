@@ -101,8 +101,8 @@ fn exit_notes(failing: usize, passing: usize) -> Vec<String> {
              the configuration)."
         ),
         format!(
-            "heki check does not fail on {passing} report(s) shown now: warnings, and heuristic \
-             reports, which can be wrong about the code and count as warnings; `fail-on = \
+            "heki check does not fail on {passing} report(s) shown now: warnings and heuristic \
+             reports. `fail-on = \
              \"warning\"` in the lint settings makes them fail it."
         ),
     ]
@@ -196,8 +196,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          records them, so that it fails only on new ones (`heki check --baseline \
          heki-baseline.toml --update-baseline`, then `baseline = \"heki-baseline.toml\"` in the \
          configuration).\n\
-         \x20 - heki check does not fail on 1 report(s) shown now: warnings, and heuristic \
-         reports, which can be wrong about the code and count as warnings; `fail-on = \
+         \x20 - heki check does not fail on 1 report(s) shown now: warnings and heuristic \
+         reports. `fail-on = \
          \"warning\"` in the lint settings makes them fail it.\n\
          \x20 - the contract candidates are invariants the code keeps today, not architectural \
          intent: adopt only the boundaries you intend to keep, give each an actionable \
@@ -3122,4 +3122,82 @@ fn a_module_heki_sees_none_of_gets_no_wall() {
     // it saw backs a wall around it.
     assert!(contracts.contains("app.pure"), "{contracts}");
     assert!(!contracts.contains("app.facade"), "{contracts}");
+}
+
+/// The text report takes the styles of `heki check`'s output, and only escape codes are added:
+/// without them it is the plain report. `--color` decides as `heki check --color` does, and JSON
+/// and `--diff` are never colored.
+#[test]
+fn the_text_report_is_colored_as_heki_check_colors() {
+    const RESET: &str = "\x1b[0m";
+    const BOLD: &str = "\x1b[1m";
+    const SEP: &str = "\x1b[36m:\x1b[0m";
+    const RULE_CODE: &str = "\x1b[1m\x1b[31m";
+    const NUMBER: &str = "\x1b[1m\x1b[94m";
+    const COMMAND: &str = "\x1b[1m\x1b[96m";
+    let p = shop("recommend_colors");
+    let uncolored = |text: &str| {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(start) = rest.find('\x1b') {
+            out.push_str(&rest[..start]);
+            let end = rest[start..].find('m').unwrap();
+            rest = &rest[start + end + 1..];
+        }
+        out.push_str(rest);
+        out
+    };
+    let (code, plain, _) = p.heki(&["recommend"]);
+    assert_eq!(code, 0);
+    assert!(!plain.contains('\x1b'), "{plain}");
+    // The cold and the warm run (the cache keeps the colored report apart) print the same.
+    let (code, colored, _) = p.heki(&["recommend", "--color", "always"]);
+    assert_eq!(code, 0);
+    assert_eq!(uncolored(&colored), plain);
+    let check = "heki check --extend-select EFF101,OPT101,OPT110";
+    for styled in [
+        format!("{BOLD}heki recommend (experimental){RESET} on {BOLD}.{RESET}: 8 file(s)"),
+        format!(
+            "\n{NUMBER}1.{RESET} Fix the bug heki is sure of at {BOLD}app/api.py{RESET}{SEP}4 in \
+             get_user ({RULE_CODE}EFF101{RESET}), the only one here, through 4 place(s). \
+             {COMMAND}heki check{RESET} shows it (Reports now)\n"
+        ),
+        format!("\n{NUMBER}2.{RESET} Keep a rule"),
+        format!("\n{BOLD}Reports now{RESET}  2 shown"),
+        format!("\n\n{BOLD}Rules to turn on{RESET}\n"),
+        format!("\n  {RULE_CODE}EFF101{RESET}        1      0  bug"),
+        format!("\n  see the 3 report(s): {COMMAND}{check}{RESET}\n"),
+        format!("; {COMMAND}heki recommend --all{RESET} names the 26 heuristic one(s)\n"),
+        format!("\n\n{BOLD}Notes{RESET}\n"),
+        format!("\n\n{BOLD}pyproject.toml: keys to add or change{RESET}\n"),
+    ] {
+        assert!(colored.contains(&styled), "{styled:?} not in {colored:?}");
+    }
+    let run = |args: &[&str], vars: &[(&str, &str)]| {
+        let mut command = common::heki_command();
+        command
+            .args(args)
+            .current_dir(&p.dir)
+            .envs(vars.iter().copied());
+        common::output(&mut command).1
+    };
+    assert_eq!(run(&["recommend"], &[("FORCE_COLOR", "1")]), colored);
+    for (args, vars) in [
+        (
+            &["recommend", "--color", "never"][..],
+            &[("FORCE_COLOR", "1")][..],
+        ),
+        (&["recommend"], &[("NO_COLOR", "1")]),
+        (&["recommend", "--color", "auto"], &[]),
+    ] {
+        assert_eq!(run(args, vars), plain, "{args:?} {vars:?}");
+    }
+    for args in [
+        &["recommend", "--output-format", "json"][..],
+        &["recommend", "--focus", "types", "--diff"],
+    ] {
+        let machine = run(args, &[]);
+        let always = run(&[args, &["--color", "always"]].concat(), &[]);
+        assert_eq!(always, machine, "{args:?}");
+    }
 }

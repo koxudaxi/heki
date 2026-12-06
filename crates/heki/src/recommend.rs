@@ -10,6 +10,7 @@ use crate::check::{
     baseline_path, finish, read, selectors, shown_dir, shown_errors, shown_text,
     warn_files_not_analyzed,
 };
+use crate::color::stdout_styles;
 use crate::progress::{Spinner, counted};
 use crate::{AnalysisArgs, OutputFormat, RecommendArgs, RecommendFocus, ReportFormat};
 use anyhow::Result;
@@ -28,6 +29,11 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
         println!("{}", serde_json::to_string_pretty(&schema)?);
         return Ok(ExitCode::SUCCESS);
     }
+    // Only the text report is colored: a patch tool reads `--diff`, a program the JSON.
+    let styles = match (args.diff, args.output_format) {
+        (false, ReportFormat::Text) => stdout_styles(args.color),
+        _ => Stylesheet::plain(),
+    };
     let paths = CommandPaths::of(&args.paths);
     let (mut sources, current, snapshot) = read(
         &paths.analyzed,
@@ -43,7 +49,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
     };
     let surroundings = Surroundings::read(&sources, &shown_text)?;
     let cache = Cache::of(&args.cache, &sources.env).map(|cache| {
-        let varies = varies(args, baseline.as_ref(), &surroundings);
+        let varies = varies(args, &styles, baseline.as_ref(), &surroundings);
         let key = Key::of(
             &sources,
             &current,
@@ -69,7 +75,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
                 baseline,
                 surroundings,
             };
-            let printed = advise(args, &paths, analysis)?;
+            let printed = advise(args, &paths, analysis, &styles)?;
             if let Some((cache, key)) = &cache {
                 cache.write(
                     key,
@@ -97,7 +103,12 @@ struct Analysis {
 }
 
 /// The advice on `analysis` as `args` print it.
-fn advise(args: &RecommendArgs, paths: &CommandPaths, analysis: Analysis) -> Result<Printed> {
+fn advise(
+    args: &RecommendArgs,
+    paths: &CommandPaths,
+    analysis: Analysis,
+    styles: &Stylesheet,
+) -> Result<Printed> {
     let Analysis {
         project,
         current,
@@ -132,7 +143,12 @@ fn advise(args: &RecommendArgs, paths: &CommandPaths, analysis: Analysis) -> Res
         surroundings,
         phase: &|phase| spinner.phase(phase),
     };
-    let Advice { report, edited, .. } = recommend(request)?;
+    let Advice {
+        report,
+        edited,
+        text,
+        ..
+    } = recommend(request)?;
     drop(spinner);
     if args.diff {
         // A patch tool reads stdout: no color, and the summary on stderr.
@@ -159,7 +175,8 @@ fn advise(args: &RecommendArgs, paths: &CommandPaths, analysis: Analysis) -> Res
     }
     let stdout = match args.output_format {
         ReportFormat::Json => serde_json::to_string_pretty(&report)? + "\n",
-        ReportFormat::Text => report.content,
+        ReportFormat::Text if styles.is_plain() => report.content,
+        ReportFormat::Text => heki_rules::recommend::render_text(&report, text, styles),
     };
     Ok(Printed {
         stdout: stdout.into_bytes(),
@@ -171,6 +188,7 @@ fn advise(args: &RecommendArgs, paths: &CommandPaths, analysis: Analysis) -> Res
 /// baseline, and the surroundings.
 fn varies(
     args: &RecommendArgs,
+    styles: &Stylesheet,
     baseline: Option<&RatchetBaseline>,
     surroundings: &Surroundings,
 ) -> String {
@@ -186,13 +204,16 @@ fn varies(
         only_private,
         analysis,
         cache: _,
+        // The styles it decides, which the environment and the terminal decide too.
+        color: _,
     } = args;
     let only_path: Vec<String> = (only_path.iter())
         .flat_map(|glob| glob.globs().map(|g| g.glob().to_owned()))
         .collect();
     format!(
         "{paths:?}|{output_format:?}|{all}|{focus:?}|{diff}|{only_path:?}|{only_private}|\
-         {analysis:?}|{baseline:?}|{surroundings:?}"
+         {analysis:?}|{baseline:?}|{surroundings:?}|{}",
+        styles.is_plain()
     )
 }
 

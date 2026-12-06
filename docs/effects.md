@@ -261,7 +261,7 @@ app/sync.py:10:16: EFF106 (lock-or-tx-held-across-io) [error, heuristic] `refres
   = related: app/sync.py:10:16: `refresh` calls `requests.get`
   = help: make the request before taking the lock and hold it only for the update
 
-Found 1 diagnostic(s) in 2 file(s).
+Found 1 diagnostic(s) in 2 file(s): 1 error(s).
 ...
 ```
 
@@ -344,7 +344,7 @@ app/render.py:5:19: EFF201 (effect-boundary-violation) [error, heuristic] `rende
   = related: app/loader.py:5:12: `load_title` calls `requests.get`
   = help: render from data the caller already loaded
 
-Found 1 diagnostic(s) in 3 file(s).
+Found 1 diagnostic(s) in 3 file(s): 1 error(s).
 ```
 
 The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `writes-targets`, `reads-targets`, `calls`, `reads-environment`, and `writes-environment` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`). [`effect-boundaries`](contracts/effects.md#effect-boundaries) lists them all with their extra keys.
@@ -410,7 +410,7 @@ app/billing.py:6:1: MUT103 (summary-effect-regression) [error, heuristic] `check
   | ^
   = help: if the change is intended, refresh the snapshot with `heki snapshot --write`
 
-Found 2 diagnostic(s) in 2 file(s).
+Found 2 diagnostic(s) in 2 file(s): 2 error(s).
 ```
 
 The run exits with code 1. When the new effect is intended, refresh the snapshot in the same pull request, so the diff of the JSON file shows reviewers what changed. A pull request can also be compared with a snapshot of its base branch, with `heki check --snapshot PATH`. [Effect snapshots](adoption.md#effect-snapshots-mut103) has both workflows.

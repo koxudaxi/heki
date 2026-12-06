@@ -583,7 +583,7 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
 
 #[test]
 fn a_text_run_says_which_reports_it_shows_do_not_fail_it() {
-    let note = "heki check does not fail on 1 report(s) shown now: warnings, and heuristic reports";
+    let note = "heki check does not fail on 1 report(s) shown now: warnings and heuristic reports";
     let p = Project::new("not_failing_note");
     p.write("models.py", CONTRACT_BREACH)
         .write("heki.toml", WRITE_OWNERS);
@@ -1222,7 +1222,7 @@ fn full_output_ends_with_the_pages_of_the_reported_rules() {
     let (_, _, full) = p.heki(&[]);
     assert!(
         full.ends_with(
-            "\nEFF101 (async-blocking-call): `heki rule EFF101`, https://heki.koxudaxi.dev/rules/async-blocking-call/\n"
+            "\nEFF101  async-blocking-call  heki rule EFF101  https://heki.koxudaxi.dev/rules/async-blocking-call/\n"
         ),
         "{full}"
     );
@@ -1350,6 +1350,55 @@ fn colored_text_output_has_ruffs_colors_and_the_plain_text() {
         );
         assert_eq!(always, machine, "{format}");
     }
+}
+
+/// The summary on stderr takes the same stylesheet: the count line in bold with the errors and
+/// warnings in their colors, the note on reports that do not fail the run dimmed, and the rules as
+/// aligned rows with the code red and the command and page dimmed. Without color it is the same
+/// text, its parts apart by blank lines.
+#[test]
+fn the_summary_is_laid_out_in_parts_and_colored_like_the_reports() {
+    use codes::*;
+    const DIM: &str = "\x1b[2m";
+    let (p, _) = colored_project("summary_colors");
+    let (code, _, plain) = outcome(p.command(&[]));
+    assert_eq!(code, 1);
+    let note = "heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. \
+                `fail-on = \"warning\"` in the lint settings makes them fail it.";
+    let site = "https://heki.koxudaxi.dev/rules";
+    assert_eq!(
+        plain,
+        format!(
+            "Found 2 diagnostic(s) in 2 file(s): 1 error(s), 1 warning(s).\n\
+             \n\
+             {note}\n\
+             \n\
+             EFF101  async-blocking-call    heki rule EFF101  {site}/async-blocking-call/\n\
+             OPT101  list-quadratic-concat  heki rule OPT101  {site}/list-quadratic-concat/\n"
+        )
+    );
+    let (_, _, colored) = outcome(p.command(&["--color", "always"]));
+    assert_eq!(uncolored(&colored), plain);
+    assert_eq!(
+        colored,
+        format!(
+            "{PATH}Found 2 diagnostic(s) in 2 file(s):{RESET} {ERROR}1 error(s){RESET}, \
+             {WARNING}1 warning(s){RESET}.\n\
+             \n\
+             {DIM}{note}{RESET}\n\
+             \n\
+             {RULE_CODE}EFF101{RESET}  async-blocking-call    {DIM}heki rule EFF101{RESET}  \
+             {DIM}{site}/async-blocking-call/{RESET}\n\
+             {RULE_CODE}OPT101{RESET}  list-quadratic-concat  {DIM}heki rule OPT101{RESET}  \
+             {DIM}{site}/list-quadratic-concat/{RESET}\n"
+        )
+    );
+    // The concise format ends its last report without a blank line: the summary adds one.
+    let (_, out, err) = outcome(p.command(&["--output-format", "concise"]));
+    assert!(!out.ends_with("\n\n"), "{out}");
+    assert!(err.starts_with("\nFound 2 diagnostic(s)"), "{err}");
+    let (_, _, err) = outcome(p.command(&["--color", "never"]));
+    assert_eq!(err, plain);
 }
 
 /// Ruff's decision when stdout is not a terminal: `--color always` / `never` decide alone, then
@@ -1539,7 +1588,9 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
     let (code, shown, stderr) = concise(&["app/users.py"]);
     assert_eq!((code, shown.as_str()), (1, "app/api.py:5:12"), "{stderr}");
     assert!(
-        stderr.contains("Found 1 diagnostic(s) for 1 touched file(s) (4 file(s) analyzed)."),
+        stderr.contains(
+            "Found 1 diagnostic(s) for 1 touched file(s) (4 file(s) analyzed): 1 error(s)."
+        ),
         "{stderr}"
     );
     // A file's own reports; the paths name the file however they are spelled.
@@ -1605,7 +1656,9 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
     let (code, shown, stderr) = concise(&["app/broken.py"]);
     assert_eq!((code, shown.as_str()), (1, "app/broken.py:1:7"), "{stderr}");
     assert!(
-        stderr.contains("Found 1 diagnostic(s) for 1 touched file(s) (4 file(s) analyzed)."),
+        stderr.contains(
+            "Found 1 diagnostic(s) for 1 touched file(s) (4 file(s) analyzed): 1 error(s)."
+        ),
         "{stderr}"
     );
     assert!(!stderr.contains("warning:"), "{stderr}");
@@ -1636,7 +1689,9 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("Found 2 diagnostic(s) for 2 touched file(s) (4 file(s) analyzed)."),
+        stderr.contains(
+            "Found 2 diagnostic(s) for 2 touched file(s) (4 file(s) analyzed): 2 error(s)."
+        ),
         "{stderr}"
     );
     assert!(!stderr.contains("are not shown"), "{stderr}");
@@ -2077,7 +2132,7 @@ fn a_touched_run_does_not_pass_a_report_the_change_added_elsewhere() {
     assert!(
         stderr.contains(
             "note: baseline entry app/api.py::handler EFF101 `time.sleep` allows 0 site(s), found 1"
-        ) && stderr.contains("Found 1 Ratchet regression(s) in 5 file(s).")
+        ) && stderr.contains("Found 1 Ratchet regression(s) in 5 file(s): 1 error(s).")
             && !stderr.contains("are not shown"),
         "{stderr}"
     );
@@ -2120,7 +2175,7 @@ fn naming_a_configuration_file_shows_every_report() {
         );
         assert!(stdout.contains("EFF201"), "{named:?}: {stdout}");
         assert!(
-            stderr.contains("Found 3 diagnostic(s) in 6 file(s)."),
+            stderr.contains("Found 3 diagnostic(s) in 6 file(s): 2 error(s), 1 warning(s)."),
             "{named:?}: {stderr}"
         );
         assert!(!stderr.contains("warning:"), "{named:?}: {stderr}");
@@ -2190,7 +2245,9 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("Found 1 diagnostic(s) for 2 touched file(s) (2 file(s) analyzed)."),
+        stderr.contains(
+            "Found 1 diagnostic(s) for 2 touched file(s) (2 file(s) analyzed): 1 error(s)."
+        ),
         "{stderr}"
     );
     // Directories: every file below them is asked for.
@@ -2200,7 +2257,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         assert!(!stderr.contains("All checks passed"), "{dirs:?}: {stderr}");
         assert!(!stderr.contains("note: 2 file(s)"), "{dirs:?}: {stderr}");
         assert!(
-            stderr.contains("Found 2 diagnostic(s) in 4 file(s)."),
+            stderr.contains("Found 2 diagnostic(s) in 4 file(s): 2 error(s)."),
             "{dirs:?}: {stderr}"
         );
         assert_eq!(
@@ -2252,13 +2309,13 @@ fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
     }
     let (_, _, stderr) = p.heki(&[]);
     assert!(
-        stderr.contains("Found 2 diagnostic(s) in 4 file(s)."),
+        stderr.contains("Found 2 diagnostic(s) in 4 file(s): 2 error(s)."),
         "{stderr}"
     );
     // No rule makes it: its page is the one on the files heki checks.
     assert!(
         stderr.contains(
-            "invalid-syntax: https://heki.koxudaxi.dev/configuration/#which-files-are-checked"
+            "invalid-syntax  https://heki.koxudaxi.dev/configuration/#which-files-are-checked"
         ),
         "{stderr}"
     );
@@ -2371,7 +2428,7 @@ fn touched_runs_show_every_regression_and_judge_the_stale_entries_they_show() {
         );
         assert!(stderr.contains(grew), "{touched}: {stderr}");
         assert!(
-            stderr.contains("Found 3 Ratchet regression(s) in 5 file(s)."),
+            stderr.contains("Found 3 Ratchet regression(s) in 5 file(s): 3 error(s)."),
             "{touched}: {stderr}"
         );
     }
@@ -2435,7 +2492,7 @@ fn the_withheld_count_is_what_the_heuristic_run_prints() {
     );
     let (_, stdout, stderr) = p.heki(&[]);
     assert!(
-        stderr.contains("Found 1 diagnostic(s) in 3 file(s)."),
+        stderr.contains("Found 1 diagnostic(s) in 3 file(s): 1 error(s)."),
         "{stderr}"
     );
     assert!(stdout.contains("(+11 more async call sites"), "{stdout}");

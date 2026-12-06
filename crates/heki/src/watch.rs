@@ -258,10 +258,10 @@ impl Watcher<'_> {
                     ws.withheld_heuristic(),
                 )
             });
-            crate::check::heuristic_hint(rules_off, &withheld);
+            crate::color::print_part(heki_rules::heuristic_hint(rules_off, &withheld));
         }
         if matches!(self.args.output_format, OutputFormat::Full) {
-            crate::check::rule_pages(&all);
+            crate::check::rule_pages(&all, &crate::color::stderr_styles(self.args.color));
         }
         crate::check::any_failing(&all, fail_on)
     }
