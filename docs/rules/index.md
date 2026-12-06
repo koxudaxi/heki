@@ -2,7 +2,7 @@
 
 # Rules
 
-heki has 61 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 63 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The exact rules run by default, and for a prefix such as `EFF` or `ALL`. A report of an exact rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown where a heuristic rule would run.
 - A heuristic rule runs when `select` / `extend-select` names its code or name. With `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by default and for a prefix or `ALL`.
@@ -109,6 +109,8 @@ Imports a contract does not allow, modules importing each other, and code or dep
 | IMP101 | [import-cycle](import-cycle.md) | Opt-in: project modules that import each other while they load (an import cycle), reported once per group at the import closing a shortest cycle. | ≈ 🔌 🧪 |
 | IMP102 | [circular-import-failure](circular-import-failure.md) | Opt-in: a `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`. | ≈ 🔌 🧪 |
 | IMP104 | [development-code-import](development-code-import.md) | Opt-in: a module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs. | ≈ 🔌 🧪 |
+| IMP105 | [lazy-name-listed-twice](lazy-name-listed-twice.md) | Opt-in: a module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice. | ≈ 🔌 |
+| IMP106 | [lazy-name-missing-from-dir](lazy-name-missing-from-dir.md) | Opt-in: a literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out. | ≈ 🔌 |
 | IMP201 | [import-boundary-violation](import-boundary-violation.md) | An import that an `import-boundaries` contract does not allow: a forbidden module, or one outside the allowed imports. | ≈ 📜 🧪 |
 | IMP202 | [unresolved-guarded-import](unresolved-guarded-import.md) | Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an import whose module heki cannot name, which may be one the contract does not allow. | ≈ 📜 🧪 |
 | IMP301 | [development-dependency-at-import-time](development-dependency-at-import-time.md) | Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras. | ≈ 🔌 🧪 |

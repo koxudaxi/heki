@@ -964,14 +964,29 @@ fn unit_of(b: &Built) -> ModuleUnit<'_> {
 /// a document in this form yet (declarations are kept up to date separately). Every
 /// summary the rules miss must be skipped, never assumed.
 fn check_against(checked: &[Built], indexed: &[Built], select: &[&str]) -> Vec<Diagnostic> {
+    check_declared(checked, indexed, checked, select)
+}
+
+/// [`check_against`] with the declarations of `declared` in place of those of `checked`: a
+/// document the declarations do not hold yet.
+fn check_declared(
+    checked: &[Built],
+    indexed: &[Built],
+    declared: &[Built],
+    select: &[&str],
+) -> Vec<Diagnostic> {
     let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
     let units: Vec<ModuleUnit<'_>> = checked.iter().map(unit_of).collect();
     let index = analyze_project(
         &indexed.iter().map(|b| unit_of(b).input).collect::<Vec<_>>(),
         &kb,
     );
+    let declared: Vec<ModuleUnit<'_>> = declared.iter().map(unit_of).collect();
     let decls = analyze_project(
-        &units.iter().map(|u| unit_of_input(u)).collect::<Vec<_>>(),
+        &declared
+            .iter()
+            .map(|u| unit_of_input(u))
+            .collect::<Vec<_>>(),
         &kb,
     )
     .project_decls();
@@ -1009,6 +1024,20 @@ fn unit_of_input<'a>(u: &ModuleUnit<'a>) -> ModuleInput<'a> {
         semantic: u.input.semantic,
         ir: u.input.ir,
     }
+}
+
+#[test]
+fn lazy_listing_rules_skip_a_module_the_declarations_do_not_hold() {
+    let lazy = "from importlib import import_module\nfrom typing import Any\n\n_LAZY = {\"Engine\": \"pkg._impl\"}\n\n\ndef __getattr__(name: str) -> Any:\n    if name not in _LAZY:\n        raise AttributeError(name)\n    value = getattr(import_module(_LAZY[name]), name)\n    globals()[name] = value\n    return value\n\n\ndef __dir__() -> list[str]:\n    return sorted([*globals(), *_LAZY])\n";
+    let checked = [build("pkg/lazy.py", lazy)];
+    let lines = |diags: Vec<Diagnostic>| -> Vec<(String, u32)> {
+        (diags.into_iter()).map(|d| (d.rule_code, d.line)).collect()
+    };
+    let declared = check_declared(&checked, &checked, &checked, &["IMP105", "IMP106"]);
+    assert_eq!(lines(declared), [("IMP105".to_owned(), 16)]);
+    // The LSP engine may check a document before its declarations hold it: no report then.
+    let undeclared = check_declared(&checked, &checked, &[], &["IMP105", "IMP106"]);
+    assert_eq!(lines(undeclared), []);
 }
 
 #[test]
