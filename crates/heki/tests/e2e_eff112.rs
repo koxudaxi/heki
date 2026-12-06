@@ -2229,6 +2229,88 @@ fn a_sort_key_that_ties_two_elements_keeps_the_order() {
     );
 }
 
+/// A key each of whose values holds the element, as the value or as an item of a tuple at any
+/// place, tells every pair apart: the values of a conditional expression, nested ones,
+/// and the element before the other items. A value without the element (an item that may tie, a
+/// call), the element unpacked with `*`, and a key that may return `None` may tie.
+const KEY_VALUES: &str = r#"import json
+from operator import itemgetter
+
+
+def issue(names: set[str], alias: dict[str, str]) -> str:
+    return json.dumps(sorted(names, key=lambda n: (alias[n], n) if n in alias else (n, "")))
+
+
+def both_last(names: set[str], alias: dict[str, str]) -> str:
+    return json.dumps(sorted(names, key=lambda n: (alias[n], n) if n in alias else (len(n), n)))
+
+
+def element_first(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=lambda n: (n, len(n))))
+
+
+def nested(names: set[str], a: bool, b: bool) -> str:
+    return json.dumps(sorted(names, key=lambda n: n if a else ((n.lower(), n) if b else (n,))))
+
+
+def items_swapped(names: set[str]) -> str:
+    counts = {n: len(n) for n in names}
+    return json.dumps(sorted(counts.items(), key=lambda kv: (kv[1], kv[0])))
+
+
+def one_branch_without(names: set[str], alias: dict[str, str]) -> str:
+    return json.dumps(sorted(names, key=lambda n: (alias[n], n) if n in alias else (len(n),)))
+
+
+def one_branch_call(names: set[str], fold: bool) -> str:
+    return json.dumps(sorted(names, key=lambda n: (n.lower(), n) if fold else n.upper()))
+
+
+def unpacked(names: set[str]) -> str:
+    return json.dumps(sorted(names, key=lambda n: (*n.lower(), *n)))
+
+
+def no_value(names: set[str]) -> str:
+    def key(n):
+        if n:
+            return (n.lower(), n)
+
+    return json.dumps(sorted(names, key=key))
+"#;
+
+#[test]
+fn a_key_whose_every_value_holds_the_element_ends_the_order() {
+    let p = Project::new("eff112_key_values");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/keys.py", KEY_VALUES);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d(
+                    "pkg/keys.py",
+                    27,
+                    "one_branch_without",
+                    "one_branch_without:27->json.dumps"
+                ),
+                d(
+                    "pkg/keys.py",
+                    31,
+                    "one_branch_call",
+                    "one_branch_call:31->json.dumps"
+                ),
+                d("pkg/keys.py", 35, "unpacked", "unpacked:35->json.dumps"),
+                d("pkg/keys.py", 43, "no_value", "no_value:43->json.dumps"),
+            ],
+            "{version}"
+        );
+    }
+}
+
 /// A choice between a listing of one directory and a deeper one, sorted by the entry's name, is
 /// decided per branch: names differ among the entries of one directory, so that branch's order
 /// ends at the sort, while names may tie across the directories of `rglob` or `**`, whose order

@@ -763,8 +763,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// The key of `sorted(arg, key=...)`, `min`, `max`, or `arg.sort(key=...)` as a report names
     /// it (`""`: a key heki does not name) when it may give two elements the same key, whose
     /// order a stable sort keeps (`key=str.lower` ties `Foo` and `foo`). `None` when the key
-    /// tells every pair apart: no key, `key=None`, a lambda returning the element or a tuple
-    /// whose last item is the element (`lambda n: (n.lower(), n)`), or for the items of a
+    /// tells every pair apart: no key, `key=None`, a lambda each of whose values is the element
+    /// or a tuple holding it (`lambda n: (n.lower(), n)`, [`total_lambda`]), or for the items of a
     /// mapping (`d.items()`), its key (`lambda kv: kv[0]`, `operator.itemgetter(0)`), and for
     /// the entries of one directory (`list(path.iterdir())`, or `entries`: the flow came by a
     /// branch holding them, [`Node`]), their name.
@@ -2290,9 +2290,14 @@ pub fn is_builtin_exception(symbol: &str) -> bool {
     })
 }
 
-/// Whether the lambda `g`, a sort's key, tells every pair of elements apart: it returns its
-/// parameter, or a tuple whose last item is the parameter (`lambda n: (n.lower(), n)`); for the
-/// items of a mapping (`items`), the key may stand for the parameter (`kv[0]`).
+/// Whether the lambda `g`, a sort's key, tells every pair of elements apart: every value it
+/// can return holds its parameter, as the value itself or as an item of a tuple (not unpacked
+/// with `*`: `(*a(n), *n)` ties) (`lambda n: (n.lower(), n)`, `lambda n: (alias[n], n) if n in alias else (n, "")`, the
+/// values of a conditional expression followed through its phi); for the items of a mapping
+/// (`items`), the key may stand for the parameter (`kv[0]`). Two values that hold the element at
+/// the same place differ for two elements; values of different places tie only when a part of
+/// one equals another element at the other's place (`(alias[m], m)` and `(n, "")` for an element
+/// `""` aliased to `n`), a missed report.
 fn total_lambda(g: &IrFunction, items: bool) -> bool {
     let [p] = g.params.as_slice() else {
         return false;
@@ -2306,16 +2311,43 @@ fn total_lambda(g: &IrFunction, items: bool) -> bool {
                     Some(InstKind::SubscriptLoad { obj, index, .. })
                         if shape.copy_root(*obj) == p.var && shape.int_const(*index) == Some(0))
     };
-    let mut returned = lambda_returns(g).peekable();
-    returned.peek().is_some()
-        && returned.all(|r| {
-            r.is_some_and(|r| {
-                whole(r)
-                    || matches!(shape.inst(shape.copy_root(r)).map(|i| &i.kind),
-                        Some(InstKind::AllocBuiltin { kind: BuiltinKind::Tuple, elems, .. })
-                            if elems.last().is_some_and(|e| whole(*e)))
-            })
-        })
+    let Some(returned) = lambda_returns(g).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let budget = Budget::of_function("EFF112 total key", g);
+    // A value with the phi defining it, if one does.
+    let node = |v: VarId| {
+        let root = shape.copy_root(v);
+        let phi = match shape.def(root) {
+            heki_ir::walk::Def::Phi(b, i) => Some((b, i)),
+            _ => None,
+        };
+        (root, phi)
+    };
+    // A value that holds no element ends the walk; a phi goes on to its incoming values.
+    let tie = reach(
+        &budget,
+        returned.iter().map(|r| node(*r)),
+        |(_, phi), next| {
+            let incoming = phi
+                .iter()
+                .flat_map(|&(b, i)| &g.block(b).phis[i as usize].incoming);
+            next.extend(incoming.map(|(_, w)| node(*w)));
+        },
+        |(v, phi)| {
+            let holds = whole(v)
+                || matches!(shape.inst(v).map(|i| &i.kind),
+                    Some(InstKind::AllocBuiltin { kind: BuiltinKind::Tuple, elems, .. })
+                        if (elems.iter().enumerate())
+                            .any(|(k, e)| whole(*e) && !shape.is_starred(v, k)));
+            match phi {
+                _ if holds => Visit::Prune,
+                Some(_) => Visit::Expand,
+                None => Visit::Stop(()),
+            }
+        },
+    );
+    !returned.is_empty() && matches!(tie, Answer::Known(None))
 }
 
 /// Whether the closure `g` returns the name of its one parameter (`lambda p: p.name`).
