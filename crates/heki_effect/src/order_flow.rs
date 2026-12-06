@@ -761,13 +761,12 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 let [p] = g.params.as_slice() else {
                     return false;
                 };
-                (g.blocks.iter()).all(|b| match b.terminator {
-                    Terminator::Return(Some(r)) => matches!(
+                lambda_returns(g).flatten().all(|r| {
+                    matches!(
                         shape.inst(shape.copy_root(r)).map(|i| &i.kind),
                         Some(InstKind::AttrLoad { obj, attr, .. })
                             if attr == "name" && shape.copy_root(*obj) == p.var
-                    ),
-                    _ => true,
+                    )
                 })
             }
             Some(InstKind::Call { args, .. }) => {
@@ -804,11 +803,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         };
         match self.external_callee((b, i as usize)) {
             Some("pathlib.Path.iterdir" | "os.scandir") => true,
-            Some("pathlib.Path.glob") => match &self.f.block(b).insts[i as usize].kind {
-                InstKind::MethodCall { args, .. } => matches!(args.as_slice(),
-                    [a] if self.shape.str_const(*a).is_some_and(|t| !t.contains('/') && !t.contains("**"))),
-                _ => false,
-            },
+            Some("pathlib.Path.glob") => matches!(&self.f.block(b).insts[i as usize].kind,
+                InstKind::MethodCall { args, .. } if matches!(args.as_slice(),
+                    [a] if self.shape.str_const(*a).is_some_and(|t| !t.contains('/') && !t.contains("**")))),
             _ => false,
         }
     }
@@ -2143,7 +2140,6 @@ pub fn is_builtin_exception(symbol: &str) -> bool {
     })
 }
 
-/// A call's result, positional arguments, and keyword arguments.
 /// Whether the lambda `g`, a sort's key, tells every pair of elements apart: it returns its
 /// parameter, or a tuple whose last item is the parameter (`lambda n: (n.lower(), n)`); for the
 /// items of a mapping (`items`), the key may stand for the parameter (`kv[0]`).
@@ -2160,12 +2156,7 @@ fn total_lambda(g: &IrFunction, items: bool) -> bool {
                     Some(InstKind::SubscriptLoad { obj, index, .. })
                         if shape.copy_root(*obj) == p.var && shape.int_const(*index) == Some(0))
     };
-    let mut returned = (g.blocks.iter())
-        .filter_map(|b| match b.terminator {
-            Terminator::Return(r) => Some(r),
-            _ => None,
-        })
-        .peekable();
+    let mut returned = lambda_returns(g).peekable();
     returned.peek().is_some()
         && returned.all(|r| {
             r.is_some_and(|r| {
@@ -2177,6 +2168,16 @@ fn total_lambda(g: &IrFunction, items: bool) -> bool {
         })
 }
 
+/// What each `return` of the function `g` returns (a lambda, a sort's key, has one; a
+/// conditional expression in it adds blocks that do not return).
+fn lambda_returns(g: &IrFunction) -> impl Iterator<Item = Option<VarId>> + '_ {
+    (g.blocks.iter()).filter_map(|b| match b.terminator {
+        Terminator::Return(r) => Some(r),
+        _ => None,
+    })
+}
+
+/// A call's result, positional arguments, and keyword arguments.
 type CallParts<'a> = (VarId, &'a [VarId], &'a [(Option<String>, VarId)]);
 
 /// What iterating a value of type `t` yields (a mapping's keys) is text, or tuples of text.

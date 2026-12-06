@@ -2229,6 +2229,103 @@ fn a_sort_key_that_ties_two_elements_keeps_the_order() {
     );
 }
 
+/// The key a report names: a variable of the enclosing function (`key`) and a name read before
+/// it is bound (`k`); a lambda with a second, defaulted parameter is not proven to tell the
+/// elements apart, not even on the names of one directory; a lambda whose tuple ends with the
+/// element is, also with a conditional expression in it. An output reached past a tying sort and
+/// also without one is reported once, without the key. A list given as a parameter, also
+/// copied, is not proven to hold the entries of one directory.
+const KEY_SHAPES: &str = r#"import sys
+from collections.abc import Callable
+from pathlib import Path
+
+
+def printer(key: Callable[[str], str]) -> Callable[[list[str]], None]:
+    def show(names: list[str]) -> None:
+        sys.stdout.write(", ".join(sorted(set(names), key=key)))
+
+    return show
+
+
+def unbound(names: list[str]) -> None:
+    sys.stdout.write(", ".join(sorted(set(names), key=k)))
+    k = str.lower
+
+
+def folded(names: list[str], fold: bool) -> None:
+    sys.stdout.write(", ".join(sorted(set(names), key=lambda n: (n.lower() if fold else n, n))))
+
+
+def by_suffix(directory: Path, suffix: str) -> None:
+    files = sorted(directory.iterdir(), key=lambda p, suffix=suffix: p.name.endswith(suffix))
+    sys.stdout.write(", ".join(str(p) for p in files))
+
+
+def either(names: list[str], plain: bool) -> None:
+    unique = list({n.strip() for n in names})
+    shown = unique if plain else sorted(unique, key=len)
+    sys.stdout.write(", ".join(shown))
+
+
+def by_name(found: list[Path]) -> str:
+    return ", ".join(str(p) for p in sorted(found, key=lambda p: p.name))
+
+
+def by_name_copied(found: list[Path]) -> str:
+    return ", ".join(str(p) for p in sorted(list(found), key=lambda p: p.name))
+
+
+def main() -> None:
+    sys.stdout.write(by_name(list(Path().rglob("*.json"))))
+    sys.stdout.write(by_name_copied(list(Path().rglob("*.json"))))
+"#;
+
+#[test]
+fn the_key_a_report_names_and_the_keys_not_proven_to_tell_apart() {
+    let p = Project::new("eff112_key_shapes");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/keys.py", KEY_SHAPES);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d(
+                    "pkg/keys.py",
+                    8,
+                    "printer.<locals>.show",
+                    "printer.<locals>.show:8->sys.stdout.write"
+                ),
+                d("pkg/keys.py", 14, "unbound", "unbound:14->sys.stdout.write"),
+                d(
+                    "pkg/keys.py",
+                    23,
+                    "by_suffix",
+                    "by_suffix:23->sys.stdout.write"
+                ),
+                d("pkg/keys.py", 28, "either", "either:28->sys.stdout.write"),
+                d("pkg/keys.py", 42, "main", "main:42->sys.stdout.write"),
+                d("pkg/keys.py", 43, "main", "main:43->sys.stdout.write"),
+            ],
+            "{version}"
+        );
+    }
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    let message = |line: u64| {
+        let d = (diags.iter())
+            .find(|d| d["rule_code"] == "EFF112" && d["line"] == line)
+            .expect("reported");
+        d["message"].as_str().unwrap().to_owned()
+    };
+    assert!(message(8).contains("(line 8): ties of `key` keep the set's order"));
+    assert!(message(14).contains("(line 14): ties of `k` keep the set's order"));
+    assert!(message(23).contains("(line 24): ties of the sort's key keep the listing's order"));
+    assert!(message(28).contains("(line 30): it changes between runs"));
+}
+
 const RAISED: &str = r#"import warnings
 
 
