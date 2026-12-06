@@ -331,8 +331,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
         let f = self.shape.f;
         let mut seen: FxHashSet<BlockId> = FxHashSet::default();
         let mut todo = vec![handler];
-        for _ in 0..f.blocks.len() {
-            let b = todo.pop()?;
+        while let Some(b) = todo.pop() {
             if !seen.insert(b) {
                 continue;
             }

@@ -3640,6 +3640,23 @@ def narrowed(error: Exception) -> None:
     if isinstance(error, KeyError):
         raise error
     print(error)
+
+
+def caught_here() -> None:
+    try:
+        raise AppError("here")
+    except AppError:
+        pass
+
+
+def branching_cleanup(path, loud: bool) -> str:
+    try:
+        return read(path)
+    finally:
+        if loud:
+            print("loud")
+        else:
+            print("quiet")
 "#;
 
 const RAISE_TOP: &str = r#"from pkg import low
@@ -3721,9 +3738,12 @@ def starts() -> None:
     low.later()
 "#;
 
+/// One way a class is raised: origin, line, callee or message, chain length, maybe taken.
+type RaisedWay = (String, u64, String, usize, bool);
+
 /// The classes of the `raises` object, each with `(origin, line, callee or message, chain
 /// length, maybe taken)` per way.
-fn raised(v: &Value) -> Vec<(String, Vec<(String, u64, String, usize, bool)>)> {
+fn raised(v: &Value) -> Vec<(String, Vec<RaisedWay>)> {
     v["raises"]["classes"]
         .as_array()
         .unwrap()
@@ -3812,6 +3832,15 @@ fn raises_through_calls_and_except_clauses() {
     assert_eq!(
         read["raises"]["classes"][0]["ways"][0]["on"],
         json!("environment")
+    );
+    // A raise a clause around it takes raises nothing; a cleanup that branches before it raises again hands on all.
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.caught_here")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.branching_cleanup")),
+        class_names(&read)
     );
     let unknown = report(&p, "pkg.low.unknown");
     assert_eq!(unknown["raises"]["open"], json!(true));
