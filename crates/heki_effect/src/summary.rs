@@ -12313,7 +12313,10 @@ impl<'a> Extractor<'a> {
         let Some(entry) = self.cx.catalog(&symbol) else {
             return;
         };
-        if entry.excluded {
+        // An excluded entry (logging) is never reported: of its effects it keeps only the write
+        // to the output, and only while a reader of that runs (`heki inspect`).
+        let output = self.opt_in.output && entry.effects.contains(&ExecEffectKind::Output);
+        if entry.excluded && !output {
             return;
         }
         if self.opt_in.raises && !entry.raises.is_empty() {
@@ -12341,6 +12344,7 @@ impl<'a> Extractor<'a> {
                 *e != ExecEffectKind::Checkpoint || self.checkpoint_counts(&symbol, is_awaited)
             })
             .filter(|e| self.opt_in.keeps(*e))
+            .filter(|e| !entry.excluded || *e == ExecEffectKind::Output)
             .filter(|e| !(ddl && *e == ExecEffectKind::DbQuery))
             .filter(|e| !(setting && *e == ExecEffectKind::BlockingDb))
             .collect();
