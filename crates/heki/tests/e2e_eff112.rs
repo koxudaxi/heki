@@ -2616,3 +2616,167 @@ fn heki_rule_explains_it() {
     assert!(stdout.contains("Writes in order"));
     assert!(stdout.contains("experimental"));
 }
+
+/// A project function returning a project exception is a call like any other: its argument is
+/// a message only where the function puts it into one (`make_error` ignores it); a call of the
+/// class, also through its module, constructs one.
+const ERROR_FACTORY: &str = r#"from pkg import errs
+from pkg.errs import Failure
+
+
+def _listed(names: set[str]) -> str:
+    return ", ".join(names)
+
+
+def make_error(message: str) -> Failure:
+    return Failure("constant")
+
+
+def factory(names: list[str]) -> None:
+    raise make_error(_listed(set(names)))
+
+
+def constructed(names: list[str]) -> None:
+    raise Failure(_listed(set(names)))
+
+
+def through_module(names: list[str]) -> None:
+    raise errs.Failure(_listed(set(names)))
+"#;
+
+#[test]
+fn an_exception_from_a_factory_ignoring_its_argument_is_not_reported() {
+    let p = Project::new("eff112_error_factory");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/errs.py", "class Failure(ValueError):\n    pass\n")
+        .write("pkg/factory.py", ERROR_FACTORY);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/factory.py",
+                18,
+                "constructed",
+                "_listed:6->pkg.errs.Failure"
+            ),
+            d(
+                "pkg/factory.py",
+                22,
+                "through_module",
+                "_listed:6->pkg.errs.Failure"
+            ),
+        ]
+    );
+}
+
+/// The paths a listing names below `/proc` only through a call keeping its first argument and
+/// with no absolute part joined to it; a filter's result assigned to a local is still only
+/// tested.
+const LISTED_PATHS: &str = r#"import os
+from pathlib import Path
+
+
+def parent_of_proc() -> None:
+    print(os.listdir(os.path.dirname("/proc")))
+
+
+def cwd_of(pid: str) -> None:
+    print(os.listdir(os.readlink(os.path.join("/proc", pid, "cwd"))))
+
+
+def joined_absolute() -> None:
+    print(os.listdir(os.path.join("/proc", "/etc")))
+
+
+def divided_absolute() -> None:
+    print([p.name for p in (Path("/proc") / "/etc").iterdir()])
+
+
+def fds(pid: str) -> None:
+    print(os.listdir(os.path.join("/proc", pid, "fd")))
+
+
+def filtered(directory: Path) -> None:
+    for p in directory.iterdir():
+        keep = p.is_file()
+        if keep:
+            print(p.name)
+"#;
+
+#[test]
+fn listings_named_through_other_calls_and_filters_in_locals_are_reported() {
+    let p = Project::new("eff112_listed_paths");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/paths.py", LISTED_PATHS);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/paths.py",
+                6,
+                "parent_of_proc",
+                "parent_of_proc:6->builtins.print"
+            ),
+            d("pkg/paths.py", 10, "cwd_of", "cwd_of:10->builtins.print"),
+            d(
+                "pkg/paths.py",
+                14,
+                "joined_absolute",
+                "joined_absolute:14->builtins.print"
+            ),
+            d(
+                "pkg/paths.py",
+                18,
+                "divided_absolute",
+                "divided_absolute:18->builtins.print"
+            ),
+            d(
+                "pkg/paths.py",
+                26,
+                "filtered",
+                "filtered:26->builtins.print"
+            ),
+        ]
+    );
+}
+
+/// A pick handed to a project writer is written as the whole value is, as where it is taken
+/// (`save(list(set(names))[0], path)`); one handed to a helper raising it in a builtin
+/// exception's message names one element only.
+const PICKED_HANDED: &str = r#"from pathlib import Path
+
+
+def save(value: str, path: Path) -> None:
+    path.write_text(value)
+
+
+def fail(value: str) -> None:
+    raise ValueError(value)
+
+
+def first(names: list[str], path: Path) -> None:
+    save(list(set(names))[0], path)
+
+
+def check(names: list[str]) -> None:
+    fail(list(set(names))[0])
+"#;
+
+#[test]
+fn a_pick_handed_to_a_project_writer_is_reported() {
+    let p = Project::new("eff112_picked_handed");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/picked.py", PICKED_HANDED);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![d(
+            "pkg/picked.py",
+            13,
+            "first",
+            "first:13->pathlib.Path.write_text"
+        )]
+    );
+}
