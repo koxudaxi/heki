@@ -2214,7 +2214,11 @@ impl EffectiveEcosystemKb {
         for patch in overrides {
             if let Some(class) = &patch.attribute_type {
                 attributes.insert(patch.symbol.clone(), class.clone());
-                continue;
+                // `data-value` is the one entry key that may stand beside it (what reading the
+                // attribute gives).
+                if patch.data_value.is_none() {
+                    continue;
+                }
             }
             let package = top_level_package(&patch.symbol);
             let entry = raw
@@ -8892,6 +8896,12 @@ mod tests {
                 data_value: Some(None),
                 ..patch("json.loads")
             },
+            // A library attribute of a declared class whose value is also a data value.
+            EcosystemPatch {
+                attribute_type: Some("builtins.dict".into()),
+                data_value: Some(Some(DataKind::Json)),
+                ..patch("vendor.Event.payload")
+            },
         ];
         let kb = EffectiveEcosystemKb::load_builtin(&overrides).unwrap();
         let got = |symbol: &str| kb.lookup(symbol).cloned().unwrap();
@@ -8919,6 +8929,11 @@ mod tests {
             Some(DataKind::Json)
         );
         assert_eq!(got("json.loads").data_value, None);
+        assert_eq!(got("vendor.Event.payload").data_value, Some(DataKind::Json));
+        assert_eq!(
+            kb.attribute_type("vendor.Event", "payload"),
+            Some("builtins.dict")
+        );
         assert!(builtin.lookup("asyncio.timeout").unwrap().task_scope);
         assert_eq!(
             got("asyncio.timeout"),
@@ -9026,14 +9041,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             [vec![UnpooledClientAlloc], vec![UnpooledClientAlloc]]
         );
-        assert_eq!(kb.entries.len(), builtin.entries.len() + 9);
+        assert_eq!(kb.entries.len(), builtin.entries.len() + 10);
         assert_eq!(
             kb.attribute_type("vendor.Client", "chat"),
             Some("vendor.Chat")
         );
-        assert_eq!(kb.attributes.len(), builtin.attributes.len() + 1);
+        assert_eq!(kb.attributes.len(), builtin.attributes.len() + 2);
         assert!(kb.types_attribute_named("chat") && !kb.types_attribute_named("Client"));
         assert_eq!(kb.declared("vendor.Client.chat"), None);
+        assert_eq!(kb.declared("vendor.Event.payload"), None);
         // Only what the configuration names is a declaration of project code.
         assert!(kb.declared("mypkg.db.open").is_some());
         assert!(kb.declared("time.sleep").is_some());
