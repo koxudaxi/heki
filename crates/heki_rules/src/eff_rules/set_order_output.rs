@@ -92,14 +92,31 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             && (cx.decls.derives_from(&read.class, &stored.class)
                 || cx.decls.derives_from(&stored.class, &read.class))
     };
+    // Indexed once by the attribute and the classes of the class storing it (its MRO, itself
+    // first), so a read looks up its own class and the classes it derives from instead of
+    // testing every attribute kept.
+    let mut kept_at: KeptBy = FxHashMap::default();
+    let mut kept_below: KeptBy = FxHashMap::default();
+    for (stored, k) in &kept {
+        for (i, class) in cx.decls.mro_of(&stored.class).into_iter().enumerate() {
+            if i == 0 {
+                keep_first(&mut kept_at, class.clone(), (k, *stored));
+            }
+            keep_first(&mut kept_below, class, (k, *stored));
+        }
+    }
     let kept_in = |attrs: &std::collections::BTreeSet<AttrRef>| {
         (attrs.iter())
             .flat_map(|read| {
-                (kept.iter())
-                    .filter(move |(stored, _)| holds(read, stored))
-                    .map(move |(stored, k)| (k, *stored))
+                let line = cx.decls.mro_of(&read.class);
+                let below = (line.first())
+                    .and_then(|c| kept_below.get(&(c.clone(), read.attr.as_str())).copied());
+                let above = (line.into_iter())
+                    .filter_map(|c| kept_at.get(&(c, read.attr.as_str())).copied());
+                below.into_iter().chain(above).collect::<Vec<_>>()
             })
-            .min_by(|(a, x), (b, y)| (&a.0, &a.1, &a.3, *x).cmp(&(&b.0, &b.1, &b.3, *y)))
+            .filter(|(_, stored)| (attrs.iter()).any(|read| holds(read, stored)))
+            .reduce(first_kept)
     };
     for ((path, key, s), carried) in functions.iter().zip(&carried) {
         let facts = s.set_order.as_deref().expect("filtered above");
@@ -145,6 +162,27 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
         }
     }
     Ok(())
+}
+
+/// By a class and an attribute's name, the attribute keeping an order a report names there.
+type KeptBy<'k> = FxHashMap<(String, &'k str), (&'k Kept, &'k AttrRef)>;
+
+/// Keeps `(k, stored)` for `class` in `table` when it comes before the one kept
+/// ([`first_kept`]).
+fn keep_first<'k>(table: &mut KeptBy<'k>, class: String, (k, stored): (&'k Kept, &'k AttrRef)) {
+    let slot = table.entry((class, stored.attr.as_str()));
+    slot.and_modify(|e| *e = first_kept(*e, (k, stored)))
+        .or_insert((k, stored));
+}
+
+/// Of two attributes keeping an order, the one a report names: the earliest origin, then
+/// function, then place, then attribute.
+fn first_kept<'k>(
+    a: (&'k Kept, &'k AttrRef),
+    b: (&'k Kept, &'k AttrRef),
+) -> (&'k Kept, &'k AttrRef) {
+    let rank = |(k, attr): (&'k Kept, &'k AttrRef)| (&k.0, &k.1, &k.3, attr);
+    if rank(b) < rank(a) { b } else { a }
 }
 
 /// One report: the function and the place where the ordered value meets the output, where the

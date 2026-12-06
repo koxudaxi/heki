@@ -1675,7 +1675,8 @@ class Sibling(Base):
 #[test]
 fn sorted_in_place_single_elements_and_keyed_reads_are_not_reported() {
     let p = Project::new("eff112_narrow");
-    p.write("pkg/__init__.py", "").write("pkg/narrow.py", NARROW);
+    p.write("pkg/__init__.py", "")
+        .write("pkg/narrow.py", NARROW);
     for version in ["py311", "py312"] {
         let diags = diagnostics(
             &p,
@@ -1820,4 +1821,43 @@ fn heki_rule_explains_it() {
     assert!(stdout.contains("set-order-output"));
     assert!(stdout.contains("Writes in order"));
     assert!(stdout.contains("experimental"));
+}
+
+/// A pick handed to a project writer is written as the whole value is, as where it is taken
+/// (`save(list(set(names))[0], path)`); one handed to a helper raising it in a builtin
+/// exception's message names one element only.
+const PICKED_HANDED: &str = r#"from pathlib import Path
+
+
+def save(value: str, path: Path) -> None:
+    path.write_text(value)
+
+
+def fail(value: str) -> None:
+    raise ValueError(value)
+
+
+def first(names: list[str], path: Path) -> None:
+    save(list(set(names))[0], path)
+
+
+def check(names: list[str]) -> None:
+    fail(list(set(names))[0])
+"#;
+
+#[test]
+fn a_pick_handed_to_a_project_writer_is_reported() {
+    let p = Project::new("eff112_picked_handed");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/picked.py", PICKED_HANDED);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![d(
+            "pkg/picked.py",
+            13,
+            "first",
+            "first:13->pathlib.Path.write_text"
+        )]
+    );
 }

@@ -275,19 +275,31 @@ pub enum OrderEnd {
     /// The output call at `span` writes it in order (`symbol`: the catalog symbol, or the
     /// builtin exception class whose message it is).
     Output { span: Span, symbol: String },
-    /// It is argument `param` of `callee` at the project call at `site`; `each`: one element of
-    /// the set at a time (the call runs once per element, so only an output that appends what
-    /// each call writes, a stream, writes the set's order).
+    /// It is argument `param` of `callee` at the project call at `site`, carrying `handed` of
+    /// the set's order.
     Arg {
         site: Span,
         callee: FuncKey,
         param: u8,
-        each: bool,
+        handed: Handed,
     },
     /// It is stored at `span` in the attribute of an object of one of the project classes
     /// `attrs` names (`obj.attr = value`), or put in order into the container the attribute
     /// holds (`obj.attr.append(value)`, `obj.attr[key] = value`).
     Stored { span: Span, attrs: Vec<AttrRef> },
+}
+
+/// How much of a set's order an argument of a project call carries ([`OrderEnd::Arg`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Handed {
+    /// The whole value, in the set's order.
+    Ordered,
+    /// One element picked by the order: the callee writes it as it writes the whole value, but
+    /// a raised message holding it names one element only.
+    Picked,
+    /// One element of the set at a time: the call runs once per element, so only an output
+    /// that appends what each call writes, a stream, writes the set's order.
+    Each,
 }
 
 /// Where a set's order a value has was taken: in `function`, at `take`, reached from the
@@ -1430,7 +1442,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         site: call.span,
                         callee: callee.clone(),
                         param,
-                        each: kind != Kind::Ordered,
+                        handed: match kind {
+                            Kind::Ordered => Handed::Ordered,
+                            Kind::Picked => Handed::Picked,
+                            Kind::Element => Handed::Each,
+                        },
                     }));
                 }
             }
@@ -1755,7 +1771,7 @@ impl<'i> Resolver<'i> {
                     site,
                     callee,
                     param,
-                    each,
+                    handed,
                 } = end
                 else {
                     continue;
@@ -1764,7 +1780,7 @@ impl<'i> Resolver<'i> {
                     .facts(callee)
                     .is_some_and(|cf| cf.returns_params & (1u64 << param) != 0);
                 if let Some(&i) = result_at.get(site).filter(|_| returned) {
-                    feeds[i].push((j, *each));
+                    feeds[i].push((j, *handed != Handed::Ordered));
                     fed[j].push(i);
                 }
             }
@@ -1811,7 +1827,7 @@ impl<'i> Resolver<'i> {
             OrderEnd::Arg {
                 callee,
                 param,
-                each: false,
+                handed: Handed::Ordered,
                 ..
             } => (self.facts(callee).into_iter())
                 .flat_map(|cf| &cf.stores_params)
@@ -1842,13 +1858,24 @@ impl<'i> Resolver<'i> {
                 site,
                 callee,
                 param,
-                each,
+                handed,
             } => {
+                // As where the order is taken: one element at a time reaches only a stream, a
+                // picked one any output but a raised message.
                 let chain = self
                     .facts(callee)?
                     .writes_params
                     .get(param)
-                    .filter(|chain| !each || chain.last().is_some_and(|o| appends(&o.callee)))?;
+                    .filter(|chain| {
+                        let output = chain.last().map(|o| o.callee.as_str());
+                        match handed {
+                            Handed::Ordered => true,
+                            Handed::Picked => {
+                                output.is_some_and(|o| appends(o) || !is_builtin_exception(o))
+                            }
+                            Handed::Each => output.is_some_and(appends),
+                        }
+                    })?;
                 let hop = Arc::new(CallHop {
                     caller: function.clone(),
                     callee: callee.fqn(),
