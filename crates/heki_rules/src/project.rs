@@ -2595,12 +2595,6 @@ pub(crate) fn exemption_without_reason(
     }
 }
 
-/// The qualified name of the innermost function of `ir` whose lines hold `line`, `<module>`
-/// outside every function.
-pub fn function_at(ir: &heki_ir::ModuleIr, lines: &LineIndex, line: u32) -> String {
-    FunctionLines::of(ir, lines).innermost(line).to_owned()
-}
-
 /// The qualified name of the innermost function of a module at a line, from one range per
 /// function built once per file. Of the functions whose lines hold a line, the one with the
 /// shortest span wins; the first listed wins a tie.
