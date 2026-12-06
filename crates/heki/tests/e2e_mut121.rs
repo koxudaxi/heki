@@ -9,8 +9,10 @@
 //! comprehension filtering the namespace runs in a frame of its own (`Tally`, `FilteredBase`);
 //! one building a list, keeping each item as the value, over another object's namespace, or
 //! keeping every key leaves nothing out, or looping over `zip(keys, values)` (not the
-//! namespace) says nothing about what the state leaves out. The language server's step is in
-//! `lsp_oracle.rs` (`mut121`).
+//! namespace) says nothing about what the state leaves out. A store under a computed name
+//! through an object of no class heki knows (a serializer's `setattr(obj, key, value)`) leaves
+//! the reports as they are; a store of the attribute by name through one holds its report back.
+//! The language server's step is in `lsp_oracle.rs` (`mut121`).
 
 mod common;
 
@@ -613,6 +615,28 @@ class ZippedState:
             pass
 "#;
 
+/// A serializer and a lazy module in another module of the project: both store under a name heki
+/// cannot read through an object of no class heki knows.
+const COMPUTED_NAME_STORES: &str = r#"import importlib
+import sys
+
+
+def load_into(obj, data: dict) -> None:
+    for key, value in data.items():
+        setattr(obj, key, value)
+
+
+def __getattr__(name: str):
+    value = importlib.import_module(f"pkg.{name}")
+    setattr(sys.modules[__name__], name, value)
+    return value
+"#;
+
+/// A store of `_index` by name through a parameter of no class heki knows, in another module.
+const BY_NAME_STORE: &str = r#"def reset(thing) -> None:
+    thing._index = {}
+"#;
+
 fn mut121(p: &Project) -> Vec<Value> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
@@ -634,6 +658,14 @@ fn project(name: &str) -> Project {
     p
 }
 
+/// The lines of `SHAPES` that end with `# MUT121`.
+fn marked() -> Vec<u64> {
+    (SHAPES.lines().zip(1u64..))
+        .filter(|(l, _)| l.ends_with("# MUT121"))
+        .map(|(_, n)| n)
+        .collect()
+}
+
 fn lines(found: &[Value], file: &str) -> Vec<u64> {
     let mut out: Vec<u64> = (found.iter())
         .filter(|d| d["path"].as_str().unwrap().ends_with(file))
@@ -648,10 +680,7 @@ fn restored_and_alternately_built_instances_lacking_an_attribute_are_reported() 
     let p = project("mut121_toy");
     let found = mut121(&p);
     assert_eq!(lines(&found, "restore.py"), [65, 90, 109], "{found:#?}");
-    let marked: Vec<u64> = (SHAPES.lines().zip(1u64..))
-        .filter(|(l, _)| l.ends_with("# MUT121"))
-        .map(|(_, n)| n)
-        .collect();
+    let marked = marked();
     assert_eq!(lines(&found, "shapes.py"), marked, "{found:#?}");
     let message = |line: u64, file: &str| {
         (found.iter())
@@ -686,6 +715,29 @@ fn restored_and_alternately_built_instances_lacking_an_attribute_are_reported() 
         found.iter().all(|d| d["certainty"] == "heuristic"),
         "{found:#?}"
     );
+}
+
+/// A store under a name heki cannot read through an object of no class heki knows names no
+/// attribute and no class, so it holds no report back (the rule is heuristic): every report of
+/// the toy and the shapes stays.
+#[test]
+fn computed_name_stores_through_untyped_receivers_hold_no_report_back() {
+    let p = project("mut121_computed_name_stores");
+    p.write("pkg/serial.py", COMPUTED_NAME_STORES);
+    let found = mut121(&p);
+    assert_eq!(lines(&found, "restore.py"), [65, 90, 109], "{found:#?}");
+    assert_eq!(lines(&found, "shapes.py"), marked(), "{found:#?}");
+}
+
+/// A store of the attribute by name through an object of no class heki knows may reach the
+/// instance, so it holds the report back: `Index` (line 90) is not reported, the others are.
+#[test]
+fn a_by_name_store_through_an_untyped_receiver_holds_the_report_back() {
+    let p = project("mut121_by_name_store");
+    p.write("pkg/reset.py", BY_NAME_STORE);
+    let found = mut121(&p);
+    assert_eq!(lines(&found, "restore.py"), [65, 109], "{found:#?}");
+    assert_eq!(lines(&found, "shapes.py"), marked(), "{found:#?}");
 }
 
 #[test]

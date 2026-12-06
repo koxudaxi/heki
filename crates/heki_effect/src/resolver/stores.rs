@@ -177,8 +177,8 @@ const NAMELESS_BASES: &[&str] = &[
 pub(super) const SETSTATE_KEY: &str = "__setstate__";
 
 /// The key of the declarations' read log ([`super::DeclKeys::grown_globals`]) an answer of
-/// [`ProjectDecls::attr_stored_untyped`] notes: the attribute after a dot, which no fqn starts
-/// with.
+/// [`ProjectDecls::attr_stored_untyped`] or [`ProjectDecls::attr_stored_untyped_by_name`] notes:
+/// the attribute after a dot, which no fqn starts with.
 fn untyped_key(attr: &str) -> String {
     format!(".{attr}")
 }
@@ -5692,9 +5692,16 @@ impl ProjectDecls {
     /// [`StoresElsewhere::untyped_unnamed`]). Which instances such a receiver holds is not
     /// decided, so the second leaves every attribute of every class open.
     pub(super) fn attr_stored_untyped(&self, attr: &str) -> bool {
-        self.read(|k| note(&mut k.grown_globals, &untyped_key(attr)));
         self.read(|k| note(&mut k.grown_globals, UNTYPED_UNNAMED_KEY));
-        self.elsewhere.untyped_attrs.contains(attr) || self.elsewhere.untyped_unnamed
+        self.attr_stored_untyped_by_name(attr) || self.elsewhere.untyped_unnamed
+    }
+
+    /// Whether some module stores `attr` by name through a receiver of no class heki knows
+    /// ([`StoresElsewhere::untyped_attrs`]): [`Self::attr_stored_untyped`] without the stores
+    /// under a name heki cannot read.
+    pub(super) fn attr_stored_untyped_by_name(&self, attr: &str) -> bool {
+        self.read(|k| note(&mut k.grown_globals, &untyped_key(attr)));
+        self.elsewhere.untyped_attrs.contains(attr)
     }
 
     /// Whether another module stores into `attr` of the instances of the canonical class `class`
@@ -6135,11 +6142,20 @@ impl ProjectDecls {
     ///
     /// An attribute counts when an `__init__` or `__post_init__` of the MRO stores it through
     /// `self` (P1), nothing else may store it (P3: no store through a receiver of a class of the
-    /// MRO outside those methods and `__setstate__`, in their modules or another, none through a
-    /// receiver of no class heki knows, and no store under a name heki cannot read but the
-    /// restore's), and nothing gives it a value (P4: no class-body binding, property or method of
-    /// the name). The MRO holds project classes and `object` only, with no metaclass and no
-    /// `__getattr__`, `__getattribute__` or `__new__`.
+    /// MRO outside those methods and `__setstate__`, in their modules or another, none of the
+    /// attribute by name through a receiver of no class heki knows
+    /// ([`Self::attr_stored_untyped_by_name`]), and no store under a name heki cannot read
+    /// through a receiver of a class of the MRO but the restore's), and nothing gives it a value
+    /// (P4: no class-body binding, property or method of the name). The MRO holds project classes
+    /// and `object` only, with no metaclass and no `__getattr__`, `__getattribute__` or
+    /// `__new__`.
+    ///
+    /// A store under a name heki cannot read through a receiver of no class heki knows
+    /// ([`StoresElsewhere::untyped_unnamed`], `setattr(obj, key, value)` in a serializer, a lazy
+    /// module's `setattr(sys.modules[__name__], name, value)`) does not hold P3 back, unlike in
+    /// [`Self::attr_stored_untyped`]: it names no attribute and no class, nearly every large
+    /// project holds one, so counting it would leave the rule silent everywhere, and the rule is
+    /// heuristic, so it may be wrong where such a store does reach the instance.
     ///
     /// The restore path (P2, P5): a class of the MRO defines `__getstate__` or `__setstate__`, none
     /// defines `__reduce__` or `__reduce_ex__`, no `copyreg` registration names the class, and no
@@ -6184,7 +6200,7 @@ impl ProjectDecls {
                 .any(|(_, d)| d.body_attrs.iter().any(|a| &**a == x) || d.properties.contains(x))
         };
         let stored_later = |x: &str| {
-            self.attr_stored_untyped(x)
+            self.attr_stored_untyped_by_name(x)
                 || decls.iter().zip(&facts).any(|((c, d), f)| {
                     self.attr_stored_elsewhere(c, x)
                         || self.stores_any_attr(c, d) && !d.restores_state

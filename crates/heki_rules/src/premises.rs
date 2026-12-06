@@ -880,7 +880,7 @@ pub const SKIPS_INIT: Premise = Premise {
 
 pub const NO_LATER_STORE: Premise = Premise {
     name: "No later store",
-    states: "nothing stores the attribute later: no store through a receiver of a class of the MRO outside `__init__`, `__post_init__` and `__setstate__`, in their modules or another, none through a receiver of no class heki knows, and no store under a name heki cannot read but the restore's",
+    states: "nothing stores the attribute later: no store through a receiver of a class of the MRO outside `__init__`, `__post_init__` and `__setstate__`, in their modules or another, none of the attribute by name through a receiver of no class heki knows, and no store under a name heki cannot read through a receiver of a class of the MRO but the restore's (one through a receiver of no class heki knows names no attribute and no class, and does not count)",
     decided_in: &["heki_effect::ProjectDecls::unset_attributes"],
 };
 
