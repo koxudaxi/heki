@@ -2470,6 +2470,7 @@ impl EffectSummary {
         if let Some(r) = &mut out.raises {
             r.without_locations();
         }
+        out.data_values = (out.data_values).map(|d| Box::new(d.without_locations()));
         out.retyped_param_changes = None;
         out.guarded = out.guarded.map(|g| Box::new(g.without_locations()));
         if let Some(t) = &mut out.task_scopes {
