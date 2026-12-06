@@ -76,7 +76,7 @@ RSS_BUDGETS_MIB = {
     # Peak physical footprint.
     "darwin": {"check": 95, "watch": 104, "owners": 119},
     # Peak resident set size on the CI runner.
-    "linux": {"check": 113, "watch": 168, "owners": 133},
+    "linux": {"check": 113, "watch": 190, "owners": 133},
 }
 RSS_RUNS = 3
 

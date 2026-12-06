@@ -79,9 +79,30 @@ syn = { version = "3.0", default-features = false, features = ["clone-impls", "f
 tower-service = "0.3"
 # The memory gate's counting allocator (`heki`'s `count-alloc` feature, never in a release).
 cap = { version = "0.1.2", features = ["stats"] }
+# The global allocators of the `heki` binary: jemalloc where it builds, mimalloc on Windows. Both cut the
+# analysis time by 10 to 20 % against the system allocator.
+mimalloc = "0.1"
+tikv-jemallocator = "0.6"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# The profile of the wheels and release binaries (`maturin build --profile dist`): `release` with fat LTO, so the
+# analysis crates and the parser inline across crates, with Ruff's codegen units (16, and 1 for the parser and the
+# AST it builds). On three real projects of 0.1 to 0.76 million lines `heki check` took 4 to 6 % less CPU and wall
+# time than the `release` profile. A codegen unit of 1 everywhere gains nothing more and builds 20 % slower. LTO
+# makes a clean build about three times slower (96 s to 271 s on the i7), so the memory gate, the local checks and
+# every other `--release` build keep `release`.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 16
+
+[profile.dist.package.ruff_python_parser]
+codegen-units = 1
+
+[profile.dist.package.ruff_python_ast]
+codegen-units = 1
 
 # The macOS and Windows test builds of CI (`--cargo-profile ci`): `dev` with the workspace crates
 # optimized at level 1 and the dependencies at 3. The end-to-end and language-server tests run the real binary
