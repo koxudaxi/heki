@@ -406,3 +406,82 @@ fn a_default_run_reports_nothing_of_the_pair() {
     // `ALL` never takes the opt-in pair either.
     assert!(found(&p, &["--select", "ALL"]).is_empty());
 }
+
+/// Callees whose own JSON or typed value is independent of a parameter: `passes_on` hands its
+/// parameter only back, `tests_typed` tests only a typed value of its own, and `returns_typed`
+/// returns one. A JSON value passed to them reaches no site through them.
+const INDEPENDENT: &str = r#"import json
+from typing import TypeAlias
+
+Scalar: TypeAlias = bool | int | str
+
+
+def load(path):
+    with open(path) as fh:
+        return json.load(fh)
+
+
+def keyed(v):
+    return {v: 1}
+
+
+def passes_on(x):
+    keyed(load("a.json"))  # DATA102
+    return x
+
+
+def caller(path):
+    with open(path) as fh:
+        return passes_on(json.load(fh))
+
+
+class Box:
+    value: Scalar
+
+
+def typed(box: Box):
+    return box.value
+
+
+def tests_typed(x):
+    if typed(Box()):
+        pass
+    return x
+
+
+def caller_truth(path):
+    with open(path) as fh:
+        return tests_typed(json.load(fh))
+
+
+def record(v):
+    return v
+
+
+def returns_typed(x):
+    record(x)
+    return typed(Box())
+
+
+def caller_returns(path):
+    with open(path) as fh:
+        value = returns_typed(json.load(fh))
+    if value:
+        pass
+"#;
+
+#[test]
+fn a_callees_own_value_does_not_tie_its_parameters_to_sites() {
+    let p = Project::new("data102_independent");
+    p.write("pyproject.toml", SELECTED)
+        .write("pkg/__init__.py", "")
+        .write("pkg/independent.py", INDEPENDENT);
+    assert_eq!(
+        found(&p, &[]),
+        sorted(marked(
+            "pkg/independent.py",
+            INDEPENDENT,
+            &["DATA102", "DATA103"]
+        ))
+    );
+}

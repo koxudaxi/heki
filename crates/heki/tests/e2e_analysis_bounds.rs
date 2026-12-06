@@ -14486,3 +14486,53 @@ fn a_json_value_handed_around_a_cycle_is_decided_within_the_pass_limit() {
     });
     assert_eq!(found, 1);
 }
+
+/// A JSON value handed down a chain of `links` calls of a function returning its parameter, the
+/// last result hashed, and as many copies of another JSON value, each with a test of its kind.
+fn data_value_chains(links: usize) -> String {
+    let mut out = vec![
+        "import json".to_owned(),
+        String::new(),
+        "def ident(v):".to_owned(),
+        "    return v".to_owned(),
+        String::new(),
+        "def chain(text):".to_owned(),
+        "    v0 = json.loads(text)".to_owned(),
+    ];
+    out.extend((1..=links).map(|i| format!("    v{i} = ident(v{})", i - 1)));
+    out.push(format!("    return {{v{links}: 1}}"));
+    out.extend([
+        String::new(),
+        "def aliases(text):".to_owned(),
+        "    c0 = json.loads(text)".to_owned(),
+    ]);
+    for i in 1..=links {
+        out.push(format!("    c{i} = c{}", i - 1));
+        out.push(format!("    tested{i} = isinstance(c{i}, bool)"));
+    }
+    out.push(format!("    return {{c{links}: 1}}"));
+    out.join("\n") + "\n"
+}
+
+/// The results of project calls holding a JSON value are reached once per flow and end, and the
+/// copies a kind test reads are resolved from one table of the function, so the chain's end is
+/// reported in steps linear in its length.
+#[test]
+fn a_long_chain_of_data_value_calls_is_resolved_in_linear_steps() {
+    let shape = |links: usize| {
+        let p = Project::new(&format!("bounds_data_value_chain_{links}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"DATA102\", \"DATA103\"]\n",
+        )
+        .write("m.py", &data_value_chains(links));
+        p
+    };
+    let links = 2000;
+    let found = check_linear(links, shape);
+    let merged: Vec<u64> = (found.iter())
+        .filter(|d| d["rule_code"] == "DATA102")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(merged, [8 + links as u64], "{found:?}");
+}

@@ -901,10 +901,19 @@ pub fn resolve<'a, 'i>(
     live: Live,
 ) -> Resolved<'a> {
     let callee = |k: &FuncKey| summary_of(k).and_then(|s| s.data_values.as_deref());
+    // What a callee returns of its own does not depend on what the caller passes for a
+    // parameter: a parameter's resolution starts from the parameter alone.
     let returns_one = |c: &DataValueFacts| match live {
         Live::Loaded => c.returns_loaded,
-        Live::Own | Live::Param(_) => c.returns,
+        Live::Own => c.returns,
+        Live::Param(_) => false,
     };
+    let mut results: FxHashMap<Span, Vec<usize>> = FxHashMap::default();
+    for (j, f) in facts.flows.iter().enumerate() {
+        if let DataSource::Result { span, .. } = &f.source {
+            results.entry(*span).or_default().push(j);
+        }
+    }
     // A flow is live when `live` admits its source, or when its source is the result of a call
     // returning a data value: a callee that returns one of its own, or a live flow handed to a
     // parameter the callee returns. The second is reached from the live flows over the calls.
@@ -918,10 +927,7 @@ pub fn resolve<'a, 'i>(
             } = end
                 && callee(k).is_some_and(|c| c.returns_params & (1u64 << param) != 0)
             {
-                out.extend((facts.flows.iter().enumerate()).filter_map(|(j, f)| {
-                    matches!(&f.source, DataSource::Result { span, .. } if span == site)
-                        .then_some(j)
-                }));
+                out.extend(results.get(site).into_iter().flatten());
             }
         }
     };
