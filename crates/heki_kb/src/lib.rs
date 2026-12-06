@@ -1065,8 +1065,9 @@ pub enum ProcessStateWrite {
     Cwd,
     /// The file mode creation mask (`os.umask`).
     Umask,
-    /// The locale (`locale.setlocale`).
-    Locale,
+    /// The locale (`locale.setlocale(category, locale)`), which a call sets only when it
+    /// passes a value other than `None` at this slot: without one it reads the locale.
+    Locale(ArgSlot),
     /// The warning filters (`warnings.simplefilter`).
     WarningFilters,
     /// The standard stream the module attribute is (`sys.stdout`).
@@ -5238,7 +5239,10 @@ mod tests {
             ),
             (s(&["os.chdir"]), tagged(ProcessStateWrite::Cwd)),
             (s(&["os.umask"]), tagged(ProcessStateWrite::Umask)),
-            (s(&["locale.setlocale"]), tagged(ProcessStateWrite::Locale)),
+            (
+                s(&["locale.setlocale"]),
+                tagged(ProcessStateWrite::Locale(slot(1, "locale"))),
+            ),
             (
                 s(&[
                     "warnings.simplefilter",

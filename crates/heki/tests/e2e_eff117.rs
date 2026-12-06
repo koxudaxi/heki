@@ -2682,7 +2682,8 @@ fn process_state_written_without_the_lock_is_reported_per_piece() {
 /// Every piece of process state the catalog names, written holding the lock by one thread's
 /// writer and without it by the other's; writes that change no piece (a binding of another
 /// mapping to `os.environ`, which is the module attribute's write, a write to `sys.stdout`, a
-/// descriptor that is no constant or is unpacked) are not.
+/// descriptor that is no constant or is unpacked, a call of `locale.setlocale` that passes no
+/// locale or `None` and so reads it) are not.
 const PROCESS_PIECES: &str = r#"import locale
 import os
 import sys
@@ -2722,6 +2723,9 @@ def unlocked(log, fds, fd) -> None:
     os.umask(0o77)
     locale.setlocale(locale.LC_ALL, "")
     os.environ = {}
+    locale.setlocale(locale.LC_ALL)
+    locale.setlocale(locale.LC_NUMERIC, None)
+    locale.setlocale(locale.LC_CTYPE, locale=None)
 
 
 def updated() -> None:

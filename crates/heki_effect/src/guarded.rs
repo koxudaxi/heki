@@ -172,12 +172,15 @@ enum Access<'k> {
 /// attribute tagged `stream`, `sys_path` or `sys_modules`, and a change in place of the list
 /// (`sys_path`) or dict (`sys_modules`) such an attribute holds, by an item store or delete or
 /// one of the container's mutating methods. Binding another mapping to `os.environ` changes no
-/// variable. `fd` gives the descriptor a call passes at a slot, if it is a constant.
+/// variable. `fd` gives the descriptor a call passes at a slot, if it is a constant, and `sets`
+/// whether it passes a value other than `None` there: `locale.setlocale(category)` and
+/// `locale.setlocale(category, None)` read the locale.
 fn written_process_state(
     entry: &heki_kb::EcosystemEntry,
     fqn: &str,
     access: Access<'_>,
     fd: impl FnOnce(&heki_kb::ArgSlot) -> Option<i64>,
+    sets: impl FnOnce(&heki_kb::ArgSlot) -> bool,
 ) -> Option<ProcessState> {
     use heki_kb::ProcessStateWrite as W;
     let changes = |kind: ContainerKind| match access {
@@ -197,7 +200,8 @@ fn written_process_state(
         W::Stream => access == Access::Bind,
         W::SysPath => access == Access::Bind || changes(ContainerKind::List),
         W::SysModules => access == Access::Bind || changes(ContainerKind::Dict),
-        W::Fd(_) | W::Cwd | W::Umask | W::Locale | W::WarningFilters => access == Access::Call,
+        W::Fd(_) | W::Cwd | W::Umask | W::WarningFilters => access == Access::Call,
+        W::Locale(slot) => access == Access::Call && sets(slot),
     };
     if !writes {
         return None;
@@ -206,7 +210,7 @@ fn written_process_state(
         W::Fd(slot) => ProcessState::Fd(fd(slot)?),
         W::Cwd => ProcessState::Cwd,
         W::Umask => ProcessState::Umask,
-        W::Locale => ProcessState::Locale,
+        W::Locale(_) => ProcessState::Locale,
         W::WarningFilters => ProcessState::WarningFilters,
         W::Stream => ProcessState::Stream(fqn.rsplit('.').next().unwrap_or(fqn).to_owned()),
         W::SysPath => ProcessState::SysPath,
@@ -228,9 +232,10 @@ fn process_written(
         Some(Val::Ref(fqn)) => Some(fqn.as_str()),
         _ => None,
     };
-    let state = |fqn: &str, access, fd: &dyn Fn(&heki_kb::ArgSlot) -> Option<i64>| {
+    type Slot<'s, T> = &'s dyn Fn(&heki_kb::ArgSlot) -> T;
+    let state = |fqn: &str, access, fd: Slot<'_, Option<i64>>, sets: Slot<'_, bool>| {
         let entry = tcx.catalog(fqn)?;
-        written_process_state(entry, fqn, access, fd).map(StateKey::Process)
+        written_process_state(entry, fqn, access, fd, sets).map(StateKey::Process)
     };
     let called = |fqn: &str, args: &[VarId], kwargs: &[(Option<String>, VarId)], star| {
         let fd = |slot: &heki_kb::ArgSlot| {
@@ -238,9 +243,15 @@ fn process_written(
             let var = crate::resolver::passed_var(args, kwargs, star, at)?;
             tcx.int_constant_in(shape, var, types)
         };
-        state(fqn, Access::Call, &fd)
+        let sets = |slot: &heki_kb::ArgSlot| {
+            let at = (slot.arg, slot.param.as_deref());
+            let var = crate::resolver::passed_var(args, kwargs, star, at);
+            var.is_some_and(|v| !is_none(shape, v))
+        };
+        state(fqn, Access::Call, &fd, &sets)
     };
     let no_fd = |_: &heki_kb::ArgSlot| None;
+    let no_sets = |_: &heki_kb::ArgSlot| false;
     // The value a binding or an item store stores. A delete stores none.
     let value = match kind {
         InstKind::AttrStore { value, .. } | InstKind::SubscriptStore { value, .. } => Some(*value),
@@ -268,12 +279,12 @@ fn process_written(
         } => {
             let owner = named(*recv)?;
             let state = called(&format!("{owner}.{method}"), args, kwargs, *star_from)
-                .or_else(|| state(owner, Access::Change(Some(method)), &no_fd))?;
+                .or_else(|| state(owner, Access::Change(Some(method)), &no_fd, &no_sets))?;
             Some((state, WriteKind::Changes, Written::default()))
         }
         InstKind::SubscriptStore { obj, index, .. }
         | InstKind::SubscriptDelete { obj, index, .. } => {
-            let state = state(named(*obj)?, Access::Change(None), &no_fd)?;
+            let state = state(named(*obj)?, Access::Change(None), &no_fd, &no_sets)?;
             let item = tcx
                 .str_constant_in(shape, *index, types)
                 .map(LiteralValue::Str);
@@ -282,7 +293,7 @@ fn process_written(
         }
         InstKind::AttrStore { obj, attr, .. } | InstKind::AttrDelete { obj, attr } => {
             let fqn = format!("{}.{attr}", named(*obj)?);
-            let state = state(&fqn, Access::Bind, &no_fd)?;
+            let state = state(&fqn, Access::Bind, &no_fd, &no_sets)?;
             let stores = stores(true);
             Some((state, WriteKind::Assigns, Written { item: None, stores }))
         }

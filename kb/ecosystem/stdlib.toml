@@ -3627,7 +3627,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "locale.setlocale"
-process_state = "locale"
+process_state = { locale = { arg = 1, param = "locale" } }
 opaque_to_layer3 = true
 
 [[entries]]
