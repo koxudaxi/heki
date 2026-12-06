@@ -32,7 +32,8 @@ Its premises:
 - **Joined as a list**: the function returns `globals()` (or its keys) and the table joined as a
   list or tuple display or a concatenation, through `sorted`, `list`, or a list comprehension whose only
   filters are `not n.startswith(...)` tests the name passes. A set (`{*globals(), *_LAZY}`) or
-  `dict.fromkeys` around the join keeps each name once and gives no report.
+  `dict.fromkeys` around the join keeps each name once and gives no report. No other module
+  rebinds the table or changes it in place (`lazy.__all__ = []`).
 
 Every premise is established for every report: a hook heki cannot read, a store on some paths
 only, or any other filter gives no report.

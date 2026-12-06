@@ -2491,6 +2491,10 @@ pub struct DirListing {
 /// What [`ProjectDecls::lazy_listing`] gives for a module.
 pub struct LazyModule<'p> {
     pub listing: &'p LazyListing,
+    /// The listings of [`LazyListing::listings`] whose table no other module changes.
+    pub listings: Vec<&'p DirListing>,
+    /// [`LazyListing::all`], unless another module changes `__all__`.
+    pub all: Option<Span>,
     /// The names the hook serves: its own, or those the hook a factory makes serves for the
     /// call's arguments.
     pub served: Vec<String>,
@@ -6457,7 +6461,10 @@ impl ProjectDecls {
     /// How `m` lists the names its `__getattr__` serves ([`ModuleDecls::lazy_listing`]), with
     /// those names: the hook's own, or what the hook a factory makes serves under the call's
     /// arguments (a key of the table it takes, a literal name it decides). `None` for a module
-    /// whose hook another module may make serve other names ([`Self::getattr_open`]).
+    /// whose hook another module may make serve other names ([`Self::getattr_open`]). A listing
+    /// of a table another module rebinds or changes, and the literal `__all__` when another
+    /// module changes it, are left out ([`Self::table_changed_elsewhere`]): the module's own
+    /// display no longer fixes what they hold.
     pub fn lazy_listing<'p>(&'p self, m: &'p ModuleDecls) -> Option<LazyModule<'p>> {
         let listing = m.lazy_listing.as_deref()?;
         if self.getattr_open.contains(&m.module_name) {
@@ -6468,7 +6475,18 @@ impl ProjectDecls {
             None => listing.served.to_vec(),
             Some(made) => self.made_hook(m, made)?.served_names(),
         };
-        Some(LazyModule { listing, served })
+        let fixed = |table: &str| {
+            let fqn = format!("{}.{table}", m.module_name);
+            !self.table_changed_elsewhere(m, &fqn, Asker::Production)
+        };
+        let listings = (listing.listings.iter()).filter(|l| fixed(&l.table)).collect();
+        let all = listing.all.filter(|_| fixed("__all__"));
+        Some(LazyModule {
+            listing,
+            listings,
+            all,
+            served,
+        })
     }
 
     /// The hook the call `made` makes for `m` ([`MadeHook`]), the factory's module read through

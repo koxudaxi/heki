@@ -30,7 +30,7 @@ pub(crate) fn imp105_imp106(
     // before they are imported.
     let submodule =
         |name: &str| m.is_package && cx.decls.module(&format!("{module}.{name}")).is_some();
-    for listing in lazy.listing.listings.iter().filter(|_| twice) {
+    for listing in lazy.listings.iter().filter(|_| twice) {
         let kept = |name: &&str| {
             !(listing.dropped_prefixes.iter()).any(|prefix| name.starts_with(prefix.as_str()))
         };
@@ -65,7 +65,7 @@ pub(crate) fn imp105_imp106(
             &[],
         );
     }
-    let (Some(span), Some(all)) = (lazy.listing.all, m.exports.as_deref()) else {
+    let (Some(span), Some(all)) = (lazy.all, m.exports.as_deref()) else {
         return;
     };
     if !missing || lazy.listing.warns || m.binds("__dir__") {

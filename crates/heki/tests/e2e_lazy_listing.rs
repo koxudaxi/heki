@@ -128,10 +128,14 @@ def __getattr__(name):
 "#;
 
 /// Another module adds a key to the table of `pkg.table_patched`, a copy of [`TABLE_MISSING`]:
-/// what its hook serves is no longer the key set its module binds.
-const PATCHES: &str = r#"from pkg import table_patched
+/// what its hook serves is no longer the key set its module binds. It also rebinds the
+/// `__all__` of `pkg.all_rebound`, another copy, and of `pkg.twice_cleared`, a copy of
+/// [`TWICE_CHAIN`]: what they list is no longer the display their module binds.
+const PATCHES: &str = r#"from pkg import all_rebound, table_patched, twice_cleared
 
 table_patched._LAZY["Extra"] = "pkg._impl"
+all_rebound.__all__ = ["eager"]
+twice_cleared.__all__ = []
 "#;
 
 /// A hook deciding by literal tests that caches what it serves.
@@ -261,6 +265,8 @@ fn project() -> Project {
     p.write("pkg/twice_chain.py", TWICE_CHAIN);
     p.write("pkg/table_missing.py", TABLE_MISSING);
     p.write("pkg/table_patched.py", TABLE_MISSING);
+    p.write("pkg/all_rebound.py", TABLE_MISSING);
+    p.write("pkg/twice_cleared.py", TWICE_CHAIN);
     p.write("pkg/patches.py", PATCHES);
     p.write("pkg/deprecated.py", DEPRECATED);
     p.write("pkg/sub/__init__.py", SUB_INIT);
