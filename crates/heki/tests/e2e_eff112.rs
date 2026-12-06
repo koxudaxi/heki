@@ -1558,7 +1558,9 @@ fn orders_kept_on_objects_and_written_where_taken_are_reported() {
 /// without arguments is one. A loop printing a line made of the element (formatted, added,
 /// through a method or a call) while it works on the element writes a progress line, also when
 /// it returns or keeps what the work gave; a loop only filtering, also under `not`, lists. A test
-/// nested more than three joins deep is not proven only a test: the loop counts as working.
+/// nested more than three joins deep is not proven only a test: the loop counts as working. A
+/// loop moving or copying each entry (`Path.replace`, `Path.copy`) works on it; one calling only
+/// a text method of the same name (`str.replace`) lists.
 const LISTING: &str = r#"import glob
 import os
 from pathlib import Path
@@ -1763,6 +1765,24 @@ def deeply_filtered(directory: Path) -> None:
     for p in directory.iterdir():
         if (not (p.is_file() and p.suffix == ".py") or p.is_dir()) and p.name != "x":
             print(p.name)
+
+
+def moving(directory: Path, target: Path) -> None:
+    for p in directory.iterdir():
+        print("moving", p.name)
+        p.replace(target / p.name)
+
+
+def copying(directory: Path, target: Path) -> None:
+    for p in directory.glob("*.json"):
+        print("copying", p.name)
+        p.copy(target / p.name)
+
+
+def renaming_text(pattern: str) -> None:
+    for name in glob.glob(pattern):
+        print("renaming", name)
+        name.replace("-", "_")
 "#;
 
 #[test]
@@ -1850,6 +1870,12 @@ fn directory_listings_reaching_an_output_are_reported() {
                     195,
                     "files_only",
                     "files_only:195->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    220,
+                    "renaming_text",
+                    "renaming_text:220->builtins.print"
                 ),
             ],
             "{version}"

@@ -97,7 +97,8 @@ pub(crate) const ORDER_FREE_BUILTINS: &[&str] = &[
     "builtins.hasattr",
 ];
 
-/// Methods whose result keeps the order of their receiver.
+/// Methods of text and containers whose result keeps the order of their receiver, by name: a
+/// call heki resolves is decided by its callee ([`LocalFlow::keeping_method`]).
 const KEEPING_METHODS: &[&str] = &[
     "items",
     "keys",
@@ -869,7 +870,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         if !operands || written.contains(&self.shape.copy_root(dst)) {
             return false;
         }
-        if method.is_some_and(|m| KEEPING_METHODS.contains(&m)) {
+        if method.is_some_and(|m| self.keeping_method(at, m)) {
             return false;
         }
         if let Some(Callee::External(symbol)) = self.callees.get(&at) {
@@ -925,6 +926,28 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             level = joined;
         }
         true
+    }
+
+    /// Whether the method call at `at` to `method` is one of [`KEEPING_METHODS`] of text or a
+    /// container: decided by its callee where heki resolves one (`builtins.str.replace`, a
+    /// method of a `collections` or `typing` class), so a method of the same name of another
+    /// class (`pathlib.Path.replace`, a file move) or of a project class is a call like any
+    /// other; by the name alone for a receiver heki cannot type.
+    fn keeping_method(&self, at: (BlockId, usize), method: &str) -> bool {
+        if !KEEPING_METHODS.contains(&method) {
+            return false;
+        }
+        match self.callees.get(&at) {
+            Some(Callee::External(symbol)) => (symbol.strip_suffix(method))
+                .and_then(|owner| owner.strip_suffix('.'))
+                .is_some_and(|owner| {
+                    ["builtins.", "collections.", "typing."]
+                        .iter()
+                        .any(|m| owner.starts_with(m))
+                }),
+            Some(Callee::Project(..)) => false,
+            _ => true,
+        }
     }
 
     /// Whether the catalog call `symbol` lists a directory (`path_access` with the `list`
@@ -1538,7 +1561,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 ..
             } if *recv == v => {
                 // What a method makes of one element is that element's (`entry.name.split(".")`).
-                if KEEPING_METHODS.contains(&method.as_str()) {
+                if self.keeping_method(at, method) {
                     out.push(derived(*dst));
                 } else {
                     self.order_call(at, (*dst, args, kwargs), v, kind, out);
