@@ -5146,14 +5146,8 @@ mod tests {
             ),
             (s(&["json.dumps"]), returning("builtins.str", entry(&[]))),
             (
-                s(&[
-                    "tomllib.load",
-                    "tomllib.loads",
-                    "json.load",
-                    "json.loads",
-                    "builtins.str.encode",
-                    "builtins.bytes.decode",
-                ]),
+                // The JSON and TOML parsers are pinned with the data loaders.
+                s(&["builtins.str.encode", "builtins.bytes.decode"]),
                 entry(&[]),
             ),
         ]
