@@ -531,15 +531,18 @@ const CONFIGURE: &str = "from pkg.frozen.helpers import add_default, clear_names
 // (`ModuleDecls::field_values`): the construction in another module switches between a
 // `MappingProxyType` and a dict.
 /// `MUT121` (opt-in, enabled in the project's configuration): a class in one module whose
-/// `__getstate__` leaves `_lock` out, and a subclass in another that reads it. The base's
-/// `__init__` stops and starts storing `_lock` (the cross-module init fact), then the base gains
-/// a `__setstate__` that sets it again.
+/// `__getstate__` leaves `_lock` out, and a subclass in another that reads it. The state turns
+/// into a comprehension filtering the namespace, which keeps `_lock` and leaves it out again
+/// (the state keys fact), the base's `__init__` stops and starts storing `_lock` (the
+/// cross-module init fact), then the base gains a `__setstate__` that sets it again.
 fn steps_mut121() -> Vec<Step> {
-    let base = |init: &str, more: &str| {
+    let base_with = |init: &str, state: &str, more: &str| {
         format!(
-            "import threading\n\n\nclass Base:\n    def __init__(self) -> None:\n{init}\n\n    def __getstate__(self):\n        return {{}}\n{more}"
+            "import threading\n\n\nclass Base:\n    def __init__(self) -> None:\n{init}\n\n    def __getstate__(self):\n        return {state}\n{more}"
         )
     };
+    let filtered = "{k: v for k, v in self.__dict__.items() if k != \"_lock\"}";
+    let base = |init: &str, more: &str| base_with(init, filtered, more);
     let stores = "        self._lock = threading.Lock()";
     let child = "from pkg.restored.base import Base\n\n\nclass Child(Base):\n    def use(self) -> None:\n        with self._lock:\n            pass\n";
     let setstate = "\n    def __setstate__(self, state) -> None:\n        self.__dict__.update(state)\n        self._lock = threading.Lock()\n";
@@ -548,9 +551,22 @@ fn steps_mut121() -> Vec<Step> {
             "a subclass in another module reads what the base's state leaves out",
             vec![
                 Action::Create("pkg/restored/__init__.py", String::new()),
-                Action::Create("pkg/restored/base.py", base(stores, "")),
+                Action::Create("pkg/restored/base.py", base_with(stores, "{}", "")),
                 Action::Create("pkg/restored/child.py", child.to_owned()),
             ],
+        )
+        .present(&[("pkg/restored/child.py", "MUT121")]),
+        Step::new(
+            "the state becomes a comprehension that keeps every key",
+            vec![Action::Save(
+                "pkg/restored/base.py",
+                base_with(stores, "{k: v for k, v in self.__dict__.items()}", ""),
+            )],
+        )
+        .absent(&[("pkg/restored/child.py", "MUT121")]),
+        Step::new(
+            "the comprehension leaves the attribute out",
+            vec![Action::Save("pkg/restored/base.py", base(stores, ""))],
         )
         .present(&[("pkg/restored/child.py", "MUT121")]),
         Step::new(

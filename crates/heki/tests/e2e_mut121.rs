@@ -5,8 +5,11 @@
 //! premise taken away: a later setter, a `copyreg` registration, `__reduce__`, `hasattr` and
 //! `except` guards, an escape into a call, an external base, a metaclass, `__getattr__`, a
 //! class-level default, a method `__init__` calls, a static method, states heki cannot list,
-//! `setdefault` and `__init__` in `__setstate__`. The language server's step is in
-//! `lsp_oracle.rs` (`mut121`).
+//! `setdefault` and `__init__` in `__setstate__`. The project targets Python 3.11, so a
+//! comprehension filtering the namespace runs in a frame of its own (`Tally`, `FilteredBase`);
+//! one building a list, keeping each item as the value, over another object's namespace, or
+//! keeping every key leaves nothing out. The language server's step is in `lsp_oracle.rs`
+//! (`mut121`).
 
 mod common;
 
@@ -519,6 +522,78 @@ class NoParams:
 
     def use(self) -> None:
         print(self._lock)  # MUT121
+
+
+class FilteredBase:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.counts = {}
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k not in ("_lock", "_spare")}
+
+
+class FilteredChild(FilteredBase):
+    def use(self) -> None:
+        with self._lock:  # MUT121
+            pass
+
+
+class ItemsListed:
+    """The state is a list of the namespace's items, which no default restore takes."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        return [(k, v) for k, v in self.__dict__.items() if k != "_lock"]
+
+    def use(self) -> None:
+        with self._lock:
+            pass
+
+
+class ItemsKept:
+    """Each item of the namespace is the value under its key: the state holds `_lock`."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        return {k: (k, v) for k, v in self.__dict__.items() if k != "_lock"}
+
+    def use(self) -> None:
+        with self._lock:
+            pass
+
+
+class OtherItems:
+    """The comprehension filters another object's namespace."""
+
+    def __init__(self, other) -> None:
+        self._lock = threading.Lock()
+        self.other = other
+
+    def __getstate__(self):
+        return {k: v for k, v in self.other.__dict__.items() if k != "_lock"}
+
+    def use(self) -> None:
+        with self._lock:
+            pass
+
+
+class AllItems:
+    """The comprehension keeps every key of the namespace."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items()}
+
+    def use(self) -> None:
+        with self._lock:
+            pass
 "#;
 
 fn mut121(p: &Project) -> Vec<Value> {
@@ -555,7 +630,7 @@ fn lines(found: &[Value], file: &str) -> Vec<u64> {
 fn restored_and_alternately_built_instances_lacking_an_attribute_are_reported() {
     let p = project("mut121_toy");
     let found = mut121(&p);
-    assert_eq!(lines(&found, "restore.py"), [90, 109], "{found:#?}");
+    assert_eq!(lines(&found, "restore.py"), [65, 90, 109], "{found:#?}");
     let marked: Vec<u64> = (SHAPES.lines().zip(1u64..))
         .filter(|(l, _)| l.ends_with("# MUT121"))
         .map(|(_, n)| n)
@@ -567,6 +642,12 @@ fn restored_and_alternately_built_instances_lacking_an_attribute_are_reported() 
             .map(|d| d["message"].as_str().unwrap().to_owned())
             .unwrap()
     };
+    assert_eq!(
+        message(65, "restore.py"),
+        "a copied or unpickled `Tally` has no `_lock`: `Tally.__getstate__` leaves it out of the \
+         state, and the default restore only updates `__dict__`, and nothing sets it later. `add` \
+         reads it, which raises AttributeError on such an instance"
+    );
     assert_eq!(
         message(90, "restore.py"),
         "a copied or unpickled `Index` has no `_index`: `Index.__setstate__` does not set it, and \

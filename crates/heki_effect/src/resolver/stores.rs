@@ -4566,13 +4566,14 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
         }) => builtin(*c, "builtins.vars") && args.len() == 1 && selfs.contains(&args[0]),
         _ => false,
     };
+    let items = |v: VarId| namespace_items(&shape, v, &namespace);
     let state = |v: VarId| {
         let root = shape.copy_root(v);
         if namespace(root) {
             return StateKeys::Namespace;
         }
         let keys =
-            |base: DictBase| dict_keys(&shape, &budget, &flow, root, base, &own_value, &namespace);
+            |base: DictBase| dict_keys(&shape, &budget, &flow, root, base, &own_value, &items);
         match shape.inst(root).map(|i| &i.kind) {
             // What else the copy stores keeps its values the instance's.
             Some(InstKind::MethodCall {
@@ -4614,6 +4615,18 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
             }) if elems.is_empty() => {
                 keys(DictBase::Only(BTreeSet::new())).unwrap_or(StateKeys::Open)
             }
+            // A comprehension with a frame of its own (before Python 3.12), called with the
+            // iterator of its first `for` clause: the only call without a callee value.
+            Some(InstKind::Call {
+                callee_var: None,
+                callee,
+                args,
+                ..
+            }) => {
+                let id = heki_ir::comprehension_id(None, callee)
+                    .expect("the builder names comprehension frame calls `__comp_<id>`");
+                frame_keys(cx.ir().function(FunctionId(id)), &budget, items(args[0]))
+            }
             _ => StateKeys::Open,
         }
     };
@@ -4625,6 +4638,38 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
         .map(|v| v.map_or(StateKeys::Open, state))
         .reduce(StateKeys::join)
         .unwrap_or(StateKeys::Namespace)
+}
+
+/// The keys of the dict the comprehension frame `f` builds and returns, as [`dict_keys`] reads
+/// a comprehension written in the method (Python 3.12 inlines it there); `over_items` when the
+/// iterator its first `for` clause takes (`.0`) is one of the items of the instance's namespace.
+/// The frame reads the instance only through a closure, so no value it stores is the
+/// instance's but an entry of those items. A list or set comprehension gives no dict.
+fn frame_keys(f: &IrFunction, budget: &Budget, over_items: bool) -> StateKeys {
+    let shape = FnShape::new(f);
+    let flow = std::cell::OnceCell::new();
+    let items = |v: VarId| over_items && f.var_name(v) == Some(".0");
+    let built = f.blocks.iter().find_map(|b| match b.terminator {
+        Terminator::Return(v) => v,
+        _ => None,
+    });
+    match built.and_then(|v| shape.inst(v)).map(|i| &i.kind) {
+        Some(InstKind::AllocBuiltin {
+            dst,
+            kind: BuiltinKind::Dict,
+            ..
+        }) => dict_keys(
+            &shape,
+            budget,
+            &flow,
+            *dst,
+            DictBase::Only(BTreeSet::new()),
+            &|_| false,
+            &items,
+        )
+        .unwrap_or(StateKeys::Open),
+        _ => StateKeys::Open,
+    }
 }
 
 /// The keys a dict a `__getstate__` builds starts with ([`dict_keys`]).
@@ -4652,7 +4697,7 @@ fn dict_keys(
     dict: VarId,
     base: DictBase,
     own_value: &dyn Fn(VarId) -> bool,
-    namespace: &dyn Fn(VarId) -> bool,
+    items: &dyn Fn(VarId) -> bool,
 ) -> Option<StateKeys> {
     let f = shape.f;
     let (copies_namespace, mut listed, mut unlisted) = match base {
@@ -4712,7 +4757,7 @@ fn dict_keys(
                         }
                         continue;
                     }
-                    let item = namespace_entry(shape, *index, *value, namespace)?;
+                    let item = namespace_entry(shape, *index, *value, items)?;
                     let flow = flow();
                     // Each store reads every filter of the method.
                     if !budget.take(flow.filters.len()) {
@@ -4767,12 +4812,13 @@ fn dict_keys(
 }
 
 /// The item of the iteration over the items of the instance's namespace whose key `key` and
-/// value `value` are (`for k, v in self.__dict__.items()`), when they are.
+/// value `value` are (`for k, v in self.__dict__.items()`), when they are: `items` tells the
+/// iterables that are those items ([`namespace_items`], `.0` in a comprehension frame).
 fn namespace_entry(
     shape: &FnShape<'_>,
     key: VarId,
     value: VarId,
-    namespace: &dyn Fn(VarId) -> bool,
+    items: &dyn Fn(VarId) -> bool,
 ) -> Option<VarId> {
     let part = |v: VarId, at: i64| match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
         Some(InstKind::SubscriptLoad { obj, index, .. }) if matches!(shape.inst(*index).map(|i| &i.kind), Some(InstKind::Const { literal: heki_ir::ConstLiteral::Int(n), .. }) if *n == at) => {
@@ -4784,16 +4830,27 @@ fn namespace_entry(
     (part(key, 0)? == item).then_some(())?;
     if let InstKind::IterNext { iter, .. } = &shape.inst(item)?.kind
         && let InstKind::MakeIter { iterable, .. } = &shape.inst(shape.copy_root(*iter))?.kind
-        && let InstKind::MethodCall {
-            recv, method, args, ..
-        } = &shape.inst(shape.copy_root(*iterable))?.kind
-        && method == "items"
-        && args.is_empty()
-        && namespace(shape.copy_root(*recv))
+        && items(shape.copy_root(*iterable))
     {
         return Some(item);
     }
     None
+}
+
+/// Whether `iterable` holds the items of the instance's namespace (`self.__dict__.items()`),
+/// `namespace` telling the namespace.
+fn namespace_items(
+    shape: &FnShape<'_>,
+    iterable: VarId,
+    namespace: &dyn Fn(VarId) -> bool,
+) -> bool {
+    let Some(InstKind::MethodCall {
+        recv, method, args, ..
+    }) = shape.inst(shape.copy_root(iterable)).map(|i| &i.kind)
+    else {
+        return false;
+    };
+    method == "items" && args.is_empty() && namespace(shape.copy_root(*recv))
 }
 
 /// What the deletions and the filters of a `__getstate__` are read against ([`dict_keys`]),
