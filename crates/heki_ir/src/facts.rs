@@ -41,6 +41,7 @@ use heki_ast::Span;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hash;
 use std::sync::Arc;
@@ -540,6 +541,9 @@ pub struct FnIndex<'a> {
     /// The blocks every path to another block passes, over the path facts' graph
     /// ([`Self::every_path_passes`]); `None` past the budget of the walk.
     block_dominators: OnceCell<Option<paths::BlockDominators>>,
+    /// The edges whose test leaves a value at 0 or more ([`Self::sign_tests`]); `None` past the
+    /// budget of the walk.
+    sign_tests: OnceCell<Option<FxHashMap<VarId, Vec<BlockId>>>>,
     /// The fixed trip counts `f.loops` record were decided with these constants (see
     /// [`Self::redeciding_trips`]).
     recorded_trips: bool,
@@ -734,6 +738,7 @@ impl<'a> FnIndex<'a> {
             guards: OnceCell::new(),
             decided: OnceCell::new(),
             block_dominators: OnceCell::new(),
+            sign_tests: OnceCell::new(),
             recorded_trips: true,
         }
     }
@@ -2146,33 +2151,65 @@ impl<'a> FnIndex<'a> {
 
     /// Whether every path to the block `at` passes the edge into a block whose one predecessor
     /// branches on a test of `v` whose outcome on that edge leaves `v` at 0 or more
-    /// ([`Self::implies_non_negative`]).
+    /// ([`Self::sign_tests`]).
     fn tested_non_negative(&self, v: VarId, at: BlockId) -> bool {
         let v = self.shape.copy_root(v);
-        self.f.blocks.iter().any(|bb| {
-            let Terminator::Branch {
-                cond,
-                then_bb,
-                else_bb,
-            } = bb.terminator
-            else {
-                return false;
-            };
-            [(then_bb, true), (else_bb, false)]
-                .into_iter()
-                .any(|(to, holds)| {
-                    self.shape.preds(to) == [bb.id]
-                        && self.implies_non_negative(cond, holds, v)
-                        && (to == at || self.every_path_passes(to, at))
-                })
-        })
+        let Some(tests) = self.sign_tests() else {
+            return false;
+        };
+        (tests.get(&v).into_iter().flatten().copied())
+            .any(|to| to == at || self.every_path_passes(to, at))
     }
 
-    /// Whether `cond` being `holds` leaves `v` at 0 or more: a comparison of `v` with a constant
-    /// (`v > N` for `N` of -1 or more, `v >= N` for `N` of 0 or more, either side, negated when
-    /// the test fails), also through `not` and a name the test is bound to.
-    fn implies_non_negative(&self, cond: VarId, holds: bool, v: VarId) -> bool {
-        let budget = Budget::of_function("heki_ir::facts::FnIndex::implies_non_negative", self.f);
+    /// The edges whose test leaves a value at 0 or more, by that value (after copies): the block
+    /// each edge goes to, when that block has the branching block as its one predecessor.
+    /// Decided once for the function, each test once for each outcome, on one budget of the
+    /// function: `None` past it, where no test counts.
+    fn sign_tests(&self) -> Option<&FxHashMap<VarId, Vec<BlockId>>> {
+        let tests = self.sign_tests.get_or_init(|| {
+            let budget =
+                Budget::of_function("heki_ir::facts::FnIndex::implies_non_negative", self.f);
+            let mut decided: FxHashMap<(VarId, bool), Vec<VarId>> = FxHashMap::default();
+            let mut tests: FxHashMap<VarId, Vec<BlockId>> = FxHashMap::default();
+            for bb in &self.f.blocks {
+                let Terminator::Branch {
+                    cond,
+                    then_bb,
+                    else_bb,
+                } = bb.terminator
+                else {
+                    continue;
+                };
+                for (to, holds) in [(then_bb, true), (else_bb, false)] {
+                    if self.shape.preds(to) != [bb.id] {
+                        continue;
+                    }
+                    let values = match decided.entry((cond, holds)) {
+                        Entry::Occupied(known) => known.into_mut(),
+                        Entry::Vacant(slot) => {
+                            let Answer::Known(values) =
+                                self.implies_non_negative(cond, holds, &budget)
+                            else {
+                                return None;
+                            };
+                            slot.insert(values)
+                        }
+                    };
+                    for v in values.iter() {
+                        tests.entry(*v).or_default().push(to);
+                    }
+                }
+            }
+            Some(tests)
+        });
+        tests.as_ref()
+    }
+
+    /// The values `cond` being `holds` leaves at 0 or more: those a comparison with a constant
+    /// bounds (`v > N` for `N` of -1 or more, `v >= N` for `N` of 0 or more, either side,
+    /// negated when the test fails), also through `not` and a name the test is bound to.
+    /// Open past `budget`.
+    fn implies_non_negative(&self, cond: VarId, holds: bool, budget: &Budget) -> Answer<Vec<VarId>> {
         // The test a name or a `not` stands for, with the outcome it has there.
         let stands_for = |(test, holds): (VarId, bool)| match self.shape.inst(test).map(|i| &i.kind)
         {
@@ -2187,37 +2224,35 @@ impl<'a> FnIndex<'a> {
         let next = |test, out: &mut Vec<(VarId, bool)>| out.extend(stands_for(test));
         let visit = |(test, holds): (VarId, bool)| match stands_for((test, holds)) {
             Some(_) => Visit::Expand,
-            None => Visit::Stop(self.compared_non_negative(test, holds, v)),
+            None => Visit::Stop(self.compared_non_negative(test, holds)),
         };
-        (reach(&budget, [(cond, holds)], next, visit))
-            .map(|found| found.unwrap_or(false))
-            .open_means(false)
+        reach(budget, [(cond, holds)], next, visit).map(|found| found.unwrap_or_default())
     }
 
-    /// [`Self::implies_non_negative`] of a test `cond` that is a comparison.
-    fn compared_non_negative(&self, cond: VarId, holds: bool, v: VarId) -> bool {
+    /// [`Self::implies_non_negative`] of a test `cond` that is a comparison: each side compared
+    /// with a constant that the outcome leaves at 0 or more (after copies).
+    fn compared_non_negative(&self, cond: VarId, holds: bool) -> Vec<VarId> {
         use CompareOpKind::{Gt, GtE, Lt, LtE};
         let Some(InstKind::Compare { op, lhs, rhs, .. }) = self.shape.inst(cond).map(|i| &i.kind)
         else {
-            return false;
+            return Vec::new();
         };
         // As `v <op> n`: a constant on the left mirrors the operator.
-        let (op, n) = if self.shape.copy_root(*lhs) == v {
-            (*op, *rhs)
-        } else if self.shape.copy_root(*rhs) == v {
-            (mirrored(*op), *lhs)
-        } else {
-            return false;
-        };
-        // `v > n` leaves `v >= n + 1`, `v >= n` leaves `v >= n`.
-        let past = match (op, holds) {
-            (Gt, true) | (LtE, false) => 1,
-            (GtE, true) | (Lt, false) => 0,
-            _ => return false,
-        };
-        self.fixed_int(n)
-            .and_then(|n| n.checked_add(past))
-            .is_some_and(|least| least >= 0)
+        [(*lhs, *op, *rhs), (*rhs, mirrored(*op), *lhs)]
+            .into_iter()
+            .filter(|(_, op, n)| {
+                // `v > n` leaves `v >= n + 1`, `v >= n` leaves `v >= n`.
+                let past = match (op, holds) {
+                    (Gt, true) | (LtE, false) => 1,
+                    (GtE, true) | (Lt, false) => 0,
+                    _ => return false,
+                };
+                self.fixed_int(*n)
+                    .and_then(|n| n.checked_add(past))
+                    .is_some_and(|least| least >= 0)
+            })
+            .map(|(v, _, _)| self.shape.copy_root(v))
+            .collect()
     }
 
     /// The most items `range(args)` yields, and whether the code fixes that count: every
