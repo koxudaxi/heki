@@ -5373,6 +5373,32 @@ class NamedByCall:
         self.client.get("https://example.com")  # EFF101
 
 
+class InitByClass:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
+
+    def __setstate__(self, state) -> None:
+        InitByClass.__init__(self)
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class NoStateParameter:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __setstate__() -> None:
+        pass
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
 class Joined:
     def __init__(self) -> None:
         self.client = httpx.Client()
