@@ -20,7 +20,9 @@ point of the program. The rule is opt-in: enable it with `--extend-select EFF121
 The entry points are the functions `[project.scripts]` and `[project.gui-scripts]` name
 (`pkg = "pkg.cli:main"`), the code of the `if __name__ == "__main__":` blocks, and the
 functions `lint.exceptions.entries` lists (`entries = ["pkg.api:generate"]`, for a library
-whose public functions should raise its own errors). heki follows each exception up through
+whose public functions should raise its own errors). An entry that names a function its
+package imports from another module (`pkg:main`, with `from .cli import main` in `pkg/__init__.py`)
+is followed to the function where it is defined. heki follows each exception up through
 the calls heki resolves, across modules, and drops it at the first `except` clause that takes
 its class by the class's MRO (`except OSError` takes `FileNotFoundError`, `except Exception`
 takes all of them). The rule reports the call that raises it, once per call with every class
