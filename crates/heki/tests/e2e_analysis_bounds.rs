@@ -6359,6 +6359,31 @@ fn length_caps_past_the_path_facts_budget_read_the_dominator_tree() {
     );
 }
 
+/// The walk over the operands of nested `max` and `min` calls (`FnIndex::non_negative`): a
+/// slice stop `min(max(len(rows), p0, ...), 3)` with thousands of parameters, values no
+/// instruction makes, takes a step per parameter. Within its budget the `len` operand makes the
+/// `max` 0 or more and caps the loop at 3; past it the stop is not capped and the loop stays
+/// data-sized.
+#[test]
+fn a_max_of_thousands_of_parameters_stays_within_the_budget() {
+    let shape = |k: usize| {
+        let params: Vec<String> = (0..k).map(|i| format!("p{i}")).collect();
+        let params = params.join(", ");
+        let p = Project::new(&format!("bounds_non_negative_{k}"));
+        p.write(
+            "m.py",
+            &format!(
+                "import sqlite3\n\n\ndef capped(conn: sqlite3.Connection, rows, {params}):\n    for r in rows[:min(max(len(rows), {params}), 3)]:\n        conn.execute(\"SELECT ?\", (r,))\n"
+            ),
+        );
+        p
+    };
+    let owner = "heki_ir::facts::FnIndex::non_negative";
+    let found = check_past_budgets(4_800, &[owner], shape);
+    let codes: Vec<&str> = (found.iter()).map(common::tiered_code).collect();
+    assert!(codes.contains(&"EFF103"), "{codes:?}");
+}
+
 /// The origin walk decides each question once: a chain of thousands of wrappers each of the one
 /// before, a list filled by appends in each of a thousand loops, and a phi of sixty branches each
 /// choosing a different parameter (as many as the IR budget models with their phis).
