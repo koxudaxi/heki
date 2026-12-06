@@ -10596,6 +10596,8 @@ claim.
 - A change of a container after a mapping proxy or `frozendict` of it left the function: 25 proxies of a
   fresh container, none changed after it left. Filling a dict through its view before returning is a
   common idiom.
+- Set members and dict keys of a class that cannot be hashed: 115,952 annotated sites in 378 packages,
+  none harmful. Whether a class can be hashed is a type question, so a type checker decides it.
 
 ## How a rule gets into heki
 
