@@ -70,7 +70,6 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 | EFF119 | [yield-in-cancel-scope](yield-in-cancel-scope.md) | Opt-in: a `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed. | ≈ 🔌 |
 | EFF201 | [effect-boundary-violation](effect-boundary-violation.md) | Reaching a forbidden effect (directly or through calls) from a declared `effect-boundaries` scope. | ≈ 📜 |
 | EFF202 | [path-boundary-violation](path-boundary-violation.md) | Reading, copying, or listing a file whose path is built from a constant path below a root of a declared `path-boundaries` contract, in one of its scopes. | ≈ 📜 🧪 |
-| DATA104 | [invalid-regex-pattern](invalid-regex-pattern.md) | Opt-in: a regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`. | ≈ 🔌 |
 
 ## Data Pipelines (DATA)
 
@@ -81,6 +80,7 @@ Values of data formats and data libraries: quadratic re-allocation of DataFrames
 | DATA101 | [loop-carried-concat](loop-carried-concat.md) | Loop-carried quadratic `pandas.concat` / `numpy.vstack` / `numpy.append` accumulation. |  |
 | DATA102 | [merged-json-kinds](merged-json-kinds.md) | Opt-in: a JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`. | ≈ 🔌 |
 | DATA103 | [json-falsy-as-absent](json-falsy-as-absent.md) | Opt-in: a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `""` reads as absent. | ≈ 🔌 |
+| DATA104 | [invalid-regex-pattern](invalid-regex-pattern.md) | Opt-in: a regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`. | ≈ 🔌 |
 
 ## Complexity Rewrites (OPT)
 

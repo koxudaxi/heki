@@ -875,7 +875,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
     RuleMeta {
         code: "DATA104",
         slug: "invalid-regex-pattern",
-        family: RuleFamily::Eff,
+        family: RuleFamily::Data,
         certainty: Certainty::Heuristic,
         activation: Activation::OptIn,
         consequence: Consequence::Bug,
