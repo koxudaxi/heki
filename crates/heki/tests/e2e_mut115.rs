@@ -1372,6 +1372,75 @@ fn mut115_leaves_comprehensions_and_merges_holding_their_own_objects_alone() {
     assert_eq!(claims(&diags, "pkg/forms.py"), vec![], "{diags:#?}");
 }
 
+/// Comprehensions that find or index the objects the code then changes on purpose: a
+/// filter keeps only some elements, and a dict keyed by anything but the copied value's own key
+/// files them anew. Neither keeps the original apart, so neither is a copy. The comprehensions
+/// that store every element at its place stay copies.
+const FINDING_COMPREHENSIONS: &str = r#"class Item:
+    def __init__(self, key: str) -> None:
+        self.key = key
+        self.done = False
+
+
+class Store:
+    def __init__(self) -> None:
+        self.items: list[Item] = []
+
+    def finish(self, key: str) -> None:
+        matching = [item for item in self.items if item.key == key]
+        if matching:
+            matching[0].done = True
+
+    def finish_all(self, keys: list[str]) -> None:
+        index = {item.key: item for item in self.items}
+        for key in keys:
+            item = index.get(key)
+            if item is not None:
+                item.done = True
+
+    def finish_copy(self) -> None:
+        mine = [item for item in self.items]
+        mine[0].done = True
+
+
+def picked(meta: dict[str, list[str]]) -> None:
+    mine = {k: v for k, v in meta.items() if v}
+    mine["k"].append("x")
+
+
+def rekeyed(meta: dict[str, list[str]]) -> None:
+    mine = {k.lower(): v for k, v in meta.items()}
+    mine["k"].append("x")
+
+
+def by_value(meta: dict[str, list[str]]) -> None:
+    mine = {v[0]: v for v in meta.values()}
+    mine["k"].append("x")
+
+
+def picked_keys(meta: dict[str, list[str]]) -> None:
+    mine = {k: meta[k] for k in meta if k}
+    mine["k"].append("x")
+
+
+def whole(meta: dict[str, list[str]]) -> None:
+    mine = {k: v for k, v in meta.items()}
+    mine["k"].append("x")
+"#;
+
+#[test]
+fn mut115_leaves_comprehensions_that_find_or_index_items_alone() {
+    let p = Project::new("mut115_finding_comprehensions");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/finding.py", FINDING_COMPREHENSIONS);
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "pkg/finding.py"),
+        vec![(25, true), (50, true)],
+        "{diags:#?}"
+    );
+}
+
 /// Changes reached through an attribute of a copy made the way a builtin container is copied: a
 /// builtin container holds nothing at an attribute, so each copied value is an object of another
 /// class, whose `copy()` copies as deeply as that class makes it. Also a `.copy(...)` with

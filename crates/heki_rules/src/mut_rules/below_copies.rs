@@ -214,6 +214,28 @@ enum Held {
     Below { site: usize, first: VarId },
 }
 
+/// An element a comprehension stores ([`Mut202Fn::element_of`]): of the value `copied`, read
+/// through the methods `reads` (looked up `by_name`), yielded by the loop whose header is
+/// `header`, and held by `copied` at the key `key` names.
+struct Element {
+    copied: VarId,
+    reads: &'static [&'static str],
+    by_name: bool,
+    header: BlockId,
+    key: SourceKey,
+}
+
+/// The key a value holds the element of a comprehension at, as the comprehension reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceKey {
+    /// None the comprehension reads (an element of a list or set, a dict's value).
+    None,
+    /// The key of the item (`k` of `for k, v in x.items()`), the iteration's element value.
+    ItemKey(VarId),
+    /// The key iterated (`k` of `x[k] for k in x`).
+    Iterated(VarId),
+}
+
 /// A class decision `MUT115` asks ([`Mut202Fn::class_answer`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ClassQuestion {
@@ -525,8 +547,11 @@ impl<'a> Mut202Fn<'a> {
     /// container `inst` makes, and the stores filling it: each store into the container stores
     /// an element of that value (`[v for v in x]`, `{v for v in x}`, `[v for v in x.values()]`),
     /// the value of each of its items (`{k: v for k, v in x.items()}`), or its item under each of
-    /// its keys (`{k: x[k] for k in x}`). A comprehension that stores anything else holds
-    /// objects of its own, and is no copy.
+    /// its keys (`{k: x[k] for k in x}`), and a dict stores it under the key the value holds it
+    /// at. A comprehension that stores anything else holds objects of its own, and is no copy.
+    /// Nor is one that stores only some of the elements (an `if` clause before the store) or
+    /// files them under keys of its own (`{item.key: item for item in items}`): it finds or
+    /// indexes the objects the code then changes on purpose, and keeps nothing apart.
     fn comprehension_copy(&self, inst: &'a Inst) -> Option<(CopySite<'a>, Vec<(BlockId, u32)>)> {
         let InstKind::AllocBuiltin { dst, kind, elems } = &inst.kind else {
             return None;
@@ -551,13 +576,16 @@ impl<'a> Mut202Fn<'a> {
                     args,
                     synthesized: true,
                     ..
-                } if recv == dst && matches!(method.as_str(), "append" | "add") => *args.first()?,
+                } if recv == dst && matches!(method.as_str(), "append" | "add") => {
+                    (*args.first()?, None)
+                }
                 InstKind::SubscriptStore {
                     obj,
+                    index,
                     value,
                     is_slice: false,
                     ..
-                } if obj == dst => *value,
+                } if obj == dst => (*value, Some(*index)),
                 // An attribute store or deletion on the new list, set, or dict always raises
                 // (their instances have no `__dict__`, and their methods are read-only), so it
                 // leaves the container as it is, as a read does.
@@ -570,11 +598,17 @@ impl<'a> Mut202Fn<'a> {
                 }
                 _ => continue,
             };
+            let (value, key) = value;
             let element = self.element_of(value)?;
-            if copied.is_some_and(|c| c.0 != element.0) {
+            if !self.stores_every_element(b, &element)
+                || key.is_some_and(|k| !self.at_source_key(&element, k))
+            {
                 return None;
             }
-            copied = Some(element);
+            if copied.is_some_and(|c| c.0 != element.copied) {
+                return None;
+            }
+            copied = Some((element.copied, element.reads, element.by_name));
             fills.push((b, i));
         }
         let (copied, reads, by_name) = copied?;
@@ -596,18 +630,20 @@ impl<'a> Mut202Fn<'a> {
         Some((site, fills))
     }
 
-    /// The value whose element, item value, or item `v` is, as a comprehension iterates it, and
-    /// the methods iterating it reads (looked up by name for `x.values()` and `x.items()`).
-    fn element_of(&self, v: VarId) -> Option<(VarId, &'static [&'static str], bool)> {
+    /// The value whose element, item value, or item `v` is, as a comprehension iterates it, the
+    /// methods iterating it reads (looked up by name for `x.values()` and `x.items()`), and the
+    /// iteration yielding it.
+    fn element_of(&self, v: VarId) -> Option<Element> {
         let shape = &self.ix.shape;
         let def = |w: VarId| shape.inst(shape.copy_root(w));
-        // The value the iteration `w` is an element of reads.
+        // The value the iteration `w` is an element of reads, and the loop header yielding it.
         // The builder makes the iterator each iteration reads with `MakeIter`.
         let iterated = |w: VarId| {
-            if let Some(InstKind::IterNext { iter, .. }) = def(w).map(|i| &i.kind)
+            if let Some((header, inst)) = shape.defining(shape.copy_root(w))
+                && let InstKind::IterNext { iter, .. } = &inst.kind
                 && let Some(InstKind::MakeIter { iterable, .. }) = def(*iter).map(|i| &i.kind)
             {
-                return Some(shape.copy_root(*iterable));
+                return Some((shape.copy_root(*iterable), header));
             }
             None
         };
@@ -623,13 +659,20 @@ impl<'a> Mut202Fn<'a> {
             }
             _ => None,
         };
+        let element = |copied, reads, by_name, header, key| Element {
+            copied,
+            reads,
+            by_name,
+            header,
+            key,
+        };
         let inst = def(v)?;
         match &inst.kind {
             InstKind::IterNext { .. } => {
-                let iterable = iterated(v)?;
+                let (iterable, header) = iterated(v)?;
                 Some(match view(iterable, "values") {
-                    Some(x) => (x, &["values"], true),
-                    None => (iterable, &["__iter__"], false),
+                    Some(x) => element(x, &["values"], true, header, SourceKey::None),
+                    None => element(iterable, &["__iter__"], false, header, SourceKey::None),
                 })
             }
             InstKind::SubscriptLoad {
@@ -638,8 +681,16 @@ impl<'a> Mut202Fn<'a> {
                 is_slice: false,
                 ..
             } if readonly::subscript_step(shape, inst, None) == ReturnStep::TARGET_ITEM => {
-                let x = view(iterated(*obj)?, "items")?;
-                (shape.int_const(*index) == Some(1)).then_some((x, &["items"], true))
+                let (items, header) = iterated(*obj)?;
+                let x = view(items, "items")?;
+                let key = SourceKey::ItemKey(shape.copy_root(*obj));
+                (shape.int_const(*index) == Some(1)).then_some(element(
+                    x,
+                    &["items"],
+                    true,
+                    header,
+                    key,
+                ))
             }
             InstKind::SubscriptLoad {
                 obj,
@@ -647,11 +698,49 @@ impl<'a> Mut202Fn<'a> {
                 is_slice: false,
                 ..
             } => {
-                let keys = iterated(*index)?;
+                let (keys, header) = iterated(*index)?;
                 let x = view(keys, "keys").unwrap_or(keys);
-                (x == shape.copy_root(*obj)).then_some((x, &["__iter__", "__getitem__"], false))
+                let key = SourceKey::Iterated(shape.copy_root(*index));
+                (x == shape.copy_root(*obj)).then_some(element(
+                    x,
+                    &["__iter__", "__getitem__"],
+                    false,
+                    header,
+                    key,
+                ))
             }
             _ => None,
+        }
+    }
+
+    /// Whether the store at block `b` runs for every element of `element`'s iteration: on every
+    /// path in its loop that goes back to the header for the next element, so no `if` clause
+    /// (or `continue`) skips one. The store uses the element, so the header dominates it.
+    fn stores_every_element(&self, b: BlockId, element: &Element) -> bool {
+        let shape = &self.ix.shape;
+        let dom = shape.dominators();
+        (shape.preds(element.header).iter())
+            .filter(|p| dom.dominates(element.header, **p))
+            .all(|p| dom.dominates(b, *p))
+    }
+
+    /// Whether the key `k` a dict comprehension stores `element` under is the key the copied
+    /// value holds it at.
+    fn at_source_key(&self, element: &Element, k: VarId) -> bool {
+        let shape = &self.ix.shape;
+        let k = shape.copy_root(k);
+        match element.key {
+            SourceKey::None => false,
+            SourceKey::Iterated(key) => k == key,
+            SourceKey::ItemKey(item) => shape.inst(k).is_some_and(|inst| {
+                matches!(
+                    &inst.kind,
+                    InstKind::SubscriptLoad { obj, index, is_slice: false, .. }
+                        if shape.copy_root(*obj) == item
+                            && shape.int_const(*index) == Some(0)
+                            && readonly::subscript_step(shape, inst, None) == ReturnStep::TARGET_ITEM
+                )
+            }),
         }
     }
 

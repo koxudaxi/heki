@@ -21,8 +21,9 @@ The copies are those `MUT202` follows: a builtin container's `copy()`, `dict(x)`
 `set(x)`, `frozendict(x)` (Python 3.15), a display that only unpacks the value (`{**x}`, `[*x]`), a slice of a builtin list,
 `copy.copy`, `copy.replace`, `dataclasses.replace`, a pydantic model's `model_copy()` without
 `deep=True`, and the shallow copy sanitizers of the ecosystem catalog. `MUT115` also reads a
-comprehension that only stores the elements of one value (`[v for v in x]`,
-`[v for v in x.values()]`, `{k: v for k, v in x.items()}`, `{k: x[k] for k in x}`), and the merge
+comprehension that stores every element of one value and nothing else (`[v for v in x]`,
+`[v for v in x.values()]`, `{k: v for k, v in x.items()}`, `{k: x[k] for k in x}`), a dict
+comprehension storing each under the key the value holds it at, and the merge
 operator, whose new dict holds the values of both operands (`x | {}`, `{} | x`, `x | other`
 of two dicts). The change is an item
 store or delete, a changing method (`append`, `update`, `pop`, ...), an in-place operator, or an
@@ -56,8 +57,10 @@ It does not report:
 - a `.copy(...)` called with arguments, which no builtin container's `copy()` takes.
 - a store into the copy's own `__dict__` (`copied.__dict__["_k"] = v`).
 - a comprehension that stores anything but the elements of one value (`{k: list(v) for k, v in
-  x.items()}`), and a key the merge gives a value of its own (`x | {"k": []}`, then
-  `merged["k"].append(v)`).
+  x.items()}`), only some of them (`[item for item in items if item.key == key]`), or files them
+  under keys of its own (`{item.key: item for item in items}`): such a comprehension finds or
+  indexes the objects the code then changes on purpose.
+- a key the merge gives a value of its own (`x | {"k": []}`, then `merged["k"].append(v)`).
 - the elements of an iteration over the copy (`for task in list(tasks): task.x = 1`): iterating
   a copy is how code changes a container while looping over it.
 - a copy of a value the function made itself.
