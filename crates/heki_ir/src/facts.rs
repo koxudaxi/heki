@@ -648,11 +648,11 @@ enum SignShape<'a> {
 }
 
 /// The stop [`FnIndex::int_cap`] caps: a negative `range` stop gives no items, a negative slice
-/// stop counts from the end.
+/// stop counts from the end (of the container the slice reads, which may be empty there).
 #[derive(Clone, Copy)]
 enum CappedStop {
     Range,
-    Slice,
+    Slice(VarId),
 }
 
 /// The walk of [`FnIndex::lives_across`]: the phis it reached, and the answer of each
@@ -1014,7 +1014,7 @@ impl<'a> FnIndex<'a> {
                 index,
                 is_slice: true,
                 ..
-            } => match self.slice_len(*index) {
+            } => match self.slice_len(*obj, *index) {
                 Some(n) => {
                     match self.made_kind(*obj) {
                         Some(kind) => out.add(v, kind, n as usize),
@@ -1101,10 +1101,10 @@ impl<'a> FnIndex<'a> {
         Some((kind, n))
     }
 
-    /// The most items a slice by the constant bounds `index` holds, whatever the length of
-    /// what it slices: `[:k]`, `[a:b]`, `[-k:]`, `[-a:-b]` (a positive step divides them), also
-    /// with a stop the code caps and cannot be negative (`[:min(3, k)]`, [`Self::int_cap`]).
-    fn slice_len(&self, index: VarId) -> Option<u32> {
+    /// The most items a slice of `obj` by the constant bounds `index` holds, whatever the length
+    /// of `obj`: `[:k]`, `[a:b]`, `[-k:]`, `[-a:-b]` (a positive step divides them), also with a
+    /// stop the code caps and cannot be negative (`[:min(3, k)]`, [`Self::int_cap`]).
+    fn slice_len(&self, obj: VarId, index: VarId) -> Option<u32> {
         // A slice passes the tuple of its three bounds (`None` where one is left out).
         let parts: [VarId; 3] = self.shape.inst(index)?.kind.operands().try_into().ok()?;
         let bound = |v: VarId, int: &dyn Fn(VarId) -> Option<i64>| -> Result<Option<i64>, ()> {
@@ -1120,7 +1120,7 @@ impl<'a> FnIndex<'a> {
         let [lower, upper, step] = parts;
         let (lower, upper, step) = (
             bound(lower, &fixed),
-            bound(upper, &|v| self.int_cap(v, CappedStop::Slice)),
+            bound(upper, &|v| self.int_cap(v, CappedStop::Slice(obj))),
             bound(step, &fixed),
         );
         let (lower, upper, step) = (lower.ok()?, upper.ok()?, step.ok()?);
@@ -1809,12 +1809,13 @@ impl<'a> FnIndex<'a> {
                 ..
             } => within(s.chars().count()),
             InstKind::SubscriptLoad {
+                obj,
                 index,
                 is_slice: true,
                 ..
             } if past_small && !self.grows(&[v], &[], None) => {
                 *capped = true;
-                self.slice_len(*index)
+                self.slice_len(*obj, *index)
             }
             InstKind::AllocBuiltin { dst, kind, elems }
                 if past_small
@@ -2037,7 +2038,8 @@ impl<'a> FnIndex<'a> {
     /// MAX_PER_RUN)`). The cap holds for the stop of a `range` whatever the other operands are,
     /// as a negative stop gives no items. A slice stop counts from the end when it is negative,
     /// so for one the cap holds only when every operand is 0 or more where the `min` runs
-    /// ([`Self::non_negative`]).
+    /// ([`Self::non_negative`]), or on each path where it may not be, the container the slice
+    /// reads is empty ([`Self::empty_where_negative`]).
     fn int_cap(&self, v: VarId, stop: CappedStop) -> Option<i64> {
         if let Some(n) = self.fixed_int(v) {
             return Some(n);
@@ -2059,8 +2061,18 @@ impl<'a> FnIndex<'a> {
             && self.builtin(*callee_var, callee) == Some("min"))
         .then_some(())?;
         let at = self.shape.defining(self.shape.copy_root(v)).map(|(b, _)| b);
-        let counts_from_end =
-            matches!(stop, CappedStop::Slice) && !args.iter().all(|a| self.non_negative(*a, at));
+        let counts_from_end = match stop {
+            CappedStop::Range => false,
+            CappedStop::Slice(of) => !args.iter().all(|a| {
+                self.non_negative(*a, at) || {
+                    let budget = Budget::of_function(
+                        "heki_ir::facts::FnIndex::empty_where_negative",
+                        self.f,
+                    );
+                    self.empty_where_negative(*a, of, &budget, &mut FxHashSet::default())
+                }
+            }),
+        };
         (!counts_from_end).then_some(())?;
         args.iter().filter_map(|a| self.fixed_int(*a)).min()
     }
@@ -2146,6 +2158,58 @@ impl<'a> FnIndex<'a> {
             }
         }
         SignShape::Tested
+    }
+
+    /// Whether each value the container `of` may hold is an empty display nothing grows
+    /// ([`Self::empty_display`]) or reaches `of` only along paths where the integer `n` is 0 or
+    /// more ([`Self::non_negative`]): through the phis `of` joins, each incoming value with the
+    /// paths to its edge (`dates = []` then `if n > 0: dates = load()`), so a slice of `of` with
+    /// a stop `min(n, C)` holds at most `C` items whatever `n` is. A phi met again holds only
+    /// what its other incoming values bring. Past `budget`, not.
+    fn empty_where_negative(
+        &self,
+        n: VarId,
+        of: VarId,
+        budget: &Budget,
+        seen: &mut FxHashSet<VarId>,
+    ) -> bool {
+        let of = self.shape.copy_root(of);
+        if self.empty_display(of) {
+            return true;
+        }
+        let Def::Phi(b, i) = self.shape.def(of) else {
+            return false;
+        };
+        if !seen.insert(of) {
+            return true;
+        }
+        let incoming = self.phi_incoming(b, i);
+        // Each edge may scan the blocks for a test of `n`.
+        budget.take(incoming.len() * (1 + self.f.blocks.len()))
+            && incoming.iter().all(|&(pred, x)| {
+                self.non_negative(n, Some(pred)) || self.empty_where_negative(n, x, budget, seen)
+            })
+    }
+
+    /// Whether the copy root `v` is a new empty container nothing grows: an empty display (`[]`,
+    /// `()`) or a builtin constructor call that the code fixes at no items (`list()`).
+    fn empty_display(&self, v: VarId) -> bool {
+        let kind = match self.shape.inst(v).map(|i| &i.kind) {
+            Some(InstKind::AllocBuiltin { kind, elems, .. }) if elems.is_empty() => *kind,
+            Some(InstKind::Call {
+                dst,
+                callee_var,
+                callee,
+                args,
+                kwargs,
+                ..
+            }) => match self.constructed(*dst, *callee_var, callee, args, kwargs, 0) {
+                Some((kind, 0)) => kind,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        is_immutable_kind(kind) || !self.grows(&[v], &[kind], None)
     }
 
     /// Whether every path to the block `at` passes the edge into a block whose one predecessor
