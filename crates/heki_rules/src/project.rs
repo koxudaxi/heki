@@ -1957,7 +1957,9 @@ pub struct Indexed {
     pub selection: RuleSelection,
     pub snapshot: Option<SummarySnapshot>,
     pub index: ProjectIndex,
-    /// The declarations of `index` ([`ProjectIndex::project_decls`]), built once with it.
+    /// The declarations of `index` ([`ProjectIndex::project_decls`]), built once with it. Code
+    /// that puts an index of other files in `index` puts their declarations here (`heki
+    /// recommend`'s trial of edited files).
     pub decls: Arc<ProjectDecls>,
     /// Where the rules mark the allowance entries that allow an access, when a contract judges
     /// its allowances (`unused-allowances`).
@@ -2641,7 +2643,7 @@ pub fn function_at(ir: &heki_ir::ModuleIr, lines: &LineIndex, line: u32) -> Stri
 /// The qualified name of the innermost function of a module at a line, from one range per
 /// function built once per file. Of the functions whose lines hold a line, the one with the
 /// shortest span wins; the first listed wins a tie.
-struct FunctionLines<'f> {
+pub struct FunctionLines<'f> {
     ranges: Vec<FunctionRange<'f>>,
 }
 
@@ -2653,7 +2655,7 @@ struct FunctionRange<'f> {
 }
 
 impl<'f> FunctionLines<'f> {
-    fn of(ir: &'f ModuleIr, lines: &LineIndex) -> Self {
+    pub fn of(ir: &'f ModuleIr, lines: &LineIndex) -> Self {
         let ranges = ir
             .functions
             .iter()
@@ -2667,7 +2669,7 @@ impl<'f> FunctionLines<'f> {
         Self { ranges }
     }
 
-    fn innermost(&self, line: u32) -> &'f str {
+    pub fn innermost(&self, line: u32) -> &'f str {
         // `min_by_key` keeps the first of equal keys.
         self.ranges
             .iter()

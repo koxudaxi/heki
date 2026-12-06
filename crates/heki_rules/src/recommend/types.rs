@@ -2201,7 +2201,11 @@ impl Trial {
             self.index_edits(indexed, (&mut local, &passes), groups);
             drop(passes);
             indexed.index = local.build();
+            // The edited files' declarations are not the discovery's ([`Indexed::decls`]).
+            let edited = std::sync::Arc::new(indexed.index.project_decls());
+            let found = std::mem::replace(&mut indexed.decls, edited);
             let after = self.check(indexed, groups, &to_check);
+            indexed.decls = found;
             local = std::mem::take(&mut indexed.index).into_files();
             let after = after?;
             let changed: Vec<Vec<ChangedReport>> = (to_check.iter())
