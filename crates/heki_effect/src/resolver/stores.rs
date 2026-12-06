@@ -4817,17 +4817,16 @@ fn dict_keys(
         for u in shape.readers(v) {
             let (b, i) = match *u {
                 Use::Inst(b, i) => (b, i),
-                Use::Terminator(b) if returned(b) => {
-                    returns.push(b);
+                // A return of the dict ends a path with it. A truth test (`if state:`) reads it
+                // and changes nothing, and `raise state` ends the path without it.
+                Use::Terminator(b) => {
+                    if returned(b) {
+                        returns.push(b);
+                    }
                     continue;
                 }
-                // A truth test (`if state:`) reads the dict and changes nothing.
-                Use::Terminator(b)
-                    if matches!(f.blocks[b.0 as usize].terminator, Terminator::Branch { .. }) =>
-                {
-                    continue;
-                }
-                _ => return None,
+                // A name that joins the dict with another value.
+                Use::Phi(..) => return None,
             };
             match &f.blocks[b.0 as usize].insts[i as usize].kind {
                 InstKind::Copy { .. } => {}
