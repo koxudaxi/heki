@@ -948,6 +948,7 @@ mod kept_values;
 mod lost_changes;
 mod sentinel_copies;
 mod stale_reads;
+mod unset_restores;
 
 use allowed_examples::{
     AllowedExamples, ExampleTable, contract_help, place_functions, placed_functions,
@@ -960,6 +961,7 @@ pub use kept_values::{kept_removals_in, lazy_setup_files};
 pub(crate) use lost_changes::mut119;
 pub(crate) use sentinel_copies::mut118;
 pub use sentinel_copies::{SentinelTestKey, deep_copy_files, sentinel_tests_in};
+pub(crate) use unset_restores::mut121;
 
 // ==================================================================================== MUT201
 

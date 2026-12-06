@@ -863,6 +863,48 @@ pub const KEYS_MAY_CHANGE: OpenCause = OpenCause {
     closer: Closer::Code,
 };
 
+pub const SET_BY_INIT: Premise = Premise {
+    name: "Set by init",
+    states: "an `__init__` or `__post_init__` of a class of the MRO stores the attribute through `self`",
+    decided_in: &["heki_effect::ProjectDecls::unset_attributes"],
+};
+
+pub const SKIPS_INIT: Premise = Premise {
+    name: "Built without init",
+    states: "pickle or copy rebuilds the instance from a state whose keys (the first `__getstate__` of the MRO: the namespace, the namespace without literal keys, or literal keys) and whose `__setstate__` (none stores the attribute by name, defaults it, calls `__init__`, or stores a whole state that may hold it) leave the attribute out, or a `cls.__new__(cls)` site in the class's module makes the object and stores other attributes only before it returns it",
+    decided_in: &[
+        "heki_effect::ProjectDecls::unset_attributes",
+        "heki_effect::resolver::stores::record_construction_facts",
+    ],
+};
+
+pub const NO_LATER_STORE: Premise = Premise {
+    name: "No later store",
+    states: "nothing stores the attribute later: no store through a receiver of a class of the MRO outside `__init__`, `__post_init__` and `__setstate__`, in their modules or another, none of the attribute by name through a receiver of no class heki knows, and no store under a name heki cannot read through a receiver of a class of the MRO but the restore's (one through a receiver of no class heki knows names no attribute and no class, and does not count)",
+    decided_in: &["heki_effect::ProjectDecls::unset_attributes"],
+};
+
+pub const NO_DEFAULT: Premise = Premise {
+    name: "No default",
+    states: "the MRO holds project classes and `object` only, with no metaclass, no `__getattr__`, `__getattribute__` or `__new__`, and no class-body binding (a method too) or property of the attribute's name",
+    decided_in: &["heki_effect::ProjectDecls::unset_attributes"],
+};
+
+pub const REACHES_THE_PATH: Premise = Premise {
+    name: "Reaches the path",
+    states: "pickle and copy take the default path to the state: no `__reduce__` or `__reduce_ex__` in the MRO, no `copyreg` registration of the class, and no project code calls `__setstate__` itself (with `__copy__` or `__deepcopy__` in the MRO the claim names pickle only)",
+    decided_in: &[
+        "heki_effect::ProjectDecls::unset_attributes",
+        "heki_effect::ProjectDecls::copy_registered",
+    ],
+};
+
+pub const UNGUARDED_READ: Premise = Premise {
+    name: "Unguarded read",
+    states: "a method of the class reads `self.x`: not `__init__`, a method `__init__` calls, the restore or copy methods, a static or class method, nor a method with an `except` clause or a string constant naming the attribute (`hasattr(self, \"x\")`, `getattr(self, \"x\", None)`)",
+    decided_in: &["heki_rules::mut_rules::unset_restores::first_reads"],
+};
+
 pub const NEW_OBJECT: Premise = Premise {
     name: "New object",
     states: "the object is built as the builtin itself where it is changed, copied there by a copy the catalog describes from a value of a builtin container type no project subclass copies otherwise (R2), or returned by project functions whose every return is such an object that they keep nowhere, and the call or property read resolves to every function it can run",
@@ -1297,6 +1339,12 @@ pub const ALL: &[&Premise] = &[
     &SAME_COLLECTION_SAME_KEYS,
     &NEW_OBJECT,
     &UNNAMED,
+    &SET_BY_INIT,
+    &SKIPS_INIT,
+    &NO_LATER_STORE,
+    &NO_DEFAULT,
+    &REACHES_THE_PATH,
+    &UNGUARDED_READ,
     &CACHED_PROPERTY,
     &READS_ON_EVERY_PATH,
     &PLAIN_WRITE,
@@ -1642,6 +1690,14 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &CHANGED_IN_PLACE,
         ],
         "MUT119" => &[&NEW_OBJECT, &UNNAMED, &CHANGED_IN_PLACE],
+        "MUT121" => &[
+            &SET_BY_INIT,
+            &SKIPS_INIT,
+            &NO_LATER_STORE,
+            &NO_DEFAULT,
+            &REACHES_THE_PATH,
+            &UNGUARDED_READ,
+        ],
         "OPT101" | "OPT102" | "OPT103" => OPT_ACCUMULATION,
         "OPT110" | "OPT111" | "OPT120" | "OPT121" | "OPT130" => OPT_SCAN,
         "OPT113" => &[

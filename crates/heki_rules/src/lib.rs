@@ -481,6 +481,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/MUT120.md"),
     },
     RuleMeta {
+        code: "MUT121",
+        slug: "restored-attribute-unset",
+        family: RuleFamily::Mut,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "Opt-in: an instance rebuilt by pickle or copy from a state, or made by `cls.__new__(cls)`, lacks an attribute `__init__` sets, nothing sets it later, and a method reads it: the read raises AttributeError on such an instance.",
+        doc: include_str!("../rule-docs/MUT121.md"),
+    },
+    RuleMeta {
         code: "MUT201",
         slug: "write-owner-violation",
         family: RuleFamily::Mut,
@@ -2060,6 +2074,7 @@ pub fn check_project(
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);
+        mut_rules::mut121(&cx, u, &mut d);
         eff_rules::eff102_103(&cx, u, &mut d);
         eff_rules::eff106(&cx, u, &mut d);
         eff_rules::eff107(&cx, u, &mut d);
