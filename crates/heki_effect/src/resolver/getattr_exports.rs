@@ -1897,9 +1897,7 @@ fn comprehension_join<'f>(
         }
     }
     let element = element?;
-    let Some(iterable) = shape.iterated_by(element) else {
-        return None;
-    };
+    let iterable = shape.iterated_by(element)?;
     let (span, table) = joined(ir, served, shape, shape.copy_root(iterable))?;
     let mut dropped = Vec::new();
     for b in &f.blocks {
