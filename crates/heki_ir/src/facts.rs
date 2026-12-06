@@ -648,11 +648,11 @@ enum SignShape<'a> {
 }
 
 /// The stop [`FnIndex::int_cap`] caps: a negative `range` stop gives no items, a negative slice
-/// stop counts from the end.
+/// stop counts from the end (of the container the slice reads, which may be empty there).
 #[derive(Clone, Copy)]
 enum CappedStop {
     Range,
-    Slice,
+    Slice(VarId),
 }
 
 /// The walk of [`FnIndex::lives_across`]: the phis it reached, and the answer of each
@@ -717,6 +717,11 @@ const ITEMS_METHODS: &[&str] = &["extend", "update"];
 /// How deep [`FnIndex::container_bound`] and [`FnIndex::iter_bound`] may ask each other
 /// (`list(sorted(set(...)))` and the like); past it a size is not fixed.
 const MAX_NESTED_SIZES: u32 = 16;
+
+/// What one instruction adds to a grown value ([`FnIndex::growth_by`]): `None` when it adds nothing,
+/// `Some(Some(n))` a fixed number, `Some(None)` a number the code does not fix.
+type AddedBy<'a> =
+    dyn FnMut(&Inst, (BlockId, usize), &FxHashSet<VarId>) -> Option<Option<u32>> + 'a;
 
 impl<'a> FnIndex<'a> {
     pub fn new(f: &'a IrFunction, module: &'a ModuleConstants) -> Self {
@@ -1014,7 +1019,7 @@ impl<'a> FnIndex<'a> {
                 index,
                 is_slice: true,
                 ..
-            } => match self.slice_len(*index) {
+            } => match self.slice_len(*obj, *index) {
                 Some(n) => {
                     match self.made_kind(*obj) {
                         Some(kind) => out.add(v, kind, n as usize),
@@ -1083,6 +1088,24 @@ impl<'a> FnIndex<'a> {
         kwargs: &[(Option<String>, VarId)],
         depth: u32,
     ) -> Option<(BuiltinKind, u32)> {
+        let (name, kind) = self.constructor(dst, callee_var, callee, kwargs)?;
+        let [arg] = args else {
+            return (args.is_empty() && name != "sorted").then_some((kind, 0));
+        };
+        let n = self.iter_bound_depth(*arg, &mut |_| None, depth + 1, SMALL_MAX, &mut false)?;
+        Some((kind, n))
+    }
+
+    /// The name and the kind of the builtin constructor a call `dst = callee(...)` makes a new
+    /// container with, when it passes only the keywords the constructor takes (`key` and
+    /// `reverse` to `sorted`, none to the others) and no starred first argument.
+    fn constructor(
+        &self,
+        dst: VarId,
+        callee_var: Option<VarId>,
+        callee: &str,
+        kwargs: &[(Option<String>, VarId)],
+    ) -> Option<(&'a str, BuiltinKind)> {
         let name = self.builtin(callee_var, callee)?;
         let kind = self.made_kind(dst)?;
         let keywords_ok = match name {
@@ -1091,20 +1114,13 @@ impl<'a> FnIndex<'a> {
                 .all(|(k, _)| matches!(k.as_deref(), Some("key" | "reverse"))),
             _ => kwargs.is_empty(),
         };
-        if !keywords_ok || self.f.is_starred(dst, 0) {
-            return None;
-        }
-        let [arg] = args else {
-            return (args.is_empty() && name != "sorted").then_some((kind, 0));
-        };
-        let n = self.iter_bound_depth(*arg, &mut |_| None, depth + 1, SMALL_MAX, &mut false)?;
-        Some((kind, n))
+        (keywords_ok && !self.f.is_starred(dst, 0)).then_some((name, kind))
     }
 
-    /// The most items a slice by the constant bounds `index` holds, whatever the length of
-    /// what it slices: `[:k]`, `[a:b]`, `[-k:]`, `[-a:-b]` (a positive step divides them), also
-    /// with a stop the code caps and cannot be negative (`[:min(3, k)]`, [`Self::int_cap`]).
-    fn slice_len(&self, index: VarId) -> Option<u32> {
+    /// The most items a slice of `obj` by the constant bounds `index` holds, whatever the length
+    /// of `obj`: `[:k]`, `[a:b]`, `[-k:]`, `[-a:-b]` (a positive step divides them), also with a
+    /// stop the code caps and cannot be negative (`[:min(3, k)]`, [`Self::int_cap`]).
+    fn slice_len(&self, obj: VarId, index: VarId) -> Option<u32> {
         // A slice passes the tuple of its three bounds (`None` where one is left out).
         let parts: [VarId; 3] = self.shape.inst(index)?.kind.operands().try_into().ok()?;
         let bound = |v: VarId, int: &dyn Fn(VarId) -> Option<i64>| -> Result<Option<i64>, ()> {
@@ -1120,7 +1136,7 @@ impl<'a> FnIndex<'a> {
         let [lower, upper, step] = parts;
         let (lower, upper, step) = (
             bound(lower, &fixed),
-            bound(upper, &|v| self.int_cap(v, CappedStop::Slice)),
+            bound(upper, &|v| self.int_cap(v, CappedStop::Slice(obj))),
             bound(step, &fixed),
         );
         let (lower, upper, step) = (lower.ok()?, upper.ok()?, step.ok()?);
@@ -1157,7 +1173,30 @@ impl<'a> FnIndex<'a> {
         within: Option<&[bool]>,
     ) -> Option<u32> {
         // The methods of a container of unknown kind may add any number of items.
-        let counted = !origins.shared && !origins.opaque;
+        if origins.shared || origins.opaque {
+            return self.growth_by(origins, sink, within, &mut |_, _, _| None);
+        }
+        let kinds = &origins.kinds;
+        let dict_only = !kinds.is_empty() && kinds.iter().all(|k| *k == BuiltinKind::Dict);
+        self.growth_by(origins, sink, within, &mut |inst, at, alias| {
+            let items = self.items_added(inst, at, alias, dict_only)?;
+            let runs = self.runs(at.0, &origins.roots, alias);
+            Some(runs.zip(items).and_then(|(runs, n)| n.checked_mul(runs)))
+        })
+    }
+
+    /// [`Self::growth`], with the items each instruction reading an alias adds counted by
+    /// `added_by` (`None`: the instruction adds none it counts, and is judged as any other
+    /// reader; `Some(None)`: it adds a number the code does not fix). A question that counts
+    /// nothing ([`Self::grows`]) passes one that never counts, and so asks none of the
+    /// questions counting asks.
+    fn growth_by(
+        &self,
+        origins: &Origins,
+        sink: Option<Sink>,
+        within: Option<&[bool]>,
+        added_by: &mut AddedBy<'_>,
+    ) -> Option<u32> {
         // Aliases past the walk's budget may be grown any number of times. A step per alias and
         // per instruction reading one is at most three per IR unit, which the budget of one walk
         // counts without ever reaching.
@@ -1177,8 +1216,6 @@ impl<'a> FnIndex<'a> {
         let kinds = &origins.kinds;
         let list_only =
             !origins.opaque && !kinds.is_empty() && kinds.iter().all(|k| *k == BuiltinKind::List);
-        let dict_only =
-            !origins.opaque && !kinds.is_empty() && kinds.iter().all(|k| *k == BuiltinKind::Dict);
         let mut added: u32 = 0;
         let mut ops = Vec::new();
         for (b, at) in reading {
@@ -1200,9 +1237,8 @@ impl<'a> FnIndex<'a> {
             if sink == Some(Sink::Store(b, i)) {
                 continue;
             }
-            if counted && let Some(items) = self.items_added(inst, (b, i), &alias, dict_only) {
-                let runs = self.runs(b, &origins.roots, &alias)?;
-                added = added.checked_add(items?.checked_mul(runs)?)?;
+            if let Some(items) = added_by(inst, (b, i), &alias) {
+                added = added.checked_add(items?)?;
                 if added > SMALL_MAX {
                     return None;
                 }
@@ -1233,8 +1269,8 @@ impl<'a> FnIndex<'a> {
             shared: true,
             ..Origins::default()
         };
-        self.growth(&origins, sink.map(|(b, i)| Sink::Store(b, i)), None)
-            .is_none()
+        let sink = sink.map(|(b, i)| Sink::Store(b, i));
+        (self.growth_by(&origins, sink, None, &mut |_, _, _| None)).is_none()
     }
 
     /// The instructions (`Some` index) and terminators (`None`) reading one of `alias`, in the
@@ -1809,12 +1845,13 @@ impl<'a> FnIndex<'a> {
                 ..
             } => within(s.chars().count()),
             InstKind::SubscriptLoad {
+                obj,
                 index,
                 is_slice: true,
                 ..
             } if past_small && !self.grows(&[v], &[], None) => {
                 *capped = true;
-                self.slice_len(*index)
+                self.slice_len(*obj, *index)
             }
             InstKind::AllocBuiltin { dst, kind, elems }
                 if past_small
@@ -2037,7 +2074,8 @@ impl<'a> FnIndex<'a> {
     /// MAX_PER_RUN)`). The cap holds for the stop of a `range` whatever the other operands are,
     /// as a negative stop gives no items. A slice stop counts from the end when it is negative,
     /// so for one the cap holds only when every operand is 0 or more where the `min` runs
-    /// ([`Self::non_negative`]).
+    /// ([`Self::non_negative`]), or on each path where it may not be, the container the slice
+    /// reads is empty ([`Self::empty_where_negative`]).
     fn int_cap(&self, v: VarId, stop: CappedStop) -> Option<i64> {
         if let Some(n) = self.fixed_int(v) {
             return Some(n);
@@ -2059,8 +2097,18 @@ impl<'a> FnIndex<'a> {
             && self.builtin(*callee_var, callee) == Some("min"))
         .then_some(())?;
         let at = self.shape.defining(self.shape.copy_root(v)).map(|(b, _)| b);
-        let counts_from_end =
-            matches!(stop, CappedStop::Slice) && !args.iter().all(|a| self.non_negative(*a, at));
+        let counts_from_end = match stop {
+            CappedStop::Range => false,
+            CappedStop::Slice(of) => !args.iter().all(|a| {
+                self.non_negative(*a, at) || {
+                    let budget = Budget::of_function(
+                        "heki_ir::facts::FnIndex::empty_where_negative",
+                        self.f,
+                    );
+                    self.empty_where_negative(*a, of, &budget)
+                }
+            }),
+        };
         (!counts_from_end).then_some(())?;
         args.iter().filter_map(|a| self.fixed_int(*a)).min()
     }
@@ -2146,6 +2194,79 @@ impl<'a> FnIndex<'a> {
             }
         }
         SignShape::Tested
+    }
+
+    /// Whether each value the container `of` may hold is an empty display nothing grows
+    /// ([`Self::empty_display`]) or reaches `of` only along paths where the integer `n` is 0 or
+    /// more ([`Self::non_negative`]): through the phis `of` joins, each incoming value with the
+    /// paths to its edge (`dates = []` then `if n > 0: dates = load()`), so a slice of `of` with
+    /// a stop `min(n, C)` holds at most `C` items whatever `n` is. The phis are walked with `walk::reach`,
+    /// each once: a phi met again holds only what its other incoming values bring. Past
+    /// `budget`, not.
+    fn empty_where_negative(&self, n: VarId, of: VarId, budget: &Budget) -> bool {
+        // A test of `n` at the end of a predecessor speaks of the value the slice reads only when
+        // `n` keeps it from there on: its definition runs before the phi's block on every path
+        // and never again after it, outside every loop through that block. A phi of the same
+        // block, or a value a loop through it defines again (`while n > 0: rows = pending; n =
+        // -1`), may hold another value at the slice than at the test.
+        let defined_in = match self.shape.def(self.shape.copy_root(n)) {
+            Def::Inst(b, _) | Def::Phi(b, _) => Some((b, self.reaching(b))),
+            Def::Param | Def::None => None,
+        };
+        let kept_past = |b: BlockId| {
+            defined_in.as_ref().is_none_or(|(d, reaching)| {
+                *d != b && self.shape.dominators().dominates(*d, b) && !reaching[b.0 as usize]
+            })
+        };
+        // Only a phi `visit` expands has successors: it hands them over here.
+        let expanded = std::cell::Cell::new(None);
+        let next = |_: VarId, out: &mut Vec<VarId>| {
+            let incoming = (expanded.take().into_iter()).flat_map(|(b, i)| {
+                let kept = kept_past(b);
+                (self.phi_incoming(b, i).iter())
+                    .filter(move |(pred, _)| !(kept && self.non_negative(n, Some(*pred))))
+            });
+            out.extend(incoming.map(|(_, x)| self.shape.copy_root(*x)));
+        };
+        let visit = |x: VarId| {
+            if self.empty_display(x) {
+                return Visit::Prune;
+            }
+            let Def::Phi(b, i) = self.shape.def(x) else {
+                return Visit::Stop(());
+            };
+            // Each edge may scan the blocks for a test of `n`.
+            match budget.take(self.phi_incoming(b, i).len() * (1 + self.f.blocks.len())) {
+                true => {
+                    expanded.set(Some((b, i)));
+                    Visit::Expand
+                }
+                false => Visit::Stop(()),
+            }
+        };
+        let walked = reach(budget, [self.shape.copy_root(of)], next, visit);
+        matches!(walked, Answer::Known(None))
+    }
+
+    /// Whether the copy root `v` is a new empty container nothing grows: an empty display (`[]`,
+    /// `()`) or a builtin constructor call with no argument (`list()`).
+    fn empty_display(&self, v: VarId) -> bool {
+        let kind = match self.shape.inst(v).map(|i| &i.kind) {
+            Some(InstKind::AllocBuiltin { kind, elems, .. }) if elems.is_empty() => *kind,
+            Some(InstKind::Call {
+                dst,
+                callee_var,
+                callee,
+                args,
+                kwargs,
+                ..
+            }) if args.is_empty() => match self.constructor(*dst, *callee_var, callee, kwargs) {
+                Some((name, kind)) if name != "sorted" => kind,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        is_immutable_kind(kind) || !self.grows(&[v], &[kind], None)
     }
 
     /// Whether every path to the block `at` passes the edge into a block whose one predecessor

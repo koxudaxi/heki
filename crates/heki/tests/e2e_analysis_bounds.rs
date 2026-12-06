@@ -6384,6 +6384,43 @@ fn a_max_of_thousands_of_parameters_stays_within_the_budget() {
     assert!(codes.contains(&"EFF103"), "{codes:?}");
 }
 
+/// The walk through the phis a sliced name joins, for a slice stop `min()` caps whose other
+/// operand a test finds positive only on some paths (`FnIndex::empty_where_negative`): a name
+/// bound again under each of a thousand positive tests before `rows[:min(n, 3)]` takes it down
+/// the whole chain, each edge looking for a test. Past its budget the stop is not capped and the
+/// loop stays data-sized; a short chain is capped.
+#[test]
+fn empty_displays_through_a_long_chain_of_phis_stay_within_the_budget() {
+    let shape = |k: usize| {
+        let mut lines = vec![
+            "import sqlite3".to_owned(),
+            String::new(),
+            String::new(),
+            "def chained(conn: sqlite3.Connection, pending, n):".to_owned(),
+            "    rows = []".to_owned(),
+        ];
+        for i in 0..k {
+            lines.push(format!("    if n > {i}:"));
+            lines.push(format!("        rows = pending[{i}]"));
+        }
+        lines.push("    for r in rows[:min(n, 3)]:".to_owned());
+        lines.push("        conn.execute(\"SELECT ?\", (r,))".to_owned());
+        let p = Project::new(&format!("bounds_empty_where_negative_{k}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let queries = |found: &[Value]| -> Vec<String> {
+        (found.iter())
+            .map(|d| common::tiered_code(d).to_owned())
+            .filter(|code| code.starts_with("EFF103"))
+            .collect()
+    };
+    assert_eq!(queries(&check(&shape(8))), Vec::<String>::new());
+    let owner = "heki_ir::facts::FnIndex::empty_where_negative";
+    let found = check_past_budgets(1_600, &[owner], shape);
+    assert_eq!(queries(&found), ["EFF103"]);
+}
+
 /// The origin walk decides each question once: a chain of thousands of wrappers each of the one
 /// before, a list filled by appends in each of a thousand loops, and a phi of sixty branches each
 /// choosing a different parameter (as many as the IR budget models with their phis).

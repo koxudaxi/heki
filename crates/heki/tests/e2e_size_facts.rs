@@ -1389,6 +1389,195 @@ fn a_slice_stop_min_caps_is_capped_when_every_operand_is_not_negative() {
     assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &expected);
 }
 
+const EMPTY_ON_OTHER_PATHS: &str = r#"import sqlite3
+
+import requests
+
+MAX_PER_RUN = 1
+LIMIT = 3
+
+
+def as_int(v):
+    try:
+        return int(v)
+    except ValueError:
+        return 0
+
+
+def makeup(body, load, pending):
+    cards_obj = body.get("cards")
+    cards = as_int(cards_obj.get("balance")) if isinstance(cards_obj, dict) else as_int(cards_obj)
+    dates = []
+    if cards > 0:
+        code = load.status()
+        if code == 401:
+            return 1
+        if code == 200:
+            dates = pending
+    if dates:
+        for d in dates[:min(cards, MAX_PER_RUN)]:
+            requests.Session().post(d)
+            cards -= 1
+    return 0
+
+
+def constructed_empty(conn: sqlite3.Connection, pending, n):
+    rows = list()
+    if n >= 1:
+        rows = pending
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def scan_filled(rows: list, pending, n):
+    keys = ()
+    if n > 0:
+        keys = pending
+    total = 0
+    for k in keys[:min(n, LIMIT)]:
+        total += rows.index(k)
+    return total
+
+
+def join_filled(left, pending, n):
+    right = []
+    if n > 0:
+        right = pending
+    out = []
+    for a in left:
+        for b in right[:min(n, LIMIT)]:
+            if a.k == b.k:
+                out.append((a, b))
+    return out
+
+
+def filled_in_a_loop(conn: sqlite3.Connection, pages, n):
+    rows = []
+    for p in pages:
+        if n > 0:
+            rows = p
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def makeup_filled_on_both_paths(body, pending, history):
+    cards = as_int(body.get("cards"))
+    dates = []
+    if cards > 0:
+        dates = pending
+    else:
+        dates = history
+    for d in dates[:min(cards, MAX_PER_RUN)]:
+        requests.Session().post(d)
+
+
+def makeup_past_minus_one(body, pending):
+    cards = as_int(body.get("cards"))
+    dates = []
+    if cards > -2:
+        dates = pending
+    for d in dates[:min(cards, MAX_PER_RUN)]:
+        requests.Session().post(d)
+
+
+def emptied_then_grown(conn: sqlite3.Connection, pending, extra, n):
+    rows = []
+    if n > 0:
+        rows = pending
+    else:
+        rows.extend(extra)
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def copied_on_the_other_path(conn: sqlite3.Connection, pending, extra, n):
+    rows = list(extra)
+    if n > 0:
+        rows = pending
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def scan_filled_on_both_paths(rows: list, pending, other, n):
+    keys = ()
+    if n > 0:
+        keys = pending
+    else:
+        keys = other
+    total = 0
+    for k in keys[:min(n, LIMIT)]:
+        total += rows.index(k)
+    return total
+
+
+def join_past_minus_one(left, pending, n):
+    right = []
+    if n > -2:
+        right = pending
+    out = []
+    for a in left:
+        for b in right[:min(n, LIMIT)]:
+            if a.k == b.k:
+                out.append((a, b))
+    return out
+
+
+def fetched_first(conn: sqlite3.Connection, fetch, pending, n):
+    rows = fetch()
+    if n > 0:
+        rows = pending
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def drained_in_a_loop(conn: sqlite3.Connection, pending, n):
+    rows = []
+    while n > 0:
+        rows = pending
+        n = -1
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def counted_down_in_a_loop(conn: sqlite3.Connection, pages, n):
+    rows = []
+    for p in pages:
+        if n > 0:
+            rows = p
+        n -= 2
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+"#;
+
+#[test]
+fn a_slice_stop_min_caps_is_capped_when_the_sliced_name_is_empty_where_it_may_be_negative() {
+    // Not reported: a slice stop `min` caps with a constant whose other operand a test finds
+    // positive only on the paths that fill the sliced name, which holds an empty display nothing
+    // grows (`[]`, `list()`, `()`) on the others (`dates = []` before `if cards > 0: ... dates =
+    // pending`), also through a phi a loop carries, for EFF102, EFF103, OPT112 and OPT113.
+    // Reported: a name filled on the other path too, a test that leaves `n` at -1 on the filled
+    // path (`n > -2`), an empty list grown on the other path, a copy of a parameter there, and
+    // what a call of no argument returns there (`fetch()`), and a name filled where a test found
+    // `n` positive when a loop changes `n` after that test (`while n > 0: rows = pending; n = -1`
+    // slices `pending[:-1]`).
+    let p = Project::new("sizes_empty_on_other_paths");
+    p.write("capped.py", EMPTY_ON_OTHER_PATHS);
+    let c = |line: u32| format!("capped.py:{line}");
+    let expected: Vec<(String, &str)> = vec![
+        (c(80), "EFF102"),
+        (c(89), "EFF102"),
+        (c(99), "EFF103 [heuristic]"),
+        (c(107), "EFF103"),
+        (c(118), "OPT112"),
+        (c(129), "OPT113"),
+        (c(139), "EFF103 [heuristic]"),
+        (c(148), "EFF103"),
+        (c(158), "EFF103"),
+    ];
+    let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
+    assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &expected);
+}
+
 /// Two loops after an import line (`{import}`): one over the indices of a parameter, one over a
 /// constant range.
 const INDEXED: &str = r#"import sqlite3
