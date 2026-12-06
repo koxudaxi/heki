@@ -797,7 +797,7 @@ fn rules_worth_enabling_follow_the_policy() {
     assert!(
         listed[0].ends_with(
             "; experimental and exact: MUT101, MUT111; heuristic: DATA102, DATA103, DATA104, EFF106, EFF112, EFF114, \
-             EFF115, EFF117, EFF118, EFF119, IMP101, IMP102, IMP104, IMP105, IMP106, IMP301, IMP302, MUT108, \
+             EFF115, EFF117, EFF118, EFF119, EFF121, IMP101, IMP102, IMP104, IMP105, IMP106, IMP301, IMP302, MUT108, \
              MUT112, MUT113, MUT115, MUT118, MUT120, MUT121, OPT112"
         ),
         "{listed:?}"
