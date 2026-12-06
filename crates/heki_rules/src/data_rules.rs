@@ -305,8 +305,7 @@ impl UpdateDecision<'_, '_> {
             told.step(&premises::NOT_EVERY_ITERATION);
         }
         let call_items = &mut |inst: &heki_ir::Inst| {
-            self.tcx
-                .fixed_call_items(self.types, &|v| shape.inst(v), inst)
+            self.tcx.bounded_items(self.types, &|v| shape.inst(v), inst)
         };
         if !told.stopped && !ix.fixed_trips(hit.lp, call_items).is_open() {
             told.step(&premises::FIXED_BY_THE_CODE);

@@ -600,9 +600,7 @@ impl Decided {
             }
         }
         for (qualname, attrs) in self.annotated {
-            if let Some(class) = decls.classes.get_mut(&qualname)
-                && class.init_fields.is_some()
-            {
+            if let Some(class) = decls.classes.get_mut(&qualname) {
                 class.annotated_stores = attrs.into_iter().map(Box::from).collect();
             }
         }

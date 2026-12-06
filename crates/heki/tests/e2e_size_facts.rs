@@ -1628,3 +1628,1038 @@ fn a_star_import_may_bind_the_builtins_a_size_rests_on() {
         ],
     );
 }
+
+const VALIDATED_LENGTHS: &str = r#"import sqlite3
+from dataclasses import dataclass
+
+import pandas as pd
+import requests
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Request(BaseModel):
+    tags: list[str] = Field(max_length=3)
+
+
+def run_request(req: Request, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+def join_request(req: Request, rows: list[str], found: list[str]):
+    for t in req.tags:
+        for r in rows:
+            if r == t:
+                found.append(r)
+
+
+def grow_request(req: Request, df: pd.DataFrame, chunk: pd.DataFrame):
+    for t in req.tags:
+        df = pd.concat([df, chunk])
+    return df
+
+
+class FrozenRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+def run_frozenrequest(req: FrozenRequest, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+def join_frozenrequest(req: FrozenRequest, rows: list[str], found: list[str]):
+    for t in req.tags:
+        for r in rows:
+            if r == t:
+                found.append(r)
+
+
+def grow_frozenrequest(req: FrozenRequest, df: pd.DataFrame, chunk: pd.DataFrame):
+    for t in req.tags:
+        df = pd.concat([df, chunk])
+    return df
+
+
+class ConfigRequest(BaseModel):
+    tags: tuple[str, ...] = Field(max_length=3)
+
+    class Config:
+        frozen = True
+
+
+def run_configrequest(req: ConfigRequest, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+class TupleRequest(BaseModel):
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+def run_tuplerequest(req: TupleRequest, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+@dataclass
+class TuplePlan:
+    nodes: tuple[str, ...]
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+def run_tupleplan(plan: TuplePlan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+
+
+@dataclass
+class StoredPlan:
+    nodes: tuple[str, ...]
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+def extend_storedplan(plan: StoredPlan, more: tuple[str, ...]):
+    plan.nodes = plan.nodes + more
+
+
+def run_storedplan(plan: StoredPlan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+
+class WideRequest(BaseModel):
+    tags: list[str] = Field(max_length=17)
+
+
+def run_widerequest(req: WideRequest, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+def join_widerequest(req: WideRequest, rows: list[str], found: list[str]):
+    for t in req.tags:
+        for r in rows:
+            if r == t:
+                found.append(r)
+
+
+class OpenRequest(BaseModel):
+    tags: list[str]
+
+
+def run_openrequest(req: OpenRequest, conn: sqlite3.Connection, order: list[str]):
+    for t in req.tags:
+        requests.Session().get(t)
+        conn.execute("SELECT ?", (t,))
+        order.index(t)
+
+
+def join_openrequest(req: OpenRequest, rows: list[str], found: list[str]):
+    for t in req.tags:
+        for r in rows:
+            if r == t:
+                found.append(r)
+
+
+def grow_openrequest(req: OpenRequest, df: pd.DataFrame, chunk: pd.DataFrame):
+    for t in req.tags:
+        df = pd.concat([df, chunk])
+    return df
+
+
+@dataclass
+class Plan:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+    def join(self, rows: list[str], found: list[str]):
+        for n in self.nodes:
+            for r in rows:
+                if r == n:
+                    found.append(r)
+
+
+def run_plan(plan: Plan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+
+
+@dataclass(frozen=True)
+class FrozenPlan:
+    nodes: tuple[str, ...]
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+    def join(self, rows: list[str], found: list[str]):
+        for n in self.nodes:
+            for r in rows:
+                if r == n:
+                    found.append(r)
+
+
+def run_frozenplan(plan: FrozenPlan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+
+
+@dataclass
+class WidePlan:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 17:
+            raise ValueError(self.nodes)
+
+    def join(self, rows: list[str], found: list[str]):
+        for n in self.nodes:
+            for r in rows:
+                if r == n:
+                    found.append(r)
+
+
+def run_wideplan(plan: WidePlan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+
+
+@dataclass
+class OpenPlan:
+    nodes: list
+
+    def join(self, rows: list[str], found: list[str]):
+        for n in self.nodes:
+            for r in rows:
+                if r == n:
+                    found.append(r)
+
+
+def run_openplan(plan: OpenPlan, conn: sqlite3.Connection, order: list[str]):
+    for n in plan.nodes:
+        requests.Session().get(n)
+        conn.execute("SELECT ?", (n,))
+        order.index(n)
+
+
+FROZEN = True
+
+
+class KeywordRequest(BaseModel, frozen=True):
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+class OpenConfigRequest(BaseModel):
+    tags: tuple[str, ...] = Field(max_length=3)
+
+    class Config:
+        frozen = FROZEN
+
+
+class PlainConfigRequest(BaseModel):
+    tags: tuple[str, ...] = Field(max_length=3)
+
+    class Config:
+        extra = "forbid"
+
+
+def retag(a: KeywordRequest, b: OpenConfigRequest, c: PlainConfigRequest):
+    a.tags = ()
+    b.tags = ()
+    c.tags = ()
+
+
+def run_configs(a: KeywordRequest, b: OpenConfigRequest, c: PlainConfigRequest, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_untyped(req, conn: sqlite3.Connection):
+    for t in req.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+import pydantic
+
+
+class DottedRequest(pydantic.BaseModel):
+    tags: list[str] = pydantic.Field(max_length=3)
+
+
+def run_dotted(req: DottedRequest, conn: sqlite3.Connection):
+    for t in req.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+import pydantic as pyd
+from typing import Annotated, Optional
+from pydantic import conlist
+
+
+class AliasRequest(pyd.BaseModel):
+    tags: list[str] = pyd.Field(max_length=3)
+
+
+class AnnotatedRequest(BaseModel):
+    tags: Annotated[list[str], Field(max_length=3)]
+
+
+class ConlistRequest(BaseModel):
+    tags: conlist(str, max_length=3)
+
+
+class DottedConlistRequest(BaseModel):
+    tags: Optional[pydantic.conlist(str, max_length=3)] = None
+
+
+class ItemCapRequest(BaseModel):
+    tags: list[conlist(str, max_length=3)]
+
+
+class NamedCapRequest(BaseModel):
+    tags: list[str] = Field(max_length=MAX_TAGS)
+
+
+class ShadowedRequest(BaseModel):
+    from limits import Field
+
+    tags: list[str] = Field(max_length=3)
+
+
+MAX_TAGS = 3
+
+
+def run_annotated(a: AliasRequest, b: AnnotatedRequest, c: ConlistRequest, d: DottedConlistRequest, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in d.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_unread(a: ItemCapRequest, b: NamedCapRequest, c: ShadowedRequest, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+@dataclass
+class GuardedPlan:
+    nodes: list
+
+    def __post_init__(self):
+        if len(DEFAULT_PLAN.nodes) > 3:
+            raise ValueError(DEFAULT_PLAN)
+        if len(self.nodes) > 20:
+            raise ValueError(self.nodes)
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+@dataclass
+class LenientPlan:
+    nodes: list
+    lenient: bool = False
+
+    def __post_init__(self):
+        if self.lenient:
+            return
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+DEFAULT_PLAN = GuardedPlan([])
+
+
+def run_plans(a: GuardedPlan, b: LenientPlan, conn: sqlite3.Connection):
+    for n in a.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in b.nodes:
+        conn.execute("SELECT ?", (n,))
+"#;
+
+/// `(file:line, rule)` as [`reported`] gives them, with ` [heuristic]` after the code of every
+/// heuristic report, of any rule.
+fn reported_tiers(p: &Project, version: &str) -> Vec<(String, String)> {
+    let (code, stdout, stderr) = p.check(&[
+        "--output-format",
+        "json",
+        "--select",
+        "EFF102,EFF103,OPT112,OPT113,DATA101",
+        "--target-version",
+        version,
+    ]);
+    assert!(code == 0 || code == 1, "exit {code}: {stderr}");
+    let diags: Vec<Value> =
+        serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}"));
+    let mut out: Vec<(String, String)> = (diags.iter())
+        .map(|d| {
+            let code = d["rule_code"].as_str().unwrap();
+            let label = match d["certainty"].as_str() {
+                Some("heuristic") => format!("{code} [heuristic]"),
+                _ => code.to_owned(),
+            };
+            (
+                format!("{}:{}", d["path"].as_str().unwrap(), d["line"]),
+                label,
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_length_construction_checks_makes_the_size_rules_heuristic() {
+    // A list whose length constructing the instance checks at 16 or fewer, by a pydantic
+    // `Field(max_length=3)` or a `__post_init__` raising above three items, may still grow after
+    // construction: EFF102, EFF103, OPT113 and DATA101 report a loop over it as heuristic, not
+    // exact (lines 15-29 and 177-179; OPT112 is heuristic only). An immutable field no code
+    // stores after construction keeps the checked length for good and is not reported: a
+    // frozen pydantic model (`model_config`, lines 38-56; `class Config`, lines 65-70), a
+    // pydantic model or dataclass no code stores the tuple of (lines 76-80, 92-97), and a frozen
+    // dataclass (lines 190-202). A store after construction (lines 108-116) leaves it heuristic.
+    // A cap of 17 (lines 122-134 and 215-223) and no check (lines 140-158 and 233-241) stay
+    // exact. A loop through `self` (lines 171, 215, 233) was heuristic before and stays so. Of
+    // three frozen models a function stores the tuple of, the one frozen by its class keyword is
+    // not reported (line 273); a `Config` frozen by a value heki does not read or not frozen
+    // leaves the store open (lines 275, 277). A receiver of no class heki knows stays exact
+    // (line 282). The cap is read through a module import (`pydantic.Field`, line 294; an alias,
+    // line 337), in `Annotated[...]` metadata (line 339), and as `conlist(...)`, also inside
+    // `Optional[...]` (lines 341, 343), and through a module constant (line 350). A cap of each
+    // item (`list[conlist(...)]`) and a `Field` the class body binds itself stay exact (lines 348,
+    // 352).
+    // A `__post_init__` guard of another receiver's attribute caps nothing, and of two guards of
+    // one attribute the tighter decides (line 385); a return no guard reaches leaves the loop
+    // exact (line 387).
+    let p = Project::new("sizes_validated_lengths");
+    p.write("validated.py", VALIDATED_LENGTHS);
+    let h = |line: u32, rule: &str| {
+        (
+            format!("validated.py:{line}"),
+            format!("{rule} [heuristic]"),
+        )
+    };
+    let e = |line: u32, rule: &str| (format!("validated.py:{line}"), rule.to_owned());
+    let mut expected = vec![
+        h(15, "EFF102"),
+        h(16, "EFF103"),
+        h(17, "OPT112"),
+        h(23, "OPT113"),
+        h(29, "DATA101"),
+        h(114, "EFF102"),
+        h(115, "EFF103"),
+        h(116, "OPT112"),
+        e(124, "EFF102"),
+        e(125, "EFF103"),
+        h(126, "OPT112"),
+        e(132, "OPT113"),
+        e(142, "EFF102"),
+        e(143, "EFF103"),
+        h(144, "OPT112"),
+        e(150, "OPT113"),
+        e(156, "DATA101"),
+        h(171, "OPT113"),
+        h(177, "EFF102"),
+        h(178, "EFF103"),
+        h(179, "OPT112"),
+        h(215, "OPT113"),
+        e(221, "EFF102"),
+        e(222, "EFF103"),
+        h(223, "OPT112"),
+        h(233, "OPT113"),
+        e(239, "EFF102"),
+        e(240, "EFF103"),
+        h(241, "OPT112"),
+        h(275, "EFF103"),
+        h(277, "EFF103"),
+        e(282, "EFF103"),
+        h(294, "EFF103"),
+        h(337, "EFF103"),
+        h(339, "EFF103"),
+        h(341, "EFF103"),
+        h(343, "EFF103"),
+        e(348, "EFF103"),
+        h(350, "EFF103"),
+        e(352, "EFF103"),
+        h(385, "EFF103"),
+        e(387, "EFF103"),
+    ];
+    expected.sort();
+    for version in ["py311", "py312"] {
+        assert_eq!(reported_tiers(&p, version), expected, "{version}");
+    }
+}
+
+const CONSTRUCTION_CHECKS: &str = r#"import sqlite3
+from dataclasses import dataclass
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+@dataclass
+class Generated:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+@dataclass
+class OwnInit:
+    nodes: list
+
+    def __init__(self, nodes):
+        self.nodes = nodes
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+@dataclass(init=False)
+class NoInit:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+class Custom(Generated):
+    def __init__(self, nodes):
+        self.nodes = nodes
+
+
+class NotData:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+class Model(BaseModel):
+    tags: list[str] = Field(max_length=3)
+
+
+@dataclass
+class DataField:
+    tags: list[str] = Field(max_length=3)
+
+
+class PlainField:
+    tags: list[str] = Field(max_length=3)
+
+
+class Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+class FrozenDefault(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(default_factory=tuple, max_length=3)
+
+
+class FrozenValidated(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(default=(), max_length=3, validate_default=True)
+
+
+def run_inits(a: Generated, b: OwnInit, c: NoInit, d: Custom, e: NotData, conn: sqlite3.Connection):
+    for n in a.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in b.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in c.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in d.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in e.nodes:
+        conn.execute("SELECT ?", (n,))
+
+
+def run_fields(a: Model, b: DataField, c: PlainField, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_defaults(a: Frozen, b: FrozenDefault, c: FrozenValidated, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+from lib import LibBase
+from pydantic.dataclasses import dataclass as validated
+
+
+class LibField(LibBase):
+    tags: list[str] = Field(max_length=3)
+
+
+class LibGuard(LibBase):
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+@validated
+class ValidatedField:
+    tags: list[str] = Field(max_length=3)
+
+
+@validated
+class ValidatedGuard:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+class PlainBase:
+    pass
+
+
+class PlainChild(PlainBase):
+    tags: list[str] = Field(max_length=3)
+
+    def __post_init__(self):
+        if len(self.tags) > 3:
+            raise ValueError(self.tags)
+
+
+class CallsPostInit:
+    def __init__(self, nodes):
+        self.nodes = nodes
+        self.__post_init__()
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+class SuperInit(Generated):
+    def __init__(self, nodes):
+        super().__init__(nodes)
+
+
+@validated
+class ValidatedHeld:
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+def run_open(a: LibField, b: LibGuard, c: ValidatedField, d: ValidatedGuard, e: PlainChild, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for n in b.nodes:
+        conn.execute("SELECT ?", (n,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for n in d.nodes:
+        conn.execute("SELECT ?", (n,))
+    for t in e.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_calls(a: CallsPostInit, b: SuperInit, c: ValidatedHeld, conn: sqlite3.Connection):
+    for n in a.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in b.nodes:
+        conn.execute("SELECT ?", (n,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+class FrozenBase(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+class FrozenChild(FrozenBase):
+    tags: tuple[str, ...] = Field(max_length=2)
+
+
+def run_family(a: FrozenBase, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+"#;
+
+#[test]
+fn a_construction_check_counts_only_where_construction_runs_it() {
+    // A cap makes the loop heuristic unless construction is proven to skip it. The `__init__` a
+    // stdlib `@dataclass` generates calls `__post_init__`: its guard caps the list (line 80),
+    // also where a subclass writes an `__init__` that skips it, since the value may be of the
+    // class itself. A dataclass that writes its own `__init__`, one with `init=False`, a
+    // subclass whose `__init__` comes first along the MRO, and a plain class leave the loop
+    // exact (lines 82-88). A pydantic `Field(max_length=3)` caps the list (line 93); the same
+    // metadata on a stdlib dataclass or a plain class validates nothing (lines 95, 97). A frozen
+    // model keeps its checked length and is not reported, unless the field has a default
+    // pydantic does not validate (`default_factory`, line 104): a construction that leaves the
+    // field out holds the default at any length, while the cap still checks any value passed.
+    // `validate_default=True` checks the default too (no report). A base heki does not resolve
+    // may validate the field or call `__post_init__` (lines 173, 175), a pydantic dataclass does
+    // both (lines 177, 179), and a plain class whose MRO heki resolves does neither (line 181).
+    // An `__init__` that names `__post_init__` may call it (line 186), and one that calls
+    // `super().__init__` may run the generated one, but is not proven to (line 188). A pydantic
+    // dataclass's tuple no code stores keeps its checked length (line 190, no report), and so
+    // does a frozen model whose subclass holds its own cap (line 204: the looser, no report).
+    let p = Project::new("sizes_construction_checks");
+    p.write("checks.py", CONSTRUCTION_CHECKS);
+    let h = |line: u32| (format!("checks.py:{line}"), "EFF103 [heuristic]".to_owned());
+    let e = |line: u32| (format!("checks.py:{line}"), "EFF103".to_owned());
+    let mut expected = vec![
+        h(80),
+        e(82),
+        e(84),
+        e(86),
+        e(88),
+        h(93),
+        e(95),
+        e(97),
+        h(104),
+        h(173),
+        h(175),
+        h(177),
+        h(179),
+        e(181),
+        h(186),
+        h(188),
+    ];
+    expected.sort();
+    for version in ["py311", "py312"] {
+        assert_eq!(reported_tiers(&p, version), expected, "{version}");
+    }
+}
+
+const CAP_VALUES: &str = r#"import sqlite3
+from dataclasses import dataclass
+
+from pydantic import BaseModel, Field, conlist
+
+from limits import IMPORTED_CAP
+
+SMALL_CAP = 3
+WIDE_CAP = 100
+REBOUND_CAP = 3
+REBOUND_CAP = 4
+
+
+class SmallField(BaseModel):
+    tags: list[str] = Field(max_length=SMALL_CAP)
+
+
+class WideField(BaseModel):
+    tags: list[str] = Field(max_length=WIDE_CAP)
+
+
+class ReboundField(BaseModel):
+    tags: list[str] = Field(max_length=REBOUND_CAP)
+
+
+class ImportedField(BaseModel):
+    tags: list[str] = Field(max_length=IMPORTED_CAP)
+
+
+class SmallConlist(BaseModel):
+    tags: conlist(str, max_length=SMALL_CAP)
+
+
+class WideConlist(BaseModel):
+    tags: conlist(str, max_length=WIDE_CAP)
+
+
+class ReboundConlist(BaseModel):
+    tags: conlist(str, max_length=REBOUND_CAP)
+
+
+class ImportedConlist(BaseModel):
+    tags: conlist(str, max_length=IMPORTED_CAP)
+
+
+@dataclass
+class SmallGuard:
+    tags: list
+
+    def __post_init__(self):
+        if len(self.tags) > SMALL_CAP:
+            raise ValueError(self.tags)
+
+
+@dataclass
+class WideGuard:
+    tags: list
+
+    def __post_init__(self):
+        if len(self.tags) > WIDE_CAP:
+            raise ValueError(self.tags)
+
+
+@dataclass
+class ReboundGuard:
+    tags: list
+
+    def __post_init__(self):
+        if len(self.tags) > REBOUND_CAP:
+            raise ValueError(self.tags)
+
+
+@dataclass
+class ImportedGuard:
+    tags: list
+
+    def __post_init__(self):
+        if len(self.tags) > IMPORTED_CAP:
+            raise ValueError(self.tags)
+
+
+class ClassBoundCap(BaseModel):
+    WIDE_CAP = 3
+
+    tags: list[str] = Field(max_length=WIDE_CAP)
+
+
+@dataclass
+class WideAndImportedGuard:
+    tags: list
+
+    def __post_init__(self):
+        if len(self.tags) > WIDE_CAP:
+            raise ValueError(self.tags)
+        if len(self.tags) > IMPORTED_CAP:
+            raise ValueError(self.tags)
+
+
+def run_fields(a: SmallField, b: WideField, c: ReboundField, d: ImportedField, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in d.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_conlists(a: SmallConlist, b: WideConlist, c: ReboundConlist, d: ImportedConlist, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in d.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_guards(a: SmallGuard, b: WideGuard, c: ReboundGuard, d: ImportedGuard, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in d.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_others(a: ClassBoundCap, b: WideAndImportedGuard, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_local(raw: list, conn: sqlite3.Connection):
+    @dataclass
+    class LocalGuard:
+        tags: list
+
+        def __post_init__(self):
+            if len(self.tags) > 3:
+                raise ValueError(self.tags)
+
+    local = LocalGuard(raw)
+    for t in local.tags:
+        conn.execute("SELECT ?", (t,))
+
+from pydantic.dataclasses import dataclass as validated
+DEFAULTS = ["a", "b"]
+
+@validated
+class FieldAndGuard:
+    tags: list[str] = Field(max_length=100)
+
+    def __post_init__(self):
+        if len(self.tags) > 3:
+            raise ValueError(self.tags)
+
+
+class ExprCap(BaseModel):
+    tags: list[str] = Field(max_length=len(DEFAULTS))
+
+
+class SumCap(BaseModel):
+    tags: list[str] = Field(max_length=2 + 1)
+
+
+class LooseBase:
+    tags: list[str] = Field(max_length=3)
+
+
+class LooseChild(LooseBase):
+    tags: list[str] = Field(max_length=100)
+
+
+def run_combined(a: FieldAndGuard, b: ExprCap, c: SumCap, d: LooseBase, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in d.tags:
+        conn.execute("SELECT ?", (t,))
+
+@validated
+class UnreadAndWide:
+    tags: list[str] = Field(max_length=len(DEFAULTS))
+
+    def __post_init__(self):
+        if len(self.tags) > 100:
+            raise ValueError(self.tags)
+
+
+def run_unread_and_wide(a: UnreadAndWide, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+"#;
+
+#[test]
+fn a_cap_heki_does_not_read_may_be_small() {
+    // A cap is read through a module constant bound once to an integer: 3 makes the report
+    // heuristic, 100 leaves it exact, for `Field(max_length=...)` (lines 101, 103), `conlist`
+    // (lines 112, 114) and a `__post_init__` guard (lines 123, 125). A name bound twice or
+    // imported may be 16 or fewer, so the report is heuristic (lines 105, 107, 116, 118, 127,
+    // 129). A name the class body binds is not the module's constant (line 134). Of a guard at
+    // 100 and an unread one, the unread one may be the tighter (line 136). A dataclass defined
+    // in a function is a class of the declarations too: its guard caps the loop (line 150). A
+    // field cap beside a guard of a pydantic dataclass gives the tighter (line 182), a cap of a model
+    // that is a call or a sum is not read (lines 184, 186), and a plain class validates no field
+    // cap (line 188). An unread field cap beside a guard at 100 may be the tighter (line 201).
+    let p = Project::new("sizes_cap_values");
+    p.write("caps.py", CAP_VALUES);
+    let h = |line: u32| (format!("caps.py:{line}"), "EFF103 [heuristic]".to_owned());
+    let e = |line: u32| (format!("caps.py:{line}"), "EFF103".to_owned());
+    let mut expected = vec![
+        h(101),
+        e(103),
+        h(105),
+        h(107),
+        h(112),
+        e(114),
+        h(116),
+        h(118),
+        h(123),
+        e(125),
+        h(127),
+        h(129),
+        h(134),
+        h(136),
+        h(150),
+        h(182),
+        h(184),
+        h(186),
+        e(188),
+        h(201),
+    ];
+    expected.sort();
+    for version in ["py311", "py312"] {
+        assert_eq!(reported_tiers(&p, version), expected, "{version}");
+    }
+}
+
+/// A dataclass made in a function, whose `__post_init__` checks a length: the declarations hold
+/// no class made in a function to keep the checked length in.
+const LOCAL_DATACLASS: &str = r#"import sqlite3
+from dataclasses import dataclass
+
+
+def make(conn: sqlite3.Connection):
+    @dataclass
+    class Batch:
+        rows: list[str]
+
+        def __post_init__(self) -> None:
+            if len(self.rows) > 3:
+                raise ValueError("too many rows")
+
+        def save(self) -> None:
+            for r in self.rows:
+                conn.execute("SELECT ?", (r,))
+
+    return Batch
+"#;
+
+#[test]
+fn a_length_check_of_a_dataclass_made_in_a_function_is_kept_in_no_class() {
+    let p = Project::new("sizes_local_dataclass");
+    p.write("local.py", LOCAL_DATACLASS);
+    assert_both_versions(
+        &p,
+        "EFF102,EFF103,OPT112,OPT113",
+        &[("local.py:16", "EFF103 [heuristic]")],
+    );
+}

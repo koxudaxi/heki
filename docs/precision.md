@@ -160,7 +160,13 @@ The premises the rules use:
 - **Data-sized** (heuristic reports only): the code does not fix the size or the number of
   iterations at 16 or fewer. heki counts a size it cannot bound as data-sized, so this premise
   is open whenever no bound is found. An exact report never claims a size: a bound of 16 or
-  fewer only removes reports, and a larger fixed bound is no evidence either way.
+  fewer only removes reports, and a larger fixed bound is no evidence either way. A length that constructing an
+  instance checks (a pydantic `Field(max_length=3)`, also in `Annotated[...]`, or `conlist(str, max_length=3)`, a `__post_init__` raising above three items)
+  removes the exact tier only: the list may grow afterwards, so the report stays, as heuristic.
+  A cap heki does not read as a number (a name bound more than once or imported) may be that small
+  too and does the same, also for an immutable field; a module constant counts by its value.
+  An immutable field (`tuple[str, ...]`) of a frozen class, or one no code stores after
+  construction, keeps that length for good: no report.
 
 Each exact rule's premises are rows of one table, `crates/heki_rules/src/premises.rs`: what each
 states and where heki decides it, the one place every rule reading it goes through. A rule page

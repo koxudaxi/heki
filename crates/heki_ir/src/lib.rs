@@ -18,10 +18,10 @@ pub mod walk;
 pub use builder::build_module_ir;
 pub use dominators::{Dominated, DominatorTree, immediate_dominators};
 pub use facts::{
-    Carries, Change, Decided, FnIndex, GlobalStores, InPlaceChanges, ItemOrigin, ItemOrigins,
-    ItemSource, LEN_CAP_MAX, LastBindings, ModuleBindings, ModuleConstants, Must, PathReader,
-    Paths, Progress, SMALL_MAX, SmallDisplay, Trips, comprehension_id, grown_by_functions,
-    is_builtin_name, module_getattr_hook,
+    Carries, Change, CheckedLen, Decided, FnIndex, GlobalStores, InPlaceChanges, ItemOrigin,
+    ItemOrigins, ItemSource, LEN_CAP_MAX, LastBindings, ModuleBindings, ModuleConstants, Must,
+    PathReader, Paths, Progress, SMALL_MAX, SmallDisplay, Trips, comprehension_id,
+    grown_by_functions, is_builtin_name, module_getattr_hook,
 };
 pub use special_methods::SpecialMethods;
 

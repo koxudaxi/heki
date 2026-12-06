@@ -1891,7 +1891,7 @@ fn classes_missing_from_the_semantic_model_keep_their_methods_summarized() {
     // its methods are still summarized.
     let mut b = build(
         "m.py",
-        "import time\n\n\nclass Late:\n    field: int\n\n    def __init__(self):\n        self.x = 1\n\n    def run(self):\n        time.sleep(1)\n",
+        "import time\n\n\nclass Late:\n    field: int\n\n    def __init__(self):\n        self.x = 1\n\n    def __post_init__(self):\n        self.x = 2\n\n    def run(self):\n        time.sleep(1)\n",
     );
     b.semantic.classes.clear();
     let index = analyze_project(&[input(&b)], &kb());

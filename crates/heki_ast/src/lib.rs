@@ -476,6 +476,136 @@ fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
     }
 }
 
+/// A call an annotated statement makes at a place that types what it binds, passing a length
+/// cap ([`len_cap_calls`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapCall {
+    /// The callee as a dotted name (`Field`, `pydantic.conlist`).
+    pub callee: String,
+    /// The names the annotation subscripts on the way down to the call, outermost first
+    /// (`["Optional", "Annotated"]` for `Optional[Annotated[list[str], Field(...)]]`).
+    pub heads: Vec<String>,
+    /// The value of the first keyword argument the call passes among the asked ones.
+    pub cap: CapValue,
+}
+
+/// The value a [`CapCall`] passes as its cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapValue {
+    /// An integer literal, `u32::MAX` for one past it.
+    Int(u32),
+    /// A name, which only its binding gives a value.
+    Name(String),
+    /// Any other expression (`-1`, `3.0`, `limits.TAGS`, `cap()`).
+    Other,
+}
+
+/// The calls of the annotated statement `text` that pass one of `keywords`, at the places that
+/// type the value it binds: its value (`tags: list[str] = Field(max_length=3)`), its annotation,
+/// the items of a subscript the annotation is, recursively (`Annotated[list[str],
+/// Field(max_length=3)]`, `Optional[conlist(str, max_length=3)]`), and either side of a `| None`
+/// union. Only a call whose callee is a dotted name counts. Text that is no annotated statement
+/// gives none.
+pub fn len_cap_calls(text: &str, keywords: &[&str]) -> Vec<CapCall> {
+    use ruff_python_ast::{Expr, Number, Operator};
+    fn walk(expr: &Expr, keywords: &[&str], heads: &mut Vec<String>, found: &mut Vec<CapCall>) {
+        match expr {
+            Expr::Call(call) => {
+                let Some(callee) = dotted_name(&call.func) else {
+                    return;
+                };
+                let given = (call.arguments.keywords.iter()).find(|k| {
+                    k.arg
+                        .as_ref()
+                        .is_some_and(|a| keywords.contains(&a.as_str()))
+                });
+                if let Some(given) = given {
+                    let cap = match &given.value {
+                        Expr::NumberLiteral(n) => match &n.value {
+                            Number::Int(i) => CapValue::Int(
+                                (i.as_u64().and_then(|n| u32::try_from(n).ok()))
+                                    .unwrap_or(u32::MAX),
+                            ),
+                            _ => CapValue::Other,
+                        },
+                        Expr::Name(n) => CapValue::Name(n.id.to_string()),
+                        _ => CapValue::Other,
+                    };
+                    found.push(CapCall {
+                        callee,
+                        heads: heads.clone(),
+                        cap,
+                    });
+                }
+            }
+            Expr::Subscript(s) => {
+                let Some(head) = dotted_name(&s.value) else {
+                    return;
+                };
+                heads.push(head);
+                match &*s.slice {
+                    Expr::Tuple(t) => (t.elts.iter()).for_each(|e| walk(e, keywords, heads, found)),
+                    item => walk(item, keywords, heads, found),
+                }
+                heads.pop();
+            }
+            Expr::BinOp(b) if b.op == Operator::BitOr => {
+                for (side, other) in [(&b.left, &b.right), (&b.right, &b.left)] {
+                    if other.is_none_literal_expr() {
+                        walk(side, keywords, heads, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(stmt) = annotated_statement(text) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    walk(&stmt.annotation, keywords, &mut Vec::new(), &mut found);
+    if let Some(value) = &stmt.value {
+        walk(value, keywords, &mut Vec::new(), &mut found);
+    }
+    found
+}
+
+/// The one annotated statement `text` holds.
+fn annotated_statement(text: &str) -> Option<ruff_python_ast::StmtAnnAssign> {
+    match parse_module(text).ok()?.suite() {
+        [ruff_python_ast::Stmt::AnnAssign(stmt)] => Some(stmt.clone()),
+        _ => None,
+    }
+}
+
+/// Whether the annotated statement `text` binds a default that pydantic does not validate when
+/// a construction leaves the field out: a value other than a call passing one of `keywords`
+/// (`= ()`, `= load()`), or such a call passing `default=`, `default_factory=` or a first
+/// positional argument other than `...`, without `validate_default=True`. A statement with no
+/// value, and text that is no annotated statement, bind none.
+pub fn unchecked_default(text: &str, keywords: &[&str]) -> bool {
+    use ruff_python_ast::Expr;
+    let Some(value) = annotated_statement(text).and_then(|stmt| stmt.value) else {
+        return false;
+    };
+    let Expr::Call(call) = *value else {
+        return true;
+    };
+    let keyword = |name: &str| {
+        (call.arguments.keywords.iter())
+            .find(|k| k.arg.as_ref().is_some_and(|a| a.as_str() == name))
+    };
+    if !keywords.iter().any(|k| keyword(k).is_some()) {
+        return true;
+    }
+    let validated = keyword("validate_default")
+        .is_some_and(|k| matches!(&k.value, Expr::BooleanLiteral(b) if b.value));
+    let defaulted = keyword("default").is_some()
+        || keyword("default_factory").is_some()
+        || (call.arguments.args.first()).is_some_and(|a| !a.is_ellipsis_literal_expr());
+    defaulted && !validated
+}
+
 /// What the body of a class statement binds a configuration name to, read for one key
 /// ([`class_setting`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -483,7 +613,8 @@ pub enum ClassSetting {
     /// The body binds the name once, at its top level, to a dict display or to a call of
     /// `callee` passing keywords only, whose keys are all known and leave `key` out.
     Unset { callee: Option<String> },
-    /// As [`Self::Unset`], with `key` given this string literal.
+    /// As [`Self::Unset`], with `key` given this string literal, or a boolean one as its text
+    /// (`True`, `False`).
     Literal {
         callee: Option<String>,
         value: String,
@@ -495,8 +626,10 @@ pub enum ClassSetting {
 }
 
 /// What the class statement `text` (its body indented as written) binds `name` to in its body,
-/// for `key` (`model_config = ConfigDict(regex_engine="python-re")`). `None` when the body
-/// does not bind `name` at its top level by assignment and binds it nowhere else either.
+/// for `key` (`model_config = ConfigDict(regex_engine="python-re")`), or what the body of a
+/// class `name` of no bases it defines binds `key` to (`class Config: frozen = True`). `None`
+/// when the body does not bind `name` at its top level by assignment or class statement and
+/// binds it nowhere else either.
 pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> {
     use ruff_python_ast::{Expr, Stmt};
     let parsed = parse_module(text).ok()?;
@@ -504,8 +637,14 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
         return Some(ClassSetting::Open);
     };
     let binds = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == name);
+    let literal = |value: &Expr| match value {
+        Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
+        Expr::BooleanLiteral(b) => Some(if b.value { "True" } else { "False" }.to_owned()),
+        _ => None,
+    };
     let mut values = Vec::new();
     let mut elsewhere = false;
+    let mut nested = Vec::new();
     for stmt in &class.body {
         match stmt {
             Stmt::Assign(a) if a.targets.iter().any(binds) => {
@@ -518,7 +657,8 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
             Stmt::AnnAssign(a) if binds(&a.target) => values.extend(a.value.as_deref()),
             Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::Expr(_) | Stmt::Pass(_) => {}
             Stmt::FunctionDef(f) => elsewhere |= f.name.as_str() == name,
-            Stmt::ClassDef(c) => elsewhere |= c.name.as_str() == name,
+            Stmt::ClassDef(c) if c.name.as_str() == name => nested.push(c),
+            Stmt::ClassDef(_) => {}
             // A compound statement or another kind of binding may bind the name: read it only
             // when its text never names it.
             other => {
@@ -527,8 +667,42 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
             }
         }
     }
-    if elsewhere || values.len() > 1 {
+    if elsewhere || values.len() + nested.len() > 1 {
         return Some(ClassSetting::Open);
+    }
+    if let [config] = nested.as_slice() {
+        // A class of no bases with a body of plain assignments: the one binding `key` gives it,
+        // as a literal. Pydantic reads the class's attributes through `dir()`, so a base may set
+        // it.
+        if (config.arguments.as_deref())
+            .is_some_and(|a| !a.args.is_empty() || !a.keywords.is_empty())
+        {
+            return Some(ClassSetting::Open);
+        }
+        let mut given = None;
+        for stmt in &config.body {
+            let target = match stmt {
+                Stmt::Assign(a) if a.targets.len() == 1 => (&a.targets[0], Some(&*a.value)),
+                Stmt::AnnAssign(a) => (&*a.target, a.value.as_deref()),
+                Stmt::Expr(_) | Stmt::Pass(_) => continue,
+                _ => return Some(ClassSetting::Open),
+            };
+            match target {
+                (Expr::Name(n), Some(value)) if n.id.as_str() == key && given.is_none() => {
+                    given = Some(value);
+                }
+                (Expr::Name(n), _) if n.id.as_str() != key => {}
+                _ => return Some(ClassSetting::Open),
+            }
+        }
+        return Some(match given.map(literal) {
+            None => ClassSetting::Unset { callee: None },
+            Some(Some(value)) => ClassSetting::Literal {
+                callee: None,
+                value,
+            },
+            Some(None) => ClassSetting::Open,
+        });
     }
     let value = values.first()?;
     let (callee, entries): (Option<String>, Vec<(Option<&Expr>, &Expr)>) = match value {
@@ -567,11 +741,8 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
     let given = keys.iter().position(|k| *k == Some(key));
     Some(match given {
         None => ClassSetting::Unset { callee },
-        Some(i) => match entries[i].1.as_string_literal_expr() {
-            Some(s) => ClassSetting::Literal {
-                callee,
-                value: s.value.to_str().to_owned(),
-            },
+        Some(i) => match literal(entries[i].1) {
+            Some(value) => ClassSetting::Literal { callee, value },
             None => ClassSetting::Open,
         },
     })
@@ -580,6 +751,172 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn len_cap_calls_read_the_places_that_type_the_value() {
+        let call = |callee: &str, heads: &[&str], cap: CapValue| CapCall {
+            callee: callee.to_owned(),
+            heads: heads.iter().map(|h| (*h).to_owned()).collect(),
+            cap,
+        };
+        let cases: &[(&str, Vec<CapCall>)] = &[
+            (
+                "tags: list[str] = Field(max_length=3)",
+                vec![call("Field", &[], CapValue::Int(3))],
+            ),
+            (
+                "tags: list[str] = pydantic.Field(default=[], max_items=2, max_length=9)",
+                vec![call("pydantic.Field", &[], CapValue::Int(2))],
+            ),
+            (
+                "tags: Annotated[list[str], Field(max_length=3)]",
+                vec![call("Field", &["Annotated"], CapValue::Int(3))],
+            ),
+            (
+                "tags: conlist(str, max_length=3)",
+                vec![call("conlist", &[], CapValue::Int(3))],
+            ),
+            (
+                "tags: t.Optional[pd.conlist(str, max_length=3)] = None",
+                vec![call("pd.conlist", &["t.Optional"], CapValue::Int(3))],
+            ),
+            (
+                "tags: None | conlist(str, max_length=3)",
+                vec![call("conlist", &[], CapValue::Int(3))],
+            ),
+            ("tags: conlist(str, max_length=3) | list[int]", vec![]),
+            (
+                "tags: list[str] = Field(max_length=LIMIT)",
+                vec![call("Field", &[], CapValue::Name("LIMIT".to_owned()))],
+            ),
+            (
+                "tags: list[str] = Field(max_length=3.0)",
+                vec![call("Field", &[], CapValue::Other)],
+            ),
+            (
+                "tags: list[str] = Field(max_length=-1)",
+                vec![call("Field", &[], CapValue::Other)],
+            ),
+            (
+                "tags: list[str] = Field(max_length=4294967296)",
+                vec![call("Field", &[], CapValue::Int(u32::MAX))],
+            ),
+            (
+                "tags: list[str] = Field(max_length=99999999999999999999)",
+                vec![call("Field", &[], CapValue::Int(u32::MAX))],
+            ),
+            ("tags: list[str] = Field(min_length=1)", vec![]),
+            ("tags: list[str] = make()(max_length=3)", vec![]),
+            ("tags: types()[conlist(str, max_length=3)]", vec![]),
+            ("tags: list[str] = [Field(max_length=3)]", vec![]),
+            ("tags = Field(max_length=3)", vec![]),
+            ("tags: list[str]", vec![]),
+            ("tags: list[str = (", vec![]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                &len_cap_calls(text, &["max_items", "max_length"]),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unchecked_default_reads_the_value_and_the_specifier_keywords() {
+        let cases = [
+            ("tags: tuple[str, ...] = Field(max_length=3)", false),
+            ("tags: tuple[str, ...] = Field(..., max_length=3)", false),
+            (
+                "tags: Annotated[tuple[str, ...], Field(max_length=3)]",
+                false,
+            ),
+            (
+                "tags: tuple[str, ...] = Field(default=(), max_length=3)",
+                true,
+            ),
+            ("tags: tuple[str, ...] = Field((), max_length=3)", true),
+            (
+                "tags: tuple[str, ...] = Field(default_factory=load, max_length=3)",
+                true,
+            ),
+            (
+                "tags: tuple[str, ...] = Field(default_factory=load, max_length=3, validate_default=True)",
+                false,
+            ),
+            (
+                "tags: Annotated[tuple[str, ...], Field(max_length=3)] = ()",
+                true,
+            ),
+            (
+                "tags: Annotated[tuple[str, ...], Field(max_length=3)] = Field(alias=\"t\")",
+                true,
+            ),
+            ("tags = Field(default=(), max_length=3)", false),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                unchecked_default(text, &["max_items", "max_length"]),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_setting_reads_literals_and_a_nested_config_class() {
+        let literal = |value: &str| ClassSetting::Literal {
+            callee: None,
+            value: value.to_owned(),
+        };
+        let cases: &[(&str, Option<ClassSetting>)] = &[
+            (
+                "class M:\n    class Config:\n        frozen = True\n",
+                Some(literal("True")),
+            ),
+            (
+                "class M:\n    class Config:\n        \"\"\"Doc.\"\"\"\n        extra: str = \"forbid\"\n",
+                Some(ClassSetting::Unset { callee: None }),
+            ),
+            (
+                "class M:\n    class Config:\n        frozen = FROZEN\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    class Config:\n        frozen = True\n        frozen = False\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    class Config:\n        if x:\n            frozen = True\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    class Config:\n        a = b = True\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    Config = {}\n    class Config:\n        frozen = True\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    class Config(Shared):\n        frozen = True\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    class Config():\n        frozen = True\n",
+                Some(literal("True")),
+            ),
+            ("class M:\n    class Other:\n        frozen = True\n", None),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(&class_setting(text, "Config", "frozen"), expected, "{text}");
+        }
+        let dict = "class M:\n    model_config = {\"frozen\": False}\n";
+        assert_eq!(
+            class_setting(dict, "model_config", "frozen"),
+            Some(literal("False"))
+        );
+    }
 
     #[test]
     fn keyword_strings_in_values_and_annotations() {
@@ -631,6 +968,12 @@ mod tests {
             })
         );
         assert_eq!(read("    model_config: ClassVar[ConfigDict]\n"), None);
+        // A class statement of the name is read as a body of assignments; the caller decides
+        // which names a class may bind (a nested `Config`).
+        assert_eq!(
+            read("    class model_config: ...\n"),
+            Some(ClassSetting::Unset { callee: None })
+        );
         for open in [
             "    model_config = ConfigDict(**base)\n",
             "    model_config = {**base}\n",
@@ -640,7 +983,6 @@ mod tests {
             "    model_config = other = ConfigDict()\n",
             "    if X:\n        model_config = ConfigDict()\n",
             "    def model_config(self): ...\n",
-            "    class model_config: ...\n",
         ] {
             assert_eq!(read(open), Some(ClassSetting::Open), "{open}");
         }

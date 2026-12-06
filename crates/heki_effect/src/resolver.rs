@@ -28,9 +28,9 @@ use heki_ast::Span;
 use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, FnShape, ReadLog, SharedMemo, Use, Visit, reach};
 use heki_ir::{
-    BinOpKind, BlockId, BuiltinKind, ConstLiteral, DictEntry, FnIndex, FunctionId, FunctionKind,
-    GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay, Terminator,
-    VarId,
+    BinOpKind, BlockId, BuiltinKind, CheckedLen, ConstLiteral, DictEntry, FnIndex, FunctionId,
+    FunctionKind, GlobalStores, Inst, InstKind, IrFunction, LastBindings, ModuleIr, SmallDisplay,
+    Terminator, VarId,
 };
 use heki_kb::StubLayers;
 use heki_kb::sqlite::part_names_file;
@@ -1030,11 +1030,10 @@ pub struct ClassDecl {
     /// is no class the class's own methods alone decide ([`ProjectDecls::held_attr`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub unowned_attrs: Box<[Box<str>]>,
-    /// Of a class with generated-constructor fields (`init_fields`): the attributes the
-    /// module's code stores in its instances that the class declares a type for, sorted, which
-    /// `attr_stores` leaves to the declaration (`Callable[...]`, a class): through `self` or
-    /// another receiver of the class, also through `object.__setattr__`
-    /// ([`ProjectDecls::field_holds_given`]).
+    /// The attributes the module's code stores in the class's instances that the class declares
+    /// a type for, sorted, which `attr_stores` leaves to the declaration (`Callable[...]`, a
+    /// class, `tuple[str, ...]`): through `self` or another receiver of the class, also through
+    /// `object.__setattr__` ([`ProjectDecls::field_holds_given`], [`ProjectDecls::held_len`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub annotated_stores: Box<[Box<str>]>,
     /// The only stores heki cannot name are those `__setstate__` makes from its state, which
@@ -1095,6 +1094,10 @@ pub struct ClassDecl {
     /// What the class gives pydantic's `regex_engine` setting ([`model_setting`]).
     #[serde(default, skip_serializing_if = "ModelSetting::is_unset")]
     pub regex_engine: ModelSetting,
+    /// What the class gives pydantic's `frozen` setting ([`model_setting`]): a frozen model
+    /// refuses a store into its fields ([`ProjectDecls::held_len`]).
+    #[serde(default, skip_serializing_if = "ModelSetting::is_unset")]
+    pub model_frozen: ModelSetting,
     /// The `closed=` keyword of the class statement (PEP 728): `Some(true)` only for the literal
     /// `True`; any other value, one heki cannot read included, is `Some(false)`. Without
     /// `closed=`, `extra_items=Never` (or `NoReturn`), which PEP 728 makes the same, is
@@ -1135,6 +1138,23 @@ pub struct ClassDecl {
     /// attributes of a class family through [`ProjectDecls::small_attr`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attr_displays: BTreeMap<String, Option<SmallDisplay>>,
+    /// The attributes whose length a pydantic `Field(max_length=N)` the class body binds caps
+    /// (`tags: list[str] = Field(max_length=3)`), each with `N` (`CheckedLen::Unread` when heki
+    /// does not read it) and whether the field has a default pydantic does not validate
+    /// ([`heki_ast::unchecked_default`]), sorted: what constructing a pydantic model validates
+    /// ([`ProjectDecls::validated_len`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub field_len_caps: Box<[(Box<str>, CheckedLen, bool)]>,
+    /// The attributes whose length the class's own `__post_init__` caps through `self` at every
+    /// return (`if len(self.nodes) > 3: raise`, `heki_ir::FnIndex::attr_len_caps_at_returns`),
+    /// each with the cap, sorted ([`ProjectDecls::validated_len`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub init_len_caps: Box<[(Box<str>, CheckedLen)]>,
+    /// What the class statement gives construction ([`InitStep`]); `None` when construction
+    /// passes on to the next class along the MRO (no `__init__` of its own and no decorator
+    /// other than a stdlib one that adds none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init_step: Option<Box<InitStep>>,
     /// What the class's own body and methods store in its attributes (`attr = v` in the body,
     /// `self.attr = v` in a method), for the attributes one store of which is a queue (a
     /// construction of a catalogued queue class, or a parameter annotated with one) or, for a
@@ -2705,6 +2725,18 @@ impl ModuleDecls {
         })
     }
 
+    /// The fqn the dotted name `text` reads through a runtime import of the module that no
+    /// statement rebinds (`pydantic.Field` after `import pydantic`, `pd.Field` after `import
+    /// pydantic as pd`): [`Self::fixed_import`] of its first name, the rest appended.
+    pub fn fixed_import_dotted(&self, text: &str) -> Option<String> {
+        let (head, rest) = text.split_once('.').unwrap_or((text, ""));
+        let target = self.fixed_import(head)?;
+        Some(match rest {
+            "" => target.clone(),
+            _ => format!("{target}.{rest}"),
+        })
+    }
+
     /// The fqn a function of the module reads as the global `name`: what its runtime import
     /// binds ([`Self::fixed_import`]), or the module's own global (`ReturnFact::ty_globals`).
     pub fn global_read(&self, name: &str) -> String {
@@ -3843,9 +3875,10 @@ const NEVER_TYPES: &[&str] = &[
 
 /// `True` / `False`; `None` for any other expression.
 /// What the class statement `class` gives the pydantic configuration key `key`: its class
-/// keyword (`class M(BaseModel, regex_engine="python-re")`), else its body's `model_config` when
-/// that is a dict display or a `pydantic.ConfigDict(...)` call heki reads whole. A `Config` class
-/// in the body, `**` keywords, and any other binding of `model_config` may set it.
+/// keyword (`class M(BaseModel, regex_engine="python-re")`), else its body's `Config` class of
+/// no bases and plain assignments (`class Config: frozen = True`), else its body's `model_config` when that is
+/// a dict display or a `pydantic.ConfigDict(...)` call heki reads whole; a string or boolean
+/// literal. `**` keywords and any other binding of `model_config` or `Config` may set it.
 fn model_setting(
     source: &str,
     class: &heki_semantic::ClassInfo,
@@ -3857,7 +3890,8 @@ fn model_setting(
         return ModelSetting::Open;
     }
     if let Some((_, text)) = keyword(key) {
-        return quoted(text).map_or(ModelSetting::Open, |v| ModelSetting::Literal(v.into()));
+        let literal = quoted(text).or_else(|| bool_literal(text).map(|_| text.trim()));
+        return literal.map_or(ModelSetting::Open, |v| ModelSetting::Literal(v.into()));
     }
     // Only a class that names the configuration in its text pays for reading it.
     let Some(text) = source.get(class.span.start as usize..class.span.end as usize) else {
@@ -3865,9 +3899,6 @@ fn model_setting(
     };
     if !text.contains("model_config") && !text.contains("Config") {
         return ModelSetting::Unset;
-    }
-    if heki_ast::class_setting(text, "Config", key).is_some() {
-        return ModelSetting::Open;
     }
     let config_dict = |callee: &Option<String>| {
         callee.as_deref().is_none_or(|c| {
@@ -3879,6 +3910,18 @@ fn model_setting(
             })
         })
     };
+    // Pydantic refuses a class setting both; the nested `Config` decides when it is there (a
+    // class, a dict display or a `ConfigDict(...)` call bound to the name).
+    match heki_ast::class_setting(text, "Config", key) {
+        None => {}
+        Some(heki_ast::ClassSetting::Unset { callee }) if config_dict(&callee) => {
+            return ModelSetting::Unset;
+        }
+        Some(heki_ast::ClassSetting::Literal { callee, value }) if config_dict(&callee) => {
+            return ModelSetting::Literal(value.into());
+        }
+        Some(_) => return ModelSetting::Open,
+    }
     match heki_ast::class_setting(text, "model_config", key) {
         None => ModelSetting::Unset,
         Some(heki_ast::ClassSetting::Unset { callee }) if config_dict(&callee) => {
@@ -3972,6 +4015,49 @@ pub struct ClassDecorator {
     /// What a stdlib `@dataclass` decorator makes of `__hash__` (`None` for other decorators).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<DataclassHash>,
+}
+
+/// The `__init__` a class statement gives its instances, as far as the length checks
+/// construction runs go (`ClassDecl::init_step`, [`ProjectDecls::checked_len`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum InitStep {
+    /// The one a stdlib `@dataclass` with init on generates: it calls `__post_init__` and
+    /// validates no field.
+    StdDataclass,
+    /// The one a pydantic `@dataclass` generates: it validates each field and calls
+    /// `__post_init__`.
+    PydanticDataclass,
+    /// One of its own that names neither `__init__` nor `__post_init__`: it runs no check.
+    Own,
+    /// One of its own that names `__init__` (`super().__init__(...)`): it may run the next one
+    /// along the MRO.
+    NamesInit,
+    /// Any other: one of its own that names `__post_init__`, an `__init__` the body binds to
+    /// another value, a pydantic `@dataclass` with an `__init__` of its own, or a decorator
+    /// outside the standard library or one heki does not resolve. It may run any check, and it
+    /// is the greatest step: a class with two decorators takes the greater.
+    Open,
+}
+
+/// Whether constructing an instance runs a length check ([`ProjectDecls::checked_len`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckRun {
+    Runs,
+    May,
+    Skipped,
+}
+
+/// The cap of attribute `attr` construction checks ([`ProjectDecls::checked_len`]), for each of
+/// the two questions asked of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConstructionCaps {
+    /// Whether the length is held: of the checks construction is proven to run, when every class
+    /// an instance may be of has one, the loosest ([`ProjectDecls::held_len`]).
+    held: Option<CheckedLen>,
+    /// Whether the length may be small: of the checks construction is not proven to skip, in any
+    /// class an instance may be of, the tightest ([`ProjectDecls::validated_len`]). A subclass
+    /// that skips the check leaves the cap of a value of the class itself.
+    may_be_small: Option<CheckedLen>,
 }
 
 /// What a stdlib `@dataclass` decorator makes of the `__hash__` of a class whose body does not
@@ -7153,16 +7239,28 @@ impl ProjectDecls {
     /// the `model_config` of each class along the MRO, the nearest one that sets a key winning.
     /// `model_bases` are the library classes that make a model.
     pub fn model_regex_engine(&self, class: &str, model_bases: &[String]) -> MergedSetting<'_> {
+        self.model_setting_of(class, model_bases, |d| &d.regex_engine)
+    }
+
+    /// What the merged pydantic configuration of `class` gives the key `pick` reads
+    /// ([`Self::model_regex_engine`]).
+    fn model_setting_of<B: AsRef<str>>(
+        &self,
+        class: &str,
+        model_bases: &[B],
+        pick: impl Fn(&ClassDecl) -> &ModelSetting,
+    ) -> MergedSetting<'_> {
         let mro = self.mro(class);
         let mut decided: Option<MergedSetting<'_>> = None;
         for c in mro.iter() {
-            if model_bases.contains(c) {
+            if model_bases.iter().any(|b| b.as_ref() == c) {
                 return decided.unwrap_or(MergedSetting::Set(None));
             }
             if decided.is_some() {
                 continue;
             }
-            decided = match self.class(c).map(|d| &d.regex_engine) {
+            self.read(|k| note(&mut k.class_facts, c));
+            decided = match self.class(c).map(&pick) {
                 Some(ModelSetting::Unset) => None,
                 Some(ModelSetting::Literal(v)) => Some(MergedSetting::Set(Some(v))),
                 Some(ModelSetting::Open) => Some(MergedSetting::Open),
@@ -7416,6 +7514,180 @@ impl ProjectDecls {
             })
         };
         (!along.iter().any(stored)).then_some(display)
+    }
+
+    /// The most items attribute `attr` of an instance of the project class `class` may hold
+    /// once constructing it ran a check, when a class an instance may be of has one that
+    /// construction is not proven to skip, capping it at [`heki_ir::SMALL_MAX`] or fewer (the
+    /// tightest counts) or at a value heki does not read, which may be that small too
+    /// ([`heki_ir::SMALL_MAX`] then): a pydantic `Field(max_length=N)` the first class along its
+    /// MRO declaring the field binds (`ClassDecl::field_len_caps`), or a test the first
+    /// `__post_init__` along its MRO passes at every return (`ClassDecl::init_len_caps`). Only
+    /// construction checks it: a list may grow through any alias afterwards, and assigning the
+    /// attribute again is not validated.
+    pub fn validated_len(&self, class: &str, attr: &str, asker: Asker) -> Option<u32> {
+        let cap = self.checked_len(class, attr, asker).may_be_small?;
+        (cap.small()).or((cap == CheckedLen::Unread).then_some(heki_ir::SMALL_MAX))
+    }
+
+    /// [`ConstructionCaps`] of attribute `attr` over the classes an instance of `class` may be
+    /// of.
+    fn checked_len(&self, class: &str, attr: &str, asker: Asker) -> ConstructionCaps {
+        let class = self.canonical(class);
+        let mut family = self.subclasses_of(&class, asker);
+        family.push(class);
+        // `None` once a class has no held cap.
+        let mut held = Some(None);
+        let mut may_be_small = None;
+        for member in &family {
+            let caps = self.construction_caps(member, attr);
+            held = (held.zip(caps.held)).map(|(h, c): (Option<CheckedLen>, _)| {
+                h.into_iter().chain([c]).reduce(CheckedLen::either)
+            });
+            may_be_small = (may_be_small.into_iter())
+                .chain(caps.may_be_small)
+                .reduce(CheckedLen::both);
+        }
+        ConstructionCaps {
+            held: held.flatten(),
+            may_be_small,
+        }
+    }
+
+    /// [`ConstructionCaps`] of attribute `attr` of an instance of exactly the class `class`.
+    /// Construction is proven to skip a check only when every class along the MRO is a project
+    /// class or one of the standard library ([`runs_no_subclass_check`]): a field specifier's cap
+    /// when no class along it is a pydantic model or dataclass or has a decorator heki does not
+    /// know, and a `__post_init__` test when the `__init__` construction runs is `object`'s or
+    /// one of a class's own that names neither `__init__` nor `__post_init__` ([`InitStep`]).
+    /// It is proven to run a field specifier's cap on a pydantic model, or on a pydantic
+    /// dataclass that declares the field when its generated `__init__` is the one construction
+    /// runs, for a field with no default pydantic leaves unvalidated
+    /// (`Field(default_factory=load, max_length=3)`); and a `__post_init__` test when the
+    /// `__init__` construction runs is one a dataclass generates and no `__init__` of a class's
+    /// own comes before it.
+    fn construction_caps(&self, class: &str, attr: &str) -> ConstructionCaps {
+        let mro = self.mro(class);
+        let decls: Vec<Option<&ClassDecl>> = (mro.iter())
+            .map(|c| {
+                self.read(|k| note(&mut k.class_facts, c));
+                self.class(c)
+            })
+            .collect();
+        let first = |has: &dyn Fn(&ClassDecl) -> bool| decls.iter().flatten().find(|d| has(d));
+        let field = first(&|d| d.attr_types.contains_key(attr) || d.members.contains(attr));
+        let post_init = first(&|d| d.members.contains("__post_init__"));
+        let steps: Vec<Option<InitStep>> = (decls.iter().zip(mro.iter()))
+            .map(|(d, c)| match d {
+                Some(d) => d.init_step.as_deref().copied(),
+                None => (!runs_no_subclass_check(c)).then_some(InitStep::Open),
+            })
+            .collect();
+        // The `__init__` construction runs: the first step along the MRO that does not pass on.
+        let init = (steps.iter().enumerate())
+            .find(|(_, s)| !matches!(s, None | Some(InitStep::NamesInit)))
+            .map(|(at, s)| (at, *s));
+        // The dataclass whose generated `__init__` construction runs, unless an `__init__` of a
+        // class's own may run it or not.
+        let generated = match init {
+            Some((at, s @ Some(InitStep::StdDataclass | InitStep::PydanticDataclass)))
+                if !steps[..at].contains(&Some(InitStep::NamesInit)) =>
+            {
+                s
+            }
+            _ => None,
+        };
+        let open = steps.contains(&Some(InitStep::Open));
+        let post_run = if generated.is_some() {
+            CheckRun::Runs
+        } else if !open && matches!(init, None | Some((_, Some(InitStep::Own)))) {
+            CheckRun::Skipped
+        } else {
+            CheckRun::May
+        };
+        let pydantic = Some(InitStep::PydanticDataclass);
+        let field_run = if mro.iter().any(|c| PYDANTIC_MODELS.contains(&c.as_str()))
+            || generated == pydantic
+                && field.is_some_and(|d| d.init_step.as_deref().copied() == pydantic)
+        {
+            CheckRun::Runs
+        } else if open || steps.contains(&pydantic) {
+            CheckRun::May
+        } else {
+            CheckRun::Skipped
+        };
+        let field_cap = |held: bool| {
+            field.and_then(|d| {
+                let caps = (d.field_len_caps.iter())
+                    .filter(|(_, _, defaulted)| !(held && *defaulted))
+                    .map(|(a, cap, _)| (&**a, *cap));
+                len_cap(caps, attr)
+            })
+        };
+        let post_cap = post_init
+            .and_then(|d| len_cap(d.init_len_caps.iter().map(|(a, cap)| (&**a, *cap)), attr));
+        let counted = |counts: fn(CheckRun) -> bool, field_cap: Option<CheckedLen>| {
+            [
+                field_cap.filter(|_| counts(field_run)),
+                post_cap.filter(|_| counts(post_run)),
+            ]
+            .into_iter()
+            .flatten()
+            .reduce(CheckedLen::both)
+        };
+        ConstructionCaps {
+            held: counted(|r| r == CheckRun::Runs, field_cap(true)),
+            may_be_small: counted(|r| r != CheckRun::Skipped, field_cap(false)),
+        }
+    }
+
+    /// [`Self::validated_len`] of a cap heki reads where the attribute keeps for good the value
+    /// construction checked, in every class an instance of `class` may be of: the first class along its MRO
+    /// annotating the field gives an immutable sequence (`tuple[str, ...]`, `frozenset`, `str`,
+    /// `bytes`), so no alias grows it, and no store rebinds it after construction. That is: a
+    /// class along its MRO is frozen (`@dataclass(frozen=True)`, a `NamedTuple`) or its pydantic
+    /// configuration is (`model_config = ConfigDict(frozen=True)`, `class Config: frozen =
+    /// True`), and no code stores the field past its `__setattr__` (`object.__setattr__`); or no
+    /// code of the project stores the field at all, the class's own methods included
+    /// ([`Self::stored_outside_constructor`], [`Self::attr_store`]).
+    pub fn held_len(&self, class: &str, attr: &str, asker: Asker) -> Option<u32> {
+        let cap = self.checked_len(class, attr, asker).held?.small()?;
+        let class = self.canonical(class);
+        let mut family = self.subclasses_of(&class, asker);
+        family.push(class);
+        let immutable = |member: &String| {
+            let ty = self.mro(member).iter().find_map(|c| {
+                self.read(|k| note(&mut k.class_facts, c));
+                self.class(c)?.attr_types.get(attr)
+            });
+            matches!(ty, Some(Ty::Inst(o)) if IMMUTABLE_SEQUENCES.contains(&o.class.as_str()))
+        };
+        let unstored = |member: &String| {
+            let mro = self.mro(member);
+            let frozen = mro.iter().any(|c| {
+                self.read(|k| note(&mut k.class_facts, c));
+                self.frozen.contains(c)
+            }) || self.model_setting_of(member, PYDANTIC_MODELS, |d| &d.model_frozen)
+                == MergedSetting::Set(Some("True"));
+            if frozen {
+                // Only a store past the class's `__setattr__` rebinds the field.
+                return !self.attr_stored_past_guard(attr)
+                    && !mro
+                        .iter()
+                        .any(|c| self.attr_stored_elsewhere_past_guard(c, attr));
+            }
+            !self.stored_outside_constructor(member, attr)
+                && mro.iter().all(|c| {
+                    self.class(c).is_none_or(|d| {
+                        !d.rebound_attrs.contains(attr)
+                            && self.attr_store(c, d, attr).is_none()
+                            && !self.stores_any_attr(c, d)
+                    })
+                })
+        };
+        (family.iter())
+            .all(|m| immutable(m) && unstored(m))
+            .then_some(cap)
     }
 
     /// The module-relative qualname of the project class `fqn` (`Outer.Inner`).
@@ -11417,6 +11689,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         let (kw_only_keyword, init_keyword) = (flag("kw_only"), flag("init"));
         let passes_keywords = class.keywords.iter().any(|(k, _)| k != "metaclass");
         let regex_engine = model_setting(input.source, class, &decls, "regex_engine");
+        let model_frozen = model_setting(input.source, class, &decls, "frozen");
         // PEP 728: `extra_items=Never` closes a `TypedDict` as `closed=True` does.
         let extra_items_never = keyword("extra_items")
             .and_then(|v| decls.resolve_dotted(v, false))
@@ -11455,6 +11728,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             c.init_keyword = init_keyword;
             c.passes_keywords = passes_keywords;
             c.regex_engine = regex_engine;
+            c.model_frozen = model_frozen;
             c.closed_keyword = closed_keyword;
             c.opens_typed_dict_keys = opens_typed_dict_keys;
             c.members = members;
@@ -11763,6 +12037,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.getattr_rebinds = input.ir.constants.getattr_rebinds;
     decls.path_changes = (!path_changes.is_empty()).then(|| Box::new(path_changes));
     attr_displays(input, &mut decls);
+    len_caps(input, &mut decls);
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
     class_body_facts(input, &mut decls);
@@ -12129,6 +12404,206 @@ fn attr_displays(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             note_function_attrs(input, f, &selfs, &mut class.attr_displays);
         }
     }
+}
+
+/// The pydantic callables whose length cap constructing an instance validates: a field
+/// specifier (`Field(max_length=3)`) and a constrained list type (`conlist(str, max_length=3)`).
+const PYDANTIC_LEN_CAPS: &[&str] = &[
+    "pydantic.Field",
+    "pydantic.fields.Field",
+    "pydantic.conlist",
+    "pydantic.types.conlist",
+];
+
+/// The keywords of [`PYDANTIC_LEN_CAPS`] that cap a length: `max_items` is pydantic 1's name,
+/// which pydantic 2's `Field` still reads.
+const LEN_CAP_KEYWORDS: &[&str] = &["max_length", "max_items"];
+
+/// The subscripted names an annotation may wrap a capped type in and still type the field
+/// with it ([`heki_ast::CapCall::heads`]): `Annotated[list[str], Field(max_length=3)]`,
+/// `Optional[conlist(str, max_length=3)]`.
+const CAP_WRAPPERS: &[&str] = &[
+    "typing.Annotated",
+    "typing_extensions.Annotated",
+    "typing.Optional",
+    "typing_extensions.Optional",
+];
+
+/// The pydantic classes a model derives from, whose configuration [`ProjectDecls::held_len`]
+/// reads.
+const PYDANTIC_MODELS: &[&str] = &["pydantic.BaseModel", "pydantic.main.BaseModel"];
+
+/// The sequence classes whose instances no code changes in place ([`ProjectDecls::held_len`]).
+const IMMUTABLE_SEQUENCES: &[&str] = &[
+    "builtins.tuple",
+    "builtins.frozenset",
+    "builtins.str",
+    "builtins.bytes",
+];
+
+/// `ClassDecl::field_len_caps` and `ClassDecl::init_len_caps` of the module's classes: the cap
+/// of a pydantic `Field(...)` or `conlist(...)` an annotated statement of a class body types
+/// the field with ([`heki_ast::len_cap_calls`]: its value, its annotation, inside
+/// `Annotated[...]` or `Optional[...]`), an integer literal or a module constant
+/// ([`heki_ir::ModuleConstants::ints`]) the class body does not bind, and the attributes a
+/// `__post_init__` caps through `self` at every return. Any other cap is `CheckedLen::Unread`.
+fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
+    let init_names = init_names(input);
+    for f in &input.ir.functions {
+        if f.is_class_body {
+            let members = decls.classes.get(&f.qualname).map(|c| &c.members);
+            let imported = |dotted: &str, among: &[&str]| {
+                let head = dotted.split('.').next().unwrap_or(dotted);
+                // A name the class body binds is no import.
+                if members.is_some_and(|m| m.contains(head)) {
+                    return false;
+                }
+                (decls.fixed_import_dotted(dotted)).is_some_and(|fqn| among.contains(&fqn.as_str()))
+            };
+            let value = |cap: heki_ast::CapValue| match cap {
+                heki_ast::CapValue::Int(n) => CheckedLen::At(n),
+                // A name the class body binds is that binding.
+                heki_ast::CapValue::Name(name) => (members.is_none_or(|m| !m.contains(&name)))
+                    .then(|| input.ir.constants.ints.get(&name))
+                    .flatten()
+                    .map_or(CheckedLen::Unread, |n| {
+                        CheckedLen::At(u32::try_from((*n).max(0)).unwrap_or(u32::MAX))
+                    }),
+                heki_ast::CapValue::Other => CheckedLen::Unread,
+            };
+            let mut caps: Vec<(Box<str>, CheckedLen, bool)> = Vec::new();
+            for a in (f.local_annotations.iter()).filter(|a| !a.target.contains('.')) {
+                // A module input built from other text than its IR (a unit test's) holds no
+                // statement there.
+                let Some(text) = input.source.get(a.span.start as usize..a.span.end as usize)
+                else {
+                    continue;
+                };
+                if !LEN_CAP_KEYWORDS.iter().any(|k| text.contains(k)) {
+                    continue;
+                }
+                let defaulted = heki_ast::unchecked_default(text, LEN_CAP_KEYWORDS);
+                for call in heki_ast::len_cap_calls(text, LEN_CAP_KEYWORDS) {
+                    let read = imported(&call.callee, PYDANTIC_LEN_CAPS)
+                        && call.heads.iter().all(|h| imported(h, CAP_WRAPPERS));
+                    if read {
+                        caps.push((a.target.as_str().into(), value(call.cap), defaulted));
+                    }
+                }
+            }
+            caps.sort_by(|a, b| a.0.cmp(&b.0));
+            let own_init = members.is_some_and(|m| m.contains("__init__"));
+            let step = init_step(f, own_init, init_names.get(f.qualname.as_str()), decls);
+            if let Some(class) = decls.classes.get_mut(&f.qualname) {
+                class.field_len_caps = caps.into();
+                class.init_step = step.map(Box::new);
+            }
+            continue;
+        }
+        let (Some(owner), Some(receiver)) = (&f.owner_class_qualname, f.params.first()) else {
+            continue;
+        };
+        if f.name != "__post_init__" || f.has_decorator(&["staticmethod", "classmethod"]) {
+            continue;
+        }
+        let caps = FnIndex::new(f, &input.ir.constants).attr_len_caps_at_returns(receiver.var);
+        if let Some(class) = decls.classes.get_mut(owner) {
+            class.init_len_caps = (caps.into_iter())
+                .map(|(attr, cap)| (attr.into_boxed_str(), cap))
+                .collect();
+        }
+    }
+}
+
+/// By class qualname, what the `__init__` methods of the class name: `(__init__,
+/// __post_init__)` (`super().__init__(...)`, `self.__post_init__()`), for [`init_step`].
+fn init_names<'i>(input: &'i ModuleInput<'_>) -> FxHashMap<&'i str, (bool, bool)> {
+    let mut out: FxHashMap<&str, (bool, bool)> = FxHashMap::default();
+    for f in &input.ir.functions {
+        let Some(owner) = f
+            .owner_class_qualname
+            .as_deref()
+            .filter(|_| f.name == "__init__")
+        else {
+            continue;
+        };
+        let names = |name: &str| {
+            (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| match &i.kind {
+                InstKind::MethodCall { method, .. } => method == name,
+                InstKind::Call { callee, .. } => callee.rsplit('.').next() == Some(name),
+                InstKind::AttrLoad { attr, .. } => attr == name,
+                _ => false,
+            })
+        };
+        let entry = out.entry(owner).or_default();
+        entry.0 |= names("__init__");
+        entry.1 |= names("__post_init__");
+    }
+    out
+}
+
+/// `ClassDecl::init_step` of the class whose body is `body`, which has an `__init__` of its own
+/// when `own_init`, whose `def __init__` methods name what `names` says ([`init_names`]; `None`
+/// when the body binds `__init__` to another value). A stdlib `@dataclass` keeps an `__init__`
+/// of the class's own and adds none with `init=False`; another decorator of the standard
+/// library leaves the `__init__` alone.
+fn init_step(
+    body: &IrFunction,
+    own_init: bool,
+    names: Option<&(bool, bool)>,
+    decls: &ModuleDecls,
+) -> Option<InitStep> {
+    let mut step = match (own_init, names) {
+        (false, _) => None,
+        (true, Some(&(false, false))) => Some(InitStep::Own),
+        (true, Some(&(true, false))) => Some(InitStep::NamesInit),
+        (true, _) => Some(InitStep::Open),
+    };
+    for d in &body.decorators {
+        let (head, args) = decorator_parts(d);
+        let made = match decls.resolve_dotted(head, true).as_deref() {
+            Some("dataclasses.dataclass")
+                if own_init || keyword_bool(args, "init") == Some(false) =>
+            {
+                continue;
+            }
+            Some("dataclasses.dataclass") if sentinels::init_left_on(args) => {
+                InitStep::StdDataclass
+            }
+            Some("pydantic.dataclasses.dataclass") if !own_init => InitStep::PydanticDataclass,
+            Some(fqn)
+                if fqn != "dataclasses.dataclass"
+                    && fqn
+                        .rsplit_once('.')
+                        .is_some_and(|(m, _)| heki_env::is_stdlib_module(m)) =>
+            {
+                continue;
+            }
+            _ => InitStep::Open,
+        };
+        step = step.max(Some(made));
+    }
+    step
+}
+
+/// Whether the class `fqn`, which is no project class, runs no length check a subclass
+/// declares: `object`, or a class of the standard library, which calls no `__post_init__`
+/// and validates no field specifier.
+fn runs_no_subclass_check(fqn: &str) -> bool {
+    PLAIN_BASES.contains(&fqn)
+        || (fqn.rsplit_once('.'))
+            .is_some_and(|(m, _)| m == "builtins" || heki_env::is_stdlib_module(m))
+}
+
+/// The cap `caps` (`ClassDecl::field_len_caps`, `ClassDecl::init_len_caps`) lists for `attr`:
+/// of two (`Annotated[list[str], Field(max_length=3)] = Field(max_length=5)`), both hold.
+fn len_cap<'c>(
+    caps: impl IntoIterator<Item = (&'c str, CheckedLen)>,
+    attr: &str,
+) -> Option<CheckedLen> {
+    (caps.into_iter().filter(|(a, _)| *a == attr))
+        .map(|(_, cap)| cap)
+        .reduce(CheckedLen::both)
 }
 
 /// External bases whose instances read the attributes of their subclasses as plain ones: a

@@ -55,6 +55,49 @@ pub const SMALL_MAX: u32 = 16;
 /// accumulator never re-copies more than that).
 pub const LEN_CAP_MAX: u32 = 4096;
 
+/// The length a check constructing an instance caps a list at (a pydantic `Field(max_length=N)`,
+/// a `__post_init__` raising above `N` items), as the declarations record it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CheckedLen {
+    /// The cap's value: an integer literal, or a module constant ([`ModuleConstants::ints`]).
+    At(u32),
+    /// A cap whose value heki does not read (a name bound more than once or imported, an
+    /// attribute, a call): it may be [`SMALL_MAX`] or fewer as well as more.
+    Unread,
+}
+
+impl CheckedLen {
+    /// The cap when it is [`SMALL_MAX`] or fewer.
+    pub fn small(self) -> Option<u32> {
+        match self {
+            Self::At(n) if n <= SMALL_MAX => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Where the cap stands for the question whether the list holds [`SMALL_MAX`] items or
+    /// fewer: a small cap by its value, then an unread one, then a larger one by its value.
+    fn rank(self) -> (u8, u32) {
+        match (self, self.small()) {
+            (_, Some(n)) => (0, n),
+            (Self::Unread, None) => (1, 0),
+            (Self::At(n), None) => (2, n),
+        }
+    }
+
+    /// The cap two checks of one list give together: the tighter (an unread cap beside a
+    /// larger one may be small).
+    pub fn both(self, other: Self) -> Self {
+        std::cmp::min_by_key(self, other, |c| c.rank())
+    }
+
+    /// The cap a list checked by one of two checks has: the looser (an unread cap beside a
+    /// small one may be larger).
+    pub fn either(self, other: Self) -> Self {
+        std::cmp::max_by_key(self, other, |c| c.rank())
+    }
+}
+
 /// Builtins that only read a container passed to them (iterate it, measure it, copy it): an
 /// argument of theirs is not grown.
 const READ_ONLY_BUILTINS: &[&str] = &[
@@ -546,6 +589,11 @@ pub struct FnIndex<'a> {
     /// The fixed trip counts `f.loops` record were decided with these constants (see
     /// [`Self::redeciding_trips`]).
     recorded_trips: bool,
+    /// A length test against an integer the code does not fix reads it as [`SMALL_MAX`] (`if
+    /// len(self.tags) > LIMIT: raise` with `LIMIT` imported): what
+    /// [`Self::attr_len_caps_at_returns`] asks to tell whether such a test may cap a length at
+    /// [`SMALL_MAX`] or fewer ([`Self::len_bound`]).
+    unfixed_bound_small: bool,
 }
 
 /// The objects a variable may hold ([`FnIndex::origins`]).
@@ -744,6 +792,7 @@ impl<'a> FnIndex<'a> {
             block_dominators: OnceCell::new(),
             sign_tests: OnceCell::new(),
             recorded_trips: true,
+            unfixed_bound_small: false,
         }
     }
 
@@ -2458,6 +2507,12 @@ impl<'a> FnIndex<'a> {
         }
     }
 
+    /// The bound a length test compares with: [`Self::fixed_int`], or [`SMALL_MAX`] for any
+    /// other value when [`Self::unfixed_bound_small`] asks.
+    fn len_bound(&self, v: VarId) -> Option<i64> {
+        (self.fixed_int(v)).or_else(|| self.unfixed_bound_small.then_some(i64::from(SMALL_MAX)))
+    }
+
     /// The comparison `lhs <op> rhs` of a `while` test as a cap: `len(x) < N` (`N > len(x)`,
     /// `<=`, `>=`) gives `x` and the bound `len(x)` stays below while it holds, when `N` is a
     /// constant of at most [`LEN_CAP_MAX`].
@@ -2470,7 +2525,7 @@ impl<'a> FnIndex<'a> {
             _ => return None,
         };
         let var = self.len_argument(measured)?;
-        let n = self.fixed_int(bound)?.checked_add(i64::from(inclusive))?;
+        let n = self.len_bound(bound)?.checked_add(i64::from(inclusive))?;
         let limit = u32::try_from(n).ok().filter(|n| *n <= LEN_CAP_MAX)?;
         Some(LenCap { var, limit })
     }
@@ -2878,6 +2933,69 @@ impl<'a> FnIndex<'a> {
         Some(bound)
     }
 
+    /// The attributes of `receiver` (a method's first parameter) whose length a test caps at
+    /// every return of the function (`if len(self.nodes) > 3: raise`), each with the largest cap
+    /// a return sees ([`Self::guarded_len`], up to [`LEN_CAP_MAX`]), sorted: what the function
+    /// leaves in them when it returns, where nothing after the test grows them. A function that
+    /// never returns caps none. A test against an integer the code does not fix (`if
+    /// len(self.nodes) > LIMIT: raise` with `LIMIT` imported) gives [`CheckedLen::Unread`] where
+    /// the cap may then be [`SMALL_MAX`] or fewer: reading every such integer as [`SMALL_MAX`]
+    /// gives a cap of [`SMALL_MAX`] or fewer, and the integers the code fixes give another
+    /// (or none). A cap read past [`SMALL_MAX`] that way rests on no such test.
+    pub fn attr_len_caps_at_returns(&self, receiver: VarId) -> Vec<(String, CheckedLen)> {
+        let fixed = self.caps_at_returns(receiver);
+        let unfixed_small = Self {
+            unfixed_bound_small: true,
+            ..Self::new(self.f, self.module)
+        };
+        (unfixed_small.caps_at_returns(receiver).into_iter())
+            .map(|(attr, cap)| {
+                let read = cap > SMALL_MAX || fixed.contains(&(attr.clone(), cap));
+                (
+                    attr,
+                    if read {
+                        CheckedLen::At(cap)
+                    } else {
+                        CheckedLen::Unread
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// [`Self::attr_len_caps_at_returns`] with the integers its tests compare with read as
+    /// [`Self::len_bound`] reads them.
+    fn caps_at_returns(&self, receiver: VarId) -> Vec<(String, u32)> {
+        let returns: Vec<BlockId> = (self.f.blocks.iter())
+            .filter(|b| matches!(b.terminator, Terminator::Return(_)))
+            .map(|b| b.id)
+            .collect();
+        let receiver = self.shape.copy_root(receiver);
+        let mut caps: Vec<(String, u32)> = Vec::new();
+        for g in self.len_guards() {
+            let attr = self
+                .access_path(g.var)
+                .and_then(|p| match p.keys.as_slice() {
+                    [PathKey::Attr(attr)] if p.root == receiver && p.default.is_none() => {
+                        Some(attr.clone())
+                    }
+                    _ => None,
+                });
+            let Some(attr) = attr.filter(|a| caps.iter().all(|(c, _)| c != a)) else {
+                continue;
+            };
+            let mut pinned = false;
+            let at_returns = (returns.iter())
+                .map(|&at| self.guarded_len(g.var, at, &[], LEN_CAP_MAX, &mut pinned))
+                .collect::<Option<Vec<u32>>>();
+            if let Some(cap) = at_returns.and_then(|caps| caps.into_iter().max()) {
+                caps.push((attr, cap));
+            }
+        }
+        caps.sort();
+        caps
+    }
+
     /// The access path `v` is read down: its root and the attributes and constant keys from
     /// it (`report["runs"]`, `cfg.items`, `report.get("runs", [])`, whose default it keeps).
     fn access_path(&self, v: VarId) -> Option<AccessPath> {
@@ -3167,7 +3285,7 @@ impl<'a> FnIndex<'a> {
     /// most `N` items (`if tuple(ops) != NAMES: raise`, [`Self::compared_value_len`]).
     fn equal_len(&self, measured: VarId, other: VarId) -> Option<(VarId, u32)> {
         if let Some(x) = self.len_argument(measured) {
-            let n = u32::try_from(self.fixed_int(other)?).ok()?;
+            let n = u32::try_from(self.len_bound(other)?).ok()?;
             return Some((self.shape.copy_root(x), n));
         }
         let n = self.compared_value_len(other)?;

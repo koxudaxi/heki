@@ -3810,6 +3810,48 @@ fn steps_returned_rows() -> Vec<Step> {
     ]
 }
 
+/// A list whose length constructing its instance checks (`ProjectDecls::validated_len`, a
+/// class declaration of another module) makes the loop's report heuristic, and an immutable field
+/// of a frozen model (`ProjectDecls::held_len`) none: editing the class's cap changes the tier
+/// of the loop in its reader.
+fn steps_validated_caps() -> Vec<Step> {
+    const MODEL: &str = "from pydantic import BaseModel, ConfigDict, Field\n\n\nclass Request(BaseModel):\n    tags: list[str]\n";
+    const CAPPED: &str = "from pydantic import BaseModel, ConfigDict, Field\n\n\nclass Request(BaseModel):\n    tags: list[str] = Field(max_length=3)\n";
+    const FROZEN: &str = "from pydantic import BaseModel, ConfigDict, Field\n\n\nclass Request(BaseModel):\n    model_config = ConfigDict(frozen=True)\n    tags: tuple[str, ...] = Field(max_length=3)\n";
+    const USE: &str = "import sqlite3\n\nfrom pkg.caps_model import Request\n\n\ndef run(req: Request, conn: sqlite3.Connection):\n    for t in req.tags:\n        conn.execute(\"SELECT ?\", (t,))\n";
+    const EXACT: &[(&str, &str)] = &[("pkg/caps_use.py", "EFF103")];
+    const HEURISTIC: &[(&str, &str)] = &[("pkg/caps_use.py", "EFF103 [heuristic]")];
+    vec![
+        Step::new(
+            "a loop over a model's list no construction checks",
+            vec![
+                Action::Create("pkg/caps_model.py", MODEL.to_owned()),
+                Action::Create("pkg/caps_use.py", USE.to_owned()),
+            ],
+        )
+        .present(EXACT)
+        .absent(HEURISTIC),
+        Step::new(
+            "the model caps the list at three items",
+            vec![save("pkg/caps_model.py", CAPPED)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the model is frozen and holds a tuple",
+            vec![save("pkg/caps_model.py", FROZEN)],
+        )
+        .absent(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the cap is gone again",
+            vec![save("pkg/caps_model.py", MODEL)],
+        )
+        .present(EXACT)
+        .absent(HEURISTIC),
+    ]
+}
+
 /// A loop over what a function of another module returns of its argument's items steps through
 /// the argument's (`ReturnFact::passed`): the report is exact while the function returns them.
 fn steps_passed_items() -> Vec<Step> {
@@ -13732,6 +13774,7 @@ sessions!(editing, Session::start, {
     exact_effects: steps_exact_effects,
     returned_rows: steps_returned_rows,
     passed_items: steps_passed_items,
+    validated_caps: steps_validated_caps,
     returned_types: steps_returned_types,
     declared_types: steps_declared_types,
     held_functions_stores: steps_held_functions_stores,
