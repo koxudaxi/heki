@@ -2376,3 +2376,32 @@ fn a_cap_heki_does_not_read_may_be_small() {
         assert_eq!(reported_tiers(&p, version), expected, "{version}");
     }
 }
+
+/// A dataclass made in a function, whose `__post_init__` checks a length: the declarations hold
+/// no class made in a function to keep the checked length in.
+const LOCAL_DATACLASS: &str = r#"import sqlite3
+from dataclasses import dataclass
+
+
+def make(conn: sqlite3.Connection):
+    @dataclass
+    class Batch:
+        rows: list[str]
+
+        def __post_init__(self) -> None:
+            if len(self.rows) > 3:
+                raise ValueError("too many rows")
+
+        def save(self) -> None:
+            for r in self.rows:
+                conn.execute("SELECT ?", (r,))
+
+    return Batch
+"#;
+
+#[test]
+fn a_length_check_of_a_dataclass_made_in_a_function_is_kept_in_no_class() {
+    let p = Project::new("sizes_local_dataclass");
+    p.write("local.py", LOCAL_DATACLASS);
+    assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &[("local.py:16", "EFF103 [heuristic]")]);
+}
