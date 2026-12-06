@@ -111,7 +111,8 @@ FAMILIES = {
     ),
     "Data": (
         "Data Pipelines (DATA)",
-        "Quadratic re-allocation of DataFrames and arrays across loop iterations.",
+        "Values of data formats and data libraries: quadratic re-allocation of DataFrames and "
+        "arrays across loop iterations, and JSON values whose kinds Python merges.",
     ),
     "Opt": (
         "Complexity Rewrites (OPT)",

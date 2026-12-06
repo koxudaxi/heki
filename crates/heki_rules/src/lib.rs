@@ -5,7 +5,7 @@
 //!   `MUT201`, `MUT202`, `MUT203`, `MUT204`, `MUT205`, `MUT206`, `MUT207`, `MUT208`)
 //! - Family 2 (`EFF` / `DATA`): Execution Effect (`EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF106`,
 //!   `EFF107`, `EFF109`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF116`, `EFF117`, `EFF118`, `EFF119`,
-//!   `EFF201`, `DATA101`)
+//!   `EFF201`, `DATA101`, `DATA102`, `DATA103`)
 //! - Family 3 (`OPT`): Complexity Rewrite (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
 //!   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`); `OPT112` / `OPT113` are Advisory-lane
 //!   reports without a rewrite.
@@ -92,7 +92,7 @@ pub enum RuleFamily {
     Mut,
     /// Effects: blocking calls and what a function runs.
     Eff,
-    /// Data and its types.
+    /// Values of data formats and data libraries.
     Data,
     /// Slower code that computes the right result.
     Opt,
@@ -843,6 +843,34 @@ pub const CORE_RULES: &[RuleMeta] = &[
         resolved_code: None,
         summary: "Loop-carried quadratic `pandas.concat` / `numpy.vstack` / `numpy.append` accumulation.",
         doc: include_str!("../rule-docs/DATA101.md"),
+    },
+    RuleMeta {
+        code: "DATA102",
+        slug: "merged-json-kinds",
+        family: RuleFamily::Data,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "Opt-in: a JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`.",
+        doc: include_str!("../rule-docs/DATA102.md"),
+    },
+    RuleMeta {
+        code: "DATA103",
+        slug: "json-falsy-as-absent",
+        family: RuleFamily::Data,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "Opt-in: a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `\"\"` reads as absent.",
+        doc: include_str!("../rule-docs/DATA103.md"),
     },
     RuleMeta {
         code: "IMP101",
@@ -1990,6 +2018,7 @@ pub fn check_project(
         eff_rules::eff116(&cx, u, &mut d);
         eff_rules::eff202(&cx, &path_boundaries, u, &mut d);
         data_rules::data101(&cx, u, &mut d);
+        data_rules::data102_103(&cx, u, &mut d);
         opt_rules::opt(&cx, u, &opt_opts, &mut d);
         opt_rules::opt112(&cx, u, &mut d);
         opt_rules::opt113(&cx, u, &mut d);

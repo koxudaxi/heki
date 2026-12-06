@@ -740,6 +740,14 @@ claim.
   common idiom.
 - Set members and dict keys of a class that cannot be hashed: 115,952 annotated sites in 378 packages,
   none harmful. Whether a class can be hashed is a type question, so a type checker decides it.
+- A JSON boolean merged with a number under hashing or equality, with no declaration: a value typed with a
+  union of `bool` and a number gives 11 reports in 24 functions of 12 packages, 1 plausibly harmful (9 %), and
+  the values of a JSON, YAML, or TOML loader 617 functions in 126 packages, none harmful in 26 judged. Every
+  fixed bug of the shape held the value as `Any`, which only a declaration can mark. The declared form is the
+  opt-in [`DATA102`](rules/merged-json-kinds.md).
+- A truthiness test of a loader's value read as absent: 1,924 functions in 199 packages, none of 25 judged
+  harmful; JSON booleans are read as flags on purpose. The declared form is the opt-in
+  [`DATA103`](rules/json-falsy-as-absent.md).
 
 ## How a rule gets into heki
 

@@ -999,6 +999,44 @@ pub const CLASS_ENTER: OpenCause = OpenCause {
     closer: Closer::Annotation,
 };
 
+pub const JSON_VALUE: Premise = Premise {
+    name: "JSON value",
+    states: "the value is a data value: what a call or an attribute a catalog or project row names with `data-value` gives (`json.loads`, a declared `Schema.default`), an item, value, or subscript of one, or (for `DATA102`) a value of a declared union admitting `bool` and a number, followed through copies, sequences built of it, and project calls; a call of a function declared `data-key` ends it",
+    decided_in: &[
+        "heki_kb::EcosystemEntry::data_value",
+        "heki_effect::data_values::local_facts",
+        "heki_effect::data_values::resolve",
+    ],
+};
+
+pub const UNRESOLVED_CALL: OpenCause = OpenCause {
+    id: "unresolved-call",
+    premise: &JSON_VALUE,
+    states: "the value reaching the site is what a call heki cannot resolve returns when handed a data value: it may return something else",
+    closer: Closer::None,
+};
+
+pub const BOTH_KINDS: Premise = Premise {
+    name: "Both kinds",
+    states: "what the value meets can hold the other kind: a set, a dict key, or a `functools` cache keyed by value holds any value, and the other side of `==`, `!=`, or `in` is another value, `0`, `1`, `True`, or `False`, not a constant that never merges with a boolean (`200`, `\"a\"`) or a value declared `str` or `bytes`",
+    decided_in: &[
+        "heki_effect::data_values::LocalFlow::may_merge",
+        "heki_effect::readonly::untyped_cache",
+    ],
+};
+
+pub const NOT_KEPT_APART: Premise = Premise {
+    name: "Not kept apart",
+    states: "no `isinstance(v, bool)` or `type(v)` test of the value runs on every path into the site (one in the same condition counts), and no `data-key` function took it on the way",
+    decided_in: &["heki_effect::data_values::LocalFlow::kind_tested"],
+};
+
+pub const FALSY_SCALAR: Premise = Premise {
+    name: "Falsy scalar",
+    states: "the declaration does not say the value is a container (`enum: list[Any]` tests emptiness on purpose), so `false`, `0`, `0.0`, and `\"\"` are values it can hold, and the test is a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`), not `is None`",
+    decided_in: &["heki_effect::data_values::LocalFlow::declared_container"],
+};
+
 pub const PACKAGE_CODE: Premise = Premise {
     name: "Package code",
     states: "the module of the import is code of a package the project distributes: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
@@ -1241,6 +1279,10 @@ pub const ALL: &[&Premise] = &[
     &PLAIN_GENERATOR,
     &SCOPE_HELD,
     &HOLDS_ACROSS_ITS_YIELD,
+    &JSON_VALUE,
+    &BOTH_KINDS,
+    &NOT_KEPT_APART,
+    &FALSY_SCALAR,
     &PACKAGE_CODE,
     &DEVELOPMENT_CODE,
     &IMPORTED_MODULE,
@@ -1331,6 +1373,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &MADE_ELSEWHERE,
     &SOME_YIELDS,
     &CLASS_ENTER,
+    &UNRESOLVED_CALL,
     &NOT_RUN_ON_LOAD,
     &NOT_INSTALLED_NAMES,
     &MAY_LOAD_DYNAMICALLY,
@@ -1498,6 +1541,8 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
         ],
         "EFF116" => &[&GENERATOR_FUNCTION, &EVERY_IMPLEMENTATION, &NEVER_ITERATED],
         "EFF119" => &[&PLAIN_GENERATOR, &SCOPE_HELD, &HOLDS_ACROSS_ITS_YIELD],
+        "DATA102" => &[&JSON_VALUE, &BOTH_KINDS, &NOT_KEPT_APART],
+        "DATA103" => &[&JSON_VALUE, &FALSY_SCALAR],
         "EFF103" => &[
             &ORIGIN,
             &EVERY_ITERATION,

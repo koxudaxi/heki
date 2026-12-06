@@ -30,7 +30,7 @@ use crate::resolver::Callee;
 use crate::types::{Args, Elem, Ty};
 use crate::{EffectSummary, FuncKey, TypeCtx, Val};
 use heki_ast::Span;
-use heki_ir::walk::{Budget, Closure, Def, FnShape, KeySet, Use};
+use heki_ir::walk::{Budget, Closure, Def, FnShape, KeySet, Use, Visit, reach};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, InstKind, UnaryOpKind,
 };
@@ -49,8 +49,20 @@ pub const HOLDING_BUILTINS: &[&str] = &[
     "builtins.enumerate",
 ];
 
-/// Builtins whose result hashes the items of their first argument.
-const HASHING_BUILTINS: &[&str] = &["builtins.set", "builtins.frozenset", "builtins.dict"];
+/// Builtins and methods that hash their first argument's items (`set(v)`, `dict.fromkeys(v)`).
+const HASHING_BUILTINS: &[&str] = &[
+    "builtins.set",
+    "builtins.frozenset",
+    "builtins.dict",
+    "builtins.dict.fromkeys",
+];
+
+/// Methods that hash their first argument (`s.add(v)`).
+const HASHING_METHODS: &[&str] = &["builtins.set.add"];
+
+/// Methods that put an argument into the list they are called on (`out.append(v)`), with its place
+/// (`out.insert(i, v)` stores `v`, not `i`).
+const LIST_PUTS: &[(&str, usize)] = &[("builtins.list.append", 0), ("builtins.list.insert", 1)];
 
 /// Methods of a data value whose result is a data value again.
 const VALUE_METHODS: &[&str] = &["get", "values", "items", "copy", "pop", "setdefault"];
@@ -76,16 +88,27 @@ pub struct DataValueFacts {
     pub flows: Vec<DataFlow>,
     /// The function may return a data value (propagated through the functions returning it).
     pub returns: bool,
+    /// The function may return a value a row names that is not declared a container
+    /// ([`DataSource::Load`]): the values `DATA103` takes (propagated).
+    pub returns_loaded: bool,
     /// The parameters whose data value the function may return (propagated).
     pub returns_params: u64,
-    /// The parameters whose data value may reach a site in the function or in a project
-    /// function it hands the value to (propagated).
-    pub site_params: u64,
+    /// The parameters whose data value may reach a hashing or equality site, in the function or
+    /// in a project function it hands the value to, that no own source of the function reaches
+    /// (propagated: such a site is reported where the caller hands the value on).
+    pub hash_params: u64,
+    /// The same for truthiness sites no row's value of the function reaches (propagated).
+    pub truth_params: u64,
 }
 
 impl DataValueFacts {
     fn is_empty(&self) -> bool {
-        self.flows.is_empty() && !self.returns && self.returns_params == 0 && self.site_params == 0
+        self.flows.is_empty()
+            && !self.returns
+            && !self.returns_loaded
+            && self.returns_params == 0
+            && self.hash_params == 0
+            && self.truth_params == 0
     }
 }
 
@@ -118,8 +141,28 @@ pub enum DataSource {
 
 impl DataSource {
     /// Whether the source gives a data value whatever the callers and callees do.
-    fn is_own(&self) -> bool {
+    pub fn is_own(&self) -> bool {
         matches!(self, Self::Load { .. } | Self::Typed { .. })
+    }
+
+    /// The functions whose result the source is.
+    pub fn callees(&self) -> &[FuncKey] {
+        match self {
+            Self::Result { callees, .. } => callees,
+            _ => &[],
+        }
+    }
+
+    /// Whether the source is a value a row names that is not declared a container: the values
+    /// whose truthiness `DATA103` judges.
+    pub fn is_loaded(&self) -> bool {
+        matches!(
+            self,
+            Self::Load {
+                container: false,
+                ..
+            }
+        )
     }
 }
 
@@ -130,11 +173,14 @@ pub enum DataEnd {
     Return,
     /// A hashing, equality, or truthiness site.
     Site(DataSite),
-    /// It is argument `param` of `callee` at the project call at `site`.
+    /// It is argument `param` of `callee` at the project call at `site`, as a value of the
+    /// flow ([`DataSite::holder`], [`DataSite::opened`]).
     Arg {
         site: Span,
         callee: FuncKey,
         param: u8,
+        holder: bool,
+        opened: bool,
     },
 }
 
@@ -145,6 +191,9 @@ pub struct DataSite {
     pub kind: SiteKind,
     /// The value reaching it is a sequence the function built of data values, not one itself.
     pub holder: bool,
+    /// The value came out of a call heki cannot resolve, handed a data value: the call may
+    /// return something else (the `unresolved-call` cause).
+    pub opened: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -185,11 +234,32 @@ pub(crate) struct LocalInput<'f, 'c> {
 }
 
 /// How a value of the flow holds data values: it is one, or it is a sequence the function
-/// built of them.
+/// built of them (`holder`); and whether it came out of a call heki cannot resolve (`opened`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Kind {
-    Value,
-    Holder,
+struct Kind {
+    holder: bool,
+    opened: bool,
+}
+
+impl Kind {
+    const VALUE: Kind = Kind {
+        holder: false,
+        opened: false,
+    };
+
+    fn value(self) -> Kind {
+        Kind {
+            holder: false,
+            ..self
+        }
+    }
+
+    fn holding(self) -> Kind {
+        Kind {
+            holder: true,
+            ..self
+        }
+    }
 }
 
 /// A value of the flow with how it holds data values.
@@ -217,14 +287,26 @@ pub(crate) fn local_facts(
         ..flow
     };
     let mut sources = flow.sources();
-    for c in calls {
+    // A `functools` cache that does not key by type hashes every argument of a call.
+    let cache_site = crate::readonly::untyped_cache(&flow.input.f.decorators, flow.input.cx.module)
+        .then_some(DataSite {
+            span: flow.input.f.span,
+            kind: SiteKind::Hashed,
+            holder: false,
+            opened: false,
+        });
+    // A function keeping the kinds apart returns no data value, whatever its body holds.
+    for c in calls
+        .iter()
+        .filter(|c| !flow.called_rows(c.at).iter().any(|(_, e)| e.data_key))
+    {
         sources.push((
             DataSource::Result {
                 span: c.span,
                 callees: c.candidates.iter().map(|(k, _)| k.clone()).collect(),
             },
             c.dst,
-            Kind::Value,
+            Kind::VALUE,
         ));
     }
     let mut ends_of: Vec<DataEnd> = Vec::new();
@@ -245,10 +327,16 @@ pub(crate) fn local_facts(
         );
         // Past the budget nothing is decided: the function keeps no facts (below).
         let reached = reached.open_means(std::rc::Rc::default());
-        if reached.is_empty() {
+        let mut ends: Vec<DataEnd> = reached.iter().map(|i| ends_of[*i].clone()).collect();
+        if let Some(site) = &cache_site
+            && !kind.holder
+            && flow.input.f.params.iter().any(|p| p.var == v)
+        {
+            ends.push(DataEnd::Site(site.clone()));
+        }
+        if ends.is_empty() {
             continue;
         }
-        let mut ends: Vec<DataEnd> = reached.iter().map(|i| ends_of[*i].clone()).collect();
         ends.sort();
         flows.push(DataFlow { source, ends });
     }
@@ -375,9 +463,12 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         let f = self.input.f;
         let mut out = Vec::new();
         for (i, p) in f.params.iter().enumerate().take(64) {
-            out.push((DataSource::Param(i as u8), p.var, Kind::Value));
+            out.push((DataSource::Param(i as u8), p.var, Kind::VALUE));
             if let Some(holder) = self.mixed_union(p.var) {
-                let kind = if holder { Kind::Holder } else { Kind::Value };
+                let kind = Kind {
+                    holder,
+                    opened: false,
+                };
                 out.push((
                     DataSource::Typed {
                         span: f.span,
@@ -403,7 +494,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                                     container: false,
                                 },
                                 *dst,
-                                Kind::Value,
+                                Kind::VALUE,
                             ));
                         }
                     }
@@ -421,10 +512,13 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                                     container,
                                 },
                                 *dst,
-                                Kind::Value,
+                                Kind::VALUE,
                             ));
                         } else if let Some(holder) = self.mixed_union(*dst) {
-                            let kind = if holder { Kind::Holder } else { Kind::Value };
+                            let kind = Kind {
+                                holder,
+                                opened: false,
+                            };
                             out.push((
                                 DataSource::Typed {
                                     span: inst.span,
@@ -506,14 +600,15 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         v: VarId,
         at: (BlockId, usize),
         span: Span,
-        kind: SiteKind,
-        holder: Kind,
+        site: SiteKind,
+        kind: Kind,
     ) -> Option<Step> {
-        (!self.kind_tested(v, at)).then(|| {
+        (!self.kind_tested(v, at)).then_some({
             Step::End(DataEnd::Site(DataSite {
                 span,
-                kind,
-                holder: holder == Kind::Holder,
+                kind: site,
+                holder: kind.holder,
+                opened: kind.opened,
             }))
         })
     }
@@ -526,7 +621,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             // its truthiness.
             Terminator::Branch { cond, .. }
                 if cond == v
-                    && kind == Kind::Value
+                    && !kind.holder
+                    && !kind.opened
                     && !(self.defining(cond)).is_some_and(|at| {
                         matches!(self.inst_kind(at), InstKind::IterNext { .. })
                     }) =>
@@ -545,9 +641,11 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         match &inst.kind {
             InstKind::Copy { dst, .. } => out.push(Step::To(*dst, kind)),
             InstKind::SubscriptLoad { dst, obj, .. } if *obj == v => {
-                out.push(Step::To(*dst, Kind::Value));
+                out.push(Step::To(*dst, kind.value()));
             }
-            InstKind::SubscriptLoad { index, .. } if *index == v => {
+            InstKind::SubscriptLoad { index, .. } | InstKind::SubscriptStore { index, .. }
+                if *index == v =>
+            {
                 out.extend(self.site(v, at, span, SiteKind::Hashed, kind));
             }
             InstKind::MakeIter { dst, iterable, .. } if *iterable == v => {
@@ -555,7 +653,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     if let Use::Inst(b, i) = *r
                         && let InstKind::IterNext { dst, .. } = self.inst_kind((b, i as usize))
                     {
-                        out.push(Step::To(*dst, Kind::Value));
+                        out.push(Step::To(*dst, kind.value()));
                     }
                 }
             }
@@ -563,7 +661,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 dst,
                 kind: BuiltinKind::List | BuiltinKind::Tuple,
                 ..
-            } => out.push(Step::To(*dst, Kind::Holder)),
+            } => out.push(Step::To(*dst, kind.holding())),
             InstKind::AllocBuiltin {
                 kind: BuiltinKind::Set,
                 ..
@@ -582,7 +680,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     DictEntry::KeyValue { value, .. } => Some(*value),
                     DictEntry::Unpack { .. } => None,
                 }) {
-                    out.push(Step::To(*dst, Kind::Holder));
+                    out.push(Step::To(*dst, kind.holding()));
                 }
             }
             InstKind::Compare { op, lhs, rhs, .. } => {
@@ -600,7 +698,9 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             InstKind::UnaryOp {
                 op: UnaryOpKind::Not,
                 ..
-            } if kind == Kind::Value => out.extend(self.site(v, at, span, SiteKind::Truth, kind)),
+            } if !kind.holder && !kind.opened => {
+                out.extend(self.site(v, at, span, SiteKind::Truth, kind));
+            }
             InstKind::MethodCall {
                 dst, recv, method, ..
             } if *recv == v => {
@@ -610,12 +710,14 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             }
             InstKind::Call {
                 dst, args, kwargs, ..
-            }
-            | InstKind::MethodCall {
-                dst, args, kwargs, ..
-            } => {
-                self.call_use(at, *dst, args, kwargs, v, kind, span, out);
-            }
+            } => self.call_use(at, *dst, None, args, kwargs, v, kind, span, out),
+            InstKind::MethodCall {
+                dst,
+                recv,
+                args,
+                kwargs,
+                ..
+            } => self.call_use(at, *dst, Some(*recv), args, kwargs, v, kind, span, out),
             _ => {}
         }
     }
@@ -626,6 +728,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         &self,
         at: (BlockId, usize),
         dst: VarId,
+        recv: Option<VarId>,
         args: &[VarId],
         kwargs: &[(Option<String>, VarId)],
         v: VarId,
@@ -638,22 +741,38 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             return;
         }
         let first = args.first() == Some(&v);
-        match self.external(at) {
-            Some("builtins.bool") if first && kind == Kind::Value => {
-                out.extend(self.site(v, at, span, SiteKind::Truth, kind));
-            }
-            Some(s) if first && HASHING_BUILTINS.contains(&s) => {
-                out.extend(self.site(v, at, span, SiteKind::Hashed, kind));
-            }
-            Some(s) if HOLDING_BUILTINS.contains(&s) && args.contains(&v) => {
-                out.push(Step::To(dst, Kind::Holder));
+        let passed = args.contains(&v) || kwargs.iter().any(|(_, a)| *a == v);
+        match self.input.callees.get(&at) {
+            Some(Callee::External(s)) => match s.as_str() {
+                "builtins.bool" if first && !kind.holder && !kind.opened => {
+                    out.extend(self.site(v, at, span, SiteKind::Truth, kind));
+                }
+                s if first && (HASHING_BUILTINS.contains(&s) || HASHING_METHODS.contains(&s)) => {
+                    out.extend(self.site(v, at, span, SiteKind::Hashed, kind));
+                }
+                s if HOLDING_BUILTINS.contains(&s) && args.contains(&v) => {
+                    out.push(Step::To(dst, kind.holding()));
+                }
+                s if (LIST_PUTS.iter()).any(|&(put, i)| put == s && args.get(i) == Some(&v)) => {
+                    out.extend(recv.map(|r| Step::To(r, kind.holding())));
+                }
+                _ => {}
+            },
+            // What a call heki cannot resolve returns may hold the value it was handed.
+            None | Some(Callee::Unresolved | Callee::TooMany(None)) if passed => {
+                out.push(Step::To(
+                    dst,
+                    Kind {
+                        opened: true,
+                        ..kind.value()
+                    },
+                ));
             }
             _ => {}
         }
         let Some(call) = self.calls.get(&at) else {
             return;
         };
-        let passed = args.contains(&v) || kwargs.iter().any(|(_, a)| *a == v);
         if !passed {
             return;
         }
@@ -664,6 +783,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         site: call.span,
                         callee: callee.clone(),
                         param: *param,
+                        holder: kind.holder,
+                        opened: kind.opened,
                     }));
                 }
             }
@@ -672,8 +793,13 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
 
     /// `Some(true)` when `v` is a constant (or a display of constants) that merges with a
     /// boolean (`True`, `False`, `0`, `1`, `0.0`, `1.0`), `None` when it is a constant that never
-    /// does (`200`, `"a"`, `None`), `Some(false)` when it is no constant.
+    /// does (`200`, `"a"`, `None`) or a value declared `str` or `bytes`, `Some(false)` otherwise.
     fn may_merge(&self, v: VarId) -> Option<bool> {
+        if let Some(Ty::Inst(obj)) = self.input.inferred.ty(v)
+            && matches!(obj.class.as_str(), "builtins.str" | "builtins.bytes")
+        {
+            return None;
+        }
         let Some(at) = self.defining(v) else {
             return Some(false);
         };
@@ -707,6 +833,28 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
 
 // ----------------------------------------------------------------------------- propagation
 
+/// Which sources a resolution takes as data values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Live {
+    /// Every own source and the results of calls returning one (`DATA102`).
+    Own,
+    /// The values rows name that are not declared containers, and the results of calls returning
+    /// one (`DATA103`).
+    Loaded,
+    /// What the caller passes for one parameter.
+    Param(u8),
+}
+
+impl Live {
+    fn admits(self, source: &DataSource) -> bool {
+        match self {
+            Self::Own => source.is_own(),
+            Self::Loaded => source.is_loaded(),
+            Self::Param(i) => *source == DataSource::Param(i),
+        }
+    }
+}
+
 /// What a function's flows reach once the sources `live` admits hold data values, with the
 /// results of project calls that return one (a callee returning a data value, or one of the
 /// parameters a live flow is passed to).
@@ -715,8 +863,23 @@ pub struct Resolved<'a> {
     pub returns: bool,
     /// The sites reached, each with the flow's source.
     pub sites: Vec<(&'a DataSource, &'a DataSite)>,
-    /// A live flow reaches a parameter of a callee that reaches a site.
-    pub reaches_callee_site: bool,
+    /// The project calls handing a live value to a parameter that reaches a site in the callee
+    /// or further down.
+    pub args: Vec<ArgReach<'a>>,
+}
+
+/// A project call handing a data value to a parameter that reaches a site.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ArgReach<'a> {
+    pub source: &'a DataSource,
+    pub site: Span,
+    pub callee: &'a FuncKey,
+    /// The parameter reaches a hashing or equality site ([`DataValueFacts::hash_params`]).
+    pub hashed: bool,
+    /// The parameter reaches a truthiness site and the call hands it a data value, not a
+    /// sequence built of them ([`DataValueFacts::truth_params`]).
+    pub truth: bool,
+    pub opened: bool,
 }
 
 /// Resolve `facts` of a function against its callees' facts (`summary_of`), with the sources
@@ -724,44 +887,54 @@ pub struct Resolved<'a> {
 pub fn resolve<'a, 'i>(
     summary_of: &'i dyn Fn(&FuncKey) -> Option<&'i EffectSummary>,
     facts: &'a DataValueFacts,
-    live: &dyn Fn(&DataSource) -> bool,
+    live: Live,
 ) -> Resolved<'a> {
     let callee = |k: &FuncKey| summary_of(k).and_then(|s| s.data_values.as_deref());
-    let mut on: Vec<bool> = facts.flows.iter().map(|f| live(&f.source)).collect();
-    // The results of calls whose result holds a data value grow monotonically: at most one
-    // round per flow.
-    for _ in 0..=facts.flows.len() {
-        let returning: FxHashSet<Span> = (facts.flows.iter().zip(&on))
-            .filter(|(_, on)| **on)
-            .flat_map(|(f, _)| &f.ends)
-            .filter_map(|end| match end {
-                DataEnd::Arg {
-                    site,
-                    callee: k,
-                    param,
-                } if callee(k).is_some_and(|c| c.returns_params & (1u64 << param) != 0) => {
-                    Some(*site)
-                }
-                _ => None,
-            })
-            .collect();
-        let mut changed = false;
-        for (flow, on) in facts.flows.iter().zip(on.iter_mut()) {
-            if *on {
-                continue;
-            }
-            if let DataSource::Result { span, callees } = &flow.source
-                && (returning.contains(span)
-                    || callees.iter().any(|k| callee(k).is_some_and(|c| c.returns)))
-            {
-                *on = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
+    // What a callee returns of its own does not depend on what the caller passes for a
+    // parameter: a parameter's resolution starts from the parameter alone.
+    let returns_one = |c: &DataValueFacts| match live {
+        Live::Loaded => c.returns_loaded,
+        Live::Own => c.returns,
+        Live::Param(_) => false,
+    };
+    let mut results: FxHashMap<Span, Vec<usize>> = FxHashMap::default();
+    for (j, f) in facts.flows.iter().enumerate() {
+        if let DataSource::Result { span, .. } = &f.source {
+            results.entry(*span).or_default().push(j);
         }
     }
+    // A flow is live when `live` admits its source, or when its source is the result of a call
+    // returning a data value: a callee that returns one of its own, or a live flow handed to a
+    // parameter the callee returns. The second is reached from the live flows over the calls.
+    let returned_at = |i: usize, out: &mut Vec<usize>| {
+        for end in &facts.flows[i].ends {
+            if let DataEnd::Arg {
+                site,
+                callee: k,
+                param,
+                ..
+            } = end
+                && callee(k).is_some_and(|c| c.returns_params & (1u64 << param) != 0)
+            {
+                out.extend(results.get(site).into_iter().flatten());
+            }
+        }
+    };
+    let starts = (facts.flows.iter().enumerate()).filter_map(|(i, f)| {
+        let returning = (f.source.callees().iter()).any(|k| callee(k).is_some_and(returns_one));
+        (live.admits(&f.source) || returning).then_some(i)
+    });
+    let mut on = vec![false; facts.flows.len()];
+    // Each flow is visited once: the walk ends within the budget of one step per flow and end.
+    let budget = Budget::of_graph(
+        "data value results",
+        facts.flows.iter().map(|f| 1 + f.ends.len()).sum(),
+    );
+    // Past the budget the flows not yet visited stay off: fewer sites, never a wrong one.
+    let _ = reach(&budget, starts, returned_at, |i| {
+        on[i] = true;
+        Visit::<()>::Expand
+    });
     let mut out = Resolved::default();
     for (flow, _) in facts.flows.iter().zip(&on).filter(|(_, on)| **on) {
         for end in &flow.ends {
@@ -769,10 +942,28 @@ pub fn resolve<'a, 'i>(
                 DataEnd::Return => out.returns = true,
                 DataEnd::Site(site) => out.sites.push((&flow.source, site)),
                 DataEnd::Arg {
-                    callee: k, param, ..
+                    site,
+                    callee: k,
+                    param,
+                    holder,
+                    opened,
                 } => {
-                    if callee(k).is_some_and(|c| c.site_params & (1u64 << param) != 0) {
-                        out.reaches_callee_site = true;
+                    let bit = 1u64 << param;
+                    let (hashed, truth) = callee(k).map_or((false, false), |c| {
+                        (
+                            c.hash_params & bit != 0,
+                            c.truth_params & bit != 0 && !holder,
+                        )
+                    });
+                    if hashed || truth {
+                        out.args.push(ArgReach {
+                            source: &flow.source,
+                            site: *site,
+                            callee: k,
+                            hashed,
+                            truth,
+                            opened: *opened,
+                        });
                     }
                 }
             }
@@ -790,24 +981,57 @@ pub(crate) fn propagate<'i>(
     let Some(facts) = s.data_values.as_deref() else {
         return;
     };
-    let returns = resolve(summary_of, facts, &|source| source.is_own()).returns;
+    let own = resolve(summary_of, facts, Live::Own);
+    let loaded = resolve(summary_of, facts, Live::Loaded);
+    // The sites the function's own values reach are reported here; a parameter reaching one of
+    // them adds nothing for its callers.
+    let reported: FxHashSet<&DataSite> = (own.sites.iter())
+        .filter(|(_, site)| site.kind != SiteKind::Truth)
+        .chain(
+            loaded
+                .sites
+                .iter()
+                .filter(|(_, site)| site.kind == SiteKind::Truth),
+        )
+        .map(|(_, site)| *site)
+        .collect();
     let params = facts.flows.iter().filter_map(|f| match f.source {
         DataSource::Param(i) => Some(i),
         _ => None,
     });
-    let mut returns_params = 0u64;
-    let mut site_params = 0u64;
+    let (mut returns_params, mut hash_params, mut truth_params) = (0u64, 0u64, 0u64);
     for i in params {
-        let r = resolve(summary_of, facts, &|source| *source == DataSource::Param(i));
+        let r = resolve(summary_of, facts, Live::Param(i));
+        let bit = 1u64 << i;
         if r.returns {
-            returns_params |= 1u64 << i;
+            returns_params |= bit;
         }
-        if !r.sites.is_empty() || r.reaches_callee_site {
-            site_params |= 1u64 << i;
+        // Only exact paths are handed up: a value out of a call heki cannot resolve stays a
+        // local report.
+        let fresh = (r.sites.iter())
+            .filter(|(_, site)| !site.opened && !reported.contains(*site))
+            .map(|(_, site)| site.kind);
+        for kind in fresh {
+            if kind == SiteKind::Truth {
+                truth_params |= bit;
+            } else {
+                hash_params |= bit;
+            }
+        }
+        for a in r.args.iter().filter(|a| !a.opened) {
+            if a.hashed {
+                hash_params |= bit;
+            }
+            if a.truth {
+                truth_params |= bit;
+            }
         }
     }
+    let (returns, returns_loaded) = (own.returns, loaded.returns);
     let facts = s.data_values.as_deref_mut().expect("checked above");
     facts.returns = returns;
+    facts.returns_loaded = returns_loaded;
     facts.returns_params = returns_params;
-    facts.site_params = site_params;
+    facts.hash_params = hash_params;
+    facts.truth_params = truth_params;
 }

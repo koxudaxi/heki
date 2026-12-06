@@ -1,4 +1,7 @@
-//! Family 2 data rule: `DATA101`.
+//! Family 2 data rules: `DATA101`, and the opt-in `DATA102` and `DATA103` on JSON values
+//! ([`json_values`]).
+
+mod json_values;
 
 use crate::eff_rules::{DataOrigins, ItemOrigins, shortest};
 use crate::mut_rules::{CallInst, site_call};
@@ -16,6 +19,12 @@ use heki_ir::{
 use heki_kb::ExecEffectKind;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::ControlFlow;
+
+/// `DATA102` and `DATA103` (opt-in): a JSON value merged with a number under hashing or
+/// equality, and one whose falsy values read as absent.
+pub(crate) fn data102_103(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+    json_values::run(cx, unit, out);
+}
 
 /// `DATA101`: a loop-carried variable rebuilt *from itself* through a `QuadraticRealloc` API
 /// (`df = pd.concat([df, part])`): one of its accumulating updates (`LoopCarriedInfo::updates`,

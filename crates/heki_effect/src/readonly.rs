@@ -1225,6 +1225,27 @@ pub(crate) fn unbounded_cache(decorators: &[String], module: &ModuleDecls) -> bo
     unbounded
 }
 
+/// Whether a function of `module` has a `functools` cache that keys its entries by value only:
+/// `@cache`, or `@lru_cache` without `typed=True` (`f(1)` then returns what `f(True)` cached). A
+/// `typed` argument that is no literal `False` may key by type, and so does an unpacked one.
+pub(crate) fn untyped_cache(decorators: &[String], module: &ModuleDecls) -> bool {
+    let Some((_, args)) = functools_cache(decorators, module) else {
+        return false;
+    };
+    // `maxsize=0` keeps nothing.
+    cache_decorator(decorators, module).is_some()
+        && cache_arguments(args).all(|(i, part)| {
+            let typed = part
+                .strip_prefix("typed")
+                .and_then(|rest| rest.trim_start().strip_prefix('='))
+                .map(str::trim);
+            match typed {
+                Some(value) => value == "False",
+                None => !part.starts_with('*') && (i != 1 || part == "False"),
+            }
+        })
+}
+
 /// The one `functools` cache among the decorators of a function of `module`, with the text of
 /// its arguments, when every other decorator keeps the cache's results.
 fn functools_cache<'d>(

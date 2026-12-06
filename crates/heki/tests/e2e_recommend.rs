@@ -178,8 +178,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        \
          no: slower code, not a bug\n\
          \x20 see the 3 report(s): heki check --extend-select EFF101,OPT101,OPT110\n\
-         \x20 No reports here: 31 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
-         experimental and exact: MUT101, MUT111; heki recommend --all names the 23 heuristic \
+         \x20 No reports here: 33 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
+         experimental and exact: MUT101, MUT111; heki recommend --all names the 25 heuristic \
          one(s)\n\
          \n\
          Contract candidates\n\
@@ -769,8 +769,8 @@ fn rules_worth_enabling_follow_the_policy() {
         \x20 Optional (experimental, never in the block)\n\
         \x20 EFF110        1      -  bug          not measured                      -          no: experimental\n\
         \x20 see the 7 report(s): heki check --extend-select EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110\n\
-        \x20 No reports here: 27 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
-        experimental and exact: MUT101, MUT111; heki recommend --all names the 19 heuristic one(s)"
+        \x20 No reports here: 29 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
+        experimental and exact: MUT101, MUT111; heki recommend --all names the 21 heuristic one(s)"
     );
     assert!(
         out.contains(
@@ -793,7 +793,7 @@ fn rules_worth_enabling_follow_the_policy() {
     let listed = quiet_lines(&["--all"]);
     assert!(
         listed[0].ends_with(
-            "; experimental and exact: MUT101, MUT111; heuristic: EFF106, EFF112, EFF114, \
+            "; experimental and exact: MUT101, MUT111; heuristic: DATA102, DATA103, EFF106, EFF112, EFF114, \
              EFF115, EFF117, EFF118, EFF119, IMP101, IMP102, IMP104, IMP301, IMP302, MUT108, \
              MUT112, MUT113, MUT115, MUT118, MUT120, OPT112"
         ),

@@ -3260,21 +3260,22 @@ def members(text):
     let facts = |q: &str, m: &str| summary(&index, m, q).data_values.as_deref().unwrap();
     assert!(facts("load", "pkg.kinds").returns);
     assert_eq!(facts("ident", "pkg.kinds").returns_params, 1);
-    assert_eq!(facts("hashes", "pkg.kinds").site_params, 1);
+    assert_eq!(facts("hashes", "pkg.kinds").hash_params, 1);
     assert!(!facts("ident", "pkg.kinds").returns);
-    let resolved = data_values::resolve(&|k| index.summary(k), facts("members", "pkg.use"), &|s| {
-        matches!(s, data_values::DataSource::Load { .. })
-    });
-    assert_eq!(resolved.sites.len(), 2, "{resolved:#?}");
-    assert!(resolved.reaches_callee_site);
-    // Without the callee rows nothing is reached.
-    let none = data_values::resolve(&|_| None, facts("members", "pkg.use"), &|s| {
-        matches!(s, data_values::DataSource::Load { .. })
-    });
-    assert!(
-        none.sites.is_empty() && !none.reaches_callee_site,
-        "{none:#?}"
+    let resolved = data_values::resolve(
+        &|k| index.summary(k),
+        facts("members", "pkg.use"),
+        data_values::Live::Loaded,
     );
+    assert_eq!(resolved.sites.len(), 2, "{resolved:#?}");
+    assert!(resolved.args.iter().any(|a| a.hashed));
+    // Without the callee rows nothing is reached.
+    let none = data_values::resolve(
+        &|_| None,
+        facts("members", "pkg.use"),
+        data_values::Live::Loaded,
+    );
+    assert!(none.sites.is_empty() && none.args.is_empty(), "{none:#?}");
 }
 
 /// A kind test in the same block removes only the sites after it; a float constant merges with a boolean only
