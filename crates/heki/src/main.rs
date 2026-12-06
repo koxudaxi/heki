@@ -37,7 +37,7 @@ use heki_rules::experimental::{
     EXPERIMENTAL_FEATURES, EXPERIMENTAL_POLICY, ExperimentalFeature, experimental_rule,
 };
 use heki_rules::precision::{self, Certification, Measurement};
-use heki_rules::project::{FileError, Project, ProjectOptions};
+use heki_rules::project::{Facts, FileError, Indexed, Project, ProjectOptions};
 use heki_rules::{Activation, CORE_RULES, RuleMeta, Stage, find_rule};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -1146,8 +1146,50 @@ fn run_assumptions(args: AssumptionsArgs) -> Result<ExitCode> {
         target_version: args.target_version.as_deref(),
         ..ProjectOptions::default()
     })?;
+    let selection = check::selection(&heki_rules::Selectors::default(), &project)?;
+    let indexed = Indexed::build(project, selection, None, Facts::Check)?;
+    let project = &indexed.project;
     let mut total_fns = 0usize;
     let mut all_records = Vec::new();
+    let mut hook_records = Vec::new();
+    for place in check::hook_places(&indexed) {
+        let n = &place.note;
+        let quoted = |names: &[String]| {
+            let names: Vec<String> = names.iter().map(|c| format!("`{c}`")).collect();
+            names.join(", ")
+        };
+        let tests = ", for the code of test modules";
+        let kind = match (n.classes.is_empty(), n.test_classes.is_empty()) {
+            (true, true) => format!(
+                "`{}` bound through a value that may be any class object{}: MUT101 and MUT111 keep the reports on the writes of every class heuristic",
+                n.name,
+                if n.in_tests { tests } else { "" }
+            ),
+            (false, true) => format!(
+                "`{}` bound on {} after its body: MUT101 and MUT111 report no write on instances of these classes and their subclasses",
+                n.name,
+                quoted(&n.classes)
+            ),
+            (true, false) => format!(
+                "`{}` bound on {} after its body{tests}: MUT101 and MUT111 report no write on instances of these classes and their subclasses",
+                n.name,
+                quoted(&n.test_classes)
+            ),
+            (false, false) => format!(
+                "`{}` bound on {} after its body, and on {}{tests}: MUT101 and MUT111 report no write on instances of these classes and their subclasses",
+                n.name,
+                quoted(&n.classes),
+                quoted(&n.test_classes)
+            ),
+        };
+        hook_records.push(AssumptionRecord {
+            path: place.path,
+            line: place.line,
+            column: place.column,
+            qualname: place.qualname,
+            kind,
+        });
+    }
     for file in &project.files {
         let lines = LineIndex::from_source(&file.source);
         total_fns += file.ir.functions.len();
@@ -1167,19 +1209,23 @@ fn run_assumptions(args: AssumptionsArgs) -> Result<ExitCode> {
     });
 
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&all_records)?);
+        let records: Vec<_> = all_records.iter().chain(&hook_records).collect();
+        println!("{}", serde_json::to_string_pretty(&records)?);
     } else {
-        for r in &all_records {
+        let labeled = (all_records.iter().map(|r| ("A1 hazard", r)))
+            .chain(hook_records.iter().map(|r| ("attribute hook", r)));
+        for (what, r) in labeled {
             println!(
-                "{}:{}:{} [{}] A1 hazard: {}",
+                "{}:{}:{} [{}] {what}: {}",
                 r.path, r.line, r.column, r.qualname, r.kind
             );
         }
         eprintln!(
-            "Checked {} file(s) ({} IR function(s)): {} A1 hazard(s), {} parse/read error(s).",
+            "Checked {} file(s) ({} IR function(s)): {} A1 hazard(s), {} attribute hook(s), {} parse/read error(s).",
             project.files.len() + project.errors.len(),
             total_fns,
             all_records.len(),
+            hook_records.len(),
             project.errors.len()
         );
     }

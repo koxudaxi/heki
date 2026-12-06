@@ -2587,7 +2587,7 @@ pub(crate) fn exemption_without_reason(
 /// The qualified name of the innermost function of a module at a line, from one range per
 /// function built once per file. Of the functions whose lines hold a line, the one with the
 /// shortest span wins; the first listed wins a tie.
-struct FunctionLines<'f> {
+pub struct FunctionLines<'f> {
     ranges: Vec<FunctionRange<'f>>,
 }
 
@@ -2599,7 +2599,7 @@ struct FunctionRange<'f> {
 }
 
 impl<'f> FunctionLines<'f> {
-    fn of(ir: &'f ModuleIr, lines: &LineIndex) -> Self {
+    pub fn of(ir: &'f ModuleIr, lines: &LineIndex) -> Self {
         let ranges = ir
             .functions
             .iter()
@@ -2613,7 +2613,7 @@ impl<'f> FunctionLines<'f> {
         Self { ranges }
     }
 
-    fn innermost(&self, line: u32) -> &'f str {
+    pub fn innermost(&self, line: u32) -> &'f str {
         // `min_by_key` keeps the first of equal keys.
         self.ranges
             .iter()

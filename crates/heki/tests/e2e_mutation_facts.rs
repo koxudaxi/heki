@@ -2016,3 +2016,347 @@ def rebinds_and_changes(x):
         "{stdout}"
     );
 }
+
+#[test]
+fn a_hook_stored_through_a_parameter_binds_on_what_each_callee_and_each_caller_hands_it() {
+    let p = project("attr_hook_handovers", "");
+    p.write(
+        "models.py",
+        r#"from functools import cached_property
+
+
+class Picked:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+
+class Tested:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+"#,
+    );
+    p.write(
+        "hooks.py",
+        r#"import os
+
+from models import Picked
+
+
+def hook(target):
+    target.__setattr__ = object.__setattr__
+
+
+def other_hook(target):
+    target.__delattr__ = object.__delattr__
+
+
+if os.environ.get("HOOK"):
+    binder = hook
+else:
+    binder = other_hook
+binder(Picked)
+"#,
+    );
+    p.write(
+        "tests/test_models.py",
+        r#"from hooks import hook
+from models import Tested
+
+
+def test_hook() -> None:
+    hook(Tested)
+"#,
+    );
+    // A call through a name bound to one of two functions hands `Picked` to each of them, so
+    // both hooks bind on it and its write is dropped. A test module handing `Tested` over binds
+    // the hook for the writes of test modules only: the write of `Tested` in production code
+    // stays reported.
+    assert_eq!(
+        reports(&p, "MUT101"),
+        vec![at("models.py", 25, "Tested.load")]
+    );
+    let (_, _, stderr) = p.check(&["--select", "MUT101,MUT111"]);
+    let note = "note: MUT101 and MUT111 report no write of the attributes of `models.Picked`: `__delattr__` is bound on `models.Picked` after its body at hooks.py:11:5\n";
+    assert!(stderr.contains(note), "{note}\n{stderr}");
+}
+
+#[test]
+fn a_hook_stored_through_a_parameter_is_noted_for_the_writers_that_see_each_handover() {
+    let p = project("attr_hook_handover_views", "");
+    p.write(
+        "models.py",
+        r#"from functools import cached_property
+
+
+class Both:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+
+class Prod:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+
+class Tested:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+
+class Sub(Prod):
+    @cached_property
+    def size(self) -> int:
+        return len(self.raw)
+"#,
+    );
+    p.write(
+        "hooks.py",
+        r#"from models import Both, Prod
+
+
+def hook(target):
+    target.__setattr__ = object.__setattr__
+
+
+hook(Prod)
+hook(Both)
+"#,
+    );
+    p.write(
+        "tests/test_models.py",
+        r#"from hooks import hook
+from models import Both, Sub, Tested
+
+
+def test_hook() -> None:
+    hook(Tested)
+    hook(Both)
+    hook(Sub)
+"#,
+    );
+    // Production code hands over `Prod` and `Both`, so every write of theirs sees the hook and
+    // is dropped. Only a test module hands over `Tested`: its write in production code stays
+    // reported, and the note says the hook drops its writes for test modules only. `Sub`, also
+    // handed over only by a test module, inherits the hook every module sees from `Prod`, so
+    // only the first note names its writes.
+    assert_eq!(
+        reports(&p, "MUT101"),
+        vec![at("models.py", 37, "Tested.load")]
+    );
+    let (_, _, stderr) = p.check(&["--select", "MUT101,MUT111"]);
+    for note in [
+        "note: MUT101 and MUT111 report no write of the attributes of `models.Both`, `models.Prod`, `models.Sub`: `__setattr__` is bound on `models.Both`, `models.Prod` after its body at hooks.py:5:5\n",
+        "note: MUT101 and MUT111 report no write of the attributes of `models.Tested`: `__setattr__` is bound on `models.Sub`, `models.Tested` after its body at hooks.py:5:5 (handed over in a test module: for the writes of test modules)\n",
+    ] {
+        assert!(stderr.contains(note), "{note}\n{stderr}");
+    }
+    assert_eq!(stderr.matches("note: MUT101").count(), 2, "{stderr}");
+    let (code, stdout, stderr) = p.heki(&["assumptions", "."]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let line = "hooks.py:5:5 [hook] attribute hook: `__setattr__` bound on `models.Both`, `models.Prod` after its body, and on `models.Sub`, `models.Tested`, for the code of test modules: MUT101 and MUT111 report no write on instances of these classes and their subclasses";
+    assert!(stdout.contains(line), "{line}\n{stdout}");
+    assert!(stderr.contains("1 attribute hook(s)"), "{stderr}");
+}
+
+#[test]
+fn an_attribute_hook_bound_after_a_class_body_drops_the_writes_of_that_class_only() {
+    let p = project("attr_hooks", "");
+    p.write(
+        "parser.py",
+        r#"from functools import cached_property
+
+
+class Parser:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+    def reset(self) -> None:
+        self.raw = {}
+
+
+class Hooked:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+
+Hooked.__setattr__ = object.__setattr__
+"#,
+    );
+    p.write(
+        "hooks.py",
+        r#"class Unrelated:
+    pass
+
+
+def install(cls: type) -> None:
+    cls.__setattr__ = object.__setattr__
+
+
+def install_unrelated() -> None:
+    Unrelated.__setattr__ = object.__setattr__
+"#,
+    );
+    p.write(
+        "tests/test_hooks.py",
+        r#"from parser import Parser
+
+
+def test_install() -> None:
+    Parser.__setattr__ = object.__setattr__
+"#,
+    );
+    // A store through a parameter keeps the reports (heuristic), one on another class or in a
+    // test module leaves the production writes of `Parser` reported, and one on `Hooked`
+    // drops its write.
+    assert_eq!(
+        reports(&p, "MUT101"),
+        vec![
+            at("parser.py", 13, "Parser.load"),
+            at("parser.py", 16, "Parser.reset")
+        ]
+    );
+    let (_, stdout, stderr) = p.check(&["--select", "MUT101"]);
+    assert!(
+        stdout.contains("`Parser.load` mutates `self.raw`"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("`Parser.reset` rebinds `self.raw`"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains(
+            "note: MUT101 reports no write of the attributes of `parser.Hooked`: `__setattr__` is bound on `parser.Hooked` after its body at parser.py:31:1\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`__setattr__` is bound on `parser.Parser` after its body at tests/test_hooks.py:5:5 (a test module: for the writes of test modules)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(" at hooks.py"), "{stderr}");
+    let (code, stdout, stderr) = p.heki(&["assumptions", "."]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    for line in [
+        "hooks.py:6:5 [install] attribute hook: `__setattr__` bound through a value that may be any class object",
+        "hooks.py:10:5 [install_unrelated] attribute hook: `__setattr__` bound on `hooks.Unrelated` after its body",
+        "parser.py:31:1 [<module>] attribute hook: `__setattr__` bound on `parser.Hooked` after its body",
+        "tests/test_hooks.py:5:5 [test_install] attribute hook: `__setattr__` bound on `parser.Parser` after its body, for the code of test modules",
+    ] {
+        assert!(stdout.contains(line), "{line}\n{stdout}");
+    }
+    assert!(stderr.contains("4 attribute hook(s)"), "{stderr}");
+    // A hook stored through a parameter binds on the classes a class decorator naming the
+    // function, or a call of it, hands that parameter: their writes are dropped, while the
+    // stores through `install`, which nothing hands a class, keep `Parser`'s reports.
+    p.write(
+        "registry.py",
+        r#"from functools import cached_property
+
+
+def register(cls):
+    cls.__setattr__ = object.__setattr__
+    return cls
+
+
+def hook(target, *, name=None):
+    target.__delattr__ = object.__delattr__
+
+
+@register
+class Decorated:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+
+class Handed:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+
+class Named(Handed):
+    pass
+
+
+hook(Handed)
+hook(target=Named, name="named")
+"#,
+    );
+    assert_eq!(
+        reports(&p, "MUT101"),
+        vec![
+            at("parser.py", 13, "Parser.load"),
+            at("parser.py", 16, "Parser.reset")
+        ]
+    );
+    let (_, _, stderr) = p.check(&["--select", "MUT101,MUT111"]);
+    for note in [
+        "note: MUT101 and MUT111 report no write of the attributes of `registry.Decorated`: `__setattr__` is bound on `registry.Decorated` after its body at registry.py:5:5\n",
+        "note: MUT101 and MUT111 report no write of the attributes of `registry.Handed`: `__delattr__` is bound on `registry.Handed`, `registry.Named` after its body at registry.py:10:5\n",
+    ] {
+        assert!(stderr.contains(note), "{note}\n{stderr}");
+    }
+}

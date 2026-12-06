@@ -49,6 +49,9 @@ const GITIGNORE: &str = "# Automatically created by heki.\n*\n";
 /// act on it.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Findings {
+    /// The notes on the attribute hooks that dropped reports (`check::attr_hook_notes`).
+    #[serde(default)]
+    pub hook_notes: Vec<String>,
     /// Import candidates whose targets may be outside a partial run's paths.
     pub imports: Vec<[Option<String>; 2]>,
     /// The diagnostics after inline suppressions.

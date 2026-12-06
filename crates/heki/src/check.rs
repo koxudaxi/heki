@@ -346,7 +346,9 @@ fn find(
         .transpose()?;
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
     let imports = indexed.project.import_candidates(&indexed.index);
+    let hook_notes = attr_hook_notes(indexed);
     let found = Findings {
+        hook_notes,
         imports,
         diags,
         withheld,
@@ -1873,6 +1875,9 @@ fn report(
     // Every format: a JSON array has no place for it.
     not_shown_note(not_shown, fmt);
     if text {
+        for note in &analyzed.found.hook_notes {
+            eprintln!("{note}");
+        }
         not_failing_hint(&diags, fail_on, baseline_path.is_some());
         heuristic_hint(
             analyzed.heuristic_off,
@@ -2393,6 +2398,95 @@ pub(crate) fn format_of(f: OutputFormat, fail_on: Severity) -> heki_diagnostics:
         OutputFormat::Github => heki_diagnostics::OutputFormat::Github { fail_on },
         OutputFormat::Sarif => heki_diagnostics::OutputFormat::Sarif,
     }
+}
+
+/// One place an attribute hook is bound after a class body ([`heki_rules::attr_hook_notes`]), as
+/// `heki check` and `heki assumptions` name it.
+pub(crate) struct HookPlace {
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+    pub qualname: String,
+    pub note: heki_rules::AttrHookNote,
+}
+
+/// The places of [`heki_rules::attr_hook_notes`] in the files of `indexed`, from the line and
+/// function indexes of each file built once for all its notes.
+pub(crate) fn hook_places(indexed: &Indexed) -> Vec<HookPlace> {
+    let notes = heki_rules::attr_hook_notes(&indexed.index);
+    let files: FxHashMap<_, _> = (indexed.project.files.iter())
+        .map(|f| (f.path.as_path(), f))
+        .collect();
+    let mut indexes = FxHashMap::default();
+    (notes.into_iter())
+        .filter_map(|note| {
+            let file = *files.get(note.path.as_path())?;
+            let (lines, functions) = indexes.entry(note.path.clone()).or_insert_with(|| {
+                let lines = LineIndex::from_source(&file.source);
+                let functions = heki_rules::project::FunctionLines::of(&file.ir, &lines);
+                (lines, functions)
+            });
+            let (line, column) = lines.line_col(note.start);
+            Some(HookPlace {
+                path: shown_text(&note.path),
+                line,
+                column,
+                qualname: functions.innermost(line).to_owned(),
+                note,
+            })
+        })
+        .collect()
+}
+
+/// The notes `heki check` prints for the attribute hooks that drop reports of the selected
+/// rules among `MUT101` and `MUT111`: per store, one for the classes whose writes every module
+/// sees hooked and one for those only test modules see hooked, each naming the rules, the hook,
+/// the classes, and the place.
+fn attr_hook_notes(indexed: &Indexed) -> Vec<String> {
+    let rules: Vec<&str> = (["MUT101", "MUT111"].into_iter())
+        .filter(|r| indexed.selection.is_enabled(r))
+        .collect();
+    if rules.is_empty() {
+        return Vec::new();
+    }
+    let verb = if rules.len() == 1 {
+        "reports"
+    } else {
+        "report"
+    };
+    let rules = rules.join(" and ");
+    let quoted = |names: &[String]| {
+        let names: Vec<String> = names.iter().map(|c| format!("`{c}`")).collect();
+        names.join(", ")
+    };
+    let mut notes = Vec::new();
+    for p in hook_places(indexed) {
+        let n = &p.note;
+        let test_scope = if n.in_tests {
+            " (a test module: for the writes of test modules)"
+        } else {
+            " (handed over in a test module: for the writes of test modules)"
+        };
+        let groups = [
+            (&n.dropped_for, &n.classes, ""),
+            (&n.test_dropped_for, &n.test_classes, test_scope),
+        ];
+        for (dropped_for, classes, scope) in groups {
+            if dropped_for.is_empty() {
+                continue;
+            }
+            notes.push(format!(
+                "note: {rules} {verb} no write of the attributes of {}: `{}` is bound on {} after its body at {}:{}:{}{scope}",
+                quoted(dropped_for),
+                n.name,
+                quoted(classes),
+                p.path,
+                p.line,
+                p.column
+            ));
+        }
+    }
+    notes
 }
 
 #[cfg(test)]
