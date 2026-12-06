@@ -920,13 +920,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     if operands.is_empty() || !self.works((bb.id, i), dst, method) {
                         continue;
                     }
-                    let mut elements: Vec<VarId> = Vec::new();
+                    // An element handed twice is listed twice: no answer changes.
                     for e in operands {
-                        if !elements.contains(&e) {
-                            elements.push(e);
-                        }
-                    }
-                    for e in elements {
                         let call = ((bb.id, i), self.shape.copy_root(dst));
                         work.entry(e).or_default().push(call);
                     }
