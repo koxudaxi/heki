@@ -1,7 +1,11 @@
 name: CI
 
 on:
+  # A draft runs only the always-on jobs, and marking it ready runs the rest: a stack opened as
+  # drafts and linked before its pull requests are marked ready tests its middle ones as the
+  # middle of a stack.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -106,9 +110,10 @@ jobs:
     needs: changes
     if: &full-run >-
       needs.changes.outputs.class == 'code'
+      && (github.event.pull_request.draft != true
       && (github.event.pull_request.stack == null
       || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
-      || github.event.pull_request.stack.position == github.event.pull_request.stack.size)
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -500,9 +505,10 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.class == 'docs'
+      && (github.event.pull_request.draft != true
       && (github.event.pull_request.stack == null
       || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
-      || github.event.pull_request.stack.position == github.event.pull_request.stack.size)
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size))
     runs-on: ubuntu-24.04
     env:
       CARGO_LLVM_COV_TARGET_DIR: coverage/target
@@ -699,9 +705,10 @@ jobs:
     # on every pull request.
     name: release scripts
     if: >-
-      github.event.pull_request.stack == null
+      github.event.pull_request.draft != true
+      && (github.event.pull_request.stack == null
       || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
-      || github.event.pull_request.stack.position == github.event.pull_request.stack.size
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -837,9 +844,9 @@ jobs:
   gate:
     name: CI gate
     # The one required check: every job passed or was skipped as the stack position and the
-    # class of the change allow. In the middle of a stack only the always-on jobs run; at a full
-    # position the release scripts run for every class, the docs tests for `docs` alone, and
-    # every other job for `code` alone.
+    # class of the change allow. In a draft and in the middle of a stack only the always-on jobs
+    # run; at a full position the release scripts run for every class, the docs tests for `docs`
+    # alone, and every other job for `code` alone.
     # Not `always()`: a run cancelled by a newer push would still wait for a runner to start this
     # job, so a cancel would not end the run while runners are scarce.
     if: ${{ !cancelled() }}
@@ -867,9 +874,10 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           STACK_FULL: >-
-            ${{ github.event.pull_request.stack == null
+            ${{ github.event.pull_request.draft != true
+            && (github.event.pull_request.stack == null
             || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
-            || github.event.pull_request.stack.position == github.event.pull_request.stack.size }}
+            || github.event.pull_request.stack.position == github.event.pull_request.stack.size) }}
           CLASS: ${{ needs.changes.outputs.class }}
           ALWAYS_ON: changes fmt architecture workflow-lint
           STACK_ONLY: release-scripts
