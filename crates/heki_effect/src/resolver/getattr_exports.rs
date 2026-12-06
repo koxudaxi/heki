@@ -27,15 +27,16 @@
 //! modules change is the declarations' to see ([`ProjectDecls::served_by_getattr`]).
 
 use super::{
-    Asker, FunctionDecl, GetattrExports, HookArg, HookParam, KeyServes, MadeBy, MadeHook,
-    ModuleDecls, ProjectDecls, Symbol, Ty, TypeCtx, complete_decls,
+    Asker, DirListing, FunctionDecl, GetattrExports, HookArg, HookParam, KeyServes, LazyListing,
+    MadeBy, MadeHook, ModuleDecls, ProjectDecls, Symbol, Ty, TypeCtx, complete_decls,
 };
 use crate::ModuleInput;
 use crate::infer::ParamCells;
+use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, KeySet, Sparse, Visit, fixpoint, reach};
 use heki_ir::{
-    BlockId, BuiltinKind, CompareOpKind, ConstLiteral, FunctionKind, GlobalStores, InstKind,
-    IrFunction, ModuleIr, Terminator, UnaryOpKind, VarId,
+    BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, FunctionKind, GlobalStores,
+    InstKind, IrFunction, ModuleIr, Terminator, UnaryOpKind, VarId,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
@@ -44,40 +45,49 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Record the exports of the module's own hook and the hooks its functions can make.
 pub(super) fn record(input: &ModuleInput<'_>, decls: &mut ModuleDecls, kb: &EffectiveEcosystemKb) {
-    if input.ir.constants.dynamic {
+    let constants = &input.ir.constants;
+    // A hook caching what it serves (`globals()[name] = value`) binds only names missing from
+    // the module: the names it serves stay known, what they hold does not.
+    if constants.dynamic && !constants.getattr_rebinds {
         return;
     }
     let functions = PlainFunctions::new(input.ir);
-    decls.getattr_exports = getattr_exports(input, decls, kb, &functions).map(Box::new);
+    let own = own_hook(input, decls, kb, &functions);
+    decls.lazy_listing = lazy_listing(input, decls, &functions, own.as_ref()).map(Box::new);
+    if constants.dynamic {
+        return;
+    }
+    decls.getattr_exports = getattr_exports(decls, own).map(Box::new);
     decls.hook_factories = hook_factories(input, decls, kb, &functions).map(Box::new);
 }
 
-/// [`ModuleDecls::getattr_exports`] of the module `input` declares as `decls`, after its return
-/// facts: `None` for a module serving no name heki follows, and past the budget. A module binding
-/// names behind the IR (`exec`, a change through `globals()`, also the hook caching what it
-/// serves) may bind a name before the hook runs, and one binding the hook's name again
-/// (`__getattr__ = other`) may hold another hook: they serve none.
-fn getattr_exports(
-    input: &ModuleInput<'_>,
+/// The module's own `__getattr__`, with what it decides ([`Decider::hook_serves`]): `None`
+/// for a module binding the hook's name again (`__getattr__ = other`), whose hook may be
+/// another, and past the budget. `Err` with the call making the hook when a project function
+/// makes it ([`made_by`]).
+fn own_hook<'m>(
+    input: &ModuleInput<'m>,
     decls: &ModuleDecls,
     kb: &EffectiveEcosystemKb,
     functions: &PlainFunctions<'_>,
-) -> Option<GetattrExports> {
-    let hook_bound_again = decls.rebound_definitions.contains("__getattr__")
+) -> Option<Result<(&'m IrFunction, VarId, Decided), MadeBy>> {
+    // A module whose hook caches what it serves may rebind any definition behind the IR as
+    // its declarations say, but the hook binds only names missing from the module: there the
+    // statements binding the hook's name decide.
+    let rebound = if input.ir.constants.dynamic {
+        !GlobalStores::of(&input.ir.functions).once("__getattr__")
+    } else {
+        decls.rebound_definitions.contains("__getattr__")
+    };
+    let hook_bound_again = rebound
         || decls.imports.contains_key("__getattr__")
         || decls.aliases.contains_key("__getattr__")
         || decls.alias_paths.contains_key("__getattr__");
     if hook_bound_again {
         return None;
     }
-    let hook_global = format!("{}.__getattr__", decls.module_name);
     let Some((hook, name)) = heki_ir::module_getattr_hook(input.ir) else {
-        let made = made_by(input, decls)?;
-        return Some(GetattrExports {
-            served: BTreeMap::new(),
-            globals: [hook_global].into(),
-            made_by: Some(Box::new(made)),
-        });
+        return made_by(input, decls).map(Err);
     };
     let shape = FnShape::new(hook);
     decides_names(&shape, name).then_some(())?;
@@ -90,7 +100,34 @@ fn getattr_exports(
         project: &completed,
         module: &decls.module_name,
     };
-    let decided = decider.hook_serves(&shape, name, None, &[])?;
+    Some(Ok((
+        hook,
+        name,
+        decider.hook_serves(&shape, name, None, &[])?,
+    )))
+}
+
+/// [`ModuleDecls::getattr_exports`] of the module `input` declares as `decls`, after its return
+/// facts: `None` for a module serving no name heki follows, and past the budget. A module binding
+/// names behind the IR (`exec`, a change through `globals()`, also the hook caching what it
+/// serves) may bind a name before the hook runs, and one binding the hook's name again
+/// (`__getattr__ = other`) may hold another hook: they serve none.
+fn getattr_exports(
+    decls: &ModuleDecls,
+    own: Option<Result<(&IrFunction, VarId, Decided), MadeBy>>,
+) -> Option<GetattrExports> {
+    let hook_global = format!("{}.__getattr__", decls.module_name);
+    let (hook, decided) = match own? {
+        Ok((hook, _, decided)) => (hook, decided),
+        Err(made) => {
+            return Some(GetattrExports {
+                served: BTreeMap::new(),
+                globals: [hook_global].into(),
+                made_by: Some(Box::new(made)),
+            });
+        }
+    };
+    let shape = FnShape::new(hook);
     // A name the module binds only under `if TYPE_CHECKING:` is no name it binds at run time.
     let unbound = |key: &str| !decls.binds(key) || decls.type_checking_only.contains(key);
     let mut globals = own_globals(&shape, decls);
@@ -228,6 +265,8 @@ struct Decided {
     keyed: Option<KeyServes>,
     /// The literal names the hook's tests name, and those it decides.
     literals: BTreeSet<String>,
+    /// The literal names that reach a `return` of a value, whatever it gives.
+    names: BTreeSet<String>,
 }
 
 /// Reads hooks against the declarations of their module.
@@ -328,6 +367,7 @@ impl Decider<'_> {
                 continue;
             }
             out.literals.insert(key.to_owned());
+            out.names.insert(key.to_owned());
             if let Served::Gives(ty @ (Ty::Ref(_) | Ty::Class(_)), read) = served {
                 out.served.insert(key.to_owned(), (ty, read));
             }
@@ -545,11 +585,15 @@ impl<'h> Hook<'h> {
         }
         let d = self.decider;
         let global = self.global_loaded(v)?;
-        // Built once for every reader of the declarations: asks as production code.
-        Some((
-            (d.project).table(&format!("{}.{global}", d.module), Asker::Production)?,
-            false,
-        ))
+        // Built once for every reader of the declarations: asks as production code. A module
+        // whose hook caches has its tables only for the hook ([`ModuleDecls::hook_cache_tables`]).
+        let fqn = format!("{}.{global}", d.module);
+        let cached = || {
+            let (m, _) = d.project.split_module(&fqn)?;
+            Some(&**m.hook_cache_tables.get(global)?)
+        };
+        let table = (d.project.table_or_keys(&fqn, Asker::Production)).or_else(cached)?;
+        Some((table, false))
     }
 
     /// The value `v` is (through copies) when it is read from a table by the hook's name.
@@ -1201,6 +1245,7 @@ fn made_hook(
             .collect::<Option<_>>()?,
         storing: storing.into(),
         globals: globals.into(),
+        warns: calls_warn(hook),
     })
 }
 
@@ -1425,7 +1470,7 @@ impl<'p> Instance<'p> {
         let table = match &hook.table {
             Some((param, serves)) => match bound(made, param) {
                 Bound::Arg(HookArg::Global(name)) => {
-                    let entries = m.tables.get(name)?;
+                    let entries = m.table_or_keys(name)?;
                     Some((format!("{}.{name}", m.module_name), &entries[..], *serves))
                 }
                 _ => return None,
@@ -1455,6 +1500,19 @@ impl<'p> Instance<'p> {
             None => (self.hook.served.get(name)?.clone(), Vec::new()),
         };
         matches!(given.0, Ty::Ref(_) | Ty::Class(_)).then_some(given)
+    }
+
+    /// The names the hook serves, whatever they hold: the keys of the table that are not among
+    /// its literals, and the literal names it follows. None for a hook that may warn, whose
+    /// names a listing may leave out on purpose (deprecated names).
+    pub(super) fn served_names(&self) -> Vec<String> {
+        if self.hook.warns {
+            return Vec::new();
+        }
+        let keys = (self.table.iter().flat_map(|(_, entries, _)| entries.iter()))
+            .map(|(key, _)| key.to_string())
+            .filter(|key| !self.hook.literals.contains(key));
+        keys.chain(self.hook.served.keys().cloned()).collect()
     }
 
     /// The module's function of the fqn `f`.
@@ -1499,4 +1557,430 @@ fn bound<'a>(made: &'a MadeBy, param: &'a HookParam) -> Bound<'a> {
         Some((_, arg)) => Bound::Arg(arg),
         None => Bound::Default(param.default.as_ref()),
     }
+}
+
+/// [`ModuleDecls::lazy_listing`] of a module with a `__getattr__` heki reads (`own`, [`own_hook`]):
+/// the names its own hook serves and that the module does not bind, whether the hook binds each
+/// before it returns it ([`binds_every_served`]) and may warn ([`calls_warn`]), the literal
+/// `__all__`, and the list joins of the namespace with a table that `__dir__` or another plain
+/// module function returns ([`returned_join`]).
+fn lazy_listing(
+    input: &ModuleInput<'_>,
+    decls: &ModuleDecls,
+    functions: &PlainFunctions<'_>,
+    own: Option<&Result<(&IrFunction, VarId, Decided), MadeBy>>,
+) -> Option<LazyListing> {
+    let ir = input.ir;
+    let (served, binds_served, warns, globals) = match own? {
+        Ok((hook, name, decided)) => {
+            // A name the module binds only under `if TYPE_CHECKING:` is no name it binds.
+            let unbound =
+                |key: &&String| !decls.binds(key) || decls.type_checking_only.contains(*key);
+            let served: Box<[String]> = decided.names.iter().filter(unbound).cloned().collect();
+            let warns =
+                (std::iter::once(*hook).chain(loaded_functions(functions, hook))).any(calls_warn);
+            let binds = binds_every_served(ir, &served, decls, hook, *name);
+            let mut globals = own_globals(&FnShape::new(hook), decls);
+            globals.push(format!("{}.__getattr__", decls.module_name));
+            (served, binds, warns, globals.into())
+        }
+        Err(_) => (Box::default(), false, false, Box::default()),
+    };
+    let body = ir.function(ir.module_fn);
+    let all = (decls.exports.is_some())
+        .then(|| {
+            (body.blocks.iter().flat_map(|b| &b.insts)).find_map(|i| match &i.kind {
+                InstKind::StoreGlobal { name, .. } if name == "__all__" => Some(i.span),
+                _ => None,
+            })
+        })
+        .flatten();
+    let mut listings = Vec::new();
+    for f in
+        (ir.functions.iter()).filter(|f| functions.get(&f.qualname).is_some_and(|g| g.id == f.id))
+    {
+        let shape = FnShape::new(f);
+        let walks = ListingWalks::new(ir, &served, &shape);
+        // Each value is read once however many `return`s give it.
+        let mut answers = FxHashMap::default();
+        for b in shape.rpo() {
+            let Terminator::Return(Some(v)) = f.block(*b).terminator else {
+                continue;
+            };
+            let answer =
+                (answers.entry(shape.copy_root(v))).or_insert_with(|| returned_join(&walks, v));
+            let Some((span, table, dropped)) = answer.clone() else {
+                continue;
+            };
+            listings.push(DirListing {
+                function: f.qualname.clone(),
+                span,
+                table: table.to_owned(),
+                dropped_prefixes: dropped.into(),
+            });
+        }
+    }
+    Some(LazyListing {
+        served,
+        binds_served,
+        warns,
+        all,
+        globals,
+        listings: listings.into(),
+    })
+}
+
+/// Whether the hook `hook` binds the name it is called with (its parameter `name`) in the
+/// module before every
+/// `return` of a value: a store into `globals()` under the name, or `setattr` of the module
+/// itself (`sys.modules[__name__]`), in a block every such `return` passes.
+fn binds_every_served(
+    ir: &ModuleIr,
+    served: &[String],
+    decls: &ModuleDecls,
+    hook: &IrFunction,
+    name: VarId,
+) -> bool {
+    let shape = FnShape::new(hook);
+    let is_name = |v: VarId| shape.copy_root(v) == name;
+    let kind = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
+    let is_globals = |v: VarId| {
+        matches!(kind(v), Some(InstKind::Call { callee_var, callee, args, kwargs, .. })
+            if callee == "globals" && args.is_empty() && kwargs.is_empty()
+                && listing_builtin(ir, &shape, served, *callee_var, callee))
+    };
+    let global = |v: VarId, of: &str| matches!(kind(v), Some(InstKind::LoadGlobal { name, .. }) if name == of);
+    // `sys.modules[__name__]`, `sys` being the module of that name.
+    let sys = decls
+        .imports
+        .get("sys")
+        .is_some_and(|target| target == "sys");
+    let is_module = |v: VarId| match kind(v) {
+        Some(InstKind::SubscriptLoad { obj, index, .. }) => {
+            sys && global(*index, "__name__")
+                && matches!(kind(*obj), Some(InstKind::AttrLoad { obj, attr, .. })
+                    if attr == "modules" && global(*obj, "sys"))
+        }
+        _ => false,
+    };
+    let stores = |b: &heki_ir::BasicBlock| {
+        b.insts.iter().any(|i| match &i.kind {
+            InstKind::SubscriptStore { obj, index, .. } => is_globals(*obj) && is_name(*index),
+            InstKind::Call {
+                callee_var,
+                callee,
+                args,
+                ..
+            } => {
+                callee == "setattr"
+                    && listing_builtin(ir, &shape, served, *callee_var, callee)
+                    && matches!(&args[..], [module, key, _] if is_module(*module) && is_name(*key))
+            }
+            _ => false,
+        })
+    };
+    let storing: Vec<BlockId> = (hook.blocks.iter())
+        .filter(|b| stores(b))
+        .map(|b| b.id)
+        .collect();
+    let dominators = shape.dominators();
+    let returns = (shape.rpo().iter())
+        .filter(|b| matches!(hook.block(**b).terminator, Terminator::Return(Some(_))))
+        .collect::<Vec<_>>();
+    !returns.is_empty()
+        && returns
+            .iter()
+            .all(|r| storing.iter().any(|s| dominators.dominates(*s, **r)))
+}
+
+/// Whether the function `f` calls a function or method named `warn` (`warnings.warn`).
+fn calls_warn(f: &IrFunction) -> bool {
+    (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| match &i.kind {
+        InstKind::Call { callee, .. } => callee == "warn" || callee.ends_with(".warn"),
+        InstKind::MethodCall { method, .. } => method == "warn",
+        _ => false,
+    })
+}
+
+/// The answer at the end of a chain of values each made from one other: `link_of` gives a
+/// value's answer (`Ok`), or the value it is made from (`Err`: `x` for `list(x)`). The chain is
+/// walked with the engine on `budget`, its owner's one budget of the function
+/// ([`ListingWalks`]), each value once; a chain that ends with no answer (a cycle, or past the
+/// budget) answers `None`.
+fn chain_end<T>(
+    budget: &Budget,
+    v: VarId,
+    mut link_of: impl FnMut(VarId) -> Result<T, VarId>,
+) -> Option<T> {
+    let made_from = std::cell::Cell::new(None);
+    let next = |_: VarId, out: &mut Vec<VarId>| out.extend(made_from.take());
+    let visit = |x: VarId| match link_of(x) {
+        Ok(answer) => Visit::Stop(answer),
+        Err(from) => {
+            made_from.set(Some(from));
+            Visit::Expand
+        }
+    };
+    reach(budget, [v], next, visit).open_means(None)
+}
+
+/// The walks reading the listings one function returns ([`returned_join`]): one budget of the
+/// function for each owner, which every `return` of it shares, and the element appended to each
+/// list ([`appended_elements`]), found in one scan of the function when a list first asks.
+struct ListingWalks<'a, 'f> {
+    ir: &'a ModuleIr,
+    served: &'a [String],
+    shape: &'a FnShape<'f>,
+    returned: Budget,
+    namespace: Budget,
+    table: Budget,
+    appended: std::cell::OnceCell<FxHashMap<VarId, Option<VarId>>>,
+}
+
+impl<'a, 'f> ListingWalks<'a, 'f> {
+    fn new(ir: &'a ModuleIr, served: &'a [String], shape: &'a FnShape<'f>) -> Self {
+        let of = |owner| Budget::of_function(owner, shape.f);
+        Self {
+            ir,
+            served,
+            shape,
+            returned: of("heki_effect::resolver::getattr_exports::returned_join"),
+            namespace: of("heki_effect::resolver::getattr_exports::is_namespace"),
+            table: of("heki_effect::resolver::getattr_exports::table_global"),
+            appended: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The one element `append` adds to the list `acc` ([`appended_elements`]).
+    fn appended(&self, acc: VarId) -> Option<VarId> {
+        let all = (self.appended).get_or_init(|| appended_elements(self.shape));
+        all.get(&acc).copied().flatten()
+    }
+}
+
+/// For each value an instruction of `shape` reads (through copies), the element one
+/// `append` of it adds when that call is the only instruction reading it besides copies, and
+/// `None` when another instruction reads it or a second `append` adds another.
+fn appended_elements(shape: &FnShape<'_>) -> FxHashMap<VarId, Option<VarId>> {
+    let mut out: FxHashMap<VarId, Option<VarId>> = FxHashMap::default();
+    let mut roots = Vec::new();
+    for i in shape.f.blocks.iter().flat_map(|b| &b.insts) {
+        let appended = match &i.kind {
+            InstKind::Copy { .. } => continue,
+            InstKind::MethodCall {
+                recv, method, args, ..
+            } if method == "append" && args.len() == 1 => {
+                Some((shape.copy_root(*recv), shape.copy_root(args[0])))
+            }
+            _ => None,
+        };
+        roots.clear();
+        roots.extend(i.kind.operands().into_iter().map(|o| shape.copy_root(o)));
+        roots.sort_unstable();
+        roots.dedup();
+        for root in &roots {
+            let element = appended.filter(|(recv, _)| recv == root).map(|(_, e)| e);
+            out.entry(*root)
+                .and_modify(|e| *e = None)
+                .or_insert(element);
+        }
+    }
+    out
+}
+
+/// Whether `v` is the module's namespace as the names it holds: `globals()`, its `keys()`, or
+/// `list` of either.
+fn is_namespace(w: &ListingWalks<'_, '_>, v: VarId) -> bool {
+    let (ir, served, shape) = (w.ir, w.served, w.shape);
+    let link_of = |x: VarId| match shape.inst(shape.copy_root(x)).map(|i| &i.kind) {
+        Some(InstKind::Call {
+            callee_var,
+            callee,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        }) if kwargs.is_empty() && listing_builtin(ir, shape, served, *callee_var, callee) => {
+            match (callee.as_str(), &args[..]) {
+                ("globals", []) => Ok(true),
+                ("list", [a]) => Err(*a),
+                _ => Ok(false),
+            }
+        }
+        Some(InstKind::MethodCall {
+            recv,
+            method,
+            args,
+            kwargs,
+            ..
+        }) if method == "keys" && args.is_empty() && kwargs.is_empty() => Err(*recv),
+        _ => Ok(false),
+    };
+    chain_end(&w.namespace, v, link_of).unwrap_or(false)
+}
+
+/// The module global `v` holds as a list of its names: the global itself, or `list` of it.
+fn table_global<'f>(w: &ListingWalks<'_, 'f>, v: VarId) -> Option<&'f str> {
+    let (ir, served, shape) = (w.ir, w.served, w.shape);
+    let link_of = |x: VarId| match shape.inst(shape.copy_root(x)).map(|i| &i.kind) {
+        Some(InstKind::LoadGlobal { name, .. }) => Ok(Some(name.as_str())),
+        Some(InstKind::Call {
+            callee_var,
+            callee,
+            args,
+            kwargs,
+            star_from: None,
+            ..
+        }) if callee == "list"
+            && kwargs.is_empty()
+            && listing_builtin(ir, shape, served, *callee_var, callee) =>
+        {
+            match &args[..] {
+                [a] => Err(*a),
+                _ => Ok(None),
+            }
+        }
+        _ => Ok(None),
+    };
+    chain_end(&w.table, v, link_of).flatten()
+}
+
+/// The table global a list `v` joins with the module's namespace, and the span of the join: a list or tuple display
+/// unpacking both (`[*globals(), *_LAZY]`, `(*globals(), *__all__)`, each keeping every
+/// element), or their concatenation (`list(globals()) + __all__`).
+fn joined<'f>(w: &ListingWalks<'_, 'f>, v: VarId) -> Option<(Span, &'f str)> {
+    let shape = w.shape;
+    let v = shape.copy_root(v);
+    let inst = shape.inst(v)?;
+    let table = match &inst.kind {
+        InstKind::AllocBuiltin {
+            kind: BuiltinKind::List | BuiltinKind::Tuple,
+            elems,
+            ..
+        } => {
+            let starred = |i: usize| shape.is_starred(v, i);
+            let ns = (elems.iter().enumerate()).any(|(i, e)| starred(i) && is_namespace(w, *e));
+            let table = (elems.iter().enumerate())
+                .filter(|(i, _)| starred(*i))
+                .find_map(|(_, e)| table_global(w, *e));
+            table.filter(|_| ns)
+        }
+        InstKind::BinOp {
+            op: BinOpKind::Add,
+            lhs,
+            rhs,
+            ..
+        } => match (is_namespace(w, *lhs), is_namespace(w, *rhs)) {
+            (true, false) => table_global(w, *rhs),
+            (false, true) => table_global(w, *lhs),
+            _ => None,
+        },
+        _ => None,
+    };
+    table.map(|table| (inst.span, table))
+}
+
+/// The join of the namespace with a table ([`joined`]) that `v`, a value the function returns,
+/// holds with every element kept as many times as it occurs: the join itself, `sorted` or
+/// `list` of it, or a list comprehension appending each element of it that only
+/// `not n.startswith("...")` tests drop, with the prefixes they drop.
+fn returned_join<'f>(w: &ListingWalks<'_, 'f>, v: VarId) -> Option<(Span, &'f str, Vec<String>)> {
+    let (ir, served, shape) = (w.ir, w.served, w.shape);
+    let link_of = |x: VarId| {
+        let x = shape.copy_root(x);
+        if let Some((span, table)) = joined(w, x) {
+            return Ok(Some((span, table, Vec::new())));
+        }
+        match shape.inst(x).map(|i| &i.kind) {
+            Some(InstKind::Call {
+                callee_var,
+                callee,
+                args,
+                kwargs,
+                star_from: None,
+                ..
+            }) if matches!(callee.as_str(), "sorted" | "list")
+                && kwargs.is_empty()
+                && listing_builtin(ir, shape, served, *callee_var, callee) =>
+            {
+                match &args[..] {
+                    [a] => Err(*a),
+                    _ => Ok(None),
+                }
+            }
+            Some(InstKind::AllocBuiltin {
+                kind: BuiltinKind::List,
+                elems,
+                ..
+            }) if elems.is_empty() => Ok(comprehension_join(w, x)),
+            _ => Ok(None),
+        }
+    };
+    chain_end(&w.returned, v, link_of).flatten()
+}
+
+/// [`returned_join`] for the list `acc` a comprehension builds: its one change appends the
+/// element the loop takes from a join ([`ListingWalks::appended`]), and each branch of the
+/// function either takes that loop's next element or tests `not element.startswith(prefix)`
+/// for a string literal.
+fn comprehension_join<'f>(
+    w: &ListingWalks<'_, 'f>,
+    acc: VarId,
+) -> Option<(Span, &'f str, Vec<String>)> {
+    let shape = w.shape;
+    let f = shape.f;
+    let kind = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
+    let element = w.appended(acc)?;
+    let iterable = shape.iterated_by(element)?;
+    let (span, table) = joined(w, shape.copy_root(iterable))?;
+    let mut dropped = Vec::new();
+    for b in &f.blocks {
+        let Terminator::Branch { cond, .. } = b.terminator else {
+            continue;
+        };
+        if shape.copy_root(cond) == element {
+            continue;
+        }
+        let Some(InstKind::UnaryOp {
+            op: UnaryOpKind::Not,
+            operand,
+            ..
+        }) = kind(cond)
+        else {
+            return None;
+        };
+        let Some(InstKind::MethodCall {
+            recv, method, args, ..
+        }) = kind(*operand)
+        else {
+            return None;
+        };
+        let prefix = match &args[..] {
+            [a] if method == "startswith" && shape.copy_root(*recv) == element => {
+                shape.str_const(shape.copy_root(*a))?
+            }
+            _ => return None,
+        };
+        dropped.push(prefix.to_owned());
+    }
+    Some((span, table, dropped))
+}
+
+/// [`is_builtin_load`] for the listing reads: in a module whose only binding behind the IR is
+/// its hook caching what it serves, a builtin is the real one unless the hook serves its name.
+fn listing_builtin(
+    ir: &ModuleIr,
+    shape: &FnShape<'_>,
+    served: &[String],
+    callee_var: Option<VarId>,
+    callee: &str,
+) -> bool {
+    let constants = &ir.constants;
+    (!constants.dynamic || constants.getattr_rebinds)
+        && !served.iter().any(|s| s == callee)
+        && !constants.shadowed.contains(callee)
+        && matches!(
+            callee_var.and_then(|v| shape.inst(shape.copy_root(v))).map(|i| &i.kind),
+            Some(InstKind::LoadGlobal { name, is_lazy_import: false, .. }) if name == callee
+        )
 }

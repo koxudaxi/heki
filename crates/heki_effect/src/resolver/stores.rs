@@ -651,6 +651,7 @@ impl Decided {
 }
 
 /// What may bind a module's globals behind the stores the IR shows.
+#[derive(Clone)]
 struct Unfixed<'p> {
     /// `globals()` or `exec` may bind any global at any time
     /// ([`heki_ir::ModuleConstants::dynamic`]).
@@ -981,9 +982,22 @@ pub(super) fn record(
         );
         // A module body storing nothing binds no table.
         let body = fns.iter().find(|s| s.f.is_module_body);
-        let tables = body.map_or_else(BTreeMap::new, |body| {
+        // A hook caching what it serves binds only names missing from the module, never a name
+        // its body binds: the tables hold for what the hook serves (`ModuleDecls::lazy_listing`).
+        let constants = &input.ir.constants;
+        let hook_cache_tables = (body.filter(|_| constants.dynamic && constants.getattr_rebinds))
+            .map_or_else(BTreeMap::new, |body| {
+                let fixed = Unfixed {
+                    dynamic: false,
+                    ..unfixed.clone()
+                };
+                let (whole, keys) =
+                    split_tables(tables(decls, body, &body_types, &fixed, &changed));
+                whole.into_iter().chain(keys).collect()
+            });
+        let (tables, key_tables) = split_tables(body.map_or_else(BTreeMap::new, |body| {
             tables(decls, body, &body_types, &unfixed, &changed)
-        });
+        }));
         let declaring: BTreeMap<String, Ty> = decided
             .globals
             .keys()
@@ -992,7 +1006,8 @@ pub(super) fn record(
                 (d.without_items() != d).then(|| (name.clone(), d))
             })
             .collect();
-        (decided, fallbacks, foreign.into_decl(), (tables, declaring))
+        let tables = (tables, key_tables, declaring, hook_cache_tables);
+        (decided, fallbacks, foreign.into_decl(), tables)
     };
     // A global the configuration declares is what the catalog says of it, not the partial object
     // its module binds (`get = functools.partial(urlopen, timeout=5)` declared blocking).
@@ -1003,7 +1018,12 @@ pub(super) fn record(
                 .is_none()
     });
     decided.write(decls);
-    (decls.tables, decls.declared_items) = tables;
+    (
+        decls.tables,
+        decls.key_tables,
+        decls.declared_items,
+        decls.hook_cache_tables,
+    ) = tables;
     decls.store_fallbacks = fallbacks.map(Box::new);
     decls.stores_elsewhere = foreign.map(Box::new);
 }
@@ -1012,13 +1032,42 @@ pub(super) fn record(
 /// as a value may be one of.
 const TABLE_ENTRIES: usize = crate::types::MAX_NAMED;
 
-/// [`ModuleDecls::tables`]: the module body's stores of a global it binds once (`body`, typed
-/// by `types`), outside a loop, to a dict display with string-literal keys (and `**` entries of
-/// tables of the module), or a `types.MappingProxyType` of one ([`table_entries`]), one of whose values is a function, a class, a `functools.partial` object, or an
-/// instance whose fields hold such objects (`crate::types::Args::Fields`), when
-/// no function of the module changes the global's object in place (`changed`,
-/// [`Classifier::changed_globals`], and the module body's changes of the display it holds) and
-/// nothing may rebind the name (`unfixed`).
+/// [`ModuleDecls::tables`] and [`ModuleDecls::key_tables`] of the tables the module body binds
+/// ([`tables`]): a table one of whose values is a named object ([`holds_named`]) keeps the types
+/// of its values, any other only its keys, each with an unknown value.
+fn split_tables(
+    all: BTreeMap<String, Table>,
+) -> (BTreeMap<String, Table>, BTreeMap<String, Table>) {
+    let (whole, keys): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        (all.into_iter()).partition(|(_, table)| table.iter().any(|(_, t)| holds_named(t)));
+    let keys = (keys.into_iter())
+        .map(|(name, table)| {
+            let keys: Table = table.iter().map(|(key, _)| (key.clone(), None)).collect();
+            (name, keys)
+        })
+        .collect();
+    (whole, keys)
+}
+
+/// Whether a table's value of type `t` is a named object: a function, a class, a
+/// `functools.partial` object, or an instance whose fields hold such objects
+/// (`crate::types::Args::Fields`, `{"a": Spec(run=f)}`).
+fn holds_named(t: &Option<Ty>) -> bool {
+    match t {
+        Some(Ty::Ref(_) | Ty::OneOf(_) | Ty::Class(_) | Ty::Partial(..)) => true,
+        Some(t) => t
+            .obj()
+            .is_some_and(|o| matches!(o.args, crate::types::Args::Fields(_))),
+        None => false,
+    }
+}
+
+/// The tables of the module ([`split_tables`]): the module body's stores of a global it binds
+/// once (`body`, typed by `types`), outside a loop, to a dict display with string-literal keys
+/// (and `**` entries of tables of the module), or a `types.MappingProxyType` of one
+/// ([`table_entries`]), when no function of the module changes the global's object in place
+/// (`changed`, [`Classifier::changed_globals`], and the module body's changes of the display it
+/// holds) and nothing may rebind the name (`unfixed`).
 fn tables(
     decls: &ModuleDecls,
     body: &StoringFn<'_>,
@@ -1048,22 +1097,12 @@ fn tables(
             if table.len() > TABLE_ENTRIES {
                 continue;
             }
-            let callable = |t: &Option<Ty>| match t {
-                Some(Ty::Ref(_) | Ty::OneOf(_) | Ty::Class(_) | Ty::Partial(..)) => true,
-                // An instance whose fields hold named objects (`{"a": Spec(run=f)}`).
-                Some(t) => t
-                    .obj()
-                    .is_some_and(|o| matches!(o.args, crate::types::Args::Fields(_))),
-                None => false,
-            };
-            if table.iter().any(|(_, t)| callable(t)) {
-                let table: Table = table.into_boxed_slice();
-                known.by_name.insert(name.clone(), table.clone());
-                known
-                    .by_display
-                    .insert(unwrapped(shape, types, *value), table.clone());
-                out.insert(name.clone(), table);
-            }
+            let table: Table = table.into_boxed_slice();
+            known.by_name.insert(name.clone(), table.clone());
+            known
+                .by_display
+                .insert(unwrapped(shape, types, *value), table.clone());
+            out.insert(name.clone(), table);
         }
     }
     out
@@ -5597,9 +5636,31 @@ impl ProjectDecls {
     /// re-exports, unless another module stores into the name or changes its object in place
     /// (`ModuleDecls::stores_elsewhere`), or rebinds it.
     pub(crate) fn table(&self, fqn: &str, asker: Asker) -> Option<&[(Box<str>, Option<Ty>)]> {
+        self.table_entries(fqn, asker, |m, name| m.tables.get(name))
+    }
+
+    /// [`Self::table`], or the keys of the table, each with an unknown value, for a table heki
+    /// keeps only the keys of ([`ModuleDecls::key_tables`]): what a reader of the key set alone
+    /// reads (`name in _LAZY` in a module's `__getattr__`).
+    pub(crate) fn table_or_keys(
+        &self,
+        fqn: &str,
+        asker: Asker,
+    ) -> Option<&[(Box<str>, Option<Ty>)]> {
+        self.table_entries(fqn, asker, ModuleDecls::table_or_keys)
+    }
+
+    /// The table `of` gives for the global `fqn` in its module, through re-exports, unless
+    /// another module changes it ([`Self::table_changed_elsewhere`]).
+    fn table_entries<'s>(
+        &'s self,
+        fqn: &str,
+        asker: Asker,
+        of: impl Fn(&'s ModuleDecls, &str) -> Option<&'s Table>,
+    ) -> Option<&'s [(Box<str>, Option<Ty>)]> {
         let fqn = self.canonical_value(fqn)?;
         let (m, name) = self.split_module(&fqn)?;
-        let entries = m.tables.get(name)?;
+        let entries = of(m, name)?;
         (!self.table_changed_elsewhere(m, &fqn, asker)).then_some(&**entries)
     }
 

@@ -2125,6 +2125,13 @@ pub struct ModuleDecls {
     /// ([`ProjectDecls::table`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tables: BTreeMap<String, Table>,
+    /// The other tables the module body binds as it binds [`Self::tables`], whose values are no
+    /// named objects (`_LAZY = {"Engine": "pkg._impl"}`): their keys alone, each with an unknown
+    /// value, in order (`stores::record`). Only a reader of the key set reads them
+    /// ([`ProjectDecls::table_or_keys`], [`Self::table_or_keys`]): the names a module's
+    /// `__getattr__` serves.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_tables: BTreeMap<String, Table>,
     /// The annotations of the module globals that declare their items (`SLOTS: dict[str, Slot]`,
     /// `HANDLERS: dict[str, Callable]`), by name: what another module changing the object in
     /// place leaves of the type, whose items the values stored may refine
@@ -2275,6 +2282,17 @@ pub struct ModuleDecls {
     /// ([`getattr_exports::hook_factories`]). Boxed: few modules have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_factories: Option<Box<BTreeMap<String, Box<[MadeHook]>>>>,
+    /// How the module lists the names its own `__getattr__` serves: the names, whether the hook
+    /// binds each in the module, its `__dir__` and the module functions returning a list
+    /// joining the namespace with a table ([`getattr_exports::lazy_listing`],
+    /// [`ProjectDecls::lazy_listing`]). Boxed: few modules have a hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lazy_listing: Option<Box<LazyListing>>,
+    /// The tables of a module whose only binding behind the IR is its `__getattr__` caching
+    /// what it serves (`globals()[name] = value`), which binds no name the module body binds:
+    /// [`Self::tables`] as they hold for that hook, read only by [`Self::lazy_listing`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hook_cache_tables: BTreeMap<String, Table>,
     /// The packages whose `__path__` the module changes, by the fqn its imports give them
     /// (`plugins.__path__.append(d)`), or by its own name when it is a package changing its own
     /// (`__path__ = extend_path(__path__, __name__)`), and how
@@ -2421,6 +2439,78 @@ pub struct GetattrExports {
     pub made_by: Option<Box<MadeBy>>,
 }
 
+/// How a module lists the names its own `__getattr__` serves ([`ModuleDecls::lazy_listing`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LazyListing {
+    /// The names the hook returns a value for, whatever heki knows of the value (empty for a
+    /// hook a factory makes, [`ProjectDecls::lazy_listing`] reads those).
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub served: Box<[String]>,
+    /// The hook binds the name it serves in the module before every `return` of a value
+    /// (`globals()[name] = value`, `setattr(sys.modules[__name__], name, value)`): a name read
+    /// once is then a global of the module.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binds_served: bool,
+    /// The hook, or a module function it calls, may call `warn` (`warnings.warn`): a name it
+    /// serves may be a deprecated one, which a listing leaves out on purpose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warns: bool,
+    /// The statement binding the module's literal `__all__` ([`ModuleDecls::exports`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<Span>,
+    /// The module's own globals the hook reads (fqns), the hook's own name among them: another
+    /// module rebinding one, or storing into one (its table), may make the hook serve other
+    /// names ([`ProjectDecls::getattr_open`]). Empty for a hook a factory makes, whose globals
+    /// [`GetattrExports`] holds.
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub globals: Box<[String]>,
+    /// The list joins of the namespace with a table that `__dir__` or another module
+    /// function returns.
+    #[serde(default, skip_serializing_if = "<[DirListing]>::is_empty")]
+    pub listings: Box<[DirListing]>,
+}
+
+/// A list a module function returns that joins the module's namespace (`globals()`) with a
+/// table of names (`sorted([*globals(), *_LAZY])`, `list(globals()) + __all__`), each element
+/// kept as many times as it occurs ([`LazyListing::listings`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirListing {
+    /// The function's qualname (`__dir__`).
+    pub function: String,
+    /// The list display or concatenation joining them.
+    pub span: Span,
+    /// The module global holding the table: a table ([`ModuleDecls::tables`]) or the literal
+    /// `__all__` ([`ModuleDecls::exports`]).
+    pub table: String,
+    /// The prefixes of the names a filter on the way to the `return` drops
+    /// (`[n for n in [*globals(), *_LAZY] if not n.startswith("_")]`).
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub dropped_prefixes: Box<[String]>,
+}
+
+/// What [`ProjectDecls::lazy_listing`] gives for a module.
+pub struct LazyModule<'p> {
+    pub listing: &'p LazyListing,
+    /// The names the hook serves: its own, or those the hook a factory makes serves for the
+    /// call's arguments.
+    pub served: Vec<String>,
+}
+
+impl LazyModule<'_> {
+    /// The names the listed table holds ([`DirListing::table`]).
+    pub fn table_names<'m>(&self, m: &'m ModuleDecls, table: &str) -> Vec<&'m str> {
+        if table == "__all__" {
+            return (m.exports.iter().flat_map(|e| e.iter()))
+                .map(String::as_str)
+                .collect();
+        }
+        let entries = (m.table_or_keys(table)).or_else(|| m.hook_cache_tables.get(table));
+        (entries.into_iter().flat_map(|e| e.iter()))
+            .map(|(key, _)| &**key)
+            .collect()
+    }
+}
+
 /// The call making a module's `__getattr__` ([`GetattrExports::made_by`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MadeBy {
@@ -2476,6 +2566,9 @@ pub struct MadeHook {
     /// The globals of the factory's module the hook and the factory read (fqns), the factory
     /// among them ([`GetattrExports::globals`]).
     pub globals: Box<[String]>,
+    /// The hook may call `warn` (`warnings.warn`): a name it serves may be a deprecated one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warns: bool,
 }
 
 /// What a hook made by a factory serves under a key of the factory's table
@@ -2616,6 +2709,12 @@ impl ModuleDecls {
             .unwrap_or_else(|| format!("{}.{name}", self.module_name))
     }
 
+    /// The table the global `name` holds ([`Self::tables`]), or its keys alone
+    /// ([`Self::key_tables`]).
+    pub fn table_or_keys(&self, name: &str) -> Option<&Table> {
+        self.tables.get(name).or_else(|| self.key_tables.get(name))
+    }
+
     /// Whether a statement of the module itself binds the module global `name` at run time: an
     /// import, a `def` or `class` statement, a module alias, or any other store or deletion.
     pub fn binds(&self, name: &str) -> bool {
@@ -2678,6 +2777,8 @@ impl ModuleDecls {
         }
         out.global_types.clear();
         out.tables.clear();
+        out.key_tables.clear();
+        out.hook_cache_tables.clear();
         out.declared_items.clear();
         out.stores_elsewhere = None;
         out.field_values = None;
@@ -6353,6 +6454,23 @@ impl ProjectDecls {
         }
     }
 
+    /// How `m` lists the names its `__getattr__` serves ([`ModuleDecls::lazy_listing`]), with
+    /// those names: the hook's own, or what the hook a factory makes serves under the call's
+    /// arguments (a key of the table it takes, a literal name it decides). `None` for a module
+    /// whose hook another module may make serve other names ([`Self::getattr_open`]).
+    pub fn lazy_listing<'p>(&'p self, m: &'p ModuleDecls) -> Option<LazyModule<'p>> {
+        let listing = m.lazy_listing.as_deref()?;
+        if self.getattr_open.contains(&m.module_name) {
+            return None;
+        }
+        let made = (m.getattr_exports.as_deref()).and_then(|e| e.made_by.as_deref());
+        let served = match made {
+            None => listing.served.to_vec(),
+            Some(made) => self.made_hook(m, made)?.served_names(),
+        };
+        Some(LazyModule { listing, served })
+    }
+
     /// The hook the call `made` makes for `m` ([`MadeHook`]), the factory's module read through
     /// [`Self::module`], when the call binds the parameters the hook depends on as it needs:
     /// the table to a table of `m`, and each guard of a store to a false literal. The factory
@@ -6385,13 +6503,27 @@ impl ProjectDecls {
         // The hook's own name and the factories it calls are among its globals (another module
         // may replace their code), and a store under a name heki cannot read touches every
         // global of the module.
+        // A hook whose names only a listing reads ([`ModuleDecls::lazy_listing`]) counts too.
+        // There the hook's own module binding a name behind the IR is the listing's to decide
+        // (a hook caching what it serves binds only names missing from the module): only
+        // another module's binding or store counts.
+        let touched_elsewhere = |fqn: &str| {
+            self.rebound_elsewhere.contains(fqn)
+                || self.rebound_elsewhere.contains(&format!("{fqn}.__code__"))
+                || self.rebound_by_getattr(fqn)
+                || (self.split_module(fqn))
+                    .is_some_and(|(m, _)| self.global_stored_elsewhere(m, fqn, Asker::Production))
+        };
         (self.modules.values())
             .filter(|m| {
+                let listed = (m.lazy_listing.as_deref())
+                    .is_some_and(|listing| listing.globals.iter().any(|g| touched_elsewhere(g)));
                 let Some(exports) = m.getattr_exports.as_deref() else {
-                    return false;
+                    return listed;
                 };
                 let made = (exports.made_by.as_deref()).and_then(|made| self.made_hook(m, made));
-                exports.globals.iter().any(|g| touched(g))
+                listed
+                    || exports.globals.iter().any(|g| touched(g))
                     || made.is_some_and(|made| made.globals().iter().any(|g| touched(g)))
             })
             .map(|m| m.module_name.clone())
@@ -15633,6 +15765,9 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     pytest: None,
     getattr_exports: None,
     hook_factories: None,
+    lazy_listing: None,
+    hook_cache_tables: BTreeMap::new(),
+    key_tables: BTreeMap::new(),
     path_changes: None,
     str_constants: BTreeMap::new(),
     literal_constants: BTreeMap::new(),
