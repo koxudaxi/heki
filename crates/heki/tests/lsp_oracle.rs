@@ -3680,6 +3680,38 @@ fn steps_handed_items() -> Vec<Step> {
     ]
 }
 
+const DEFAULT_OTHER: &str =
+    "_seen = set()\n_other = set()\n\n\ndef note(name, seen=_other):\n    seen.add(name)\n";
+const DEFAULT_USER: &str =
+    "from pkg.default_helper import note\n\n\ndef use(name):\n    note(name)\n";
+
+/// A helper of another module whose default names a module global (`SparseDecls::default_globals`)
+/// changes that global for a caller leaving the parameter to it: no rule reports it, but
+/// `heki inspect` names the global in the caller's changes, so the default coming to name
+/// another global (the helper's body unchanged) is no Early Cutoff for the caller's file.
+fn steps_default_globals() -> Vec<Step> {
+    let seen = DEFAULT_OTHER.replace("seen=_other", "seen=_seen");
+    vec![
+        Step::new(
+            "a helper of another module changes the global its default names",
+            vec![
+                Action::Create("pkg/default_helper.py", DEFAULT_OTHER.to_owned()),
+                Action::Create("pkg/default_user.py", DEFAULT_USER.to_owned()),
+            ],
+        ),
+        Step::new(
+            "the helper's default comes to name the other set",
+            vec![save("pkg/default_helper.py", &seen)],
+        )
+        .propagates(),
+        Step::new(
+            "the helper's default names the first set again",
+            vec![save("pkg/default_helper.py", DEFAULT_OTHER)],
+        )
+        .propagates(),
+    ]
+}
+
 const MEMBER_SLOW: &str = "import time\n\n\ndef name():\n    time.sleep(1)\n";
 const MEMBER_QUIET: &str = "def name():\n    pass\n";
 const MEMBER_HELPERS: &str = "def apply(c):\n    c.name()\n";
@@ -13841,6 +13873,7 @@ sessions!(editing, Session::start, {
     handed_paths: steps_handed_paths,
     handed_members: steps_handed_members,
     handed_items: steps_handed_items,
+    default_globals: steps_default_globals,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     inline_suppressions: steps_inline_suppressions,

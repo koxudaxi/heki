@@ -97,6 +97,11 @@ pub fn build_module_ir(
         annotations: Vec::new(),
         type_values: Vec::new(),
         type_param_names: Vec::new(),
+        module_globals: (semantic.scopes.first().into_iter())
+            .flat_map(|s| &s.bindings)
+            .map(|b| b.name.clone())
+            .collect(),
+        default_globals: Vec::new(),
         free_names: Vec::new(),
         lowered_at: FxHashMap::default(),
         loop_hints: Vec::new(),
@@ -163,6 +168,8 @@ pub fn build_module_ir(
     let mut type_param_names = ctx.type_param_names;
     type_param_names.sort_unstable();
     type_param_names.dedup();
+    let mut default_globals = ctx.default_globals;
+    default_globals.sort_by_key(|&(function, param, _)| (function, param));
     ModuleIr {
         functions,
         module_fn,
@@ -175,6 +182,7 @@ pub fn build_module_ir(
         annotations,
         type_values,
         type_param_names,
+        default_globals: default_globals.into_boxed_slice(),
     }
 }
 
@@ -378,6 +386,10 @@ struct ModuleLowerer<'a> {
     type_values: Vec<(FunctionId, VarId, String)>,
     /// The PEP 695 type parameters of the module's definitions (`ModuleIr::type_param_names`).
     type_param_names: Vec<String>,
+    /// The names the module body binds: its globals ([`ModuleIr::default_globals`]).
+    module_globals: FxHashSet<String>,
+    /// [`ModuleIr::default_globals`] of every lowered function.
+    default_globals: Vec<(FunctionId, u8, String)>,
     /// The free variables of every lowered function, by `FunctionId` (sorted).
     free_names: Vec<Vec<String>>,
     /// The function lowered from each definition, by its span.
@@ -1838,6 +1850,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         }
         // The function object keeps its defaults (`__defaults__`, `__kwdefaults__`) and its
         // eagerly evaluated annotations (`__annotations__`).
+        let default_globals = self.default_globals(&func.parameters);
         let mut retained: Vec<VarId> = parameter_defaults(&func.parameters)
             .map(|d| {
                 let value = self.lower_expr(d);
@@ -1892,6 +1905,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         });
         self.module
             .mark_undecorated(child_id, Span::from(func.name.range), span);
+        (self.module.default_globals)
+            .extend((default_globals.into_iter()).map(|(param, name)| (child_id, param, name)));
 
         let shadowed = type_param_names(func.type_params.as_deref());
         let mut captured_names = self.collect_child_captures(child_id, &shadowed);
@@ -4373,6 +4388,27 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     /// Whether this scope declares `name` `global`, so that binding it binds the module's name.
     fn binds_global(&self, name: &str) -> bool {
         self.scope.globals.contains(self.scope_name(name).as_ref())
+    }
+
+    /// The parameters of a function defined here whose default is a bare name of a global of
+    /// the module, by position among the parameters ([`ModuleIr::default_globals`]).
+    fn default_globals(&self, params: &ast::Parameters) -> Vec<(u8, String)> {
+        let named = (params.posonlyargs.iter())
+            .chain(&params.args)
+            .chain(&params.kwonlyargs)
+            .zip(0..=u8::MAX);
+        named
+            .filter_map(|(p, i)| {
+                let Some(Expr::Name(n)) = p.default.as_deref() else {
+                    return None;
+                };
+                let name = n.id.as_str();
+                // A module body reads its own variables as locals; elsewhere the name must not
+                // be a variable of this scope or of an enclosing function.
+                let global = self.is_module_body || self.resolves_to_global(name);
+                (global && self.module.module_globals.contains(name)).then(|| (i, name.to_owned()))
+            })
+            .collect()
     }
 
     /// Whether a read of `name` here resolves to a module global or a builtin.

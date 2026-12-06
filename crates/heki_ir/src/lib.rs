@@ -1452,6 +1452,11 @@ pub struct ModuleIr {
     /// own, which no instruction stores, so a pass choosing a new name reads them here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_param_names: Vec<String>,
+    /// The parameters whose default is a bare name of a global of this module (`def f(seen=SEEN)`),
+    /// by function and parameter position: a call that binds no argument there hands the
+    /// callee that global. Only the defaults that are such names, sorted.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub default_globals: Box<[(FunctionId, u8, String)]>,
 }
 
 impl ModuleIr {
@@ -1494,6 +1499,15 @@ impl ModuleIr {
     }
 
     /// The statement uses of function `id` ([`Self::statement_uses`]).
+    /// [`Self::default_globals`] of the function `id`: parameter position and global name.
+    pub fn default_globals_of(&self, id: FunctionId) -> impl Iterator<Item = (u8, &str)> + '_ {
+        let start = self.default_globals.partition_point(|d| d.0 < id);
+        self.default_globals[start..]
+            .iter()
+            .take_while(move |d| d.0 == id)
+            .map(|(_, param, name)| (*param, name.as_str()))
+    }
+
     pub fn statement_uses_of(&self, id: FunctionId) -> impl Iterator<Item = (VarId, Span)> + '_ {
         let start = self.statement_uses.partition_point(|u| u.0 < id);
         self.statement_uses[start..]
