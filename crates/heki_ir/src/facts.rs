@@ -2204,12 +2204,29 @@ impl<'a> FnIndex<'a> {
     /// each once: a phi met again holds only what its other incoming values bring. Past
     /// `budget`, not.
     fn empty_where_negative(&self, n: VarId, of: VarId, budget: &Budget) -> bool {
+        // A test of `n` at the end of a predecessor speaks of the value the slice reads only when
+        // `n` keeps it from there on: its definition runs before the phi's block on every path
+        // and never again after it, outside every loop through that block. A phi of the same
+        // block, or a value a loop through it defines again (`while n > 0: rows = pending; n =
+        // -1`), may hold another value at the slice than at the test.
+        let defined_in = match self.shape.def(self.shape.copy_root(n)) {
+            Def::Inst(b, _) | Def::Phi(b, _) => Some((b, self.reaching(b))),
+            Def::Param | Def::None => None,
+        };
+        let kept_past = |b: BlockId| {
+            defined_in.as_ref().is_none_or(|(d, reaching)| {
+                *d != b && self.shape.dominators().dominates(*d, b) && !reaching[b.0 as usize]
+            })
+        };
         // Only a phi `visit` expands has successors: it hands them over here.
         let expanded = std::cell::Cell::new(None);
         let next = |_: VarId, out: &mut Vec<VarId>| {
-            let open = |(pred, _): &&(BlockId, VarId)| !self.non_negative(n, Some(*pred));
-            let incoming = (expanded.take().into_iter()).flat_map(|(b, i)| self.phi_incoming(b, i));
-            out.extend(incoming.filter(open).map(|(_, x)| self.shape.copy_root(*x)));
+            let incoming = (expanded.take().into_iter()).flat_map(|(b, i)| {
+                let kept = kept_past(b);
+                (self.phi_incoming(b, i).iter())
+                    .filter(move |(pred, _)| !(kept && self.non_negative(n, Some(*pred))))
+            });
+            out.extend(incoming.map(|(_, x)| self.shape.copy_root(*x)));
         };
         let visit = |x: VarId| {
             if self.empty_display(x) {

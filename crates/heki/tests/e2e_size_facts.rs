@@ -1528,6 +1528,25 @@ def fetched_first(conn: sqlite3.Connection, fetch, pending, n):
         rows = pending
     for r in rows[:min(n, LIMIT)]:
         conn.execute("SELECT ?", (r,))
+
+
+def drained_in_a_loop(conn: sqlite3.Connection, pending, n):
+    rows = []
+    while n > 0:
+        rows = pending
+        n = -1
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
+
+
+def counted_down_in_a_loop(conn: sqlite3.Connection, pages, n):
+    rows = []
+    for p in pages:
+        if n > 0:
+            rows = p
+        n -= 2
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
 "#;
 
 #[test]
@@ -1538,7 +1557,9 @@ fn a_slice_stop_min_caps_is_capped_when_the_sliced_name_is_empty_where_it_may_be
     // pending`), also through a phi a loop carries, for EFF102, EFF103, OPT112 and OPT113.
     // Reported: a name filled on the other path too, a test that leaves `n` at -1 on the filled
     // path (`n > -2`), an empty list grown on the other path, a copy of a parameter there, and
-    // what a call of no argument returns there (`fetch()`).
+    // what a call of no argument returns there (`fetch()`), and a name filled where a test found
+    // `n` positive when a loop changes `n` after that test (`while n > 0: rows = pending; n = -1`
+    // slices `pending[:-1]`).
     let p = Project::new("sizes_empty_on_other_paths");
     p.write("capped.py", EMPTY_ON_OTHER_PATHS);
     let c = |line: u32| format!("capped.py:{line}");
@@ -1550,6 +1571,8 @@ fn a_slice_stop_min_caps_is_capped_when_the_sliced_name_is_empty_where_it_may_be
         (c(118), "OPT112"),
         (c(129), "OPT113"),
         (c(139), "EFF103 [heuristic]"),
+        (c(148), "EFF103"),
+        (c(158), "EFF103"),
     ];
     let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
     assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &expected);
