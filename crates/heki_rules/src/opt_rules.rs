@@ -1483,7 +1483,14 @@ pub(crate) fn opt113(
                 let types = types.get_or_insert_with(|| tcx.infer(f));
                 // In a `str` or `bytes`, `in` finds a substring (in `bytes`, also an integer), which
                 // no index of the items an iteration gives finds.
-                if j.membership && may_be_text(types, j.inner_side) {
+                // A project `__contains__` decides membership by its own test (a range, a
+                // pattern, a set described by a rule), which no index of the items an
+                // iteration gives finds: heki cannot show that iterating the class yields what
+                // its `__contains__` accepts.
+                if j.membership
+                    && (may_be_text(types, j.inner_side)
+                        || runs_project_contains(types, cx.decls, j.inner_side))
+                {
                     continue;
                 }
                 // A `set` or `dict` cannot hold an unhashable key. The keys of a membership test
@@ -1686,6 +1693,21 @@ fn may_be_text(types: &FxHashMap<VarId, Val>, v: VarId) -> bool {
     match types.get(&v) {
         Some(Val::Inst(class, _)) => TEXT.contains(&class.as_str()),
         Some(Val::Union(members)) => members.iter().any(|c| TEXT.contains(&c.as_str())),
+        _ => false,
+    }
+}
+
+/// Whether `x in v` may run a project `__contains__`: the class of `v` by its inferred type (a
+/// member of a union) finds one along its MRO.
+fn runs_project_contains(
+    types: &FxHashMap<VarId, Val>,
+    decls: &heki_effect::ProjectDecls,
+    v: VarId,
+) -> bool {
+    let project = |class: &str| decls.mro_method(class, "__contains__").is_some();
+    match types.get(&v) {
+        Some(Val::Inst(class, _)) => project(class),
+        Some(Val::Union(members)) => members.iter().any(|c| project(c)),
         _ => false,
     }
 }

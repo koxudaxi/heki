@@ -334,6 +334,51 @@ def untyped(rows, refs: list[str]) -> int:
                 n += 1
                 break
     return n
+
+
+class Interval:
+    def __init__(self, lo: float, hi: float) -> None:
+        self.lo = lo
+        self.hi = hi
+
+    def __contains__(self, x: float) -> bool:
+        return self.lo <= x <= self.hi
+
+
+class Window(Interval):
+    pass
+
+
+class Tags(set):
+    pass
+
+
+def count_hits(points: list[float], spans: list[Interval]) -> int:
+    n = 0
+    for p in points:
+        for s in spans:
+            if p in s:
+                n += 1
+    return n
+
+
+def in_windows(points: list[float], spans: list[Window | set[float]]) -> int:
+    n = 0
+    for p in points:
+        for s in spans:
+            if p in s:
+                n += 1
+    return n
+
+
+def tagged(names: list[str], groups: list[Tags]) -> int:
+    n = 0
+    for name in names:
+        for tags in groups:
+            if name in tags:
+                n += 1
+                break
+    return n
 "#;
 
 #[test]
@@ -356,8 +401,10 @@ fn opt113_joins_on_membership_in_the_inner_item() {
         .collect();
     let item = "index the items of each element of `models` in a `dict` from each item to";
     // `in` finds a substring in a `str` or `bytes` (lines 61 and 71): no index of items finds
-    // it. The items of a `list` or of a class of the project's may not hash, and the class's
-    // `__contains__` may not compare them by equality.
+    // it. Nor does it find what a class of the project's own `__contains__` accepts (line 31,
+    // and the range tests of `Interval` and its subclass, lines 118 and 127): heki cannot show
+    // that iterating the class yields those members. A project subclass of `set` that keeps
+    // its `__contains__` stays (line 136). The items of a `list` may not hash.
     assert_eq!(
         found,
         vec![
@@ -372,11 +419,6 @@ fn opt113_joins_on_membership_in_the_inner_item() {
                 format!("each time the loop over `models` runs inside the loop over `refs`, it tests `ref in refs_of` and does nothing else for an item that does not match | {item} the list of elements holding it before the outer loop, then look each outer key up in it"),
             ),
             (
-                31,
-                "heuristic".to_owned(),
-                "nested loops join `refs` and `bags` on `ref in bag` | if each element of `bags` is a `list`, `tuple`, `set`, `frozenset` or `dict` and the items of each element of `bags` are hashable, index the items of each element of `bags` in a `dict` from each item to the first element holding it before the outer loop, then look each outer key up in it".to_owned(),
-            ),
-            (
                 81,
                 "exact".to_owned(),
                 "each time the loop over `rows` runs inside the loop over `refs`, it tests `ref in row` and does nothing else for an item that does not match | if the items of each element of `rows` are hashable, index the items of each element of `rows` in a `dict` from each item to the first element holding it before the outer loop, then look each outer key up in it".to_owned(),
@@ -386,6 +428,11 @@ fn opt113_joins_on_membership_in_the_inner_item() {
                 91,
                 "heuristic".to_owned(),
                 "nested loops join `refs` and `rows` on `ref in row` | if each element of `rows` is a `list`, `tuple`, `set`, `frozenset` or `dict` and the items of each element of `rows` are hashable, index the items of each element of `rows` in a `dict` from each item to the first element holding it before the outer loop, then look each outer key up in it".to_owned(),
+            ),
+            (
+                136,
+                "heuristic".to_owned(),
+                "nested loops join `names` and `groups` on `name in tags` | if each element of `groups` is a `list`, `tuple`, `set`, `frozenset` or `dict` and the items of each element of `groups` are hashable, index the items of each element of `groups` in a `dict` from each item to the first element holding it before the outer loop, then look each outer key up in it".to_owned(),
             ),
         ],
         "{found:#?}"
