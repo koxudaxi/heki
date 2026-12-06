@@ -2292,12 +2292,23 @@ class Held:
         self.meta["k"].append("x")
         self.box.names.append("x")
         self.meta["j"].append("x")
+
+
+class Beside:
+    def __init__(self, rows: list[list[str]], other: Box) -> None:
+        self.rows = list(rows)
+        other.tags = []
+
+    def add(self) -> None:
+        self.rows[0].append("x")
 "#,
     );
     let diags = diagnostics(&p);
+    // A store into another object in `__init__` neither replaces nor adds a copy: `Beside` reads as
+    // `Replaced` without the second store would (line 59).
     assert_eq!(
         claims(&diags, "pkg/held.py"),
-        [(38, false), (49, false), (50, false)],
+        [(38, false), (49, false), (50, false), (59, false)],
         "{diags:#?}"
     );
 }
