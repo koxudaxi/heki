@@ -1094,7 +1094,7 @@ fn held_on<'k>(
 pub(super) fn run(
     cx: &CheckContext<'_>,
     view: &GuardedView,
-    unit: &ModuleUnit<'_>,
+    unit: &crate::UnitRun<'_, '_>,
     out: &mut Vec<Diagnostic>,
 ) {
     if !cx.enabled("EFF117", unit) || view.guards.is_empty() {
@@ -1102,7 +1102,7 @@ pub(super) fn run(
     }
     let names = view.state_names();
     let contract_covers = crate::mut_rules::guarded_by_contract(cx);
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let mut sites = None;
     for f in unit.input.ir.functions.iter() {
         if f.is_class_body || f.is_module_body || !names_any(&tcx, f, &names) {

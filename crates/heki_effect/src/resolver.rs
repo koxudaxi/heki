@@ -14126,6 +14126,8 @@ fn complete_decls(
     project: &ProjectDecls,
     kb: &EffectiveEcosystemKb,
 ) -> ModuleDecls {
+    // The types the store types' first round infers, which the field values read again.
+    let kept = crate::infer::KeptTypes::default();
     let cx = TypeCtx::new(input, project, kb);
     // A base imported from a project module that re-exports a library class is known only now
     // that the project is: its chase ends at the name the re-export imported
@@ -14193,7 +14195,7 @@ fn complete_decls(
         }
     }
     // After the annotations, which type every store of the attributes they declare.
-    stores::record(input, project, kb, &mut decls);
+    stores::record(input, project, kb, &mut decls, &kept);
     for (qualname, attr) in optional_attrs {
         if let Some(class) = decls.classes.get_mut(qualname) {
             let mut unowned: Vec<Box<str>> = std::mem::take(&mut class.unowned_attrs).into();
@@ -14204,6 +14206,7 @@ fn complete_decls(
         }
     }
     crate::capacity::record(input, &cx, &mut decls);
+    let cx = cx.keeping_types(&kept, crate::infer::Keeping::Shares);
     decls.field_values = fields::field_values(input, &cx, &decls);
     forwarded::complete(input, &mut decls, project);
     handed::complete(input, &mut decls, project, kb);
@@ -15373,6 +15376,9 @@ pub struct TypeCtx<'a> {
     /// lambda and position ([`crate::lambdas::lambda_param_types`]), and whether heki guessed
     /// the classes rather than read them from an annotation.
     pub(crate) lambda_params: FxHashMap<(heki_ir::FunctionId, usize), (Ty, bool)>,
+    /// The types this context keeps for, or shares with, the contexts of the same pass that
+    /// infer alike ([`Self::keeping_types`]).
+    kept: Option<(&'a crate::infer::KeptTypes, crate::infer::Keeping)>,
 }
 
 /// The parameter types one registration context assumes, by function qualname and position.
@@ -15502,7 +15508,45 @@ impl<'a> TypeCtx<'a> {
             fixture_plugins: RefCell::default(),
             loaded_plugins: OnceCell::default(),
             lambda_params: FxHashMap::default(),
+            kept: None,
         }
+    }
+
+    /// This context keeping the types it infers in `kept`, and with [`Keeping::Shares`] reading
+    /// the types kept there before. Every context given one `kept` reads the same project and
+    /// module with the same catalog and infers alike ([`crate::infer::KeptTypes`]).
+    ///
+    /// [`Keeping::Shares`]: crate::infer::Keeping::Shares
+    pub(crate) fn keeping_types(
+        self,
+        kept: &'a crate::infer::KeptTypes,
+        keeping: crate::infer::Keeping,
+    ) -> Self {
+        Self {
+            kept: Some((kept, keeping)),
+            ..self
+        }
+    }
+
+    /// This context sharing the types kept in `kept` with the other contexts given it
+    /// ([`Self::keeping_types`] with [`Keeping::Shares`]). Every context given one `kept` reads
+    /// the same module input, project declarations and catalog.
+    ///
+    /// [`Keeping::Shares`]: crate::infer::Keeping::Shares
+    pub fn sharing_types(self, kept: &'a crate::infer::KeptTypes) -> Self {
+        self.keeping_types(kept, crate::infer::Keeping::Shares)
+    }
+
+    /// The types kept for this context, when nothing set on it since changes what it infers.
+    pub(crate) fn kept_types(
+        &self,
+    ) -> Option<(&'a crate::infer::KeptTypes, crate::infer::Keeping)> {
+        let alike = self.layer1.is_none()
+            && self.seeded.is_none()
+            && self.lambda_params.is_empty()
+            && !self.library.records()
+            && self.store_reads.is_none_or(|reads| !reads.answers());
+        self.kept.filter(|_| alike)
     }
 
     /// The context reading `layer1` for the library calls that only read an argument.

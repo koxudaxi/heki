@@ -115,7 +115,7 @@ fn non_reentrant(decls: &ProjectDecls, class: &str) -> bool {
         .all(|(method, by_name)| decls.method_not_overridden(class, method, *by_name))
 }
 
-pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled("EFF109", unit) {
         return;
     }
@@ -123,7 +123,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
         cx.index.opt_in_facts().locks,
         "`opt_in_facts` decides for EFF109"
     );
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let mut sites = None;
     let mut signals = None;
     for f in unit.input.ir.functions.iter().filter(|f| !f.is_class_body) {

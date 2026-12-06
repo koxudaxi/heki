@@ -168,7 +168,7 @@ struct Used {
     chain: Vec<CallHop>,
 }
 
-pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled("EFF110", unit) {
         return;
     }
@@ -176,7 +176,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
         cx.index.opt_in_facts().exclusive,
         "`opt_in_facts` decides for EFF110"
     );
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let functions = &unit.input.ir.functions;
     for f in functions.iter().filter(|f| !f.is_class_body) {
         // Fan-outs are named so; resolution decides.

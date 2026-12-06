@@ -1164,6 +1164,42 @@ pub struct ModuleUnit<'a> {
     pub lines: LineIndex,
 }
 
+/// A module unit while the per-unit rules check it, with the types of its functions that the
+/// rules' contexts share ([`heki_effect::KeptTypes`]): every rule reads the unit's module against
+/// the same project declarations, so each function's types are inferred once per unit. They are
+/// dropped with the unit's reports.
+pub(crate) struct UnitRun<'u, 'a> {
+    unit: &'u ModuleUnit<'a>,
+    kept: heki_effect::KeptTypes,
+}
+
+impl<'u, 'a> UnitRun<'u, 'a> {
+    pub(crate) fn new(unit: &'u ModuleUnit<'a>) -> Self {
+        Self {
+            unit,
+            kept: heki_effect::KeptTypes::default(),
+        }
+    }
+
+    /// The type context of the unit's module for a rule, sharing the types inferred for the
+    /// unit's other rules.
+    pub(crate) fn type_ctx<'c>(
+        &'c self,
+        cx: &'c CheckContext<'_>,
+    ) -> heki_effect::resolver::TypeCtx<'c> {
+        heki_effect::resolver::TypeCtx::new(&self.unit.input, cx.decls, cx.kb)
+            .sharing_types(&self.kept)
+    }
+}
+
+impl<'a> std::ops::Deref for UnitRun<'_, 'a> {
+    type Target = ModuleUnit<'a>;
+
+    fn deref(&self) -> &ModuleUnit<'a> {
+        self.unit
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum RuleConfigError {
     /// A `targets` / `write-targets` entry of `section` that is not `Class.attr`.
@@ -2010,6 +2046,7 @@ pub fn check_project(
     // check, read by `EFF119` per generator function.
     let hand_ons = (cx.selection.is_enabled("EFF119")).then(|| cx.index.hand_ons());
     let check_unit = |u: &ModuleUnit<'_>| {
+        let u = &UnitRun::new(u);
         let mut d = Vec::new();
         if let Some(view) = guarded {
             eff_rules::eff117(&cx, view, u, &mut d);

@@ -5782,7 +5782,7 @@ fn mutable_builtin(decls: &ProjectDecls, class: &str) -> bool {
 
 pub(crate) fn mut202(
     cx: &CheckContext<'_>,
-    unit: &ModuleUnit<'_>,
+    unit: &crate::UnitRun<'_, '_>,
     returns: &ReadOnlyReturns,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -5792,7 +5792,7 @@ pub(crate) fn mut202(
     {
         return;
     }
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     let sites = cx.sites_by_span(unit);
     let classes = below_copies::ClassAnswers::default();
     // The copies `__init__` stores on `self`, which the other methods read (`MUT115`).
@@ -7181,7 +7181,11 @@ pub(crate) fn mut113(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
 mod iter_consumption;
 
 /// `MUT106` (opt-in): a single-pass iterator or generator consumed a second time.
-pub(crate) fn mut106(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn mut106(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     iter_consumption::run(cx, unit, out);
 }
 

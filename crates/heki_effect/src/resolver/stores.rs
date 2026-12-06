@@ -17,7 +17,7 @@ use super::{
     note, of_any_class, own_class_swap, self_aliases,
 };
 use crate::ModuleInput;
-use crate::infer::Inferred;
+use crate::infer::{Inferred, Keeping, KeptTypes};
 use crate::types::{Added, Change, Obj, Ty};
 
 use heki_ir::walk::{
@@ -52,6 +52,12 @@ pub(crate) trait StoreReads {
     /// Reading `attr` on an instance of the class `class` (past `class` itself with
     /// `skip_self`): `None` for what the declarations give.
     fn member(&self, class: &str, attr: &str, skip_self: bool) -> Option<Read>;
+    /// Whether a read may answer something: `false` when every read gives what the declarations
+    /// give and only records what was asked, so the types inferred are those of a context
+    /// without these reads.
+    fn answers(&self) -> bool {
+        true
+    }
 }
 
 /// A read of [`StoreReads`].
@@ -917,6 +923,7 @@ pub(super) fn record(
     project: &ProjectDecls,
     kb: &EffectiveEcosystemKb,
     decls: &mut ModuleDecls,
+    kept: &KeptTypes,
 ) {
     let cx = TypeCtx::new(input, project, kb);
     record_getstates(input, &cx, decls);
@@ -928,7 +935,10 @@ pub(super) fn record(
     let (mut decided, fallbacks, foreign, tables) = {
         let decls: &ModuleDecls = decls;
         let first_reads = FirstReads::default();
-        let cx0 = TypeCtx::new(input, project, kb).reading_stores(&first_reads);
+        // The first round reads what the declarations give: its types are those the module's
+        // field values read next, which it keeps for them.
+        let cx0 = (TypeCtx::new(input, project, kb).reading_stores(&first_reads))
+            .keeping_types(kept, Keeping::Fills);
         // The annotations, which type every store of the globals they declare.
         let body = input.ir.function(input.ir.module_fn);
         let body_alone = cx0.infers_alone(body);
@@ -1377,6 +1387,10 @@ struct FirstReads {
 }
 
 impl StoreReads for FirstReads {
+    fn answers(&self) -> bool {
+        false
+    }
+
     fn global(&self, name: &str) -> Option<Read> {
         self.recorder.read(QueryOf::Global(name), || {
             self.consulted

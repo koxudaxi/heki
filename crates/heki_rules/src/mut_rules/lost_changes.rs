@@ -38,11 +38,15 @@ struct Changed {
 }
 
 /// `MUT119`'s reports in the functions of `unit`.
-pub(crate) fn mut119(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(crate) fn mut119(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
     if !cx.enabled("MUT119", unit) {
         return;
     }
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     for f in &unit.input.ir.functions {
         let shape = FnShape::new(f);
         let changes = changes(&shape);

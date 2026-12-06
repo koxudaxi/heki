@@ -8,7 +8,7 @@
 //! ...); `asyncio.TaskGroup.create_task` keeps its tasks and an unknown receiver is skipped.
 //! Only a coroutine makes a new task: an argument known to be something else is skipped.
 
-use crate::{CheckContext, ModuleUnit};
+use crate::CheckContext;
 use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::resolve_inst;
 use heki_effect::{Callee, TypeCtx, Val};
@@ -53,11 +53,11 @@ const TASK_METHODS: &[&str] = &[
     "uncancel",
 ];
 
-pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled("EFF107", unit) {
         return;
     }
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     // Names the module imports a factory under (`from asyncio import create_task as spawn`).
     let imported_factories: FxHashSet<&str> = tcx
         .module

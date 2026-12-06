@@ -139,13 +139,13 @@ enum Place {
 pub(super) fn run(
     cx: &CheckContext<'_>,
     paths: &PathBoundaries<'_>,
-    unit: &ModuleUnit<'_>,
+    unit: &crate::UnitRun<'_, '_>,
     out: &mut Vec<Diagnostic>,
 ) {
     if paths.boundaries.is_empty() || !cx.enabled(CODE, unit) {
         return;
     }
-    let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
+    let tcx = unit.type_ctx(cx);
     for f in &unit.input.ir.functions {
         if f.is_class_body {
             continue;

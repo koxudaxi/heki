@@ -544,6 +544,26 @@ impl Scopes {
     }
 }
 
+/// The types of one module's functions, inferred under one set of declarations, which the
+/// contexts that infer them alike share while one pass runs ([`TypeCtx::keeping_types`]).
+/// Contexts infer alike when they read the same project declarations with the same catalog and
+/// no answer of theirs is changed by a setting: no stores being decided answer their reads
+/// (reads that only record what they asked answer nothing), no `layer1`, no seeded or lambda
+/// parameter types, and no recording of the environment's answers. It is dropped with the pass:
+/// nothing keeps it past the module's declarations or the module's rules.
+#[derive(Default)]
+pub struct KeptTypes(RefCell<FxHashMap<FunctionId, Rc<Inferred>>>);
+
+/// How a context takes part in [`KeptTypes`].
+#[derive(Clone, Copy)]
+pub(crate) enum Keeping {
+    /// Its inferences are kept and it reads none kept by another context: what it records of
+    /// its own reads stays complete.
+    Fills,
+    /// Its inferences are kept, and an inference kept before is its own.
+    Shares,
+}
+
 /// A run of a child scope: the scope, the type of the value it iterates, and the facts of the
 /// cells it reads.
 type ChildRun = (FunctionId, Option<Ty>, CellFacts);
@@ -1343,9 +1363,18 @@ impl<'a> TypeCtx<'a> {
         if let Some(done) = self.scopes.enclosing.borrow().get(&f.id) {
             return Rc::clone(done);
         }
+        let kept = self.kept_types();
+        if let Some((kept, Keeping::Shares)) = kept
+            && let Some(done) = kept.0.borrow().get(&f.id)
+        {
+            return Rc::clone(done);
+        }
         let seed = self.seed_of(f);
         let shape = FnShape::new(f);
         let inferred = Rc::new(Engine::new(self, &shape, seed).run());
+        if let Some((kept, _)) = kept {
+            (kept.0.borrow_mut()).insert(f.id, Rc::clone(&inferred));
+        }
         if inferred.nested_read {
             self.scopes
                 .enclosing
