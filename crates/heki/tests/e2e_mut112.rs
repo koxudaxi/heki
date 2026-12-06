@@ -2570,3 +2570,41 @@ fn mut112_reads_the_callers_annotation_and_its_own_changes_of_the_parameter() {
         "`renamed_any` changes `out` in place, which is a new object on one path and the parameter `schema` on another"
     );
 }
+
+/// A nullable type alias (`MaybeDict = dict[str, Any] | None`) and `Optional` imported under
+/// another name allow `None` as `Optional[...]` does: `rewrite` may return the argument itself.
+#[test]
+fn mut112_reads_nullable_aliases_in_the_callers_annotation() {
+    let p = Project::new("mut112_nullable_alias_annotation");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/rewrite.py", REWRITE)
+        .write(
+            "pkg/schemas.py",
+            r#"from typing import Any, Optional as Maybe
+
+from pkg.rewrite import rewrite
+
+MaybeDict = dict[str, Any] | None
+
+
+def renamed_alias(schema: MaybeDict) -> Any:
+    out = rewrite(schema)
+    out["title"] = "x"
+    return out
+
+
+def renamed_maybe(schema: Maybe[dict[str, Any]]) -> Any:
+    out = rewrite(schema)
+    out["title"] = "x"
+    return out
+"#,
+        );
+    let diags = diagnostics(&p, &["--extend-select", "MUT112"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d("pkg/schemas.py", 10, "renamed_alias", "out"),
+            d("pkg/schemas.py", 16, "renamed_maybe", "out"),
+        ]
+    );
+}
