@@ -206,26 +206,33 @@ pub(crate) fn propagate_with_budget(
         let (alone, cycles): (Vec<usize>, Vec<usize>) = level.into_iter().partition(|&c| {
             matches!(sccs[c][..], [i] if max_iterations_per_member > 0 && succ[i].binary_search(&i).is_err())
         });
-        let shared: &ProjectIndex = index;
-        let solved: Vec<(usize, EffectSummary, Option<FreshReturn>)> = alone
-            .par_iter()
-            .map(|&c| {
-                let i = sccs[c][0];
-                let in_scc = |k: &FuncKey| pos.get(k) == Some(&i);
-                let new = recompute(shared, &out, &nodes[i], &in_scc, &on_cycle[i]);
-                let resolver = Resolver {
-                    index: shared,
-                    in_scc: &in_scc,
-                };
-                (i, new, resolver.resolve_fresh_return(&nodes[i]))
-            })
-            .collect();
-        for (i, new, fresh) in solved {
-            if index.fresh_return(&nodes[i]) != fresh.as_ref() {
-                store_fresh_return(index, &nodes[i], fresh);
-            }
-            if index.summary(&nodes[i]) != Some(&new) {
-                store(index, &nodes[i], new);
+        // A slice of them at a time, keeping only the facts that changed: the new facts of a
+        // level of thousands of functions are never all held beside those in the index.
+        for slice in alone.chunks(SOLVED_AT_ONCE) {
+            let shared: &ProjectIndex = index;
+            let solved: Vec<Solved> = slice
+                .par_iter()
+                .filter_map(|&c| {
+                    let i = sccs[c][0];
+                    let in_scc = |k: &FuncKey| pos.get(k) == Some(&i);
+                    let new = recompute(shared, &out, &nodes[i], &in_scc, &on_cycle[i]);
+                    let resolver = Resolver {
+                        index: shared,
+                        in_scc: &in_scc,
+                    };
+                    let fresh = resolver.resolve_fresh_return(&nodes[i]);
+                    let fresh = (shared.fresh_return(&nodes[i]) != fresh.as_ref()).then_some(fresh);
+                    let new = (shared.summary(&nodes[i]) != Some(&new)).then_some(new);
+                    (new.is_some() || fresh.is_some()).then_some((i, new, fresh))
+                })
+                .collect();
+            for (i, new, fresh) in solved {
+                if let Some(fresh) = fresh {
+                    store_fresh_return(index, &nodes[i], fresh);
+                }
+                if let Some(new) = new {
+                    store(index, &nodes[i], new);
+                }
             }
         }
         for c in cycles {
@@ -278,6 +285,14 @@ pub(crate) fn propagate_with_budget(
         }
     }
 }
+
+/// How many lone components of a level [`propagate_with_budget`] solves before it stores their
+/// facts: enough for every thread, and few enough that the facts it holds stay small.
+const SOLVED_AT_ONCE: usize = 256;
+
+/// A lone component solved: its function, and its new summary and fresh return where they
+/// changed.
+type Solved = (usize, Option<EffectSummary>, Option<Option<FreshReturn>>);
 
 /// The components `sccs` (in [`tarjan_scc`] order, callees first) of the graph `succ` by level,
 /// each level in that order: a component calling no other is on level 0, any other one level
