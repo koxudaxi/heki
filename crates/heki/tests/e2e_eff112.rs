@@ -2311,6 +2311,130 @@ fn a_key_whose_every_value_holds_the_element_ends_the_order() {
     }
 }
 
+/// A container the function stores items into at keys that are no position (an entry listed
+/// or a set's element, text, a text constant) is a mapping, even when it comes in as a parameter
+/// or by a choice: an item read from it at another key is looked up by key, whatever order the
+/// keys went in. Its order still reaches an output written whole, listed, iterated or through
+/// `keys()`, and a list filled in order and read by position is a pick.
+const KEYED_STORES: &str = r#"import glob
+import os
+from pathlib import Path
+
+
+def by_key(pre, name):
+    for gl in glob.iglob("*.txt"):
+        pre[gl] = 1
+    print(pre[name])
+
+
+def by_key_chosen(data, name, fresh: bool):
+    table = {} if fresh else data.table
+    for gl in glob.iglob("*.txt"):
+        table[gl] = gl.upper()
+    print(table[name] if name in table else "")
+
+
+def by_text_constant(sizes, name):
+    sizes["total"] = 0
+    for entry in os.scandir("."):
+        sizes[entry.name] = entry.stat().st_size
+    print(sizes[name])
+
+
+def by_set_element(pre, names: set[str], name):
+    for n in names:
+        pre[n] = len(n)
+    print(pre[name])
+
+
+def by_text(sizes, label: str, name):
+    sizes[label] = 0
+    for entry in os.scandir("."):
+        sizes[entry.name] = entry.stat().st_size
+    print(sizes[name])
+
+
+def by_path(pre, root: Path, name):
+    for p in root.iterdir():
+        pre[p] = p.stat().st_size
+    print(pre[name])
+
+
+def whole(pre):
+    for gl in glob.iglob("*.txt"):
+        pre[gl] = 1
+    print(pre)
+
+
+def keys_listed(pre):
+    for gl in glob.iglob("*.txt"):
+        pre[gl] = 1
+    print(list(pre))
+
+
+def keys_iterated(pre):
+    for gl in os.listdir("."):
+        pre[gl] = 1
+    for k in pre:
+        print(k)
+
+
+def keys_method(pre):
+    for gl in glob.iglob("*.txt"):
+        pre[gl] = 1
+    print(", ".join(pre.keys()))
+
+
+def by_position(out, i):
+    for gl in glob.iglob("*.txt"):
+        out.append(gl)
+    print(out[i])
+"#;
+
+#[test]
+fn a_container_filled_at_keys_and_read_by_key_is_not_reported() {
+    let p = Project::new("eff112_keyed_stores");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/keyed.py", KEYED_STORES);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d("pkg/keyed.py", 46, "whole", "whole:46->builtins.print"),
+                d(
+                    "pkg/keyed.py",
+                    52,
+                    "keys_listed",
+                    "keys_listed:52->builtins.print"
+                ),
+                d(
+                    "pkg/keyed.py",
+                    58,
+                    "keys_iterated",
+                    "keys_iterated:58->builtins.print"
+                ),
+                d(
+                    "pkg/keyed.py",
+                    65,
+                    "keys_method",
+                    "keys_method:65->builtins.print"
+                ),
+                d(
+                    "pkg/keyed.py",
+                    71,
+                    "by_position",
+                    "by_position:71->builtins.print"
+                ),
+            ],
+            "{version}"
+        );
+    }
+}
+
 /// A choice between a listing of one directory and a deeper one, sorted by the entry's name, is
 /// decided per branch: names differ among the entries of one directory, so that branch's order
 /// ends at the sort, while names may tie across the directories of `rglob` or `**`, whose order
