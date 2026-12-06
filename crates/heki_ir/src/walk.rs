@@ -46,8 +46,9 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::hash::Hash;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------------- answers
 
@@ -311,6 +312,87 @@ pub fn recorded_steps() -> Vec<StepRecord> {
     let mut records = std::mem::take(&mut *RECORDS.lock().unwrap_or_else(PoisonError::into_inner));
     records.sort();
     records
+}
+
+// ---------------------------------------------------------------------------------- phases
+
+/// The time one phase of a run took (`HEKI_TIMING=1 heki check`), kept by [`record_phases`]:
+/// where a run spends its wall time, and how much of it runs on one thread (CPU time close to
+/// the wall time).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhaseRecord {
+    pub name: &'static str,
+    /// How many phases were open when this one started: a phase run inside another (the index a
+    /// rule builds again) is part of that one's time too.
+    pub depth: usize,
+    pub wall: Duration,
+    /// The CPU time of the whole process (user and system, every thread) during the phase.
+    /// `None` where the operating system does not tell it through `/proc`.
+    pub cpu: Option<Duration>,
+}
+
+static TIMING: AtomicBool = AtomicBool::new(false);
+static OPEN_PHASES: AtomicUsize = AtomicUsize::new(0);
+static PHASES: Mutex<Vec<PhaseRecord>> = Mutex::new(Vec::new());
+
+/// Keep a [`PhaseRecord`] of every [`phase`] started from now on, for [`recorded_phases`].
+pub fn record_phases() {
+    TIMING.store(true, Ordering::Relaxed);
+}
+
+/// The phases kept so far (they are removed), in the order they started.
+pub fn recorded_phases() -> Vec<PhaseRecord> {
+    std::mem::take(&mut *PHASES.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// One phase of a run, timed until it is dropped, when [`record_phases`] was called. Phases are
+/// started on the thread that runs the passes in order, never inside a parallel pass.
+#[must_use]
+pub struct Phase(Option<(usize, Instant, Option<Duration>)>);
+
+/// Start the phase `name` ([`Phase`]). Without [`record_phases`] it records nothing.
+pub fn phase(name: &'static str) -> Phase {
+    if !TIMING.load(Ordering::Relaxed) {
+        return Phase(None);
+    }
+    let depth = OPEN_PHASES.fetch_add(1, Ordering::Relaxed);
+    let mut phases = PHASES.lock().unwrap_or_else(PoisonError::into_inner);
+    phases.push(PhaseRecord {
+        name,
+        depth,
+        wall: Duration::ZERO,
+        cpu: None,
+    });
+    Phase(Some((phases.len() - 1, Instant::now(), process_cpu())))
+}
+
+impl Drop for Phase {
+    fn drop(&mut self) {
+        let Some((at, start, cpu)) = self.0.take() else {
+            return;
+        };
+        let wall = start.elapsed();
+        let cpu = cpu
+            .zip(process_cpu())
+            .map(|(from, to)| to.saturating_sub(from));
+        OPEN_PHASES.fetch_sub(1, Ordering::Relaxed);
+        let mut phases = PHASES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(record) = phases.get_mut(at) {
+            record.wall = wall;
+            record.cpu = cpu;
+        }
+    }
+}
+
+/// The CPU time the process has used, user and system: fields 14 and 15 of `/proc/self/stat`,
+/// in clock ticks of 10 ms (`USER_HZ`, 100 on every Linux).
+fn process_cpu() -> Option<Duration> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The command name (field 2) is in parentheses and may hold spaces: count after it.
+    let mut after_name = stat.rsplit_once(')')?.1.split_whitespace();
+    let user: u64 = after_name.nth(11)?.parse().ok()?;
+    let system: u64 = after_name.next()?.parse().ok()?;
+    Some(Duration::from_millis((user + system) * 10))
 }
 
 // --------------------------------------------------------------------------------- nesting

@@ -4163,6 +4163,7 @@ pub fn project_declarations(
     unread: &[UnreadModule],
     kb: &EffectiveEcosystemKb,
 ) -> ProjectDeclarations {
+    let _phase = heki_ir::walk::phase("declarations");
     let (unread, known) = unread_summaries(unread);
     let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), false);
     ProjectDeclarations {
@@ -4219,6 +4220,7 @@ pub fn analyze_declared_project(
     );
     // A module's local summary depends on it and the declarations only (indexed collect: input
     // order).
+    let summaries = heki_ir::walk::phase("summaries");
     let mut files: Vec<FileSummary> = modules
         .par_iter()
         .zip(own)
@@ -4229,6 +4231,7 @@ pub fn analyze_declared_project(
         })
         .collect();
     files.extend(unread.iter().cloned());
+    drop(summaries);
     ProjectIndex::build_for(files, contracts, typed_writes, opt_in)
 }
 
@@ -4468,6 +4471,7 @@ impl ProjectIndex {
         typed_writes: TypedWrites,
         opt_in: OptInFacts,
     ) -> Self {
+        let links = heki_ir::walk::phase("build_for");
         // The owners of shared module names last (`add_file_links` keeps them either way).
         files.sort_by(|a, b| module_precedence(&a.path).cmp(&module_precedence(&b.path)));
         let mut index = Self {
@@ -4483,6 +4487,8 @@ impl ProjectIndex {
         }
         index.param_capacities = capacity::ParamCapacities::of(&index);
         let all: FxHashSet<FuncKey> = index.all_functions().collect();
+        drop(links);
+        let _phase = heki_ir::walk::phase("propagate");
         callgraph::propagate(&mut index, &all);
         callgraph::recompute_sync_driven(&mut index);
         index
