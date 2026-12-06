@@ -2237,19 +2237,110 @@ def run_defaults(a: Frozen, b: FrozenDefault, c: FrozenValidated, conn: sqlite3.
         conn.execute("SELECT ?", (t,))
     for t in c.tags:
         conn.execute("SELECT ?", (t,))
+
+
+from lib import LibBase
+from pydantic.dataclasses import dataclass as validated
+
+
+class LibField(LibBase):
+    tags: list[str] = Field(max_length=3)
+
+
+class LibGuard(LibBase):
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+@validated
+class ValidatedField:
+    tags: list[str] = Field(max_length=3)
+
+
+@validated
+class ValidatedGuard:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+class PlainBase:
+    pass
+
+
+class PlainChild(PlainBase):
+    tags: list[str] = Field(max_length=3)
+
+    def __post_init__(self):
+        if len(self.tags) > 3:
+            raise ValueError(self.tags)
+
+
+class CallsPostInit:
+    def __init__(self, nodes):
+        self.nodes = nodes
+        self.__post_init__()
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+class SuperInit(Generated):
+    def __init__(self, nodes):
+        super().__init__(nodes)
+
+
+@validated
+class ValidatedHeld:
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+def run_open(a: LibField, b: LibGuard, c: ValidatedField, d: ValidatedGuard, e: PlainChild, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for n in b.nodes:
+        conn.execute("SELECT ?", (n,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+    for n in d.nodes:
+        conn.execute("SELECT ?", (n,))
+    for t in e.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_calls(a: CallsPostInit, b: SuperInit, c: ValidatedHeld, conn: sqlite3.Connection):
+    for n in a.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in b.nodes:
+        conn.execute("SELECT ?", (n,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
 "#;
 
 #[test]
 fn a_construction_check_counts_only_where_construction_runs_it() {
-    // Only the `__init__` a stdlib `@dataclass` generates calls `__post_init__`: its guard caps
-    // the list (heuristic, line 80), while a dataclass that writes its own `__init__`, one with
-    // `init=False`, a subclass whose `__init__` comes first along the MRO, and a plain class
-    // leave the loop exact (lines 82-88). A pydantic `Field(max_length=3)` caps the list (line
-    // 93); the same metadata on a stdlib dataclass or a plain class validates nothing (lines 95,
-    // 97). A frozen model keeps its checked length and is not reported, unless the field has a
-    // default pydantic does not validate (`default_factory`, line 104): a construction that
-    // leaves the field out holds the default at any length, while the cap still checks any
-    // value passed. `validate_default=True` checks the default too (no report).
+    // A cap makes the loop heuristic unless construction is proven to skip it. The `__init__` a
+    // stdlib `@dataclass` generates calls `__post_init__`: its guard caps the list (line 80),
+    // also where a subclass writes an `__init__` that skips it, since the value may be of the
+    // class itself. A dataclass that writes its own `__init__`, one with `init=False`, a
+    // subclass whose `__init__` comes first along the MRO, and a plain class leave the loop
+    // exact (lines 82-88). A pydantic `Field(max_length=3)` caps the list (line 93); the same
+    // metadata on a stdlib dataclass or a plain class validates nothing (lines 95, 97). A frozen
+    // model keeps its checked length and is not reported, unless the field has a default
+    // pydantic does not validate (`default_factory`, line 104): a construction that leaves the
+    // field out holds the default at any length, while the cap still checks any value passed.
+    // `validate_default=True` checks the default too (no report). A base heki does not resolve
+    // may validate the field or call `__post_init__` (lines 173, 175), a pydantic dataclass does
+    // both (lines 177, 179), and a plain class whose MRO heki resolves does neither (line 181).
+    // An `__init__` that names `__post_init__` may call it (line 186), and one that calls
+    // `super().__init__` may run the generated one, but is not proven to (line 188). A pydantic
+    // dataclass's tuple no code stores keeps its checked length (line 190, no report).
     let p = Project::new("sizes_construction_checks");
     p.write("checks.py", CONSTRUCTION_CHECKS);
     let h = |line: u32| (format!("checks.py:{line}"), "EFF103 [heuristic]".to_owned());
@@ -2264,6 +2355,13 @@ fn a_construction_check_counts_only_where_construction_runs_it() {
         e(95),
         e(97),
         h(104),
+        h(173),
+        h(175),
+        h(177),
+        h(179),
+        e(181),
+        h(186),
+        h(188),
     ];
     expected.sort();
     for version in ["py311", "py312"] {
@@ -2422,10 +2520,10 @@ def run_local(raw: list, conn: sqlite3.Connection):
     for t in local.tags:
         conn.execute("SELECT ?", (t,))
 
-
+from pydantic.dataclasses import dataclass as validated
 DEFAULTS = ["a", "b"]
 
-
+@validated
 class FieldAndGuard:
     tags: list[str] = Field(max_length=100)
 
@@ -2434,11 +2532,11 @@ class FieldAndGuard:
             raise ValueError(self.tags)
 
 
-class ExprCap:
+class ExprCap(BaseModel):
     tags: list[str] = Field(max_length=len(DEFAULTS))
 
 
-class SumCap:
+class SumCap(BaseModel):
     tags: list[str] = Field(max_length=2 + 1)
 
 
@@ -2460,7 +2558,7 @@ def run_combined(a: FieldAndGuard, b: ExprCap, c: SumCap, d: LooseBase, conn: sq
     for t in d.tags:
         conn.execute("SELECT ?", (t,))
 
-
+@validated
 class UnreadAndWide:
     tags: list[str] = Field(max_length=len(DEFAULTS))
 
@@ -2483,8 +2581,9 @@ fn a_cap_heki_does_not_read_may_be_small() {
     // 129). A name the class body binds is not the module's constant (line 134). Of a guard at
     // 100 and an unread one, the unread one may be the tighter (line 136). A dataclass defined
     // in a function is a class of the declarations too: its guard caps the loop (line 150). A
-    // field cap beside a guard gives the tighter (line 182), a cap that is a call or a sum is not
-    // read (lines 184, 186), and of a base capped at 3 and a child at 100 the looser holds (line 188). An unread field cap beside a guard at 100 may be the tighter (line 201).
+    // field cap beside a guard of a pydantic dataclass gives the tighter (line 182), a cap of a model
+    // that is a call or a sum is not read (lines 184, 186), and a plain class validates no field
+    // cap (line 188). An unread field cap beside a guard at 100 may be the tighter (line 201).
     let p = Project::new("sizes_cap_values");
     p.write("caps.py", CAP_VALUES);
     let h = |line: u32| (format!("caps.py:{line}"), "EFF103 [heuristic]".to_owned());
