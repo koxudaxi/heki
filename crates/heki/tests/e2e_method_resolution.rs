@@ -5239,6 +5239,324 @@ async def handle_kept() -> None:
     kept.get("https://example.com")  # EFF101
 "#;
 
+/// The keys of a `__getstate__` state: what it leaves out of the namespace (a deletion, a
+/// `pop`, a comprehension filter, a loop that skips a key), what it lists, joined over its
+/// `return`s. A state of the instance's own values keeps the restore one of what an instance
+/// held, whatever `__setstate__` gives besides. `dict(self.__dict__)` hands the namespace to a
+/// call, which may store any attribute in the instance.
+const RESTORED_KEYS: &str = r#"import httpx
+
+
+class DroppedByCopy:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+        self.lock = object()
+
+    def __getstate__(self):
+        state = dict(self.__dict__)
+        del state["lock"]
+        state.pop("cv", None)
+        return state
+
+    def __setstate__(self, state) -> None:
+        state.setdefault("lock", None)
+        state.setdefault(self.key(), None)
+        self.__dict__.update(state)
+
+    def key(self) -> str:
+        return "cv"
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class DroppedByFilter:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k not in ("lock", "cv")}
+
+    def __setstate__(self, state) -> None:
+        for k, v in state.items():
+            setattr(self, k, v)
+        setattr(self, "n", 0)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class DroppedInLoop:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = {}
+        for k, v in self.__dict__.items():
+            if k == "lock":
+                continue
+            state[k] = v
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.setdefault("cv", None)
+        self.__dict__.update(state)
+        self.__dict__.update(n=1)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class FilteredOtherwise:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
+
+    def __setstate__(self, state) -> None:
+        self.__init__()
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class CopiedAndAdded:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["extra"] = len(state)
+        return state
+
+    def __setstate__(self, state) -> None:
+        type(self).__init__(self)
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class CopiedAndStored:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["copy"] = self.client
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class NamedByCall:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        return {self.key(): self.client}
+
+    def __setstate__(self, state) -> None:
+        super().__init__()
+        self.__dict__.update(state)
+
+    def key(self) -> str:
+        return "client"
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class Joined:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+        self.flag = True
+
+    def __getstate__(self):
+        if self.flag:
+            return self.__dict__.copy()
+        if self.client is None:
+            return {k: v for k, v in self.__dict__.items() if k != "lock"}
+        return {k: v for k, v in self.__dict__.items() if k != "cv"}
+
+    def __setstate__(self, state) -> None:
+        self.__dict__ = state
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class JoinedLists:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        if self.client is None:
+            return {"client": self.client}
+        return {"client": self.client, "n": 1}
+
+    def __setstate__(self, state) -> None:
+        self.n = state.pop("n", 0)
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class JoinedMixed:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        if self.client is None:
+            return self.__dict__.copy()
+        state = {"client": self.client}
+        state[self.key()] = None
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    def key(self) -> str:
+        return "n"
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class JoinedOpen:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        if self.client is None:
+            return self.__dict__
+        return {"client": httpx.AsyncClient()}
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class Raises:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        raise TypeError("not picklable")
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class PoppedByCall:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = dict(self.__dict__)
+        state.pop(self.key())
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    def key(self) -> str:
+        return "client"
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class ListedThenDeleted:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+        self.lock = object()
+
+    def __getstate__(self):
+        state = {"client": self.client, "lock": self.lock}
+        del state["lock"]
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class HandedOn(ListedThenDeleted):
+    def __setstate__(self, state) -> None:
+        super().__setstate__(state)
+
+
+class UpdatedCopy:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = dict(self.__dict__)
+        state.update(self.extra())
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    def extra(self) -> dict:
+        return {}
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class FilteredBeside:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = {k: v for k, v in self.__dict__.items() if k != "lock"}
+        state["version"] = 2
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+"#;
+
+/// A `__getstate__` building its state from the instance's own values keeps the restore one of
+/// what an instance held, also when it leaves keys out (`dict(self.__dict__)` then `del` or
+/// `pop`, a comprehension or a loop filtering the namespace's items) or lists keys; one storing
+/// anything else, or popping a key heki cannot read, does not.
+#[test]
+fn getstate_keys_keep_restores_of_what_an_instance_held() {
+    // More than ten sites of one call make one report, so the classes go in two projects.
+    let (first, joined) = RESTORED_KEYS.split_at(RESTORED_KEYS.find("class Joined:").unwrap());
+    check_marks(
+        "restored_keys",
+        &[("pkg/restored_keys.py", first)],
+        &["EFF101"],
+    );
+    let joined = format!("import httpx\n\n\n{joined}");
+    check_marks(
+        "restored_keys_joined",
+        &[("pkg/restored_keys.py", joined.as_str())],
+        &["EFF101"],
+    );
+}
+
 #[test]
 fn setstate_restores_what_an_instance_held() {
     check_marks("restored", &[("pkg/restored.py", RESTORED)], &["EFF101"]);

@@ -12,9 +12,9 @@
 
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, HookSite, ModuleDecls, ProjectDecls,
-    StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere, StoredName, StoresElsewhere,
-    Table, TypeCtx, aliases_of, is_any_callable, is_summarized_function, kept_in_declarations,
-    note, of_any_class, own_class_swap, self_aliases,
+    RestoreStores, StateKeys, StoreDependency, StoreFallbacks, StoreTarget, StoredElsewhere,
+    StoredName, StoresElsewhere, Table, TypeCtx, aliases_of, is_any_callable,
+    is_summarized_function, kept_in_declarations, note, of_any_class, own_class_swap, self_aliases,
 };
 use crate::ModuleInput;
 use crate::infer::{Inferred, Keeping, KeptTypes};
@@ -586,6 +586,10 @@ impl Decided {
         for qualname in self.restoring {
             if let Some(class) = decls.classes.get_mut(&qualname) {
                 class.restores_state = true;
+                // Only a `__setstate__` has a state to restore.
+                if let Some(restore) = class.restore_stores.as_mut() {
+                    restore.whole_state = true;
+                }
             }
         }
         for (qualname, attrs) in self.in_place {
@@ -926,7 +930,7 @@ pub(super) fn record(
     kept: &KeptTypes,
 ) {
     let cx = TypeCtx::new(input, project, kb);
-    record_getstates(input, &cx, decls);
+    record_restore_facts(input, &cx, decls);
     let fns = storing_functions(input, &cx);
     if fns.is_empty() {
         return;
@@ -1537,7 +1541,7 @@ impl Deciding<'_> {
                 .decls
                 .functions
                 .get(&key.qualname)
-                .is_some_and(|f| f.state_of_self)
+                .is_some_and(|f| f.state_keys.of_self())
     }
 }
 
@@ -1940,7 +1944,9 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
             names_builtin: &names_builtin,
         };
         let (changed, changes) = changed_loads(input, cx, f, &shape, imported);
-        if changed.is_empty() && !insts(f).any(|inst| calls.may_store(&inst.kind)) {
+        // A `__setstate__` may hand its base a state it builds (`super().__setstate__(new)`).
+        let restores = f.name == "__setstate__" && f.owner_class_qualname.is_some();
+        if changed.is_empty() && !restores && !insts(f).any(|inst| calls.may_store(&inst.kind)) {
             continue;
         }
         let selfs = is_summarized_function(f).then(|| self_of(cx, f)).flatten();
@@ -3172,6 +3178,20 @@ impl<'c, 'f> Classifier<'c, 'f> {
             {
                 continue;
             }
+            // `super().__setstate__(d)` hands `d` to a base's restore, which stores its items in
+            // the instance: a restore of the state when `d` holds it, otherwise names heki
+            // cannot read (a dict built in the method).
+            if let InstKind::MethodCall {
+                recv, method, args, ..
+            } = &inst.kind
+                && method == "__setstate__"
+                && self.s.state.is_some()
+                && args.len() == 1
+                && self.is_super(*recv)
+            {
+                let this = f.params[0].var;
+                self.unnamed(&mut out, this, Some(args[0]), &AttrName::Unknown, NAMESPACE);
+            }
             match op {
                 Some(AttrOp::Store {
                     obj,
@@ -4192,6 +4212,13 @@ impl<'c, 'f> Classifier<'c, 'f> {
         };
         self.s.state.is_some() && reach(&self.budget, [v], next, visit) == Answer::Known(None)
     }
+
+    /// Whether `recv` is a `super()` object, whose `__setstate__` is a base's restore.
+    fn is_super(&self, recv: VarId) -> bool {
+        let shape = &self.s.shape;
+        matches!(shape.inst(shape.copy_root(recv)).map(|i| &i.kind),
+            Some(InstKind::Call { callee, .. }) if callee == "super")
+    }
 }
 
 /// The operand a value [`Classifier::holds_state`] follows comes from: what is copied,
@@ -4320,35 +4347,62 @@ pub(super) fn calls_setstate(input: &ModuleInput<'_>) -> bool {
     })
 }
 
-/// [`super::FunctionDecl::state_of_self`] of the module's `__getstate__` methods. The methods
-/// defined under one name (on both branches of an `if`, or defined again) share a declaration:
-/// it holds only when every one of them does.
-fn record_getstates(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut ModuleDecls) {
-    let mut of_self: BTreeMap<&str, bool> = BTreeMap::new();
+/// The restore facts of the module's methods: [`super::FunctionDecl::state_keys`] of its
+/// `__getstate__` methods and [`super::ClassDecl::restore_stores`] of its classes'
+/// `__setstate__`. The methods defined under one name (on both branches of an `if`, or defined
+/// again) share a declaration, so their facts join.
+fn record_restore_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut ModuleDecls) {
+    let mut keys: BTreeMap<&str, StateKeys> = BTreeMap::new();
+    let mut restores: BTreeMap<&str, RestoreStores> = BTreeMap::new();
     for f in &input.ir.functions {
-        if f.name == "__getstate__" && f.owner_class_qualname.is_some() {
-            *of_self.entry(&f.qualname).or_insert(true) &= state_of_self(cx, f);
+        let Some(class) = f.owner_class_qualname.as_deref() else {
+            continue;
+        };
+        if f.name == "__getstate__" {
+            let own = state_keys(cx, f);
+            let joined = match keys.remove(f.qualname.as_str()) {
+                Some(other) => other.join(own),
+                None => own,
+            };
+            keys.insert(&f.qualname, joined);
+        } else if f.name == "__setstate__" {
+            let own = restore_stores(cx, f);
+            let joined = restores.entry(class).or_default();
+            joined.named = sorted_union(&joined.named, &own.named);
+            joined.defaults = sorted_union(&joined.defaults, &own.defaults);
+            joined.whole_state |= own.whole_state;
+            joined.calls_init |= own.calls_init;
         }
     }
-    for (qualname, holds) in of_self {
+    for (qualname, keys) in keys {
         if let Some(decl) = decls.functions.get_mut(qualname) {
-            decl.state_of_self = holds;
+            decl.state_keys = keys;
+        }
+    }
+    for (class, restore) in restores {
+        if let Some(decl) = decls.classes.get_mut(class) {
+            decl.restore_stores = Some(Box::new(restore));
         }
     }
 }
 
-/// Whether the `__getstate__` method `f` returns only states built from the instance's own
-/// attributes: its namespace (`self.__dict__`, `vars(self)`, a copy of either), or a dict it
-/// fills only with them (`{a: getattr(self, a, None) for a in self.__attrs__}`), each value
-/// read from the instance or a constant.
-fn state_of_self(cx: &TypeCtx<'_>, f: &IrFunction) -> bool {
+/// The sorted names of `a` and `b`.
+fn sorted_union(a: &[Box<str>], b: &[Box<str>]) -> Box<[Box<str>]> {
+    let names: BTreeSet<&Box<str>> = a.iter().chain(b).collect();
+    names.into_iter().cloned().collect()
+}
+
+/// The keys of the states the `__getstate__` method `f` returns ([`StateKeys`]), joined over
+/// its `return`s. A method that returns nothing (it raises) gives no state: its keys are the
+/// namespace's, which leaves no key out and adds none.
+fn state_keys(cx: &TypeCtx<'_>, f: &IrFunction) -> StateKeys {
     f.params
         .first()
-        .is_some_and(|this| state_built_from(cx, f, this.var))
+        .map_or(StateKeys::Open, |this| state_keys_from(cx, f, this.var))
 }
 
-/// [`state_of_self`] with the instance in `this`.
-fn state_built_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> bool {
+/// [`state_keys`] with the instance in `this`.
+fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
     let selfs = self_aliases(f, this);
     let types = cx.infer_types(f);
     let shape = FnShape::new(f);
@@ -4376,38 +4430,96 @@ fn state_built_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> bool {
     let state = |v: VarId| {
         let root = shape.copy_root(v);
         if namespace(root) {
-            return true;
+            return StateKeys::Namespace;
         }
+        let keys = |base: DictBase| dict_keys(&shape, root, base, &own_value, &namespace);
         match shape.inst(root).map(|i| &i.kind) {
+            // What else the copy stores keeps its values the instance's.
             Some(InstKind::MethodCall {
                 recv, method, args, ..
-            }) => method == "copy" && args.is_empty() && namespace(shape.copy_root(*recv)),
+            }) if method == "copy" && args.is_empty() && namespace(shape.copy_root(*recv)) => {
+                keys(DictBase::Namespace).unwrap_or(StateKeys::Unlisted)
+            }
+            Some(InstKind::Call {
+                callee_var: Some(c),
+                args,
+                ..
+            }) if builtin(*c, "builtins.dict")
+                && args.len() == 1
+                && namespace(shape.copy_root(args[0])) =>
+            {
+                keys(DictBase::Namespace).unwrap_or(StateKeys::Open)
+            }
             Some(InstKind::DictLiteral { entries, .. }) => {
-                entries.iter().all(|e| match e {
-                    heki_ir::DictEntry::KeyValue { value, .. } => own_value(*value),
-                    heki_ir::DictEntry::Unpack { .. } => false,
-                }) && filled_by_self(&shape, root, &own_value)
+                let mut listed = Some(BTreeSet::new());
+                for entry in entries {
+                    let heki_ir::DictEntry::KeyValue { key, value } = entry else {
+                        return StateKeys::Open;
+                    };
+                    if !own_value(*value) {
+                        return StateKeys::Open;
+                    }
+                    let k = shape.str_const(shape.copy_root(*key));
+                    listed = listed.zip(k).map(|(mut keys, k)| {
+                        keys.insert(Box::from(k));
+                        keys
+                    });
+                }
+                keys(listed.map_or(DictBase::Unlisted, DictBase::Only)).unwrap_or(StateKeys::Open)
             }
             Some(InstKind::AllocBuiltin {
                 kind: BuiltinKind::Dict,
                 elems,
                 ..
-            }) => elems.is_empty() && filled_by_self(&shape, root, &own_value),
-            _ => false,
+            }) if elems.is_empty() => {
+                keys(DictBase::Only(BTreeSet::new())).unwrap_or(StateKeys::Open)
+            }
+            _ => StateKeys::Open,
         }
     };
-    let mut returns = f.blocks.iter().filter_map(|b| match b.terminator {
+    let returns = f.blocks.iter().filter_map(|b| match b.terminator {
         Terminator::Return(v) => Some(v),
         _ => None,
     });
-    returns.all(|v| v.is_some_and(state))
+    returns
+        .map(|v| v.map_or(StateKeys::Open, state))
+        .reduce(StateKeys::join)
+        .unwrap_or(StateKeys::Namespace)
 }
 
-/// Whether the dict `dict` is only filled with values `own_value` accepts (`d[k] = v`), copied,
-/// and returned.
-fn filled_by_self(shape: &FnShape<'_>, dict: VarId, own_value: &dyn Fn(VarId) -> bool) -> bool {
+/// The keys a dict a `__getstate__` builds starts with ([`dict_keys`]).
+enum DictBase {
+    /// A copy of the instance's namespace.
+    Namespace,
+    /// The keys listed: a display of string keys, or an empty dict.
+    Only(BTreeSet<Box<str>>),
+    /// A display with a key heki cannot read.
+    Unlisted,
+}
+
+/// The keys of the dict `dict` holds when it is returned, starting from `base`: through
+/// copies, each store of a value `own_value` accepts under a string constant (`d["k"] = v`)
+/// adds its key, one under another key makes them unlisted, a store of an entry of the
+/// namespace (a comprehension over `ns.items()`) makes them the namespace's, leaving out what
+/// its filter does, and a deletion or `pop` by name removes a key. `None` when anything else
+/// uses the dict (a call, another store, a return of something else).
+fn dict_keys(
+    shape: &FnShape<'_>,
+    dict: VarId,
+    base: DictBase,
+    own_value: &dyn Fn(VarId) -> bool,
+    namespace: &dyn Fn(VarId) -> bool,
+) -> Option<StateKeys> {
     let f = shape.f;
     let budget = Budget::of_function("store targets", f);
+    let (copies_namespace, mut listed, mut unlisted) = match base {
+        DictBase::Namespace => (true, BTreeSet::new(), false),
+        DictBase::Only(keys) => (false, keys, false),
+        DictBase::Unlisted => (false, BTreeSet::new(), true),
+    };
+    let (mut added, mut removed) = (BTreeSet::<Box<str>>::new(), BTreeSet::<Box<str>>::new());
+    let mut entries_left_out: Option<BTreeSet<Box<str>>> = None;
+    let mut held: Vec<VarId> = Vec::new();
     let next = |v: VarId, out: &mut Vec<VarId>| {
         for u in shape.readers(v) {
             if let Use::Inst(b, i) = *u
@@ -4417,24 +4529,295 @@ fn filled_by_self(shape: &FnShape<'_>, dict: VarId, own_value: &dyn Fn(VarId) ->
             }
         }
     };
-    let visit = |v: VarId| {
-        let returned =
-            |b: BlockId| matches!(f.blocks[b.0 as usize].terminator, Terminator::Return(_));
-        let only_filled = shape.readers(v).iter().all(|u| match *u {
-            Use::Inst(b, i) => match &f.blocks[b.0 as usize].insts[i as usize].kind {
-                InstKind::Copy { .. } => true,
-                InstKind::SubscriptStore { obj, value, .. } => *obj == v && own_value(*value),
-                _ => false,
-            },
-            u => matches!(u, Use::Terminator(b) if returned(b)),
-        });
-        if only_filled {
-            Visit::Expand
-        } else {
-            Visit::Stop(())
+    let complete = reach(&budget, [dict], next, |v| {
+        held.push(v);
+        Visit::<()>::Expand
+    });
+    if complete.is_open() {
+        return None;
+    }
+    let returned = |b: BlockId| matches!(f.blocks[b.0 as usize].terminator, Terminator::Return(_));
+    for v in held {
+        for u in shape.readers(v) {
+            let (b, i) = match *u {
+                Use::Inst(b, i) => (b, i),
+                Use::Terminator(b) if returned(b) => continue,
+                _ => return None,
+            };
+            match &f.blocks[b.0 as usize].insts[i as usize].kind {
+                InstKind::Copy { .. } => {}
+                InstKind::SubscriptStore {
+                    obj,
+                    index,
+                    key_const,
+                    value,
+                    ..
+                } if *obj == v => {
+                    if own_value(*value) {
+                        match key_const {
+                            Some(k) => {
+                                added.insert(Box::from(k.as_str()));
+                            }
+                            None => unlisted = true,
+                        }
+                        continue;
+                    }
+                    let item = namespace_entry(shape, *index, *value, namespace)?;
+                    let filtered = entry_filter(shape, b, item);
+                    entries_left_out = Some(match entries_left_out {
+                        Some(keys) => keys.intersection(&filtered).cloned().collect(),
+                        None => filtered,
+                    });
+                }
+                InstKind::SubscriptDelete {
+                    obj,
+                    key_const: Some(k),
+                    ..
+                } if *obj == v => {
+                    removed.insert(Box::from(k.as_str()));
+                }
+                InstKind::MethodCall {
+                    recv, method, args, ..
+                } if *recv == v && method == "pop" => {
+                    let k = args
+                        .first()
+                        .and_then(|a| shape.str_const(shape.copy_root(*a)))?;
+                    removed.insert(Box::from(k));
+                }
+                _ => return None,
+            }
+        }
+    }
+    // A key stored beside the namespace's keys may be one the namespace lacks, and a key both
+    // removed and stored may be there: heki does not order the two.
+    let beside_namespace = copies_namespace || entries_left_out.is_some();
+    if unlisted || beside_namespace && !(listed.is_empty() && added.is_empty()) {
+        return Some(StateKeys::Unlisted);
+    }
+    Some(match entries_left_out {
+        Some(mut out) if !copies_namespace => {
+            out.extend(removed);
+            StateKeys::namespace_but(out.into_iter().collect())
+        }
+        _ if copies_namespace => StateKeys::namespace_but(removed.into_iter().collect()),
+        _ => {
+            listed.retain(|k| !removed.contains(k));
+            listed.extend(added);
+            StateKeys::Only(listed.into_iter().collect())
+        }
+    })
+}
+
+/// The item of the iteration over the items of the instance's namespace whose key `key` and
+/// value `value` are (`for k, v in self.__dict__.items()`), when they are.
+fn namespace_entry(
+    shape: &FnShape<'_>,
+    key: VarId,
+    value: VarId,
+    namespace: &dyn Fn(VarId) -> bool,
+) -> Option<VarId> {
+    let part = |v: VarId, at: i64| match shape.inst(shape.copy_root(v)).map(|i| &i.kind) {
+        Some(InstKind::SubscriptLoad { obj, index, .. }) if matches!(shape.inst(*index).map(|i| &i.kind), Some(InstKind::Const { literal: heki_ir::ConstLiteral::Int(n), .. }) if *n == at) => {
+            Some(shape.copy_root(*obj))
+        }
+        _ => None,
+    };
+    let item = part(value, 1)?;
+    (part(key, 0)? == item).then_some(())?;
+    let Some(InstKind::IterNext { iter, .. }) = shape.inst(item).map(|i| &i.kind) else {
+        return None;
+    };
+    let Some(InstKind::MakeIter { iterable, .. }) =
+        shape.inst(shape.copy_root(*iter)).map(|i| &i.kind)
+    else {
+        return None;
+    };
+    match shape.inst(shape.copy_root(*iterable)).map(|i| &i.kind) {
+        Some(InstKind::MethodCall {
+            recv, method, args, ..
+        }) if method == "items" && args.is_empty() && namespace(shape.copy_root(*recv)) => {
+            Some(item)
+        }
+        _ => None,
+    }
+}
+
+/// The keys a filter leaves out of the store in block `store` of an entry of `item`: each
+/// branch on the entry's key against string constants (`k != "a"`, `k not in ("a", "b")`)
+/// through whose `then` edge every path to the store runs.
+fn entry_filter(shape: &FnShape<'_>, store: BlockId, item: VarId) -> BTreeSet<Box<str>> {
+    let f = shape.f;
+    let mut out = BTreeSet::new();
+    let of_item = |v: VarId| {
+        matches!(shape.inst(shape.copy_root(v)).map(|i| &i.kind),
+            Some(InstKind::SubscriptLoad { obj, .. }) if shape.copy_root(*obj) == item)
+    };
+    let consts = |v: VarId| -> Option<Vec<&str>> {
+        let root = shape.copy_root(v);
+        if let Some(k) = shape.str_const(root) {
+            return Some(vec![k]);
+        }
+        match shape.inst(root).map(|i| &i.kind) {
+            Some(InstKind::AllocBuiltin {
+                kind: BuiltinKind::Tuple | BuiltinKind::List | BuiltinKind::Set,
+                elems,
+                ..
+            }) => elems
+                .iter()
+                .map(|e| shape.str_const(shape.copy_root(*e)))
+                .collect(),
+            _ => None,
         }
     };
-    reach(&budget, [dict], next, visit) == Answer::Known(None)
+    for block in &f.blocks {
+        let Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+        } = block.terminator
+        else {
+            continue;
+        };
+        let Some(InstKind::Compare { op, lhs, rhs, .. }) =
+            shape.inst(shape.copy_root(cond)).map(|i| &i.kind)
+        else {
+            continue;
+        };
+        // A filter keeping the entry on its `then` edge: `==` and `in` keep only the keys they
+        // list, which leaves out none heki lists.
+        if !matches!(
+            op,
+            heki_ir::CompareOpKind::NotEq | heki_ir::CompareOpKind::NotIn
+        ) {
+            continue;
+        }
+        let kept = then_bb;
+        let Some(keys) = consts(*rhs).filter(|_| of_item(*lhs) && then_bb != else_bb) else {
+            continue;
+        };
+        let from = block.id;
+        let past = heki_ir::DominatorTree::over(shape, |a, b| !(a == from && b == kept));
+        if past.number(store).is_none() {
+            out.extend(keys.into_iter().map(Box::from));
+        }
+    }
+    out
+}
+
+/// What the `__setstate__` method `f` gives its instance ([`RestoreStores`]) by name, read
+/// through the one recognition of attribute stores ([`attr_op`], [`namespace_op`]).
+/// [`RestoreStores::whole_state`] is the store walk's decision ([`ClassDecl::restores_state`]).
+fn restore_stores(cx: &TypeCtx<'_>, f: &IrFunction) -> RestoreStores {
+    let mut named: BTreeSet<Box<str>> = BTreeSet::new();
+    let mut defaults: BTreeSet<Box<str>> = BTreeSet::new();
+    let mut calls_init = false;
+    if let Some(this) = f.params.first() {
+        let selfs = self_aliases(f, this.var);
+        let shape = FnShape::new(f);
+        let types = cx.infer_types(f);
+        let vals = types.vals();
+        let state = f.params.get(1).map(|p| p.var);
+        // The state, or a copy of it (`dict(state)`, `state.copy()`).
+        let the_state = |v: VarId| {
+            let root = shape.copy_root(v);
+            let copied = match shape.inst(root).map(|i| &i.kind) {
+                Some(InstKind::Call { args, .. }) if args.len() == 1 => shape.copy_root(args[0]),
+                Some(InstKind::MethodCall { recv, method, .. }) if method == "copy" => {
+                    shape.copy_root(*recv)
+                }
+                _ => root,
+            };
+            state.is_some_and(|s| s == root || s == copied)
+        };
+        let def = |v: VarId| shape.inst(v);
+        let key = |v: VarId| key_name(cx, f, v, &def, &vals);
+        let supers: FxHashSet<VarId> = insts(f)
+            .filter_map(|i| match &i.kind {
+                InstKind::Call { dst, callee, .. } if callee == "super" => Some(*dst),
+                _ => None,
+            })
+            .collect();
+        let mut namespaces: Vec<VarId> = Vec::new();
+        for inst in insts(f) {
+            match attr_op(&inst.kind, |v| vals.get(&v), key) {
+                Some(AttrOp::Store {
+                    obj,
+                    name: AttrName::Named(attr),
+                    ..
+                }) if selfs.contains(&obj) => {
+                    named.insert(Box::from(&*attr));
+                }
+                Some(AttrOp::Store {
+                    obj,
+                    name: AttrName::OneOf(attrs),
+                    ..
+                }) if selfs.contains(&obj) => named.extend(attrs.into_iter().map(Box::from)),
+                Some(AttrOp::Namespace { dst, obj }) if selfs.contains(&obj) => {
+                    namespaces.push(dst)
+                }
+                _ => {}
+            }
+            match &inst.kind {
+                InstKind::MethodCall {
+                    recv, method, args, ..
+                } if method == "__init__" || method == "setdefault" => {
+                    if method == "__init__" {
+                        calls_init |= selfs.contains(recv) || supers.contains(recv);
+                    } else if the_state(*recv) {
+                        let k = args
+                            .first()
+                            .and_then(|a| shape.str_const(shape.copy_root(*a)));
+                        defaults.extend(k.map(Box::from));
+                    }
+                }
+                InstKind::Call {
+                    callee_var: Some(c),
+                    args,
+                    ..
+                } => {
+                    let init = matches!(shape.inst(shape.copy_root(*c)).map(|i| &i.kind),
+                        Some(InstKind::AttrLoad { attr, .. }) if attr == "__init__");
+                    calls_init |= init && args.first().is_some_and(|a| selfs.contains(a));
+                }
+                _ => {}
+            }
+        }
+        for ns in namespaces {
+            let held = aliases_of(f, [ns]);
+            for inst in insts(f) {
+                if !inst.kind.operands().iter().any(|v| held.contains(v)) {
+                    continue;
+                }
+                let setdefault = matches!(&inst.kind, InstKind::MethodCall { method, .. } if method == "setdefault");
+                match namespace_op(&inst.kind, &held, key) {
+                    NamespaceOp::Stores {
+                        name: AttrName::Named(attr),
+                        ..
+                    } => {
+                        if setdefault {
+                            defaults.insert(Box::from(&*attr));
+                        }
+                        named.insert(Box::from(&*attr));
+                    }
+                    NamespaceOp::Updates(keywords) => {
+                        named.extend(
+                            keywords
+                                .iter()
+                                .filter_map(|(k, _)| k.as_deref())
+                                .map(Box::from),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    RestoreStores {
+        named: named.into_iter().collect(),
+        whole_state: false,
+        calls_init,
+        defaults: defaults.into_iter().collect(),
+    }
 }
 
 /// What project modules store into the globals of other modules and into the instances of
@@ -5293,7 +5676,7 @@ impl ProjectDecls {
                 || decl.custom_metaclass
                 || decl.unpacks_keywords
                 || self.stores_any_attr(c, decl)
-                || decl.restores_state && !self.restores_held_state(c)
+                || decl.restores_state && !self.restores_held_names(c, attr)
         };
         if gives(class, decl) {
             return true;
@@ -5318,7 +5701,21 @@ impl ProjectDecls {
         let class = self.canonical(class);
         self.class(&class).is_some_and(|d| d.restores_state)
             && self.restores_hold(&self.instance_family(&class), |key| {
-                self.function_decl(key).is_some_and(|d| d.state_of_self)
+                self.function_decl(key)
+                    .is_some_and(|d| d.state_keys.of_self())
+            })
+    }
+
+    /// Whether the `__setstate__` restores of the project class `class` give its instances no
+    /// name `attr` they did not hold: they restore what an instance held
+    /// ([`Self::restores_held_state`]) under keys an instance has, as no `__getstate__` of its
+    /// family lists `attr` or keys heki cannot list ([`StateKeys::may_add`]).
+    fn restores_held_names(&self, class: &str, attr: &str) -> bool {
+        self.restores_held_state(class)
+            && !(self.instance_family(&self.canonical(class)).iter()).any(|member| {
+                (self.own_method(member, "__getstate__"))
+                    .and_then(|key| self.function_decl(&key))
+                    .is_some_and(|d| d.state_keys.may_add(attr))
             })
     }
 
@@ -5426,8 +5823,10 @@ impl ProjectDecls {
                 }
             }
         }
-        let of_self =
-            |key: &crate::FuncKey| self.function_decl(key).is_some_and(|d| d.state_of_self);
+        let of_self = |key: &crate::FuncKey| {
+            self.function_decl(key)
+                .is_some_and(|d| d.state_keys.of_self())
+        };
         if restoring && !self.restores_hold(family, of_self) {
             return None;
         }

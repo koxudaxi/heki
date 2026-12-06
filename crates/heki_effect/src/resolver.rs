@@ -1033,6 +1033,10 @@ pub struct ClassDecl {
     /// ([`ProjectDecls::restores_hold`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restores_state: bool,
+    /// What the class's own `__setstate__` gives its instance ([`RestoreStores`]), when it
+    /// defines one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_stores: Option<Box<RestoreStores>>,
     /// `@dataclass(frozen=True)` / `@dataclasses.dataclass(frozen=True)`, or a `NamedTuple`:
     /// the class promises immutable instances (`MUT108`). Classes a PEP 681
     /// `dataclass_transform(frozen_default=True)` builds are frozen too, and the subclasses of a
@@ -1380,6 +1384,116 @@ pub struct TypePredicate {
     pub narrows_false: bool,
 }
 
+/// The keys of the states a `__getstate__` method returns, read from how it builds them
+/// (`stores::state_keys`). Pickle and copy restore them into the instance through
+/// `__setstate__` or the default namespace update. The methods defined under one name, and the
+/// `return`s of one, join ([`Self::join`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StateKeys {
+    /// Keys of the instance's namespace only: the namespace or a copy of it (`self.__dict__`,
+    /// `vars(self)`, `self.__dict__.copy()`, `dict(self.__dict__)`), or a part of it a filter
+    /// heki does not read selects.
+    Namespace,
+    /// Keys of the instance's namespace only, and none of the keys listed (sorted): a
+    /// comprehension over its items whose filter leaves them out on every path to the store
+    /// (`if k != "_lock"`, `if k not in ("a", "b")`), or a copy that deletes or pops them by name.
+    NamespaceBut(Box<[Box<str>]>),
+    /// The keys listed (sorted) only, each value read from the instance or a constant: a dict
+    /// display and stores under string constants. A key need not name the attribute its value
+    /// reads (`{"a": self.x}`, `{"version": 2}`): restoring it gives the instance that name.
+    Only(Box<[Box<str>]>),
+    /// Values read from the instance or constants under keys heki cannot list
+    /// (`{a: getattr(self, a, None) for a in self.__attrs__}`), or a copy of the namespace that
+    /// stores more keys.
+    Unlisted,
+    /// Anything else: a value computed otherwise, or a state heki cannot follow.
+    #[default]
+    Open,
+}
+
+impl StateKeys {
+    pub fn is_open(&self) -> bool {
+        *self == Self::Open
+    }
+
+    /// Whether the states hold only values of the instance (its namespace entries, attributes
+    /// read from it) or constants, under whatever keys: what `__setstate__` restores from them
+    /// is what an instance held ([`ProjectDecls::restores_hold`]).
+    pub fn of_self(&self) -> bool {
+        !self.is_open()
+    }
+
+    /// Whether restoring such a state may give an instance the attribute `attr` it did not
+    /// hold: a key listed, or keys heki cannot list. Keys of the namespace add none.
+    pub fn may_add(&self, attr: &str) -> bool {
+        match self {
+            Self::Namespace | Self::NamespaceBut(_) => false,
+            Self::Only(keys) => keys.iter().any(|k| &**k == attr),
+            Self::Unlisted | Self::Open => true,
+        }
+    }
+
+    /// The keys left out of the namespace, `None` for keys not of the namespace only.
+    fn left_out(&self) -> Option<&[Box<str>]> {
+        match self {
+            Self::Namespace => Some(&[]),
+            Self::NamespaceBut(keys) => Some(keys),
+            _ => None,
+        }
+    }
+
+    /// The keys of a state that is either `self`'s or `other`'s: a key is left out only when
+    /// both leave it out, and listed when either lists it.
+    pub fn join(self, other: Self) -> Self {
+        if self == other || other.is_open() {
+            return other;
+        }
+        if let (Some(a), Some(b)) = (self.left_out(), other.left_out()) {
+            let both: Box<[Box<str>]> = a.iter().filter(|k| b.contains(k)).cloned().collect();
+            return Self::namespace_but(both);
+        }
+        match (self, other) {
+            (Self::Open, _) => Self::Open,
+            (Self::Only(a), Self::Only(b)) => {
+                let keys: std::collections::BTreeSet<Box<str>> = a.into_iter().chain(b).collect();
+                Self::Only(keys.into_iter().collect())
+            }
+            _ => Self::Unlisted,
+        }
+    }
+
+    /// [`Self::NamespaceBut`] of `keys`, or [`Self::Namespace`] when none is left out.
+    pub fn namespace_but(keys: Box<[Box<str>]>) -> Self {
+        if keys.is_empty() {
+            Self::Namespace
+        } else {
+            Self::NamespaceBut(keys)
+        }
+    }
+}
+
+/// What a class's own `__setstate__` gives its instance, read off the method once
+/// (`stores::restore_stores`). The definitions under one name join: every list and flag holds
+/// what any of them may do. A store under a name heki cannot read of anything but the state is
+/// [`ClassDecl::stores_any_attr`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreStores {
+    /// The attributes the method may store by name in its instance, sorted: `self.x = v`,
+    /// `setattr(self, "x", v)`, `self.__dict__["x"] = v`, `self.__dict__.update(x=v)`.
+    pub named: Box<[Box<str>]>,
+    /// The method restores names from its state that heki does not list
+    /// ([`ClassDecl::restores_state`]): `self.__dict__.update(state)`, `self.__dict__ = state`,
+    /// `setattr` of each item, or `super().__setstate__(state)`, also through `dict(state)` and
+    /// the state's items.
+    pub whole_state: bool,
+    /// The method may run an `__init__` on its instance: `self.__init__(...)`,
+    /// `super().__init__(...)`, `Cls.__init__(self, ...)`.
+    pub calls_init: bool,
+    /// The keys a `setdefault` of the state or of the instance's namespace names, sorted: the
+    /// instance has them after the restore. One through the namespace is also in [`Self::named`].
+    pub defaults: Box<[Box<str>]>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionDecl {
     pub is_async: bool,
@@ -1502,10 +1616,10 @@ pub struct FunctionDecl {
     /// in pass 1 against the module's own declarations ([`returns::record_return_facts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returns: Option<Box<ReturnFact>>,
-    /// A `__getstate__` returning a state built only from the instance's own attributes
-    /// (`stores::state_of_self`), which `__setstate__` restores.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub state_of_self: bool,
+    /// The keys of the states a `__getstate__` returns, which `__setstate__` or the default
+    /// namespace update restores ([`StateKeys`], `stores::state_keys`).
+    #[serde(default, skip_serializing_if = "StateKeys::is_open")]
+    pub state_keys: StateKeys,
     /// The parameters of enclosing functions a nested scope reads through its closure cells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured_params: Option<Box<CapturedParams>>,
@@ -2462,13 +2576,14 @@ impl ModuleDecls {
             class.stores_any_attr = false;
             class.adds_unnamed_attrs = false;
             class.restores_state = false;
+            class.restore_stores = None;
             class.in_place_attrs = Box::default();
             class.unowned_attrs = Box::default();
             class.attr_capacities.clear();
         }
         for function in out.functions.values_mut() {
             function.offloaded_by = None;
-            function.state_of_self = false;
+            function.state_keys = StateKeys::Open;
             if function.forwards.is_some() {
                 function.returns_param = None;
             }
@@ -11341,7 +11456,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             },
             returned_import: returned_imports[f.qualname.as_str()].clone(),
             returns: None,
-            state_of_self: false,
+            state_keys: StateKeys::Open,
             captured_params: captured_params
                 .get(f.qualname.as_str())
                 .map(|c| Box::new(c.clone())),
