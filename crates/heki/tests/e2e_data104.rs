@@ -5,7 +5,7 @@
 //! another module, `typing.Generic` along the MRO); the `config-unread` cause (a base heki
 //! cannot read, a library base, a `Config` class, unpacked keywords, a keyword that is no
 //! literal); and what is not reported (a pattern the engine reads, `python-re`, an unknown
-//! engine, no model, a name the class body binds, a callee the catalog does not list).
+//! engine, no model, a name the class body binds, a callee the catalog does not list, a callee no import binds).
 
 mod common;
 
@@ -115,6 +115,10 @@ class Named(BaseModel, regex_engine=ENGINE):
 
 class Plain:
     tag: str = Field(pattern=r"^(?!k)")
+
+
+class Unimported(BaseModel):
+    tag: str = unknown_field(pattern=r"^(?!m)")
 
 
 class Rebound(BaseModel):
