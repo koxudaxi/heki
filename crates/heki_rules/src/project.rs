@@ -1939,17 +1939,13 @@ impl IndexFacts {
         })
     }
 
-    /// Every fact, with no contract: what a summary snapshot records (`MUT103`). The writes
-    /// to the output are left out: `MUT103` compares the snapshot with the summaries
-    /// `heki check` computes, which never keep them.
+    /// Every fact, with no contract: what a summary snapshot records (`MUT103`; its entries
+    /// leave the writes to the output out).
     pub fn snapshot() -> Self {
         Self {
             contracts: None,
             typed_writes: TypedWrites::Propagated,
-            opt_in: OptInFacts {
-                output: false,
-                ..OptInFacts::ALL
-            },
+            opt_in: OptInFacts::ALL,
         }
     }
 }

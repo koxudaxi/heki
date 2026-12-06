@@ -10,6 +10,7 @@ use crate::{CheckContext, ModuleUnit};
 use heki_diagnostics::Diagnostic;
 use heki_effect::{AttrKeyPath, EffectSummary, FuncKey, ProjectIndex, func_qualname};
 use heki_ir::IrFunction;
+use heki_kb::ExecEffectKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -119,6 +120,10 @@ fn attr_path(p: &AttrKeyPath) -> String {
     }
 }
 
+/// What the snapshot records of `f`, both when it is written and when `MUT103` compares: the
+/// writes to the output are left out, which only the summaries of `heki inspect` and the
+/// language server keep (`OptInFacts::output`), so that the server reports what `heki check`
+/// reports.
 fn entry(summary: &EffectSummary, f: &IrFunction) -> SnapshotEntry {
     let mut e = SnapshotEntry {
         mutates_params: param_names(summary.mutates_params, f),
@@ -128,6 +133,7 @@ fn entry(summary: &EffectSummary, f: &IrFunction) -> SnapshotEntry {
             .direct_exec_effects
             .iter()
             .chain(&summary.transitive_exec_effects)
+            .filter(|k| **k != ExecEffectKind::Output)
             .map(|k| effect_name(*k).to_owned())
             .collect(),
     };

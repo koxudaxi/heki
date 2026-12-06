@@ -13999,6 +13999,8 @@ const FETCHER: &str =
 // effect snapshot.
 const PING: &str = "from app import pong\n\n\ndef f(n, seen):\n    if n:\n        return pong.g(n - 1, seen)\n    return 0\n";
 const PONG: &str = "from app import ping\n\n\ndef g(n, seen):\n    if n:\n        return ping.f(n - 1, seen)\n    return 0\n";
+// A public function writing to the output, in the effect snapshot.
+const SAY: &str = "def say(text):\n    print(text)\n";
 // An `async def` reaching a blocking call in another file, with a comment above the call.
 const SLOW: &str = "import time\n\n\ndef wait():\n    #x\n    time.sleep(1)\n";
 const HANDLER: &str = "from app.slow import wait\n\n\nasync def handle():\n    wait()\n";
@@ -14045,6 +14047,7 @@ fn edge_files() -> Vec<(&'static str, String)> {
         ("app/fetcher.py", FETCHER),
         ("app/ping.py", PING),
         ("app/pong.py", PONG),
+        ("app/say.py", SAY),
         ("app/slow.py", SLOW),
         ("app/handler.py", HANDLER),
         ("app/dup.py", DUP_MODULE),
@@ -14273,6 +14276,11 @@ fn steps_recursive_snapshot() -> Vec<Step> {
         .present(&[("app/ping.py", "MUT103"), ("app/pong.py", "MUT103")]),
         Step::new("it stops mutating it", vec![save("app/ping.py", PING)])
             .absent(&[("app/ping.py", "MUT103"), ("app/pong.py", "MUT103")]),
+        Step::new(
+            "a public function printing as the snapshot has it is saved: the snapshot leaves the output out on both sides",
+            vec![save("app/say.py", &format!("{SAY}    print(text)\n"))],
+        )
+        .absent(&[("app/say.py", "MUT103")]),
     ]
 }
 
