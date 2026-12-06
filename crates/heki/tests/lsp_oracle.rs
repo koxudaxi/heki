@@ -1338,7 +1338,7 @@ const ORDER_ERRS: &str = "class Failure(ValueError):\n    pass\n";
 const ORDER_ERRS_SHOWN: &str =
     "class Failure(ValueError):\n    def __str__(self) -> str:\n        return \"failure\"\n";
 const ORDER_ERRS_PLAIN: &str = "class Shown(ValueError):\n    def __str__(self) -> str:\n        return \"failure\"\n\n\nclass Failure(Shown):\n    pass\n";
-const ORDER_RAISE: &str = "from pkg.order_errs import Failure\n\n\ndef check(names: list[str]) -> None:\n    raise Failure(\", \".join(set(names)))\n";
+const ORDER_RAISE: &str = "from pkg.order_errs import Failure\n\n\ndef _listed(names: set[str]) -> str:\n    return \", \".join(names)\n\n\ndef check(names: list[str]) -> None:\n    raise Failure(_listed(set(names)))\n";
 const ORDER_KEPT_USE: &str = "import json\nfrom pathlib import Path\n\nfrom pkg.order_keep import Field\n\n\ndef dump(field: Field, path: Path) -> None:\n    path.write_text(json.dumps(field.extra))\n";
 // A clause around a call into another module (`EFF114`): the call cycle closes and opens there.
 const REC_HANDLER: &str = "from pkg.rec_walk import descend\n\n\ndef visit(node):\n    return descend(node)\n\n\ndef measure(node):\n    try:\n        return visit(node)\n    except Exception:\n        return 0\n";

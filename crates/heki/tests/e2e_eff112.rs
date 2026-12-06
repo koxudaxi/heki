@@ -2290,20 +2290,24 @@ const ERROR_FACTORY: &str = r#"from pkg import errs
 from pkg.errs import Failure
 
 
+def _listed(names: set[str]) -> str:
+    return ", ".join(names)
+
+
 def make_error(message: str) -> Failure:
     return Failure("constant")
 
 
 def factory(names: list[str]) -> None:
-    raise make_error(", ".join(set(names)))
+    raise make_error(_listed(set(names)))
 
 
 def constructed(names: list[str]) -> None:
-    raise Failure(", ".join(set(names)))
+    raise Failure(_listed(set(names)))
 
 
 def through_module(names: list[str]) -> None:
-    raise errs.Failure(", ".join(set(names)))
+    raise errs.Failure(_listed(set(names)))
 "#;
 
 #[test]
@@ -2318,15 +2322,15 @@ fn an_exception_from_a_factory_ignoring_its_argument_is_not_reported() {
         vec![
             d(
                 "pkg/factory.py",
-                14,
+                18,
                 "constructed",
-                "constructed:14->pkg.errs.Failure"
+                "_listed:6->pkg.errs.Failure"
             ),
             d(
                 "pkg/factory.py",
-                18,
+                22,
                 "through_module",
-                "through_module:18->pkg.errs.Failure"
+                "_listed:6->pkg.errs.Failure"
             ),
         ]
     );
