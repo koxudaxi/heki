@@ -253,6 +253,7 @@ fn project() -> Project {
         "[project]\nname = \"pkg\"\nversion = \"0\"\nrequires-python = \">=3.12\"\n",
     );
     p.write("pkg/__init__.py", "");
+    p.write("pkg/stub.pyi", "def __getattr__(name: str) -> int: ...\n");
     p.write("pkg/_impl.py", IMPL);
     p.write("pkg/lazy_missing.py", LAZY_MISSING);
     p.write("pkg/lazy_ok.py", LAZY_OK);
@@ -358,6 +359,7 @@ fn the_oracle_base_shapes_report_and_its_counterexamples_do_not() {
         )
     };
     let dir = |body: &str| format!("\n\ndef __dir__():\n    return {body}\n");
+    let lines = |body: &str| format!("\n\ndef __dir__():\n    {body}\n");
     let modules = [
         (
             "twice_display",
@@ -386,6 +388,49 @@ fn the_oracle_base_shapes_report_and_its_counterexamples_do_not() {
         (
             "once_fromkeys",
             hook(true) + &dir("list(dict.fromkeys([*globals(), *_LAZY]))"),
+        ),
+        // Lists no join reads, under a hook that binds nothing: another builtin or a method
+        // other than `keys`, `list` of no operand, the table on the left of `+` or on both
+        // sides, `sorted` of no operand, a comprehension's list copied or read again, an
+        // element no loop takes, a filter other than `not n.startswith(...)`; and a `setattr`
+        // on no module.
+        ("other_builtin", hook(false) + &dir("sorted([*vars(), *_LAZY])")),
+        ("keys", hook(false) + &dir("sorted([*globals().keys(), *_LAZY])")),
+        ("listed_table", hook(false) + &dir("[*globals(), *list(_LAZY)]")),
+        ("empty_list", hook(false) + &dir("[*globals(), *list()]")),
+        ("table_first", hook(false) + &dir("__all__ + list(globals())")),
+        ("tables", hook(false) + &dir("__all__ + __all__")),
+        ("sorted_nothing", hook(false) + &dir("sorted()")),
+        (
+            "copied",
+            hook(false)
+                + &lines("names = [n for n in [*globals(), *_LAZY]]\n    kept = names\n    return kept"),
+        ),
+        (
+            "read_again",
+            hook(false)
+                + &lines("names = [n for n in [*globals(), *_LAZY]]\n    print(names)\n    return names"),
+        ),
+        (
+            "constant",
+            hook(false) + &lines("names = []\n    names.append(1)\n    return names"),
+        ),
+        (
+            "compared",
+            hook(false) + &dir("[n for n in [*globals(), *_LAZY] if n != '_x']"),
+        ),
+        (
+            "not_name",
+            hook(false) + &dir("[n for n in [*globals(), *_LAZY] if not n]"),
+        ),
+        (
+            "endswith",
+            hook(false) + &dir("[n for n in [*globals(), *_LAZY] if not n.endswith('_')]"),
+        ),
+        (
+            "setattr_value",
+            ORACLE_HOOK.replace("CACHE", "setattr(value, name, value)")
+                + &dir("sorted({*globals(), *_LAZY})"),
         ),
         ("missing", hook(false)),
         ("listed", hook(false) + &dir("sorted({*globals(), *_LAZY})")),
