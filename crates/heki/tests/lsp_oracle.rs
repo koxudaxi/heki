@@ -15035,6 +15035,79 @@ fn lsp_diagnostics_equal_a_full_check_through_import_cycles() {
     run_steps(s, &steps);
 }
 
+const LAZY_LISTING_CONFIG: &str = "[project]\nname = \"t\"\nrequires-python = \">=3.12\"\n\n[tool.heki.lint]\nselect = [\"IMP105\", \"IMP106\"]\n";
+const LAZY_HOOKS: &str = "def make_getattr(table):\n    def __getattr__(name):\n        if name in table:\n            return table[name]\n        raise AttributeError(name)\n\n    return __getattr__\n";
+const LAZY_HOOKS_WARNING: &str = "import warnings\n\n\ndef make_getattr(table):\n    def __getattr__(name):\n        if name in table:\n            warnings.warn(name, DeprecationWarning, stacklevel=2)\n            return table[name]\n        raise AttributeError(name)\n\n    return __getattr__\n";
+const LAZY_MADE: &str = "from pkg.hooks import make_getattr\n\n_VALUES = {\"VERSION\": \"1.0\"}\n__all__ = [\"VERSION\"]\n__getattr__ = make_getattr(_VALUES)\n";
+const LAZY_TABLE: &str = "from importlib import import_module\n\n_LAZY = {\"Engine\": \"pkg.impl\"}\n__all__ = [\"Engine\"]\n\n\ndef __getattr__(name):\n    if name in _LAZY:\n        return getattr(import_module(_LAZY[name]), name)\n    raise AttributeError(name)\n";
+const LAZY_TABLE_CACHED: &str = "from importlib import import_module\n\n_LAZY = {\"Engine\": \"pkg.impl\"}\n__all__ = [\"Engine\"]\n\n\ndef __getattr__(name):\n    if name not in _LAZY:\n        raise AttributeError(name)\n    value = getattr(import_module(_LAZY[name]), name)\n    globals()[name] = value\n    return value\n\n\ndef __dir__():\n    return sorted([*globals(), *_LAZY])\n";
+
+/// `IMP105` and `IMP106` read what a module's `__getattr__` serves, which other modules decide:
+/// the factory making the hook (`ModuleDecls::hook_factories`: a hook that may warn serves
+/// names a listing leaves out on purpose), and a module changing the table of string values
+/// the hook tests its name against (`ModuleDecls::key_tables`, `ProjectDecls::getattr_open`).
+/// An edit of either moves the report of the lazy module, as does the lazy module's own hook
+/// starting to cache what it serves beside a `__dir__` joining the namespace as a list.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_lazy_listings() {
+    const MADE: &[(&str, &str)] = &[("pkg/made.py", "IMP106")];
+    const TABLE: &[(&str, &str)] = &[("pkg/table.py", "IMP106")];
+    const TWICE: &[(&str, &str)] = &[("pkg/table.py", "IMP105")];
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/impl.py", "class Engine:\n    pass\n".to_owned()),
+        ("pkg/hooks.py", LAZY_HOOKS.to_owned()),
+        ("pkg/made.py", LAZY_MADE.to_owned()),
+        ("pkg/table.py", LAZY_TABLE.to_owned()),
+    ];
+    let s = Session::start_with(
+        "lsp_oracle_lazy_listings",
+        LAZY_LISTING_CONFIG,
+        files,
+        false,
+    );
+    let steps = [
+        Step::new(
+            "two lazy modules list names only their hooks serve",
+            Vec::new(),
+        )
+        .present(MADE)
+        .present(TABLE),
+        Step::new(
+            "the factory's hook warns",
+            vec![save("pkg/hooks.py", LAZY_HOOKS_WARNING)],
+        )
+        .absent(MADE)
+        .present(TABLE),
+        Step::new(
+            "the factory's hook no longer warns",
+            vec![save("pkg/hooks.py", LAZY_HOOKS)],
+        )
+        .present(MADE),
+        Step::new(
+            "another module adds a key to the table the hook reads",
+            vec![Action::Create(
+                "pkg/patches.py",
+                "from pkg import table\n\ntable._LAZY[\"Extra\"] = \"pkg.impl\"\n".to_owned(),
+            )],
+        )
+        .absent(TABLE)
+        .present(MADE),
+        Step::new(
+            "that module is gone",
+            vec![Action::Delete("pkg/patches.py")],
+        )
+        .present(TABLE),
+        Step::new(
+            "the hook caches what it serves and a `__dir__` joins the namespace as a list",
+            vec![save("pkg/table.py", LAZY_TABLE_CACHED)],
+        )
+        .present(TWICE)
+        .absent(TABLE),
+    ];
+    run_steps(s, &steps);
+}
+
 const CUTS_CONFIG: &str = "[project]\nname = \"acme\"\ndependencies = []\n\n[project.optional-dependencies]\nplot = [\"matplotlib\"]\n\n[tool.heki.lint]\nselect = [\"IMP101\", \"IMP302\"]\n";
 
 /// The help of `IMP101` and `IMP302` names the one import every cycle or every chain goes

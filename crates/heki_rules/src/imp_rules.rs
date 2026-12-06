@@ -9,6 +9,7 @@ mod circular;
 mod cycles;
 mod dependencies;
 mod development;
+mod lazy_listing;
 
 pub use circular::circular_failure_files;
 pub(crate) use circular::imp102;
@@ -17,6 +18,7 @@ pub(crate) use cycles::{ClosedCycles, imp101};
 pub use dependencies::dependency_report_files;
 pub(crate) use dependencies::imp301_imp302;
 pub(crate) use development::imp104;
+pub(crate) use lazy_listing::imp105_imp106;
 
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::exempt_scopes::ExemptScopes;

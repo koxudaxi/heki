@@ -9,7 +9,7 @@
 //! - Family 3 (`OPT`): Complexity Rewrite (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
 //!   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`); `OPT112` / `OPT113` are Advisory-lane
 //!   reports without a rewrite.
-//! - Family 4 (`IMP`): Imports (`IMP101`, `IMP102`, `IMP104`, `IMP201`, `IMP202`, `IMP301`,
+//! - Family 4 (`IMP`): Imports (`IMP101`, `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP201`, `IMP202`, `IMP301`,
 //!   `IMP302`)
 
 pub mod allowance_uses;
@@ -941,6 +941,34 @@ pub const CORE_RULES: &[RuleMeta] = &[
         resolved_code: None,
         summary: "Opt-in: a module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs.",
         doc: include_str!("../rule-docs/IMP104.md"),
+    },
+    RuleMeta {
+        code: "IMP105",
+        slug: "lazy-name-listed-twice",
+        family: RuleFamily::Imp,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::MinorBug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "Opt-in: a module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice.",
+        doc: include_str!("../rule-docs/IMP105.md"),
+    },
+    RuleMeta {
+        code: "IMP106",
+        slug: "lazy-name-missing-from-dir",
+        family: RuleFamily::Imp,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::MinorBug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "Opt-in: a literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out.",
+        doc: include_str!("../rule-docs/IMP106.md"),
     },
     RuleMeta {
         code: "IMP201",
@@ -2070,6 +2098,7 @@ pub fn check_project(
         if let Some(hand_ons) = &hand_ons {
             eff_rules::eff119(&cx, hand_ons, u, &mut d);
         }
+        imp_rules::imp105_imp106(&cx, u, &mut d);
         project::exemption_without_reason(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);

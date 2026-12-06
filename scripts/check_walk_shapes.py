@@ -566,6 +566,20 @@ def package_paths_merged_in_functions(n: int) -> str:
     return "\n".join(lines)
 
 
+def lazy_listing_names(n: int) -> str:
+    """A `__getattr__` caching `n` names it decides by literal tests, the `__all__` listing them
+    and a table of `n` module paths, and module functions joining the namespace with each."""
+    names = [f"N{i}" for i in range(n)]
+    lines = [f"__all__ = {names!r}", f"_LAZY = {dict.fromkeys(names, 'pkg.impl')!r}", "", ""]
+    lines.append("def __getattr__(name):")
+    for i in range(n):
+        lines += [f"    if name == \"N{i}\":", f"        globals()[name] = {i}", f"        return {i}"]
+    lines += ["    raise AttributeError(name)", "", ""]
+    lines += ["def __dir__():", "    return sorted([*globals(), *__all__])", "", ""]
+    lines += ["def table_names():", "    return list(globals()) + list(_LAZY)", ""]
+    return "\n".join(lines)
+
+
 def wide_hierarchy(n: int) -> str:
     """Many subclasses overriding one method, and as many functions calling it on the base."""
     lines = []
@@ -1153,6 +1167,7 @@ FAMILIES = [
         limit_seconds=2.5,
     ),
     Family("sentinel_subclasses", project=sentinel_subclasses, placements=("project",), size=2000),
+    Family("lazy_listing_names", project=lazy_listing_names, placements=("project",), size=2000),
     Family(
         "namespace_reads_on_subclasses",
         project=namespace_reads_on_subclasses,

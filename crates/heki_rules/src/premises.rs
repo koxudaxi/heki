@@ -1111,6 +1111,51 @@ pub const ENGINE_REFUSES: Premise = Premise {
     decided_in: &["heki_env::regex::rust_regex_refusal"],
 };
 
+pub const LAZY_SERVED: Premise = Premise {
+    name: "Served by the hook",
+    states: "the module's own `__getattr__` returns a value for the name, which no statement of the module binds: a test of the name against literals or a table, or a read of a table by the name, decides it (L1); or a hook a project factory makes serves it as a key of the table the call passes; a hook that may call `warn` gives no names a factory makes",
+    decided_in: &[
+        "heki_effect::resolver::getattr_exports::lazy_listing",
+        "heki_effect::ProjectDecls::lazy_listing",
+    ],
+};
+
+pub const LAZY_BOUND_ON_READ: Premise = Premise {
+    name: "Bound once read",
+    states: "the name is a global of the module once read: the hook stores it into `globals()` or `setattr(sys.modules[__name__], ...)` in a block every `return` of a value passes, or the name is a submodule of the package, which importing it binds (L2)",
+    decided_in: &[
+        "heki_effect::resolver::getattr_exports::binds_every_served",
+        "heki_rules::imp_rules::lazy_listing::imp105_imp106",
+    ],
+};
+
+pub const LAZY_JOINED_AS_LIST: Premise = Premise {
+    name: "Joined as a list",
+    states: "`__dir__` or another plain module function returns `globals()` (or its keys) and the table holding the name joined as a list or tuple display or a concatenation, through `sorted`, `list`, or a list comprehension whose only filters are `not n.startswith(...)` tests the name passes, with no set or `dict.fromkeys` around it (L3)",
+    decided_in: &["heki_effect::resolver::getattr_exports::returned_join"],
+};
+
+pub const LAZY_IN_ALL: Premise = Premise {
+    name: "Listed in `__all__`",
+    states: "the module binds `__all__` once, on every path, to a tuple or an unchanged list of string literals naming the name (L4)",
+    decided_in: &["heki_effect::resolver::stores::exported_names"],
+};
+
+pub const LAZY_NO_DIR: Premise = Premise {
+    name: "No `__dir__`",
+    states: "no statement of the module binds `__dir__`: neither a `def` nor the result of a factory call, so `dir()` lists only the module's globals (L4)",
+    decided_in: &["heki_effect::ModuleDecls::binds"],
+};
+
+pub const LAZY_NOT_HIDDEN: Premise = Premise {
+    name: "Not hidden on purpose",
+    states: "the name is no deprecated name, the hook and the module functions it calls never call `warn`, and no submodule of the package, which no package lists before it is imported (L5)",
+    decided_in: &[
+        "heki_effect::resolver::getattr_exports::calls_warn",
+        "heki_rules::imp_rules::lazy_listing::imp105_imp106",
+    ],
+};
+
 pub const PACKAGE_CODE: Premise = Premise {
     name: "Package code",
     states: "the module of the import is code of a package the project distributes: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
@@ -1311,6 +1356,12 @@ pub const READONLY_PARAMETER: &[&Premise] = &[
 ];
 
 pub const ALL: &[&Premise] = &[
+    &LAZY_SERVED,
+    &LAZY_BOUND_ON_READ,
+    &LAZY_JOINED_AS_LIST,
+    &LAZY_IN_ALL,
+    &LAZY_NO_DIR,
+    &LAZY_NOT_HIDDEN,
     &EVERY_RETURN,
     &EVERY_IMPLEMENTATION,
     &WAITS,
@@ -1674,6 +1725,8 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
             &INSTALLED_NAMES,
             &NO_DYNAMIC_LOADING,
         ],
+        "IMP105" => &[&LAZY_SERVED, &LAZY_BOUND_ON_READ, &LAZY_JOINED_AS_LIST],
+        "IMP106" => &[&LAZY_SERVED, &LAZY_IN_ALL, &LAZY_NO_DIR, &LAZY_NOT_HIDDEN],
         "IMP104" => &[
             &PACKAGE_CODE,
             &DEVELOPMENT_CODE,
