@@ -256,8 +256,9 @@ follows only those whose parameters can bind the call's arguments: Python raises
 instead of running the others. A call that unpacks with `*`, or with `**` a mapping heki does
 not build, keeps every method its arguments might bind, and a call none of them can take keeps
 them all. Where the call is awaited (`await obj.get()`), heki also drops a plain `def` declared to return only instances that cannot be
-awaited (a builtin type such as `str`, or a project class without `__await__` in it or a
-subclass): its body runs, but the `await` raises `TypeError`.
+awaited (a builtin type such as `str`, or a project class without `__await__`, where no
+project subclass of either defines `__await__`): its body runs, but the `await` raises
+`TypeError`.
 
 ## When heki cannot tell
 
