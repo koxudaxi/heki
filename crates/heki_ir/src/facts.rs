@@ -718,6 +718,11 @@ const ITEMS_METHODS: &[&str] = &["extend", "update"];
 /// (`list(sorted(set(...)))` and the like); past it a size is not fixed.
 const MAX_NESTED_SIZES: u32 = 16;
 
+/// What one instruction adds to a grown value ([`FnIndex::growth_by`]): `None` when it adds nothing,
+/// `Some(Some(n))` a fixed number, `Some(None)` a number the code does not fix.
+type AddedBy<'a> =
+    dyn FnMut(&Inst, (BlockId, usize), &FxHashSet<VarId>) -> Option<Option<u32>> + 'a;
+
 impl<'a> FnIndex<'a> {
     pub fn new(f: &'a IrFunction, module: &'a ModuleConstants) -> Self {
         Self::with_shape(FnShape::new(f), module)
@@ -1190,7 +1195,7 @@ impl<'a> FnIndex<'a> {
         origins: &Origins,
         sink: Option<Sink>,
         within: Option<&[bool]>,
-        added_by: &mut dyn FnMut(&Inst, (BlockId, usize), &FxHashSet<VarId>) -> Option<Option<u32>>,
+        added_by: &mut AddedBy<'_>,
     ) -> Option<u32> {
         // Aliases past the walk's budget may be grown any number of times. A step per alias and
         // per instruction reading one is at most three per IR unit, which the budget of one walk
