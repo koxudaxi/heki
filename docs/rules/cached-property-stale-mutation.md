@@ -142,6 +142,15 @@ It does not report:
   `if key not in self._memo:` pattern): in-place changes of an attribute with a `cache` or
   `memo` word in its name. Rebinding it (`self.cache_size = n`) and names such as
   `memory_limit` are no memo operation.
+- stores of a key found missing, when the property reads the attribute only by item
+  (`self._blobs[path]`, in its own body or in the `self` helpers it calls, outside a `try` or
+  `with` block): a store under `if key not in self._blobs:`, `self._blobs.setdefault(key, v)`,
+  and a store of each element of a fresh list or set filled only with keys that such a test found
+  missing (`wanted = [p for p in paths if p not in self._blobs]`, then
+  `for p in wanted: self._blobs[p] = ...`). A read of a missing key raises, so no cached value
+  read the key the store adds. A property that tests presence (`key in self._blobs`), takes the
+  length, iterates, calls `get`, or catches the `KeyError` sees the new key, and the store is
+  reported.
 - constant dictionary keys the property never reads (`self.params["proxy"]` while the property
   reads `self.params["outtmpl"]`).
 - writes after which every path invalidates the property (`del self.prop`,

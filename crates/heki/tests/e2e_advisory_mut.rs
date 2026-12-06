@@ -124,8 +124,9 @@ fn mut101_filters_aliases_deletions_and_overriding_properties() {
     // reported: the memo cache `_cache`, and methods that invalidate `total` through
     // `self.__dict__` (`del self.__dict__["total"]`, `d = self.__dict__; d.pop("total")`).
     // A private helper whose every caller invalidates `size` is covered (`Ledger._push`), one
-    // without callers is not (`Ledger._orphan`); a memo-shaped store (`if k not in
-    // self.index:`) is not a violation. `legacy.py` is ignored for `MUT101`.
+    // without callers is not (`Ledger._orphan`). A store under `if k not in self.index:`
+    // adds a key, which changes `len(self.index)` that `size` read (`Ledger.lookup`).
+    // `legacy.py` is ignored for `MUT101`.
     assert_eq!(
         found(&diags),
         vec![
@@ -134,6 +135,7 @@ fn mut101_filters_aliases_deletions_and_overriding_properties() {
             d(c, 22, "MUT101", "Cart.pop_first"),
             d(c, 46, "MUT101", "SpecialCart.grow"),
             d(c, 66, "MUT101", "Ledger._orphan"),
+            d(c, 70, "MUT101", "Ledger.lookup"),
         ],
         "{diags:#?}"
     );

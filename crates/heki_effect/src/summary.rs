@@ -936,7 +936,8 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
         into.task_scopes = None;
         into.holds_task_scope = task_scopes::HoldsScope::None;
     }
-    into.add_self_reads(&other);
+    into.add_self_reads(&other, false);
+    into.catches_self_reads |= other.catches_self_reads;
     for (attr, classes) in other.self_attrs_held_by_constructions {
         (into
             .self_attrs_held_by_constructions
@@ -4134,6 +4135,11 @@ impl<'a> Extractor<'a> {
         {
             let hashed = self.hashed_whole_self_attrs();
             self.summary.hashed_whole_self_attrs = (!hashed.is_empty()).then(|| Box::new(hashed));
+        }
+        if f.owner_class_qualname.is_some() {
+            self.summary.catches_self_reads = f.blocks.iter().any(|b| b.exc_target.is_some());
+            let items = self.item_read_self_attrs();
+            self.summary.item_read_self_attrs = (!items.is_empty()).then(|| Box::new(items));
         }
         self.keep_returned_tuples();
         self.keep_exit_tests();
@@ -10881,6 +10887,45 @@ impl<'a> Extractor<'a> {
             }
             out
         })
+    }
+
+    /// [`EffectSummary::item_read_self_attrs`] from the function's own body: the `self`
+    /// attributes it reads, every load of which is read only by item loads of it (not through a
+    /// copy, a phi, or a terminator), outside every `try` and `with` block, whose handler may
+    /// catch the `KeyError` of a missing key. One pass over the function.
+    fn item_read_self_attrs(&self) -> BTreeSet<String> {
+        let mut items: BTreeSet<&str> = BTreeSet::new();
+        let mut otherwise: FxHashSet<&str> = FxHashSet::default();
+        let loads = self
+            .f
+            .blocks
+            .iter()
+            .flat_map(|b| b.insts.iter().map(move |i| (b, i)));
+        for (bb, inst) in loads {
+            let InstKind::AttrLoad { dst, obj, attr } = &inst.kind else {
+                continue;
+            };
+            if attr == "__dict__" || !self.self_vars.contains(obj) {
+                continue;
+            }
+            let uses = self.uses.get(dst).map(Vec::as_slice).unwrap_or(&[]);
+            let by_item = !uses.is_empty()
+                && bb.exc_target.is_none()
+                && !self.flow_uses().contains(dst)
+                && uses.iter().all(|u| {
+                    matches!(u, InstKind::SubscriptLoad { obj, is_slice: false, .. } if obj == dst)
+                });
+            if by_item {
+                items.insert(attr);
+            } else {
+                otherwise.insert(attr);
+            }
+        }
+        items
+            .into_iter()
+            .filter(|a| !otherwise.contains(a))
+            .map(str::to_owned)
+            .collect()
     }
 
     /// The points that read each `self` attribute, for [`KeptFacts::must_read_self_attrs`]:

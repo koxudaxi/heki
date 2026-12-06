@@ -1554,6 +1554,19 @@ pub struct EffectSummary {
     /// (`MUT107`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hashed_whole_self_attrs: Option<Box<BTreeSet<String>>>,
+    /// Methods only: the `self` attributes every read of which, in the function and in the
+    /// `self` methods and properties it calls, is an item load (`self.<attr>[k]`, any key):
+    /// no test of a key's presence, length, iteration, `get`, or other use of the container.
+    /// A read that succeeded found its key present, so storing a key that an absence test
+    /// found missing ([`cache_flow::SelfAttrWrite::memo_shaped`]) changes nothing such a
+    /// function read (`MUT101`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_read_self_attrs: Option<Box<BTreeSet<String>>>,
+    /// Methods only: the function has a `try` or `with` block, which may catch the `KeyError`
+    /// of an item load in a `self` method or property it calls: their item reads
+    /// ([`Self::item_read_self_attrs`]) count as other reads of the caller.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub catches_self_reads: bool,
     pub mutates_self_attrs: BTreeSet<AttrKeyPath>,
     /// `MUT113`: what the function changes in place of its instance's containers and how it
     /// iterates them and the objects its project calls return (`None` when it does none of
@@ -2799,11 +2812,23 @@ impl EffectSummary {
     /// Add the `self` attributes `other` reads to the ones this summary reads (its own or a
     /// `self` call's facts): an attribute stays read only lazily
     /// ([`Self::lazily_read_self_attrs`]) or only as the value hashed
-    /// ([`Self::hashed_whole_self_attrs`]) when neither reads it otherwise.
-    pub(crate) fn add_self_reads(&mut self, other: &EffectSummary) {
+    /// ([`Self::hashed_whole_self_attrs`]) or only by item ([`Self::item_read_self_attrs`])
+    /// when neither reads it otherwise.
+    /// `called`: `other` is the facts of a `self` call, not another definition of the name.
+    pub(crate) fn add_self_reads(&mut self, other: &EffectSummary, called: bool) {
         self.lazily_read_self_attrs = read_only_as(self, other, |s| &s.lazily_read_self_attrs);
         let hashed = read_only_as(self, other, hashed_whole);
         self.hashed_whole_self_attrs = (!hashed.is_empty()).then(|| Box::new(hashed));
+        // A call that a `try` or `with` block of the caller may run: a `KeyError` it raises
+        // may be caught, so its item reads may have found a key missing.
+        let caught = called && self.catches_self_reads;
+        let items = read_only_as(self, other, |s| {
+            if caught && std::ptr::eq(s, other) {
+                return &NO_ATTRS;
+            }
+            s.item_read_self_attrs.as_deref().unwrap_or(&NO_ATTRS)
+        });
+        self.item_read_self_attrs = (!items.is_empty()).then(|| Box::new(items));
         self.reads_self_attrs
             .extend(other.reads_self_attrs.iter().cloned());
     }

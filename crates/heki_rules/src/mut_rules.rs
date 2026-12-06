@@ -356,10 +356,15 @@ fn stale_writes<'m, 'a>(
                 }
                 let first = flows.iter().zip(&invalidations).enumerate().find_map(
                     |(fi, (flow, points))| {
-                        // Filter 2: memo / cache dictionaries.
+                        // Filter 2: memo / cache dictionaries, and stores of keys found
+                        // missing where the getter reads the attribute by item alone.
+                        let by_item = ps
+                            .item_read_self_attrs
+                            .as_deref()
+                            .is_some_and(|items| items.contains(attr));
                         let mut own: Vec<&SelfAttrWrite> = flow
                             .writes_of(attr)
-                            .filter(|w| !w.fills_memo(attr))
+                            .filter(|w| !w.keeps_read_value(attr, by_item))
                             .collect();
                         // Computing the cached value initialized the attribute (the property reads
                         // it only where it is initialized lazily), so a lazy initialization cannot

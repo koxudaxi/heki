@@ -681,6 +681,16 @@ const CONN_MIXIN_READING: &str =
 const CONN_CLIENT: &str = "from functools import cached_property\n\nfrom pkg.conn_mixin import ConnMixin\n\n\nclass Client(ConnMixin):\n    @cached_property\n    def db(self):\n        return self._get_conn()\n";
 const CONN_POOLED: &str = "from pkg.conn_client import Client\n\n\nclass Pooled(Client):\n    def connect(self):\n        if self._conn is None:\n            self._conn = object()\n";
 
+// Stores of keys found missing (`MUT101`): a cached property reads a dict only through a mixin
+// helper in another module that reads it by item, so a subclass in a third module filling keys
+// an absence test found missing cannot change what it read; the helper starts taking the length.
+const BLOB_MIXIN: &str =
+    "class BlobMixin:\n    def _blob(self, path):\n        return self._blobs[path]\n";
+const BLOB_MIXIN_COUNTING: &str =
+    "class BlobMixin:\n    def _blob(self, path):\n        return len(self._blobs)\n";
+const BLOB_SIDE: &str = "from functools import cached_property\n\nfrom pkg.blob_mixin import BlobMixin\n\n\nclass Side(BlobMixin):\n    def __init__(self):\n        self._blobs = {}\n\n    @cached_property\n    def head(self):\n        return self._blob(\"head\")\n";
+const BLOB_LOADER: &str = "from pkg.blob_side import Side\n\n\nclass Loader(Side):\n    def load(self, paths):\n        wanted = [p for p in paths if p not in self._blobs]\n        for p in wanted:\n            self._blobs[p] = p\n";
+
 // Assumption A1(b): one module patching `builtins` makes no module trust builtin names, so the
 // size-dependent rewrites that rely on them (`OPT110` builds a `set(...)`) are not proven.
 const LOOPS: &str = "def member(n):\n    allowed = list(range(0, 50, 3))\n    hits = []\n    for p in range(n):\n        if p in allowed:\n            hits.append(p)\n    return hits\n";
@@ -1639,6 +1649,9 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/conn_mixin.py", CONN_MIXIN),
         ("pkg/conn_client.py", CONN_CLIENT),
         ("pkg/conn_pooled.py", CONN_POOLED),
+        ("pkg/blob_mixin.py", BLOB_MIXIN),
+        ("pkg/blob_side.py", BLOB_SIDE),
+        ("pkg/blob_loader.py", BLOB_LOADER),
         ("pkg/fill.py", FILL),
         ("pkg/fill_main.py", FILL_MAIN),
         ("pkg/views.py", VIEWS),
@@ -8868,7 +8881,8 @@ fn steps_receiver_changes() -> Vec<Step> {
 /// the base class's file when a subclass in another module starts caching what it writes, and
 /// goes away when the subclass overrides the writer. A private writer of the base that a
 /// subclass's `__init__` calls initializes in two phases. A lazy initialization in a subclass
-/// follows whether the helper of a base class's mixin, the only reader, initializes lazily.
+/// follows whether the helper of a base class's mixin, the only reader, initializes lazily, and
+/// a fill of keys found missing whether such a helper reads the dict by item alone.
 fn steps_inherited_writers() -> Vec<Step> {
     let overriding = format!(
         "{LABELED_CACHED}\n    def rename(self, name):\n        self.name = name\n        del self.label\n"
@@ -8912,6 +8926,16 @@ fn steps_inherited_writers() -> Vec<Step> {
             ("pkg/conn_pooled.py", "MUT101"),
             ("pkg/conn_mixin.py", "MUT101"),
         ]),
+        Step::new(
+            "the mixin helper a cached property reads a dict through starts taking its length",
+            vec![save("pkg/blob_mixin.py", BLOB_MIXIN_COUNTING)],
+        )
+        .present(&[("pkg/blob_loader.py", "MUT101")]),
+        Step::new(
+            "the helper reads the dict by item again",
+            vec![save("pkg/blob_mixin.py", BLOB_MIXIN)],
+        )
+        .absent(&[("pkg/blob_loader.py", "MUT101")]),
     ]
 }
 
