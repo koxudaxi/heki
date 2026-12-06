@@ -2825,7 +2825,8 @@ impl ModuleDecls {
     }
 
     /// The class the annotation of the parameter `p` of `f` names, when it names one class and
-    /// does not allow `None`: under R2 the parameter's object is an instance of it or of a
+    /// does not allow `None` ([`Self::admits_none`]: also through a nullable type alias or an
+    /// `Optional` imported under another name): under R2 the parameter's object is an instance of it or of a
     /// subclass. `None` for `*args` and `**kwargs`, whose annotation types their items.
     pub fn param_class(
         &self,
@@ -2834,7 +2835,7 @@ impl ModuleDecls {
         p: &heki_ir::ParamInfo,
     ) -> Option<String> {
         let text = (p.annotation.as_deref())
-            .filter(|t| !p.is_vararg && !p.is_kwarg && !annotation_allows_none(t))?;
+            .filter(|t| !p.is_vararg && !p.is_kwarg && !self.admits_none(t))?;
         match project.declared_ty(&self.resolve_signature_ty(f, text)?)? {
             Ty::Inst(o) => Some(o.class),
             _ => None,
@@ -8103,13 +8104,16 @@ impl ProjectDecls {
     /// class along its MRO that decides `__hash__` sets it to `None` (it binds `__eq__` without
     /// `__hash__`, or it is a stdlib `@dataclass` with `eq` on, not frozen and without
     /// `unsafe_hash`), `Some(true)` when that class defines `__hash__` as a method, is a frozen
-    /// `@dataclass` with `eq` on and no field annotated with a container type, passes
-    /// `unsafe_hash=True`, or when no class decides it before `object`. `None` when heki does not
-    /// know: an external base other than `object` comes first, a decorator argument is no
-    /// literal, a class binds `__hash__` otherwise, or a frozen dataclass has a container field
-    /// (its hash raises when the field holds a list).
+    /// `@dataclass` with `eq` on (or passes `unsafe_hash=True`) where neither it nor a class after
+    /// it along the MRO annotates a field with a container type, or when no class decides it
+    /// before `object`. `None` when heki does not know: an external base other than `object`
+    /// comes first, a decorator argument is no literal, a class binds `__hash__` otherwise, a
+    /// dataclass hashing its fields has a container field of its own or inherits one (its hash
+    /// raises when the field holds a list), or a base after it is an external class other than
+    /// `object` (whose fields heki does not see).
     pub fn instances_hash(&self, class: &str) -> Option<bool> {
-        for c in self.mro(class).iter() {
+        let mro = self.mro(class);
+        for (at, c) in mro.iter().enumerate() {
             self.read(|k| note(&mut k.class_facts, c));
             let Some(decl) = self.class(c) else {
                 return (c == "builtins.object").then_some(true);
@@ -8120,8 +8124,16 @@ impl ProjectDecls {
                 return method.then_some(true);
             }
             match decl.decorators.iter().find_map(|d| d.hash) {
+                // The generated `__hash__` hashes the fields the class inherits too.
                 Some(DataclassHash::Fields) => {
-                    return decl.container_fields.is_empty().then_some(true);
+                    let no_container_field = |b: &String| {
+                        self.read(|k| note(&mut k.class_facts, b));
+                        match self.class(b) {
+                            Some(d) => d.container_fields.is_empty(),
+                            None => b == "builtins.object",
+                        }
+                    };
+                    return mro.iter().skip(at).all(no_container_field).then_some(true);
                 }
                 Some(DataclassHash::Removed) => return Some(false),
                 Some(DataclassHash::Unread) => return None,
