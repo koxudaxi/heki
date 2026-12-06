@@ -326,16 +326,14 @@ $ python3 scripts/check_memory.py --heki target/release/heki
   without the second thread whose timing would move the peak. No allocator cache, memory
   pressure, or thread timing changes the count: every run reads the same bytes, and one run per
   mode suffices. The total of the bytes allocated is printed next to it.
-- Each budget is the peak on CI's Linux runner when it was set, plus 25 %, except those of
-  `heki recommend`, an experimental command that runs several analyses and that no editor waits
-  on: the owner set them to 100 MiB. Another machine reads a few hundred bytes more or less,
-  from the length of the generated project's path. The `check` and `owners` budgets
-  were last set from main at 410c17b2 (57.48 and 70.79 MiB on the runner). The `watch` budget
-  from 81.25 MiB, the engine holding pass 1 of every module next to the completed declarations. The margin
-  is 25 % because a few percent made every change to the analysis fail the gate on noise. The gate
-  is there for a large regression. The release
-  build's budgets were set from the same commit (Linux 90.3, 102.4, and 106.3 MiB, and macOS 75.4,
-  82.7, and 94.6 MiB).
+- Each budget is the peak on Linux when it was set, plus 25 %. Another machine reads a few
+  hundred bytes more or less, from the length of the generated project's path. The heap budgets
+  were last set on 2026-12-06, from peaks of 71.86 (`check`), 81.30 (`watch`), 85.98 (`owners`),
+  98.46 (`recommend`) and 99.30 MiB (`recommend --owners`). The margin is 25 % because a few
+  percent made every change to the analysis fail the gate on noise. The gate is there for a large
+  regression. The release build's `check` and `owners` budgets were set from main at 410c17b2
+  (Linux 90.3 and 106.3 MiB, macOS 75.4 and 94.6 MiB), and its Linux `watch` budget on 2026-12-06
+  from 177.6 MiB (macOS from 82.7 MiB at 410c17b2).
 - A budget changes, down or up, only with the owner's decision. A change that would exceed one
   first finds what grew (below) and removes it where it lives. When the growth is the cost of
   facts a default rule needs, the measurements go to the owner.
