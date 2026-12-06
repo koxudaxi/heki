@@ -97,7 +97,8 @@ pub(crate) const ORDER_FREE_BUILTINS: &[&str] = &[
     "builtins.hasattr",
 ];
 
-/// Methods whose result keeps the order of their receiver.
+/// Methods of text and containers whose result keeps the order of their receiver, by name: a
+/// call heki resolves is decided by its callee ([`LocalFlow::keeping_method`]).
 const KEEPING_METHODS: &[&str] = &[
     "items",
     "keys",
@@ -252,6 +253,9 @@ pub enum TakeKind {
     Picked,
     /// A generator expression over it.
     Generated,
+    /// A directory listing (a catalog call listing a directory: `os.listdir`, `Path.glob`):
+    /// its entries come in the file system's order.
+    Listed,
 }
 
 impl TakeKind {
@@ -263,6 +267,25 @@ impl TakeKind {
             Self::Formatted => "formatting a set",
             Self::Picked => "picking an element of a set",
             Self::Generated => "a generator expression over a set",
+            Self::Listed => "listing a directory",
+        }
+    }
+
+    /// What the order taken is the order of, as a report names it.
+    pub fn subject(self) -> &'static str {
+        match self {
+            Self::Listed => "a directory listing",
+            _ => "a set of strings",
+        }
+    }
+
+    /// Why the order changes, as a report states it.
+    pub fn varies(self) -> &'static str {
+        match self {
+            Self::Listed => {
+                "it differs between file systems and machines, as a directory lists its entries in the order the file system keeps them"
+            }
+            _ => "it changes between runs, as string hashes are randomized per process",
         }
     }
 }
@@ -287,6 +310,10 @@ pub enum OrderEnd {
     /// `attrs` names (`obj.attr = value`), or put in order into the container the attribute
     /// holds (`obj.attr.append(value)`, `obj.attr[key] = value`).
     Stored { span: Span, attrs: Vec<AttrRef> },
+    /// The output call at `span` writes one element at a time as a progress line: the loop
+    /// also works on the element (`print(f"removing {path}")` before `path.unlink()`). Not
+    /// reported for an order taken in the same function, nor for a directory listing.
+    Progress { span: Span, symbol: String },
 }
 
 /// How much of a set's order an argument of a project call carries ([`OrderEnd::Arg`]).
@@ -384,6 +411,7 @@ pub(crate) fn local_facts(
         item_reads: std::cell::OnceCell::new(),
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
+        work_calls: std::cell::OnceCell::new(),
         budget: &budget,
     };
     let mut sources: Vec<(OrderSource, VarId, Kind)> = Vec::new();
@@ -484,8 +512,26 @@ struct LocalFlow<'f, 'c> {
     /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
     /// attributes read for one (`self.items.sort()`: the copy root of the object, the name).
     sorts: std::cell::OnceCell<Sorts>,
+    /// The calls working on each loop element ([`LocalFlow::work_calls`]).
+    work_calls: std::cell::OnceCell<WorkCalls>,
     budget: &'c Budget,
 }
+
+/// By a loop's element, the calls working on it, each with the copy root of its result.
+type WorkCalls = FxHashMap<VarId, Vec<((BlockId, usize), VarId)>>;
+
+/// What a path made of a path names: a path made from it (`pathlib.Path`), its text (`str`,
+/// `os.fspath`), or it joined with more parts (`os.path.join`), the first argument.
+const PATH_KEEPING: &[&str] = &[
+    "pathlib.Path",
+    "pathlib.PurePath",
+    "pathlib.PosixPath",
+    "pathlib.PurePosixPath",
+    "os.path.join",
+    "posixpath.join",
+    "builtins.str",
+    "os.fspath",
+];
 
 /// The lists a function sorts in place ([`LocalFlow::sorts`]).
 #[derive(Default)]
@@ -703,6 +749,19 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                             Kind::Ordered,
                         ));
                     }
+                    // A directory listing comes in the order the file system keeps its entries.
+                    InstKind::Call { dst, args, .. } | InstKind::MethodCall { dst, args, .. }
+                        if self
+                            .external_callee(at)
+                            .is_some_and(|s| self.lists_directory(s))
+                            && !self.lists_procfs(&inst.kind, args) =>
+                    {
+                        out.push((
+                            OrderSource::Take(take(TakeKind::Listed)),
+                            *dst,
+                            Kind::Ordered,
+                        ));
+                    }
                     InstKind::Call { dst, args, .. }
                         if self
                             .external_callee(at)
@@ -722,6 +781,261 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 }
             }
         }
+    }
+
+    /// Whether a listing call `kind`, with the arguments `args`, lists `/proc` or a directory
+    /// below it (`os.listdir("/proc")`, `Path("/proc").iterdir()`): procfs lists its entries
+    /// (process ids) in a fixed order, not in the order a file system keeps. The directory is the
+    /// path whose method is called, or the first argument (also of `os.listdir`, a method of the
+    /// module).
+    fn lists_procfs(&self, kind: &InstKind, args: &[VarId]) -> bool {
+        if let InstKind::MethodCall { recv, .. } = kind
+            && self.procfs_path(*recv)
+        {
+            return true;
+        }
+        args.first().is_some_and(|a| self.procfs_path(*a))
+    }
+
+    /// Whether `v` is the text `/proc` or a path below it, or a path made of one by a call
+    /// keeping it ([`PATH_KEEPING`]) or by `/` (`Path("/proc")`, `Path("/proc") / pid`,
+    /// `os.path.join("/proc", pid)`). An absolute part joined to it names a path of its own
+    /// (`os.path.join("/proc", "/etc")`).
+    fn procfs_path(&self, v: VarId) -> bool {
+        let absolute = |x: &VarId| {
+            (self.shape.str_const(self.shape.copy_root(*x))).is_some_and(|t| t.starts_with('/'))
+        };
+        let mut at = v;
+        loop {
+            let root = self.shape.copy_root(at);
+            if (self.shape.str_const(root)).is_some_and(|t| t == "/proc" || t.starts_with("/proc/"))
+            {
+                return true;
+            }
+            at = match self.shape.inst(root).map(|i| &i.kind) {
+                Some(InstKind::Call { args, .. } | InstKind::MethodCall { args, .. })
+                    if matches!(self.shape.def(root), heki_ir::walk::Def::Inst(b, i)
+                        if self.external_callee((b, i as usize)).is_some_and(|s| PATH_KEEPING.contains(&s))) =>
+                {
+                    match args.split_first() {
+                        Some((a, rest)) if !rest.iter().any(absolute) => *a,
+                        _ => return false,
+                    }
+                }
+                Some(InstKind::BinOp {
+                    op: BinOpKind::Div,
+                    lhs,
+                    rhs,
+                    ..
+                }) if !absolute(rhs) => *lhs,
+                _ => return false,
+            };
+        }
+    }
+
+    /// Whether the output at `at` writing `v`, one element at a time, is a progress line: `v`
+    /// is made of a loop's element (`print(f"removing {path}")`) and the loop also hands that
+    /// element to a call working on it (`path.unlink()`, `convert(path)`), a call that is not
+    /// an output, not a builtin but `open`, whose result is neither part of what is written
+    /// nor only tested (`if path.is_file():` filters). A loop that only filters and prints is a
+    /// listing, not a progress line.
+    fn progress_line(&self, v: VarId, at: (BlockId, usize)) -> bool {
+        // What the written value is made of, a few steps back.
+        let mut made_of: Vec<VarId> = vec![v];
+        let mut i = 0;
+        while i < made_of.len() && made_of.len() < 24 {
+            let x = made_of[i];
+            i += 1;
+            let parts: Vec<VarId> = match self.shape.inst(x).map(|i| &i.kind) {
+                Some(InstKind::Copy { src, .. }) => vec![*src],
+                Some(InstKind::Format { value, .. } | InstKind::Convert { value, .. }) => {
+                    vec![*value]
+                }
+                Some(InstKind::BuildString { parts, .. }) => parts.clone(),
+                Some(InstKind::BinOp { lhs, rhs, .. }) => vec![*lhs, *rhs],
+                Some(InstKind::AttrLoad { obj, .. }) => vec![*obj],
+                Some(InstKind::SubscriptLoad { obj, .. }) => vec![*obj],
+                Some(InstKind::MethodCall { recv, args, .. }) => {
+                    std::iter::once(*recv).chain(args.iter().copied()).collect()
+                }
+                Some(InstKind::Call { args, .. }) => args.clone(),
+                _ => Vec::new(),
+            };
+            for part in parts {
+                if !made_of.contains(&part) {
+                    made_of.push(part);
+                }
+            }
+        }
+        let roots: Vec<VarId> = made_of.iter().map(|x| self.shape.copy_root(*x)).collect();
+        let mut elements = (roots.iter()).filter(|x| {
+            matches!(
+                self.shape.inst(**x).map(|i| &i.kind),
+                Some(InstKind::IterNext { .. })
+            )
+        });
+        // A call other than this output whose result is not written. Each call's result is its
+        // own value, so at most one call per written value is passed over.
+        let work = self.work_calls();
+        elements.any(|e| {
+            (work.get(e)).is_some_and(|calls| {
+                (calls.iter()).any(|(site, result)| *site != at && !roots.contains(result))
+            })
+        })
+    }
+
+    /// By a loop's element, the calls working on it or on what is read from it (`entry.path`)
+    /// ([`Self::works`]), each with the copy root of its result: found once per function.
+    fn work_calls(&self) -> &WorkCalls {
+        self.work_calls.get_or_init(|| {
+            let element = |x: VarId| {
+                let root = self.shape.copy_root(x);
+                matches!(
+                    self.shape.inst(root).map(|i| &i.kind),
+                    Some(InstKind::IterNext { .. })
+                )
+                .then_some(root)
+            };
+            let mut read_from: FxHashMap<VarId, VarId> = FxHashMap::default();
+            for bb in &self.f.blocks {
+                for inst in &bb.insts {
+                    if let InstKind::AttrLoad { dst, obj, .. } = &inst.kind
+                        && let Some(e) = element(*obj)
+                    {
+                        read_from.insert(*dst, e);
+                    }
+                }
+            }
+            let held = |x: &VarId| {
+                element(*x).or_else(|| read_from.get(&self.shape.copy_root(*x)).copied())
+            };
+            let mut work = WorkCalls::default();
+            for bb in &self.f.blocks {
+                for (i, inst) in bb.insts.iter().enumerate() {
+                    let (dst, method, operands): (_, _, Vec<VarId>) = match &inst.kind {
+                        InstKind::Call { dst, args, .. } => {
+                            (*dst, None, args.iter().filter_map(held).collect())
+                        }
+                        InstKind::MethodCall {
+                            dst,
+                            recv,
+                            method,
+                            args,
+                            ..
+                        } => (
+                            *dst,
+                            Some(method.as_str()),
+                            std::iter::once(recv).chain(args).filter_map(held).collect(),
+                        ),
+                        _ => continue,
+                    };
+                    if operands.is_empty() || !self.works((bb.id, i), dst, method) {
+                        continue;
+                    }
+                    // An element handed twice is listed twice: no answer changes.
+                    for e in operands {
+                        let call = ((bb.id, i), self.shape.copy_root(dst));
+                        work.entry(e).or_default().push(call);
+                    }
+                }
+            }
+            work
+        })
+    }
+
+    /// Whether the call at `at`, with the result `dst` (`method`: of a method call), works on
+    /// what it is handed ([`Self::progress_line`]).
+    fn works(&self, at: (BlockId, usize), dst: VarId, method: Option<&str>) -> bool {
+        if method.is_some_and(|m| self.keeping_method(at, m)) {
+            return false;
+        }
+        if let Some(Callee::External(symbol)) = self.callees.get(&at) {
+            let builtin = symbol.starts_with("builtins.") && symbol != "builtins.open";
+            let output = appends(symbol)
+                || symbol.starts_with("logging.")
+                || symbol.starts_with("warnings.")
+                || (self.cx.catalog(symbol)).is_some_and(|e| e.writes_in_order.is_some());
+            if builtin || output {
+                return false;
+            }
+        }
+        // A result only tested filters the loop (`if path.is_file():`, also as an operand of
+        // `and` / `or` or under `not`).
+        !self.only_tested(dst, 3)
+    }
+
+    /// Whether `v` is only tested: every reader branches on it, negates it, or joins it into a
+    /// value (`a and b`) only tested in turn, `depth` joins deep.
+    fn only_tested(&self, v: VarId, depth: u8) -> bool {
+        // The values joined so far, one level of joins per round; a local holding one
+        // (`keep = p.is_file()`) is the value again, in the same round.
+        let mut level = vec![v];
+        for round in 0..=depth {
+            let mut joined = Vec::new();
+            let mut k = 0;
+            while let Some(&v) = level.get(k) {
+                k += 1;
+                let readers = self.shape.readers(v);
+                if readers.is_empty() {
+                    return false;
+                }
+                for u in readers {
+                    match *u {
+                        Use::Terminator(b) => {
+                            if !matches!(
+                                self.f.block(b).terminator,
+                                Terminator::Branch { cond, .. } if cond == v
+                            ) {
+                                return false;
+                            }
+                        }
+                        Use::Inst(b, i) => match &self.f.block(b).insts[i as usize].kind {
+                            InstKind::UnaryOp { dst, .. } if round < depth => joined.push(*dst),
+                            InstKind::Copy { dst, .. } => level.push(*dst),
+                            _ => return false,
+                        },
+                        Use::Phi(b, i) => {
+                            if round == depth {
+                                return false;
+                            }
+                            joined.push(self.f.block(b).phis[i as usize].dst);
+                        }
+                    }
+                }
+            }
+            level = joined;
+        }
+        true
+    }
+
+    /// Whether the method call at `at` to `method` is one of [`KEEPING_METHODS`] of text or a
+    /// container: decided by its callee where heki resolves one (`builtins.str.replace`, a
+    /// method of a `collections` or `typing` class), so a method of the same name of another
+    /// class (`pathlib.Path.replace`, a file move) or of a project class is a call like any
+    /// other; by the name alone for a receiver heki cannot type.
+    fn keeping_method(&self, at: (BlockId, usize), method: &str) -> bool {
+        if !KEEPING_METHODS.contains(&method) {
+            return false;
+        }
+        match self.callees.get(&at) {
+            Some(Callee::External(symbol)) => (symbol.strip_suffix(method))
+                .and_then(|owner| owner.strip_suffix('.'))
+                .is_some_and(|owner| {
+                    ["builtins.", "collections.", "typing."]
+                        .iter()
+                        .any(|m| owner.starts_with(m))
+                }),
+            Some(Callee::Project(..)) => false,
+            _ => true,
+        }
+    }
+
+    /// Whether the catalog call `symbol` lists a directory (`path_access` with the `list`
+    /// operation).
+    fn lists_directory(&self, symbol: &str) -> bool {
+        (self.cx.catalog(symbol))
+            .and_then(|e| e.path_access.as_deref())
+            .is_some_and(|a| a.op == heki_kb::PathOp::List)
     }
 
     /// Whether `callee` names a list or dict comprehension lowered as a function of its own,
@@ -1249,6 +1563,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             InstKind::MakeGenExpr {
                 dst, outer_iter, ..
             } if *outer_iter == v && !element => out.push(Step::To(*dst, Kind::Ordered)),
+            // An attribute of an element is computed from it (`entry.name`).
+            InstKind::AttrLoad { dst, obj, .. } if *obj == v && element => out.push(derived(*dst)),
             InstKind::BuildString { dst, parts } => {
                 out.push(self.concatenated(*dst, parts, v, kind));
             }
@@ -1325,7 +1641,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 ..
             } if *recv == v => {
                 // What a method makes of one element is that element's (`entry.name.split(".")`).
-                if KEEPING_METHODS.contains(&method.as_str()) {
+                if self.keeping_method(at, method) {
                     out.push(derived(*dst));
                 } else {
                     self.order_call(at, (*dst, args, kwargs), v, kind, out);
@@ -1478,7 +1794,12 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         Kind::Picked => appends(symbol) || !is_builtin_exception(symbol),
                         Kind::Element => appends(symbol),
                     };
-                    if reaches {
+                    if reaches && kind == Kind::Element && self.progress_line(v, at) {
+                        out.push(Step::End(OrderEnd::Progress {
+                            span,
+                            symbol: symbol.to_owned(),
+                        }));
+                    } else if reaches {
                         out.push(Step::End(output));
                     }
                     // A serializer's text keeps the order too (`json.dumps`).
@@ -1848,12 +2169,14 @@ impl<'i> Resolver<'i> {
     ) -> Option<SharedChain> {
         match end {
             OrderEnd::Return | OrderEnd::Stored { .. } => None,
-            OrderEnd::Output { span, symbol } => Some(vec![Arc::new(CallHop {
-                caller: function.clone(),
-                callee: symbol.clone(),
-                span: *span,
-                path: path.to_path_buf(),
-            })]),
+            OrderEnd::Output { span, symbol } | OrderEnd::Progress { span, symbol } => {
+                Some(vec![Arc::new(CallHop {
+                    caller: function.clone(),
+                    callee: symbol.clone(),
+                    span: *span,
+                    path: path.to_path_buf(),
+                })])
+            }
             OrderEnd::Arg {
                 site,
                 callee,

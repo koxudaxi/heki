@@ -1550,6 +1550,355 @@ fn orders_kept_on_objects_and_written_where_taken_are_reported() {
     assert_eq!(found(&diags).len(), 6);
 }
 
+/// Directory listings, whose entries come in the order the file system keeps them: every
+/// catalog call listing a directory, reaching an output through a call or in the function
+/// itself, and the uses that do not keep the order: sorted, only tested for membership, reduced
+/// (`any`, `all`, `len`, `sum`), and one entry written per file. A listing of `/proc` is no
+/// listing, also called as a function imported from `os`; a listing of a directory made by a call
+/// without arguments is one. A loop printing a line made of the element (formatted, added,
+/// through a method or a call) while it works on the element writes a progress line, also when
+/// it returns or keeps what the work gave; a loop only filtering, also under `not`, lists. A test
+/// nested more than three joins deep is not proven only a test: the loop counts as working. A
+/// loop moving or copying each entry (`Path.replace`, `Path.copy`) works on it; one calling only
+/// a text method of the same name (`str.replace`) lists.
+const LISTING: &str = r#"import glob
+import os
+from pathlib import Path
+
+
+def schema_files(directory: Path) -> list[Path]:
+    return [p for p in directory.rglob("*.json") if p.is_file()]
+
+
+def merge(directory: Path, out: Path) -> None:
+    out.write_text("\n".join(p.read_text() for p in schema_files(directory)))
+
+
+def fine_sorted(directory: Path, out: Path) -> None:
+    out.write_text("\n".join(p.read_text() for p in sorted(directory.rglob("*.json"))))
+
+
+def names(directory: str) -> list[str]:
+    return os.listdir(directory)
+
+
+def show_names(directory: str) -> None:
+    print(", ".join(names(directory)))
+
+
+def listed_here(directory: Path, out: Path) -> None:
+    out.write_text("\n".join(str(p) for p in directory.iterdir()))
+
+
+def globbed(pattern: str) -> None:
+    for name in glob.glob(pattern):
+        print(name)
+
+
+def lazily(pattern: str) -> list[str]:
+    return list(glob.iglob(pattern))
+
+
+def show_lazily(pattern: str) -> None:
+    print(lazily(pattern))
+
+
+def scanned(directory: str) -> list[str]:
+    return [e.name for e in os.scandir(directory)]
+
+
+def show_scanned(directory: str) -> None:
+    print(scanned(directory))
+
+
+def walked(directory: str) -> list[str]:
+    found = []
+    for root, _dirs, files in os.walk(directory):
+        for f in files:
+            found.append(os.path.join(root, f))
+    return found
+
+
+def show_walked(directory: str) -> None:
+    print(walked(directory))
+
+
+def path_walked(directory: Path, out: Path) -> None:
+    out.write_text(str([str(root) for root, _dirs, _files in directory.walk()]))
+
+
+def globbed_path(directory: Path, out: Path) -> None:
+    out.write_text(",".join(p.name for p in directory.glob("*.py")))
+
+
+def has_json(directory: Path) -> bool:
+    return any(p.suffix == ".json" for p in directory.iterdir())
+
+
+def count(directory: str) -> None:
+    print(len(os.listdir(directory)))
+
+
+def total(directory: Path) -> None:
+    print(sum(p.stat().st_size for p in directory.iterdir()))
+
+
+def contains(directory: str, name: str) -> None:
+    print(name in set(os.listdir(directory)))
+
+
+def member(directory: str, name: str) -> None:
+    print(name in os.listdir(directory))
+
+
+def every(directory: Path) -> None:
+    print(all(p.is_file() for p in directory.iterdir()))
+
+
+def per_file(directory: Path, root: Path) -> None:
+    for p in directory.iterdir():
+        (root / p.name).write_text(p.read_text())
+
+
+def filtered_listing(directory: Path) -> None:
+    for p in directory.iterdir():
+        if p.is_file() and p.name.startswith("profile_"):
+            print(p.name)
+
+
+def removing(pattern: str) -> None:
+    for name in glob.glob(pattern):
+        print(f"removing {name}")
+        os.remove(name)
+
+
+def convert(path: Path) -> None:
+    path.with_suffix(".bak").write_bytes(path.read_bytes())
+
+
+def converting(directory: Path) -> None:
+    for p in directory.iterdir():
+        print("converting", p.name)
+        convert(p)
+
+
+def creating(names: list[str]) -> None:
+    for name in {n.upper() for n in names}:
+        print("creating", name)
+        os.makedirs(name)
+
+
+def sorted_in_place(directory: Path) -> None:
+    files = list(directory.glob("*.txt"))
+    files.sort(key=lambda p: p.name)
+    print(files)
+
+
+def pids() -> list[str]:
+    return os.listdir("/proc")
+
+
+def show_pids() -> None:
+    print(", ".join(pids()))
+
+
+def show_tasks(pid: str) -> None:
+    print([p.name for p in (Path("/proc") / pid / "task").iterdir()])
+
+
+def imported_names(directory: str) -> None:
+    from os import listdir
+
+    print(listdir(directory))
+
+
+def imported_pids() -> None:
+    from os import listdir
+
+    print(listdir("/proc"))
+
+
+def here() -> None:
+    print([p.name for p in Path.cwd().iterdir()])
+
+
+def deleting(pattern: str) -> None:
+    for name in glob.glob(pattern):
+        print("deleting " + name)
+        os.remove(name)
+
+
+def unlinking(directory: Path) -> None:
+    for p in directory.iterdir():
+        print("unlinking", p.name.lower())
+        p.unlink()
+
+
+def removing_named(pattern: str) -> None:
+    for name in glob.glob(pattern):
+        print("removing", str(name))
+        os.remove(name)
+
+
+def load_first(directory: Path) -> str:
+    for p in directory.iterdir():
+        print("loading", p.name)
+        return p.read_text()
+    return ""
+
+
+def backing_up(directory: Path, root: Path) -> None:
+    for p in directory.iterdir():
+        print("backing up", p.name)
+        data = p.read_bytes()
+        (root / p.name).write_bytes(data)
+
+
+def files_only(directory: Path) -> None:
+    for p in directory.iterdir():
+        if not p.is_file():
+            continue
+        print(p.name)
+
+
+def deeply_filtered(directory: Path) -> None:
+    for p in directory.iterdir():
+        if (not (p.is_file() and p.suffix == ".py") or p.is_dir()) and p.name != "x":
+            print(p.name)
+
+
+def moving(directory: Path, target: Path) -> None:
+    for p in directory.iterdir():
+        print("moving", p.name)
+        p.replace(target / p.name)
+
+
+def copying(directory: Path, target: Path) -> None:
+    for p in directory.glob("*.json"):
+        print("copying", p.name)
+        p.copy(target / p.name)
+
+
+def renaming_text(pattern: str) -> None:
+    for name in glob.glob(pattern):
+        print("renaming", name)
+        name.replace("-", "_")
+"#;
+
+#[test]
+fn directory_listings_reaching_an_output_are_reported() {
+    let p = Project::new("eff112_listing");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/listing.py", LISTING);
+    for version in ["py311", "py312"] {
+        let diags = diagnostics(
+            &p,
+            &["--extend-select", "EFF112", "--target-version", version],
+        );
+        assert_eq!(
+            found(&diags),
+            vec![
+                d(
+                    "pkg/listing.py",
+                    11,
+                    "merge",
+                    "schema_files:7->pathlib.Path.write_text"
+                ),
+                d(
+                    "pkg/listing.py",
+                    23,
+                    "show_names",
+                    "names:19->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    27,
+                    "listed_here",
+                    "listed_here:27->pathlib.Path.write_text"
+                ),
+                d(
+                    "pkg/listing.py",
+                    31,
+                    "globbed",
+                    "globbed:31->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    40,
+                    "show_lazily",
+                    "lazily:36->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    48,
+                    "show_scanned",
+                    "scanned:44->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    60,
+                    "show_walked",
+                    "walked:53->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    64,
+                    "path_walked",
+                    "path_walked:64->pathlib.Path.write_text"
+                ),
+                d(
+                    "pkg/listing.py",
+                    68,
+                    "globbed_path",
+                    "globbed_path:68->pathlib.Path.write_text"
+                ),
+                d(
+                    "pkg/listing.py",
+                    101,
+                    "filtered_listing",
+                    "filtered_listing:101->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    149,
+                    "imported_names",
+                    "imported_names:149->builtins.print"
+                ),
+                d("pkg/listing.py", 159, "here", "here:159->builtins.print"),
+                d(
+                    "pkg/listing.py",
+                    195,
+                    "files_only",
+                    "files_only:195->builtins.print"
+                ),
+                d(
+                    "pkg/listing.py",
+                    220,
+                    "renaming_text",
+                    "renaming_text:220->builtins.print"
+                ),
+            ],
+            "{version}"
+        );
+    }
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    let merged = diags
+        .iter()
+        .find(|d| d["path"] == "pkg/listing.py" && d["line"] == 11)
+        .expect("the merge of a listing is reported");
+    assert_eq!(
+        merged["message"],
+        "the order of a directory listing, taken by listing a directory at line 7 in `schema_files`, reaches `pathlib.Path.write_text` (line 11): it differs between file systems and machines, as a directory lists its entries in the order the file system keeps them"
+    );
+    assert!(
+        merged["related"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["message"] == "`schema_files` takes the order of a directory listing here")
+    );
+}
+
 const NARROW: &str = r#"import json
 
 
@@ -1821,6 +2170,78 @@ fn heki_rule_explains_it() {
     assert!(stdout.contains("set-order-output"));
     assert!(stdout.contains("Writes in order"));
     assert!(stdout.contains("experimental"));
+}
+
+/// The paths a listing names below `/proc` only through a call keeping its first argument and
+/// with no absolute part joined to it; a filter's result assigned to a local is still only
+/// tested.
+const LISTED_PATHS: &str = r#"import os
+from pathlib import Path
+
+
+def parent_of_proc() -> None:
+    print(os.listdir(os.path.dirname("/proc")))
+
+
+def cwd_of(pid: str) -> None:
+    print(os.listdir(os.readlink(os.path.join("/proc", pid, "cwd"))))
+
+
+def joined_absolute() -> None:
+    print(os.listdir(os.path.join("/proc", "/etc")))
+
+
+def divided_absolute() -> None:
+    print([p.name for p in (Path("/proc") / "/etc").iterdir()])
+
+
+def fds(pid: str) -> None:
+    print(os.listdir(os.path.join("/proc", pid, "fd")))
+
+
+def filtered(directory: Path) -> None:
+    for p in directory.iterdir():
+        keep = p.is_file()
+        if keep:
+            print(p.name)
+"#;
+
+#[test]
+fn listings_named_through_other_calls_and_filters_in_locals_are_reported() {
+    let p = Project::new("eff112_listed_paths");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/paths.py", LISTED_PATHS);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/paths.py",
+                6,
+                "parent_of_proc",
+                "parent_of_proc:6->builtins.print"
+            ),
+            d("pkg/paths.py", 10, "cwd_of", "cwd_of:10->builtins.print"),
+            d(
+                "pkg/paths.py",
+                14,
+                "joined_absolute",
+                "joined_absolute:14->builtins.print"
+            ),
+            d(
+                "pkg/paths.py",
+                18,
+                "divided_absolute",
+                "divided_absolute:18->builtins.print"
+            ),
+            d(
+                "pkg/paths.py",
+                26,
+                "filtered",
+                "filtered:26->builtins.print"
+            ),
+        ]
+    );
 }
 
 /// A pick handed to a project writer is written as the whole value is, as where it is taken

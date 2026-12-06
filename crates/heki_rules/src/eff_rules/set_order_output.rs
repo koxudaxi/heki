@@ -141,11 +141,16 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             // (`raise ValueError(f"expected one of {choices}")`): it shows only when the error
             // happens, and every such message would be reported.
             let taken_here = matches!(flow.source, OrderSource::Take(_));
+            // A progress line, one per element the loop works on, is left out for an order
+            // taken in the same function and for a directory listing: it logs the work, it is
+            // not a listing of the collection.
+            let progress_quiet = taken_here || origin.take.how == TakeKind::Listed;
             let chain = (flow.ends.iter())
                 .filter(|end| {
                     !taken_here
                         || !matches!(end, OrderEnd::Output { symbol, .. } if is_builtin_exception(symbol))
                 })
+                .filter(|end| !progress_quiet || !matches!(end, OrderEnd::Progress { .. }))
                 .filter_map(|end| resolver.output_chain(key, path, end))
                 .min_by_key(Vec::len);
             if let Some(chain) = chain {
@@ -241,9 +246,11 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
                 origin.function.qualname, origin_line, output.callee
             ),
             format!(
-                "the order of a set of strings, taken by {} at line {origin_line} in `{}`{kept} reaches {written} (line {output_line}){through}: it changes between runs, as string hashes are randomized per process",
+                "the order of {}, taken by {} at line {origin_line} in `{}`{kept} reaches {written} (line {output_line}){through}: {}",
+                origin.take.how.subject(),
                 origin.take.how.describe(),
                 origin.function.qualname,
+                origin.take.how.varies(),
             ),
             Some(
                 "sort the elements before they reach the output (`sorted(...)`), or have the writer sort them (`sort_keys=True`)".to_owned(),
@@ -257,8 +264,12 @@ fn report(cx: &CheckContext<'_>, found: &Found<'_>, out: &mut Vec<Diagnostic>) {
         &origin_path,
         origin.take.span,
         format!(
-            "`{}` takes the order of a set here",
-            origin.function.qualname
+            "`{}` takes the order of {} here",
+            origin.function.qualname,
+            match origin.take.how {
+                TakeKind::Listed => "a directory listing",
+                _ => "a set",
+            }
         ),
     )];
     related.extend(origin.via.iter().map(|hop| {
