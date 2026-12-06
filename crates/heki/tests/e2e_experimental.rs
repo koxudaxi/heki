@@ -400,11 +400,7 @@ fn the_precision_tables_and_rule_measurements_come_from_the_data() {
     let unmarked = original.replace("<!-- End of the generated measurements. -->", "");
     docs.0.write("docs/precision.md", &unmarked);
     let out = Command::new(python())
-        .args([
-            "scripts/build_docs.py",
-            "--check",
-            "--heki",
-        ])
+        .args(["scripts/build_docs.py", "--check", "--heki"])
         .arg(common::heki_exe())
         .current_dir(&docs.0.dir)
         .output()

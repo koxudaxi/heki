@@ -102,7 +102,7 @@ $ cargo nextest run --archive-file heki-tests.tar.zst --workspace-remap /path/to
 - The tests take every workspace path when they run: the package directory from
   `CARGO_MANIFEST_DIR` and the `heki` binary from `NEXTEST_BIN_EXE_heki`, which nextest sets to
   the remapped places. Under plain `cargo test` they fall back to the paths Cargo compiled in. The
-  helpers are `repo_root`, `manifest_dir` and `heki_exe` in `crates/heki/tests/common/`; unit
+  helpers are `repo_root`, `paths::manifest_dir` and `heki_exe` in `crates/heki/tests/common/`; unit
   tests of other crates include `common/paths.rs` with `#[path]`. `architecture_walks.rs` fails
   on a test that compiles a path in with `env!` or `file!`.
 - The archive holds no doc tests (nextest does not run them).

@@ -8,7 +8,7 @@ pub mod panels;
 pub mod paths;
 pub mod schema;
 
-pub use paths::{manifest_dir, repo_root};
+pub use paths::repo_root;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};

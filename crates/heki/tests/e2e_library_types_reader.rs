@@ -6,7 +6,6 @@
 mod common;
 
 use common::Project;
-use std::path::Path;
 
 const VERSIONS: &str = "builtins: 3.0-\ntyping: 3.0-\nm: 3.0-\n";
 const BUILTINS: &str = "\

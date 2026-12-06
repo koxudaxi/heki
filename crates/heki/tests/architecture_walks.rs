@@ -30,7 +30,7 @@ mod paths;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use syn::visit::{self, Visit};
 use syn::{Expr, ImplItem, Item, Member, Pat, TraitItem, Type};
 
@@ -1050,7 +1050,10 @@ fn tests_read_no_compiled_in_path() {
                 if line.trim_start().starts_with("//") {
                     continue;
                 }
-                for needle in needles.iter().filter(|needle| line.contains(needle.as_str())) {
+                for needle in needles
+                    .iter()
+                    .filter(|needle| line.contains(needle.as_str()))
+                {
                     found.push((rel.clone(), n + 1, needle.clone()));
                 }
             }
@@ -1076,7 +1079,7 @@ fn tests_read_no_compiled_in_path() {
     assert!(
         elsewhere.is_empty(),
         "a test reads a path compiled in; take it when the test runs through \
-         `common::repo_root`, `common::manifest_dir` or `common::heki_exe` (unit tests of \
+         `common::repo_root`, `common::paths::manifest_dir` or `common::heki_exe` (unit tests of \
          another crate include `common/paths.rs` with `#[path]`):\n{}",
         elsewhere.join("\n")
     );
