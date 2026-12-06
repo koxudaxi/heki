@@ -3438,7 +3438,7 @@ enum GlobalsWrites {
 /// another object's method) may bind any name, also one declared `Final`, which the runtime does
 /// not enforce, unless the change binds only a missing name ([`binds_only_missing`]). Reading
 /// the dict (`globals().get(name)`, `globals()[name]`, `name in globals()`, iterating it, also
-/// as the outermost iterable of a comprehension) binds nothing. The builtin `globals` itself handed on (`g = globals`) may be called anywhere, and a
+/// as the outermost iterable of a comprehension or unpacked into a display) binds nothing. The builtin `globals` itself handed on (`g = globals`) may be called anywhere, and a
 /// call of whatever the code binds to that name may return the dict. `missing_name`: the
 /// parameter of the module's `__getattr__` when `f` is that hook ([`missing_name_param`]).
 fn globals_writes(
@@ -3486,6 +3486,10 @@ fn globals_writes(
         }
         // `obj[d]` hands the dict to `obj.__getitem__`.
         InstKind::SubscriptLoad { obj, .. } => is_dict(*obj),
+        // `[*d, *other]` iterates the dict: the display holds its keys, not the dict.
+        InstKind::AllocBuiltin { dst, elems, .. } => {
+            (elems.iter().enumerate()).all(|(i, e)| !is_dict(*e) || ix.shape.is_starred(*dst, i))
+        }
         // `d in obj` runs `obj.__contains__(d)`, and a rich comparison runs the other operand's
         // method (reflected, when the dict's own returns `NotImplemented`) unless that is the
         // dict too.

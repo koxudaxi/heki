@@ -651,6 +651,7 @@ impl Decided {
 }
 
 /// What may bind a module's globals behind the stores the IR shows.
+#[derive(Clone)]
 struct Unfixed<'p> {
     /// `globals()` or `exec` may bind any global at any time
     /// ([`heki_ir::ModuleConstants::dynamic`]).
@@ -981,6 +982,17 @@ pub(super) fn record(
         );
         // A module body storing nothing binds no table.
         let body = fns.iter().find(|s| s.f.is_module_body);
+        // A hook caching what it serves binds only names missing from the module, never a name
+        // its body binds: the tables hold for what the hook serves (`ModuleDecls::lazy_listing`).
+        let constants = &input.ir.constants;
+        let hook_cache_tables = (body.filter(|_| constants.dynamic && constants.getattr_rebinds))
+            .map_or_else(BTreeMap::new, |body| {
+                let fixed = Unfixed {
+                    dynamic: false,
+                    ..unfixed.clone()
+                };
+                tables(decls, body, &body_types, &fixed, &changed)
+            });
         let tables = body.map_or_else(BTreeMap::new, |body| {
             tables(decls, body, &body_types, &unfixed, &changed)
         });
@@ -992,7 +1004,8 @@ pub(super) fn record(
                 (d.without_items() != d).then(|| (name.clone(), d))
             })
             .collect();
-        (decided, fallbacks, foreign.into_decl(), (tables, declaring))
+        let tables = (tables, declaring, hook_cache_tables);
+        (decided, fallbacks, foreign.into_decl(), tables)
     };
     // A global the configuration declares is what the catalog says of it, not the partial object
     // its module binds (`get = functools.partial(urlopen, timeout=5)` declared blocking).
@@ -1003,7 +1016,7 @@ pub(super) fn record(
                 .is_none()
     });
     decided.write(decls);
-    (decls.tables, decls.declared_items) = tables;
+    (decls.tables, decls.declared_items, decls.hook_cache_tables) = tables;
     decls.store_fallbacks = fallbacks.map(Box::new);
     decls.stores_elsewhere = foreign.map(Box::new);
 }
