@@ -525,6 +525,17 @@ class Passed(Keeper):
     def __setstate__(self, state: dict) -> None:
         state = dict(state)
         super().__setstate__(state)
+
+
+class Unlisted:
+    with_import: bool = False
+    __attrs__ = (\"with_import\",)
+
+    def __getstate__(self) -> dict:
+        return {a: getattr(self, a, None) for a in self.__attrs__}
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
 ";
 
 /// A `__getstate__` that renames or adds keys gives a restoring class the names it lists, and a
@@ -548,6 +559,7 @@ fn restores_of_renamed_keys_and_built_states_give_their_names() {
         (&["Restorer", "Handed"][..], true),
         (&["Dropped"][..], false),
         (&["Keeper", "Passed"][..], false),
+        (&["Unlisted"][..], true),
     ] {
         let checked = if names[0] == "Restorer" {
             &names[..1]

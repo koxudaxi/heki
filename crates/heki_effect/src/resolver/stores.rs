@@ -4533,9 +4533,8 @@ fn dict_keys(
         held.push(v);
         Visit::<()>::Expand
     });
-    if complete.is_open() {
-        return None;
-    }
+    // The reach visits each copy once, which the function's budget covers.
+    (!complete.is_open()).then_some(())?;
     let returned = |b: BlockId| matches!(f.blocks[b.0 as usize].terminator, Terminator::Return(_));
     for v in held {
         for u in shape.readers(v) {
@@ -4624,22 +4623,18 @@ fn namespace_entry(
     };
     let item = part(value, 1)?;
     (part(key, 0)? == item).then_some(())?;
-    let Some(InstKind::IterNext { iter, .. }) = shape.inst(item).map(|i| &i.kind) else {
-        return None;
-    };
-    let Some(InstKind::MakeIter { iterable, .. }) =
-        shape.inst(shape.copy_root(*iter)).map(|i| &i.kind)
-    else {
-        return None;
-    };
-    match shape.inst(shape.copy_root(*iterable)).map(|i| &i.kind) {
-        Some(InstKind::MethodCall {
+    if let InstKind::IterNext { iter, .. } = &shape.inst(item)?.kind
+        && let InstKind::MakeIter { iterable, .. } = &shape.inst(shape.copy_root(*iter))?.kind
+        && let InstKind::MethodCall {
             recv, method, args, ..
-        }) if method == "items" && args.is_empty() && namespace(shape.copy_root(*recv)) => {
-            Some(item)
-        }
-        _ => None,
+        } = &shape.inst(shape.copy_root(*iterable))?.kind
+        && method == "items"
+        && args.is_empty()
+        && namespace(shape.copy_root(*recv))
+    {
+        return Some(item);
     }
+    None
 }
 
 /// The keys a filter leaves out of the store in block `store` of an entry of `item`: each

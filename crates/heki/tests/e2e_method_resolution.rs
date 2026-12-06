@@ -5540,6 +5540,128 @@ class FilteredBeside:
 /// what an instance held, also when it leaves keys out (`dict(self.__dict__)` then `del` or
 /// `pop`, a comprehension or a loop filtering the namespace's items) or lists keys; one storing
 /// anything else, or popping a key heki cannot read, does not.
+/// More `__getstate__` forms: a branch on the state, two filtered loops, values and items heki
+/// does not read as the namespace's, a filter against an attribute; and `__setstate__` defaults
+/// on copies of the state and a store under one of two names.
+const RESTORED_KEYS_MORE: &str = r#"import httpx
+
+
+def make() -> object:
+    return object()
+
+
+class BranchedOnState:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        if state:
+            del state["lock"]
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class TwoLoops:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = {}
+        for k, v in self.__dict__.items():
+            if k != "lock":
+                state[k] = v
+        for k, v in self.__dict__.items():
+            if k not in ("lock", "cv"):
+                state[k] = v
+        return state
+
+    def __setstate__(self, state) -> None:
+        state = dict(state)
+        state.setdefault("lock", None)
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+
+
+class CalledValues:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        state = {}
+        for k in self.__dict__:
+            state[k] = make()
+        return state
+
+    def __setstate__(self, state) -> None:
+        kept = state.copy()
+        kept.setdefault("lock", None)
+        self.__dict__.update(kept)
+        for name in ("a", "b"):
+            setattr(self, name, 1)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class PairItem:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        pair = (make(), make())
+        state = {}
+        state[pair[0]] = pair[1]
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class OtherItems:
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+        self.extra = {"a": make()}
+
+    def __getstate__(self):
+        state = {}
+        for k, v in self.extra.items():
+            state[k] = v
+        return state
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")
+
+
+class FilteredByAttr:
+    skip = "lock"
+
+    def __init__(self) -> None:
+        self.client = httpx.Client()
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k != self.skip}
+
+    def __setstate__(self, state) -> None:
+        self.__dict__.update(state)
+
+    async def handle(self) -> None:
+        self.client.get("https://example.com")  # EFF101
+"#;
+
 #[test]
 fn getstate_keys_keep_restores_of_what_an_instance_held() {
     // More than ten sites of one call make one report, so the classes go in two projects.
@@ -5553,6 +5675,10 @@ fn getstate_keys_keep_restores_of_what_an_instance_held() {
     check_marks(
         "restored_keys_joined",
         &[("pkg/restored_keys.py", joined.as_str())],
+        &["EFF101"],
+    );    check_marks(
+        "restored_keys_more",
+        &[("pkg/restored_keys.py", RESTORED_KEYS_MORE)],
         &["EFF101"],
     );
 }
