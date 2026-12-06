@@ -7864,6 +7864,29 @@ fn one_large_key_reused_by_thousands_of_sorts_is_decided_once() {
     assert_eq!((small_found, found), (0, 0));
 }
 
+/// One sort key of a thousand conditional branches, each a tuple holding the element, the key of
+/// a sort written: the walk through the branch values visits each once, and the key tells every
+/// pair apart. The same key with a last branch that does not hold the element may tie, and the
+/// sort is reported.
+#[test]
+fn a_key_of_a_thousand_conditional_branches_is_walked_once_each() {
+    let source = |last: &'static str| {
+        move |n: usize| {
+            let mut lines = vec![SET_ORDER_HEAD.to_owned()];
+            lines.push("def keyed(table: dict[str, int], path: Path) -> None:".to_owned());
+            let branches: Vec<String> = (0..n)
+                .map(|i| format!("(n, {i}) if len(n) == {i} else"))
+                .collect();
+            lines.push(format!("    key = lambda n: {} {last}", branches.join(" ")));
+            lines.push("    path.write_text(json.dumps(sorted(names(table), key=key)))".to_owned());
+            lines.join("\n") + "\n"
+        }
+    };
+    let total = set_order_outputs("bounds_order_conditional_key", 1_000, source("(n, -1)"));
+    let ties = set_order_outputs("bounds_order_conditional_key_tie", 1_000, source("len(n)"));
+    assert_eq!((total, ties), (0, 1));
+}
+
 /// A chain of four thousand functions each returning what the one below returns, the last a
 /// list in a set's order, written at the top: each function's origin comes from its callee's
 /// summary once.
