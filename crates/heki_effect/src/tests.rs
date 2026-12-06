@@ -3405,7 +3405,6 @@ fn exception_classes_are_placed_through_the_project_and_the_class_rows() {
             "builtins.Exception",
             "builtins.BaseException",
             "json.decoder.JSONDecodeError",
-            "builtins.object",
         ])
     );
     assert_eq!(

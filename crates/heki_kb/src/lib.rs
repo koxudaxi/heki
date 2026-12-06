@@ -5145,6 +5145,10 @@ mod tests {
                 entry(&[]),
             ),
             (s(&["json.dumps"]), returning("builtins.str", entry(&[]))),
+            (
+                s(&["tomllib.load", "tomllib.loads", "json.load", "json.loads"]),
+                entry(&[]),
+            ),
         ]
     }
 
@@ -7829,6 +7833,77 @@ mod tests {
         (Some(0), &["contextvars.ContextVar.get"]),
     ];
 
+    /// The documented exceptions of a catalogued call: `(class, on, before)` of each [`RaisesRow`].
+    type RaisesRows = &'static [(&'static str, RaisesOn, Option<&'static str>)];
+
+    /// The calls with a `raises` column, as the documentation of each says.
+    const RAISES: &[(&str, RaisesRows)] = &[
+        (
+            "time.sleep",
+            &[
+                ("builtins.ValueError", RaisesOn::Input, None),
+                ("builtins.OverflowError", RaisesOn::Input, None),
+            ],
+        ),
+        (
+            "builtins.open",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.IsADirectoryError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "pathlib.Path.open",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.IsADirectoryError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "pathlib.Path.read_bytes",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.IsADirectoryError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+            ],
+        ),
+        (
+            "pathlib.Path.read_text",
+            &[
+                ("builtins.FileNotFoundError", RaisesOn::Environment, None),
+                ("builtins.IsADirectoryError", RaisesOn::Environment, None),
+                ("builtins.PermissionError", RaisesOn::Environment, None),
+                ("builtins.UnicodeDecodeError", RaisesOn::Input, None),
+            ],
+        ),
+        (
+            "pathlib.Path.resolve",
+            &[("builtins.RuntimeError", RaisesOn::Environment, Some("3.13"))],
+        ),
+        (
+            "pathlib.Path.expanduser",
+            &[("builtins.RuntimeError", RaisesOn::Input, None)],
+        ),
+        (
+            "tomllib.load",
+            &[("tomllib.TOMLDecodeError", RaisesOn::Input, None)],
+        ),
+        (
+            "tomllib.loads",
+            &[("tomllib.TOMLDecodeError", RaisesOn::Input, None)],
+        ),
+        (
+            "json.load",
+            &[("json.JSONDecodeError", RaisesOn::Input, None)],
+        ),
+        (
+            "json.loads",
+            &[("json.JSONDecodeError", RaisesOn::Input, None)],
+        ),
+    ];
+
     /// `(op, the argument naming the path or none for the receiver, symbols)` of [`PathAccess`].
     type PathAccessRow = (PathOp, Option<(u8, &'static str)>, &'static [&'static str]);
 
@@ -8115,6 +8190,18 @@ mod tests {
                             sorted_by_default: *sorted_by_default,
                         },
                     );
+                let raises = RAISES
+                    .iter()
+                    .find(|(row, _)| *row == symbol.as_str())
+                    .map_or_else(Vec::new, |(_, rows)| {
+                        rows.iter()
+                            .map(|(class, on, before)| RaisesRow {
+                                class: (*class).to_owned(),
+                                on: *on,
+                                before: before.map(str::to_owned),
+                            })
+                            .collect()
+                    });
                 let path_access = PATH_ACCESSES
                     .iter()
                     .find(|(.., symbols)| symbols.contains(&symbol.as_str()))
@@ -8144,6 +8231,7 @@ mod tests {
                     result_of,
                     returns_held,
                     path_access,
+                    raises,
                     ..expected.clone()
                 };
                 assert_eq!(kb.lookup(&symbol), Some(&expected), "{symbol}");
