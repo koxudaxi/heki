@@ -16,6 +16,8 @@ opaque_packages = [
 
 [[entries]]
 symbol = "time.sleep"
+# Raises: https://docs.python.org/3/library/time.html#time.sleep (ValueError for a negative length, OverflowError for one too large).
+raises = [{ class = "builtins.ValueError", on = "input" }, { class = "builtins.OverflowError", on = "input" }]
 effects = ["sleep"]
 # A sleep of no length returns at once.
 cases = [
@@ -87,6 +89,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.open"
+# Raises: https://docs.python.org/3/library/functions.html#open (an OSError when the file cannot be opened, its subclass by errno: https://docs.python.org/3/library/exceptions.html#os-exceptions).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.IsADirectoryError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }]
 path_access = { op = "read", path = { arg = 0, param = "file" } }
 effects = ["blocking_fs"]
 exit_suppresses = false
@@ -104,6 +108,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.read_text"
+# Raises: as `open` (https://docs.python.org/3/library/pathlib.html#pathlib.Path.read_text), and UnicodeDecodeError for bytes the encoding does not decode.
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.IsADirectoryError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }, { class = "builtins.UnicodeDecodeError", on = "input" }]
 path_access = { op = "read" }
 effects = ["blocking_fs"]
 items = "text"
@@ -112,6 +118,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.read_bytes"
+# Raises: https://docs.python.org/3/library/functions.html#open (an OSError when the file cannot be opened, its subclass by errno: https://docs.python.org/3/library/exceptions.html#os-exceptions).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.IsADirectoryError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }]
 path_access = { op = "read" }
 effects = ["blocking_fs"]
 return_type = "builtins.bytes"
@@ -131,6 +139,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.open"
+# Raises: https://docs.python.org/3/library/functions.html#open (an OSError when the file cannot be opened, its subclass by errno: https://docs.python.org/3/library/exceptions.html#os-exceptions).
+raises = [{ class = "builtins.FileNotFoundError", on = "environment" }, { class = "builtins.IsADirectoryError", on = "environment" }, { class = "builtins.PermissionError", on = "environment" }]
 path_access = { op = "read" }
 effects = ["blocking_fs"]
 items = "lines"
@@ -942,6 +952,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.resolve"
+# Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.resolve (RuntimeError on a symlink loop before 3.13).
+raises = [{ class = "builtins.RuntimeError", on = "environment", before = "3.13" }]
 return_type = "Self"
 effects = ["blocking_fs"]
 opaque_to_layer3 = true
@@ -3537,6 +3549,8 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.expanduser"
+# Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.expanduser (RuntimeError when the home directory cannot be resolved).
+raises = [{ class = "builtins.RuntimeError", on = "input" }]
 return_type = "Self"
 environment = "call"
 opaque_to_layer3 = true
@@ -5060,23 +5074,31 @@ options = ["spec", "spec_set", "create", "autospec", "new_callable"]
 # The loaders build a JSON value: `None`, `bool`, `int`, `float`, `str`, lists and `str`-keyed
 # dicts of them. `true` and `1` stay apart in the data, as a `bool` and an `int`; Python merges
 # them under hashing and equality (`True == 1`). TOML adds dates and times and has no null.
+#
+# Parsers: the exceptions they raise on what they read.
+# Raises: https://docs.python.org/3/library/tomllib.html (TOMLDecodeError for an invalid document),
+# https://docs.python.org/3/library/json.html#json.loads (JSONDecodeError for an invalid document).
 
 [[entries]]
 symbol = "json.load"
 data_value = "json"
 opaque_to_layer3 = true
+raises = [{ class = "json.JSONDecodeError", on = "input" }]
 
 [[entries]]
 symbol = "json.loads"
 data_value = "json"
 opaque_to_layer3 = true
+raises = [{ class = "json.JSONDecodeError", on = "input" }]
 
 [[entries]]
 symbol = "tomllib.load"
 data_value = "json"
 opaque_to_layer3 = true
+raises = [{ class = "tomllib.TOMLDecodeError", on = "input" }]
 
 [[entries]]
 symbol = "tomllib.loads"
 data_value = "json"
 opaque_to_layer3 = true
+raises = [{ class = "tomllib.TOMLDecodeError", on = "input" }]

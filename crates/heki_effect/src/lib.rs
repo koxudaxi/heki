@@ -22,6 +22,7 @@ pub use blind_spots::{Blind, BlindCall, BlindSpotReach, UnresolvedReason};
 pub mod cache_flow;
 mod callgraph;
 pub mod cancellation;
+pub mod exc_classes;
 pub use callgraph::{HopGap, MustExplainer, MustGap, SiteMust, call_cycle_parts, param_change_at};
 pub mod capacity;
 pub mod code_kind;
