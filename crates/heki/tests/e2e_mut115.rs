@@ -2232,3 +2232,83 @@ def copied(meta: dict[str, list[str]]) -> None:
         "{diags:#?}"
     );
 }
+
+/// A copy `__init__` may replace later (`self.rows = [[]]`, also under an `if`) may be gone when
+/// it returns, while one an `else` clause stores beside another value stays. The attributes and keys `__init__` gave the
+/// copy values of its own (`replace(box, tags=[])`, `meta | {"k": []}`) stay its own in the
+/// other methods.
+#[test]
+fn mut115_init_copies_keep_their_replacements_and_own_values() {
+    let p = Project::new("mut115_init_copy_replaced_and_given");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/held.py",
+        r#"import dataclasses
+from dataclasses import dataclass
+
+
+@dataclass
+class Box:
+    tags: list[str]
+    names: list[str]
+
+
+class Replaced:
+    def __init__(self, rows: list[list[str]]) -> None:
+        self.rows = list(rows)
+        self.rows = [[]]
+
+    def add(self) -> None:
+        self.rows[0].append("x")
+
+
+class Later:
+    def __init__(self, rows: list[list[str]], fresh: bool) -> None:
+        self.rows = list(rows)
+        if fresh:
+            self.rows = [[]]
+
+    def add(self) -> None:
+        self.rows[0].append("x")
+
+
+class Branches:
+    def __init__(self, rows: list[list[str]], fresh: bool) -> None:
+        if fresh:
+            self.rows = [[]]
+        else:
+            self.rows = list(rows)
+
+    def add(self) -> None:
+        self.rows[0].append("x")
+
+
+class Held:
+    def __init__(self, box: Box, meta: dict[str, list[str]]) -> None:
+        self.box = dataclasses.replace(box, tags=[])
+        self.meta = meta | {"k": []}
+
+    def add(self) -> None:
+        self.box.tags.append("x")
+        self.meta["k"].append("x")
+        self.box.names.append("x")
+        self.meta["j"].append("x")
+
+
+class Beside:
+    def __init__(self, rows: list[list[str]], other: Box) -> None:
+        self.rows = list(rows)
+        other.tags = []
+
+    def add(self) -> None:
+        self.rows[0].append("x")
+"#,
+    );
+    let diags = diagnostics(&p);
+    // A store into another object in `__init__` neither replaces nor adds a copy: `Beside` reads as
+    // `Replaced` without the second store would (line 59).
+    assert_eq!(
+        claims(&diags, "pkg/held.py"),
+        [(38, false), (49, false), (50, false), (59, false)],
+        "{diags:#?}"
+    );
+}
