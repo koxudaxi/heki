@@ -413,9 +413,261 @@ pub fn parse_expression(source: &str) -> Option<ruff_python_ast::Expr> {
         .map(ruff_python_parser::Parsed::into_expr)
 }
 
+/// A call in a statement that passes a string literal as one keyword argument
+/// ([`keyword_strings`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeywordString {
+    /// The callee as a dotted name (`Field`, `pydantic.Field`).
+    pub callee: String,
+    /// The value of the literal, its parts joined (`r"a" "b"` is `ab`).
+    pub value: String,
+    /// Where the literal is, from the start of the statement text.
+    pub at: Span,
+}
+
+/// Every call in the statement `text` whose callee is a dotted name and whose `keyword`
+/// argument is a string literal (`tag: str = Field(pattern=r"^a")`, also inside an annotation:
+/// `Annotated[str, StringConstraints(pattern="b")]`). An f-string or bytes is no string literal.
+/// Text that is no statement gives none.
+pub fn keyword_strings(text: &str, keyword: &str) -> Vec<KeywordString> {
+    use ruff_python_ast::visitor::{Visitor, walk_expr};
+    struct Finder<'k> {
+        keyword: &'k str,
+        found: Vec<KeywordString>,
+    }
+    impl<'a> Visitor<'a> for Finder<'_> {
+        fn visit_expr(&mut self, expr: &'a ruff_python_ast::Expr) {
+            if let ruff_python_ast::Expr::Call(call) = expr
+                && let Some(callee) = dotted_name(&call.func)
+            {
+                let literal = (call.arguments.keywords.iter())
+                    .filter(|k| k.arg.as_ref().is_some_and(|a| a.as_str() == self.keyword))
+                    .find_map(|k| k.value.as_string_literal_expr());
+                if let Some(literal) = literal {
+                    self.found.push(KeywordString {
+                        callee,
+                        value: literal.value.to_str().to_owned(),
+                        at: Span::from(literal.range),
+                    });
+                }
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let Ok(parsed) = parse_module(text) else {
+        return Vec::new();
+    };
+    let mut finder = Finder {
+        keyword,
+        found: Vec::new(),
+    };
+    finder.visit_body(parsed.suite());
+    finder.found
+}
+
+/// The dotted name an expression spells (`a`, `a.b.c`), or `None` for any other expression.
+fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
+    match expr {
+        ruff_python_ast::Expr::Name(n) => Some(n.id.to_string()),
+        ruff_python_ast::Expr::Attribute(a) => {
+            Some(format!("{}.{}", dotted_name(&a.value)?, a.attr.as_str()))
+        }
+        _ => None,
+    }
+}
+
+/// What the body of a class statement binds a configuration name to, read for one key
+/// ([`class_setting`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClassSetting {
+    /// The body binds the name once, at its top level, to a dict display or to a call of
+    /// `callee` passing keywords only, whose keys are all known and leave `key` out.
+    Unset { callee: Option<String> },
+    /// As [`Self::Unset`], with `key` given this string literal.
+    Literal {
+        callee: Option<String>,
+        value: String,
+    },
+    /// Anything else: the name bound more than once or under a statement that may not run, to
+    /// another expression, with a key heki cannot read (`**options`, a positional argument),
+    /// or `key` given a value that is no string literal.
+    Open,
+}
+
+/// What the class statement `text` (its body indented as written) binds `name` to in its body,
+/// for `key` (`model_config = ConfigDict(regex_engine="python-re")`). `None` when the body
+/// does not bind `name` at its top level by assignment and binds it nowhere else either.
+pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> {
+    use ruff_python_ast::{Expr, Stmt};
+    let parsed = parse_module(text).ok()?;
+    let [Stmt::ClassDef(class)] = parsed.suite() else {
+        return Some(ClassSetting::Open);
+    };
+    let binds = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == name);
+    let mut values = Vec::new();
+    let mut elsewhere = false;
+    for stmt in &class.body {
+        match stmt {
+            Stmt::Assign(a) if a.targets.iter().any(binds) => {
+                if a.targets.len() == 1 {
+                    values.push(&*a.value);
+                } else {
+                    elsewhere = true;
+                }
+            }
+            Stmt::AnnAssign(a) if binds(&a.target) => values.extend(a.value.as_deref()),
+            Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::Expr(_) | Stmt::Pass(_) => {}
+            Stmt::FunctionDef(f) => elsewhere |= f.name.as_str() == name,
+            Stmt::ClassDef(c) => elsewhere |= c.name.as_str() == name,
+            // A compound statement or another kind of binding may bind the name: read it only
+            // when its text never names it.
+            other => {
+                let range = ruff_text_size::Ranged::range(other);
+                elsewhere |= text[range].contains(name);
+            }
+        }
+    }
+    if elsewhere || values.len() > 1 {
+        return Some(ClassSetting::Open);
+    }
+    let value = values.first()?;
+    let (callee, entries): (Option<String>, Vec<(Option<&Expr>, &Expr)>) = match value {
+        Expr::Call(call) if call.arguments.args.is_empty() => (
+            match dotted_name(&call.func) {
+                Some(callee) => Some(callee),
+                None => return Some(ClassSetting::Open),
+            },
+            (call.arguments.keywords.iter())
+                .map(|k| (None::<&Expr>, &k.value))
+                .collect(),
+        ),
+        Expr::Dict(dict) => (
+            None,
+            dict.items
+                .iter()
+                .map(|i| (i.key.as_ref(), &i.value))
+                .collect(),
+        ),
+        _ => return Some(ClassSetting::Open),
+    };
+    let keys: Vec<Option<&str>> = match value {
+        Expr::Call(call) => (call.arguments.keywords.iter())
+            .map(|k| k.arg.as_ref().map(|a| a.as_str()))
+            .collect(),
+        _ => (entries.iter())
+            .map(|(k, _)| {
+                k.and_then(|k| k.as_string_literal_expr())
+                    .map(|s| s.value.to_str())
+            })
+            .collect(),
+    };
+    if keys.iter().any(Option::is_none) {
+        return Some(ClassSetting::Open);
+    }
+    let given = keys.iter().position(|k| *k == Some(key));
+    Some(match given {
+        None => ClassSetting::Unset { callee },
+        Some(i) => match entries[i].1.as_string_literal_expr() {
+            Some(s) => ClassSetting::Literal {
+                callee,
+                value: s.value.to_str().to_owned(),
+            },
+            None => ClassSetting::Open,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyword_strings_in_values_and_annotations() {
+        let found = keyword_strings(
+            "name: Annotated[str, StringConstraints(pattern=r\"^(\\w)\\1$\")] = pydantic.Field(pattern=\"a\" \"b\", x=f\"{y}\")",
+            "pattern",
+        );
+        let got: Vec<(&str, &str)> = (found.iter())
+            .map(|k| (k.callee.as_str(), k.value.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("pydantic.Field", "ab"),
+                ("StringConstraints", "^(\\w)\\1$")
+            ]
+        );
+        assert!(keyword_strings("f()(pattern='a')\nfor", "pattern").is_empty());
+        assert!(keyword_strings("f()(pattern='a')", "pattern").is_empty());
+        assert!(keyword_strings("f(pattern=b'a')", "pattern").is_empty());
+    }
+
+    #[test]
+    fn class_setting_reads_one_literal_binding() {
+        let read = |body: &str| {
+            class_setting(
+                &format!("class A(B):\n{body}"),
+                "model_config",
+                "regex_engine",
+            )
+        };
+        let literal = |callee: Option<&str>, value: &str| ClassSetting::Literal {
+            callee: callee.map(str::to_owned),
+            value: value.to_owned(),
+        };
+        assert_eq!(read("    x = 1\n"), None);
+        assert_eq!(
+            read("    model_config = ConfigDict(regex_engine='python-re')\n"),
+            Some(literal(Some("ConfigDict"), "python-re"))
+        );
+        assert_eq!(
+            read("    model_config: ClassVar = {'regex_engine': 'rust-regex', 'frozen': True}\n"),
+            Some(literal(None, "rust-regex"))
+        );
+        assert_eq!(
+            read("    model_config = pydantic.ConfigDict(frozen=True)\n"),
+            Some(ClassSetting::Unset {
+                callee: Some("pydantic.ConfigDict".to_owned())
+            })
+        );
+        assert_eq!(read("    model_config: ClassVar[ConfigDict]\n"), None);
+        for open in [
+            "    model_config = ConfigDict(**base)\n",
+            "    model_config = {**base}\n",
+            "    model_config = ConfigDict(regex_engine=ENGINE)\n",
+            "    model_config = BASE\n",
+            "    model_config = ConfigDict()\n    model_config = ConfigDict()\n",
+            "    model_config = other = ConfigDict()\n",
+            "    if X:\n        model_config = ConfigDict()\n",
+            "    def model_config(self): ...\n",
+            "    class model_config: ...\n",
+        ] {
+            assert_eq!(read(open), Some(ClassSetting::Open), "{open}");
+        }
+        assert_eq!(
+            read("    if X:\n        y = 1\n    pass\n    'doc'\n"),
+            None
+        );
+        assert_eq!(
+            class_setting("x = 1\n", "model_config", "regex_engine"),
+            Some(ClassSetting::Open)
+        );
+        assert_eq!(
+            class_setting("class (:\n", "model_config", "regex_engine"),
+            None
+        );
+        assert_eq!(
+            read("    model_config = f()(x=1)\n"),
+            Some(ClassSetting::Open)
+        );
+        // The caller decides what the callee is.
+        assert_eq!(
+            read("    model_config = make()\n"),
+            Some(ClassSetting::Unset {
+                callee: Some("make".to_owned())
+            })
+        );
+    }
 
     #[test]
     fn parses_one_expression() {

@@ -317,7 +317,7 @@ const CERTIFIED_HARM: &[(&str, [u32; 4], [u32; 4])] = &[
 /// The select-only heuristic rules whose claim has premise rows ([`crate::premises::of_rule`])
 /// and whose certification is still to run: each report records its open premises, and every
 /// report stays heuristic until the rule is certified and promoted.
-pub const AWAITING_CERTIFICATION: &[&str] = &["EFF119", "DATA102", "DATA103"];
+pub const AWAITING_CERTIFICATION: &[&str] = &["EFF119", "DATA102", "DATA103", "DATA104"];
 
 /// The real bugs a rule with fewer than 10 exact reports found, as the number of bugs two
 /// reviewers class as confirmed (docs/precision.md, "Rare failures").

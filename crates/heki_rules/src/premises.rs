@@ -1037,6 +1037,38 @@ pub const FALSY_SCALAR: Premise = Premise {
     decided_in: &["heki_effect::data_values::LocalFlow::declared_container"],
 };
 
+pub const PATTERN_ARGUMENT: Premise = Premise {
+    name: "Pattern argument",
+    states: "a string literal is the `pattern` argument of a call in an annotated statement of a class body, and the call is of a library callable the catalog lists as taking a regular expression (`[[pattern_parameters]]`: `pydantic.Field`, `pydantic.StringConstraints`, `pydantic.constr`), named through an import of the module the class body does not rebind",
+    decided_in: &[
+        "heki_ast::keyword_strings",
+        "heki_kb::EffectiveEcosystemKb::pattern_parameter",
+        "heki_rules::data_rules::invalid_pattern::run",
+    ],
+};
+
+pub const DEFAULT_ENGINE: Premise = Premise {
+    name: "Default engine",
+    states: "the class is a pydantic model whose merged configuration leaves `regex_engine` unset or sets it to `\"rust-regex\"`: every class along its MRO before the first model base (`pydantic.BaseModel`, `pydantic.RootModel`) is a project class whose class keywords and `model_config` heki reads whole, the nearest one that sets the key deciding",
+    decided_in: &[
+        "heki_effect::resolver::model_setting",
+        "heki_effect::ProjectDecls::model_regex_engine",
+    ],
+};
+
+pub const CONFIG_UNREAD: OpenCause = OpenCause {
+    id: "config-unread",
+    premise: &DEFAULT_ENGINE,
+    states: "a class along the MRO is a library class other than the model bases, has a `Config` class, unpacks keywords, or binds `model_config` to a value heki does not read whole: it may choose `python-re`",
+    closer: Closer::Code,
+};
+
+pub const ENGINE_REFUSES: Premise = Premise {
+    name: "Engine refuses",
+    states: "the parser of the Rust `regex` crate refuses the pattern (`regex-syntax` 0.8 with the settings of `Regex::new`, whose verdict every pydantic-core since 2.14.1 shares; older ones refuse more)",
+    decided_in: &["heki_env::regex::rust_regex_refusal"],
+};
+
 pub const PACKAGE_CODE: Premise = Premise {
     name: "Package code",
     states: "the module of the import is code of a package the project distributes: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
@@ -1283,6 +1315,9 @@ pub const ALL: &[&Premise] = &[
     &BOTH_KINDS,
     &NOT_KEPT_APART,
     &FALSY_SCALAR,
+    &PATTERN_ARGUMENT,
+    &DEFAULT_ENGINE,
+    &ENGINE_REFUSES,
     &PACKAGE_CODE,
     &DEVELOPMENT_CODE,
     &IMPORTED_MODULE,
@@ -1374,6 +1409,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &SOME_YIELDS,
     &CLASS_ENTER,
     &UNRESOLVED_CALL,
+    &CONFIG_UNREAD,
     &NOT_RUN_ON_LOAD,
     &NOT_INSTALLED_NAMES,
     &MAY_LOAD_DYNAMICALLY,
@@ -1543,6 +1579,7 @@ pub fn of_rule(code: &str) -> &'static [&'static Premise] {
         "EFF119" => &[&PLAIN_GENERATOR, &SCOPE_HELD, &HOLDS_ACROSS_ITS_YIELD],
         "DATA102" => &[&JSON_VALUE, &BOTH_KINDS, &NOT_KEPT_APART],
         "DATA103" => &[&JSON_VALUE, &FALSY_SCALAR],
+        "DATA104" => &[&PATTERN_ARGUMENT, &DEFAULT_ENGINE, &ENGINE_REFUSES],
         "EFF103" => &[
             &ORIGIN,
             &EVERY_ITERATION,

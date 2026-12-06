@@ -2959,8 +2959,11 @@ extend-select = ["EFF105", "EFF107"]
 | [`EFF112`](https://heki.koxudaxi.dev/rules/set-order-output/) | the iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaching a file, a stream, or a serializer, in the function taking it or across calls and attributes | heuristic, experimental, opt-in |
 | [`EFF114`](https://heki.koxudaxi.dev/rules/recursion-error-as-value/) | an `except` around a recursion that takes the `RecursionError` and goes on, so the result depends on the stack depth | heuristic, experimental, opt-in |
 | [`EFF115`](https://heki.koxudaxi.dev/rules/async-def-as-sync-callback/) | an `async def` handed to a library call that does not await it (a thread target, an executor function, a signal handler), so the body never runs | heuristic, experimental, opt-in |
+| [`DATA104`](https://heki.koxudaxi.dev/rules/invalid-regex-pattern/) | the `pattern` of a pydantic model's field that the Rust `regex` engine the model's configuration chooses refuses (look-around, backreferences), so building the model raises `SchemaError` | heuristic, opt-in |
 
 `EFF112` follows the order through formatting, string concatenation, the iteration of an ordered value, the calls of the project, and attributes of objects: an attribute keeps the order stored in it for every function reading it on an instance of the class, of a class derived from it, or of a class it derives from, in any module. It also follows template strings: a template holds the values of its replacement fields in order, and `string.templatelib.convert` formats one as `repr()` does. A sort ends the order only when its key tells every pair apart: no key, a key ending with the element (`key=lambda n: (n.lower(), n)`), the key of a mapping's items, or the name of an entry listed from one directory. A sort by any other key (`key=str.lower`, `key=len`, a named function) keeps the elements of a tie in the set's or the listing's order, and the report names the key. Tier: heuristic, experimental, opt-in.
+
+`DATA104` reads the model's configuration along its bases, in other modules too: the class keywords and the `model_config` of each project class, the nearest class that sets `regex_engine` deciding, as pydantic merges it. A model choosing `"python-re"` is not checked yet. Tier: heuristic, opt-in.
 
 Experimental rules can change or go away between releases. [Experimental Features](https://heki.koxudaxi.dev/experimental/) says why each one is marked.
 
@@ -6886,7 +6889,7 @@ Rules worth enabling here
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 32 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 24 heuristic one(s)
+  No reports here: 33 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 25 heuristic one(s)
 
 What heki cannot see (no report either way)
   calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
@@ -7404,7 +7407,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `heuristic = true`, or when its code or name is selected.
 - A run of `full` or `concise` output that leaves heuristic rules off, or heuristic reports out,
   says how many.
-- A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `EFF105`, `EFF106`,
+- A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `EFF105`, `EFF106`,
   `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF119`, `IMP101`, `IMP102`, `IMP104`, `IMP301`,
   `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`, `MUT111`, `MUT112`, `MUT113`,
   `MUT115`, `MUT120`, `OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`): they need
@@ -7802,7 +7805,7 @@ Source: https://heki.koxudaxi.dev/rules/
 
 # Rules
 
-heki has 59 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 60 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The exact rules run by default, and for a prefix such as `EFF` or `ALL`. A report of an exact rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown where a heuristic rule would run.
 - A heuristic rule runs when `select` / `extend-select` names its code or name. With `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by default and for a prefix or `ALL`.
@@ -7880,6 +7883,7 @@ Values of data formats and data libraries: quadratic re-allocation of DataFrames
 | DATA101 | [loop-carried-concat](https://heki.koxudaxi.dev/rules/loop-carried-concat/) | Loop-carried quadratic `pandas.concat` / `numpy.vstack` / `numpy.append` accumulation. |  |
 | DATA102 | [merged-json-kinds](https://heki.koxudaxi.dev/rules/merged-json-kinds/) | Opt-in: a JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`. | ≈ 🔌 |
 | DATA103 | [json-falsy-as-absent](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/) | Opt-in: a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `""` reads as absent. | ≈ 🔌 |
+| DATA104 | [invalid-regex-pattern](https://heki.koxudaxi.dev/rules/invalid-regex-pattern/) | Opt-in: a regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`. | ≈ 🔌 |
 
 ## Complexity Rewrites (OPT)
 

@@ -10976,3 +10976,18 @@ name = 1
 [[attributes]]
 symbol = "pytest_mock.MockerFixture.patch"
 type = "pytest_mock.MockerFixture._Patcher"
+
+# The pattern constraint of a string field. pydantic-core compiles it when the model is built, with
+# the engine the model's `regex_engine` setting names: the Rust `regex` crate by default
+# (`"rust-regex"`), Python's `re` for `"python-re"` (pydantic 2.5 and later: `_known_annotated_metadata`,
+# `pydantic-core` `validators/string.rs`). A model's configuration merges along its MRO, the
+# nearest class that sets a key winning.
+[[pattern_parameters]]
+symbols = [
+    "pydantic.Field", "pydantic.fields.Field", "pydantic.StringConstraints",
+    "pydantic.types.StringConstraints", "pydantic.constr", "pydantic.types.constr",
+]
+parameter = "pattern"
+engine = "pydantic-model"
+model_bases = ["pydantic.BaseModel", "pydantic.main.BaseModel", "pydantic.RootModel", "pydantic.root_model.RootModel"]
+versions = "pydantic 2.5.3, 2.12.5, 2.14.4"

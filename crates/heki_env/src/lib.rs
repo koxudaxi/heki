@@ -12,6 +12,7 @@ pub mod modes;
 pub mod problem;
 mod published;
 mod pytest_settings;
+pub mod regex;
 mod schema;
 mod selector;
 mod stdlib;
