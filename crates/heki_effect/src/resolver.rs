@@ -2435,8 +2435,12 @@ pub struct SparseDecls {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefaultGlobals {
     pub qualname: Box<str>,
-    pub params: Box<[(u8, Box<str>)]>,
+    pub params: DefaultParams,
 }
+
+/// The parameters of one function whose default names a module global, by position, with the
+/// global's name ([`DefaultGlobals::params`]).
+pub type DefaultParams = Box<[(u8, Box<str>)]>;
 
 /// The classes the annotations of one method name ([`SparseDecls::method_signature_classes`]):
 /// one class, or the members of a union without `None`, and none for an annotation naming no
@@ -11933,7 +11937,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     // Whether the last definition of each name is identity-typed, as its decl.
     let mut identity: BTreeMap<&str, bool> = BTreeMap::new();
     // The defaults of the last definition of each name that name module globals, as its decl.
-    let mut default_globals: BTreeMap<&str, Box<[(u8, Box<str>)]>> = BTreeMap::new();
+    let mut default_globals: BTreeMap<&str, DefaultParams> = BTreeMap::new();
     // The classes the annotations of each method name, `None` once two definitions differ.
     let mut signature_classes: BTreeMap<&str, Option<SignatureClasses>> = BTreeMap::new();
     for f in &input.ir.functions {
@@ -12030,7 +12034,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .any(|name| variables.contains(name))
         });
         identity.insert(&f.qualname, typed);
-        let globals: Box<[(u8, Box<str>)]> = (input.ir.default_globals_of(f.id))
+        let globals: DefaultParams = (input.ir.default_globals_of(f.id))
             .map(|(param, name)| (param, name.into()))
             .collect();
         default_globals.insert(&f.qualname, globals);
