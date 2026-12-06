@@ -414,6 +414,16 @@ class InheritsHolder(Holder):
     name: str
 
 
+@dataclass(frozen=True)
+class OverOutside(Outer):
+    name: str
+
+
+@dataclass(frozen=True)
+class AfterProject(Key, object):
+    other: str
+
+
 @dataclass(eq=FLAG)
 class Unread:
     name: str
@@ -466,6 +476,16 @@ def holders(xs: list[Holder], picked: list[Holder]):
 
 
 def inherited(xs: list[InheritsHolder], picked: list[InheritsHolder]):
+    homes = [x for x in xs if x.name]
+    return [x for x in picked if x not in homes]
+
+
+def over_outside(xs: list[OverOutside], picked: list[OverOutside]):
+    homes = [x for x in xs if x.name]
+    return [x for x in picked if x not in homes]
+
+
+def after_project(xs: list[AfterProject], picked: list[AfterProject]):
     homes = [x for x in xs if x.name]
     return [x for x in picked if x not in homes]
 
@@ -614,11 +634,13 @@ fn opt110_help_reads_whether_the_elements_hash() {
         ("hashed", "Hashed"),
         ("hashing", "Hashing"),
         ("plains", "Plain"),
+        ("after_project", "AfterProject"),
     ] {
         assert_eq!(help(q), set(class), "{q}");
     }
     for q in [
         "holders",
+        "over_outside",
         "inherited",
         "unread",
         "outers",
