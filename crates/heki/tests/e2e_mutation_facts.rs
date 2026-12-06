@@ -2018,6 +2018,83 @@ def rebinds_and_changes(x):
 }
 
 #[test]
+fn a_hook_stored_through_a_parameter_binds_on_what_each_callee_and_each_caller_hands_it() {
+    let p = project("attr_hook_handovers", "");
+    p.write(
+        "models.py",
+        r#"from functools import cached_property
+
+
+class Picked:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+
+
+class Tested:
+    def __init__(self) -> None:
+        self.raw: dict[str, object] = {}
+
+    @cached_property
+    def features(self) -> int:
+        return len(self.raw)
+
+    def load(self, key: str) -> None:
+        self.raw[key] = 1
+"#,
+    );
+    p.write(
+        "hooks.py",
+        r#"import os
+
+from models import Picked
+
+
+def hook(target):
+    target.__setattr__ = object.__setattr__
+
+
+def other_hook(target):
+    target.__delattr__ = object.__delattr__
+
+
+if os.environ.get("HOOK"):
+    binder = hook
+else:
+    binder = other_hook
+binder(Picked)
+"#,
+    );
+    p.write(
+        "tests/test_models.py",
+        r#"from hooks import hook
+from models import Tested
+
+
+def test_hook() -> None:
+    hook(Tested)
+"#,
+    );
+    // A call through a name bound to one of two functions hands `Picked` to each of them, so
+    // both hooks bind on it and its write is dropped. A test module handing `Tested` over binds
+    // the hook for the writes of test modules only: the write of `Tested` in production code
+    // stays reported.
+    assert_eq!(
+        reports(&p, "MUT101"),
+        vec![at("models.py", 25, "Tested.load")]
+    );
+    let (_, _, stderr) = p.check(&["--select", "MUT101,MUT111"]);
+    let note = "note: MUT101 and MUT111 report no write of the attributes of `models.Picked`: `__delattr__` is bound on `models.Picked` after its body at hooks.py:11:5\n";
+    assert!(stderr.contains(note), "{note}\n{stderr}");
+}
+
+#[test]
 fn an_attribute_hook_bound_after_a_class_body_drops_the_writes_of_that_class_only() {
     let p = project("attr_hooks", "");
     p.write(

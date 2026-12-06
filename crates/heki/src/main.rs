@@ -1199,12 +1199,8 @@ fn run_assumptions(args: AssumptionsArgs) -> Result<ExitCode> {
     });
 
     if args.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &all_records.iter().chain(&hook_records).collect::<Vec<_>>()
-            )?
-        );
+        let records: Vec<_> = all_records.iter().chain(&hook_records).collect();
+        println!("{}", serde_json::to_string_pretty(&records)?);
     } else {
         let labeled = (all_records.iter().map(|r| ("A1 hazard", r)))
             .chain(hook_records.iter().map(|r| ("attribute hook", r)));
