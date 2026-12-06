@@ -806,6 +806,11 @@ const JOIN_USER: &str = "from pkg.rows import Row\n\n\ndef join(xs: list[Row], y
 const ROWS: &str = "from dataclasses import dataclass\n\n\n@dataclass\nclass Row:\n    k: int\n";
 const ROWS_PROPERTY: &str = "class Row:\n    @property\n    def k(self):\n        return 1\n";
 const LOUD_LIST: &str = "class LoudList(list):\n    def __iter__(self):\n        print(\"next\")\n        return super().__iter__()\n";
+// `OPT113` proposes no index for a membership test that runs a project `__contains__`, which
+// the class of the inner item may inherit from a base in another module.
+const SPAN_BASE: &str = "class Spans(set):\n    pass\n";
+const SPAN_BASE_CONTAINS: &str = "class Spans(set):\n    def __contains__(self, x):\n        return any(lo <= x <= hi for lo, hi in self)\n";
+const SPAN_USER: &str = "from pkg.span_base import Spans\n\n\nclass Window(Spans):\n    pass\n\n\ndef count_hits(points: list[float], spans: list[Window]) -> int:\n    n = 0\n    for p in points:\n        for s in spans:\n            if p in s:\n                n += 1\n    return n\n";
 const LEVELS_USER: &str = "from pkg.levels import LEVELS\n\n\ndef ranks(xs):\n    out = []\n    for x in xs:\n        out.append(LEVELS.index(x))\n    return out\n";
 // A module body reads an imported name as a copy of its `Import`: its loop over the list is
 // fixed while the list is.
@@ -1704,6 +1709,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/levels_user.py", LEVELS_USER),
         ("pkg/rows.py", ROWS),
         ("pkg/join_user.py", JOIN_USER),
+        ("pkg/span_base.py", SPAN_BASE),
+        ("pkg/span_user.py", SPAN_USER),
         ("pkg/levels_docs.py", LEVELS_DOCS),
         ("pkg/stmts.py", STMTS),
         ("pkg/stmts_chain.py", STMTS_CHAIN),
@@ -7382,6 +7389,19 @@ fn steps_small_displays() -> Vec<Step> {
             vec![Action::Delete("pkg/loud.py")],
         )
         .present(&[("pkg/join_user.py", "OPT113")]),
+        // `ProjectDecls::mro_method` for `__contains__`: a membership join over a subclass of
+        // `set` stops being proposed when its base in another module defines its own
+        // `__contains__`, and comes back when the base keeps the builtin one again.
+        Step::new(
+            "a base class in another module gains a __contains__ the joined items inherit",
+            vec![save("pkg/span_base.py", SPAN_BASE_CONTAINS)],
+        )
+        .absent(&[("pkg/span_user.py", "OPT113")]),
+        Step::new(
+            "the base keeps the builtin __contains__ again",
+            vec![save("pkg/span_base.py", SPAN_BASE)],
+        )
+        .present(&[("pkg/span_user.py", "OPT113 [heuristic]")]),
         // `ProjectDecls::plain_attr`: the compared key turns into a property in another module
         // and back.
         Step::new(
