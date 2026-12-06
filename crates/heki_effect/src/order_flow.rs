@@ -434,6 +434,8 @@ pub(crate) fn local_facts(
         item_reads: std::cell::OnceCell::new(),
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
+        total_keys: std::cell::RefCell::default(),
+        name_keys: std::cell::RefCell::default(),
         ties: std::cell::RefCell::default(),
         budget: &budget,
     };
@@ -580,6 +582,11 @@ struct LocalFlow<'f, 'c> {
     /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
     /// attributes read for one (`self.items.sort()`: the copy root of the object, the name).
     sorts: std::cell::OnceCell<Sorts>,
+    /// Whether a closure used as a sort's key tells every pair apart, by the closure and
+    /// whether the sort is of a mapping's items ([`total_lambda`]): decided once each.
+    total_keys: std::cell::RefCell<FxHashMap<(heki_ir::FunctionId, bool), bool>>,
+    /// Whether a closure returns the name of an entry ([`name_lambda`]): decided once each.
+    name_keys: std::cell::RefCell<FxHashMap<heki_ir::FunctionId, bool>>,
     /// The keys of the sorts that may tie two elements, as reports name them ([`Node`]), and
     /// the index of each.
     ties: std::cell::RefCell<(Vec<String>, FxHashMap<String, u32>)>,
@@ -749,7 +756,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             }) => true,
             Some(InstKind::MakeClosure {
                 func_id: Some(id), ..
-            }) => total_lambda(self.cx.ir().function(*id), items),
+            }) => *(self.total_keys.borrow_mut().entry((*id, items)))
+                .or_insert_with(|| total_lambda(self.cx.ir().function(*id), items)),
             Some(InstKind::Call { args, .. }) => {
                 items
                     && matches!(self.shape.def(root), heki_ir::walk::Def::Inst(b, i)
@@ -775,20 +783,8 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         match self.shape.inst(key).map(|i| &i.kind) {
             Some(InstKind::MakeClosure {
                 func_id: Some(id), ..
-            }) => {
-                let g = self.cx.ir().function(*id);
-                let shape = FnShape::new(g);
-                let [p] = g.params.as_slice() else {
-                    return false;
-                };
-                lambda_returns(g).flatten().all(|r| {
-                    matches!(
-                        shape.inst(shape.copy_root(r)).map(|i| &i.kind),
-                        Some(InstKind::AttrLoad { obj, attr, .. })
-                            if attr == "name" && shape.copy_root(*obj) == p.var
-                    )
-                })
-            }
+            }) => *(self.name_keys.borrow_mut().entry(*id))
+                .or_insert_with(|| name_lambda(self.cx.ir().function(*id))),
             Some(InstKind::Call { args, .. }) => {
                 matches!(self.shape.def(key), heki_ir::walk::Def::Inst(b, i)
                     if self.external_callee((b, i as usize)) == Some("operator.attrgetter"))
@@ -2004,7 +2000,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         // keeps the message as `ValueError` does.
         if kind == Kind::Ordered
             && args.contains(&v)
-            && let Some(class) = self.raised_project_exception(dst)
+            && let Some(class) = self.raised_project_exception(at, dst)
         {
             out.push(Step::End(OrderEnd::Output {
                 span,
@@ -2099,15 +2095,30 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
     }
 
-    /// The project class of the exception the call defining `dst` makes, when the class's
-    /// bases reach a builtin exception and no project class on the way defines `__str__`: its
-    /// message is shown as a builtin exception's is.
-    fn raised_project_exception(&self, dst: VarId) -> Option<&'c String> {
+    /// The project class of the exception the call at `at` (defining `dst`) constructs, when
+    /// the class's bases reach a builtin exception and no project class on the way defines
+    /// `__str__`: its message is shown as a builtin exception's is. A call of anything else
+    /// returning such an exception (a factory) is a call like any other.
+    fn raised_project_exception(&self, at: (BlockId, usize), dst: VarId) -> Option<&'c String> {
         let Some(Val::Inst(class, _)) = self.types.get(&dst) else {
             return None;
         };
         let project = self.cx.project;
-        let raised = project.is_project_class(class)
+        let names_class = |name: &str| project.canonical(name) == project.canonical(class);
+        let constructed = match &self.inst_at(at).kind {
+            InstKind::Call {
+                callee_var: Some(c),
+                ..
+            } => matches!(self.types.get(c), Some(Val::Ref(n) | Val::Class(n)) if names_class(n)),
+            InstKind::MethodCall { recv, method, .. } => matches!(
+                self.types.get(recv),
+                Some(Val::Ref(owner))
+                    if names_class(&project.object_named(&format!("{owner}.{method}"), self.cx.asker()))
+            ),
+            _ => false,
+        };
+        let raised = constructed
+            && project.is_project_class(class)
             && (project.mro_of(class).iter())
                 .any(|c| is_builtin_exception(c) || c == "builtins.BaseException")
             && project.mro_definition(class, "__str__", false).is_none();
@@ -2221,6 +2232,21 @@ fn total_lambda(g: &IrFunction, items: bool) -> bool {
                             if elems.last().is_some_and(|e| whole(*e)))
             })
         })
+}
+
+/// Whether the closure `g` returns the name of its one parameter (`lambda p: p.name`).
+fn name_lambda(g: &IrFunction) -> bool {
+    let [p] = g.params.as_slice() else {
+        return false;
+    };
+    let shape = FnShape::new(g);
+    lambda_returns(g).flatten().all(|r| {
+        matches!(
+            shape.inst(shape.copy_root(r)).map(|i| &i.kind),
+            Some(InstKind::AttrLoad { obj, attr, .. })
+                if attr == "name" && shape.copy_root(*obj) == p.var
+        )
+    })
 }
 
 /// What each `return` of the function `g` returns (a lambda, a sort's key, has one; a
