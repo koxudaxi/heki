@@ -3276,3 +3276,73 @@ def members(text):
         "{none:#?}"
     );
 }
+
+/// A kind test in the same block removes only the sites after it; a float constant merges with a boolean only
+/// when it is `0.0` or `1.0`; a container with an element that is no constant is a plain
+/// comparison.
+#[test]
+fn data_values_float_constants_container_elements_and_same_block_kind_tests() {
+    let src = r#"import json
+
+
+def floats(text, other):
+    v = json.loads(text)
+    return v == 1.0, v == 0.0, v == 2.5, v in (1, other), v in (2, 3)
+
+
+def same_block(text):
+    v = json.loads(text)
+    before = v == 0
+    tested = isinstance(v, bool)
+    after = v == 1
+    return before, tested, after
+"#;
+    let files = [("pkg/__init__.py", ""), ("pkg/m.py", src)];
+    let patches = [];
+    // `2.5` and `(2, 3)` merge with no boolean: no site.
+    let floats: Vec<String> = data_flows(&files, &patches, "pkg.m", "floats")
+        .into_iter()
+        .filter(|f| f.starts_with("load"))
+        .collect();
+    assert_eq!(
+        floats,
+        ["load json.loads: compared literal, compared literal, compared"],
+        "{floats:#?}"
+    );
+    let same_block = data_flows(&files, &patches, "pkg.m", "same_block");
+    assert_eq!(
+        same_block,
+        ["load json.loads: compared literal"],
+        "{same_block:#?}"
+    );
+}
+
+/// An instance of a class whose `__init__` the project rebinds is an open value; the attribute
+/// a row lists is still read on its class.
+#[test]
+fn data_values_read_the_attribute_of_an_open_instance() {
+    let src = r#"class Schema:
+    def __init__(self, raw):
+        self.default = raw.get("default")
+
+
+def wrap(f):
+    return f
+
+
+Schema.__init__ = wrap(Schema.__init__)
+
+
+def opened():
+    s = Schema({})
+    return s.default
+"#;
+    let files = [("pkg/__init__.py", ""), ("pkg/m.py", src)];
+    let patches = [heki_kb::EcosystemPatch {
+        symbol: "pkg.m.Schema.default".into(),
+        data_value: Some(Some(heki_kb::DataKind::Json)),
+        ..heki_kb::EcosystemPatch::default()
+    }];
+    let opened = data_flows(&files, &patches, "pkg.m", "opened");
+    assert_eq!(opened, ["load pkg.m.Schema.default: return"], "{opened:#?}");
+}
