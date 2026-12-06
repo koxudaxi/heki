@@ -33,7 +33,7 @@ def helper(pattern):
 
 const MODELS: &str = r#"from __future__ import annotations
 
-from typing import Annotated, Generic, TypeVar
+from typing import Annotated, ClassVar, Generic, TypeVar
 
 import pydantic
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, constr
@@ -54,6 +54,7 @@ class Release(BaseModel):
     short: constr(pattern=r"\y")
     other: str = Field(description="pattern")
     passed: str = helper(pattern="(")
+    kept: ClassVar[object] = Field(pattern=r"(?=kept)")
 
 
 class ReleasePython(BaseModel):
