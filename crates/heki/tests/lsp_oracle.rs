@@ -6049,7 +6049,9 @@ fn steps_module_members() -> Vec<Step> {
 /// defining it, which the re-exports of another file lead to: the import reads
 /// `pkg.ns_api:LIMIT` while the module it imports from re-exports it, and stops when that
 /// module binds a global of its own instead. A function clearing the module's namespace may
-/// write any of its names while the module is one of the project's.
+/// write any of its names while the module is one of the project's. A write through a value of
+/// `sys.modules` is one of any module's name, no class's, while no module stores `modules` by
+/// name through a module value.
 fn steps_namespace_targets() -> Vec<Step> {
     let config = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"limit\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-readers = [\"pkg.ns_use:*\"]\n"
@@ -6058,6 +6060,12 @@ fn steps_namespace_targets() -> Vec<Step> {
     let using = "from pkg.ns_reexp import LIMIT\n\n\ndef first():\n    return LIMIT\n";
     let writes = "\n[[tool.heki.write-owners]]\nname = \"limit-writes\"\ntargets = [\"pkg.ns_api:LIMIT\"]\nforbidden-writers = [\"pkg.ns_wipe:*\"]\nunresolved = \"report\"\n";
     let wipe = "from pkg import ns_api\n\n\ndef wipe():\n    vars(ns_api).clear()\n";
+    // A value of `sys.modules` is any module, no `Node`, until a module stores `modules` by name
+    // through a module value: then `sys.modules` may hold anything.
+    let flags = "\n[[tool.heki.write-owners]]\nname = \"flag-writes\"\ntargets = [\"Node.flag\"]\nforbidden-writers = [\"pkg.ns_mods:*\"]\nunresolved = \"report\"\n";
+    let node = "class Node:\n    def __init__(self) -> None:\n        self.flag = False\n";
+    let mods = "import sys\n\n\ndef mark(name: str) -> None:\n    sys.modules[name].flag = True\n";
+    let rebind = "import types\n\n\ndef rebind(m: types.ModuleType) -> None:\n    m.modules = {}\n";
     vec![
         Step::new(
             "a module imports the name through a re-export",
@@ -6097,6 +6105,34 @@ fn steps_namespace_targets() -> Vec<Step> {
             vec![Action::Create("pkg/ns_api.py", "LIMIT = 1\n".to_owned())],
         )
         .present(&[("pkg/ns_wipe.py", "MUT205")]),
+        Step::new(
+            "a function writes a class's attribute name through a module value",
+            vec![
+                Action::Configure(format!("{config}{writes}{flags}")),
+                Action::Create("pkg/ns_node.py", node.to_owned()),
+                Action::Create("pkg/ns_mods.py", mods.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/ns_mods.py", "MUT205")]),
+        Step::new(
+            "another module rebinds `modules` through a module value",
+            vec![Action::Create("pkg/ns_rebind.py", rebind.to_owned())],
+        )
+        .reported("pkg/ns_mods.py", &[(5, "MUT205")]),
+        Step::new(
+            "the rebinding module is deleted",
+            vec![Action::Delete("pkg/ns_rebind.py")],
+        )
+        .absent(&[("pkg/ns_mods.py", "MUT205")]),
+        Step::new(
+            "the module value files are deleted",
+            vec![
+                Action::Configure(format!("{config}{writes}")),
+                Action::Delete("pkg/ns_mods.py"),
+                Action::Delete("pkg/ns_node.py"),
+            ],
+        )
+        .absent(&[("pkg/ns_mods.py", "MUT205")]),
         Step::new(
             "the files and the contracts are restored",
             vec![
