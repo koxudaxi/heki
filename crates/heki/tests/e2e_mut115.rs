@@ -2148,3 +2148,87 @@ fn mut115_reads_a_copy_method_of_a_class_through_an_attribute_other_methods_stor
         "{lines:?} {diags:#?}"
     );
 }
+
+/// Comprehensions whose new container the function also changes or fills from another value
+/// (through the name an assignment expression gives it), and comprehensions storing a value
+/// read with a key no iteration gives: each holds what MUT115 cannot take for the copied
+/// value's items, so none is a copy it follows. The same comprehensions named the same way and
+/// left as they are made are copies.
+const CHANGED_COMPREHENSIONS: &str = r#"def appended(rows: list[list[str]]) -> None:
+    (mine := [r for r in rows]).append([])
+    mine[0].append("x")
+
+
+def deleted(meta: dict[str, list[str]]) -> None:
+    del (mine := {k: meta[k] for k in meta})["gone"]
+    mine["k"].append("x")
+
+
+def two_sources(meta: dict[str, list[str]], other: dict[str, list[str]]) -> None:
+    for k in other:
+        (mine := {j: meta[j] for j in meta})[k] = other[k]
+        mine["k"].append("x")
+
+
+def constant_key(meta: dict[str, list[str]]) -> None:
+    mine = {k: meta["a"] for k in meta}
+    mine["k"].append("x")
+
+
+def named(rows: list[list[str]]) -> None:
+    (mine := [r for r in rows])
+    mine[0].append("x")
+
+
+def one_source(meta: dict[str, list[str]]) -> None:
+    for k in meta:
+        (mine := {j: meta[j] for j in meta})[k] = meta[k]
+        mine["k"].append("x")
+"#;
+
+#[test]
+fn mut115_leaves_comprehensions_changed_or_filled_from_another_value_alone() {
+    let p = Project::new("mut115_changed_comprehensions");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/forms.py", CHANGED_COMPREHENSIONS);
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "pkg/forms.py"),
+        vec![(24, true), (30, true)],
+        "{diags:#?}"
+    );
+}
+
+/// A copy sanitizer the catalog names without a module (a module object that is callable) is
+/// named in the message by what it makes, a shallow copy.
+#[test]
+fn mut115_names_a_copy_by_a_catalogued_name_without_a_module_as_a_shallow_copy() {
+    let p = Project::new("mut115_undotted_sanitizer");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.ecosystem]]\nsymbol = \"snapshot\"\ncopy-sanitizer = true\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/forms.py",
+        r#"import snapshot
+
+
+def copied(meta: dict[str, list[str]]) -> None:
+    mine = snapshot(meta)
+    mine["k"].append("x")
+"#,
+    );
+    let diags = diagnostics(&p);
+    let messages: Vec<&str> = (diags.iter())
+        .filter(|d| d["rule_code"] == "MUT115")
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "`copied` changes in place an object that its shallow copy of `meta` (a shallow copy, line 5) may share with `meta`"
+        ],
+        "{diags:#?}"
+    );
+}

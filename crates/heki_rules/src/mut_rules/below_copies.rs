@@ -512,10 +512,11 @@ impl<'a> Mut202Fn<'a> {
                     is_slice: false,
                     ..
                 } if obj == dst => *value,
+                // An attribute store or deletion on the new list, set, or dict always raises
+                // (their instances have no `__dict__`, and their methods are read-only), so it
+                // leaves the container as it is, as a read does.
                 InstKind::SubscriptStore { obj, .. }
                 | InstKind::SubscriptDelete { obj, .. }
-                | InstKind::AttrStore { obj, .. }
-                | InstKind::AttrDelete { obj, .. }
                 | InstKind::MethodCall { recv: obj, .. }
                     if obj == dst =>
                 {
@@ -555,14 +556,14 @@ impl<'a> Mut202Fn<'a> {
         let shape = &self.ix.shape;
         let def = |w: VarId| shape.inst(shape.copy_root(w));
         // The value the iteration `w` is an element of reads.
+        // The builder makes the iterator each iteration reads with `MakeIter`.
         let iterated = |w: VarId| {
-            let Some(InstKind::IterNext { iter, .. }) = def(w).map(|i| &i.kind) else {
-                return None;
-            };
-            match def(*iter).map(|i| &i.kind) {
-                Some(InstKind::MakeIter { iterable, .. }) => Some(shape.copy_root(*iterable)),
-                _ => None,
+            if let Some(InstKind::IterNext { iter, .. }) = def(w).map(|i| &i.kind)
+                && let Some(InstKind::MakeIter { iterable, .. }) = def(*iter).map(|i| &i.kind)
+            {
+                return Some(shape.copy_root(*iterable));
             }
+            None
         };
         let view = |w: VarId, name: &str| match def(w).map(|i| &i.kind) {
             Some(InstKind::MethodCall {
@@ -1278,13 +1279,15 @@ impl<'a> Mut202Fn<'a> {
     /// Where the project function `key` itself changes what its parameter `p` holds (its own
     /// changes, not those of the helpers it hands the value on to).
     fn param_changes(&self, key: &FuncKey, p: u8) -> Vec<RelatedLocation> {
+        // The facts of `key` run at the call, so it is summarized: its file defines it.
         let index = self.cx.index;
-        let (Some(path), Some(local)) = (index.file_of(key), index.local_summary(key)) else {
-            return Vec::new();
-        };
-        let spans = local.param_change_sites.get(&p).into_iter().flatten();
-        spans
-            .map(|span| {
+        let summarized = index.file_of(key).zip(index.local_summary(key));
+        (summarized.into_iter())
+            .flat_map(|(path, local)| {
+                let spans = local.param_change_sites.get(&p).into_iter().flatten();
+                spans.map(move |span| (path, span))
+            })
+            .map(|(path, span)| {
                 let message = format!("`{}` changes the object in place", key.qualname);
                 self.cx.related_at(path, *span, message)
             })
