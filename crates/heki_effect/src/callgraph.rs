@@ -235,13 +235,13 @@ pub(crate) fn propagate_with_budget(
         if !converged {
             for &i in &scc {
                 if let Some(mut s) = index.summary(&nodes[i]).cloned() {
+                    if index.opt_in.raises {
+                        s.raises.get_or_insert_with(Default::default).open = true;
+                    }
                     s.unknown_calls = true;
                     // Past the pass limit nothing the cycle reads is established.
                     s.only_read_params = 0;
                     s.holds_task_scope = HoldsScope::None;
-                    if index.opt_in.raises {
-                        s.raises.get_or_insert_with(Default::default).open = true;
-                    }
                     store(index, &nodes[i], s);
                 }
             }
