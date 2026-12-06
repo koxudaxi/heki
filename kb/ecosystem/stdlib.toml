@@ -9,7 +9,7 @@ opaque_packages = [
     "itertools", "collections", "threading", "multiprocessing", "concurrent", "dataclasses",
     "queue", "contextlib", "importlib", "platform", "sys", "sysconfig", "html", "json", "tomllib",
     "re", "pprint", "atexit", "signal", "weakref", "typing", "contextvars", "tempfile", "glob", "ftplib", "unittest",
-    "zipfile",
+    "zipfile", "warnings", "locale",
 ]
 
 # --- Sleep ---
