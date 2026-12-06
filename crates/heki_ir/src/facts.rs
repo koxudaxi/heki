@@ -2204,12 +2204,12 @@ impl<'a> FnIndex<'a> {
     /// each once: a phi met again holds only what its other incoming values bring. Past
     /// `budget`, not.
     fn empty_where_negative(&self, n: VarId, of: VarId, budget: &Budget) -> bool {
-        let next = |x: VarId, out: &mut Vec<VarId>| {
-            if let Def::Phi(b, i) = self.shape.def(x) {
-                let open = |(pred, _): &&(BlockId, VarId)| !self.non_negative(n, Some(*pred));
-                let values = self.phi_incoming(b, i).iter().filter(open);
-                out.extend(values.map(|(_, x)| self.shape.copy_root(*x)));
-            }
+        // Only a phi `visit` expands has successors: it hands them over here.
+        let expanded = std::cell::Cell::new(None);
+        let next = |_: VarId, out: &mut Vec<VarId>| {
+            let open = |(pred, _): &&(BlockId, VarId)| !self.non_negative(n, Some(*pred));
+            let incoming = (expanded.take().into_iter()).flat_map(|(b, i)| self.phi_incoming(b, i));
+            out.extend(incoming.filter(open).map(|(_, x)| self.shape.copy_root(*x)));
         };
         let visit = |x: VarId| {
             if self.empty_display(x) {
@@ -2220,7 +2220,10 @@ impl<'a> FnIndex<'a> {
             };
             // Each edge may scan the blocks for a test of `n`.
             match budget.take(self.phi_incoming(b, i).len() * (1 + self.f.blocks.len())) {
-                true => Visit::Expand,
+                true => {
+                    expanded.set(Some((b, i)));
+                    Visit::Expand
+                }
                 false => Visit::Stop(()),
             }
         };

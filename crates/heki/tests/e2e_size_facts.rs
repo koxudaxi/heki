@@ -1520,6 +1520,14 @@ def join_past_minus_one(left, pending, n):
             if a.k == b.k:
                 out.append((a, b))
     return out
+
+
+def fetched_first(conn: sqlite3.Connection, fetch, pending, n):
+    rows = fetch()
+    if n > 0:
+        rows = pending
+    for r in rows[:min(n, LIMIT)]:
+        conn.execute("SELECT ?", (r,))
 "#;
 
 #[test]
@@ -1529,7 +1537,8 @@ fn a_slice_stop_min_caps_is_capped_when_the_sliced_name_is_empty_where_it_may_be
     // grows (`[]`, `list()`, `()`) on the others (`dates = []` before `if cards > 0: ... dates =
     // pending`), also through a phi a loop carries, for EFF102, EFF103, OPT112 and OPT113.
     // Reported: a name filled on the other path too, a test that leaves `n` at -1 on the filled
-    // path (`n > -2`), an empty list grown on the other path, and a copy of a parameter there.
+    // path (`n > -2`), an empty list grown on the other path, a copy of a parameter there, and
+    // what a call of no argument returns there (`fetch()`).
     let p = Project::new("sizes_empty_on_other_paths");
     p.write("capped.py", EMPTY_ON_OTHER_PATHS);
     let c = |line: u32| format!("capped.py:{line}");
@@ -1540,6 +1549,7 @@ fn a_slice_stop_min_caps_is_capped_when_the_sliced_name_is_empty_where_it_may_be
         (c(107), "EFF103"),
         (c(118), "OPT112"),
         (c(129), "OPT113"),
+        (c(139), "EFF103 [heuristic]"),
     ];
     let expected: Vec<(&str, &str)> = expected.iter().map(|(a, r)| (a.as_str(), *r)).collect();
     assert_both_versions(&p, "EFF102,EFF103,OPT112,OPT113", &expected);
