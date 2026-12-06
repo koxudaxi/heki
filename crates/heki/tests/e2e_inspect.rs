@@ -3672,6 +3672,15 @@ def retried_cleanup(path) -> str:
         while tries < 2:
             tries += 1
         raise
+
+
+def retried_finally(path) -> str:
+    try:
+        return read(path)
+    finally:
+        tries = 0
+        while tries < 2:
+            tries += 1
 "#;
 
 const RAISE_TOP: &str = r#"from pkg import low
@@ -3857,14 +3866,19 @@ fn raises_through_calls_and_except_clauses() {
         class_names(&report(&p, "pkg.low.branching_cleanup")),
         class_names(&read)
     );
-    // A raise after a return runs on no path: it adds nothing. A clause that loops before it
-    // raises again hands on what the call raises, as one that runs straight to the raise does.
+    // A raise after a return runs on no path: it adds nothing. A clause or a cleanup that loops
+    // before it raises again hands on what the call raises, as one that runs straight to the
+    // raise does.
     assert_eq!(
         class_names(&report(&p, "pkg.low.raise_after_return")),
         class_names(&read)
     );
     assert_eq!(
         class_names(&report(&p, "pkg.low.retried_cleanup")),
+        class_names(&read)
+    );
+    assert_eq!(
+        class_names(&report(&p, "pkg.low.retried_finally")),
         class_names(&read)
     );
     let unknown = report(&p, "pkg.low.unknown");
