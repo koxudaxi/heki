@@ -4267,11 +4267,11 @@ impl<'a> Extractor<'a> {
         };
         for &(block, _) in &self.f.raises {
             let bb = self.f.block(block);
-            // `f.raises` lists the blocks the builder ended with `raise <value>` at a span.
-            let Terminator::Raise(Some(exc)) = bb.terminator else {
-                unreachable!("`f.raises` holds only blocks ending in `raise <value>`");
+            // A raise in code no path reaches is recorded before its block becomes unreachable.
+            let (&Terminator::Raise(Some(exc)), Some(statement)) = (&bb.terminator, bb.term_span)
+            else {
+                continue;
             };
-            let statement = bb.term_span.expect("a `raise` statement has its span");
             let def = self.defs.get(&exc).map(|i| &i.kind);
             if matches!(def, Some(InstKind::CatchException { .. })) {
                 // The caught exception raised again: its clause hands it on.
@@ -4681,11 +4681,11 @@ impl<'a> Extractor<'a> {
         let mut out = Vec::new();
         for &(block, cause) in &self.f.raises {
             let bb = self.f.block(block);
-            // `f.raises` lists the blocks the builder ended with `raise <value>` at a span.
-            let Terminator::Raise(Some(exc)) = bb.terminator else {
-                unreachable!("`f.raises` holds only blocks ending in `raise <value>`");
+            // A raise in code no path reaches is recorded before its block becomes unreachable.
+            let (&Terminator::Raise(Some(exc)), Some(statement)) = (&bb.terminator, bb.term_span)
+            else {
+                continue;
             };
-            let statement = bb.term_span.expect("a `raise` statement has its span");
             let within = |at: Span| statement.start <= at.start && at.end <= statement.end;
             let classes = std::iter::once(exc).chain(cause);
             out.extend(
