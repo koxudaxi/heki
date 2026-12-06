@@ -2131,6 +2131,146 @@ fn a_length_construction_checks_makes_the_size_rules_heuristic() {
     }
 }
 
+const CONSTRUCTION_CHECKS: &str = r#"import sqlite3
+from dataclasses import dataclass
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+@dataclass
+class Generated:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+@dataclass
+class OwnInit:
+    nodes: list
+
+    def __init__(self, nodes):
+        self.nodes = nodes
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+@dataclass(init=False)
+class NoInit:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+class Custom(Generated):
+    def __init__(self, nodes):
+        self.nodes = nodes
+
+
+class NotData:
+    nodes: list
+
+    def __post_init__(self):
+        if len(self.nodes) > 3:
+            raise ValueError(self.nodes)
+
+
+class Model(BaseModel):
+    tags: list[str] = Field(max_length=3)
+
+
+@dataclass
+class DataField:
+    tags: list[str] = Field(max_length=3)
+
+
+class PlainField:
+    tags: list[str] = Field(max_length=3)
+
+
+class Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(max_length=3)
+
+
+class FrozenDefault(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(default_factory=tuple, max_length=3)
+
+
+class FrozenValidated(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    tags: tuple[str, ...] = Field(default=(), max_length=3, validate_default=True)
+
+
+def run_inits(a: Generated, b: OwnInit, c: NoInit, d: Custom, e: NotData, conn: sqlite3.Connection):
+    for n in a.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in b.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in c.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in d.nodes:
+        conn.execute("SELECT ?", (n,))
+    for n in e.nodes:
+        conn.execute("SELECT ?", (n,))
+
+
+def run_fields(a: Model, b: DataField, c: PlainField, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+
+
+def run_defaults(a: Frozen, b: FrozenDefault, c: FrozenValidated, conn: sqlite3.Connection):
+    for t in a.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in b.tags:
+        conn.execute("SELECT ?", (t,))
+    for t in c.tags:
+        conn.execute("SELECT ?", (t,))
+"#;
+
+#[test]
+fn a_construction_check_counts_only_where_construction_runs_it() {
+    // Only the `__init__` a stdlib `@dataclass` generates calls `__post_init__`: its guard caps
+    // the list (heuristic, line 80), while a dataclass that writes its own `__init__`, one with
+    // `init=False`, a subclass whose `__init__` comes first along the MRO, and a plain class
+    // leave the loop exact (lines 82-88). A pydantic `Field(max_length=3)` caps the list (line
+    // 93); the same metadata on a stdlib dataclass or a plain class validates nothing (lines 95,
+    // 97). A frozen model keeps its checked length and is not reported, unless the field has a
+    // default pydantic does not validate (`default_factory`, line 104): a construction that
+    // leaves the field out holds the default at any length, while the cap still checks any
+    // value passed. `validate_default=True` checks the default too (no report).
+    let p = Project::new("sizes_construction_checks");
+    p.write("checks.py", CONSTRUCTION_CHECKS);
+    let h = |line: u32| (format!("checks.py:{line}"), "EFF103 [heuristic]".to_owned());
+    let e = |line: u32| (format!("checks.py:{line}"), "EFF103".to_owned());
+    let mut expected = vec![
+        h(80),
+        e(82),
+        e(84),
+        e(86),
+        e(88),
+        h(93),
+        e(95),
+        e(97),
+        h(104),
+    ];
+    expected.sort();
+    for version in ["py311", "py312"] {
+        assert_eq!(reported_tiers(&p, version), expected, "{version}");
+    }
+}
+
 const CAP_VALUES: &str = r#"import sqlite3
 from dataclasses import dataclass
 

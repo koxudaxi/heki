@@ -7502,7 +7502,8 @@ impl ProjectDecls {
             };
             let field = first(&|d| d.attr_types.contains_key(attr) || d.members.contains(attr));
             let validating = mro.iter().any(|c| PYDANTIC_MODELS.contains(&c.as_str()));
-            let init = first(&|d| d.members.contains("__post_init__") || d.members.contains("__init__"));
+            let init =
+                first(&|d| d.members.contains("__post_init__") || d.members.contains("__init__"));
             let cap = [
                 field.filter(|_| validating).and_then(|d| {
                     let caps = (d.field_len_caps.iter())
@@ -7510,7 +7511,9 @@ impl ProjectDecls {
                         .map(|(a, cap, _)| (&**a, *cap));
                     len_cap(caps, attr)
                 }),
-                init.and_then(|d| len_cap(d.init_len_caps.iter().map(|(a, cap)| (&**a, *cap)), attr)),
+                init.and_then(|d| {
+                    len_cap(d.init_len_caps.iter().map(|(a, cap)| (&**a, *cap)), attr)
+                }),
             ];
             let cap = cap.into_iter().flatten().reduce(CheckedLen::both)?;
             out = Some(out.map_or(cap, |c| c.either(cap)));

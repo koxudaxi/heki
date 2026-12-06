@@ -592,7 +592,8 @@ pub fn unchecked_default(text: &str, keywords: &[&str]) -> bool {
         return true;
     };
     let keyword = |name: &str| {
-        (call.arguments.keywords.iter()).find(|k| k.arg.as_ref().is_some_and(|a| a.as_str() == name))
+        (call.arguments.keywords.iter())
+            .find(|k| k.arg.as_ref().is_some_and(|a| a.as_str() == name))
     };
     if !keywords.iter().any(|k| keyword(k).is_some()) {
         return true;
@@ -826,16 +827,31 @@ mod tests {
         let cases = [
             ("tags: tuple[str, ...] = Field(max_length=3)", false),
             ("tags: tuple[str, ...] = Field(..., max_length=3)", false),
-            ("tags: Annotated[tuple[str, ...], Field(max_length=3)]", false),
-            ("tags: tuple[str, ...] = Field(default=(), max_length=3)", true),
+            (
+                "tags: Annotated[tuple[str, ...], Field(max_length=3)]",
+                false,
+            ),
+            (
+                "tags: tuple[str, ...] = Field(default=(), max_length=3)",
+                true,
+            ),
             ("tags: tuple[str, ...] = Field((), max_length=3)", true),
-            ("tags: tuple[str, ...] = Field(default_factory=load, max_length=3)", true),
+            (
+                "tags: tuple[str, ...] = Field(default_factory=load, max_length=3)",
+                true,
+            ),
             (
                 "tags: tuple[str, ...] = Field(default_factory=load, max_length=3, validate_default=True)",
                 false,
             ),
-            ("tags: Annotated[tuple[str, ...], Field(max_length=3)] = ()", true),
-            ("tags: Annotated[tuple[str, ...], Field(max_length=3)] = Field(alias=\"t\")", true),
+            (
+                "tags: Annotated[tuple[str, ...], Field(max_length=3)] = ()",
+                true,
+            ),
+            (
+                "tags: Annotated[tuple[str, ...], Field(max_length=3)] = Field(alias=\"t\")",
+                true,
+            ),
             ("tags = Field(default=(), max_length=3)", false),
         ];
         for (text, expected) in cases {
