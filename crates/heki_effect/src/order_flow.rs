@@ -1670,7 +1670,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         // keeps the message as `ValueError` does.
         if kind == Kind::Ordered
             && args.contains(&v)
-            && let Some(class) = self.raised_project_exception(dst)
+            && let Some(class) = self.raised_project_exception(at, dst)
         {
             out.push(Step::End(OrderEnd::Output {
                 span,
@@ -1756,15 +1756,30 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
     }
 
-    /// The project class of the exception the call defining `dst` makes, when the class's
-    /// bases reach a builtin exception and no project class on the way defines `__str__`: its
-    /// message is shown as a builtin exception's is.
-    fn raised_project_exception(&self, dst: VarId) -> Option<&'c String> {
+    /// The project class of the exception the call at `at` (defining `dst`) constructs, when
+    /// the class's bases reach a builtin exception and no project class on the way defines
+    /// `__str__`: its message is shown as a builtin exception's is. A call of anything else
+    /// returning such an exception (a factory) is a call like any other.
+    fn raised_project_exception(&self, at: (BlockId, usize), dst: VarId) -> Option<&'c String> {
         let Some(Val::Inst(class, _)) = self.types.get(&dst) else {
             return None;
         };
         let project = self.cx.project;
-        let raised = project.is_project_class(class)
+        let names_class = |name: &str| project.canonical(name) == project.canonical(class);
+        let constructed = match &self.inst_at(at).kind {
+            InstKind::Call {
+                callee_var: Some(c),
+                ..
+            } => matches!(self.types.get(c), Some(Val::Ref(n) | Val::Class(n)) if names_class(n)),
+            InstKind::MethodCall { recv, method, .. } => matches!(
+                self.types.get(recv),
+                Some(Val::Ref(owner))
+                    if names_class(&project.object_named(&format!("{owner}.{method}"), self.cx.asker()))
+            ),
+            _ => false,
+        };
+        let raised = constructed
+            && project.is_project_class(class)
             && (project.mro_of(class).iter())
                 .any(|c| is_builtin_exception(c) || c == "builtins.BaseException")
             && project.mro_definition(class, "__str__", false).is_none();

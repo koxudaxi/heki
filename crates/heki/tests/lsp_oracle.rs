@@ -1332,6 +1332,13 @@ const ORDER_USE_SORTED: &str = "import json\nfrom pathlib import Path\n\nfrom pk
 // and stops.
 const ORDER_KEEP: &str = "class Field:\n    def __init__(self) -> None:\n        self.extra: dict[str, int] = {}\n\n\ndef collect(field: Field, names: list[str]) -> None:\n    field.extra = {k: 1 for k in set(names)}\n";
 const ORDER_KEEP_SORTED: &str = "class Field:\n    def __init__(self) -> None:\n        self.extra: dict[str, int] = {}\n\n\ndef collect(field: Field, names: list[str]) -> None:\n    field.extra = {k: 1 for k in sorted(set(names))}\n";
+/// A project exception whose message `EFF112` reads only while no class on its way defines
+/// `__str__`, and the module raising it with a set's order in the message.
+const ORDER_ERRS: &str = "class Failure(ValueError):\n    pass\n";
+const ORDER_ERRS_SHOWN: &str =
+    "class Failure(ValueError):\n    def __str__(self) -> str:\n        return \"failure\"\n";
+const ORDER_ERRS_PLAIN: &str = "class Shown(ValueError):\n    def __str__(self) -> str:\n        return \"failure\"\n\n\nclass Failure(Shown):\n    pass\n";
+const ORDER_RAISE: &str = "from pkg.order_errs import Failure\n\n\ndef check(names: list[str]) -> None:\n    raise Failure(\", \".join(set(names)))\n";
 const ORDER_KEPT_USE: &str = "import json\nfrom pathlib import Path\n\nfrom pkg.order_keep import Field\n\n\ndef dump(field: Field, path: Path) -> None:\n    path.write_text(json.dumps(field.extra))\n";
 // A clause around a call into another module (`EFF114`): the call cycle closes and opens there.
 const REC_HANDLER: &str = "from pkg.rec_walk import descend\n\n\ndef visit(node):\n    return descend(node)\n\n\ndef measure(node):\n    try:\n        return visit(node)\n    except Exception:\n        return 0\n";
@@ -1543,6 +1550,8 @@ fn initial_files() -> Vec<(&'static str, String)> {
         ("pkg/order_use.py", ORDER_USE),
         ("pkg/order_keep.py", ORDER_KEEP),
         ("pkg/order_kept_use.py", ORDER_KEPT_USE),
+        ("pkg/order_errs.py", ORDER_ERRS),
+        ("pkg/order_raise.py", ORDER_RAISE),
         ("pkg/rec_handler.py", REC_HANDLER),
         ("pkg/rec_walk.py", REC_WALK),
         ("pkg/rec_status.py", REC_STATUS),
@@ -9759,6 +9768,26 @@ fn steps_eff112() -> Vec<Step> {
             vec![save("pkg/order_use.py", ORDER_USE)],
         )
         .present(&[("pkg/order_use.py", "EFF112")]),
+        Step::new(
+            "the exception class in another module shows a text of its own",
+            vec![save("pkg/order_errs.py", ORDER_ERRS_SHOWN)],
+        )
+        .absent(&[("pkg/order_raise.py", "EFF112")]),
+        Step::new(
+            "it shows its message again",
+            vec![save("pkg/order_errs.py", ORDER_ERRS)],
+        )
+        .present(&[("pkg/order_raise.py", "EFF112")]),
+        Step::new(
+            "it derives from a class showing a text of its own",
+            vec![save("pkg/order_errs.py", ORDER_ERRS_PLAIN)],
+        )
+        .absent(&[("pkg/order_raise.py", "EFF112")]),
+        Step::new(
+            "it derives from the builtin exception again",
+            vec![save("pkg/order_errs.py", ORDER_ERRS)],
+        )
+        .present(&[("pkg/order_raise.py", "EFF112")]),
     ]
 }
 

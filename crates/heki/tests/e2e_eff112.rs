@@ -2128,7 +2128,12 @@ fn project_exceptions_and_warnings_under_the_setting_are_outputs() {
             "builtin_sink",
             "_listed:18->builtins.ValueError",
         ),
-        d("pkg/order.py", 26, "project_sink", "_listed:18->pkg.order.Error"),
+        d(
+            "pkg/order.py",
+            26,
+            "project_sink",
+            "_listed:18->pkg.order.Error",
+        ),
         d(
             "pkg/order.py",
             30,
@@ -2276,4 +2281,53 @@ fn heki_rule_explains_it() {
     assert!(stdout.contains("set-order-output"));
     assert!(stdout.contains("Writes in order"));
     assert!(stdout.contains("experimental"));
+}
+
+/// A project function returning a project exception is a call like any other: its argument is
+/// a message only where the function puts it into one (`make_error` ignores it); a call of the
+/// class, also through its module, constructs one.
+const ERROR_FACTORY: &str = r#"from pkg import errs
+from pkg.errs import Failure
+
+
+def make_error(message: str) -> Failure:
+    return Failure("constant")
+
+
+def factory(names: list[str]) -> None:
+    raise make_error(", ".join(set(names)))
+
+
+def constructed(names: list[str]) -> None:
+    raise Failure(", ".join(set(names)))
+
+
+def through_module(names: list[str]) -> None:
+    raise errs.Failure(", ".join(set(names)))
+"#;
+
+#[test]
+fn an_exception_from_a_factory_ignoring_its_argument_is_not_reported() {
+    let p = Project::new("eff112_error_factory");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/errs.py", "class Failure(ValueError):\n    pass\n")
+        .write("pkg/factory.py", ERROR_FACTORY);
+    let diags = diagnostics(&p, &["--extend-select", "EFF112"]);
+    assert_eq!(
+        found(&diags),
+        vec![
+            d(
+                "pkg/factory.py",
+                14,
+                "constructed",
+                "constructed:14->pkg.errs.Failure"
+            ),
+            d(
+                "pkg/factory.py",
+                18,
+                "through_module",
+                "through_module:18->pkg.errs.Failure"
+            ),
+        ]
+    );
 }
