@@ -12317,7 +12317,12 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             };
             let mut caps: Vec<(Box<str>, u32)> = Vec::new();
             for a in (f.local_annotations.iter()).filter(|a| !a.target.contains('.')) {
-                let text = &input.source[a.span.start as usize..a.span.end as usize];
+                // A module input built from other text than its IR (a unit test's) holds no
+                // statement there.
+                let Some(text) = input.source.get(a.span.start as usize..a.span.end as usize)
+                else {
+                    continue;
+                };
                 if !LEN_CAP_KEYWORDS.iter().any(|k| text.contains(k)) {
                     continue;
                 }
