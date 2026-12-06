@@ -192,11 +192,13 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
                 types: &types,
                 caught: clause.caught,
             };
-            if matches!(
-                handed_on.on_every_path(&budget, clause.body, &body),
-                Answer::Known(true)
-            ) || is_cli_boundary(f, &shape, &tcx, &types, &body, clause.caught)
-            {
+            match handed_on.on_every_path(&budget, clause.body, &body) {
+                Answer::Known(true) => continue,
+                // A walk spent the function's budget: the clause is open, and not reported.
+                Answer::Open => continue,
+                Answer::Known(false) => {}
+            }
+            if is_cli_boundary(f, &shape, &tcx, &types, &body, clause.caught) {
                 continue;
             }
             let chain = match witness.cycle {
