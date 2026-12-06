@@ -1600,11 +1600,16 @@ fn lazy_listing(
         (ir.functions.iter()).filter(|f| functions.get(&f.qualname).is_some_and(|g| g.id == f.id))
     {
         let shape = FnShape::new(f);
+        let walks = ListingWalks::new(ir, &served, &shape);
+        // Each value is read once however many `return`s give it.
+        let mut answers = FxHashMap::default();
         for b in shape.rpo() {
             let Terminator::Return(Some(v)) = f.block(*b).terminator else {
                 continue;
             };
-            let Some((span, table, dropped)) = returned_join(ir, &served, &shape, v) else {
+            let answer =
+                (answers.entry(shape.copy_root(v))).or_insert_with(|| returned_join(&walks, v));
+            let Some((span, table, dropped)) = answer.clone() else {
                 continue;
             };
             listings.push(DirListing {
@@ -1699,15 +1704,14 @@ fn calls_warn(f: &IrFunction) -> bool {
 
 /// The answer at the end of a chain of values each made from one other: `link_of` gives a
 /// value's answer (`Ok`), or the value it is made from (`Err`: `x` for `list(x)`). The chain is
-/// walked with the engine on `owner`'s budget of the function, each value once; a chain that
-/// ends with no answer (a cycle, or past the budget) answers `None`.
+/// walked with the engine on `budget`, its owner's one budget of the function
+/// ([`ListingWalks`]), each value once; a chain that ends with no answer (a cycle, or past the
+/// budget) answers `None`.
 fn chain_end<T>(
-    owner: &'static str,
-    shape: &FnShape<'_>,
+    budget: &Budget,
     v: VarId,
     mut link_of: impl FnMut(VarId) -> Result<T, VarId>,
 ) -> Option<T> {
-    let budget = Budget::of_function(owner, shape.f);
     let made_from = std::cell::Cell::new(None);
     let next = |_: VarId, out: &mut Vec<VarId>| out.extend(made_from.take());
     let visit = |x: VarId| match link_of(x) {
@@ -1717,13 +1721,77 @@ fn chain_end<T>(
             Visit::Expand
         }
     };
-    reach(&budget, [v], next, visit).open_means(None)
+    reach(budget, [v], next, visit).open_means(None)
+}
+
+/// The walks reading the listings one function returns ([`returned_join`]): one budget of the
+/// function for each owner, which every `return` of it shares, and the element appended to each
+/// list ([`appended_elements`]), found in one scan of the function when a list first asks.
+struct ListingWalks<'a, 'f> {
+    ir: &'a ModuleIr,
+    served: &'a [String],
+    shape: &'a FnShape<'f>,
+    returned: Budget,
+    namespace: Budget,
+    table: Budget,
+    appended: std::cell::OnceCell<FxHashMap<VarId, Option<VarId>>>,
+}
+
+impl<'a, 'f> ListingWalks<'a, 'f> {
+    fn new(ir: &'a ModuleIr, served: &'a [String], shape: &'a FnShape<'f>) -> Self {
+        let of = |owner| Budget::of_function(owner, shape.f);
+        Self {
+            ir,
+            served,
+            shape,
+            returned: of("heki_effect::resolver::getattr_exports::returned_join"),
+            namespace: of("heki_effect::resolver::getattr_exports::is_namespace"),
+            table: of("heki_effect::resolver::getattr_exports::table_global"),
+            appended: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The one element `append` adds to the list `acc` ([`appended_elements`]).
+    fn appended(&self, acc: VarId) -> Option<VarId> {
+        let all = (self.appended).get_or_init(|| appended_elements(self.shape));
+        all.get(&acc).copied().flatten()
+    }
+}
+
+/// For each value an instruction of `shape` reads (through copies), the element one
+/// `append` of it adds when that call is the only instruction reading it besides copies, and
+/// `None` when another instruction reads it or a second `append` adds another.
+fn appended_elements(shape: &FnShape<'_>) -> FxHashMap<VarId, Option<VarId>> {
+    let mut out: FxHashMap<VarId, Option<VarId>> = FxHashMap::default();
+    let mut roots = Vec::new();
+    for i in shape.f.blocks.iter().flat_map(|b| &b.insts) {
+        let appended = match &i.kind {
+            InstKind::Copy { .. } => continue,
+            InstKind::MethodCall {
+                recv, method, args, ..
+            } if method == "append" && args.len() == 1 => {
+                Some((shape.copy_root(*recv), shape.copy_root(args[0])))
+            }
+            _ => None,
+        };
+        roots.clear();
+        roots.extend(i.kind.operands().into_iter().map(|o| shape.copy_root(o)));
+        roots.sort_unstable();
+        roots.dedup();
+        for root in &roots {
+            let element = appended.filter(|(recv, _)| recv == root).map(|(_, e)| e);
+            out.entry(*root)
+                .and_modify(|e| *e = None)
+                .or_insert(element);
+        }
+    }
+    out
 }
 
 /// Whether `v` is the module's namespace as the names it holds: `globals()`, its `keys()`, or
 /// `list` of either.
-fn is_namespace(ir: &ModuleIr, served: &[String], shape: &FnShape<'_>, v: VarId) -> bool {
-    let owner = "heki_effect::resolver::getattr_exports::is_namespace";
+fn is_namespace(w: &ListingWalks<'_, '_>, v: VarId) -> bool {
+    let (ir, served, shape) = (w.ir, w.served, w.shape);
     let link_of = |x: VarId| match shape.inst(shape.copy_root(x)).map(|i| &i.kind) {
         Some(InstKind::Call {
             callee_var,
@@ -1748,17 +1816,12 @@ fn is_namespace(ir: &ModuleIr, served: &[String], shape: &FnShape<'_>, v: VarId)
         }) if method == "keys" && args.is_empty() && kwargs.is_empty() => Err(*recv),
         _ => Ok(false),
     };
-    chain_end(owner, shape, v, link_of).unwrap_or(false)
+    chain_end(&w.namespace, v, link_of).unwrap_or(false)
 }
 
 /// The module global `v` holds as a list of its names: the global itself, or `list` of it.
-fn table_global<'f>(
-    ir: &ModuleIr,
-    served: &[String],
-    shape: &FnShape<'f>,
-    v: VarId,
-) -> Option<&'f str> {
-    let owner = "heki_effect::resolver::getattr_exports::table_global";
+fn table_global<'f>(w: &ListingWalks<'_, 'f>, v: VarId) -> Option<&'f str> {
+    let (ir, served, shape) = (w.ir, w.served, w.shape);
     let link_of = |x: VarId| match shape.inst(shape.copy_root(x)).map(|i| &i.kind) {
         Some(InstKind::LoadGlobal { name, .. }) => Ok(Some(name.as_str())),
         Some(InstKind::Call {
@@ -1779,18 +1842,14 @@ fn table_global<'f>(
         }
         _ => Ok(None),
     };
-    chain_end(owner, shape, v, link_of).flatten()
+    chain_end(&w.table, v, link_of).flatten()
 }
 
 /// The table global a list `v` joins with the module's namespace, and the span of the join: a list or tuple display
 /// unpacking both (`[*globals(), *_LAZY]`, `(*globals(), *__all__)`, each keeping every
 /// element), or their concatenation (`list(globals()) + __all__`).
-fn joined<'f>(
-    ir: &ModuleIr,
-    served: &[String],
-    shape: &FnShape<'f>,
-    v: VarId,
-) -> Option<(Span, &'f str)> {
+fn joined<'f>(w: &ListingWalks<'_, 'f>, v: VarId) -> Option<(Span, &'f str)> {
+    let shape = w.shape;
     let v = shape.copy_root(v);
     let inst = shape.inst(v)?;
     let table = match &inst.kind {
@@ -1800,11 +1859,10 @@ fn joined<'f>(
             ..
         } => {
             let starred = |i: usize| shape.is_starred(v, i);
-            let ns = (elems.iter().enumerate())
-                .any(|(i, e)| starred(i) && is_namespace(ir, served, shape, *e));
+            let ns = (elems.iter().enumerate()).any(|(i, e)| starred(i) && is_namespace(w, *e));
             let table = (elems.iter().enumerate())
                 .filter(|(i, _)| starred(*i))
-                .find_map(|(_, e)| table_global(ir, served, shape, *e));
+                .find_map(|(_, e)| table_global(w, *e));
             table.filter(|_| ns)
         }
         InstKind::BinOp {
@@ -1812,12 +1870,9 @@ fn joined<'f>(
             lhs,
             rhs,
             ..
-        } => match (
-            is_namespace(ir, served, shape, *lhs),
-            is_namespace(ir, served, shape, *rhs),
-        ) {
-            (true, false) => table_global(ir, served, shape, *rhs),
-            (false, true) => table_global(ir, served, shape, *lhs),
+        } => match (is_namespace(w, *lhs), is_namespace(w, *rhs)) {
+            (true, false) => table_global(w, *rhs),
+            (false, true) => table_global(w, *lhs),
             _ => None,
         },
         _ => None,
@@ -1829,16 +1884,11 @@ fn joined<'f>(
 /// holds with every element kept as many times as it occurs: the join itself, `sorted` or
 /// `list` of it, or a list comprehension appending each element of it that only
 /// `not n.startswith("...")` tests drop, with the prefixes they drop.
-fn returned_join<'f>(
-    ir: &ModuleIr,
-    served: &[String],
-    shape: &FnShape<'f>,
-    v: VarId,
-) -> Option<(Span, &'f str, Vec<String>)> {
-    let owner = "heki_effect::resolver::getattr_exports::returned_join";
+fn returned_join<'f>(w: &ListingWalks<'_, 'f>, v: VarId) -> Option<(Span, &'f str, Vec<String>)> {
+    let (ir, served, shape) = (w.ir, w.served, w.shape);
     let link_of = |x: VarId| {
         let x = shape.copy_root(x);
-        if let Some((span, table)) = joined(ir, served, shape, x) {
+        if let Some((span, table)) = joined(w, x) {
             return Ok(Some((span, table, Vec::new())));
         }
         match shape.inst(x).map(|i| &i.kind) {
@@ -1862,43 +1912,27 @@ fn returned_join<'f>(
                 kind: BuiltinKind::List,
                 elems,
                 ..
-            }) if elems.is_empty() => Ok(comprehension_join(ir, served, shape, x)),
+            }) if elems.is_empty() => Ok(comprehension_join(w, x)),
             _ => Ok(None),
         }
     };
-    chain_end(owner, shape, v, link_of).flatten()
+    chain_end(&w.returned, v, link_of).flatten()
 }
 
 /// [`returned_join`] for the list `acc` a comprehension builds: its one change appends the
-/// element the loop takes from a join, and each branch of the function either takes that
-/// loop's next element or tests `not element.startswith(prefix)` for a string literal.
+/// element the loop takes from a join ([`ListingWalks::appended`]), and each branch of the
+/// function either takes that loop's next element or tests `not element.startswith(prefix)`
+/// for a string literal.
 fn comprehension_join<'f>(
-    ir: &ModuleIr,
-    served: &[String],
-    shape: &FnShape<'f>,
+    w: &ListingWalks<'_, 'f>,
     acc: VarId,
 ) -> Option<(Span, &'f str, Vec<String>)> {
+    let shape = w.shape;
     let f = shape.f;
     let kind = |v: VarId| shape.inst(shape.copy_root(v)).map(|i| &i.kind);
-    let mut element = None;
-    for i in f.blocks.iter().flat_map(|b| &b.insts) {
-        if !(i.kind.operands().into_iter()).any(|o| shape.copy_root(o) == acc) {
-            continue;
-        }
-        match &i.kind {
-            InstKind::Copy { .. } => {}
-            InstKind::MethodCall {
-                recv, method, args, ..
-            } if method == "append" && shape.copy_root(*recv) == acc && args.len() == 1 => {
-                element.is_none().then_some(())?;
-                element = Some(shape.copy_root(args[0]));
-            }
-            _ => return None,
-        }
-    }
-    let element = element?;
+    let element = w.appended(acc)?;
     let iterable = shape.iterated_by(element)?;
-    let (span, table) = joined(ir, served, shape, shape.copy_root(iterable))?;
+    let (span, table) = joined(w, shape.copy_root(iterable))?;
     let mut dropped = Vec::new();
     for b in &f.blocks {
         let Terminator::Branch { cond, .. } = b.terminator else {
