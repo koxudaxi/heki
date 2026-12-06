@@ -85,8 +85,7 @@ if __name__ == "__main__":
 
 /// Each `EFF121` report as `path:line: message`.
 fn reports(p: &Project) -> Vec<String> {
-    let (code, stdout, stderr) =
-        p.check(&["--output-format", "json", "--select", "EFF121", "."]);
+    let (code, stdout, stderr) = p.check(&["--output-format", "json", "--select", "EFF121", "."]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     let mut out: Vec<String> = (diags.iter())
@@ -125,7 +124,7 @@ fn the_toy_reports_at_the_failing_calls() {
         "pkg/cli.py:16: `tomllib.loads` can raise `tomllib.TOMLDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback (2 entry points reach it); the script `pkg` also exits with 1 for a result, so a traceback reads as that result",
         "pkg/cli.py:20: `pathlib.Path.expanduser` can raise `RuntimeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback (2 entry points reach it); the script `pkg` also exits with 1 for a result, so a traceback reads as that result",
         "pkg/cli.py:24: `str.encode` can raise `LookupError`, `UnicodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback (2 entry points reach it); the script `pkg` also exits with 1 for a result, so a traceback reads as that result",
-        "pkg/cli.py:33: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback (2 entry points reach it); the script `pkg` also exits with 1 for a result, so a traceback reads as that result"
+        "pkg/cli.py:33: `pathlib.Path.read_text` can raise `UnicodeDecodeError` on input from outside, and no `except` on the way from the script `pkg` takes it: the program ends in a traceback (2 entry points reach it); the script `pkg` also exits with 1 for a result, so a traceback reads as that result",
     ];
     assert_eq!(reports(&p), expected);
 }
@@ -261,10 +260,13 @@ def stop(text: str) -> object:
     let files = [("pkg/tool.py", tool), ("pkg/api.py", api)];
     let p = project("eff121_entries", bare, &files);
     let without = reports(&p);
-    let configured = format!("{bare}\n[tool.heki.lint.exceptions]\nentries = [\"pkg.api:generate\", \"pkg.api:run\", \"pkg.api:stop\"]\n");
+    let configured = format!(
+        "{bare}\n[tool.heki.lint.exceptions]\nentries = [\"pkg.api:generate\", \"pkg.api:missing\", \"pkg.api:run\", \"pkg.api:stop\"]\n"
+    );
     let p = project("eff121_configured", &configured, &files);
     let with = reports(&p);
     // The `__main__` block reaches `read` through its first call; `safe` takes `Exception`.
+    // `pkg.api:missing` names no function: it is no entry and reaches nothing.
     let main_block = [
         "pkg/tool.py:6: `pathlib.Path.expanduser` can raise `RuntimeError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.tool` takes it: the program ends in a traceback",
         "pkg/tool.py:6: `pathlib.Path.read_text` can raise `FileNotFoundError`, `IsADirectoryError`, `PermissionError`, `UnicodeDecodeError` on input from outside, and no `except` on the way from the `__main__` block of `pkg.tool` takes it: the program ends in a traceback",
