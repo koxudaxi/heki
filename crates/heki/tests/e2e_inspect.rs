@@ -4283,7 +4283,11 @@ fn a_write_to_the_output_makes_the_function_impure() {
         assert_eq!(effects[0]["effect"], "output", "{symbol}");
         assert_eq!(effects[0]["blocking"], false, "{symbol}");
         let hop = &effects[0]["chain"][0];
-        assert_eq!((&hop["line"], &hop["calls"]), (&json!(line), &json!(calls)), "{symbol}");
+        assert_eq!(
+            (&hop["line"], &hop["calls"]),
+            (&json!(line), &json!(calls)),
+            "{symbol}"
+        );
     }
     let r = report(&p, "m.adds");
     assert_eq!(r["purity"]["verdict"], "pure", "{r:#}");
