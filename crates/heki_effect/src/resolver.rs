@@ -3857,7 +3857,7 @@ const NEVER_TYPES: &[&str] = &[
 /// `True` / `False`; `None` for any other expression.
 /// What the class statement `class` gives the pydantic configuration key `key`: its class
 /// keyword (`class M(BaseModel, regex_engine="python-re")`), else its body's `Config` class of
-/// plain assignments (`class Config: frozen = True`), else its body's `model_config` when that is
+/// no bases and plain assignments (`class Config: frozen = True`), else its body's `model_config` when that is
 /// a dict display or a `pydantic.ConfigDict(...)` call heki reads whole; a string or boolean
 /// literal. `**` keywords and any other binding of `model_config` or `Config` may set it.
 fn model_setting(
@@ -3881,15 +3881,6 @@ fn model_setting(
     if !text.contains("model_config") && !text.contains("Config") {
         return ModelSetting::Unset;
     }
-    // Pydantic refuses a class setting both; the nested `Config` decides when it is there.
-    match heki_ast::class_setting(text, "Config", key) {
-        None => {}
-        Some(heki_ast::ClassSetting::Unset { .. }) => return ModelSetting::Unset,
-        Some(heki_ast::ClassSetting::Literal { value, .. }) => {
-            return ModelSetting::Literal(value.into());
-        }
-        Some(heki_ast::ClassSetting::Open) => return ModelSetting::Open,
-    }
     let config_dict = |callee: &Option<String>| {
         callee.as_deref().is_none_or(|c| {
             decls.resolve_dotted(c, false).is_some_and(|fqn| {
@@ -3900,6 +3891,18 @@ fn model_setting(
             })
         })
     };
+    // Pydantic refuses a class setting both; the nested `Config` decides when it is there (a
+    // class, a dict display or a `ConfigDict(...)` call bound to the name).
+    match heki_ast::class_setting(text, "Config", key) {
+        None => {}
+        Some(heki_ast::ClassSetting::Unset { callee }) if config_dict(&callee) => {
+            return ModelSetting::Unset;
+        }
+        Some(heki_ast::ClassSetting::Literal { callee, value }) if config_dict(&callee) => {
+            return ModelSetting::Literal(value.into());
+        }
+        Some(_) => return ModelSetting::Open,
+    }
     match heki_ast::class_setting(text, "model_config", key) {
         None => ModelSetting::Unset,
         Some(heki_ast::ClassSetting::Unset { callee }) if config_dict(&callee) => {

@@ -1911,6 +1911,18 @@ def run_configs(a: KeywordRequest, b: OpenConfigRequest, c: PlainConfigRequest, 
 def run_untyped(req, conn: sqlite3.Connection):
     for t in req.tags:
         conn.execute("SELECT ?", (t,))
+
+
+import pydantic
+
+
+class DottedRequest(pydantic.BaseModel):
+    tags: list[str] = pydantic.Field(max_length=3)
+
+
+def run_dotted(req: DottedRequest, conn: sqlite3.Connection):
+    for t in req.tags:
+        conn.execute("SELECT ?", (t,))
 "#;
 
 /// `(file:line, rule)` as [`reported`] gives them, with ` [heuristic]` after the code of every
@@ -1921,8 +1933,7 @@ fn reported_tiers(p: &Project, version: &str) -> Vec<(String, String)> {
         "json",
         "--select",
         "EFF102,EFF103,OPT112,OPT113,DATA101",
-        "--heuristic",
-        "--target-version",
+                "--target-version",
         version,
     ]);
     assert!(code == 0 || code == 1, "exit {code}: {stderr}");
@@ -1935,7 +1946,10 @@ fn reported_tiers(p: &Project, version: &str) -> Vec<(String, String)> {
                 Some("heuristic") => format!("{code} [heuristic]"),
                 _ => code.to_owned(),
             };
-            (format!("{}:{}", d["path"].as_str().unwrap(), d["line"]), label)
+            (
+                format!("{}:{}", d["path"].as_str().unwrap(), d["line"]),
+                label,
+            )
         })
         .collect();
     out.sort();
@@ -1957,10 +1971,15 @@ fn a_length_construction_checks_makes_the_size_rules_heuristic() {
     // three frozen models a function stores the tuple of, the one frozen by its class keyword is
     // not reported (line 273); a `Config` frozen by a value heki does not read or not frozen
     // leaves the store open (lines 275, 277). A receiver of no class heki knows stays exact
-    // (line 282).
+    // (line 282). `pydantic.Field` through a module import is not read yet and stays exact (line 294).
     let p = Project::new("sizes_validated_lengths");
     p.write("validated.py", VALIDATED_LENGTHS);
-    let h = |line: u32, rule: &str| (format!("validated.py:{line}"), format!("{rule} [heuristic]"));
+    let h = |line: u32, rule: &str| {
+        (
+            format!("validated.py:{line}"),
+            format!("{rule} [heuristic]"),
+        )
+    };
     let e = |line: u32, rule: &str| (format!("validated.py:{line}"), rule.to_owned());
     let mut expected = vec![
         h(15, "EFF102"),
@@ -1995,6 +2014,7 @@ fn a_length_construction_checks_makes_the_size_rules_heuristic() {
         h(275, "EFF103"),
         h(277, "EFF103"),
         e(282, "EFF103"),
+        e(294, "EFF103"),
     ];
     expected.sort();
     for version in ["py311", "py312"] {

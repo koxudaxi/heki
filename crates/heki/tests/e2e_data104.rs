@@ -1,9 +1,10 @@
 //! `DATA104` (`invalid-regex-pattern`) end to end: a pydantic field's `pattern` literal that the
 //! Rust `regex` engine refuses. Each arm through the binary: `Field`, `StringConstraints` in an
 //! annotation, `pydantic.Field` through a module import and `constr`; the engine chosen by the
-//! model's merged configuration (a `ConfigDict` call, a dict display, a class keyword, a base in
-//! another module, `typing.Generic` along the MRO); the `config-unread` cause (a base heki
-//! cannot read, a library base, a `Config` class, unpacked keywords, a keyword that is no
+//! model's merged configuration (a `ConfigDict` call, a dict display, a class keyword, a nested
+//! `Config` class, a base in another module, `typing.Generic` along the MRO); the
+//! `config-unread` cause (a base heki cannot read, a library base, a `Config` class with a base,
+//! a `Config` bound to a call heki does not read, unpacked keywords, a keyword that is no
 //! literal); and what is not reported (a pattern the engine reads, `python-re`, an unknown
 //! engine, no model, a name the class body binds, a callee the catalog does not list, a callee no import binds).
 
@@ -39,7 +40,7 @@ import pydantic
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, constr
 from sqlmodel import SQLModel
 
-from pkg.base import PythonBase, Unread, helper
+from pkg.base import PythonBase, Unread, helper, make
 
 T = TypeVar("T")
 ENGINE = "rust-regex"
@@ -104,6 +105,30 @@ class Legacy(BaseModel):
         frozen = True
 
     tag: str = Field(pattern=r"^(?!h)")
+
+
+class LegacyPython(BaseModel):
+    class Config:
+        regex_engine = "python-re"
+
+    tag: str = Field(pattern=r"^(?!n)")
+
+
+class SharedConfig:
+    regex_engine = "python-re"
+
+
+class LegacyShared(BaseModel):
+    class Config(SharedConfig):
+        frozen = True
+
+    tag: str = Field(pattern=r"^(?!o)")
+
+
+class Made(BaseModel):
+    Config = make()
+
+    tag: str = Field(pattern=r"^(?!p)")
 
 
 class Keywords(BaseModel, **opts):
@@ -178,8 +203,9 @@ fn reports_patterns_the_default_engine_refuses() {
         "(?!b)",
         "(?!c)",
         "(?!e)",
+        "(?!h)",
     ];
-    let unread = ["(?!f)", "(?!g)", "(?!h)", "(?!i)", "(?!j)"];
+    let unread = ["(?!f)", "(?!g)", "(?!i)", "(?!j)", "(?!o)", "(?!p)"];
     let mut expected: Vec<(usize, String)> = (established.iter())
         .map(|n| (line_of(n), format!("pkg/models.py:{} []", line_of(n))))
         .chain(unread.iter().map(|n| {

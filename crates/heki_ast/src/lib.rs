@@ -497,9 +497,9 @@ pub enum ClassSetting {
 
 /// What the class statement `text` (its body indented as written) binds `name` to in its body,
 /// for `key` (`model_config = ConfigDict(regex_engine="python-re")`), or what the body of a
-/// class `name` it defines binds `key` to (`class Config: frozen = True`). `None` when the body
-/// does not bind `name` at its top level by assignment or class statement and binds it nowhere
-/// else either.
+/// class `name` of no bases it defines binds `key` to (`class Config: frozen = True`). `None`
+/// when the body does not bind `name` at its top level by assignment or class statement and
+/// binds it nowhere else either.
 pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> {
     use ruff_python_ast::{Expr, Stmt};
     let parsed = parse_module(text).ok()?;
@@ -541,7 +541,14 @@ pub fn class_setting(text: &str, name: &str, key: &str) -> Option<ClassSetting> 
         return Some(ClassSetting::Open);
     }
     if let [config] = nested.as_slice() {
-        // A body of plain assignments: the one binding `key` gives it, as a literal.
+        // A class of no bases with a body of plain assignments: the one binding `key` gives it,
+        // as a literal. Pydantic reads the class's attributes through `dir()`, so a base may set
+        // it.
+        if (config.arguments.as_deref())
+            .is_some_and(|a| !a.args.is_empty() || !a.keywords.is_empty())
+        {
+            return Some(ClassSetting::Open);
+        }
         let mut given = None;
         for stmt in &config.body {
             let target = match stmt {
@@ -622,20 +629,52 @@ mod tests {
             value: value.to_owned(),
         };
         let cases: &[(&str, Option<ClassSetting>)] = &[
-            ("class M:\n    class Config:\n        frozen = True\n", Some(literal("True"))),
-            ("class M:\n    class Config:\n        \"\"\"Doc.\"\"\"\n        extra: str = \"forbid\"\n", Some(ClassSetting::Unset { callee: None })),
-            ("class M:\n    class Config:\n        frozen = FROZEN\n", Some(ClassSetting::Open)),
-            ("class M:\n    class Config:\n        frozen = True\n        frozen = False\n", Some(ClassSetting::Open)),
-            ("class M:\n    class Config:\n        if x:\n            frozen = True\n", Some(ClassSetting::Open)),
-            ("class M:\n    class Config:\n        a = b = True\n", Some(ClassSetting::Open)),
-            ("class M:\n    Config = {}\n    class Config:\n        frozen = True\n", Some(ClassSetting::Open)),
+            (
+                "class M:\n    class Config:\n        frozen = True\n",
+                Some(literal("True")),
+            ),
+            (
+                "class M:\n    class Config:\n        \"\"\"Doc.\"\"\"\n        extra: str = \"forbid\"\n",
+                Some(ClassSetting::Unset { callee: None }),
+            ),
+            (
+                "class M:\n    class Config:\n        frozen = FROZEN\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    class Config:\n        frozen = True\n        frozen = False\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    class Config:\n        if x:\n            frozen = True\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    class Config:\n        a = b = True\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    Config = {}\n    class Config:\n        frozen = True\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    class Config(Shared):\n        frozen = True\n",
+                Some(ClassSetting::Open),
+            ),
+            (
+                "class M:\n    class Config():\n        frozen = True\n",
+                Some(literal("True")),
+            ),
             ("class M:\n    class Other:\n        frozen = True\n", None),
         ];
         for (text, expected) in cases {
             assert_eq!(&class_setting(text, "Config", "frozen"), expected, "{text}");
         }
         let dict = "class M:\n    model_config = {\"frozen\": False}\n";
-        assert_eq!(class_setting(dict, "model_config", "frozen"), Some(literal("False")));
+        assert_eq!(
+            class_setting(dict, "model_config", "frozen"),
+            Some(literal("False"))
+        );
     }
 
     #[test]
@@ -688,6 +727,12 @@ mod tests {
             })
         );
         assert_eq!(read("    model_config: ClassVar[ConfigDict]\n"), None);
+        // A class statement of the name is read as a body of assignments; the caller decides
+        // which names a class may bind (a nested `Config`).
+        assert_eq!(
+            read("    class model_config: ...\n"),
+            Some(ClassSetting::Unset { callee: None })
+        );
         for open in [
             "    model_config = ConfigDict(**base)\n",
             "    model_config = {**base}\n",
@@ -697,7 +742,6 @@ mod tests {
             "    model_config = other = ConfigDict()\n",
             "    if X:\n        model_config = ConfigDict()\n",
             "    def model_config(self): ...\n",
-            "    class model_config: ...\n",
         ] {
             assert_eq!(read(open), Some(ClassSetting::Open), "{open}");
         }
