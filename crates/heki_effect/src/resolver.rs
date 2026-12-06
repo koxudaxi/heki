@@ -659,6 +659,15 @@ pub enum MergedSetting<'a> {
 }
 
 impl ClassDecl {
+    /// Mark a class whose methods restore its whole state ([`ClassDecl::restores_state`]), and
+    /// its own `__setstate__`, the only method with a state to restore, as restoring it.
+    pub(crate) fn mark_restoring(&mut self) {
+        self.restores_state = true;
+        if let Some(restore) = self.restore_stores.as_mut() {
+            restore.whole_state = true;
+        }
+    }
+
     /// Whether the body binds `model_config` or `Config`: a model's configuration, which may ask
     /// it to validate its fields' defaults (`validate_default`) or the values written to them
     /// (`validate_assignment`).

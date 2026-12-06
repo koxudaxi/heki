@@ -585,11 +585,7 @@ impl Decided {
         }
         for qualname in self.restoring {
             if let Some(class) = decls.classes.get_mut(&qualname) {
-                class.restores_state = true;
-                // Only a `__setstate__` has a state to restore.
-                if let Some(restore) = class.restore_stores.as_mut() {
-                    restore.whole_state = true;
-                }
+                class.mark_restoring();
             }
         }
         for (qualname, attrs) in self.in_place {
