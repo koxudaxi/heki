@@ -16,8 +16,8 @@ use heki_diagnostics::{
 };
 use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::{
-    Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectIndex,
-    TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
+    Contracts, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations, ProjectDecls,
+    ProjectIndex, TypedWrites, UnreadModule, analyze_declared_project, project_declarations,
 };
 use heki_env::environment::{self, Choices, Process, Selection};
 use heki_env::problem::suppression_settings;
@@ -789,13 +789,14 @@ fn discovered_files(
 /// hold (by project-relative path), in the order of a walk sorted by name: at most `limit` of
 /// them, among the first `max_entries` entries of the walk. Returns them with whether the walk
 /// saw every entry: an entry it cannot read leaves them a lower bound.
-pub fn files_left_out(
+/// Each comes with its project-relative path.
+fn files_left_out(
     root: &Path,
     exclude: &ExcludeSet,
     analyzed: &dyn Fn(&str) -> bool,
     limit: usize,
     max_entries: usize,
-) -> (Vec<PathBuf>, bool) {
+) -> (Vec<(PathBuf, String)>, bool) {
     let mut found = Vec::new();
     let mut complete = true;
     for (seen, entry) in walk_project(root, root, exclude, true).enumerate() {
@@ -807,12 +808,28 @@ pub fn files_left_out(
             continue;
         };
         let path = entry.path();
-        if path.is_file() && walked_python(path, root, exclude) && !analyzed(&rel_posix(path, root))
+        if !path.extension().is_some_and(|e| e == "py" || e == "pyi")
+            || !(entry.file_type().is_some_and(|t| t.is_file()) || path.is_file())
         {
-            found.push(path.to_path_buf());
+            continue;
+        }
+        let rel = walked_rel(&entry, root);
+        if !is_excluded(&rel, exclude) && !analyzed(&rel) {
+            found.push((path.to_path_buf(), rel));
         }
     }
     (found, complete)
+}
+
+/// [`rel_posix`] of an entry of a walk of `root`, which is canonical (the project root): the
+/// walk follows no symbolic link, so an entry that is not one is its own canonical path and
+/// needs no lookup in the file system.
+fn walked_rel(entry: &ignore::DirEntry, root: &Path) -> String {
+    let path = entry.path();
+    if entry.path_is_symlink() || !path.starts_with(root) {
+        return rel_posix(path, root);
+    }
+    relative_path(path, path, root)
 }
 
 /// The Python files that discovery from the root of `project` finds (with the same ignore files
@@ -824,6 +841,16 @@ pub fn paths_leave_out<T, C>(
     limit: usize,
     max_entries: usize,
 ) -> Result<(Vec<PathBuf>, bool), ProjectError> {
+    let (found, complete) = paths_left_out_rel(project, limit, max_entries)?;
+    Ok((found.into_iter().map(|(path, _)| path).collect(), complete))
+}
+
+/// [`paths_leave_out`], each file with its project-relative path.
+fn paths_left_out_rel<T, C>(
+    project: &Project<T, C>,
+    limit: usize,
+    max_entries: usize,
+) -> Result<(Vec<(PathBuf, String)>, bool), ProjectError> {
     let env = &project.env;
     if project.covered()("") {
         return Ok((Vec::new(), true));
@@ -885,15 +912,15 @@ fn left_out_modules<T, C>(
     imports: &[[Option<String>; 2]],
     with_packages: bool,
 ) -> Result<(Vec<LeftOutImport>, bool), ProjectError> {
-    let (left_out, complete) = paths_leave_out(project, usize::MAX, max_entries)?;
+    let (left_out, complete) = paths_left_out_rel(project, usize::MAX, max_entries)?;
     if left_out.is_empty() {
         return Ok((Vec::new(), complete));
     }
     let env = &project.env;
     let left_out: FxHashMap<String, PathBuf> = left_out
         .into_iter()
-        .map(|path| {
-            let (module, _) = module_of(&rel_posix(&path, &env.root), &path, &env.layout);
+        .map(|(path, rel)| {
+            let (module, _) = module_of(&rel, &path, &env.layout);
             (module, display_path(&path))
         })
         .collect();
@@ -1930,6 +1957,10 @@ pub struct Indexed {
     pub selection: RuleSelection,
     pub snapshot: Option<SummarySnapshot>,
     pub index: ProjectIndex,
+    /// The declarations of `index` ([`ProjectIndex::project_decls`]), built once with it. Code
+    /// that puts an index of other files in `index` puts their declarations here (`heki
+    /// recommend`'s trial of edited files).
+    pub decls: Arc<ProjectDecls>,
     /// Where the rules mark the allowance entries that allow an access, when a contract judges
     /// its allowances (`unused-allowances`).
     pub allowance_uses: Option<AllowanceUses>,
@@ -1959,12 +1990,20 @@ impl Indexed {
         let env = &project.env;
         let facts = IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?;
         let index = project.index_declared(facts, declarations);
+        // Declarations made under another catalog are not those of the index
+        // ([`Project::index_declared`]).
+        let decls = if declarations.made_under(&env.kb) {
+            Arc::clone(declarations.decls())
+        } else {
+            Arc::new(index.project_decls())
+        };
         let allowance_uses = AllowanceUses::of(&env.cfg, &selection);
         Ok(Self {
             project,
             selection,
             snapshot,
             index,
+            decls,
             allowance_uses,
         })
     }
@@ -2107,7 +2146,8 @@ impl Indexed {
     }
 
     /// [`Self::reports`] with the contracts of `cfg` over `index` (built with them), marking
-    /// the allowances in `allowance_uses`.
+    /// the allowances in `allowance_uses`. The declarations are [`Self::decls`]: an index of
+    /// the same files under the same catalog has the same ones, whatever its contracts.
     fn reports_with(
         &self,
         cfg: &HekiConfig,
@@ -2117,7 +2157,6 @@ impl Indexed {
         open_premises: bool,
     ) -> Result<Vec<Diagnostic>, RuleConfigError> {
         let env = &self.project.env;
-        let decls = index.project_decls();
         let sources: FxHashMap<&Path, &str> = self
             .project
             .files
@@ -2129,7 +2168,7 @@ impl Indexed {
         let extras = CheckExtras {
             soundness_kb: &env.soundness_kb,
             snapshot: self.snapshot.as_ref(),
-            decls: Some(&decls),
+            decls: Some(&self.decls),
             project_patches_builtins: Some(
                 self.project.files.iter().any(ParsedFile::patches_builtins),
             ),

@@ -4108,7 +4108,9 @@ pub fn analyze_project_for(
 pub struct ProjectDeclarations {
     /// The digest of the catalog they were made under.
     catalog: String,
-    decls: ProjectDecls,
+    /// Shared with the analyses over them ([`Self::decls`]): building them again costs as much
+    /// as building them once.
+    decls: Arc<ProjectDecls>,
     /// Each module's own completed declarations, in the order of the modules.
     own: Vec<(Arc<ModuleDecls>, DeclKeys)>,
     unread: Vec<FileSummary>,
@@ -4124,7 +4126,7 @@ pub fn project_declarations(
     let (decls, own) = resolver::project_decls_for(modules, kb, Some(known), false);
     ProjectDeclarations {
         catalog: kb.digest.clone(),
-        decls: decls.into_completed(),
+        decls: Arc::new(decls.into_completed()),
         own,
         unread,
     }
@@ -4134,6 +4136,13 @@ impl ProjectDeclarations {
     /// Whether they were made under the catalog `kb`.
     pub fn made_under(&self, kb: &EffectiveEcosystemKb) -> bool {
         self.catalog == kb.digest
+    }
+
+    /// The completed declarations of the project: those [`ProjectIndex::project_decls`] builds
+    /// of an index [`analyze_declared_project`] made of them (the same modules in the same
+    /// order).
+    pub fn decls(&self) -> &Arc<ProjectDecls> {
+        &self.decls
     }
 }
 

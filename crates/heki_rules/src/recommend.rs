@@ -447,8 +447,9 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     );
     let configured_now = contracts::configured_reports(&discovery.project.env.cfg, &diags);
     let env = &discovery.project.env;
-    let declared = crate::declared_contracts(env, &discovery.index, &current)?;
-    let unmatched_entries = crate::unmatched_entries(env, &discovery.index, &current)?;
+    let (index, completed) = (&discovery.index, &discovery.decls);
+    let declared = crate::declared_contracts(env, index, completed, &current)?;
+    let unmatched_entries = crate::unmatched_entries(env, index, completed, &current)?;
     // Test code as `relax-async-in-tests` finds it: the test files.
     let tests: FxHashSet<&Path> = (discovery.project.files.iter())
         .filter(|f| heki_effect::code_kind::is_test_module(&f.rel, &env.cfg.test_files))

@@ -5370,13 +5370,16 @@ impl ProjectDecls {
                 continue;
             }
             // A class naming the protocol as a base implements it whatever its methods take.
-            let satisfies = |c: &str| {
-                members
-                    .get(c)
-                    .is_some_and(|m| required.iter().all(|n| m.contains(n)))
-                    && (self.mro(c).iter().any(|b| b == p)
-                        || required.iter().all(|n| self.takes_protocol_calls(p, c, n)))
-            };
+            // Decided once per class: the roots below ask again for each class along an MRO.
+            let implementers: FxHashSet<&str> = (classes.iter())
+                .map(String::as_str)
+                .filter(|c| {
+                    (members.get(c)).is_some_and(|m| required.iter().all(|n| m.contains(n)))
+                        && (self.mro(c).iter().any(|b| b == p)
+                            || required.iter().all(|n| self.takes_protocol_calls(p, c, n)))
+                })
+                .collect();
+            let satisfies = |c: &str| implementers.contains(c);
             // The implementers that no other implementer the code sees covers. Production code
             // sees no test class, so a production class under a test base that implements the
             // protocol too is a root of its own there.
