@@ -366,8 +366,8 @@ fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &str)> {
 /// files of a watch) add up ([`Self::add`]) before they are folded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FoldedCount {
-    /// The reports of no group.
-    single: usize,
+    /// The reports of no group, by rule code.
+    single: BTreeMap<String, usize>,
     groups: BTreeMap<(String, &'static str, String), usize>,
 }
 
@@ -380,27 +380,40 @@ impl FoldedCount {
                     let group = (rule.to_owned(), certainty, key.to_owned());
                     *count.groups.entry(group).or_default() += 1;
                 }
-                None => count.single += 1,
+                None => *count.single.entry(d.rule_code.clone()).or_default() += 1,
             }
         }
         count
     }
 
     pub fn add(&mut self, other: &Self) {
-        self.single += other.single;
+        for (rule, n) in &other.single {
+            *self.single.entry(rule.clone()).or_default() += n;
+        }
         for (group, n) in &other.groups {
             *self.groups.entry(group.clone()).or_default() += n;
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.single == 0 && self.groups.is_empty()
+        self.single.is_empty() && self.groups.is_empty()
     }
 
     /// How many reports output shows.
     pub fn shown(&self) -> usize {
+        self.by_rule().values().sum()
+    }
+
+    /// How many reports of each rule output shows, by rule code.
+    pub fn by_rule(&self) -> BTreeMap<&str, usize> {
         let folded = |n: usize| if n > ROOT_CAUSE_GROUP_THRESHOLD { 1 } else { n };
-        self.single + self.groups.values().map(|&n| folded(n)).sum::<usize>()
+        let mut counts: BTreeMap<&str, usize> = (self.single.iter())
+            .map(|(rule, &n)| (rule.as_str(), n))
+            .collect();
+        for ((rule, _, _), &n) in &self.groups {
+            *counts.entry(rule.as_str()).or_default() += folded(n);
+        }
+        counts
     }
 }
 

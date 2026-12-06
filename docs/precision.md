@@ -46,7 +46,8 @@ def fetch(url, refresh):
 ```console
 $ heki check .
 All checks passed (1 file(s)).
-note: 4 heuristic rule(s) are off, and 1 heuristic report(s) of the rules that ran are not shown; enable them with `--heuristic` or `lint.heuristic = true`
+...
+Not shown: 1 heuristic report(s) (EFF101 1), which may be wrong about the code. `--heuristic` shows them and runs 4 more heuristic rule(s).
 ...
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [error, heuristic] `handler` reaches the blocking call `requests.get` on the event loop

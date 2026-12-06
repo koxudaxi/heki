@@ -140,6 +140,9 @@ struct Diagnostics {
     limit_bytes: usize,
     /// The heuristic reports of exact rules withheld because `lint.heuristic` is off.
     heuristic_reports_withheld: usize,
+    /// The same reports by rule, for the note.
+    #[serde(skip)]
+    withheld: heki_rules::FoldedCount,
     files_not_analyzed: Vec<String>,
 }
 
@@ -318,7 +321,7 @@ impl Diagnostics {
     fn of(
         diags: &[Diagnostic],
         files_checked: usize,
-        withheld: usize,
+        withheld: heki_rules::FoldedCount,
         files_not_analyzed: Vec<String>,
     ) -> Self {
         let mut shown = Vec::new();
@@ -351,7 +354,8 @@ impl Diagnostics {
             omitted: diags.len() - shown.len(),
             shown,
             limit_bytes: MAX_DIAGNOSTIC_BYTES,
-            heuristic_reports_withheld: withheld,
+            heuristic_reports_withheld: withheld.shown(),
+            withheld,
             files_not_analyzed,
         }
     }
@@ -558,7 +562,7 @@ fn write_diagnostics(out: &mut String, d: &Diagnostics, c: &Configuration) {
             d.omitted, d.limit_bytes
         );
     }
-    if let Some(note) = heuristic_hint(0, d.heuristic_reports_withheld) {
+    if let Some(note) = heuristic_hint(0, &d.withheld) {
         let _ = writeln!(out, "\n{note}");
     }
     if !d.files_not_analyzed.is_empty() {

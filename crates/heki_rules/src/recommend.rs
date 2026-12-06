@@ -151,7 +151,7 @@ impl Surroundings {
 /// JSON object keeps every field and its meaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
-    /// "Types the code already keeps", with every exact group.
+    /// "Read-only parameters", with every exact group.
     Types,
 }
 
@@ -1010,7 +1010,12 @@ pub fn render_text(report: &RecommendReport, text: TextOptions) -> String {
     }
     // The reports this section is about are those `heki check` does not show: what can be
     // adopted comes first.
-    premises::render(&mut out, &report.open_premises);
+    premises::render(
+        &mut out,
+        &report.open_premises,
+        text.all,
+        &rules::analysis_command(&report.analyzed, "recommend"),
+    );
     if !report.notes.is_empty() {
         out.push_str("\nNotes\n");
         for note in &report.notes {

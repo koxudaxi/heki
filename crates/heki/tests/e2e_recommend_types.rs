@@ -424,14 +424,14 @@ fn a_group_says_what_it_needs_and_what_guards_it() {
     assert!(established, "{outer:#}");
 }
 
-/// The section "Types the code already keeps" of `heki recommend <args>`.
+/// The section "Read-only parameters" of `heki recommend <args>`.
 fn types_text(p: &Project, args: &[&str]) -> String {
     let mut all = vec!["recommend"];
     all.extend_from_slice(args);
     let (code, out, err) = p.heki(&all);
     assert_eq!(code, 0, "{err}");
     let section = out
-        .split("\nTypes the code already keeps\n")
+        .split("\nRead-only parameters\n")
         .nth(1)
         .and_then(|rest| rest.split("\n\n").next())
         .unwrap_or_else(|| panic!("{out}"));
@@ -469,7 +469,7 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
     let lines: Vec<&str> = focused.lines().collect();
     assert!(
         lines[0].starts_with("heki recommend (experimental) on .: ")
-            && lines[1..3] == ["", "Types the code already keeps"]
+            && lines[1..3] == ["", "Read-only parameters"]
             && !focused.contains("Reports now"),
         "{focused}"
     );
@@ -2671,9 +2671,9 @@ fn a_project_implementer_of_the_read_only_type_opens_the_reads_it_may_run() {
 
 #[test]
 fn the_takeaways_name_the_types_path_when_exact_groups_exist() {
-    let line = "Types to apply: 7 exact group(s) of read-only parameters whose annotation can say \
-                so; heki recommend --focus types --diff | git apply adds them (Types the code \
-                already keeps)";
+    let line = "Mark 7 group(s) of parameters the code never changes as read-only (`Sequence`, \
+                `Mapping`), so that a type checker keeps them so: heki recommend --focus types \
+                --diff | git apply (Read-only parameters)";
     let (_, out, _) = project("recommend_types_takeaway").heki(&["recommend"]);
     let takeaways = out.split("\n\nReports now").next().unwrap();
     assert!(takeaways.contains(line), "{out}");
@@ -2681,7 +2681,7 @@ fn the_takeaways_name_the_types_path_when_exact_groups_exist() {
     let (_, out, _) = project("recommend_types_takeaway_paths").heki(&["recommend", "app"]);
     let takeaways = out.split("\n\nReports now").next().unwrap();
     assert!(
-        takeaways.contains("heki recommend app --focus types --diff | git apply adds them"),
+        takeaways.contains("heki recommend app --focus types --diff | git apply (Read-only"),
         "{out}"
     );
     let none = Project::new("recommend_types_takeaway_none");
@@ -2690,7 +2690,7 @@ fn the_takeaways_name_the_types_path_when_exact_groups_exist() {
         "def f(rows: list[int]) -> None:\n    rows.append(1)\n",
     );
     let (_, out, _) = none.heki(&["recommend"]);
-    assert!(!out.contains("Types to apply"), "{out}");
+    assert!(!out.contains("never changes as read-only"), "{out}");
 }
 
 /// Exact groups in public and private functions, a special method, a private module, and an

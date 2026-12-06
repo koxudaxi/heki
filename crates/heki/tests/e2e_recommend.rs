@@ -140,8 +140,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
     // own.
     let mut rest = out.clone();
     for header in [
-        "\nWhat keeps reports heuristic\n",
-        "\nWhat heki cannot see (no report either way)\n",
+        "\nWhy some reports are heuristic\n",
+        "\nCode heki cannot see into (no report either way)\n",
     ] {
         let (before, section) = rest.split_once(header).unwrap_or_else(|| panic!("{out}"));
         let after = section.split_once("\n\n").unwrap().1;
@@ -151,24 +151,24 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
         rest,
         "heki recommend (experimental) on .: 8 file(s), 21 function(s)\n\
          \n\
-         1. Quickest safety win: fix EFF101 at app/api.py:4 (get_user), the one exact report of a \
-         bug shown now, through 4 place(s): heki check (Reports now)\n\
-         2. Smallest wall for a coding agent: the effect-boundaries table \"app.lists without \
-         blocking calls\" (medium): 3 function(s) of app.lists reach no blocking call heki sees, called from \
-         1 other module(s); \
-         with fail = true, heki check fails on an edit that makes one reach a blocking call \
-         (Contract candidates; the table is in the keys at the end)\n\
-         3. Biggest blind spot: 1 call(s) heki does not resolve through a parameter without \
-         annotation or a value annotated `Any` or `object`; an annotation naming the class lets \
-         heki follow them (What heki cannot see)\n\
+         1. Fix the bug heki is sure of at app/api.py:4 in get_user (EFF101), the only one here, \
+         through 4 place(s). heki check shows it (Reports now)\n\
+         2. Keep a rule the code follows today: 3 function(s) of app.lists reach no blocking call \
+         heki sees, called from 1 other module(s). The effect-boundaries table \"app.lists \
+         without blocking calls\" (medium confidence, in the keys at the end) with fail = true \
+         makes heki check fail on an edit that makes one reach a blocking call (Rules the code \
+         already follows)\n\
+         3. Annotate the parameters behind 1 call(s) heki cannot follow: they have no \
+         annotation, or say `Any` or `object`. Naming the class lets heki check what the calls \
+         do (Code heki cannot see into)\n\
          \n\
          Reports now  2 shown (2 exact, 0 heuristic), 2 heuristic withheld, 4 heuristic rule(s) \
          off\n\
          \n\
-         Types the code already keeps\n\
+         Read-only parameters\n\
          \x20 No read-only parameter to suggest a type for here.\n\
          \n\
-         Rules worth enabling here\n\
+         Rules to turn on\n\
          \x20 rule    reports  exact  consequence  right about the code (published)  real harm  \
          block\n\
          \x20 EFF101        1      0  bug          88% (72-94%), n=60, 2026-12-04    54%        \
@@ -182,7 +182,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          experimental and exact: MUT101, MUT111; heki recommend --all names the 26 heuristic \
          one(s)\n\
          \n\
-         Contract candidates\n\
+         Rules the code already follows (contract candidates)\n\
          \x20 effect-boundaries  app.lists  medium\n\
          \x20   3 function(s) in 1 module(s) reach no blocking call heki sees; called from 1 other \
          module(s); 1 reach code heki \
@@ -216,7 +216,10 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
     );
     let (_, _, note) = p.heki(&["check"]);
     assert!(
-        note.contains("4 heuristic rule(s) are off, and 2 heuristic report(s) of the rules that ran are not shown"),
+        note.contains(
+            "Not shown: 2 heuristic report(s) (EFF101 1, OPT101 1), which may be wrong about the \
+             code. `--heuristic` shows them and runs 4 more heuristic rule(s)."
+        ),
         "{note}"
     );
     // The same counts as `heki check` for every selection, also with `lint.heuristic`.
@@ -753,7 +756,7 @@ fn rules_worth_enabling_follow_the_policy() {
     let (code, out, _) = p.heki(&["recommend"]);
     assert_eq!(code, 0);
     let section = out
-        .split("\nRules worth enabling here\n")
+        .split("\nRules to turn on\n")
         .nth(1)
         .and_then(|rest| rest.split("\n\n").next())
         .unwrap_or_else(|| panic!("{out}"));
@@ -997,7 +1000,7 @@ fn the_block_enables_exactly_the_reports_it_promises() {
     }
 }
 
-/// The command the text of `heki recommend <args>` names under "Rules worth enabling here".
+/// The command the text of `heki recommend <args>` names under "Rules to turn on".
 fn command_shown(p: &Project, args: &[&str]) -> Vec<String> {
     let mut all = vec!["recommend"];
     all.extend_from_slice(args);
@@ -1101,11 +1104,11 @@ fn the_command_under_the_rules_shows_every_report_they_count() {
 const SECTIONS: &[&str] = &[
     "\n1. ",
     "\nReports now  ",
-    "\nTypes the code already keeps\n",
-    "\nRules worth enabling here\n",
-    "\nWhat heki cannot see (no report either way)\n",
-    "\nContract candidates\n",
-    "\nWhat keeps reports heuristic\n",
+    "\nRead-only parameters\n",
+    "\nRules to turn on\n",
+    "\nCode heki cannot see into (no report either way)\n",
+    "\nRules the code already follows (contract candidates)\n",
+    "\nWhy some reports are heuristic\n",
     "\nNotes\n",
     "\npyproject.toml: keys to add or change\n",
 ];
@@ -1145,16 +1148,16 @@ fn the_takeaways_come_first_one_of_each_kind() {
     assert_eq!(
         lines,
         [
-            "Quickest safety win: fix EFF101 at app/api.py:4 (get_user), the one exact report of \
-             a bug shown now, through 4 place(s): heki check (Reports now)",
-            "Smallest wall for a coding agent: the effect-boundaries table \"scopes of app \
-             without blocking calls\" (medium): 11 function(s) of app.lists and 1 more reach no \
-             blocking call heki sees, called from 1 other module(s); with fail = true, heki check \
-             fails on an edit that makes one reach a blocking call (Contract candidates; the \
-             table is in the keys at the end)",
-            "Biggest blind spot: 1 call(s) heki does not resolve through a parameter without \
-             annotation or a value annotated `Any` or `object`; an annotation naming the class \
-             lets heki follow them (What heki cannot see)",
+            "Fix the bug heki is sure of at app/api.py:4 in get_user (EFF101), the only one \
+             here, through 4 place(s). heki check shows it (Reports now)",
+            "Keep a rule the code follows today: 11 function(s) of app.lists and 1 more reach no \
+             blocking call heki sees, called from 1 other module(s). The effect-boundaries table \
+             \"scopes of app without blocking calls\" (medium confidence, in the keys at the \
+             end) with fail = true makes heki check fail on an edit that makes one reach a \
+             blocking call (Rules the code already follows)",
+            "Annotate the parameters behind 1 call(s) heki cannot follow: they have no \
+             annotation, or say `Any` or `object`. Naming the class lets heki check what the \
+             calls do (Code heki cannot see into)",
         ],
         "{out}"
     );
@@ -1179,8 +1182,8 @@ fn the_takeaways_come_first_one_of_each_kind() {
     // At `fail-on = "warning"`, a contract's reports fail the run without `fail = true`.
     p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
     assert!(takeaways(&p, &[])[1].ends_with(
-        "; at fail-on = \"warning\", heki check fails on an edit that makes one reach a \
-             blocking call (Contract candidates; the table is in the keys at the end)"
+        " makes heki check fail at fail-on = \"warning\" on an edit that makes one reach a \
+             blocking call (Rules the code already follows)"
     ));
 }
 
@@ -1190,8 +1193,8 @@ fn the_quickest_safety_win_is_the_rule_with_the_most_exact_reports_of_a_bug() {
     let lines = takeaways(&p, &["--select", "OPT101"]);
     assert_eq!(
         lines[0],
-        "Quickest safety win: EFF101 adds 1 exact report(s) of a bug here: heki check --select \
-         OPT101 --extend-select EFF101 (Rules worth enabling here)"
+        "Turn on EFF101: it finds 1 bug(s) here that heki is sure of. heki check --select \
+         OPT101 --extend-select EFF101 shows them (Rules to turn on)"
     );
     let command: Vec<&str> = "--select OPT101 --extend-select EFF101"
         .split(' ')
@@ -1208,8 +1211,8 @@ fn the_quickest_safety_win_is_the_rule_with_the_most_exact_reports_of_a_bug() {
     );
     assert_eq!(
         takeaways(&p, &[])[0],
-        "Quickest safety win: fix EFF101 at app/jobs.py:5 (tick), of the 2 exact reports of a bug \
-         shown now the one through the fewest places (2): heki check (Reports now)"
+        "Fix the bug heki is sure of at app/jobs.py:5 in tick (EFF101), of the 2 here the one \
+         through the fewest places (2). heki check shows it (Reports now)"
     );
     // With a baseline, the regressions among its reports.
     let (code, _, err) = p.heki(&[
@@ -1223,9 +1226,9 @@ fn the_quickest_safety_win_is_the_rule_with_the_most_exact_reports_of_a_bug() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         takeaways(&p, &["--select", "OPT101", "--baseline", "b.toml"])[0],
-        "Quickest safety win: EFF101 adds 2 exact report(s) of a bug here, 0 regression(s) among \
-         its reports: heki check --select OPT101 --baseline b.toml --extend-select EFF101 (Rules \
-         worth enabling here)"
+        "Turn on EFF101: it finds 2 bug(s) here that heki is sure of, 0 regression(s) among its \
+         reports. heki check --select OPT101 --baseline b.toml --extend-select EFF101 shows them \
+         (Rules to turn on)"
     );
 }
 
@@ -1255,11 +1258,11 @@ fn a_source_root_the_block_adds_comes_first() {
     assert_eq!(
         takeaways(&p, &[]),
         [
-            "Biggest blind spot: 2 import(s) name files below backend, which heki does not take \
-             for a source root; add src = [\"backend\"] (keys at the end), then run heki \
-             recommend again: it renames modules (What heki cannot see)",
-            "Quickest safety win: fix EFF101 at backend/jobs.py:5 (tick), the one exact report of \
-             a bug shown now, through 2 place(s): heki check (Reports now)",
+            "Add src = [\"backend\"] (in the keys at the end): 2 import(s) name files below \
+             backend, which heki does not take for a source root. Then run heki recommend again, \
+             as it renames modules (Code heki cannot see into)",
+            "Fix the bug heki is sure of at backend/jobs.py:5 in tick (EFF101), the only one \
+             here, through 2 place(s). heki check shows it (Reports now)",
         ]
     );
 }
@@ -1273,14 +1276,14 @@ fn the_biggest_blind_spot_is_the_part_with_the_most_calls_a_setting_or_an_annota
     // annotation.
     assert_eq!(
         blind_spot(&p),
-        "Biggest blind spot: 3 call(s) of 3 library name(s) without a catalog entry, which heki \
-         takes to have no effect, such as stripe.Charge.create; an [[tool.heki.ecosystem]] entry \
-         for a name whose effects you know removes it (What heki cannot see)"
+        "Tell heki what 3 library name(s) do, such as stripe.Charge.create: heki knows nothing \
+         of them and takes their 3 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a \
+         name whose effects you know fixes that (Code heki cannot see into)"
     );
     // In a heki.toml, the table is at the top level.
     p.write("heki.toml", "");
     assert!(
-        blind_spot(&p).contains("; an [[ecosystem]] entry for a name"),
+        blind_spot(&p).contains(". An [[ecosystem]] entry for a name"),
         "{}",
         blind_spot(&p)
     );
@@ -1293,9 +1296,9 @@ fn the_biggest_blind_spot_is_the_part_with_the_most_calls_a_setting_or_an_annota
     assert_eq!(
         takeaways(&q, &[]),
         [format!(
-            "Biggest blind spot: 1 call(s) of 1 name(s) heki's catalog lacks in packages it \
-             covers, such as requests.utils.quote; if they wait or send a query, report them at \
-             {}/issues for a catalog entry (What heki cannot see)",
+            "Check 1 name(s) heki does not know in packages it covers, such as \
+             requests.utils.quote (1 call(s)): if they wait or send a database query, report \
+             them at {}/issues so that heki learns them (Code heki cannot see into)",
             env!("CARGO_PKG_REPOSITORY")
         )]
     );
@@ -1547,7 +1550,7 @@ fn heuristic_claims(name: &str) -> Project {
     p
 }
 
-/// The rows of "What keeps reports heuristic" as `(name, cause, closer, reports, only open)`.
+/// The rows of "Why some reports are heuristic" as `(name, cause, closer, reports, only open)`.
 fn cause_rows(report: &Value) -> Vec<(String, String, String, u64, u64)> {
     report["open_premises"]["by_cause"]
         .as_array()
@@ -1563,6 +1566,34 @@ fn cause_rows(report: &Value) -> Vec<(String, String, String, u64, u64)> {
             )
         })
         .collect()
+}
+
+/// A loop over a work list that `pop(0)` takes from: an `OPT120` report that leaves three
+/// causes open.
+const WORK_LIST: &str = "def steps(final, preds):\n    result = []\n    todo = []\n    seen = set()\n    todo.append(final)\n    while todo:\n        step = todo.pop(0)\n        if step in seen:\n            if step != final:\n                result.remove(step)\n                result.append(step)\n            continue\n        seen.add(step)\n        result.append(step)\n        todo.extend(preds.get(step, ()))\n    return list(reversed(result))\n";
+
+#[test]
+fn the_text_lists_the_first_five_causes_and_counts_the_others() {
+    let p = heuristic_claims("recommend_open_premises_cap");
+    p.write("app/steps.py", WORK_LIST);
+    let section = |args: &[&str]| {
+        let (_, out, _) = p.heki(&[&["recommend", "--extend-select", "OPT120"][..], args].concat());
+        let start = out.find("\nWhy some reports are heuristic\n").unwrap();
+        let rest = &out[start + 1..];
+        rest[..rest.find("\n\n").unwrap_or(rest.len())].to_owned()
+    };
+    let causes = |text: &str| text.lines().filter(|l| l.starts_with("    e.g. ")).count();
+    let first = section(&[]);
+    assert_eq!(causes(&first), 5, "{first}");
+    assert!(
+        first.contains(
+            "\n  and 3 more cause(s): heki recommend --extend-select OPT120 --all lists every one\n"
+        ),
+        "{first}"
+    );
+    let all = section(&["--all"]);
+    assert_eq!(causes(&all), 8, "{all}");
+    assert!(!all.contains("more cause(s)"), "{all}");
 }
 
 #[test]
@@ -1644,7 +1675,7 @@ fn heuristic_reports_are_counted_by_the_premise_they_leave_open_and_why() {
     assert_follows_the_schema(&report);
     let (_, out, _) = p.heki(&["recommend"]);
     let text = out
-        .split("\nWhat keeps reports heuristic\n")
+        .split("\nWhy some reports are heuristic\n")
         .nth(1)
         .and_then(|rest| rest.split("\n\n").next())
         .unwrap_or_else(|| panic!("{out}"));
@@ -1730,7 +1761,7 @@ fn closing_the_cause_in_the_code_makes_the_report_exact() {
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
         out.contains(
-            "\nWhat keeps reports heuristic\n  No heuristic reports of exact claims here.\n"
+            "\nWhy some reports are heuristic\n  No heuristic reports of exact claims here.\n"
         ),
         "{out}"
     );
@@ -2744,7 +2775,7 @@ fn a_project_heki_sees_whole_says_so() {
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
         out.contains(
-            "\nWhat heki cannot see (no report either way)\n  Nothing: every call resolves, every \
+            "\nCode heki cannot see into (no report either way)\n  Nothing: every call resolves, every \
              library name called has a catalog entry, and every function is modeled.\n"
         ),
         "{out}"

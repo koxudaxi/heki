@@ -843,12 +843,12 @@ impl Workspace {
 
     /// The heuristic reports of exact rules the latest checks of the files withheld, counted as
     /// output prints them: reports sharing a root cause across the files folded into one.
-    pub fn withheld_heuristic(&self) -> usize {
+    pub fn withheld_heuristic(&self) -> FoldedCount {
         let mut all = FoldedCount::default();
         for count in self.withheld.values() {
             all.add(count);
         }
-        all.shown()
+        all
     }
 
     /// The files in the index.

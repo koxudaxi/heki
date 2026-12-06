@@ -821,6 +821,12 @@ fn watch_counts_withheld_reports_as_they_fold() {
         .write(
             "app/b.py",
             &format!("from app.net import maybe_wait\n\n\nasync def k(flag: bool) -> None:\n{calls}"),
+        )
+        // A heuristic `OPT101` report of no group (`x` escapes to `sink`): the counts of the
+        // files add up by rule.
+        .write(
+            "app/c.py",
+            "def build(items, sink):\n    x = []\n    for i in items:\n        x = x + [i]\n        sink(x)\n    return x\n",
         );
     let out = common::heki_command()
         .args(["check", "--watch", "--output-format", "concise"])
@@ -830,7 +836,8 @@ fn watch_counts_withheld_reports_as_they_fold() {
         .unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains("and 1 heuristic report(s) of the rules that ran are not shown;"),
+        stderr
+            .contains("Not shown: 2 heuristic report(s) (EFF101 1, OPT101 1), which may be wrong"),
         "{stderr}"
     );
 }

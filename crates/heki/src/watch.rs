@@ -252,13 +252,13 @@ impl Watcher<'_> {
                 all.len(),
                 report.diags.len()
             );
-            let (rules_off, withheld) = ws.map_or((0, 0), |ws| {
+            let (rules_off, withheld) = ws.map_or((0, Default::default()), |ws| {
                 (
                     ws.selection().heuristic_off().len(),
                     ws.withheld_heuristic(),
                 )
             });
-            crate::check::heuristic_hint(rules_off, withheld);
+            crate::check::heuristic_hint(rules_off, &withheld);
         }
         if matches!(self.args.output_format, OutputFormat::Full) {
             crate::check::rule_pages(&all);

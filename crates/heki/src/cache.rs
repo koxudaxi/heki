@@ -68,6 +68,8 @@ pub(crate) struct Findings {
     /// The contract entries that match nothing, when the run judges them
     /// (`lint.unmatched-contract-entries`).
     pub unmatched_entries: Option<Vec<UnmatchedEntry>>,
+    /// The functions of the analyzed files, which a run that passes names.
+    pub functions: usize,
 }
 
 /// What a pack holds: the result of a command, the syntax errors of the files the key hashed,

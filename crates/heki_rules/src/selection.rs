@@ -523,24 +523,80 @@ impl RuleSelection {
     }
 }
 
-/// The note a text output ends with when a run leaves out what `lint.heuristic` would add:
-/// `rules_off` rules that did not run, and `reports_withheld` heuristic reports of exact rules
-/// that did (as Ruff says how to apply the fixes it holds back). With rules off, the count says
-/// it covers the rules that ran: `--heuristic` adds the reports of the others too.
-pub fn heuristic_hint(rules_off: usize, reports_withheld: usize) -> Option<String> {
-    let what = match (rules_off, reports_withheld) {
-        (0, 0) => return None,
-        (rules, 0) => format!("{rules} heuristic rule(s) are off"),
-        (0, reports) => format!("{reports} heuristic report(s) are not shown"),
-        (rules, reports) => {
-            format!(
-                "{rules} heuristic rule(s) are off, and {reports} heuristic report(s) of the rules that ran are not shown"
-            )
-        }
+/// The line a text output ends with when a run withholds heuristic reports of the rules that ran
+/// (`lint.heuristic` is off): their count by rule code, as output would show them, and how to see
+/// them (as Ruff says how to apply the fixes it holds back). `--heuristic` also runs the
+/// `rules_off` heuristic rules, whose reports were never computed, so they are only counted.
+/// Nothing withheld, no line: the rules that are off alone are no report the run held back.
+pub fn heuristic_hint(rules_off: usize, withheld: &crate::FoldedCount) -> Option<String> {
+    let by_rule = withheld.by_rule();
+    let reports: usize = by_rule.values().sum();
+    if reports == 0 {
+        return None;
+    }
+    let rules = (by_rule.iter())
+        .map(|(code, n)| format!("{code} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let also = match rules_off {
+        0 => String::new(),
+        n => format!(" and runs {n} more heuristic rule(s)"),
     };
     Some(format!(
-        "note: {what}; enable them with `--heuristic` or `lint.heuristic = true`"
+        "Not shown: {reports} heuristic report(s) ({rules}), which may be wrong about the code. \
+         `--heuristic` shows them{also}."
     ))
+}
+
+/// The plain words for what the rules of `family` look for, in the line saying what a run
+/// checked ([`checked_line`]).
+fn family_words(family: crate::RuleFamily) -> &'static str {
+    match family {
+        crate::RuleFamily::Mut => "changes to objects other code holds",
+        crate::RuleFamily::Eff => "blocking calls and other side effects",
+        crate::RuleFamily::Data => "slow pandas and NumPy building",
+        crate::RuleFamily::Opt => "slow code in loops",
+        crate::RuleFamily::Imp => "imports",
+    }
+}
+
+/// The line after "All checks passed": the `functions` of the files analyzed, and the `rules`
+/// that ran by their families in plain words, with `contracts` when the configuration declares
+/// some (the contract rules report only for those, so they are not counted among the rules).
+pub fn checked_line(functions: usize, rules: &[&crate::RuleMeta], contracts: bool) -> String {
+    let mut families: Vec<crate::RuleFamily> = Vec::new();
+    for family in [
+        crate::RuleFamily::Mut,
+        crate::RuleFamily::Eff,
+        crate::RuleFamily::Data,
+        crate::RuleFamily::Opt,
+        crate::RuleFamily::Imp,
+    ] {
+        if rules.iter().any(|r| r.family == family) {
+            families.push(family);
+        }
+    }
+    let mut words: Vec<&str> = families.into_iter().map(family_words).collect();
+    let contracts = if contracts {
+        " and the declared contracts"
+    } else {
+        ""
+    };
+    match words.len() {
+        0 => format!("Checked {functions} function(s) with no rule{contracts}."),
+        _ => {
+            let last = words.pop().unwrap_or_default();
+            let list = match words.len() {
+                0 => last.to_owned(),
+                1 => format!("{} and {last}", words[0]),
+                _ => format!("{}, and {last}", words.join(", ")),
+            };
+            format!(
+                "Checked {functions} function(s) with {} rule(s){contracts} for {list}.",
+                rules.len()
+            )
+        }
+    }
 }
 
 /// The note for the `count` reports a run shows (`which` names them) that `heki check` does not
@@ -556,9 +612,8 @@ pub fn not_failing_note(count: usize, which: &str) -> String {
 
 /// The line a text run ends with when it shows nothing on a whole project without contracts: what
 /// to do next is `heki recommend`'s question.
-pub const RECOMMEND_HINT: &str = "hint: `heki recommend` (experimental) lists the parameter \
-    types and contracts the code already keeps, the rules that fit this project, and what heki \
-    could not see";
+pub const RECOMMEND_HINT: &str = "Next: `heki recommend` lists the rules worth turning on here \
+    and the parameter types the code already keeps.";
 
 #[cfg(test)]
 mod tests {
@@ -724,22 +779,41 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_names_rules_off_and_reports_withheld() {
-        let enable = "; enable them with `--heuristic` or `lint.heuristic = true`";
-        assert_eq!(heuristic_hint(0, 0), None);
-        for (rules, reports, what) in [
-            (3, 0, "3 heuristic rule(s) are off"),
-            (0, 2, "2 heuristic report(s) are not shown"),
+    fn nothing_withheld_is_no_line() {
+        assert_eq!(heuristic_hint(4, &crate::FoldedCount::default()), None);
+    }
+
+    #[test]
+    fn the_checked_line_names_the_families_of_the_rules() {
+        let rules = |codes: &[&str]| -> Vec<&'static crate::RuleMeta> {
+            codes.iter().map(|c| crate::find_rule(c).unwrap()).collect()
+        };
+        for (codes, contracts, line) in [
             (
-                3,
-                2,
-                "3 heuristic rule(s) are off, and 2 heuristic report(s) of the rules that ran are not shown",
+                &[][..],
+                true,
+                "Checked 5 function(s) with no rule and the declared contracts.",
+            ),
+            (
+                &["EFF101"],
+                false,
+                "Checked 5 function(s) with 1 rule(s) for blocking calls and other side effects.",
+            ),
+            (
+                &["OPT101", "EFF101"],
+                true,
+                "Checked 5 function(s) with 2 rule(s) and the declared contracts for blocking calls \
+                 and other side effects and slow code in loops.",
+            ),
+            (
+                &["IMP101", "OPT101", "DATA101", "EFF101", "MUT110"],
+                false,
+                "Checked 5 function(s) with 5 rule(s) for changes to objects other code holds, \
+                 blocking calls and other side effects, slow pandas and NumPy building, slow code \
+                 in loops, and imports.",
             ),
         ] {
-            assert_eq!(
-                heuristic_hint(rules, reports).unwrap(),
-                format!("note: {what}{enable}")
-            );
+            assert_eq!(checked_line(5, &rules(codes), contracts), line);
         }
     }
 

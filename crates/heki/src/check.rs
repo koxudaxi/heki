@@ -358,6 +358,9 @@ fn find(
         unused_decorators,
         unused_allowances,
         unmatched_entries,
+        functions: (indexed.project.files.iter())
+            .map(|f| f.analysis.ir.functions.len())
+            .sum(),
     };
     Ok((found, hidden))
 }
@@ -734,8 +737,8 @@ impl Touched {
 
     /// How many of `diags` a run with `touched` shows, counted as output prints them: reports
     /// sharing a root cause folded into one ([`heki_rules::FoldedCount`]).
-    pub(crate) fn shown(touched: Option<&Self>, diags: &[Diagnostic]) -> usize {
-        heki_rules::FoldedCount::of(diags.iter().filter(|d| Self::shows(touched, d))).shown()
+    pub(crate) fn shown(touched: Option<&Self>, diags: &[Diagnostic]) -> heki_rules::FoldedCount {
+        heki_rules::FoldedCount::of(diags.iter().filter(|d| Self::shows(touched, d)))
     }
 
     /// Drop the reports of `diags`, the reports left after a baseline when `compared`, that a run
@@ -1862,6 +1865,7 @@ fn report(
         args.output_format,
         OutputFormat::Full | OutputFormat::Concise
     );
+    let passed = diags.is_empty() && errors.is_empty() && !failed && touched.is_none();
     if text {
         summary(
             &diags,
@@ -1881,18 +1885,16 @@ fn report(
         for note in &analyzed.found.hook_notes {
             eprintln!("{note}");
         }
+        if passed {
+            checked_note(analyzed);
+        }
         not_failing_hint(&diags, fail_on, baseline_path.is_some());
         heuristic_hint(
             analyzed.heuristic_off,
-            Touched::shown(touched, &analyzed.found.withheld),
+            &Touched::shown(touched, &analyzed.found.withheld),
         );
         // A file given as a path selects what is shown, as `--touched` does.
-        if diags.is_empty()
-            && errors.is_empty()
-            && touched.is_none()
-            && baseline_path.is_none()
-            && !project.env.cfg.declares_contracts()
-        {
+        if passed && baseline_path.is_none() && !project.env.cfg.declares_contracts() {
             eprintln!("{}", heki_rules::RECOMMEND_HINT);
         }
     }
@@ -2332,9 +2334,25 @@ fn not_failing_hint(diags: &[Diagnostic], fail_on: Severity, baseline: bool) {
     }
 }
 
+/// After "All checks passed": what the run checked ([`heki_rules::checked_line`]), the functions
+/// of the analyzed files and the rules that ran without a contract.
+fn checked_note(analyzed: &Analyzed) {
+    let rules: Vec<&heki_rules::RuleMeta> = (heki_rules::CORE_RULES.iter())
+        .filter(|r| {
+            r.activation != heki_rules::Activation::Contract
+                && analyzed.selection.is_enabled(r.code)
+        })
+        .collect();
+    let contracts = analyzed.project.env.cfg.declares_contracts();
+    eprintln!(
+        "{}",
+        heki_rules::checked_line(analyzed.found.functions, &rules, contracts)
+    );
+}
+
 /// After the summary of a text format: what `lint.heuristic` would add ([`heki_rules::heuristic_hint`]).
-pub(crate) fn heuristic_hint(rules_off: usize, reports_withheld: usize) {
-    if let Some(note) = heki_rules::heuristic_hint(rules_off, reports_withheld) {
+pub(crate) fn heuristic_hint(rules_off: usize, withheld: &heki_rules::FoldedCount) {
+    if let Some(note) = heki_rules::heuristic_hint(rules_off, withheld) {
         eprintln!("{note}");
     }
 }

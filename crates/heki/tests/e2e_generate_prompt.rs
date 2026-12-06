@@ -595,8 +595,8 @@ fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() 
     );
     assert!(
         diagnostics.contains(
-            "\nnote: 1 heuristic report(s) are not shown; enable them with `--heuristic` or \
-             `lint.heuristic = true`\n"
+            "\nNot shown: 1 heuristic report(s) (OPT101 1), which may be wrong about the code. \
+             `--heuristic` shows them.\n"
         ),
         "{diagnostics}"
     );

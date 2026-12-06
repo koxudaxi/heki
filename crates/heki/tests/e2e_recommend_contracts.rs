@@ -297,7 +297,9 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 /// The text of the contract candidates section.
 fn section(out: &str) -> &str {
-    let start = out.find("\nContract candidates\n").unwrap();
+    let start = out
+        .find("\nRules the code already follows (contract candidates)\n")
+        .unwrap();
     let rest = &out[start + 1..];
     &rest[..rest.find("\n\n").unwrap_or(rest.len())]
 }
@@ -1742,7 +1744,7 @@ fn wall(p: &Project, args: &[&str]) -> String {
     all.extend_from_slice(args);
     let (_, out, _) = p.heki(&all);
     (out.lines())
-        .find_map(|l| l.split_once(". Smallest wall for a coding agent: "))
+        .find_map(|l| l.split_once(". Keep a rule the code follows today: "))
         .map(|(_, wall)| wall.to_owned())
         .unwrap_or_else(|| panic!("{out}"))
 }
@@ -1753,25 +1755,25 @@ fn the_wall_for_an_agent_is_the_high_block_with_the_most_modules_around_it() {
     // `Order` is used in more modules than any attribute of a write-owners block is read in.
     assert_eq!(
         wall(&p, &[]),
-        "the read-owners table \"Order._level readers\" (high): 4 other module(s) use the class \
-         of app.models:Order._level, where an edit could read it; with fail = true, heki check \
-         fails on such a read (Contract candidates; the table is in the keys at the end)"
+        "4 other module(s) use the class of app.models:Order._level, where an edit could read it. \
+         The read-owners table \"Order._level readers\" (high confidence, in the keys at the end) \
+         with fail = true makes heki check fail on such a read (Rules the code already follows)"
     );
     // Without read-owners candidates, the write-owners block with the most readers.
     assert_eq!(
         wall(&p, &["--ignore", "MUT203"]),
-        "the write-owners table \"attributes written only while constructed\" (high): 2 other \
-         module(s) read app.models:Order.kind and 1 more, where an edit could write them; with fail = \
-         true, heki check fails on such a write (Contract candidates; the table is in the keys at \
-         the end)"
+        "2 other module(s) read app.models:Order.kind and 1 more, where an edit could write them. \
+         The write-owners table \"attributes written only while constructed\" (high confidence, \
+         in the keys at the end) with fail = true makes heki check fail on such a write (Rules \
+         the code already follows)"
     );
     let q = layers("recommend_contract_wall_boundary");
     assert_eq!(
         wall(&q, &[]),
-        "the effect-boundaries table \"scopes without blocking calls\" (medium): 12 function(s) \
-         of app.domain and 3 more reach no blocking call heki sees, called from 3 other \
-         module(s); with fail = true, heki check fails on an edit that makes one reach a \
-         blocking call (Contract candidates; the table is in the keys at the end)"
+        "12 function(s) of app.domain and 3 more reach no blocking call heki sees, called from 3 \
+         other module(s). The effect-boundaries table \"scopes without blocking calls\" (medium \
+         confidence, in the keys at the end) with fail = true makes heki check fail on an edit \
+         that makes one reach a blocking call (Rules the code already follows)"
     );
 }
 

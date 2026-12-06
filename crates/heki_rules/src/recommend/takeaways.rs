@@ -42,8 +42,8 @@ fn safety_win(report: &RecommendReport) -> Option<String> {
             None => String::new(),
         };
         return Some(format!(
-            "Quickest safety win: {} adds {} exact report(s) of a bug here{regressions}: {} \
-             (Rules worth enabling here)",
+            "Turn on {}: it finds {} bug(s) here that heki is sure of{regressions}. {} shows \
+             them (Rules to turn on)",
             rule.code,
             rule.exact,
             rules::check_command(&report.analyzed, &[&rule.code])
@@ -52,23 +52,20 @@ fn safety_win(report: &RecommendReport) -> Option<String> {
     let shown = report.reports_now.easiest_exact.as_ref()?;
     // A report at module level is in no function.
     let function = (Some(shown.function.as_str()).filter(|f| !f.is_empty()))
-        .map(|f| format!(" ({f})"))
+        .map(|f| format!(" in {f}"))
         .unwrap_or_default();
     let which = match shown.among {
-        1 => format!(
-            "the one exact report of a bug shown now, through {} place(s)",
-            shown.places
-        ),
+        1 => format!("the only one here, through {} place(s)", shown.places),
         n => format!(
-            "of the {n} exact reports of a bug shown now the one through the fewest places ({})",
+            "of the {n} here the one through the fewest places ({})",
             shown.places
         ),
     };
     Some(format!(
-        "Quickest safety win: fix {} at {}:{}{function}, {which}: {} (Reports now)",
-        shown.code,
+        "Fix the bug heki is sure of at {}:{}{function} ({}), {which}. {} shows it (Reports now)",
         shown.path,
         shown.line,
+        shown.code,
         rules::check_command(&report.analyzed, &[])
     ))
 }
@@ -137,13 +134,14 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
         Confidence::Medium => "medium",
     };
     let fail = if ask_fail {
-        "with fail = true, heki check fails on"
+        "with fail = true makes heki check fail on"
     } else {
-        "at fail-on = \"warning\", heki check fails on"
+        "makes heki check fail at fail-on = \"warning\" on"
     };
     Some(format!(
-        "Smallest wall for a coding agent: the {} table \"{name}\" ({confidence}): {crossing}; \
-         {fail} {failure} (Contract candidates; the table is in the keys at the end)",
+        "Keep a rule the code follows today: {crossing}. The {} table \"{name}\" \
+         ({confidence} confidence, in the keys at the end) {fail} {failure} (Rules the code \
+         already follows)",
         block.kind.key()
     ))
 }
@@ -155,14 +153,14 @@ fn types(report: &RecommendReport) -> Option<String> {
     (exact > 0).then(|| {
         let recommend = rules::analysis_command(&report.analyzed, "recommend");
         format!(
-            "Types to apply: {exact} exact group(s) of read-only parameters whose annotation can \
-             say so; {recommend} --focus types --diff | git apply adds them (Types the code \
-             already keeps)"
+            "Mark {exact} group(s) of parameters the code never changes as read-only \
+             (`Sequence`, `Mapping`), so that a type checker keeps them so: {recommend} --focus \
+             types --diff | git apply (Read-only parameters)"
         )
     })
 }
 
-/// The line on the largest part of "What heki cannot see" that a setting, a catalog row, or an
+/// The line on the largest part of "Code heki cannot see into" that a setting, a catalog row, or an
 /// annotation removes, and whether it is a source root the block adds.
 struct BlindSpot {
     line: String,
@@ -189,10 +187,10 @@ fn blind_spot(report: &RecommendReport) -> Option<BlindSpot> {
         parts.push((
             t.uncatalogued.calls,
             format!(
-                "{} call(s) of {} library name(s) without a catalog entry, which heki takes to \
-                 have no effect, such as {name}; an {ecosystem} entry for a name whose effects \
-                 you know removes it",
-                t.uncatalogued.calls, t.uncatalogued_symbols
+                "Tell heki what {} library name(s) do, such as {name}: heki knows nothing of \
+                 them and takes their {} call(s) to do nothing. An {ecosystem} entry for a name \
+                 whose effects you know fixes that",
+                t.uncatalogued_symbols, t.uncatalogued.calls
             ),
         ));
     }
@@ -205,9 +203,9 @@ fn blind_spot(report: &RecommendReport) -> Option<BlindSpot> {
         parts.push((
             calls,
             format!(
-                "{calls} call(s) of {} name(s) heki's catalog lacks in packages it covers, such \
-                 as {name}; if they wait or send a query, report them at {ISSUES_URL} for a \
-                 catalog entry",
+                "Check {} name(s) heki does not know in packages it covers, such as {name} \
+                 ({calls} call(s)): if they wait or send a database query, report them at \
+                 {ISSUES_URL} so that heki learns them",
                 section.catalog_may_miss.len()
             ),
         ));
@@ -220,9 +218,9 @@ fn blind_spot(report: &RecommendReport) -> Option<BlindSpot> {
         parts.push((
             annotated,
             format!(
-                "{annotated} call(s) heki does not resolve through a parameter without \
-                 annotation or a value annotated `Any` or `object`; an annotation naming the \
-                 class lets heki follow them"
+                "Annotate the parameters behind {annotated} call(s) heki cannot follow: they \
+                 have no annotation, or say `Any` or `object`. Naming the class lets heki check \
+                 what the calls do"
             ),
         ));
     }
@@ -231,7 +229,7 @@ fn blind_spot(report: &RecommendReport) -> Option<BlindSpot> {
         .min_by_key(|(i, (calls, _))| (std::cmp::Reverse(*calls), *i))
         .map(|(_, part)| part)?;
     Some(BlindSpot {
-        line: format!("Biggest blind spot: {part} (What heki cannot see)"),
+        line: format!("{part} (Code heki cannot see into)"),
         source_root: false,
     })
 }
@@ -245,9 +243,9 @@ fn source_root(report: &RecommendReport) -> Option<String> {
     let imports: usize = roots.iter().map(|r| r.imports).sum();
     let directories: Vec<&str> = roots.iter().map(|r| r.directory.as_str()).collect();
     Some(format!(
-        "Biggest blind spot: {imports} import(s) name files below {}, which heki does not take for \
-         a source root; add {src} (keys at the end), then run heki recommend again: it renames \
-         modules (What heki cannot see)",
+        "Add {src} (in the keys at the end): {imports} import(s) name files below {}, which heki \
+         does not take for a source root. Then run heki recommend again, as it renames modules \
+         (Code heki cannot see into)",
         directories.join(", ")
     ))
 }
