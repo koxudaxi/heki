@@ -60,8 +60,9 @@ const HASHING_BUILTINS: &[&str] = &[
 /// Methods that hash their first argument (`s.add(v)`).
 const HASHING_METHODS: &[&str] = &["builtins.set.add"];
 
-/// Methods that put an argument into the list they are called on (`out.append(v)`).
-const LIST_PUTS: &[&str] = &["builtins.list.append", "builtins.list.insert"];
+/// Methods that put an argument into the list they are called on (`out.append(v)`), with its place
+/// (`out.insert(i, v)` stores `v`, not `i`).
+const LIST_PUTS: &[(&str, usize)] = &[("builtins.list.append", 0), ("builtins.list.insert", 1)];
 
 /// Methods of a data value whose result is a data value again.
 const VALUE_METHODS: &[&str] = &["get", "values", "items", "copy", "pop", "setdefault"];
@@ -367,17 +368,6 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
     }
 
-    /// The value `v` copies, through every `Copy` (each copy names an earlier value, so the
-    /// chain ends).
-    fn copy_root(&self, mut v: VarId) -> VarId {
-        while let Some(at) = self.defining(v)
-            && let InstKind::Copy { src, .. } = self.inst_kind(at)
-        {
-            v = *src;
-        }
-        v
-    }
-
     /// The builtin or library function the call at `at` calls.
     fn external(&self, at: (BlockId, usize)) -> Option<&'c str> {
         match self.input.callees.get(&at) {
@@ -432,7 +422,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                     _ => None,
                 };
                 if let Some(v) = tested {
-                    out.push((self.copy_root(v), bb.id, i));
+                    out.push((self.input.shape.copy_root(v), bb.id, i));
                 }
             }
         }
@@ -455,7 +445,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// Whether a test of `v`'s kind runs on every path to the site at `at` (an instruction
     /// index, or `usize::MAX` for the block's terminator).
     fn kind_tested(&self, v: VarId, at: (BlockId, usize)) -> bool {
-        let root = self.copy_root(v);
+        let root = self.input.shape.copy_root(v);
         let dominators = self.input.shape.dominators();
         (self.kind_tests.iter()).any(|&(tested, b, i)| {
             tested == root
@@ -763,7 +753,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 s if HOLDING_BUILTINS.contains(&s) && args.contains(&v) => {
                     out.push(Step::To(dst, kind.holding()));
                 }
-                s if LIST_PUTS.contains(&s) && args.contains(&v) => {
+                s if (LIST_PUTS.iter()).any(|&(put, i)| put == s && args.get(i) == Some(&v)) => {
                     out.extend(recv.map(|r| Step::To(r, kind.holding())));
                 }
                 _ => {}
@@ -900,10 +890,19 @@ pub fn resolve<'a, 'i>(
     live: Live,
 ) -> Resolved<'a> {
     let callee = |k: &FuncKey| summary_of(k).and_then(|s| s.data_values.as_deref());
+    // What a callee returns of its own does not depend on what the caller passes for a
+    // parameter: a parameter's resolution starts from the parameter alone.
     let returns_one = |c: &DataValueFacts| match live {
         Live::Loaded => c.returns_loaded,
-        Live::Own | Live::Param(_) => c.returns,
+        Live::Own => c.returns,
+        Live::Param(_) => false,
     };
+    let mut results: FxHashMap<Span, Vec<usize>> = FxHashMap::default();
+    for (j, f) in facts.flows.iter().enumerate() {
+        if let DataSource::Result { span, .. } = &f.source {
+            results.entry(*span).or_default().push(j);
+        }
+    }
     // A flow is live when `live` admits its source, or when its source is the result of a call
     // returning a data value: a callee that returns one of its own, or a live flow handed to a
     // parameter the callee returns. The second is reached from the live flows over the calls.
@@ -917,10 +916,7 @@ pub fn resolve<'a, 'i>(
             } = end
                 && callee(k).is_some_and(|c| c.returns_params & (1u64 << param) != 0)
             {
-                out.extend((facts.flows.iter().enumerate()).filter_map(|(j, f)| {
-                    matches!(&f.source, DataSource::Result { span, .. } if span == site)
-                        .then_some(j)
-                }));
+                out.extend(results.get(site).into_iter().flatten());
             }
         }
     };
