@@ -50,6 +50,11 @@ pub struct MayRaise {
     /// Per class (its fqn), the ways it leaves the function.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub classes: BTreeMap<String, ClassWays>,
+    /// The function itself returns the literal `1`, or calls `sys.exit(1)` or raises
+    /// `SystemExit(1)`: as an entry point it exits with the status an uncaught exception exits
+    /// with, for a result (local).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exits_with_one: bool,
     /// The clauses around each call of a project function, by the call's span (sorted; local).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catches: Vec<(Span, Arc<[Level]>)>,
@@ -92,7 +97,14 @@ pub enum OriginKind {
     /// A `raise` statement of the project, with what its exception is given as the message.
     Raise { message: Message },
     /// A call of the catalog entry `callee`, which raises the class on what `on` says.
-    Catalog { callee: String, on: RaisesOn },
+    /// `constant`: every value the call is given is a constant (only a row raised on the
+    /// environment is kept then).
+    Catalog {
+        callee: String,
+        on: RaisesOn,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        constant: bool,
+    },
 }
 
 /// The first argument of the exception a `raise` constructs.
@@ -263,6 +275,8 @@ pub struct CatalogCall {
     pub callee: String,
     /// The classes the call may raise there, and on what.
     pub rows: Vec<(String, RaisesOn)>,
+    /// Every value the call is given is a constant.
+    pub constant: bool,
 }
 
 /// The order ways are kept in: no doubt first, then the shortest chain, then the origin.
