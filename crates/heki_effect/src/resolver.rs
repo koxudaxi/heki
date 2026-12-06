@@ -2803,7 +2803,8 @@ impl ModuleDecls {
     }
 
     /// The class the annotation of the parameter `p` of `f` names, when it names one class and
-    /// does not allow `None`: under R2 the parameter's object is an instance of it or of a
+    /// does not allow `None` ([`Self::admits_none`]: also through a nullable type alias or an
+    /// `Optional` imported under another name): under R2 the parameter's object is an instance of it or of a
     /// subclass. `None` for `*args` and `**kwargs`, whose annotation types their items.
     pub fn param_class(
         &self,
@@ -2812,7 +2813,7 @@ impl ModuleDecls {
         p: &heki_ir::ParamInfo,
     ) -> Option<String> {
         let text = (p.annotation.as_deref())
-            .filter(|t| !p.is_vararg && !p.is_kwarg && !annotation_allows_none(t))?;
+            .filter(|t| !p.is_vararg && !p.is_kwarg && !self.admits_none(t))?;
         match project.declared_ty(&self.resolve_signature_ty(f, text)?)? {
             Ty::Inst(o) => Some(o.class),
             _ => None,
