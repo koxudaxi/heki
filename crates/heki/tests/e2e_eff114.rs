@@ -717,7 +717,6 @@ fn clauses_turning_a_recursion_error_into_a_value_are_reported() {
             d("pkg/shapes.py", 38, "tupled"),
             d("pkg/shapes.py", 45, "below"),
             d("pkg/shapes.py", 151, "logged_without_the_error"),
-            d("pkg/shapes.py", 160, "printed_then_none"),
             d("pkg/shapes.py", 168, "status_without_report"),
             d("pkg/shapes.py", 179, "locked"),
             d("pkg/shapes.py", 189, "inner_try"),
@@ -1627,6 +1626,339 @@ fn a_lazy_mapping_chain_goes_down_the_receivers_own_recursion() {
         vec![
             "`LazyDict.__getitem__` calls `AvailablePackages._load`",
             "`AvailablePackages._load` calls `decode`",
+        ]
+    );
+}
+
+/// Clauses that bind the exception and hand it on, on every path (passed to a call, stored,
+/// formatted into a value that is stored or returned, returned, yielded), next to clauses that
+/// drop it on a path: no binding, a local name only, `del`, its text kept in a local, a method of
+/// the exception itself, a container that is dropped, a branch that returns without it, and a
+/// merge returned whose other side is `None`. A merge whose other side comes only after the
+/// exception was logged hands it on, so does a loop whose test passes it on before the body sets
+/// `None`, and so does text built from it in a loop. A
+/// clause logging it on one path only and returning an exit status is a CLI boundary.
+const HANDED_ON: &str = r#"import logging
+from typing import Any
+
+logger = logging.getLogger(__name__)
+LAST_ERROR = None
+
+
+def depth(node: Any) -> int:
+    return 1 + max((depth(child) for child in node.get("children", [])), default=0)
+
+
+def swallowed(node):
+    try:
+        return depth(node)
+    except Exception:
+        return None
+
+
+def collected(nodes, failures):
+    found = []
+    for node in nodes:
+        try:
+            found.append(depth(node))
+        except Exception as exc:
+            failures.append(f"{type(exc).__name__}: {exc}")
+    return found
+
+
+class Outcome:
+    def __init__(self, error):
+        self.error = error
+
+
+def outcome(node):
+    try:
+        depth(node)
+    except Exception as error:
+        return Outcome(error)
+    return Outcome(None)
+
+
+def main(node):
+    try:
+        depth(node)
+    except Exception as error:
+        print(f"error: {error}")
+        return 1
+    return 0
+
+
+def skipped(nodes):
+    found = []
+    for node in nodes:
+        try:
+            found.append(depth(node))
+        except Exception as exc:
+            continue
+    return found
+
+
+def bound_to_underscore(node):
+    try:
+        return depth(node)
+    except Exception as exc:
+        _ = exc
+        return None
+
+
+def deleted(node):
+    try:
+        return depth(node)
+    except Exception as exc:
+        del exc
+        return None
+
+
+def text_kept_locally(node):
+    try:
+        return depth(node)
+    except Exception as exc:
+        message = str(exc)
+        return None
+
+
+def noted(node):
+    try:
+        return depth(node)
+    except Exception as exc:
+        exc.add_note("while measuring")
+        return None
+
+
+def listed_and_dropped(node):
+    try:
+        return depth(node)
+    except Exception as exc:
+        errors = [exc]
+        return None
+
+
+def one_branch_drops(node, failures):
+    try:
+        return depth(node)
+    except Exception as exc:
+        if isinstance(exc, KeyError):
+            return None
+        failures.append(repr(exc))
+        return None
+
+
+def returned(node):
+    try:
+        return depth(node)
+    except Exception as exc:
+        return exc
+
+
+class Walker:
+    def measure(self, node):
+        try:
+            return depth(node)
+        except Exception as exc:
+            self.error = exc
+            return None
+
+
+def logged_at_debug(node):
+    try:
+        return depth(node)
+    except Exception as exc:
+        logger.debug("depth failed: %s", exc)
+        return None
+
+
+def formatted(node, failures):
+    try:
+        return depth(node)
+    except Exception as exc:
+        failures.append("{}: {}".format(type(exc).__name__, exc))
+        return None
+
+
+def both_branches(node, failures):
+    try:
+        return depth(node)
+    except Exception as exc:
+        if isinstance(exc, KeyError):
+            failures.append(f"missing {exc.args[0]}")
+        else:
+            failures.append(repr(exc))
+        return None
+
+
+def kept_globally(node):
+    global LAST_ERROR
+    try:
+        return depth(node)
+    except Exception as exc:
+        LAST_ERROR = exc
+        return None
+
+
+def kept_in_enclosing(node):
+    error = None
+
+    def measure():
+        nonlocal error
+        try:
+            return depth(node)
+        except Exception as exc:
+            error = exc
+            return None
+
+    return measure(), error
+
+
+def keyed(node, failures):
+    try:
+        return depth(node)
+    except Exception as exc:
+        failures[id(node)] = exc
+        return None
+
+
+def yielded(nodes):
+    for node in nodes:
+        try:
+            yield depth(node)
+        except Exception as exc:
+            yield exc
+
+
+def renamed(node, failures):
+    try:
+        return depth(node)
+    except Exception as exc:
+        err = exc
+        failures.append(err)
+        return None
+
+
+def merged(node, failures, verbose):
+    try:
+        return depth(node)
+    except Exception as exc:
+        if verbose:
+            err = exc
+        else:
+            err = str(exc)
+        failures.append(err)
+        return None
+
+
+def status_logged_on_one_path(node, log, verbose):
+    try:
+        print(depth(node))
+    except Exception as exc:
+        if verbose:
+            log.error("cannot measure: %s", exc)
+        return 1
+    return 0
+
+
+def status_formatted_on_one_path(node, log, verbose):
+    try:
+        print(depth(node))
+    except Exception as exc:
+        if verbose:
+            log.warning(f"cannot measure: {exc!r}")
+        return 1
+    return 0
+
+def merged_with_none(node, verbose):
+    try:
+        return depth(node)
+    except Exception as exc:
+        result = exc if verbose else None
+        return result
+
+
+def merge_built_into_a_pair(node, verbose):
+    try:
+        return depth(node)
+    except Exception as exc:
+        first = exc if verbose else None
+        return (first, first)
+
+
+def merged_after_logging(node, verbose):
+    try:
+        return depth(node)
+    except Exception as exc:
+        if verbose:
+            logger.warning("failed: %s", exc)
+            result = None
+        else:
+            result = exc
+        return result
+
+
+def retried_with_the_error(node, retry):
+    try:
+        return depth(node)
+    except Exception as exc:
+        error = exc
+        while retry(error):
+            error = None
+        return None
+
+
+def text_built_in_a_loop(node, parts):
+    try:
+        return depth(node)
+    except Exception as exc:
+        text = str(exc)
+        for part in parts:
+            text = text + part
+        logger.warning(text)
+        return None
+"#;
+
+/// Clauses binding the exception in a module body: the name is a global Python deletes at the
+/// end of the clause, so binding it there hands nothing on, while another global keeps it.
+const HANDED_ON_MODULE: &str = r#"from handed_on import depth
+
+TREE = {"children": []}
+
+try:
+    DEPTH = depth(TREE)
+except Exception as exc:
+    DEPTH = None
+
+try:
+    DEPTH = depth(TREE)
+except Exception as exc:
+    LAST_ERROR = exc
+"#;
+
+#[test]
+fn a_clause_handing_the_exception_on_on_every_path_is_not_reported() {
+    let p = Project::new("eff114_handed_on");
+    p.write("handed_on.py", HANDED_ON)
+        .write("module_body.py", HANDED_ON_MODULE);
+    let reported: Vec<String> = found(&diagnostics(&p, SELECT))
+        .into_iter()
+        .map(|(path, _, qualname)| format!("{path}:{qualname}"))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            "handed_on.py:swallowed",
+            "handed_on.py:skipped",
+            "handed_on.py:bound_to_underscore",
+            "handed_on.py:deleted",
+            "handed_on.py:text_kept_locally",
+            "handed_on.py:noted",
+            "handed_on.py:listed_and_dropped",
+            "handed_on.py:one_branch_drops",
+            "handed_on.py:merged_with_none",
+            "handed_on.py:merge_built_into_a_pair",
+            "module_body.py:<module>",
         ]
     );
 }

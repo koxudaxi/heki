@@ -18,7 +18,9 @@
 //!
 //! A clause that reports the error (to `stderr`, through `logging` with the exception, or
 //! `traceback`) and returns an exit status (an integer constant on every `return`) is a CLI
-//! boundary: the claim holds there, and the code is deliberate.
+//! boundary: the claim holds there, and the code is deliberate. A clause that hands the exception
+//! it binds on, on every path ([`HandedOn`]), is not reported: the error reaches the caller or a
+//! record of failures, so a recursion too deep shows as a failure.
 
 use crate::{CheckContext, ModuleUnit};
 use heki_ast::Span;
@@ -28,9 +30,9 @@ use heki_effect::{
     BoundCallee, CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, Runner, SiteRole,
     TypeCtx, Val, call_cycle_parts,
 };
-use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
+use heki_ir::walk::{Answer, Budget, FnShape, Sparse, Visit, fixpoint, reach};
 use heki_ir::{
-    BlockId, BuiltinKind, CaughtTypes, Inst, InstKind, IrFunction, Terminator, VarId,
+    BlockId, BuiltinKind, CaughtTypes, ConstLiteral, Inst, InstKind, IrFunction, Terminator, VarId,
     is_builtin_name,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -178,9 +180,26 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
                 continue;
             };
             let clause = handlers.clauses[&dispatch][k];
-            let Answer::Known(Some(body)) =
-                completes_normally(f, &shape, &budget, clause.body, &exits)
-            else {
+            let handed_on = HandedOn {
+                f,
+                shape: &shape,
+                tcx: &tcx,
+                types: &types,
+                caught: clause.caught,
+            };
+            // Two walks of the clause body: the paths through it that complete normally, then
+            // whether each of them hands the exception on. The body is kept when one does not.
+            // Past the function's budget in either walk, the clause is open and not reported.
+            let kept =
+                completes_normally(f, &shape, &budget, clause.body, &exits).and_then(|body| {
+                    match body {
+                        Some(body) => handed_on
+                            .on_every_path(&budget, clause.body, &body)
+                            .map(|handed| if handed { None } else { Some(body) }),
+                        None => Answer::Known(None),
+                    }
+                });
+            let Answer::Known(Some(body)) = kept else {
                 continue;
             };
             if is_cli_boundary(f, &shape, &tcx, &types, &body, clause.caught) {
@@ -904,6 +923,336 @@ fn reports_error(
             .iter()
             .chain(kwargs.iter().map(|(_, v)| v))
             .any(|v| from_caught(*v))
+}
+
+/// Builtins whose result carries the value they are given (its text, its type, one of its
+/// attributes) without handing it on.
+const CARRIERS: &[&str] = &[
+    "builtins.str",
+    "builtins.repr",
+    "builtins.ascii",
+    "builtins.format",
+    "builtins.type",
+    "builtins.getattr",
+    "builtins.vars",
+];
+
+/// Builtins that only test the value they are given: their result does not carry it.
+const TESTS: &[&str] = &[
+    "builtins.isinstance",
+    "builtins.issubclass",
+    "builtins.hasattr",
+    "builtins.callable",
+    "builtins.id",
+    "builtins.hash",
+    "builtins.bool",
+    "builtins.len",
+];
+
+/// The exception an `except` clause binds (`caught`), and whether its body hands it on.
+///
+/// A value carries the exception when it is the exception or is built from it: copied (`err =
+/// exc`, a merge of such values), formatted (`f"{exc}"`, `"%s" % exc`, `str(exc)`,
+/// `"{}".format(exc)`, `type(exc).__name__`), an attribute or item of it (`exc.args[0]`), a
+/// container or closure holding it, an item iterated from it, or the result of a method called
+/// on it. The body hands the exception on where it passes such a value to any other call (a
+/// function of the project or not, `print`, a logger at any level, `list.append`), stores it in
+/// an attribute, an item, a global or a nonlocal name, yields it, or returns it. Binding it to a
+/// local name (`_ = exc`), deleting the name, or calling a method of the exception itself
+/// (`exc.add_note(...)`) hands nothing on: what is not read after the clause is lost. Only the
+/// bound exception counts: a clause printing the traceback without binding it is judged as a
+/// CLI boundary ([`is_cli_boundary`]). A call is
+/// taken to keep what it is given, as heki cannot tell what a call does with it: a log at a low
+/// level still records the error, and the level is the program's choice.
+struct HandedOn<'a, 'f> {
+    f: &'f IrFunction,
+    shape: &'a FnShape<'f>,
+    tcx: &'a TypeCtx<'a>,
+    types: &'a FxHashMap<VarId, Val>,
+    caught: Option<VarId>,
+}
+
+/// A node of the fixpoint of [`HandedOn::on_every_path`]. The fact of a value: it is known not
+/// to carry the exception on a path that has not handed it on. The fact of a block: a path
+/// enters it with the exception not handed on, and passes it without handing it on.
+enum Handing<'f> {
+    /// A merge, with the value it takes from each block.
+    Merge(&'f [(BlockId, VarId)]),
+    /// A value built from these operands ([`HandedOn::carried_operands`]).
+    Built(Vec<VarId>),
+    /// A block of the clause body.
+    Block(BlockId),
+}
+
+impl HandedOn<'_, '_> {
+    /// Whether every path through the clause body (`body`, entered at `start`, every path of
+    /// which completes normally) hands the exception on before it leaves the body or returns.
+    /// `Open` when a walk spends the function's budget.
+    ///
+    /// A merge carries the exception on a path only by the value the path brings to it: it does
+    /// not carry it when a block passed with the exception not handed on yet brings a value that
+    /// does not (`result = exc if verbose else None` carries it on no path the `else` side
+    /// takes), while a block reached only after the exception was handed on brings nothing to
+    /// the merges after it. One fixpoint, whose facts only grow, finds the blocks passed so and,
+    /// of the values the exception flows into ([`Self::flowing_values`]), those known not to
+    /// carry it: a merge taking such a value from a block passed so, or a value built only from
+    /// such values. A block is passed so when a path enters it at `start` or from a block passed
+    /// so and it hands no carrying value on. A value carried around a loop by every pass keeps
+    /// carrying it.
+    fn on_every_path(&self, budget: &Budget, start: BlockId, body: &[BlockId]) -> Answer<bool> {
+        let inside: FxHashSet<BlockId> = body.iter().copied().collect();
+        // In a module body, or under `global` or `nonlocal`, the clause binds its name by a store
+        // of the exception under that name.
+        let binding = self.caught.and_then(|v| self.f.var_name(v));
+        self.flowing_values(budget, body).and_then(|flowing| {
+            // The nodes, block by block in the order of `body`: the values of the block the
+            // exception flows into, then the block. The exception itself always carries it.
+            let mut nodes: Vec<Handing<'_>> = Vec::new();
+            let mut value_node: FxHashMap<VarId, usize> = FxHashMap::default();
+            let mut block_node: FxHashMap<BlockId, usize> = FxHashMap::default();
+            for &b in body {
+                let block = self.f.block(b);
+                for phi in block.phis.iter().filter(|phi| flowing.contains(&phi.dst)) {
+                    value_node.insert(phi.dst, nodes.len());
+                    nodes.push(Handing::Merge(&phi.incoming));
+                }
+                for inst in &block.insts {
+                    let Some(dst) = inst.kind.dst() else {
+                        continue;
+                    };
+                    if flowing.contains(&dst) && Some(dst) != self.caught {
+                        value_node.insert(dst, nodes.len());
+                        nodes.push(Handing::Built(self.carried_operands(&inst.kind)));
+                    }
+                }
+                block_node.insert(b, nodes.len());
+                nodes.push(Handing::Block(b));
+            }
+            // The readers of each node, and the blocks of the body jumping to each block.
+            let mut readers: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+            let mut preds: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+            for (i, node) in nodes.iter().enumerate() {
+                let reads: Vec<usize> = match node {
+                    Handing::Merge(incoming) => (incoming.iter())
+                        .flat_map(|(from, v)| [block_node.get(from), value_node.get(v)])
+                        .flatten()
+                        .copied()
+                        .collect(),
+                    Handing::Built(operands) => operands
+                        .iter()
+                        .filter_map(|v| value_node.get(v).copied())
+                        .collect(),
+                    Handing::Block(b) => {
+                        let block = self.f.block(*b);
+                        for s in block.terminator.successors() {
+                            if let Some(&next) = block_node.get(&s) {
+                                preds[next].push(i);
+                            }
+                        }
+                        let returned = match block.terminator {
+                            Terminator::Return(value) => value,
+                            _ => None,
+                        };
+                        (block.insts.iter())
+                            .flat_map(|inst| inst.kind.operands())
+                            .chain(returned)
+                            .filter_map(|v| value_node.get(&v).copied())
+                            .collect()
+                    }
+                };
+                for r in reads {
+                    readers[r].push(i);
+                }
+            }
+            for (b, from) in preds.iter().enumerate() {
+                for &p in from {
+                    readers[p].push(b);
+                }
+            }
+            // A fact turns true once, so a node is visited once, then once more for each node
+            // listing it as a reader whose fact turns true.
+            let most_read = (readers.iter().flatten())
+                .fold(vec![0usize; nodes.len()], |mut count, &r| {
+                    count[r] += 1;
+                    count
+                })
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+            let readers_of = |i: usize, out: &mut Vec<usize>| out.extend(&readers[i]);
+            let spec = Sparse {
+                nodes: nodes.len(),
+                readers: &readers_of,
+                max_visits: u32::try_from(most_read + 1).unwrap_or(u32::MAX),
+            };
+            let facts = fixpoint(budget, spec, |i, facts: &heki_ir::walk::Facts<bool>| {
+                let holds = |node: usize| facts.get(node) == Some(&true);
+                let passed = |b: &BlockId| block_node.get(b).is_some_and(|&n| holds(n));
+                let carries = |v: VarId| {
+                    Some(v) == self.caught || value_node.get(&v).is_some_and(|&n| !holds(n))
+                };
+                let known = match &nodes[i] {
+                    Handing::Merge(incoming) => {
+                        (incoming.iter()).any(|(from, v)| passed(from) && !carries(*v))
+                    }
+                    Handing::Built(operands) => operands.iter().all(|v| !carries(*v)),
+                    Handing::Block(b) => {
+                        (*b == start || preds[i].iter().any(|&p| holds(p)))
+                            && !self.hands_on_in(*b, &carries, binding)
+                    }
+                };
+                known.then_some(true)
+            });
+            facts.map(|facts| {
+                // No block passed with the exception not handed on returns or leaves the body.
+                !body.iter().any(|&b| {
+                    let terminator = &self.f.block(b).terminator;
+                    facts.get(block_node[&b]) == Some(&true)
+                        && (matches!(terminator, Terminator::Return(_))
+                            || terminator.successors().iter().any(|s| !inside.contains(s)))
+                })
+            })
+        })
+    }
+
+    /// The values of `body` the exception flows into: the exception, and the values built from
+    /// one of them ([`Self::carried_operands`]) or merging one.
+    fn flowing_values(&self, budget: &Budget, body: &[BlockId]) -> Answer<FxHashSet<VarId>> {
+        let mut carried_by: FxHashMap<VarId, Vec<VarId>> = FxHashMap::default();
+        for b in body {
+            let block = self.f.block(*b);
+            for phi in &block.phis {
+                for (_, v) in &phi.incoming {
+                    carried_by.entry(*v).or_default().push(phi.dst);
+                }
+            }
+            for inst in &block.insts {
+                if let Some(dst) = inst.kind.dst() {
+                    for v in self.carried_operands(&inst.kind) {
+                        carried_by.entry(v).or_default().push(dst);
+                    }
+                }
+            }
+        }
+        let mut flowing = FxHashSet::default();
+        let walk = reach(
+            budget,
+            self.caught,
+            |v, next| next.extend(carried_by.get(&v).into_iter().flatten()),
+            |v| {
+                flowing.insert(v);
+                Visit::<()>::Expand
+            },
+        );
+        walk.map(|_| flowing)
+    }
+
+    /// Whether the block `b` hands on a value `carries` holds of: by an instruction
+    /// ([`Self::hands_on`]), or by returning it.
+    fn hands_on_in(
+        &self,
+        b: BlockId,
+        carries: &dyn Fn(VarId) -> bool,
+        binding: Option<&str>,
+    ) -> bool {
+        let block = self.f.block(b);
+        (block.insts.iter()).any(|inst| self.hands_on(&inst.kind, carries, binding))
+            || matches!(block.terminator, Terminator::Return(Some(v)) if carries(v))
+    }
+
+    /// The operands of `kind` whose value its result carries.
+    fn carried_operands(&self, kind: &InstKind) -> Vec<VarId> {
+        match kind {
+            InstKind::Copy { .. }
+            | InstKind::BinOp { .. }
+            | InstKind::Convert { .. }
+            | InstKind::Format { .. }
+            | InstKind::BuildString { .. }
+            | InstKind::AttrLoad { .. }
+            | InstKind::SubscriptLoad { .. }
+            | InstKind::AllocBuiltin { .. }
+            | InstKind::DictLiteral { .. }
+            | InstKind::MakeClosure { .. }
+            | InstKind::MakeGenExpr { .. }
+            | InstKind::MakeIter { .. }
+            | InstKind::IterNext { .. } => kind.operands(),
+            InstKind::MethodCall {
+                recv, args, kwargs, ..
+            } if self.formats(*recv) => std::iter::once(*recv)
+                .chain(args.iter().copied())
+                .chain(kwargs.iter().map(|(_, v)| *v))
+                .collect(),
+            InstKind::MethodCall { recv, .. } => vec![*recv],
+            InstKind::Call { args, kwargs, .. }
+                if kind.comprehension_operands().is_some() || self.is_external(kind, CARRIERS) =>
+            {
+                args.iter()
+                    .copied()
+                    .chain(kwargs.iter().map(|(_, v)| *v))
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the instruction `kind` hands on a value `carries` holds of ([`HandedOn`]).
+    /// `binding` is the name the clause binds the exception to: Python deletes it at the end of
+    /// the clause, so a store under that name (a global in a module body, or a name declared
+    /// `global` or `nonlocal`) hands nothing on.
+    fn hands_on(
+        &self,
+        kind: &InstKind,
+        carries: &dyn Fn(VarId) -> bool,
+        binding: Option<&str>,
+    ) -> bool {
+        let given = |v: &VarId| carries(*v);
+        match kind {
+            InstKind::Call { args, kwargs, .. } => {
+                !self.only_reads(kind)
+                    && (args.iter().any(given) || kwargs.iter().any(|(_, v)| given(v)))
+            }
+            InstKind::MethodCall {
+                recv, args, kwargs, ..
+            } => {
+                !self.formats(*recv)
+                    && !given(recv)
+                    && (args.iter().any(given) || kwargs.iter().any(|(_, v)| given(v)))
+            }
+            InstKind::AttrStore { value, .. }
+            | InstKind::SubscriptStore { value, .. }
+            | InstKind::YieldFrom { value, .. } => given(value),
+            InstKind::StoreGlobal { name, value } | InstKind::StoreDeref { name, value } => {
+                given(value) && Some(name.as_str()) != binding
+            }
+            InstKind::Yield { value, .. } => value.is_some_and(|v| given(&v)),
+            _ => false,
+        }
+    }
+
+    /// Whether the call `kind` only reads what it is given: a builtin of [`CARRIERS`] or
+    /// [`TESTS`], or a comprehension (its function runs here and its result is a new value).
+    fn only_reads(&self, kind: &InstKind) -> bool {
+        kind.comprehension_operands().is_some()
+            || self.is_external(kind, CARRIERS)
+            || self.is_external(kind, TESTS)
+    }
+
+    fn is_external(&self, kind: &InstKind, symbols: &[&str]) -> bool {
+        matches!(resolve_inst(self.tcx, self.types, kind),
+            Callee::External(symbol) if symbols.contains(&symbol.as_str()))
+    }
+
+    /// Whether a method called on `recv` formats its arguments into a new string: `recv` is a
+    /// string literal (`"{}: {}".format(name, exc)`, `", ".join(parts)`).
+    fn formats(&self, recv: VarId) -> bool {
+        matches!(
+            self.shape.inst(self.shape.copy_root(recv)).map(|i| &i.kind),
+            Some(InstKind::Const {
+                literal: ConstLiteral::Str(_),
+                ..
+            })
+        )
+    }
 }
 
 /// A clause to report: the clause, the call in its `try` body running a call cycle, and the

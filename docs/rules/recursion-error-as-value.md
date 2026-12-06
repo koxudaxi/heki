@@ -51,6 +51,21 @@ It does not report:
 - a clause that raises on some path (`if isinstance(error, RecursionError): raise`), or calls
   `sys.exit`, `os._exit`, `os.abort`, `exit`, `quit`, or a project function that returns on no
   path (it raises on every path).
+- a clause that binds the exception and hands it on, on every path through it: passes it, or a
+  value built from it (`f"{type(error).__name__}: {error}"`, `str(error)`, `error.args`, a tuple
+  holding it), to a call (`failures.append(...)`, `Outcome(error)`, `print(...)`, a logger at any
+  level), stores it in an attribute, an item, a global or a nonlocal name, yields it, or returns
+  it. The error then reaches the caller or a record of failures, so a recursion too deep shows
+  as a failure. Binding it to a local name only (`_ = error`), `del error`, keeping its text in a
+  local, calling a method of the exception itself (`error.add_note(...)`), or a container
+  dropped with it hands nothing on, and a path that returns or goes on without it (a branch
+  returning `None` after `isinstance(error, KeyError)`) is reported. A value merged from
+  branches carries the exception only on the paths whose branch brings it: `result = error if
+  verbose else None` then `return result` drops it when `verbose` is false and is reported,
+  while a branch that logged the exception before setting `None`, or a loop whose test
+  passed it on before the body did (`while retry(error): error = None`), has handed it on
+  already.
+  Printing the traceback without binding the exception is judged as a CLI boundary, below.
 - a CLI boundary: a clause that reports the error (`print(..., file=sys.stderr)`,
   `sys.stderr.write`, `traceback.print_exc()`, or a `logging` call with the exception:
   `logger.exception(...)`, `exc_info=...`, or the exception as an argument) and returns an

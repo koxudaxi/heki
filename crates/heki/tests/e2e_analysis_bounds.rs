@@ -7615,6 +7615,40 @@ fn many_try_statements_into_one_cycle_are_decided_once_each() {
     assert_eq!(found, n);
 }
 
+/// Two thousand `try` statements in one function, each calling into one recursion and handing
+/// the exception on through a chain of copies and formatting: the values carrying it and the
+/// paths through each clause are walked once per clause, within the function's budget.
+#[test]
+fn many_clauses_handing_the_exception_on_are_decided_once_each() {
+    let n = 2_000;
+    let found = recursion_handlers("bounds_many_clauses_handing_on", n, |n| {
+        let mut lines = vec![
+            "def rec(x):".to_owned(),
+            "    return rec(x)".to_owned(),
+            String::new(),
+            String::new(),
+            "def shape(x, failures):".to_owned(),
+        ];
+        for _ in 0..n {
+            lines.extend(
+                [
+                    "    try:",
+                    "        rec(x)",
+                    "    except Exception as exc:",
+                    "        err = exc",
+                    "        if x:",
+                    "            failures.append(f\"{type(err).__name__}: {err}\")",
+                    "        else:",
+                    "            failures.append(repr(err))",
+                ]
+                .map(str::to_owned),
+            );
+        }
+        lines.join("\n") + "\n"
+    });
+    assert_eq!(found, 0);
+}
+
 /// A ring of two thousand base classes, each with a subclass whose override of the method the
 /// base method calls on `self` goes on to the next base method, and a handler calling each base
 /// method on its subclass: every member is on the cycle only through the overrides, and the
@@ -7848,8 +7882,9 @@ fn chains_down_a_ladder_of_helpers_are_walked_once_and_listed_in_part() {
 
 /// A ladder of helpers above a function calling itself, longer than the steps of a small
 /// function's budget, and two handlers calling a helper inside a `try`: the walk down from the top
-/// helper spends the first handler's budget, which reports nothing and decides no helper; the
-/// walk from four thousand helpers above the cycle fits the second handler's.
+/// helper spends the first handler's budget, which reports nothing and decides no helper, not
+/// even its second clause around a direct call of `rec`; the walk from four thousand helpers
+/// above the cycle fits the second handler's.
 #[test]
 fn chains_down_more_helpers_than_the_budget_steps_are_not_reported() {
     let shape = |n: usize| {
@@ -7869,17 +7904,29 @@ fn chains_down_more_helpers_than_the_budget_steps_are_not_reported() {
                 format!("    return h{}(x)", i - 1),
             ]);
         }
-        for (handler, helper) in [("top", n - 1), ("within", 3_999.min(n - 1))] {
-            lines.extend([
-                String::new(),
-                String::new(),
-                format!("def {handler}(x):"),
-                "    try:".to_owned(),
-                format!("        return h{helper}(x)"),
-                "    except Exception:".to_owned(),
-                "        return None".to_owned(),
-            ]);
-        }
+        // The top handler's second clause would be reported: the first spent the budget.
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def top(x):".to_owned(),
+            "    try:".to_owned(),
+            format!("        h{}(x)", n - 1),
+            "    except Exception:".to_owned(),
+            "        pass".to_owned(),
+            "    try:".to_owned(),
+            "        return rec(x)".to_owned(),
+            "    except Exception:".to_owned(),
+            "        return None".to_owned(),
+        ]);
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def within(x):".to_owned(),
+            "    try:".to_owned(),
+            format!("        return h{}(x)", 3_999.min(n - 1)),
+            "    except Exception:".to_owned(),
+            "        return None".to_owned(),
+        ]);
         eff114_project(
             "bounds_ladder_past_the_budget",
             n,
@@ -7892,6 +7939,51 @@ fn chains_down_more_helpers_than_the_budget_steps_are_not_reported() {
         .map(|d| d["qualname"].clone())
         .collect();
     assert_eq!(reported, ["within"]);
+}
+
+/// A function calling itself inside a `try` whose clause hands the exception on through a chain
+/// of `links` merges: `v = exc`, then `links` times `if c == i:` handing `v` on and setting it to
+/// `None`, then `failures.append(v)`. Each merge carries the exception, since the branch bringing
+/// `None` to it hands the exception on first. `reads` reads of the exception before the chain
+/// are values carrying it, and `tests` tests after the chain are blocks of the clause body.
+fn merges_carrying_the_exception(links: usize, reads: usize, tests: usize) -> String {
+    let mut lines = vec![
+        "def shape(x, failures, c):".to_owned(),
+        "    try:".to_owned(),
+        "        shape(x, failures, c)".to_owned(),
+        "    except Exception as exc:".to_owned(),
+        "        v = exc".to_owned(),
+    ];
+    lines.extend((0..reads).map(|_| "        w = exc.args".to_owned()));
+    for i in 0..links {
+        lines.extend([
+            format!("        if c == {i}:"),
+            "            failures.append(v)".to_owned(),
+            "            v = None".to_owned(),
+        ]);
+    }
+    for _ in 0..tests {
+        lines.extend(["        if c:", "            print()"].map(str::to_owned));
+    }
+    lines.push("        failures.append(v)".to_owned());
+    lines.join("\n") + "\n"
+}
+
+/// A clause handing the exception on through a chain of merges, after sixty reads of the
+/// exception and before ten tests for each merge ([`merges_carrying_the_exception`]): one
+/// fixpoint over the values and the blocks decides every merge, in steps growing with the
+/// function, and the clause, handing the exception on, is not reported.
+#[test]
+fn a_chain_of_merges_carrying_the_exception_is_decided_in_one_fixpoint() {
+    let found = check_past_budgets(250, &[], |n| {
+        eff114_project(
+            "bounds_chain_of_merges",
+            n,
+            &merges_carrying_the_exception(n, 60 * n, 10 * n),
+        )
+    });
+    let reported = found.iter().filter(|d| d["rule_code"] == "EFF114").count();
+    assert_eq!(reported, 0);
 }
 
 /// A clause of a tuple of three thousand classes, the last one taking `RecursionError`: each
