@@ -930,6 +930,448 @@ fn mut115_follows_helpers_handed_the_copy_or_a_part_of_it() {
     assert_eq!(hop["line"], 15, "{:#}", diags[0]);
 }
 
+/// The probe modules of a downstream report: every form of copy MUT115 reads, the copies a
+/// comprehension and the merge operator make, a copy `__init__` stores on `self` that another
+/// method changes below, and the names of each copy in the messages and related locations.
+const PROBE_COPIES: &str = r#""""Probes of existing rules: MUT115 (shallow copy), MUT118 (sentinel deepcopy), MUT114 (cached result)."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+from functools import lru_cache
+from typing import Any
+
+from pydantic import BaseModel
+
+UNDEFINED = object()
+
+
+class Settings:
+    def __init__(self) -> None:
+        self.options: dict[str, list[str]] = {"a": []}
+
+
+@dataclasses.dataclass
+class Box:
+    tags: list[str]
+    meta: dict[str, list[str]]
+
+
+class Doc(BaseModel):
+    tags: list[str] = []
+
+
+SETTINGS = Settings()
+
+
+def m115_dict(settings: Settings) -> None:
+    mine = dict(settings.options)
+    mine["a"].append("x")  # MUT115 should report (documented form)
+
+
+def m115_replace(box: Box) -> Box:
+    new = dataclasses.replace(box)
+    new.tags.append("x")  # dataclasses.replace is shallow: box.tags changes too
+    return new
+
+
+def m115_model_copy(doc: Doc) -> Doc:
+    new = doc.model_copy()
+    new.tags.append("x")  # model_copy() without deep=True
+    return new
+
+
+def _add(meta: dict[str, list[str]]) -> None:
+    meta["k"].append("x")
+
+
+def m115_helper(box: Box) -> None:
+    meta = dict(box.meta)
+    _add(meta)  # change below the copy through a helper
+
+
+def m115_list(rows: list[list[str]]) -> list[list[str]]:
+    mine = list(rows)
+    mine[0].append("x")  # list() of a parameter's nested lists
+    return mine
+
+
+def m115_slice(rows: list[list[str]]) -> list[list[str]]:
+    mine = rows[:]
+    mine[0].append("x")
+    return mine
+
+
+def m115_comprehension(meta: dict[str, list[str]]) -> dict[str, list[str]]:
+    mine = {key: value for key, value in meta.items()}
+    mine["k"].append("x")
+    return mine
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.default: Any = UNDEFINED
+
+
+def is_unset(holder: Holder) -> bool:
+    return holder.default is UNDEFINED
+
+
+def m118(holder: Holder) -> Holder:
+    return copy.deepcopy(holder)  # MUT118 should report
+
+
+def m118_nested(holders: list[Holder]) -> list[Holder]:
+    return copy.deepcopy(holders)  # the list's items hold the sentinel
+
+
+@lru_cache
+def table() -> dict[str, list[str]]:
+    return {"a": []}
+
+
+def m114_nested() -> None:
+    table()["a"].append("x")  # changes a list inside the cached dict
+
+
+def m114_alias() -> None:
+    rows = table()
+    first = rows["a"]
+    first.append("x")
+"#;
+
+const PROBE_COPIES2: &str = r#"from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from typing import Any
+
+UNDEFINED: Any = object()
+
+
+def unpack_dict(meta: dict[str, list[str]]) -> dict[str, list[str]]:
+    mine = {**meta}
+    mine["k"].append("x")
+    return mine
+
+
+def unpack_list(rows: list[list[str]]) -> list[list[str]]:
+    mine = [*rows]
+    mine[0].append("x")
+    return mine
+
+
+def merge(meta: dict[str, list[str]]) -> dict[str, list[str]]:
+    mine = meta | {}
+    mine["k"].append("x")
+    return mine
+
+
+class Store:
+    def __init__(self, rows: list[list[str]]) -> None:
+        self.rows = list(rows)
+
+    def add(self, value: str) -> None:
+        self.rows[0].append(value)  # the caller's inner list changes: the copy in __init__ was shallow
+
+
+@dataclass
+class Field:
+    default: Any = UNDEFINED
+
+
+@dataclass
+class Model:
+    fields: list[Field] = field(default_factory=list)
+
+
+def has_default(f: Field) -> bool:
+    return f.default is not UNDEFINED
+
+
+def copy_model(model: Model) -> Model:
+    return copy.deepcopy(model)  # a Field below holds the sentinel
+"#;
+
+const PROBE_NT: &str = r#"from typing import NamedTuple
+
+
+class Run(NamedTuple):
+    rows: list[str]
+    capture: object | None
+
+
+def _use(run: Run) -> None:
+    run.rows.append("x")
+
+
+def go(run: Run) -> None:
+    _use(run._replace(capture=None))
+"#;
+
+/// `(line, message)` of each related location of a report.
+fn related(d: &Value) -> Vec<(u64, String)> {
+    (d["related"].as_array().unwrap().iter())
+        .map(|r| {
+            (
+                r["line"].as_u64().unwrap(),
+                r["message"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn mut115_reads_comprehension_merge_and_init_copies_and_names_each_copy() {
+    let p = Project::new("mut115_probe_copies");
+    p.write("probe/__init__.py", "")
+        .write("probe/copies.py", PROBE_COPIES)
+        .write("probe/copies2.py", PROBE_COPIES2)
+        .write("probe/nt.py", PROBE_NT);
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "probe/copies.py"),
+        vec![
+            (35, true),
+            (40, false),
+            (46, true),
+            (56, false),
+            (61, true),
+            (67, true),
+            (73, true)
+        ],
+        "{diags:#?}"
+    );
+    assert_eq!(
+        claims(&diags, "probe/copies2.py"),
+        vec![(12, true), (18, true), (24, false), (33, false)],
+        "{diags:#?}"
+    );
+    assert_eq!(
+        claims(&diags, "probe/nt.py"),
+        vec![(14, false)],
+        "{diags:#?}"
+    );
+    let at = |path: &str, line: u64| {
+        (diags.iter())
+            .find(|d| d["path"] == path && d["line"] == line)
+            .unwrap()
+    };
+    // Syntax that calls nothing is named as such, at the copy.
+    assert_eq!(
+        related(at("probe/copies.py", 67)),
+        vec![(66, "`m115_slice` copies `rows` with a slice".to_owned())]
+    );
+    assert_eq!(
+        related(at("probe/copies.py", 73)),
+        vec![(
+            72,
+            "`m115_comprehension` copies `meta` with a comprehension".to_owned()
+        )]
+    );
+    assert_eq!(
+        related(at("probe/copies2.py", 12)),
+        vec![(11, "`unpack_dict` copies `meta` with `{**...}`".to_owned())]
+    );
+    assert_eq!(
+        related(at("probe/copies2.py", 24)),
+        vec![(23, "`merge` copies `meta` with `|`".to_owned())]
+    );
+    // The copy `__init__` stores is named where `__init__` makes it.
+    let init = at("probe/copies2.py", 33);
+    assert_eq!(
+        init["message"],
+        "`Store.add` changes in place an object that the shallow copy of `rows` that `Store.__init__` stores in `self.rows` (`list(...)`, line 30) may share with `rows`"
+    );
+    assert_eq!(
+        related(init),
+        vec![(30, "`Store.__init__` calls `list(...)`".to_owned())]
+    );
+    // A copy method is named by its own name, and a change a helper makes is related at the
+    // line of the helper that makes it, after the call.
+    let replaced = at("probe/nt.py", 14);
+    assert_eq!(
+        replaced["message"],
+        "`go` changes in place an object that its shallow copy of `run` (`._replace()`, line 14) may share with `run`"
+    );
+    assert_eq!(
+        related(replaced),
+        vec![
+            (14, "`go` calls `._replace()`".to_owned()),
+            (14, "`go` calls `probe.nt._use`".to_owned()),
+            (10, "`_use` changes the object in place".to_owned()),
+        ]
+    );
+    assert_eq!(
+        related(at("probe/copies.py", 56))[2],
+        (51, "`_add` changes the object in place".to_owned())
+    );
+}
+
+/// Each comprehension that stores the elements of one value, and the merges of a value with a
+/// display on the left or with another dict: the merge's new dict has no class heki infers, so
+/// its claim stays heuristic.
+const COPYING_FORMS: &str = r#"def listed(rows: list[list[str]]) -> None:
+    mine = [r for r in rows]
+    mine[0].append("x")
+
+
+def valued(meta: dict[str, list[str]]) -> None:
+    mine = [v for v in meta.values()]
+    mine[0].append("x")
+
+
+def keyed(meta: dict[str, list[str]]) -> None:
+    mine = {k: meta[k] for k in meta}
+    mine["k"].append("x")
+
+
+def keyed_keys(meta: dict[str, list[str]]) -> None:
+    mine = {k: meta[k] for k in meta.keys()}
+    mine["k"].append("x")
+
+
+def merged_right(meta: dict[str, list[str]]) -> None:
+    mine = {} | meta
+    mine["k"].append("x")
+
+
+def merged_both(meta: dict[str, list[str]], extra: dict[str, list[str]]) -> None:
+    mine = meta | extra
+    mine["k"].append("x")
+"#;
+
+#[test]
+fn mut115_reads_each_comprehension_and_merge_that_copies() {
+    let p = Project::new("mut115_copying_forms");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/forms.py", COPYING_FORMS);
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "pkg/forms.py"),
+        vec![
+            (3, true),
+            (8, true),
+            (13, true),
+            (18, true),
+            (23, false),
+            (28, false)
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// The comprehensions and merges that hold objects of their own, and the methods that read an
+/// attribute `__init__` stored a copy in without changing an object below it.
+const NOT_COPIES: &str = r#"class Store:
+    def __init__(self, rows: list[list[str]]) -> None:
+        self.rows = list(rows)
+        self.fresh = [[]]
+
+    def grow(self) -> None:
+        self.rows.append([])
+
+    def reset(self) -> None:
+        self.rows = [[]]
+        self.rows[0].append("x")
+
+    def own(self) -> None:
+        self.fresh[0].append("x")
+
+    @classmethod
+    def build(cls) -> None:
+        cls.rows[0].append("x")
+
+
+def built(meta: dict[str, list[str]]) -> None:
+    mine = {k: list(v) for k, v in meta.items()}
+    mine["k"].append("x")
+
+
+def keys(meta: dict[str, list[str]]) -> None:
+    mine = [k for k, v in meta.items()]
+    mine[0].append("x")
+
+
+def fresh_key(meta: dict[str, list[str]]) -> None:
+    mine = meta | {"k": []}
+    mine["k"].append("x")
+
+
+def unread_key(meta: dict[str, list[str]], key: str) -> None:
+    mine = meta | {key: []}
+    mine[key].append("x")
+
+
+def unknown(a, b) -> None:
+    mine = a | b
+    mine["k"].append("x")
+
+
+def displays() -> None:
+    mine = {} | {"k": []}
+    mine["k"].append("x")
+"#;
+
+#[test]
+fn mut115_reads_init_copies_of_class_methods_and_merges_with_readable_keys_only() {
+    let p = Project::new("mut115_init_and_merge_limits");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/forms.py",
+        r#"class Table:
+    def __init__(self, rows: list[list[int]]) -> None:
+        self.rows = list(rows)
+
+    def grow(self) -> None:
+        self.rows[0].append(1)
+
+    def grow_and_drop(self) -> None:
+        self.rows[0].append(1)
+        del self.rows
+
+
+def make_class() -> type:
+    def __init__(self, rows):
+        self.rows = list(rows)
+
+    def grow(self):
+        self.rows[0].append(1)
+
+    return type("Made", (), {"__init__": __init__, "grow": grow})
+
+
+def merged(opts: dict[str, list[int]], extra: dict[str, list[int]]) -> None:
+    out = opts | {**extra}
+    out["a"].append(1)
+
+
+def merged_known(opts: dict[str, list[int]]) -> None:
+    out = opts | {"b": []}
+    out["a"].append(1)
+"#,
+    );
+    let diags = diagnostics(&p);
+    // `grow_and_drop` also deletes `self.rows`, and a method that stores or deletes the
+    // attribute is not taken to read the copy `__init__` stored there. An `__init__` outside a
+    // class body stores on no class MUT115 knows. A display with `**extra` has keys it cannot
+    // read, so that merge is no copy it follows.
+    assert_eq!(
+        claims(&diags, "pkg/forms.py"),
+        vec![(6, false), (30, false)],
+        "{diags:#?}"
+    );
+}
+
+#[test]
+fn mut115_leaves_comprehensions_and_merges_holding_their_own_objects_alone() {
+    let p = Project::new("mut115_not_copies");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/forms.py", NOT_COPIES);
+    let diags = diagnostics(&p);
+    assert_eq!(claims(&diags, "pkg/forms.py"), vec![], "{diags:#?}");
+}
+
 /// Changes reached through an attribute of a copy made the way a builtin container is copied: a
 /// builtin container holds nothing at an attribute, so each copied value is an object of another
 /// class, whose `copy()` copies as deeply as that class makes it. Also a `.copy(...)` with
@@ -1704,5 +2146,169 @@ fn mut115_reads_a_copy_method_of_a_class_through_an_attribute_other_methods_stor
         functions,
         ["TestUnknown.test_set", "TestJoined.test_set"],
         "{lines:?} {diags:#?}"
+    );
+}
+
+/// Comprehensions whose new container the function also changes or fills from another value
+/// (through the name an assignment expression gives it), and comprehensions storing a value
+/// read with a key no iteration gives: each holds what MUT115 cannot take for the copied
+/// value's items, so none is a copy it follows. The same comprehensions named the same way and
+/// left as they are made are copies.
+const CHANGED_COMPREHENSIONS: &str = r#"def appended(rows: list[list[str]]) -> None:
+    (mine := [r for r in rows]).append([])
+    mine[0].append("x")
+
+
+def deleted(meta: dict[str, list[str]]) -> None:
+    del (mine := {k: meta[k] for k in meta})["gone"]
+    mine["k"].append("x")
+
+
+def two_sources(meta: dict[str, list[str]], other: dict[str, list[str]]) -> None:
+    for k in other:
+        (mine := {j: meta[j] for j in meta})[k] = other[k]
+        mine["k"].append("x")
+
+
+def constant_key(meta: dict[str, list[str]]) -> None:
+    mine = {k: meta["a"] for k in meta}
+    mine["k"].append("x")
+
+
+def named(rows: list[list[str]]) -> None:
+    (mine := [r for r in rows])
+    mine[0].append("x")
+
+
+def one_source(meta: dict[str, list[str]]) -> None:
+    for k in meta:
+        (mine := {j: meta[j] for j in meta})[k] = meta[k]
+        mine["k"].append("x")
+"#;
+
+#[test]
+fn mut115_leaves_comprehensions_changed_or_filled_from_another_value_alone() {
+    let p = Project::new("mut115_changed_comprehensions");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/forms.py", CHANGED_COMPREHENSIONS);
+    let diags = diagnostics(&p);
+    assert_eq!(
+        claims(&diags, "pkg/forms.py"),
+        vec![(24, true), (30, true)],
+        "{diags:#?}"
+    );
+}
+
+/// A copy sanitizer the catalog names without a module (a module object that is callable) is
+/// named in the message by what it makes, a shallow copy.
+#[test]
+fn mut115_names_a_copy_by_a_catalogued_name_without_a_module_as_a_shallow_copy() {
+    let p = Project::new("mut115_undotted_sanitizer");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.ecosystem]]\nsymbol = \"snapshot\"\ncopy-sanitizer = true\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/forms.py",
+        r#"import snapshot
+
+
+def copied(meta: dict[str, list[str]]) -> None:
+    mine = snapshot(meta)
+    mine["k"].append("x")
+"#,
+    );
+    let diags = diagnostics(&p);
+    let messages: Vec<&str> = (diags.iter())
+        .filter(|d| d["rule_code"] == "MUT115")
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "`copied` changes in place an object that its shallow copy of `meta` (a shallow copy, line 5) may share with `meta`"
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A copy `__init__` may replace later (`self.rows = [[]]`, also under an `if`) may be gone when
+/// it returns, while one an `else` clause stores beside another value stays. The attributes and keys `__init__` gave the
+/// copy values of its own (`replace(box, tags=[])`, `meta | {"k": []}`) stay its own in the
+/// other methods.
+#[test]
+fn mut115_init_copies_keep_their_replacements_and_own_values() {
+    let p = Project::new("mut115_init_copy_replaced_and_given");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/held.py",
+        r#"import dataclasses
+from dataclasses import dataclass
+
+
+@dataclass
+class Box:
+    tags: list[str]
+    names: list[str]
+
+
+class Replaced:
+    def __init__(self, rows: list[list[str]]) -> None:
+        self.rows = list(rows)
+        self.rows = [[]]
+
+    def add(self) -> None:
+        self.rows[0].append("x")
+
+
+class Later:
+    def __init__(self, rows: list[list[str]], fresh: bool) -> None:
+        self.rows = list(rows)
+        if fresh:
+            self.rows = [[]]
+
+    def add(self) -> None:
+        self.rows[0].append("x")
+
+
+class Branches:
+    def __init__(self, rows: list[list[str]], fresh: bool) -> None:
+        if fresh:
+            self.rows = [[]]
+        else:
+            self.rows = list(rows)
+
+    def add(self) -> None:
+        self.rows[0].append("x")
+
+
+class Held:
+    def __init__(self, box: Box, meta: dict[str, list[str]]) -> None:
+        self.box = dataclasses.replace(box, tags=[])
+        self.meta = meta | {"k": []}
+
+    def add(self) -> None:
+        self.box.tags.append("x")
+        self.meta["k"].append("x")
+        self.box.names.append("x")
+        self.meta["j"].append("x")
+
+
+class Beside:
+    def __init__(self, rows: list[list[str]], other: Box) -> None:
+        self.rows = list(rows)
+        other.tags = []
+
+    def add(self) -> None:
+        self.rows[0].append("x")
+"#,
+    );
+    let diags = diagnostics(&p);
+    // A store into another object in `__init__` neither replaces nor adds a copy: `Beside` reads as
+    // `Replaced` without the second store would (line 59).
+    assert_eq!(
+        claims(&diags, "pkg/held.py"),
+        [(38, false), (49, false), (50, false), (59, false)],
+        "{diags:#?}"
     );
 }

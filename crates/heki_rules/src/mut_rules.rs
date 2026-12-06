@@ -5660,11 +5660,20 @@ pub(crate) fn mut202(
     let tcx = TypeCtx::new(&unit.input, cx.decls, cx.kb);
     let sites = cx.sites_by_span(unit);
     let classes = below_copies::ClassAnswers::default();
+    // The copies `__init__` stores on `self`, which the other methods read (`MUT115`).
+    let mut init_copies = below_copies::InitCopies::default();
+    if cx.enabled("MUT115", unit) {
+        let none = below_copies::InitCopies::default();
+        for f in (unit.input.ir.functions.iter()).filter(|f| f.name == "__init__") {
+            Mut202Fn::new(cx, unit, &tcx, returns, &sites, &classes, &none, f)
+                .init_copies(&mut init_copies);
+        }
+    }
     for f in &unit.input.ir.functions {
         if f.is_class_body {
             continue;
         }
-        Mut202Fn::new(cx, unit, &tcx, returns, &sites, &classes, f).run(out);
+        Mut202Fn::new(cx, unit, &tcx, returns, &sites, &classes, &init_copies, f).run(out);
     }
 }
 
@@ -5675,6 +5684,8 @@ struct Mut202Fn<'a> {
     returns: &'a ReadOnlyReturns,
     /// `MUT115`'s class decisions asked so far in the module's check.
     classes: &'a below_copies::ClassAnswers,
+    /// The shallow copies the module's `__init__` methods store on `self` (`MUT115`).
+    init_copies: &'a below_copies::InitCopies,
     f: &'a IrFunction,
     /// The facts and tables of `f`: the defining instruction of each variable, looked up per
     /// call operand.
@@ -5856,6 +5867,7 @@ enum Change<'i> {
 }
 
 impl<'a> Mut202Fn<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         cx: &'a CheckContext<'a>,
         unit: &'a ModuleUnit<'a>,
@@ -5863,6 +5875,7 @@ impl<'a> Mut202Fn<'a> {
         returns: &'a ReadOnlyReturns,
         sites: &'a SitesBySpan<'a>,
         classes: &'a below_copies::ClassAnswers,
+        init_copies: &'a below_copies::InitCopies,
         f: &'a IrFunction,
     ) -> Self {
         let key = CheckContext::key(unit, f);
@@ -5872,6 +5885,7 @@ impl<'a> Mut202Fn<'a> {
             tcx,
             returns,
             classes,
+            init_copies,
             f,
             ix: FnIndex::new(f, &unit.input.ir.constants),
             sites: sites.of(&key.qualname),

@@ -9,9 +9,10 @@
 
 use super::{CallParts, Mut202Fn, attr_writes, mutable_builtin, site_call};
 use crate::CallHop;
-use heki_diagnostics::Diagnostic;
+use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::readonly::{self, ContainerKind, Derivation, ReturnStep};
-use heki_effect::{Callee, Val};
+use heki_effect::{Callee, FuncKey, Val};
+use heki_ir::BinOpKind;
 use heki_ir::walk::{Budget, Closure, Def, Facts, Join, Sparse, Use, Visit, fixpoint, reach};
 use heki_ir::{BlockId, DictEntry, Inst, InstKind, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -83,28 +84,98 @@ enum CopyKind {
     Other,
 }
 
+/// How a report names the way a copy is made: a call it makes (`` `dict(...)` ``,
+/// `` `._replace()` ``), or syntax that calls nothing (a slice, `{**...}`, a comprehension).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CopyForm {
+    /// The call, as the message writes it.
+    Call(String),
+    /// The syntax, as the message writes it.
+    Syntax(&'static str),
+}
+
+impl CopyForm {
+    /// How the message names the copy.
+    fn text(&self) -> String {
+        match self {
+            Self::Call(call) => format!("`{call}`"),
+            Self::Syntax(syntax) => (*syntax).to_owned(),
+        }
+    }
+
+    /// The message of the related location at the copy, which the function `maker` makes of
+    /// `original`.
+    fn related(&self, maker: &str, original: &str) -> String {
+        match self {
+            Self::Call(call) => format!("`{maker}` calls `{call}`"),
+            Self::Syntax(syntax) => format!("`{maker}` copies {original} with {syntax}"),
+        }
+    }
+}
+
+/// A shallow copy `__init__` stores on `self` (`self.rows = list(rows)`) of state that outlives
+/// the call, as the other methods of its class read it ([`InitCopies`]).
+pub(super) struct InitCopy {
+    /// The `__init__` making the copy.
+    maker: FuncKey,
+    span: heki_ast::Span,
+    form: CopyForm,
+    /// How the message names the copied value.
+    original: String,
+    attr: String,
+    /// [`CopySite::given`] of the copy.
+    given: Option<BTreeSet<String>>,
+    /// [`CopySite::shares_attributes`] of the copy: an instance's, not a builtin container's.
+    shares_attributes: bool,
+}
+
+/// `(class qualname, attribute) -> copy` of the module's classes: the shallow copies their
+/// `__init__` stores on `self`.
+pub(super) type InitCopies = FxHashMap<(String, String), InitCopy>;
+
 /// A shallow copy the function makes of the value `copied`.
 struct CopySite<'a> {
     inst: &'a Inst,
     dst: VarId,
     copied: VarId,
     kind: CopyKind,
-    /// How the message names it (`` `dict(...)` ``, `` `.copy()` ``).
-    text: &'static str,
-    /// The attributes the copy is given values of its own when it is made (`replace(x, f=v)`,
-    /// `model_copy(update={"f": v})`); `None` when heki cannot read their names (`**kw`, an
-    /// `update` mapping that is no dict display with constant keys).
+    /// How the message names it.
+    form: CopyForm,
+    /// The attributes (the keys, for a builtin container's copy) the copy is given values of
+    /// its own when it is made (`replace(x, f=v)`, `model_copy(update={"f": v})`,
+    /// `x | {"k": v}`); `None` when heki cannot read their names (`**kw`, an `update` mapping
+    /// that is no dict display with constant keys).
     given: Option<BTreeSet<String>>,
     /// Every keyword of the call is one heki reads (a `deep=` it cannot evaluate may copy
     /// deeply).
     keywords_known: bool,
+    /// The copy `__init__` stored on `self` that this load of the attribute reads, made in
+    /// another function: the load stands for the copy.
+    init: Option<&'a InitCopy>,
 }
 
 impl CopySite<'_> {
     /// Whether the copy may share what the copied value holds at an attribute
     /// ([`Step::AttrHolder`]).
     fn shares_attributes(&self) -> bool {
-        !matches!(self.kind, CopyKind::Container { .. })
+        (self.init).map_or(!matches!(self.kind, CopyKind::Container { .. }), |init| {
+            init.shares_attributes
+        })
+    }
+
+    /// Whether the copy is given a value of its own at `level` when it is made: an attribute
+    /// of an instance's copy, a key of a builtin container's copy (any key, for a load under
+    /// one heki cannot read, once some key is given).
+    fn gives(&self, level: &Level) -> bool {
+        let Some(given) = &self.given else {
+            return matches!(level, Level::Attr(_));
+        };
+        match (level, self.shares_attributes()) {
+            (Level::Attr(attr), true) => given.contains(attr),
+            (Level::Key(Some(key)), false) => given.contains(key),
+            (Level::Key(None), false) => !given.is_empty(),
+            _ => false,
+        }
     }
 }
 
@@ -182,6 +253,9 @@ pub(super) struct BelowCopies<'a> {
     /// ([`Mut202Fn::stores_into`]), built on the first need.
     uses: RefCell<FxHashMap<VarId, Rc<CopyUses>>>,
     stores: RefCell<FxHashMap<VarId, Rc<Stores>>>,
+    /// The stores of comprehensions that fill their copies (`acc.append(v)`): they make the
+    /// copy, so they neither rebind what it holds nor hand it to other code.
+    fills: FxHashSet<(BlockId, u32)>,
     budget: Budget,
 }
 
@@ -277,9 +351,9 @@ impl<'a> Mut202Fn<'a> {
                 if memo_fills.contains(&at) || reported.contains(&inst.span) {
                     continue;
                 }
-                if let Some((site, changed, chain)) = self.below_change(&facts, inst) {
+                if let Some((site, changed, helper)) = self.below_change(&facts, inst) {
                     reported.insert(inst.span);
-                    self.report_below(out, &facts, inst, site, changed, chain);
+                    self.report_below(out, &facts, inst, site, changed, helper);
                 }
             }
         }
@@ -288,8 +362,16 @@ impl<'a> Mut202Fn<'a> {
     /// The copy facts of the function: its shallow copies of values that may outlive the call.
     fn copy_facts(&self) -> BelowCopies<'a> {
         let mut sites = Vec::new();
+        let mut fills = FxHashSet::default();
+        let rebound = OnceCell::new();
         for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
-            if let Some(site) = self.copy_site(inst) {
+            if let Some((site, filled_by)) = self.comprehension_copy(inst) {
+                sites.push(site);
+                fills.extend(filled_by);
+            } else if let Some(site) = self
+                .copy_site(inst)
+                .or_else(|| self.init_copy(inst, &rebound))
+            {
                 sites.push(site);
             }
         }
@@ -302,25 +384,289 @@ impl<'a> Mut202Fn<'a> {
             held: OnceCell::new(),
             uses: RefCell::default(),
             stores: RefCell::default(),
+            fills,
             budget: Budget::of_function("MUT115 copies", self.f),
         };
+        // The copy `__init__` stored was of state that outlives its call, a fact of that
+        // function: no premise of the exact claim is read across functions.
         facts.borrowed = (facts.sites.iter())
-            .map(|s| self.borrowed(&facts, s.copied))
+            .map(|s| match s.init {
+                Some(_) => (true, false),
+                None => self.borrowed(&facts, s.copied),
+            })
             .collect();
         facts
+    }
+
+    /// The shallow copies `__init__` (the function, a method of a project class) stores on
+    /// `self` (`self.rows = list(rows)`) of state that outlives its call, by attribute. A copy
+    /// that another store of the attribute may replace on a path after it is not kept: `self`
+    /// may hold an object of its own there when `__init__` returns.
+    pub(super) fn init_copies(&self, out: &mut InitCopies) {
+        let (Some(class), Some(this)) = (&self.f.owner_class_qualname, self.f.params.first())
+        else {
+            return;
+        };
+        let facts = self.copy_facts();
+        let shape = &self.ix.shape;
+        // The stores into `self.<attr>`, by attribute: where each is, and the copy it stores.
+        type Store = (BlockId, usize, Option<usize>);
+        let mut stores: FxHashMap<&str, Vec<Store>> = FxHashMap::default();
+        for (b, block) in self.f.blocks.iter().enumerate() {
+            for (i, inst) in block.insts.iter().enumerate() {
+                let InstKind::AttrStore { obj, attr, value } = &inst.kind else {
+                    continue;
+                };
+                if shape.copy_root(*obj) == this.var {
+                    let site = facts.by_dst.get(&shape.copy_root(*value)).copied();
+                    let site = site.filter(|s| facts.borrowed[*s].0);
+                    let at = (BlockId(b as u32), i, site);
+                    stores.entry(attr.as_str()).or_default().push(at);
+                }
+            }
+        }
+        let mut attrs: Vec<_> = stores.into_iter().collect();
+        attrs.sort_unstable_by_key(|(attr, _)| *attr);
+        for (attr, stores) in attrs {
+            let replacements: Vec<(BlockId, usize)> = (stores.iter())
+                .filter(|(_, _, site)| site.is_none())
+                .map(|&(b, i, _)| (b, i))
+                .collect();
+            let replaced = |b: BlockId, i: usize| {
+                !replacements.is_empty()
+                    && (replacements.iter().any(|&(rb, ri)| rb == b && ri > i)
+                        || self.reaches_any(&facts.budget, b, &replacements))
+            };
+            let kept = (stores.iter()).find_map(|&(b, i, site)| site.filter(|_| !replaced(b, i)));
+            let Some(site) = kept else {
+                continue;
+            };
+            let copy = &facts.sites[site];
+            out.entry((class.clone(), attr.to_owned()))
+                .or_insert_with(|| InitCopy {
+                    maker: self.key.clone(),
+                    span: copy.inst.span,
+                    form: copy.form.clone(),
+                    original: self.value_text(copy.copied),
+                    attr: attr.to_owned(),
+                    given: copy.given.clone(),
+                    shares_attributes: copy.shares_attributes(),
+                });
+        }
+    }
+
+    /// Whether a path from the end of the block `from` reaches one of the blocks of `stores`
+    /// (`from` itself when a loop runs it again): `true` once the walk spends `budget`.
+    fn reaches_any(&self, budget: &Budget, from: BlockId, stores: &[(BlockId, usize)]) -> bool {
+        let shape = &self.ix.shape;
+        let next = |b: BlockId, out: &mut Vec<BlockId>| out.extend(shape.succs(b));
+        let visit = |b: BlockId| match stores.iter().any(|(s, _)| *s == b) {
+            true => Visit::Stop(()),
+            false => Visit::Expand,
+        };
+        let reached = reach(budget, shape.succs(from), next, visit);
+        reached.open_means(Some(())).is_some()
+    }
+
+    /// The copy `__init__` stored on `self` that the load `inst` of `self.<attr>` reads, in a
+    /// method of the same class (not a static or class method, whose first parameter is no
+    /// instance) that stores no value of its own there (`rebound`: the attributes it stores or
+    /// deletes on `self`, gathered on the first need).
+    fn init_copy(
+        &self,
+        inst: &'a Inst,
+        rebound: &OnceCell<FxHashSet<&'a str>>,
+    ) -> Option<CopySite<'a>> {
+        let InstKind::AttrLoad { dst, obj, attr } = &inst.kind else {
+            return None;
+        };
+        let class = self.f.owner_class_qualname.as_ref()?;
+        let this = self.f.params.first()?.var;
+        let shape = &self.ix.shape;
+        let instance_method = !self
+            .f
+            .decorators
+            .iter()
+            .any(|d| matches!(d.rsplit('.').next(), Some("staticmethod" | "classmethod")));
+        let init = self.init_copies.get(&(class.clone(), attr.clone()))?;
+        let rebinds = || {
+            let rebound = rebound.get_or_init(|| {
+                (self.f.blocks.iter().flat_map(|b| &b.insts))
+                    .filter_map(|i| match &i.kind {
+                        InstKind::AttrStore { obj, attr, .. }
+                        | InstKind::AttrDelete { obj, attr }
+                            if shape.copy_root(*obj) == this =>
+                        {
+                            Some(attr.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            });
+            rebound.contains(attr.as_str())
+        };
+        (self.f.name != "__init__"
+            && instance_method
+            && shape.copy_root(*obj) == this
+            && !rebinds())
+        .then(|| CopySite {
+            inst,
+            dst: *dst,
+            copied: *obj,
+            kind: CopyKind::Other,
+            form: init.form.clone(),
+            given: init.given.clone(),
+            keywords_known: false,
+            init: Some(init),
+        })
+    }
+
+    /// The copy an inlined comprehension makes of one value, element by element, into the empty
+    /// container `inst` makes, and the stores filling it: each store into the container stores
+    /// an element of that value (`[v for v in x]`, `{v for v in x}`, `[v for v in x.values()]`),
+    /// the value of each of its items (`{k: v for k, v in x.items()}`), or its item under each of
+    /// its keys (`{k: x[k] for k in x}`). A comprehension that stores anything else holds
+    /// objects of its own, and is no copy.
+    fn comprehension_copy(&self, inst: &'a Inst) -> Option<(CopySite<'a>, Vec<(BlockId, u32)>)> {
+        let InstKind::AllocBuiltin { dst, kind, elems } = &inst.kind else {
+            return None;
+        };
+        let made = match kind {
+            heki_ir::BuiltinKind::List => ContainerKind::List,
+            heki_ir::BuiltinKind::Set => ContainerKind::Set,
+            heki_ir::BuiltinKind::Dict => ContainerKind::Dict,
+            _ => return None,
+        };
+        if !elems.is_empty() {
+            return None;
+        }
+        let mut copied: Option<(VarId, &'static [&'static str], bool)> = None;
+        let mut fills = Vec::new();
+        for u in self.ix.shape.readers(*dst) {
+            let Use::Inst(b, i) = *u else { continue };
+            let value = match &self.f.block(b).insts[i as usize].kind {
+                InstKind::MethodCall {
+                    recv,
+                    method,
+                    args,
+                    synthesized: true,
+                    ..
+                } if recv == dst && matches!(method.as_str(), "append" | "add") => *args.first()?,
+                InstKind::SubscriptStore {
+                    obj,
+                    value,
+                    is_slice: false,
+                    ..
+                } if obj == dst => *value,
+                // An attribute store or deletion on the new list, set, or dict always raises
+                // (their instances have no `__dict__`, and their methods are read-only), so it
+                // leaves the container as it is, as a read does.
+                InstKind::SubscriptStore { obj, .. }
+                | InstKind::SubscriptDelete { obj, .. }
+                | InstKind::MethodCall { recv: obj, .. }
+                    if obj == dst =>
+                {
+                    return None;
+                }
+                _ => continue,
+            };
+            let element = self.element_of(value)?;
+            if copied.is_some_and(|c| c.0 != element.0) {
+                return None;
+            }
+            copied = Some(element);
+            fills.push((b, i));
+        }
+        let (copied, reads, by_name) = copied?;
+        let kind = CopyKind::Container {
+            made: Some(made),
+            reads,
+            by_name,
+        };
+        let site = CopySite {
+            inst,
+            dst: *dst,
+            copied,
+            kind,
+            form: CopyForm::Syntax("a comprehension"),
+            given: Some(BTreeSet::new()),
+            keywords_known: true,
+            init: None,
+        };
+        Some((site, fills))
+    }
+
+    /// The value whose element, item value, or item `v` is, as a comprehension iterates it, and
+    /// the methods iterating it reads (looked up by name for `x.values()` and `x.items()`).
+    fn element_of(&self, v: VarId) -> Option<(VarId, &'static [&'static str], bool)> {
+        let shape = &self.ix.shape;
+        let def = |w: VarId| shape.inst(shape.copy_root(w));
+        // The value the iteration `w` is an element of reads.
+        // The builder makes the iterator each iteration reads with `MakeIter`.
+        let iterated = |w: VarId| {
+            if let Some(InstKind::IterNext { iter, .. }) = def(w).map(|i| &i.kind)
+                && let Some(InstKind::MakeIter { iterable, .. }) = def(*iter).map(|i| &i.kind)
+            {
+                return Some(shape.copy_root(*iterable));
+            }
+            None
+        };
+        let view = |w: VarId, name: &str| match def(w).map(|i| &i.kind) {
+            Some(InstKind::MethodCall {
+                recv,
+                method,
+                args,
+                kwargs,
+                ..
+            }) if method == name && args.is_empty() && kwargs.is_empty() => {
+                Some(shape.copy_root(*recv))
+            }
+            _ => None,
+        };
+        let inst = def(v)?;
+        match &inst.kind {
+            InstKind::IterNext { .. } => {
+                let iterable = iterated(v)?;
+                Some(match view(iterable, "values") {
+                    Some(x) => (x, &["values"], true),
+                    None => (iterable, &["__iter__"], false),
+                })
+            }
+            InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice: false,
+                ..
+            } if readonly::subscript_step(shape, inst, None) == ReturnStep::TARGET_ITEM => {
+                let x = view(iterated(*obj)?, "items")?;
+                (shape.int_const(*index) == Some(1)).then_some((x, &["items"], true))
+            }
+            InstKind::SubscriptLoad {
+                obj,
+                index,
+                is_slice: false,
+                ..
+            } => {
+                let keys = iterated(*index)?;
+                let x = view(keys, "keys").unwrap_or(keys);
+                (x == shape.copy_root(*obj)).then_some((x, &["__iter__", "__getitem__"], false))
+            }
+            _ => None,
+        }
     }
 
     /// The shallow copy `inst` makes, if any ([`readonly`]'s table, as `MUT202` follows it).
     fn copy_site(&self, inst: &'a Inst) -> Option<CopySite<'a>> {
         let dst = inst.kind.dst()?;
-        let site = |copied, kind, text, given| CopySite {
+        let site = |copied, kind, form, given| CopySite {
             inst,
             dst,
             copied,
             kind,
-            text,
+            form,
             given,
             keywords_known: true,
+            init: None,
         };
         match &inst.kind {
             InstKind::SubscriptLoad { obj, .. } => {
@@ -332,8 +678,23 @@ impl<'a> Mut202Fn<'a> {
                         reads: &["__getitem__"],
                         by_name: false,
                     };
-                    site(*obj, kind, "a slice", Some(BTreeSet::new()))
+                    site(
+                        *obj,
+                        kind,
+                        CopyForm::Syntax("a slice"),
+                        Some(BTreeSet::new()),
+                    )
                 })
+            }
+            InstKind::BinOp {
+                op: BinOpKind::BitOr,
+                lhs,
+                rhs,
+                in_place: false,
+                ..
+            } => {
+                let (copied, kind, given) = self.merge_copy(*lhs, *rhs)?;
+                Some(site(copied, kind, CopyForm::Syntax("`|`"), Some(given)))
             }
             InstKind::DictLiteral { .. } | InstKind::AllocBuiltin { .. } => {
                 let [copied] = readonly::display_copies(self.f, &inst.kind) else {
@@ -347,6 +708,7 @@ impl<'a> Mut202Fn<'a> {
                     } => (Some(ContainerKind::List), "`[*...]`"),
                     _ => (None, "a display"),
                 };
+                let text = CopyForm::Syntax(text);
                 let reads: &[&str] = &["__iter__", "keys", "__getitem__"];
                 let kind = CopyKind::Container {
                     made,
@@ -399,34 +761,35 @@ impl<'a> Mut202Fn<'a> {
                     CopyKind::Other
                 };
                 let text = if method == "model_copy" {
-                    "`model_copy()`"
+                    CopyForm::Call("model_copy()".to_owned())
                 } else {
-                    "`.copy()`"
+                    CopyForm::Call(format!(".{method}()"))
                 };
                 (recv, kind, text)
             }
             _ if shallow(None) => {
                 let copied = *call.args.first()?;
                 let alone = call.args.len() == 1 && call.kwargs.is_empty();
-                let container = |made, text| {
-                    let kind = CopyKind::Container {
-                        made: Some(made),
-                        reads: &["__iter__", "keys", "__getitem__"],
-                        by_name: false,
-                    };
-                    (kind, text)
+                let container = |made| CopyKind::Container {
+                    made: Some(made),
+                    reads: &["__iter__", "keys", "__getitem__"],
+                    by_name: false,
                 };
-                let (kind, text) = match symbol {
-                    "builtins.dict" if alone => container(ContainerKind::Dict, "`dict(...)`"),
-                    "builtins.frozendict" if alone => {
-                        container(ContainerKind::Dict, "`frozendict(...)`")
+                let kind = match symbol {
+                    "builtins.dict" | "builtins.frozendict" if alone => {
+                        container(ContainerKind::Dict)
                     }
-                    "builtins.list" if alone => container(ContainerKind::List, "`list(...)`"),
-                    "builtins.set" if alone => container(ContainerKind::Set, "`set(...)`"),
-                    "copy.copy" if alone => (CopyKind::CopyCopy, "`copy.copy`"),
-                    "copy.replace" => (CopyKind::Other, "`copy.replace`"),
-                    "dataclasses.replace" => (CopyKind::Other, "`dataclasses.replace`"),
-                    _ => (CopyKind::Other, "a shallow copy"),
+                    "builtins.list" if alone => container(ContainerKind::List),
+                    "builtins.set" if alone => container(ContainerKind::Set),
+                    "copy.copy" if alone => CopyKind::CopyCopy,
+                    _ => CopyKind::Other,
+                };
+                let text = match (kind, symbol.rsplit_once('.')) {
+                    (CopyKind::Container { .. }, Some((_, name))) => {
+                        CopyForm::Call(format!("{name}(...)"))
+                    }
+                    (_, Some(_)) => CopyForm::Call(symbol.to_owned()),
+                    (_, None) => CopyForm::Syntax("a shallow copy"),
                 };
                 (copied, kind, text)
             }
@@ -441,10 +804,54 @@ impl<'a> Mut202Fn<'a> {
             dst,
             copied,
             kind,
-            text,
+            form: text,
             given,
             keywords_known,
+            init: None,
         })
+    }
+
+    /// The copy the merge `lhs | rhs` makes, a new dict holding the values of both: of the value
+    /// beside a dict display (`x | {}`, `{} | x`), whose display keys are values of the copy's
+    /// own on the right (`x | {"k": v}`), and of the left value when both are dicts by their
+    /// inferred classes (`x | other`, heuristic only: an item may be the right one's). Its keys
+    /// and what it copies: `None` when both are displays, or a display key cannot be read.
+    fn merge_copy(&self, lhs: VarId, rhs: VarId) -> Option<(VarId, CopyKind, BTreeSet<String>)> {
+        let shape = &self.ix.shape;
+        // The constant keys of a dict display, `Some(None)` when one cannot be read.
+        let display = |v: VarId| match shape.inst(v).map(|i| &i.kind) {
+            Some(InstKind::DictLiteral { entries, .. }) => Some(
+                (entries.iter())
+                    .map(|e| match e {
+                        DictEntry::KeyValue { key, .. } => shape.str_const(*key).map(str::to_owned),
+                        DictEntry::Unpack { .. } => None,
+                    })
+                    .collect::<Option<BTreeSet<String>>>(),
+            ),
+            _ => None,
+        };
+        let merged = |reads| CopyKind::Container {
+            made: Some(ContainerKind::Dict),
+            reads,
+            by_name: false,
+        };
+        match (display(lhs), display(rhs)) {
+            (Some(_), Some(_)) => None,
+            (None, Some(keys)) => Some((lhs, merged(&["__or__"]), keys?)),
+            // The right value's `__ror__` runs first when its class derives from `dict`.
+            (Some(_), None) => Some((
+                rhs,
+                merged(&["__ror__", "keys", "__getitem__"]),
+                BTreeSet::new(),
+            )),
+            (None, None) => {
+                let dict = |v| {
+                    self.class_of(v)
+                        .is_some_and(|c| self.cx.decls.derives_from(c, "builtins.dict"))
+                };
+                (dict(lhs) && dict(rhs)).then(|| (lhs, CopyKind::Other, BTreeSet::new()))
+            }
+        }
     }
 
     /// [`CopySite::given`] of a copy call: the keywords of `replace(x, f=v)`, the constant keys
@@ -726,11 +1133,9 @@ impl<'a> Mut202Fn<'a> {
         at: (BlockId, u32),
     ) -> bool {
         let root = self.ix.shape.copy_root(container);
-        if let (Some(&site), Level::Attr(attr)) = (facts.by_dst.get(&root), level)
-            && facts.sites[site]
-                .given
-                .as_ref()
-                .is_some_and(|given| given.contains(attr))
+        if let Some(&site) = facts.by_dst.get(&root)
+            && facts.sites[site].given.is_some()
+            && facts.sites[site].gives(level)
         {
             return true;
         }
@@ -766,6 +1171,9 @@ impl<'a> Mut202Fn<'a> {
         let mut stores = Stores::default();
         for (_, u) in &self.copy_uses(facts, root).uses {
             let Use::Inst(b, i) = *u else { continue };
+            if facts.fills.contains(&(b, i)) {
+                continue;
+            }
             let (obj, level, value) = match &self.f.block(b).insts[i as usize].kind {
                 InstKind::SubscriptStore {
                     obj,
@@ -848,7 +1256,7 @@ impl<'a> Mut202Fn<'a> {
         &self,
         facts: &BelowCopies<'a>,
         inst: &'a Inst,
-    ) -> Option<(usize, Option<VarId>, Vec<CallHop>)> {
+    ) -> Option<(usize, Option<VarId>, Vec<RelatedLocation>)> {
         let changed = match &inst.kind {
             InstKind::AttrStore { obj, .. }
             | InstKind::AttrDelete { obj, .. }
@@ -906,10 +1314,30 @@ impl<'a> Mut202Fn<'a> {
                     span: inst.span,
                     path: self.unit.input.path.clone(),
                 };
-                return Some((site, None, vec![hop]));
+                let mut helper = vec![self.cx.hop_location(&hop)];
+                helper.extend(self.param_changes(key, p));
+                return Some((site, None, helper));
             }
         }
         None
+    }
+
+    /// Where the project function `key` itself changes what its parameter `p` holds (its own
+    /// changes, not those of the helpers it hands the value on to).
+    fn param_changes(&self, key: &FuncKey, p: u8) -> Vec<RelatedLocation> {
+        // The facts of `key` run at the call, so it is summarized: its file defines it.
+        let index = self.cx.index;
+        let summarized = index.file_of(key).zip(index.local_summary(key));
+        (summarized.into_iter())
+            .flat_map(|(path, local)| {
+                let spans = local.param_change_sites.get(&p).into_iter().flatten();
+                spans.map(move |span| (path, span))
+            })
+            .map(|(path, span)| {
+                let message = format!("`{}` changes the object in place", key.qualname);
+                self.cx.related_at(path, *span, message)
+            })
+            .collect()
     }
 
     /// The writes of attributes of objects below the copies that fill a memo or initialize it
@@ -938,24 +1366,34 @@ impl<'a> Mut202Fn<'a> {
         inst: &'a Inst,
         site: usize,
         changed: Option<VarId>,
-        chain: Vec<CallHop>,
+        helper: Vec<RelatedLocation>,
     ) {
         let copy = &facts.sites[site];
         let exact = changed.is_some_and(|v| self.exact_below_copy(facts, inst, v, site));
-        let line = self.unit.lines.line_col(copy.inst.span.start).0;
-        let original = self.value_text(copy.copied);
         let shares = if exact { "shares" } else { "may share" };
-        let message = format!(
-            "`{}` changes in place an object that its shallow copy of {original} ({}, line {line}) {shares} with {original}",
-            self.key.qualname, copy.text,
-        );
-        let mut related = vec![CallHop {
-            caller: self.key.clone(),
-            callee: copy.text.trim_matches('`').to_owned(),
-            span: copy.inst.span,
-            path: self.unit.input.path.clone(),
-        }];
-        related.extend(chain);
+        let path = &self.unit.input.path;
+        let (original, maker, span) = match copy.init {
+            Some(init) => (init.original.clone(), &init.maker, init.span),
+            None => (self.value_text(copy.copied), &self.key, copy.inst.span),
+        };
+        let line = self.unit.lines.line_col(span.start).0;
+        let form = copy.form.text();
+        let message = match copy.init {
+            Some(init) => format!(
+                "`{}` changes in place an object that the shallow copy of {original} that `{}` stores in `self.{}` ({form}, line {line}) {shares} with {original}",
+                self.key.qualname, maker.qualname, init.attr,
+            ),
+            None => format!(
+                "`{}` changes in place an object that its shallow copy of {original} ({form}, line {line}) {shares} with {original}",
+                self.key.qualname,
+            ),
+        };
+        let mut related =
+            vec![
+                self.cx
+                    .related_at(path, span, copy.form.related(&maker.qualname, &original)),
+            ];
+        related.extend(helper);
         let target = self
             .f
             .var_name(copy.dst)
@@ -975,9 +1413,10 @@ impl<'a> Mut202Fn<'a> {
             target,
             message,
             Some("copy the nested object too before changing it (`copy.deepcopy(...)`, or a copy of that part)".to_owned()),
-            &related,
+            &[],
         ) {
             d.certainty = tier.at_most(d.certainty);
+            d.related = related;
         }
     }
 
@@ -1186,10 +1625,7 @@ impl<'a> Mut202Fn<'a> {
     /// [`Self::still_shared`] of the copy `site`'s `level`.
     fn level_kept(&self, facts: &BelowCopies<'a>, site: usize, level: &Level) -> bool {
         let copy = &facts.sites[site];
-        let given = match level {
-            Level::Attr(attr) => copy.given.as_ref().is_none_or(|g| g.contains(attr)),
-            Level::Key(_) => false,
-        };
+        let given = copy.gives(level);
         let stores = self.stores_into(facts, copy.dst);
         // A store under a key heki cannot read may store any; a load under one may read any.
         let replaced = stores.by_level.contains_key(level)
@@ -1205,7 +1641,12 @@ impl<'a> Mut202Fn<'a> {
             && uses.complete
             && uses.uses.iter().all(|(v, u)| match *u {
                 Use::Inst(b, i) => {
-                    self.copy_use_reads(&self.f.block(b).insts[i as usize].kind, *v, container)
+                    facts.fills.contains(&(b, i))
+                        || self.copy_use_reads(
+                            &self.f.block(b).insts[i as usize].kind,
+                            *v,
+                            container,
+                        )
                 }
                 Use::Terminator(b) => {
                     let terminator = &self.f.block(b).terminator;
