@@ -20,8 +20,12 @@
 //!   own, and a key read from a mapping before keeps its place when stored again); an element of
 //!   the set also passes on to what is computed from it (an attribute, an item looked up by it,
 //!   text made from it, a call's result), and text added onto what a loop has built so far holds
-//!   the elements in order. `sorted()`, `set()`, `len()`, comparisons, items looked up by key, and calls
-//!   heki cannot resolve end it.
+//!   the elements in order. `sorted()`, `min()`, `max()` and `list.sort()` with a key telling
+//!   every pair apart ([`LocalFlow::key_ties`]), `set()`, `len()`, comparisons, items looked up
+//!   by key, and calls heki cannot resolve end it. A sort or pick by a key that may tie two
+//!   elements keeps the order of the ties: the flow goes on, and the ends it reaches only past
+//!   such a sort name the key ([`OrderTake::ties`]); a set sorted by one takes its order
+//!   ([`TakeKind::Sorted`]).
 //! - **Ends**: a `return`, an argument a catalog output call writes in order
 //!   (`EcosystemEntry::writes_in_order`, with its sorting keyword established false) or the
 //!   message of a builtin exception it constructs, an argument of a project call (resolved
@@ -238,6 +242,11 @@ pub enum OrderSource {
 pub struct OrderTake {
     pub span: Span,
     pub how: TakeKind,
+    /// The key of a sort or a pick on the way (`sorted(..., key=str.lower)`) that may give two
+    /// elements the same key: a stable sort keeps them in the order taken (`""`: a key heki
+    /// does not name). `None`: the order reaches the end without such a sort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ties: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -256,6 +265,9 @@ pub enum TakeKind {
     /// A directory listing (a catalog call listing a directory: `os.listdir`, `Path.glob`):
     /// its entries come in the file system's order.
     Listed,
+    /// Sorted by a key that may give two elements the same key (`sorted(names,
+    /// key=str.lower)`): the elements of a tie stay in the set's order.
+    Sorted,
 }
 
 impl TakeKind {
@@ -268,6 +280,7 @@ impl TakeKind {
             Self::Picked => "picking an element of a set",
             Self::Generated => "a generator expression over a set",
             Self::Listed => "listing a directory",
+            Self::Sorted => "sorting a set",
         }
     }
 
@@ -276,6 +289,14 @@ impl TakeKind {
         match self {
             Self::Listed => "a directory listing",
             _ => "a set of strings",
+        }
+    }
+
+    /// Whose order the ties of a sort's key keep, as a report names it.
+    pub fn owner(self) -> &'static str {
+        match self {
+            Self::Listed => "the listing's order",
+            _ => "the set's order",
         }
     }
 
@@ -374,12 +395,26 @@ enum Kind {
     Picked,
 }
 
-/// A value of the flow with the kind of order it carries.
-type Node = (VarId, Kind);
+/// A value of the flow with the kind of order it carries, the sort on the way whose key may tie
+/// two elements (an index into [`LocalFlow::ties`]): a stable sort keeps a tie's elements in the
+/// order it was handed, so the order flows on past it; and whether the value holds the entries
+/// of one directory on this branch ([`LocalFlow::keeps_entries`]), whose names differ.
+type Node = (VarId, Kind, Option<u32>, bool);
+
+/// The builtins that end an order unless their key may give two elements the same key, with
+/// the kind of order their result keeps then: `sorted` the whole value, `min` and `max` one
+/// element.
+const KEYED_BUILTINS: &[(&str, Kind)] = &[
+    ("builtins.sorted", Kind::Ordered),
+    ("builtins.min", Kind::Picked),
+    ("builtins.max", Kind::Picked),
+];
 
 /// What one use of a value does with its order.
 enum Step {
     To(VarId, Kind),
+    /// Sorted or picked by a key that may tie two elements (the key as a report names it).
+    Tie(VarId, Kind, String),
     End(OrderEnd),
 }
 
@@ -411,6 +446,9 @@ pub(crate) fn local_facts(
         item_reads: std::cell::OnceCell::new(),
         lengths: std::cell::OnceCell::new(),
         sorts: std::cell::OnceCell::new(),
+        total_keys: std::cell::RefCell::default(),
+        name_keys: std::cell::RefCell::default(),
+        ties: std::cell::RefCell::default(),
         work_calls: std::cell::OnceCell::new(),
         budget: &budget,
     };
@@ -452,16 +490,16 @@ pub(crate) fn local_facts(
             Kind::Ordered,
         ));
     }
-    let mut ends_of: Vec<OrderEnd> = Vec::new();
-    let mut end_ids: FxHashMap<OrderEnd, usize> = FxHashMap::default();
+    let mut ends_of: Vec<(OrderEnd, Option<u32>)> = Vec::new();
+    let mut end_ids: FxHashMap<(OrderEnd, Option<u32>), usize> = FxHashMap::default();
     // The nodes a node passes its order on to, recorded where its own ends are found.
     let next_of: std::cell::RefCell<FxHashMap<Node, Vec<Node>>> = std::cell::RefCell::default();
-    let closure: Closure<(VarId, Kind), KeySet<usize>> = Closure::new();
+    let closure: Closure<Node, KeySet<usize>> = Closure::new();
     let mut flows: Vec<OrderFlow> = Vec::new();
     for (source, v, kind) in sources {
         let reached = closure.ask(
             &budget,
-            (v, kind),
+            (v, kind, None, false),
             |node| {
                 let (own, next) = flow.order_node(node, &mut ends_of, &mut end_ids);
                 next_of.borrow_mut().insert(node, next);
@@ -474,10 +512,55 @@ pub(crate) fn local_facts(
         if reached.is_empty() {
             continue;
         }
-        flows.push(OrderFlow {
-            source,
-            ends: reached.iter().map(|i| ends_of[*i].clone()).collect(),
-        });
+        // An end reached without a tying sort is reached in the order taken, whatever else
+        // reaches it.
+        let direct: FxHashSet<&OrderEnd> = (reached.iter())
+            .filter_map(|i| ends_of[*i].1.is_none().then_some(&ends_of[*i].0))
+            .collect();
+        let mut tied: BTreeMap<u32, Vec<OrderEnd>> = BTreeMap::new();
+        let mut ends: Vec<OrderEnd> = Vec::new();
+        for i in reached.iter() {
+            let (end, tie) = &ends_of[*i];
+            match tie {
+                None => ends.push(end.clone()),
+                Some(t) if !direct.contains(end) => tied.entry(*t).or_default().push(end.clone()),
+                Some(_) => {}
+            }
+        }
+        // An order taken here names the key whose ties keep it: the ends reached only past such
+        // a sort get a flow of their own, from the take with that key. A parameter's, a call's
+        // or an attribute's order was taken elsewhere: its ends stay together.
+        let ties = flow.ties.borrow();
+        match &source {
+            OrderSource::Take(take) if take.ties.is_none() => {
+                let mut seen: FxHashSet<OrderEnd> = FxHashSet::default();
+                for (t, tied_ends) in tied {
+                    let tied_ends: Vec<OrderEnd> = (tied_ends.into_iter())
+                        .filter(|e| seen.insert(e.clone()))
+                        .collect();
+                    if !tied_ends.is_empty() {
+                        let take = OrderTake {
+                            ties: Some(ties.0[t as usize].clone()),
+                            ..take.clone()
+                        };
+                        flows.push(OrderFlow {
+                            source: OrderSource::Take(take),
+                            ends: tied_ends,
+                        });
+                    }
+                }
+            }
+            _ => {
+                for end in tied.into_values().flatten() {
+                    if !ends.contains(&end) {
+                        ends.push(end);
+                    }
+                }
+            }
+        }
+        if !ends.is_empty() {
+            flows.push(OrderFlow { source, ends });
+        }
     }
     // What the flows carry without the callees: a parameter's order, an attribute's.
     let own: Vec<Carried> = (flows.iter()).map(|f| Carried::own(&f.source)).collect();
@@ -512,6 +595,14 @@ struct LocalFlow<'f, 'c> {
     /// The lists the function sorts in place (`items.sort()`): their copy roots, and the
     /// attributes read for one (`self.items.sort()`: the copy root of the object, the name).
     sorts: std::cell::OnceCell<Sorts>,
+    /// Whether a closure used as a sort's key tells every pair apart, by the closure and
+    /// whether the sort is of a mapping's items ([`total_lambda`]): decided once each.
+    total_keys: std::cell::RefCell<FxHashMap<(heki_ir::FunctionId, bool), bool>>,
+    /// Whether a closure returns the name of an entry ([`name_lambda`]): decided once each.
+    name_keys: std::cell::RefCell<FxHashMap<heki_ir::FunctionId, bool>>,
+    /// The keys of the sorts that may tie two elements, as reports name them ([`Node`]), and
+    /// the index of each.
+    ties: std::cell::RefCell<(Vec<String>, FxHashMap<String, u32>)>,
     /// The calls working on each loop element ([`LocalFlow::work_calls`]).
     work_calls: std::cell::OnceCell<WorkCalls>,
     budget: &'c Budget,
@@ -538,6 +629,12 @@ const PATH_KEEPING: &[&str] = &[
 struct Sorts {
     roots: FxHashSet<VarId>,
     attrs: FxHashSet<(VarId, String)>,
+    /// The lists sorted in place by a key that may tie two elements, with the key: they keep
+    /// the order of a tie's elements.
+    tied: FxHashMap<VarId, String>,
+    /// Those of them sorted by the name of an entry: no tie when the list holds the entries of
+    /// one directory on the branch the flow came by.
+    named: FxHashSet<VarId>,
 }
 
 /// A branch on a test of a length: its block, its condition, and its two sides.
@@ -607,7 +704,13 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             let mut sorts = Sorts::default();
             for bb in &self.f.blocks {
                 for (i, inst) in bb.insts.iter().enumerate() {
-                    let InstKind::MethodCall { recv, method, .. } = &inst.kind else {
+                    let InstKind::MethodCall {
+                        recv,
+                        method,
+                        kwargs,
+                        ..
+                    } = &inst.kind
+                    else {
                         continue;
                     };
                     if method != "sort"
@@ -616,6 +719,13 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         continue;
                     }
                     let root = self.shape.copy_root(*recv);
+                    if let Some(ties) = self.key_ties(*recv, kwargs, false) {
+                        if self.name_keyed(kwargs) {
+                            sorts.named.insert(root);
+                        }
+                        sorts.tied.entry(root).or_insert(ties);
+                        continue;
+                    }
                     sorts.roots.insert(root);
                     if let Some((obj, attr)) = self.attribute_read(root) {
                         sorts
@@ -632,6 +742,160 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// it is written (a write before the sort is not told apart, a missed report).
     fn sorted_in_place(&self, v: VarId) -> bool {
         self.sorts().roots.contains(&self.shape.copy_root(v))
+    }
+
+    /// The key of a sort in place of the list `v` is in that may tie two elements, as an index
+    /// into [`Self::ties`].
+    fn tied_in_place(&self, v: VarId) -> Option<u32> {
+        let key = self.sorts().tied.get(&self.shape.copy_root(v))?;
+        Some(self.tie_id(key))
+    }
+
+    /// The index of `key` in [`Self::ties`].
+    fn tie_id(&self, key: &str) -> u32 {
+        let (keys, index) = &mut *self.ties.borrow_mut();
+        *index.entry(key.to_owned()).or_insert_with(|| {
+            keys.push(key.to_owned());
+            u32::try_from(keys.len() - 1).unwrap_or(u32::MAX)
+        })
+    }
+
+    /// The key of `sorted(arg, key=...)`, `min`, `max`, or `arg.sort(key=...)` as a report names
+    /// it (`""`: a key heki does not name) when it may give two elements the same key, whose
+    /// order a stable sort keeps (`key=str.lower` ties `Foo` and `foo`). `None` when the key
+    /// tells every pair apart: no key, `key=None`, a lambda returning the element or a tuple
+    /// whose last item is the element (`lambda n: (n.lower(), n)`), or for the items of a
+    /// mapping (`d.items()`), its key (`lambda kv: kv[0]`, `operator.itemgetter(0)`), and for
+    /// the entries of one directory (`list(path.iterdir())`, or `entries`: the flow came by a
+    /// branch holding them, [`Node`]), their name.
+    fn key_ties(
+        &self,
+        arg: VarId,
+        kwargs: &[(Option<String>, VarId)],
+        entries: bool,
+    ) -> Option<String> {
+        let (_, key) = kwargs.iter().find(|(n, _)| n.as_deref() == Some("key"))?;
+        let root = self.shape.copy_root(*key);
+        let items = matches!(
+            self.shape.inst(self.shape.copy_root(arg)).map(|i| &i.kind),
+            Some(InstKind::MethodCall { method, .. }) if method == "items"
+        );
+        let total = match self.shape.inst(root).map(|i| &i.kind) {
+            Some(InstKind::Const {
+                literal: heki_ir::ConstLiteral::None,
+                ..
+            }) => true,
+            Some(InstKind::MakeClosure {
+                func_id: Some(id), ..
+            }) => *(self.total_keys.borrow_mut().entry((*id, items)))
+                .or_insert_with(|| total_lambda(self.cx.ir().function(*id), items)),
+            Some(InstKind::Call { args, .. }) => {
+                items
+                    && matches!(self.shape.def(root), heki_ir::walk::Def::Inst(b, i)
+                        if self.external_callee((b, i as usize)) == Some("operator.itemgetter"))
+                    && matches!(args.as_slice(), [a] if self.shape.int_const(*a) == Some(0))
+            }
+            _ => false,
+        };
+        let total = total || self.name_key(root) && (entries || self.lists_one_directory(arg));
+        (!total).then(|| self.key_shown(root).unwrap_or_default())
+    }
+
+    /// Whether the `key` keyword is the name of an entry ([`Self::name_key`]).
+    fn name_keyed(&self, kwargs: &[(Option<String>, VarId)]) -> bool {
+        (kwargs.iter()).any(|(n, key)| {
+            n.as_deref() == Some("key") && self.name_key(self.shape.copy_root(*key))
+        })
+    }
+
+    /// Whether the key `key` is the name of an entry: `lambda p: p.name`,
+    /// `operator.attrgetter("name")`.
+    fn name_key(&self, key: VarId) -> bool {
+        match self.shape.inst(key).map(|i| &i.kind) {
+            Some(InstKind::MakeClosure {
+                func_id: Some(id), ..
+            }) => *(self.name_keys.borrow_mut().entry(*id))
+                .or_insert_with(|| name_lambda(self.cx.ir().function(*id))),
+            Some(InstKind::Call { args, .. }) => {
+                matches!(self.shape.def(key), heki_ir::walk::Def::Inst(b, i)
+                    if self.external_callee((b, i as usize)) == Some("operator.attrgetter"))
+                    && matches!(args.as_slice(), [a] if self.shape.str_const(*a) == Some("name"))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `v` holds the entries of one directory, whose names differ: a listing of a
+    /// directory's own entries (`path.iterdir()`, `os.scandir(path)`, `path.glob("*.json")`
+    /// with a pattern of one level), or a list copied from one.
+    fn lists_one_directory(&self, v: VarId) -> bool {
+        let root = self.shape.copy_root(v);
+        let heki_ir::walk::Def::Inst(b, i) = self.shape.def(root) else {
+            return false;
+        };
+        let symbol = self.external_callee((b, i as usize));
+        match &self.f.block(b).insts[i as usize].kind {
+            InstKind::Call { args, .. } if symbol == Some("builtins.list") => {
+                matches!(args.as_slice(), [a] if self.shape.copy_root(*a) != root
+                    && self.lists_one_directory_call(*a))
+            }
+            _ => self.lists_one_directory_call(root),
+        }
+    }
+
+    /// Whether the call defining `v` lists the entries of one directory ([`Self::lists_one_directory`]).
+    fn lists_one_directory_call(&self, v: VarId) -> bool {
+        let heki_ir::walk::Def::Inst(b, i) = self.shape.def(self.shape.copy_root(v)) else {
+            return false;
+        };
+        match self.external_callee((b, i as usize)) {
+            Some("pathlib.Path.iterdir" | "os.scandir") => true,
+            Some("pathlib.Path.glob") => matches!(&self.f.block(b).insts[i as usize].kind,
+                InstKind::MethodCall { args, .. } if matches!(args.as_slice(),
+                    [a] if self.shape.str_const(*a).is_some_and(|t| !t.contains('/') && !t.contains("**")))),
+            _ => false,
+        }
+    }
+
+    /// A key as a report names it: a name, an attribute of one (`str.lower`), or a call with
+    /// constant arguments (`attrgetter("name")`).
+    fn key_shown(&self, v: VarId) -> Option<String> {
+        // The attributes read on the way down to the name, outermost first (at most four).
+        let mut attrs: Vec<&str> = Vec::new();
+        let mut at = v;
+        let base = loop {
+            match &self.shape.inst(self.shape.copy_root(at))?.kind {
+                InstKind::AttrLoad { obj, attr, .. } if attrs.len() < 4 => {
+                    attrs.push(attr);
+                    at = *obj;
+                }
+                InstKind::LoadGlobal { name, .. }
+                | InstKind::LoadName { name, .. }
+                | InstKind::LoadDeref { name, .. }
+                | InstKind::LoadCell { name, .. } => break name.clone(),
+                InstKind::Call {
+                    callee,
+                    args,
+                    kwargs,
+                    ..
+                } if kwargs.is_empty() => {
+                    let shown = (args.iter())
+                        .map(|a| {
+                            (self.shape.str_const(*a).map(|s| format!("{s:?}")))
+                                .or_else(|| self.shape.int_const(*a).map(|n| n.to_string()))
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    break format!("{callee}({})", shown.join(", "));
+                }
+                _ => return None,
+            }
+        };
+        Some(
+            attrs
+                .iter()
+                .rev()
+                .fold(base, |shown, a| format!("{shown}.{a}")),
+        )
     }
 
     /// Whether the function sorts the list it keeps in `obj.attr` in place
@@ -682,6 +946,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 let take = |how| OrderTake {
                     span: inst.span,
                     how,
+                    ties: None,
                 };
                 match &inst.kind {
                     // The iterable a comprehension or a generator expression of its own is
@@ -776,6 +1041,29 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                             _ => TakeKind::Copied,
                         };
                         out.push((OrderSource::Take(take(how)), *dst, Kind::Ordered));
+                    }
+                    // A set sorted, or an element picked, by a key that may tie two elements:
+                    // the ties keep the set's order.
+                    InstKind::Call {
+                        dst, args, kwargs, ..
+                    } => {
+                        let keyed = (self.external_callee(at))
+                            .and_then(|s| KEYED_BUILTINS.iter().find(|(k, _)| *k == s));
+                        if let Some((symbol, kind)) = keyed
+                            && let [arg] = args.as_slice()
+                            && self.order_taken(*arg, bb.id)
+                            && let Some(ties) = self.key_ties(*arg, kwargs, false)
+                        {
+                            let how = match *symbol {
+                                "builtins.sorted" => TakeKind::Sorted,
+                                _ => TakeKind::Picked,
+                            };
+                            let take = OrderTake {
+                                ties: Some(ties),
+                                ..take(how)
+                            };
+                            out.push((OrderSource::Take(take), *dst, *kind));
+                        }
                     }
                     _ => {}
                 }
@@ -1484,18 +1772,37 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
     /// The ends at node `node` and the nodes its order passes on to.
     fn order_node(
         &self,
-        (v, kind): (VarId, Kind),
-        ends_of: &mut Vec<OrderEnd>,
-        end_ids: &mut FxHashMap<OrderEnd, usize>,
-    ) -> (KeySet<usize>, Vec<(VarId, Kind)>) {
+        (v, kind, tie, entries): Node,
+        ends_of: &mut Vec<(OrderEnd, Option<u32>)>,
+        end_ids: &mut FxHashMap<(OrderEnd, Option<u32>), usize>,
+    ) -> (KeySet<usize>, Vec<Node>) {
         let mut own = KeySet::new();
         let mut next = Vec::new();
-        // A list sorted in place (`items.sort()`) holds no order, as `sorted(items)` does not.
+        // A list sorted in place (`items.sort()`) holds no order, as `sorted(items)` does not,
+        // unless its key may tie two elements: then it keeps their order.
         if kind != Kind::Element && self.sorted_in_place(v) {
             return (own, next);
         }
+        // The entries of one directory on the branch the flow came by (`paths = root.iterdir()
+        // if flat else root.rglob("*")`): their names differ there, whatever the other branch
+        // holds.
+        let entries = kind == Kind::Ordered && (entries || self.lists_one_directory(v));
+        if entries && (self.sorts().named).contains(&self.shape.copy_root(v)) {
+            return (own, next);
+        }
+        let tie = match tie {
+            None if kind != Kind::Element => self.tied_in_place(v),
+            tie => tie,
+        };
         for u in self.shape.readers(v) {
             let mut steps = Vec::new();
+            // A choice, a copy or `list()` keeps the entries the value holds.
+            let kept = entries
+                && match *u {
+                    Use::Phi(..) => true,
+                    Use::Inst(b, i) => self.keeps_entries((b, i as usize), v),
+                    Use::Terminator(_) => false,
+                };
             match *u {
                 Use::Phi(b, i) => steps.push(Step::To(self.f.block(b).phis[i as usize].dst, kind)),
                 Use::Terminator(b) => {
@@ -1505,14 +1812,20 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                         steps.push(Step::End(OrderEnd::Return));
                     }
                 }
-                Use::Inst(b, i) => self.order_uses((b, i as usize), v, kind, &mut steps),
+                Use::Inst(b, i) => {
+                    self.order_uses((b, i as usize), (v, kind, entries), &mut steps);
+                }
             }
             for step in steps {
                 match step {
-                    Step::To(w, k) => next.push((w, k)),
+                    Step::To(w, k) => next.push((w, k, tie, kept)),
+                    // The first tying sort on the way names the key.
+                    Step::Tie(w, k, key) => {
+                        next.push((w, k, tie.or(Some(self.tie_id(&key))), false));
+                    }
                     Step::End(end) => {
-                        let id = *end_ids.entry(end.clone()).or_insert_with(|| {
-                            ends_of.push(end);
+                        let id = *end_ids.entry((end.clone(), tie)).or_insert_with(|| {
+                            ends_of.push((end, tie));
                             ends_of.len() - 1
                         });
                         own.insert(id);
@@ -1523,8 +1836,26 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         (own, next)
     }
 
-    /// What the instruction at `at` does with the order `v` carries.
-    fn order_uses(&self, at: (BlockId, usize), v: VarId, kind: Kind, out: &mut Vec<Step>) {
+    /// Whether the instruction at `at` passes on the entries of one directory `v` holds: a copy,
+    /// `list(v)`.
+    fn keeps_entries(&self, at: (BlockId, usize), v: VarId) -> bool {
+        match &self.inst_at(at).kind {
+            InstKind::Copy { .. } => true,
+            InstKind::Call { args, .. } => {
+                args.as_slice() == [v] && self.external_callee(at) == Some("builtins.list")
+            }
+            _ => false,
+        }
+    }
+
+    /// What the instruction at `at` does with the order `v` carries (`entries`: `v` holds the
+    /// entries of one directory, [`Node`]).
+    fn order_uses(
+        &self,
+        at: (BlockId, usize),
+        (v, kind, entries): (VarId, Kind, bool),
+        out: &mut Vec<Step>,
+    ) {
         let inst = self.inst_at(at);
         let derived = |dst: VarId| Step::To(dst, kind);
         // One element (of a loop, or picked): what is built of it holds that element only.
@@ -1644,7 +1975,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 if self.keeping_method(at, method) {
                     out.push(derived(*dst));
                 } else {
-                    self.order_call(at, (*dst, args, kwargs), v, kind, out);
+                    self.order_call(at, (*dst, args, kwargs), (v, kind, entries), out);
                 }
             }
             InstKind::MethodCall { recv, method, .. }
@@ -1687,7 +2018,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
             }
             | InstKind::MethodCall {
                 dst, args, kwargs, ..
-            } => self.order_call(at, (*dst, args, kwargs), v, kind, out),
+            } => self.order_call(at, (*dst, args, kwargs), (v, kind, entries), out),
             _ => {}
         }
     }
@@ -1741,8 +2072,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         &self,
         at: (BlockId, usize),
         (dst, args, kwargs): CallParts<'_>,
-        v: VarId,
-        kind: Kind,
+        (v, kind, entries): (VarId, Kind, bool),
         out: &mut Vec<Step>,
     ) {
         let span = self.inst_at(at).span;
@@ -1784,6 +2114,15 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         }
         match self.callees.get(&at) {
             Some(Callee::External(symbol)) => {
+                // Sorted or picked by a key that may tie two elements: the ties keep the order.
+                if let Some((_, next)) = KEYED_BUILTINS.iter().find(|(k, _)| k == symbol)
+                    && kind == Kind::Ordered
+                    && args == [v]
+                    && let Some(ties) = self.key_ties(v, kwargs, entries)
+                {
+                    out.push(Step::Tie(dst, *next, ties));
+                    return;
+                }
                 if ORDER_FREE_BUILTINS.contains(&symbol.as_str()) {
                     return;
                 }
@@ -1948,6 +2287,58 @@ fn flip(op: CompareOpKind) -> CompareOpKind {
 pub fn is_builtin_exception(symbol: &str) -> bool {
     symbol.strip_prefix("builtins.").is_some_and(|name| {
         !name.contains('.') && (name.ends_with("Error") || name.ends_with("Exception"))
+    })
+}
+
+/// Whether the lambda `g`, a sort's key, tells every pair of elements apart: it returns its
+/// parameter, or a tuple whose last item is the parameter (`lambda n: (n.lower(), n)`); for the
+/// items of a mapping (`items`), the key may stand for the parameter (`kv[0]`).
+fn total_lambda(g: &IrFunction, items: bool) -> bool {
+    let [p] = g.params.as_slice() else {
+        return false;
+    };
+    let shape = FnShape::new(g);
+    let whole = |v: VarId| {
+        let root = shape.copy_root(v);
+        root == p.var
+            || items
+                && matches!(shape.inst(root).map(|i| &i.kind),
+                    Some(InstKind::SubscriptLoad { obj, index, .. })
+                        if shape.copy_root(*obj) == p.var && shape.int_const(*index) == Some(0))
+    };
+    let mut returned = lambda_returns(g).peekable();
+    returned.peek().is_some()
+        && returned.all(|r| {
+            r.is_some_and(|r| {
+                whole(r)
+                    || matches!(shape.inst(shape.copy_root(r)).map(|i| &i.kind),
+                        Some(InstKind::AllocBuiltin { kind: BuiltinKind::Tuple, elems, .. })
+                            if elems.last().is_some_and(|e| whole(*e)))
+            })
+        })
+}
+
+/// Whether the closure `g` returns the name of its one parameter (`lambda p: p.name`).
+fn name_lambda(g: &IrFunction) -> bool {
+    let [p] = g.params.as_slice() else {
+        return false;
+    };
+    let shape = FnShape::new(g);
+    lambda_returns(g).flatten().all(|r| {
+        matches!(
+            shape.inst(shape.copy_root(r)).map(|i| &i.kind),
+            Some(InstKind::AttrLoad { obj, attr, .. })
+                if attr == "name" && shape.copy_root(*obj) == p.var
+        )
+    })
+}
+
+/// What each `return` of the function `g` returns (a lambda, a sort's key, has one; a
+/// conditional expression in it adds blocks that do not return).
+fn lambda_returns(g: &IrFunction) -> impl Iterator<Item = Option<VarId>> + '_ {
+    (g.blocks.iter()).filter_map(|b| match b.terminator {
+        Terminator::Return(r) => Some(r),
+        _ => None,
     })
 }
 

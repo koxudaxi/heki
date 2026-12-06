@@ -7498,6 +7498,40 @@ fn set_order_outputs(name: &str, n: usize, source: impl Fn(usize) -> String) -> 
 
 const SET_ORDER_HEAD: &str = "import json\nfrom pathlib import Path\n\n\ndef names(table: dict[str, int]) -> set[str]:\n    return set(table)\n\n\n";
 
+/// One lambda of ten thousand calls ending with its parameter, the key of ten thousand sorts
+/// written: whether it tells every pair apart is decided once for the closure.
+#[test]
+fn one_large_key_reused_by_thousands_of_sorts_is_decided_once() {
+    const N: usize = 10_000;
+    let name = "bounds_order_reused_key";
+    let source = |n: usize| {
+        let mut lines = vec![SET_ORDER_HEAD.to_owned()];
+        lines.push("def keyed(table: dict[str, int], path: Path) -> None:".to_owned());
+        let calls = vec!["len(n)"; n].join(", ");
+        lines.push(format!("    key = lambda n: ({calls}, n)"));
+        let sort = "    path.write_text(json.dumps(sorted(names(table), key=key)))";
+        lines.extend((0..n).map(|_| sort.to_owned()));
+        lines.join("\n") + "\n"
+    };
+    // The walk budgets do not count this loop: the time of ten times the size grows about
+    // linearly, as in the source-rows shape.
+    let timed = |n: usize| {
+        let p = module_project(&format!("{name}_{n}"), EFF112_CONFIG, &source(n));
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = p.check(&["--output-format", "json"]);
+        let elapsed = started.elapsed();
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let found = diags.iter().filter(|d| d["rule_code"] == "EFF112").count();
+        (found, elapsed)
+    };
+    let ((small_found, small), (found, big)) = (timed(N / 10), timed(N));
+    assert!(
+        big < small * 30 + std::time::Duration::from_secs(5),
+        "{small:?} {big:?}"
+    );
+    assert_eq!((small_found, found), (0, 0));
+}
+
 /// A chain of four thousand functions each returning what the one below returns, the last a
 /// list in a set's order, written at the top: each function's origin comes from its callee's
 /// summary once.
@@ -7655,6 +7689,29 @@ fn many_comprehensions_over_one_set_share_their_flows() {
         lines.join("\n") + "\n"
     });
     assert_eq!(found, n);
+}
+
+/// Two thousand sorts in a row, each by another key that may tie two elements, between a set's
+/// order and the writer: each value of the flow is visited once for the first key on the way,
+/// and each key is named once.
+#[test]
+fn many_tying_sorts_in_a_row_are_followed_once_each() {
+    let found = set_order_outputs("bounds_many_tying_sorts", 2_000, |n| {
+        let mut lines = vec![SET_ORDER_HEAD.to_owned()];
+        lines.extend([
+            "def top(table: dict[str, int], path: Path) -> None:".to_owned(),
+            "    s0 = [k for k in names(table)]".to_owned(),
+        ]);
+        for i in 1..=n {
+            lines.push(format!(
+                "    s{i} = sorted(s{}, key=operator.attrgetter(\"a{i}\"))",
+                i - 1
+            ));
+        }
+        lines.push(format!("    path.write_text(json.dumps(s{n}))"));
+        format!("import operator\n{}\n", lines.join("\n"))
+    });
+    assert_eq!(found, 1);
 }
 
 /// The `EFF114` reports of `heki check` with [`EFF114_CONFIG`] on the module `m.py` of
