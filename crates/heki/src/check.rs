@@ -227,6 +227,7 @@ fn analyze(
     paths: &CommandPaths,
     overrides: Option<&FxHashMap<PathBuf, String>>,
 ) -> Result<Analyzed> {
+    let reading = heki_ir::walk::phase("read");
     let (mut sources, selection, snapshot) = read(
         &paths.analyzed,
         &args.analysis,
@@ -234,6 +235,7 @@ fn analyze(
         args.output_format,
         overrides,
     )?;
+    drop(reading);
     let reported = overrides.is_none();
     let whole_project = analyzes_whole_project(&sources)?;
     let judges_unmatched = reported && judges_unmatched(&sources, whole_project);
@@ -275,7 +277,9 @@ fn analyze(
         "Analyzing {}",
         counted(sources.files.len(), "file")
     ));
+    let parsing = heki_ir::walk::phase("parse");
     let project = sources.parse()?;
+    drop(parsing);
     let touched = Touched::of_run(args, paths, &project)?;
     // A run that leaves files out reads the by-name imports of the import facts: the modules
     // they load may be among the files left out ([`note_imports_left_out`]).
@@ -285,7 +289,9 @@ fn analyze(
         Facts::Imports
     };
     let indexed = Indexed::build(project, selection, snapshot, facts)?;
+    let rules = heki_ir::walk::phase("rules");
     let (found, hidden) = find(args, &indexed, judges_unmatched)?;
+    drop(rules);
     drop(spinner);
     if let Some((cache, key)) = &cache
         && !args.diff
@@ -1013,7 +1019,42 @@ pub(crate) fn run(args: &CheckArgs) -> Result<ExitCode> {
     if let Some(question) = &args.generate_prompt {
         return crate::prompt::run(args, question);
     }
-    recording_steps(args.walk_steps.as_deref(), || run_check(args))
+    let timing = std::env::var_os(TIMING_ENV).is_some_and(|v| !v.is_empty());
+    if timing {
+        heki_ir::walk::record_phases();
+    }
+    let code = {
+        let _phase = heki_ir::walk::phase("check");
+        recording_steps(args.walk_steps.as_deref(), || run_check(args))
+    };
+    if timing {
+        eprint!("{}", phase_table(&heki_ir::walk::recorded_phases()));
+    }
+    code
+}
+
+/// Set (to any value but empty), `heki check` prints to stderr the wall and CPU time of each
+/// phase of the run: for measuring heki itself, not a setting.
+const TIMING_ENV: &str = "HEKI_TIMING";
+
+/// One line per phase of `phases`, indented by its depth: the name, the wall time, the CPU time
+/// of every thread in it (`-` where unknown), and their ratio, which is near 1 for a phase that
+/// runs on one thread.
+fn phase_table(phases: &[heki_ir::walk::PhaseRecord]) -> String {
+    phases
+        .iter()
+        .map(|p| {
+            let wall = p.wall.as_secs_f64();
+            let cpu = p.cpu.map(|cpu| cpu.as_secs_f64());
+            let ratio =
+                cpu.map_or_else(|| "-".to_owned(), |c| format!("{:.1}", c / wall.max(1e-9)));
+            let cpu = cpu.map_or_else(|| "-".to_owned(), |c| format!("{c:.3}"));
+            let name = format!("{}{}", "  ".repeat(p.depth), p.name);
+            format!(
+                "heki timing: {name:<16} wall {wall:>8.3} s  cpu {cpu:>8} s  cpu/wall {ratio}\n"
+            )
+        })
+        .collect()
 }
 
 /// `run()`, with the steps of every walk written to `path` when one is given
@@ -1096,7 +1137,9 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         let touched = Touched::selecting(analyzed.touched.as_ref());
         crate::suppressed::write(path, &analyzed.hidden, &analyzed.project, touched)?;
     }
+    let output = heki_ir::walk::phase("output");
     let code = report(args, &analyzed, diags, &baseline, &styles)?;
+    drop(output);
     let Analyzed {
         project, analysis, ..
     } = analyzed;

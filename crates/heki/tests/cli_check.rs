@@ -2535,3 +2535,48 @@ fn a_spinner_shows_only_on_stderr_and_only_on_a_terminal() {
         assert!(stderr.contains("\r\x1b[2K"), "{args:?}: {stderr:?}");
     }
 }
+
+/// `HEKI_TIMING` prints the wall and CPU time of each phase of a run on stderr, the phases of
+/// the run indented under the whole check, and leaves the report and the exit code as they are.
+/// Unset or empty, it prints nothing.
+#[test]
+fn heki_timing_prints_the_time_of_each_phase_on_stderr() {
+    let p = Project::new("timing");
+    p.write("a.py", BLOCKING).write(
+        "b.py",
+        "from a import handler\n\n\nasync def main():\n    await handler()\n",
+    );
+    let run = |timing: &str| {
+        let mut cmd = p.command(&["--no-cache", "--output-format", "json"]);
+        cmd.env("HEKI_TIMING", timing);
+        outcome(cmd)
+    };
+    let (code, stdout, stderr) = run("1");
+    let (plain_code, plain_stdout, plain_stderr) = run("");
+    assert_eq!((code, &stdout), (plain_code, &plain_stdout), "{stderr}");
+    assert!(stdout.contains("EFF101"), "{stdout}");
+    assert!(!plain_stderr.contains("heki timing"), "{plain_stderr}");
+    let phases: Vec<&str> = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("heki timing: "))
+        .map(|l| l.split(" wall ").next().unwrap().trim_end())
+        .collect();
+    let expected = [
+        "check",
+        "  read",
+        "  parse",
+        "  declarations",
+        "  summaries",
+        "  build_for",
+        "  propagate",
+        "  rules",
+        "  output",
+    ];
+    assert_eq!(phases, expected, "{stderr}");
+    assert!(
+        stderr
+            .lines()
+            .all(|l| !l.starts_with("heki timing") || l.contains(" s  cpu/wall ")),
+        "{stderr}"
+    );
+}
