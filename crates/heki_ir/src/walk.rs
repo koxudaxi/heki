@@ -384,10 +384,14 @@ impl Drop for Phase {
     }
 }
 
-/// The CPU time the process has used, user and system: fields 14 and 15 of `/proc/self/stat`,
-/// in clock ticks of 10 ms (`USER_HZ`, 100 on every Linux).
+/// The CPU time the process has used, where `/proc/self/stat` tells it ([`cpu_of_stat`]).
 fn process_cpu() -> Option<Duration> {
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    cpu_of_stat(&std::fs::read_to_string("/proc/self/stat").ok()?)
+}
+
+/// The CPU time, user and system, a `/proc/<pid>/stat` line gives: fields 14 and 15, in clock
+/// ticks of 10 ms (`USER_HZ`, 100 on every Linux).
+fn cpu_of_stat(stat: &str) -> Option<Duration> {
     // The command name (field 2) is in parentheses and may hold spaces: count after it.
     let mut after_name = stat.rsplit_once(')')?.1.split_whitespace();
     let user: u64 = after_name.nth(11)?.parse().ok()?;
@@ -1038,3 +1042,17 @@ impl<K: Eq + Hash, A: Clone, R> SharedMemo<K, A, R> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod phase_tests {
+    use super::cpu_of_stat;
+    use std::time::Duration;
+
+    #[test]
+    fn cpu_time_is_read_after_a_command_name_holding_spaces_and_parentheses() {
+        let stat = "4242 (heki (x) y) R 1 2 3 4 5 6 7 8 9 10 250 75 0 0 20 0 24";
+        assert_eq!(cpu_of_stat(stat), Some(Duration::from_millis(3250)));
+        assert_eq!(cpu_of_stat("4242 heki R 1"), None);
+        assert_eq!(cpu_of_stat("4242 (heki) R 1 2"), None);
+    }
+}
