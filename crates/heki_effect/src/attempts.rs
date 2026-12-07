@@ -207,26 +207,31 @@ impl<'f> Values<'f> {
 
     /// Whether `a` and `b` hold the same object: one value, or reads of one name, or of one
     /// attribute of one value.
-    fn same(&self, a: VarId, b: VarId) -> bool {
-        let (a, b) = (self.root(a), self.root(b));
-        if a == b {
-            return true;
+    fn same(&self, mut a: VarId, mut b: VarId) -> bool {
+        // Each step goes to the objects of two attribute loads, defined before the loads, so
+        // there are fewer steps than the function's values.
+        for _ in 0..=self.defs.len() {
+            (a, b) = (self.root(a), self.root(b));
+            if a == b {
+                return true;
+            }
+            match (self.defs.get(&a), self.defs.get(&b)) {
+                (
+                    Some(InstKind::LoadGlobal { name: x, .. } | InstKind::LoadName { name: x, .. }),
+                    Some(InstKind::LoadGlobal { name: y, .. } | InstKind::LoadName { name: y, .. }),
+                ) => return x == y,
+                (
+                    Some(InstKind::AttrLoad {
+                        obj: o1, attr: x, ..
+                    }),
+                    Some(InstKind::AttrLoad {
+                        obj: o2, attr: y, ..
+                    }),
+                ) if x == y => (a, b) = (*o1, *o2),
+                _ => return false,
+            }
         }
-        match (self.defs.get(&a), self.defs.get(&b)) {
-            (
-                Some(InstKind::LoadGlobal { name: x, .. } | InstKind::LoadName { name: x, .. }),
-                Some(InstKind::LoadGlobal { name: y, .. } | InstKind::LoadName { name: y, .. }),
-            ) => x == y,
-            (
-                Some(InstKind::AttrLoad {
-                    obj: o1, attr: x, ..
-                }),
-                Some(InstKind::AttrLoad {
-                    obj: o2, attr: y, ..
-                }),
-            ) => x == y && self.same(*o1, *o2),
-            _ => false,
-        }
+        false
     }
 
     /// Whether `b` is built from `a` in the function: `a` is among the values its computation
@@ -474,16 +479,16 @@ fn find<'f, K: Eq + std::hash::Hash>(
             }
             for &i in firsts.values().flatten() {
                 let (first, args, _) = &calls[i];
-                let outside = |l: &&heki_ir::NaturalLoop| {
+                let outside = |&li: &usize| {
                     let mut inputs = args.args.iter().chain(args.kwargs.iter().map(|(_, v)| v));
-                    l.body.contains(&clause.body)
+                    shape.in_loop(li, clause.body)
                         && inputs.all(|&v| {
                             matches!(flow.defs.get(&flow.root(v)), Some(InstKind::Const { .. }))
-                                || !flow.defined_in(v, &l.body)
+                                || !flow.defined_in(shape, v, li)
                         })
                 };
-                let retry_loop = (f.innermost_loop(first.block))
-                    .filter(|l| matches!(l.bound, LoopBound::RetryPattern));
+                let retry_loop = (shape.innermost_index(first.block))
+                    .filter(|&li| matches!(f.loops[li].bound, LoopBound::RetryPattern));
                 if retry_loop.filter(outside).is_some() {
                     out.push(Attempt {
                         kind: AttemptKind::Loop,
@@ -557,13 +562,19 @@ pub fn call_operands(f: &IrFunction, call: CallAt) -> Option<(Option<VarId>, &[V
 
 impl<'f> Values<'f> {
     /// Whether the values `a` and `b` hold the same object ([`Self::same`]), and for a call run
-    /// again by a loop whose blocks are `inside`, `a` is defined outside it (one iteration's
-    /// object is not the next's).
-    pub fn same_object(&self, a: VarId, b: VarId, inside: Option<&[BlockId]>) -> bool {
+    /// again by the loop `inside` (an index into the loops of the function of `shape`), `a` is
+    /// defined outside it (one iteration's object is not the next's).
+    pub fn same_object(
+        &self,
+        shape: &FnShape<'_>,
+        a: VarId,
+        b: VarId,
+        inside: Option<usize>,
+    ) -> bool {
         if !self.same(a, b) {
             return false;
         }
-        !inside.is_some_and(|blocks| self.defined_in(a, blocks))
+        !inside.is_some_and(|li| self.defined_in(shape, a, li))
     }
 
     /// The instruction defining the value `v` (none for a parameter or a phi).
@@ -571,9 +582,10 @@ impl<'f> Values<'f> {
         self.defs.get(&v).copied()
     }
 
-    /// Whether the value `v` is a copy of one defined in one of `blocks`.
-    fn defined_in(&self, v: VarId, blocks: &[BlockId]) -> bool {
-        (self.blocks.get(&self.root(v))).is_some_and(|b| blocks.contains(b))
+    /// Whether the value `v` is a copy of one defined in the body of loop `li` (an index into
+    /// the loops of the function of `shape`).
+    fn defined_in(&self, shape: &FnShape<'_>, v: VarId, li: usize) -> bool {
+        (self.blocks.get(&self.root(v))).is_some_and(|&b| shape.in_loop(li, b))
     }
 }
 
