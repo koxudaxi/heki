@@ -2,13 +2,13 @@
 
 # hash-attr-mutation (MUT107)
 
-Family: Mutation & State (MUT) · Heuristic · Measured, enabled by default · Severity `error` (a bug) · No automatic fix
+Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
 
-A method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads.
+Opt-in: a method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads.
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. Its reports are measured right about the code often enough that it runs by default and for its prefixes and `ALL`, as an exact rule does, while `lint.measured-heuristic` is `true` (the default); with `lint.measured-heuristic = false` (`--no-measured-heuristic`) it runs only when `select` or `extend-select` names its code or name. Its reports never fail a run by default. Of 50 sampled reports (round 5, 2026-12-04), 98% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 5, 2026-12-04), 98% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks methods that rebind or mutate an attribute that the `__hash__` of their instances reads
@@ -18,7 +18,7 @@ subclasses, or a base-class method it inherits without overriding changes the at
 initialization. A method of a module that is no test module is not reported for the `__hash__`
 of a subclass in a test module, which production code never builds. Each `self` call in the hash runs the definition the writer's class finds along
 its MRO, not an override in another subclass. A property that also defines a setter or deleter
-is not followed. The rule is a [measured rule](../precision.md#measured-heuristic-rules): it runs by default, and when `lint.measured-heuristic = false` only when `select` or `extend-select` names it.
+is not followed. The rule is opt-in: it runs when `select` or `extend-select` names it.
 
 The rule reports the write itself, once per method and attribute. It does not report:
 
