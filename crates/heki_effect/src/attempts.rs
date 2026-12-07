@@ -214,6 +214,10 @@ impl<'f> Values<'f> {
     fn same(&self, budget: &Budget, a: VarId, b: VarId) -> Answer<bool> {
         let loads =
             |a: VarId, b: VarId| (self.defs.get(&self.root(a)), self.defs.get(&self.root(b)));
+        let name = |v: VarId| match self.defs.get(&self.root(v)) {
+            Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => Some(name),
+            _ => None,
+        };
         let found = reach(
             budget,
             [(a, b)],
@@ -230,17 +234,10 @@ impl<'f> Values<'f> {
                 if self.root(a) == self.root(b) {
                     return Visit::Stop(true);
                 }
+                if let (Some(x), Some(y)) = (name(a), name(b)) {
+                    return Visit::Stop(x == y);
+                }
                 match loads(a, b) {
-                    (
-                        Some(
-                            InstKind::LoadGlobal { name: x, .. }
-                            | InstKind::LoadName { name: x, .. },
-                        ),
-                        Some(
-                            InstKind::LoadGlobal { name: y, .. }
-                            | InstKind::LoadName { name: y, .. },
-                        ),
-                    ) => Visit::Stop(x == y),
                     (
                         Some(InstKind::AttrLoad { attr: x, .. }),
                         Some(InstKind::AttrLoad { attr: y, .. }),
