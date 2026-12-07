@@ -247,7 +247,7 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
         ),
         ("concise", ""),
     ] {
-        // The contract report is heuristic: it counts as a warning, and the run passes.
+        // The contract report is heuristic: it is a warning, and the run passes.
         let (code, stdout, stderr) = p.heki(&["check", "--output-format", format]);
         assert_eq!(code, 0, "{stdout}{stderr}");
         let tail = format!("{note}{after}");

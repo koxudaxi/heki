@@ -130,7 +130,7 @@ fn watch_exits_with_the_last_reports_status() {
     assert_eq!(watch_status(&[]), Some(1));
     assert_eq!(watch_status(&["--fail-on", "error"]), Some(0));
     // As in `heki check`, an exact error fails the last report, and a heuristic report of an
-    // error rule counts as a warning.
+    // error rule is a warning.
     p.write(
         "blocking.py",
         "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
