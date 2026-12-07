@@ -4,7 +4,7 @@ heki finds in-place changes of read-only parameters, cached results, and frozen 
 
 Python has no owner for a value: any code that reaches an object can change it. Type checkers see a change made on a value of a read-only type. heki follows the value through aliases and helper calls, so it also sees the change that a function three calls below makes. This page has three parts: who may change, read, or call what, how to leave a borrowed or shared value alone, and values that may be used only once. A table at the end maps the ideas to the words Rust uses for them. [Contracts](contracts/index.md) has every key, and [Rules](rules/index.md) has one page per rule.
 
-Each entry names its rule and its tier, as `heki rule --all` gives it. An exact rule states a fact about the code. A heuristic rule can be wrong about the code, runs with `--heuristic` (or `lint.heuristic = true`) when it is on by default, and its reports count as warnings. An opt-in rule is off until you name it in `extend-select`, for example `--extend-select MUT115`. A prefix such as `MUT` or `ALL` never enables it. An experimental rule can change or go away between releases, and [Experimental Features](experimental.md) says why each one is marked.
+Each entry names its rule and its tier, as `heki rule --all` gives it. An exact rule states a fact about the code. A heuristic rule can be wrong about the code, runs only when you name it or declare its contract, and its reports count as warnings. An opt-in rule is off until you name it in `extend-select`, for example `--extend-select MUT115`. A prefix such as `MUT` or `ALL` never enables it. An experimental rule can change or go away between releases, and [Experimental Features](experimental.md) says why each one is marked.
 
 ## 📜 Who may change, read, or call what
 
@@ -338,7 +338,7 @@ heki reports: `Subscriptions._cycle` suspends at a `yield` while iterating `self
 | Rule | Reports | Tier |
 | --- | --- | --- |
 | [`MUT119`](rules/change-lost-on-new-object.md) | an in-place change of a new container that nothing keeps, such as `list(xs).sort()`: the change is lost | exact, default |
-| [`MUT118`](rules/sentinel-lost-in-deepcopy.md) | `copy.deepcopy` of an instance whose `object()` sentinel a function tests by identity | heuristic, runs with `--heuristic` |
+| [`MUT118`](rules/sentinel-lost-in-deepcopy.md) | `copy.deepcopy` of an instance whose `object()` sentinel a function tests by identity | heuristic, opt-in |
 | [`MUT108`](rules/readonly-type-mutation.md) | an in-place change of a field that a standard type declares read-only: a frozen dataclass, a `NamedTuple`, `Final` and `ReadOnly` attributes, `ReadOnly` `TypedDict` keys | heuristic, opt-in |
 | [`MUT107`](rules/hash-attr-mutation.md) | a method other than an initializer that changes an attribute the class's `__hash__` reads | heuristic, opt-in |
 | [`MUT120`](rules/readonly-view-mutation.md) | a change of a value held through a read-only view (a protocol of properties without setters) that a type checker does not see | heuristic, experimental, opt-in |

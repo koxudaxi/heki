@@ -72,7 +72,7 @@ line, an array of them from one analysis, in the order of the names):
 
 One versioned object: `question`, `configuration` (root, configuration file, target version,
 source roots, rule selection, baseline, `touched` with `--touched` or files as paths, contracts),
-`rules` (code, name, certainty, activation, and what a report states), `heuristic_rules_off`,
+`rules` (code, name, certainty, activation, and what a report states),
 `diagnostics` (the concise fields of the diagnostics that fit, with `omitted` counting the rest),
 and `guidance`.
 `heki check --output-format-json-schema generate-prompt` prints its JSON Schema. A word after

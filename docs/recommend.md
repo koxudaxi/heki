@@ -37,8 +37,7 @@ every exact group, and `--focus types --diff` prints them as a patch
   A kind with nothing behind it has no line ([below](#the-takeaways)).
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
   reports (reports sharing a root cause count once, as `heki check` folds them), the heuristic
-  reports of exact rules that `lint.heuristic = false` withholds, and the heuristic rules it
-  leaves off. With a baseline, the reports it allows and the regressions.
+  reports of exact rules that `lint.heuristic = false` withholds. With a baseline, the reports it allows and the regressions.
 - **Read-only parameters**: the [suggestions](#suggestions), counted exact and
   heuristic, and whether heki found a type checker's configuration (without one, half of each
   guard is missing). The first 3 exact groups by rank are listed, each on one line with its

@@ -60,8 +60,8 @@ A typical instruction for the agent:
 $ heki check --touched app/users.py app/api.py --output-format json
 ```
 
-The configuration decides which rules run. `--heuristic` also runs the heuristic rules that are
-off by default, whose reports can be wrong about the code.
+The configuration decides which rules run. `--heuristic` also shows the heuristic reports of the
+default rules, which can be wrong about the code.
 
 Each diagnostic has:
 
