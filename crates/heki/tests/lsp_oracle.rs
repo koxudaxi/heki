@@ -11505,7 +11505,8 @@ fn steps_raises() -> Vec<Step> {
     ]
 }
 
-const RAISE_EFFECTS_LOW: &str = "def check(x, out):\n    if x:\n        raise ValueError(x)\n    out.append(x)\n";
+const RAISE_EFFECTS_LOW: &str =
+    "def check(x, out):\n    if x:\n        raise ValueError(x)\n    out.append(x)\n";
 
 const RAISE_EFFECTS_TOP: &str =
     "from pkg.around.low import check\n\n\ndef load(x, sink):\n    check(x, sink)\n";
@@ -11524,7 +11525,10 @@ fn steps_raise_effects() -> Vec<Step> {
                 Action::Create("pkg/around/top.py", RAISE_EFFECTS_TOP.to_owned()),
             ],
         )
-        .around("pkg.around.top.load", &["\"builtins.ValueError\" after: sink"]),
+        .around(
+            "pkg.around.top.load",
+            &["\"builtins.ValueError\" after: sink"],
+        ),
         Step::new(
             "the check changes the list before it raises",
             vec![save(
@@ -11533,22 +11537,34 @@ fn steps_raise_effects() -> Vec<Step> {
             )],
         )
         .propagates()
-        .around("pkg.around.top.load", &["\"builtins.ValueError\" before: sink"]),
+        .around(
+            "pkg.around.top.load",
+            &["\"builtins.ValueError\" before: sink"],
+        ),
         Step::new(
             "the check changes the list past its raise again",
             vec![save("pkg/around/low.py", RAISE_EFFECTS_LOW)],
         )
         .propagates()
-        .around("pkg.around.top.load", &["\"builtins.ValueError\" after: sink"]),
+        .around(
+            "pkg.around.top.load",
+            &["\"builtins.ValueError\" after: sink"],
+        ),
         Step::new(
             "a comment moves the raise down a line",
             vec![save(
                 "pkg/around/low.py",
-                &RAISE_EFFECTS_LOW.replace("def check(x, out):\n", "def check(x, out):\n    # checked\n"),
+                &RAISE_EFFECTS_LOW.replace(
+                    "def check(x, out):\n",
+                    "def check(x, out):\n    # checked\n",
+                ),
             )],
         )
         .cutoff()
-        .around("pkg.around.top.load", &["\"builtins.ValueError\" after: sink"]),
+        .around(
+            "pkg.around.top.load",
+            &["\"builtins.ValueError\" after: sink"],
+        ),
     ]
 }
 

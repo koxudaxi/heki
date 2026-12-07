@@ -4703,7 +4703,11 @@ class Parser:
 fn around(v: &Value) -> Vec<(String, String, String)> {
     let side = |s: &Value| {
         let mut names: Vec<String> = strings(&s["params"]);
-        names.extend(strings(&s["self_attrs"]).into_iter().map(|a| format!("self.{a}")));
+        names.extend(
+            strings(&s["self_attrs"])
+                .into_iter()
+                .map(|a| format!("self.{a}")),
+        );
         for flag in ["globals", "output", "open"] {
             if s[flag].as_bool().unwrap() {
                 names.push(flag.to_owned());
@@ -4805,8 +4809,14 @@ fn a_declared_output_is_on_both_sides_of_the_raises() {
             after.to_owned(),
         )]
     };
-    assert_eq!(around(&report(&p, "pkg.fx.announce")), sides("output", "output"));
-    assert_eq!(around(&report(&p, "pkg.fx.greet")), sides("output", "output"));
+    assert_eq!(
+        around(&report(&p, "pkg.fx.announce")),
+        sides("output", "output")
+    );
+    assert_eq!(
+        around(&report(&p, "pkg.fx.greet")),
+        sides("output", "output")
+    );
     assert_eq!(around(&report(&p, "pkg.fx.relay")), sides("", "open"));
     assert_eq!(around(&report(&p, "pkg.fx.retry")), sides("", ""));
 }

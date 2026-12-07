@@ -3455,7 +3455,10 @@ fn a_moved_line_changes_no_set_order_fact() {
             OptInFacts::ALL,
         );
         let s = summary(&index, "tidy", "clean");
-        (s.set_order.clone().unwrap(), s.without_locations().set_order.unwrap())
+        (
+            s.set_order.clone().unwrap(),
+            s.without_locations().set_order.unwrap(),
+        )
     };
     let (here, here_without) = order(src);
     let (moved, moved_without) = order(&format!("# moved\n{src}"));

@@ -8,9 +8,9 @@
 
 use crate::fresh::FreshReturn;
 use crate::guards;
-use crate::raises::Targets;
 use crate::guards::{given_at_call, returned_given};
 use crate::iterations;
+use crate::raises::Targets;
 use crate::scc::tarjan_scc;
 use crate::task_scopes::{HoldsScope, TaskScopeFacts};
 use crate::witness;

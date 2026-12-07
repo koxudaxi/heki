@@ -125,7 +125,9 @@ impl Targets {
     pub fn add_self_attr(&mut self, attr: &str) -> bool {
         match self.self_attrs.binary_search_by(|a| a.as_str().cmp(attr)) {
             Ok(_) => false,
-            Err(_) if self.self_attrs.len() >= MAX_SELF_ATTRS => !std::mem::replace(&mut self.open, true),
+            Err(_) if self.self_attrs.len() >= MAX_SELF_ATTRS => {
+                !std::mem::replace(&mut self.open, true)
+            }
             Err(i) => {
                 self.self_attrs.insert(i, attr.to_owned());
                 true
