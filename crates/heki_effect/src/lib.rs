@@ -19,6 +19,7 @@
 
 mod blind_spots;
 pub use blind_spots::{Blind, BlindCall, BlindSpotReach, SlotRef, UnresolvedReason};
+pub mod attempts;
 pub mod cache_flow;
 mod callgraph;
 pub mod cancellation;
