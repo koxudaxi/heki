@@ -321,12 +321,15 @@ def run(session: Session, body: Body) -> None:
     )
 }
 
+type Case<'a> = (&'a str, &'a str, &'a str, &'a [(String, String)]);
+
 #[test]
 fn a_cap_in_annotated_metadata_keeps_a_loop_over_the_field_heuristic() {
     const TAGS: &str = "Tags = Annotated[list[str], Field(max_length=3)]";
     let heuristic = pairs(&[("app.py:21", "EFF103 [heuristic]")]);
     let exact = pairs(&[("app.py:21", "EFF103")]);
-    let cases: &[(&str, &str, &str, &[(String, String)])] = &[
+    // (case, alias definition, annotation of the field, expected reports)
+    let cases: &[Case] = &[
         (
             "direct",
             "",
