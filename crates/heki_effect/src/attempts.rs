@@ -48,21 +48,25 @@ pub enum Input {
     Built,
 }
 
-/// A call instruction: its block, its place in the block, and its span.
+/// A call instruction: its block, its place in the block, its span, and its operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CallAt {
+pub struct CallAt<'f> {
     pub block: BlockId,
     pub at: usize,
     pub span: Span,
+    /// The receiver of a method call, `None` for a call of a function.
+    pub recv: Option<VarId>,
+    /// The positional arguments.
+    pub args: &'f [VarId],
 }
 
 /// A second attempt of a call.
 #[derive(Debug, Clone)]
 pub struct Attempt<'f> {
     pub kind: AttemptKind,
-    pub first: CallAt,
+    pub first: CallAt<'f>,
     /// The first call again for a retry loop.
-    pub second: CallAt,
+    pub second: CallAt<'f>,
     /// For a handler retry or a retry loop: the clauses of the `try` in the order Python tests
     /// them, up to the one whose body runs the second call or goes round the loop.
     pub clauses: Vec<Clause<'f>>,
@@ -427,6 +431,8 @@ fn find<'f, K: Eq + std::hash::Hash>(
                     block: b.id,
                     at,
                     span: inst.span,
+                    recv: args.recv,
+                    args: args.args,
                 };
                 calls.push((place, args, key));
             }
@@ -553,13 +559,6 @@ fn find<'f, K: Eq + std::hash::Hash>(
     Some(out)
 }
 
-/// The receiver of the call instruction at `call` (`None` for a call of a function) and its
-/// positional arguments.
-pub fn call_operands(f: &IrFunction, call: CallAt) -> Option<(Option<VarId>, &[VarId])> {
-    let args = call_args(&f.block(call.block).insts.get(call.at)?.kind)?;
-    Some((args.recv, args.args))
-}
-
 impl<'f> Values<'f> {
     /// Whether the values `a` and `b` hold the same object ([`Self::same`]), and for a call run
     /// again by the loop `inside` (an index into the loops of the function of `shape`), `a` is
@@ -616,10 +615,9 @@ mod tests {
             .collect();
         let line = |s: Span| src[..s.start as usize].matches('\n').count() + 1;
         let budget = Budget::of_function("attempts", f);
-        let Answer::Known(found) = attempts(&shape, &budget, |s| names.get(&s).cloned()) else {
-            panic!("open");
-        };
-        (found.iter())
+        let found = attempts(&shape, &budget, |s| names.get(&s).cloned());
+        assert!(!found.is_open(), "open");
+        (found.open_means(Vec::new()).iter())
             .map(|a| {
                 (
                     a.kind,
@@ -814,6 +812,16 @@ def unconditional(names):
     models = parse(names)
     models = parse(names)
     return models
+
+
+def tested_elsewhere(names, strict):
+    models = parse(names)
+    if strict:
+        if not models:
+            raise ValueError('nothing parsed')
+    else:
+        models = parse(names)
+    return models
 "
         );
         assert_eq!(
@@ -826,5 +834,7 @@ def unconditional(names):
         );
         assert_eq!(found(&src, "used"), []);
         assert_eq!(found(&src, "unconditional"), []);
+        // The second call runs on the branch that skips the test of the first result.
+        assert_eq!(found(&src, "tested_elsewhere"), []);
     }
 }
