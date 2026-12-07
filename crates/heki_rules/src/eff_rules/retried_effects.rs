@@ -1,4 +1,4 @@
-//! `EFF124` (`retry-repeats-or-loses-effects`, opt-in, heuristic): a second attempt of a call
+//! `EFF124` (`retry-repeats-effects`, opt-in, heuristic): a second attempt of a call
 //! over the same input repeats what the first attempt did to state that outlives both.
 //!
 //! - **Attempts** ([`heki_effect::attempts`]): a call in an `except` clause of the `try` whose

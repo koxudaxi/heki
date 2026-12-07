@@ -817,7 +817,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
     },
     RuleMeta {
         code: "EFF124",
-        slug: "retry-repeats-or-loses-effects",
+        slug: "retry-repeats-effects",
         family: RuleFamily::Eff,
         certainty: Certainty::Heuristic,
         activation: Activation::OptIn,

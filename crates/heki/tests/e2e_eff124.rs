@@ -1,4 +1,4 @@
-//! `EFF124` (`retry-repeats-or-loses-effects`) end to end: a second attempt of a call over the
+//! `EFF124` (`retry-repeats-effects`) end to end: a second attempt of a call over the
 //! same input that repeats what the first attempt changed before it raised. The issue's toy with
 //! one shape per case (a handler retry, a redo, a retry loop, module globals, an argument, the
 //! receiver, managers that silence one channel of the output, which heki does not tell apart),
