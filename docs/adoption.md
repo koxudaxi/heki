@@ -302,13 +302,11 @@ checks part of its tree, such as `heki check src`, upgrades with the same paths
 (`heki baseline upgrade src`). Paths that leave out the file of an entry, or a module of a group
 entry, are an error, because the upgrade would stamp the new release on entries it never saw.
 So is a rule selection that leaves out the rule of an entry: `--select`, `--ignore` or
-`--no-heuristic` or `--no-measured-heuristic` that runs fewer rules than the configuration does is an error that names the
+`--no-heuristic` that runs fewer rules than the configuration does is an error that names the
 entries, because the upgrade would remove them as matching no report. A `--select` that keeps
 every rule the entries name, or `--extend-select`, upgrades. An entry of a rule the
-configuration itself turns off (`select`, `per-file-ignores`, `lint.heuristic`,
-`lint.measured-heuristic`), and one of a rule heki no longer has, are removed as before. A
-baseline recorded before the [measured rules](precision.md#measured-heuristic-rules) ran by
-default holds none of their reports, so they show as new until the baseline is upgraded.
+configuration itself turns off (`select`, `per-file-ignores`, `lint.heuristic`), and one of a
+rule heki no longer has, are removed as before.
 For the same reason, an entry that holds reports of a file that does not parse or decode is an error: an entry
 of that file other than the one of its `invalid-syntax` report, or a group with its module.
 Repair the file, then run the upgrade. It does three things:

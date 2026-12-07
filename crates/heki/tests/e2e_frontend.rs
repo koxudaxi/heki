@@ -2145,7 +2145,7 @@ fn rule_and_explain_commands() {
     assert_eq!(lines[65], "", "{all}");
     assert_eq!(
         lines[66],
-        "on: runs by default. off: a heuristic rule, runs with `--heuristic`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. measured: runs by default, as its reports are measured at least 95% right; `--no-measured-heuristic` makes it opt-in. contract: runs when a declared contract selects it. preview: runs with `--preview`."
+        "on: runs by default. off: a heuristic rule, runs with `--heuristic`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it. preview: runs with `--preview`."
     );
     assert_eq!(
         words(lines[1]),

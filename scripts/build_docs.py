@@ -194,9 +194,7 @@ def badges(rule: dict) -> str:
         marks.append("🔧")
     if rule["certainty"] == "heuristic":
         marks.append("≈")
-    if rule["activation"] == "opt-in" and rule["default_enabled"]:
-        marks.append("📏")
-    elif rule["activation"] == "opt-in":
+    if rule["activation"] == "opt-in":
         marks.append("🔌")
     elif rule["activation"] == "contract":
         marks.append("📜")
@@ -206,8 +204,6 @@ def badges(rule: dict) -> str:
 
 
 def activation_label(rule: dict) -> str:
-    if rule["activation"] == "opt-in" and rule["default_enabled"]:
-        return "Measured, enabled by default"
     if rule["activation"] == "opt-in":
         return "Opt-in"
     if rule["activation"] == "contract":
@@ -235,10 +231,6 @@ def rules_index(rules: list[dict], policy: str) -> str:
         "run by default and for a prefix or `ALL`.",
         "- The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact "
         "code or name.",
-        "- The measured rules marked 📏, whose heuristic reports were measured at least 95% right "
-        "about the code, run by default and for a prefix or `ALL`, and their reports never fail "
-        "a run by default; `lint.measured-heuristic = false` makes them opt-in "
-        "([Measured heuristic rules](../precision.md#measured-heuristic-rules)).",
         "- The contract rules marked 📜 run when their contract is declared, whatever their "
         "certainty.",
         "",
@@ -250,7 +242,6 @@ def rules_index(rules: list[dict], policy: str) -> str:
         "- ≈ Heuristic rule: a report can be wrong about the code. Every output labels its "
         "reports `heuristic`.",
         "- 🔌 Opt-in rule.",
-        "- 📏 Measured rule: on by default for its measured precision.",
         "- 📜 Contract rule: it reports only what a declared contract asks for.",
         f"- 🧪 Experimental rule. {policy} See [Experimental Features](../experimental.md).",
         "",

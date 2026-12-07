@@ -153,8 +153,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \n\
          1. Fix the bug heki is sure of at app/api.py:4 in get_user (EFF101), the only one here, \
          through 4 place(s). heki check shows it (Reports now)\n\
-         2. See what 2 more rule(s) find here: 2 report(s) not shown now (EFF101 1, OPT101 1). \
-         heki check --extend-select EFF101,OPT101 shows them (Rules to turn on)\n\
+         2. See what 3 more rule(s) find here: 3 report(s) not shown now (EFF101 1, OPT101 1, \
+         OPT110 1). heki check --extend-select EFF101,OPT101,OPT110 shows them (Rules to turn on)\n\
          3. Keep a rule the code follows today: 3 function(s) of app.lists reach no blocking call \
          heki sees, called from 1 other module(s). The contract \"app.lists without blocking \
          calls\" (medium confidence, in the keys at the end) with fail = true makes heki check \
@@ -163,7 +163,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          annotation, or say `Any` or `object`. Naming the class lets heki check what the calls \
          do (Code heki cannot see into)\n\
          \n\
-         Reports now  3 shown (2 exact, 1 heuristic), 2 heuristic withheld, 4 heuristic rule(s) \
+         Reports now  2 shown (2 exact, 0 heuristic), 2 heuristic withheld, 4 heuristic rule(s) \
          off\n\
          \n\
          Read-only parameters\n\
@@ -176,9 +176,11 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          yes (on now: naming it adds its heuristic reports)\n\
          \x20 OPT101        1      0  slowdown     100% (21-100%), n=1, 2026-12-04   0%         \
          no: slower code, not a bug (on now: naming it adds its heuristic reports)\n\
-         \x20 see the 2 report(s): heki check --extend-select EFF101,OPT101\n\
-         \x20 No reports here: 33 rule(s); exact: EFF105, OPT120; \
-         experimental and exact: MUT101, MUT111; heki recommend --all names the 29 heuristic \
+         \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        \
+         no: slower code, not a bug\n\
+         \x20 see the 3 report(s): heki check --extend-select EFF101,OPT101,OPT110\n\
+         \x20 No reports here: 38 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
+         experimental and exact: MUT101, MUT111; heki recommend --all names the 30 heuristic \
          one(s)\n\
          \n\
          Rules the code already follows (contract candidates)\n\
@@ -195,7 +197,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          records them, so that it fails only on new ones (`heki check --baseline \
          heki-baseline.toml --update-baseline`, then `baseline = \"heki-baseline.toml\"` in the \
          configuration).\n\
-         \x20 - heki check does not fail on 2 report(s) shown now: warnings and heuristic \
+         \x20 - heki check does not fail on 1 report(s) shown now: warnings and heuristic \
          reports. `fail-on = \
          \"warning\"` in the lint settings makes them fail it.\n\
          \x20 - the contract candidates are invariants the code keeps today, not architectural \
@@ -260,7 +262,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
     let (_, heuristic, _) = recommend_json(&p, &["--heuristic"]);
     assert_eq!(
         heuristic["reports_now"],
-        json!({"shown": 5, "exact": 2, "heuristic": 3, "withheld_heuristic": 0,
+        json!({"shown": 4, "exact": 2, "heuristic": 2, "withheld_heuristic": 0,
                "heuristic_rules_off": 0, "baseline": null, "failing": 1})
     );
     // Naming the exact rule shows its heuristic report; `EFF101`'s, not named, stays withheld.
@@ -270,7 +272,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
             &named["reports_now"]["withheld_heuristic"],
             &named["reports_now"]["heuristic"]
         ),
-        (&json!(1), &json!(2))
+        (&json!(1), &json!(1))
     );
     // An inline suppression counts as in `heki check`.
     p.write(
@@ -281,7 +283,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
         ),
     );
     let (_, suppressed, _) = recommend_json(&p, &[]);
-    assert_eq!(suppressed["reports_now"]["shown"], json!(2));
+    assert_eq!(suppressed["reports_now"]["shown"], json!(1));
 }
 
 #[test]
@@ -322,7 +324,7 @@ fn the_json_object_names_the_project_and_its_run() {
         (
             &json!(
                 [
-                    exit_notes(1, 2),
+                    exit_notes(1, 1),
                     vec![common::recommend_candidates_note(true)]
                 ]
                 .concat()
@@ -342,7 +344,7 @@ fn the_json_object_names_the_project_and_its_run() {
     // Without a contract or rule to add, the discovery run is the only one.
     let (_, ignoring, _) = recommend_json(&p, &["--heuristic", "--ignore", "EFF201"]);
     assert_eq!(ignoring["runs"], json!([{"label": "discovery"}]));
-    let mut notes = exit_notes(1, 4);
+    let mut notes = exit_notes(1, 3);
     notes.push(
         "the configuration ignores EFF201, so no effect-boundaries contract is proposed".to_owned(),
     );
@@ -416,7 +418,7 @@ fn a_baseline_splits_the_reports_into_allowed_and_regressions() {
     // The new function's report is a regression; the two recorded ones are allowed.
     assert_eq!(
         report["reports_now"]["baseline"],
-        json!({"allowed": 3, "regressions": regressions})
+        json!({"allowed": 2, "regressions": regressions})
     );
     assert_eq!(regressions, 1);
     // The regression is an exact error: `heki check` fails on it, and on nothing else, so no
@@ -436,7 +438,7 @@ fn a_baseline_splits_the_reports_into_allowed_and_regressions() {
     );
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
-        out.contains("\n  with the baseline: 3 allowed, 1 regression(s)\n"),
+        out.contains("\n  with the baseline: 2 allowed, 1 regression(s)\n"),
         "{out}"
     );
 }
@@ -624,7 +626,7 @@ fn reports_sharing_a_root_cause_count_once_as_heki_check_prints_them() {
     let regressions = checked(&p, &["--baseline", "b.toml"]);
     assert_eq!(
         report["reports_now"]["baseline"],
-        json!({"allowed": 3, "regressions": regressions.len()})
+        json!({"allowed": 2, "regressions": regressions.len()})
     );
     assert_eq!(regressions.len(), 1, "{regressions:#?}");
 }
@@ -765,17 +767,19 @@ fn rules_worth_enabling_follow_the_policy() {
         \x20 EFF101        1      0  bug          88% (72-94%), n=60, 2026-12-04    54%        yes (on now: naming it adds its heuristic reports)\n\
         \x20 EFF107        1      -  bug          77% (50-92%), n=13, 2026-12-04    46%        yes\n\
         \x20 MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes\n\
+        \x20 MUT107        1      -  bug          98% (90-100%), n=50, 2026-12-04   36%        yes\n\
         \x20 OPT101        1      0  slowdown     100% (21-100%), n=1, 2026-12-04   0%         no: slower code, not a bug (on now: naming it adds its heuristic reports)\n\
+        \x20 OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug\n\
         \x20 Optional (experimental, never in the block)\n\
         \x20 EFF110        1      -  bug          not measured                      -          no: experimental\n\
-        \x20 see the 5 report(s): heki check --extend-select EFF101,EFF107,MUT106,OPT101,EFF110\n\
-        \x20 No reports here: 30 rule(s); exact: EFF105, OPT120; \
+        \x20 see the 7 report(s): heki check --extend-select EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110\n\
+        \x20 No reports here: 34 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
         experimental and exact: MUT101, MUT111; heki recommend --all names the 26 heuristic one(s)"
     );
     assert!(
         out.contains(
             "\npyproject.toml: keys to add or change\n  [tool.heki.lint]\n  extend-select = \
-             [\"EFF101\", \"EFF107\", \"MUT106\"]  # adds EFF107, MUT106, and the heuristic reports of EFF101 (on already)\n"
+             [\"EFF101\", \"EFF107\", \"MUT106\", \"MUT107\"]  # adds EFF107, MUT106, MUT107, and the heuristic reports of EFF101 (on already)\n"
         ),
         "{out}"
     );
@@ -834,13 +838,33 @@ fn rules_worth_enabling_follow_the_policy() {
                "plausible": 0, "benign": 1, "false_claims": 0, "right_percent": 100,
                "interval_percent": [21, 100], "real_harm_percent": 0})
     );
+    // An opt-in exact rule: every report naming it would add.
+    let opt110 = rule(&report, "OPT110");
+    assert_eq!(
+        (
+            &opt110["activation"],
+            &opt110["enabled_now"],
+            &opt110["reports"],
+            &opt110["exact"],
+            &opt110["in_block"],
+            &opt110["reason"]
+        ),
+        (
+            &json!("opt-in"),
+            &json!(false),
+            &json!(1),
+            &json!(0),
+            &json!(false),
+            &json!("slower code, not a bug")
+        )
+    );
     assert_eq!(rule(&report, "MUT103")["reports"], Value::Null);
     assert_eq!(
         report["config"]["lint"],
-        json!({"extend-select": ["EFF101", "EFF107", "MUT106"]})
+        json!({"extend-select": ["EFF101", "EFF107", "MUT106", "MUT107"]})
     );
     // Rules the current selection runs in full, and contract rules, are not listed.
-    for code in ["EFF103", "OPT102", "MUT201", "EFF201", "MUT107", "OPT110"] {
+    for code in ["EFF103", "OPT102", "MUT201", "EFF201"] {
         assert!(
             report["rules"]
                 .as_array()
@@ -860,7 +884,7 @@ fn rules_worth_enabling_follow_the_policy() {
     );
     assert_eq!(
         ignoring["config"]["lint"],
-        json!({"extend-select": ["EFF101", "EFF107"]})
+        json!({"extend-select": ["EFF101", "EFF107", "MUT107"]})
     );
     // A selected `MUT103` is not advice.
     let (_, selected, _) = recommend_json(&p, &["--extend-select", "MUT103"]);
@@ -993,12 +1017,12 @@ fn command_shown(p: &Project, args: &[&str]) -> Vec<String> {
 fn the_command_under_the_rules_shows_every_report_they_count() {
     let p = shop_with_opt_in("recommend_rules_command");
     for (args, codes) in [
-        (vec![], "EFF101,EFF107,MUT106,OPT101,EFF110"),
+        (vec![], "EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110"),
         // The paths given are the command's; a rule the configuration ignores stays out of it,
         // since `ignore` wins over `extend-select`.
         (
             vec!["app", "--ignore", "MUT106"],
-            "EFF101,EFF107,OPT101,EFF110",
+            "EFF101,EFF107,MUT107,OPT101,OPT110,EFF110",
         ),
     ] {
         let (_, report, _) = recommend_json(&p, &args);
@@ -1014,7 +1038,7 @@ fn the_command_under_the_rules_shows_every_report_they_count() {
             .filter(|r| named.contains(&r["code"].as_str().unwrap()))
             .map(|r| r["reports"].as_u64().unwrap())
             .sum();
-        assert_eq!(counted, 5 - u64::from(!args.is_empty()));
+        assert_eq!(counted, 7 - u64::from(!args.is_empty()));
         // The command carries the options given to `heki recommend`.
         let run: Vec<&str> = command[1..].iter().map(String::as_str).collect();
         let shown = checked(&p, &run);
@@ -1127,9 +1151,9 @@ fn the_takeaways_come_first_one_of_each_kind() {
         [
             "Fix the bug heki is sure of at app/api.py:4 in get_user (EFF101), the only one \
              here, through 4 place(s). heki check shows it (Reports now)",
-            "See what 5 more rule(s) find here: 5 report(s) not shown now (EFF101 1, EFF107 1, \
-             MUT106 1, OPT101 1, EFF110 1). heki check --extend-select \
-             EFF101,EFF107,MUT106,OPT101,EFF110 shows them (Rules to turn on)",
+            "See what 7 more rule(s) find here: 7 report(s) not shown now (EFF101 1, EFF107 1, \
+             MUT106 1, MUT107 1, OPT101 1, OPT110 1, EFF110 1). heki check --extend-select \
+             EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110 shows them (Rules to turn on)",
             "Keep a rule the code follows today: 11 function(s) of app.lists and 1 more reach no \
              blocking call heki sees, called from 1 other module(s). The contract \
              \"scopes of app without blocking calls\" (medium confidence, in the keys at the \
@@ -1336,6 +1360,11 @@ fn a_baseline_splits_each_rules_reports() {
     assert_eq!(
         rule(&report, "MUT106")["baseline"],
         json!({"allowed": 0, "regressions": 1})
+    );
+    // The baseline holds the heuristic `OPT110` report, and the second is new.
+    assert_eq!(
+        rule(&report, "OPT110")["baseline"],
+        json!({"allowed": 1, "regressions": 1})
     );
     let (_, out, _) = p.heki(&["recommend", "--baseline", "b.toml"]);
     assert!(
@@ -3136,7 +3165,7 @@ fn the_text_report_is_colored_as_heki_check_colors() {
     let (code, colored, _) = p.heki(&["recommend", "--color", "always"]);
     assert_eq!(code, 0);
     assert_eq!(uncolored(&colored), plain);
-    let check = "heki check --extend-select EFF101,OPT101";
+    let check = "heki check --extend-select EFF101,OPT101,OPT110";
     for styled in [
         format!("{BOLD}heki recommend (experimental){RESET} on {BOLD}.{RESET}: 8 file(s)"),
         format!(
@@ -3145,16 +3174,16 @@ fn the_text_report_is_colored_as_heki_check_colors() {
              {COMMAND}heki check{RESET} shows it (Reports now)\n"
         ),
         format!(
-            "\n{NUMBER}2.{RESET} See what 2 more rule(s) find here: 2 report(s) not shown now \
-             ({RULE_CODE}EFF101{RESET} 1, {RULE_CODE}OPT101{RESET} 1). {COMMAND}{check}{RESET} \
-             shows them (Rules to turn on)\n"
+            "\n{NUMBER}2.{RESET} See what 3 more rule(s) find here: 3 report(s) not shown now \
+             ({RULE_CODE}EFF101{RESET} 1, {RULE_CODE}OPT101{RESET} 1, {RULE_CODE}OPT110{RESET} 1). \
+             {COMMAND}{check}{RESET} shows them (Rules to turn on)\n"
         ),
         format!("\n{NUMBER}3.{RESET} Keep a rule"),
-        format!("\n{BOLD}Reports now{RESET}  3 shown"),
+        format!("\n{BOLD}Reports now{RESET}  2 shown"),
         format!("\n\n{BOLD}Rules to turn on{RESET}\n"),
         format!("\n  {RULE_CODE}EFF101{RESET}        1      0  bug"),
-        format!("\n  see the 2 report(s): {COMMAND}{check}{RESET}\n"),
-        format!("; {COMMAND}heki recommend --all{RESET} names the 29 heuristic one(s)\n"),
+        format!("\n  see the 3 report(s): {COMMAND}{check}{RESET}\n"),
+        format!("; {COMMAND}heki recommend --all{RESET} names the 30 heuristic one(s)\n"),
         format!("\n\n{BOLD}Notes{RESET}\n"),
         format!("\n\n{BOLD}pyproject.toml: keys to add or change{RESET}\n"),
     ] {

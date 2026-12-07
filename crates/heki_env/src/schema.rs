@@ -147,7 +147,6 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.relax-async-in-tests", "false"),
     ("lint.relax-slowdown-in-tests", "false"),
     ("lint.heuristic", "true"),
-    ("lint.measured-heuristic", "false"),
     ("lint.preview", "true"),
     ("lint.fail-on", r#""warning""#),
     ("lint.fail", r#"["IMP101"]"#),
@@ -529,13 +528,20 @@ pub(crate) fn key_at(path: &str, t: &dyn TableLike, offset: usize) -> Option<(St
 /// and the error names the new one.
 const RENAMED_TABLES: &[(&str, &str)] = &[("import-owners", "import-boundaries")];
 
-/// The keys a release removed, by the contract kind and the key: the key is unknown, also in the
-/// kind's defaults table, and the error says what to write instead.
-const REMOVED_KEYS: &[(&str, &str, &str)] = &[(
-    "effect-boundaries",
-    "self-type",
-    "`self-type` is removed: write `lambda-parameters = [\"Parser\"]`, whose first entry types the first parameter",
-)];
+/// The keys a release removed, by their table (`lint` or a contract kind, whose defaults table
+/// counts as its own) and the key: the key is unknown, and the error says what to write instead.
+const REMOVED_KEYS: &[(&str, &str, &str)] = &[
+    (
+        "effect-boundaries",
+        "self-type",
+        "`self-type` is removed: write `lambda-parameters = [\"Parser\"]`, whose first entry types the first parameter",
+    ),
+    (
+        "lint",
+        "measured-heuristic",
+        "`measured-heuristic` is removed: `MUT107`, `OPT103`, `OPT110`, `OPT111`, `OPT121`, and `OPT130` are opt-in, so name the ones to run in `extend-select`",
+    ),
+];
 
 /// `problem` about the key `key` that `table` does not have, with what to do: what replaces a
 /// removed key, the new name of a renamed table, the table the key belongs in (and the keys its
@@ -550,7 +556,7 @@ pub(crate) fn explain_unknown_key(
     let path = child(table, key);
     let kind = table.strip_suffix(SUFFIX).unwrap_or(table);
     if let Some((_, _, help)) =
-        (REMOVED_KEYS.iter()).find(|(k, removed, _)| *k == kind && *removed == key)
+        (REMOVED_KEYS.iter()).find(|(t, removed, _)| *t == kind && *removed == key)
     {
         return problem.help(*help).docs(Docs::of_table(kind));
     }

@@ -24,7 +24,7 @@
       "oneOf": [
         {
           "const": "exact",
-          "description": "Every premise of the claim was established, under the assumptions R1-R5, and the rule's\nreports were checked on the measurement corpus with none wrong: a wrong one is a bug.",
+          "description": "Every premise of the claim was established, under the assumptions R1-R10, and the rule's\nreports were checked on the measurement corpus with none wrong: a wrong one is a bug.",
           "type": "string"
         },
         {

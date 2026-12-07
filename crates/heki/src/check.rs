@@ -45,7 +45,6 @@ pub(crate) fn selectors(args: &AnalysisArgs) -> Selectors {
         ignore: args.ignore.clone(),
         heuristic: args.modes.heuristic(),
         preview: args.modes.preview(),
-        measured: args.modes.measured(),
         size_dependent_rewrites: false,
     }
 }
@@ -1364,8 +1363,8 @@ fn leaves_out(path: &Path, entries: &[&BaselineKey], cause: &str, help: &str) ->
 }
 
 /// The entries of `baseline` that a command line which narrows the rules keeps this run from
-/// judging: the configuration alone (no `--select`, `--ignore`, `--no-heuristic`,
-/// `--no-measured-heuristic` or `--no-preview`) runs their rule on all their files, and `run` does not. The upgrade would
+/// judging: the configuration alone (no `--select`, `--ignore`, `--no-heuristic` or
+/// `--no-preview`) runs their rule on all their files, and `run` does not. The upgrade would
 /// remove them as matching no report. An entry the configuration itself turns off (`select`,
 /// `per-file-ignores`, `lint.heuristic`) and one of a rule heki does not have are judged by no
 /// run: they go as before.

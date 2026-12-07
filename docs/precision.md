@@ -45,7 +45,7 @@ def fetch(url, refresh):
 
 ```console
 $ heki check .
-Checked 1 file(s) (3 function(s)) with 18 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 Not shown: 1 heuristic report(s), which may be wrong about the code. Add `--heuristic` to see them.
 ...
 $ heki check --heuristic .
@@ -68,7 +68,7 @@ async def handler(url, callback):
 
 ```console
 $ heki check --heuristic .
-Checked 1 file(s) (2 function(s)) with 22 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (2 function(s)) with 16 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 ...
 $ heki recommend .
 ...
@@ -81,7 +81,7 @@ $ heki recommend .
 | Stage | Example | Default `heki check` | With `--heuristic` |
 | ----- | ------- | -------------------- | ------------------ |
 | exact | A | reported, exit code 1 | reported, exit code 1 |
-| heuristic | B | not shown, exit code 0; reported as `heuristic` for a [measured rule](#measured-heuristic-rules), exit code 0 | reported as `heuristic`, exit code 0 |
+| heuristic | B | not shown, exit code 0 | reported as `heuristic`, exit code 0 |
 | no report | C | silent, exit code 0 | silent, exit code 0 |
 
 The rest of this page defines the two tiers and says how a rule becomes exact.
@@ -109,8 +109,7 @@ targets: nothing pins the declaration, so a report resting on the call is heuris
 holds for every report, of any rule, made in a function whose analysis reads such a declaration,
 or that calls a project function that does: `heki check --fix` applies no `OPT` rewrite there by
 default. By default heki shows the exact reports of the exact rules that are
-not opt-in, every report of the [measured rules](#measured-heuristic-rules), and every violation
-of a declared contract, the heuristic ones included.
+not opt-in, and every violation of a declared contract, the heuristic ones included.
 
 - A heuristic rule runs when `select` or `extend-select` names its code or name. With
   `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by
@@ -118,9 +117,6 @@ of a declared contract, the heuristic ones included.
 - The heuristic reports of an exact rule are shown under the same conditions: with
   `lint.heuristic = true`, or when its code or name is selected.
 - A contract rule runs when its contract is declared, whatever its certainty.
-- A measured rule, whose heuristic reports were measured right about the code often enough, runs
-  by default and for its prefixes and `ALL`, and shows its heuristic reports, while
-  `lint.measured-heuristic` is `true` (the default; `--no-measured-heuristic` turns it off).
 - A run of `full` or `concise` output that leaves heuristic rules off, or heuristic reports out,
   ends with a note saying how many.
 - Only an exact report fails a run by default: a heuristic report counts as a warning for
@@ -133,8 +129,7 @@ See [Rule selection](configuration.md#rule-selection-toolhekilint). `EFF101`, `E
 rewrite rules, and the exact tier of `OPT113` are exact (certified below); the other rules are
 heuristic. `MUT101`, `MUT111`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
 `OPT111`, `OPT120`, `OPT121`, `OPT130`) are exact and opt-in, for their share of real harm
-(below), but five of the six (all but `OPT120`) are measured rules and run by default;
-`EFF105` is exact and opt-in, as local file I/O is usually fast.
+(below); `EFF105` is exact and opt-in, as local file I/O is usually fast.
 
 ## What a report states
 
@@ -197,7 +192,7 @@ premises it left open, if any.
 An exact report's message states its claim and the witnesses of its premises, nothing else: no
 cost estimate such as "(N+1)", and no advice (that goes into the help).
 
-Exact claims hold in every run consistent with eight assumptions:
+Exact claims hold in every run consistent with ten assumptions:
 
 - **R1**: the functions and classes on a call chain are not replaced at run time. A special
   method bound on a class after its body (`__setattr__`, `__delattr__`, `__getattribute__`,
@@ -318,9 +313,7 @@ reports](#harm-of-the-exact-reports)):
 
 - The six size-dependent rules are opt-in: their rewrites are proven, but of their exact reports
   only 2 of the 203 the census classified, and 1 of the 233 of the holdout run, were of real
-  harm. Five of them are [measured rules](#measured-heuristic-rules) all the same, and run by
-  default: their heuristic reports, measured since, pass the bar, and their reports are warnings
-  that never fail a run at the default `fail-on`.
+  harm.
 - `OPT101` and `OPT102` run by default although none of their exact reports was: their rewrite
   is faster for every input and the default `heki check --fix` applies it
   ([Fixes and Safety](fixes.md)), so a report is a fix, not only a line to read.
@@ -430,6 +423,10 @@ The table below is why the size-dependent `OPT` rewrites are opt-in: almost none
 reports were of real harm. The bug rules (`EFF`, `MUT`) are a different kind. A report of one names
 a defect, and [Measurements of heuristic reports](#measurements-of-heuristic-reports) gives the real-harm share of each in its own row.
 
+The `OPT` rows describe the exact tier as certified in 0.2.0, which held more loops than
+today's tier. Classing today's exact `OPT` reports again is tracked in
+[#1574](https://github.com/koxudaxi/heki/issues/1574).
+
 The certification runs of the `OPT` rules classed the harm of their exact reports. The census
 reused the classes of an earlier pre-check, which classed a sample, so some census reports have
 none. The census of `EFF105` classed each site once, so the reports that share a site with
@@ -472,32 +469,6 @@ across one vendored library.
 | `OPT121` | 0 | - |
 | `OPT130` | 0 | - |
 | `OPT113` | 6 | 0 / 0 / 6 |
-
-## Measured heuristic rules
-
-A rule whose heuristic reports are measured right about the code often enough is a measured
-rule: its latest measurement in the table below has a sample of at least 25 reports, and at least
-95% of them are right about the code (C, P, and B), compared on the exact share, weighted as the
-table weighs it, not on the rounded percent, and its real harm (C and P) is not below 10%, the bar
-`heki recommend` uses too. A rule whose reports are right but almost never do harm stays opt-in. An experimental rule is never a measured one, and a
-contract rule is selected by its contract. A new measurement moves a rule in or out with no other
-change: `heki rule --all` prints `measured` in its Activation column, and
-`heki rule --output-format json` gives it `default_enabled: true`.
-
-While `lint.measured-heuristic` is `true` (the default), a measured rule runs by default and for
-its prefixes and `ALL`, as an exact rule that is not opt-in does, and shows its heuristic reports.
-They keep the certainty `heuristic`, count as warnings for `fail-on`, and so never fail a run at
-the default `fail-on = "error"`. The exact reports of a measured exact rule are shown too; those
-of the measured `OPT` rules are warnings, so they do not fail a run either, and
-`heki check --fix` applies no size-dependent rewrite without `--include-size-dependent`.
-`lint.measured-heuristic = false` (`--no-measured-heuristic`) makes the measured rules opt-in
-again. A rule below 25 sampled reports is not a measured rule until a new measurement samples
-more.
-
-As of round 5 the measured rules are `MUT107` (98% right, 36% real harm),
-`OPT103` (100%, 36%), `OPT110` (100%, 32%), `OPT111` (100%, 38%), `OPT121` (100%, 16%), and
-`OPT130` (100%, 46%). `IMP101` (98%) is experimental, so it stays opt-in, and `MUT108` (98% right,
-2% real harm) is below the harm bar.
 
 ## Measurements of heuristic reports
 

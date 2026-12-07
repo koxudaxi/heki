@@ -17,7 +17,3 @@ pub const RELAX_ASYNC_IN_TESTS: bool = true;
 
 /// `relax-slowdown-in-tests`: the rules that report slower code leave test code alone.
 pub const RELAX_SLOWDOWN_IN_TESTS: bool = true;
-
-/// `measured-heuristic`: the rules whose heuristic reports are measured right about the code
-/// often enough run by default.
-pub const MEASURED_HEURISTIC: bool = true;

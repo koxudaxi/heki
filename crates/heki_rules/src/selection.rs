@@ -1,9 +1,8 @@
 //! Rule selection (docs/configuration.md, Ruff precedence).
 //!
 //! - Default: every `CORE_RULES` entry that runs without being named
-//!   ([`RuleMeta::runs_unnamed`]): the exact `Default` rules and the `Contract` rules, with
-//!   `lint.measured-heuristic` (on unless set to `false`) the measured rules
-//!   ([`RuleMeta::measured_default`]), and with `lint.heuristic` the heuristic `Default` rules too.
+//!   ([`RuleMeta::runs_unnamed`]): the exact `Default` rules and the `Contract` rules, and with
+//!   `lint.heuristic` the heuristic `Default` rules too.
 //! - A `Preview` rule runs only with `lint.preview`, then as a `Default` rule does. Without it,
 //!   a `select` or `extend-select` selector that would select one and selects nothing else has
 //!   no effect, and the run warns about it, as Ruff does.
@@ -23,7 +22,7 @@
 use crate::{CORE_RULES, Certainty, RuleMeta, find_rule};
 use heki_diagnostics::Diagnostic;
 use heki_env::glob::FileSelector;
-use heki_env::{Docs, Explain, LintConfig, Problem, Setting, flags};
+use heki_env::{Docs, Explain, LintConfig, Problem, Setting};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
@@ -134,7 +133,7 @@ pub fn unknown_rule(problem: Problem, selector: &str, prefixes: bool) -> Problem
 
 /// The selection options of the command line, over the configuration (`--select`,
 /// `--extend-select`, `--ignore`, `--heuristic` / `--no-heuristic`, `--preview` / `--no-preview`,
-/// `--measured-heuristic` / `--no-measured-heuristic`, `--include-size-dependent`).
+/// `--include-size-dependent`).
 #[derive(Debug, Clone, Default)]
 pub struct Selectors {
     pub select: Vec<String>,
@@ -144,8 +143,6 @@ pub struct Selectors {
     pub heuristic: Option<bool>,
     /// `None`: `lint.preview` decides.
     pub preview: Option<bool>,
-    /// `None`: `lint.measured-heuristic` decides.
-    pub measured: Option<bool>,
     /// `--include-size-dependent`: the rules with a size-dependent rewrite
     /// ([`RuleMeta::size_dependent_fix`]) run as if `extend-select` named them, since applying
     /// their rewrites is what the option asks for.
@@ -165,8 +162,6 @@ pub struct RuleSelection {
     heuristic: bool,
     /// `lint.preview`, the command line's over the configuration's.
     preview: bool,
-    /// `lint.measured-heuristic`, the command line's over the configuration's.
-    measured: bool,
     /// The rules `ignore` names (by code, slug, or prefix).
     ignored: BTreeSet<&'static str>,
     /// The rules `lint.fail` names (by code, slug, or prefix): their reports fail the run.
@@ -209,13 +204,9 @@ fn named(rules: &'static [RuleMeta], selector: &str) -> Option<&'static RuleMeta
 enum Takes {
     /// Every rule: `ignore`, `per-file-ignores`, `fail`.
     Any,
-    /// The rules that run, with these values of `lint.heuristic`, `lint.preview`, and
-    /// `lint.measured-heuristic`: `select` and `extend-select`.
-    Running {
-        heuristic: bool,
-        preview: bool,
-        measured: bool,
-    },
+    /// The rules that run, with these values of `lint.heuristic` and `lint.preview`: `select`
+    /// and `extend-select`.
+    Running { heuristic: bool, preview: bool },
 }
 
 impl Takes {
@@ -231,11 +222,7 @@ impl Takes {
     fn matched(self, rule: &RuleMeta) -> bool {
         match self {
             Self::Any => true,
-            Self::Running {
-                heuristic,
-                preview,
-                measured,
-            } => rule.runs_unnamed(heuristic, preview, measured),
+            Self::Running { heuristic, preview } => rule.runs_unnamed(heuristic, preview),
         }
     }
 }
@@ -364,12 +351,10 @@ fn needing_preview(
     cli: &Selectors,
     takes: Takes,
     heuristic: bool,
-    measured: bool,
 ) -> Vec<String> {
     let with_preview = Takes::Running {
         heuristic,
         preview: true,
-        measured,
     };
     let selects = |s: &str, takes| resolve(rules, s, takes).is_some_and(|r| !r.is_empty());
     let (select, extend) = selecting(lint, cli);
@@ -397,13 +382,7 @@ impl RuleSelection {
     ) -> Result<Self, SelectionError> {
         let heuristic = cli.heuristic.or(lint.heuristic).unwrap_or(false);
         let preview = cli.preview.or(lint.preview).unwrap_or(false);
-        let measured =
-            (cli.measured.or(lint.measured_heuristic)).unwrap_or(flags::MEASURED_HEURISTIC);
-        let takes = Takes::Running {
-            heuristic,
-            preview,
-            measured,
-        };
+        let takes = Takes::Running { heuristic, preview };
         let mut enabled = enabled_before_ignore(rules, lint, cli, takes)?;
         let ignored = codes(rules, (&lint.ignore, "lint.ignore"), Takes::Any)?
             .into_iter()
@@ -416,7 +395,6 @@ impl RuleSelection {
             let with_heuristic = Takes::Running {
                 heuristic: true,
                 preview,
-                measured,
             };
             enabled_before_ignore(rules, lint, cli, with_heuristic)?
                 .into_iter()
@@ -429,7 +407,7 @@ impl RuleSelection {
             .copied()
             .filter(|code| {
                 named(rules, code).is_some_and(|r| {
-                    !r.shows_heuristic_reports(named_codes.contains(code), heuristic, measured)
+                    !r.shows_heuristic_reports(named_codes.contains(code), heuristic)
                 })
             })
             .collect();
@@ -452,14 +430,13 @@ impl RuleSelection {
         }
         let fail = codes(rules, (&lint.fail, "lint.fail"), Takes::Any)?;
         Ok(Self {
-            needs_preview: needing_preview(rules, lint, cli, takes, heuristic, measured),
+            needs_preview: needing_preview(rules, lint, cli, takes, heuristic),
             enabled,
             per_file,
             heuristic_off,
             exact_reports_only,
             heuristic,
             preview,
-            measured,
             ignored,
             fail,
         })
@@ -487,11 +464,6 @@ impl RuleSelection {
     /// Whether the preview rules run (`lint.preview`).
     pub fn preview(&self) -> bool {
         self.preview
-    }
-
-    /// Whether the measured rules run by default (`lint.measured-heuristic`).
-    pub fn measured(&self) -> bool {
-        self.measured
     }
 
     /// Whether `lint.fail` names the rule `code`.
@@ -652,7 +624,6 @@ mod tests {
             ignore: v(ignore),
             heuristic: None,
             preview: None,
-            measured: None,
             size_dependent_rewrites: false,
         };
         RuleSelection::resolve(lint, &cli).unwrap()
@@ -686,13 +657,12 @@ mod tests {
     #[test]
     fn heuristic_rules_run_by_name_or_with_lint_heuristic() {
         let plain = LintConfig::default();
-        // With `lint.heuristic`, the default set is every rule that is not opt-in, and the
-        // measured rules.
+        // With `lint.heuristic`, the default set is every rule that is not opt-in.
         let all = sel(&with_heuristic(), &[], &[], &[]);
         for r in CORE_RULES {
             assert_eq!(
                 all.is_enabled(r.code),
-                r.activation != Activation::OptIn || r.measured_default(),
+                r.activation != Activation::OptIn,
                 "{}",
                 r.code
             );
@@ -738,48 +708,20 @@ mod tests {
     }
 
     #[test]
-    fn measured_rules_run_by_default_unless_lint_measured_heuristic_is_false() {
+    fn opt_in_rules_run_only_when_named_and_then_show_their_heuristic_reports() {
         let plain = LintConfig::default();
-        let off = LintConfig {
-            measured_heuristic: Some(false),
-            ..LintConfig::default()
-        };
-        let default = sel(&plain, &[], &[], &[]);
-        // On by default, and for a prefix or `ALL`; `select` replaces the default set.
-        assert!(default.measured() && default.is_enabled("MUT107") && default.is_enabled("OPT103"));
-        assert!(!default.is_enabled("IMP101") && !default.withholds_heuristic("OPT103"));
-        assert!(!default.heuristic_off().contains("MUT107"));
-        assert!(sel(&plain, &["MUT"], &[], &[]).is_enabled("MUT107"));
-        // A prefix leaves a rule out whose measured real harm is below the bar.
-        assert!(!sel(&plain, &["MUT"], &[], &[]).is_enabled("MUT108"));
-        assert!(sel(&plain, &["ALL"], &[], &[]).is_enabled("OPT130"));
-        assert!(!sel(&plain, &["EFF101"], &[], &[]).is_enabled("MUT107"));
-        assert!(!sel(&plain, &[], &[], &["OPT1"]).is_enabled("OPT110"));
-        // Off: opt-in again, and `lint.heuristic` does not turn them on.
-        let none = sel(&off, &[], &[], &[]);
-        assert!(!none.measured() && !none.is_enabled("MUT107") && !none.is_enabled("OPT103"));
-        assert!(!sel(&off, &["MUT"], &[], &[]).is_enabled("MUT107"));
-        assert!(sel(&off, &[], &["MUT107"], &[]).is_enabled("MUT107"));
-        let heuristic_only = LintConfig {
-            heuristic: Some(true),
-            ..off.clone()
-        };
-        assert!(!sel(&heuristic_only, &[], &[], &[]).is_enabled("MUT107"));
-        // The command line wins over the configuration, both ways.
-        let cli = |measured| Selectors {
-            measured: Some(measured),
-            ..Selectors::default()
-        };
-        assert!(
-            RuleSelection::resolve(&off, &cli(true))
-                .unwrap()
-                .is_enabled("MUT107")
-        );
-        assert!(
-            !RuleSelection::resolve(&plain, &cli(false))
-                .unwrap()
-                .is_enabled("MUT107")
-        );
+        // A heuristic opt-in rule and an exact one whose unproven rewrites are heuristic reports.
+        for code in ["MUT107", "OPT103"] {
+            assert!(!sel(&plain, &[], &[], &[]).is_enabled(code), "{code}");
+            assert!(!sel(&plain, &["ALL"], &[], &[]).is_enabled(code), "{code}");
+            let prefix = sel(&with_heuristic(), &[&code[..3]], &[], &[]);
+            assert!(!prefix.is_enabled(code), "{code}");
+            let named = sel(&plain, &[], &[code], &[]);
+            assert!(
+                named.is_enabled(code) && !named.withholds_heuristic(code),
+                "{code}"
+            );
+        }
     }
 
     #[test]
@@ -823,7 +765,6 @@ mod tests {
             exact_reports_only: BTreeSet::from(["OPT110"]),
             heuristic: false,
             preview: false,
-            measured: true,
             ignored: BTreeSet::new(),
             fail: BTreeSet::new(),
             needs_preview: Vec::new(),
@@ -951,10 +892,7 @@ mod tests {
     fn a_preview_rule_runs_only_with_lint_preview() {
         let rules = with_preview_rules();
         let base = find_rule("EFF102").unwrap();
-        assert!(
-            base.runs_unnamed(false, false, true)
-                && find_rule("OPT110").unwrap().size_dependent_fix
-        );
+        assert!(base.runs_unnamed(false, false) && find_rule("OPT110").unwrap().size_dependent_fix);
         let run = |lint: &LintConfig, cli: Selectors| {
             RuleSelection::resolve_in(rules, lint, &cli).unwrap()
         };
