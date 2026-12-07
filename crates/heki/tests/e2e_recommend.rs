@@ -3766,4 +3766,25 @@ def literal(h: Holder) -> None:
     let line = "annotate `Base.items` as `list[A | B]` (stored at app.py:32, :33)";
     assert!(text.contains(line), "{text}");
     assert!(!text.contains("TypedDict"), "{text}");
+    // Literal keys only, past the keys the fact keeps for a slot: no candidate either.
+    for (keys, candidate) in [(16, true), (17, false)] {
+        let p = Project::new(&format!("recommend_any_slot_{keys}_keys"));
+        let stores: String = (0..keys)
+            .map(|i| format!("    h.many[\"k{i}\"] = a\n"))
+            .collect();
+        p.write(
+            "app.py",
+            &format!(
+                "from typing import Any\n\n\nclass A:\n    def go(self) -> None:\n        pass\n\n\n\
+                 class Holder:\n    def __init__(self) -> None:\n        self.many: dict[str, Any] = {{}}\n\n\n\
+                 def fill(h: Holder, a: A) -> None:\n{stores}\n\ndef literal(h: Holder) -> None:\n    \
+                 h.many[\"k0\"].go()\n"
+            ),
+        );
+        let (_, report, err) = recommend_json(&p, &["--all"]);
+        let found = slots(&report)["app.literal"]["typed_dict"]
+            .as_array()
+            .map(Vec::len);
+        assert_eq!(found, candidate.then_some(keys), "{err}");
+    }
 }
