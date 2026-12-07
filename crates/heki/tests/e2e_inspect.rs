@@ -1364,8 +1364,10 @@ fn calls_on_values_whose_type_says_nothing_are_unresolved() {
     let through = report(&p, "through_holder");
     assert_eq!(through["purity"]["verdict"], "unknown");
     assert_eq!(through["purity"]["unknown_at"]["fqn"], "m.Holder.fetch");
-    // Builtins called with such a value are known.
-    assert_eq!(report(&p, "known")["purity"]["verdict"], "pure");
+    // Builtins called with such a value are known: `print` writes to the output.
+    let known = report(&p, "known");
+    assert_eq!(known["purity"]["verdict"], "impure", "{known:#}");
+    assert_eq!(known["purity"]["because"], json!(["writes_output"]));
 }
 
 /// Methods called on constants, on locals and module names bound only to constants, and the
@@ -4211,4 +4213,94 @@ fn raises_through_calls_and_except_clauses() {
         text.contains("  json.JSONDecodeError by call of json.loads at pkg/low.py:8\n"),
         "{text}"
     );
+}
+
+const WRITES_OUTPUT: &str = r#"import logging
+import sys
+import warnings
+
+log = logging.getLogger(__name__)
+COUNT = 0
+
+
+def warns():
+    warnings.warn("deprecated")
+
+
+def prints_to_stderr():
+    print("x", file=sys.stderr)
+
+
+def warns_explicit():
+    warnings.warn_explicit("x", UserWarning, "m.py", 1)
+
+
+def adapter_logs(a: logging.LoggerAdapter):
+    a.warn("x")
+
+
+def module_logger_logs():
+    log.warning("x")
+
+
+def root_logs():
+    logging.warning("x")
+
+
+def annotated_logger_logs(lg: logging.Logger):
+    lg.info("x")
+
+
+def adds(a, b):
+    return a + b
+
+
+def counts_and_prints():
+    global COUNT
+    COUNT += 1
+    print(COUNT)
+"#;
+
+/// A warning, a log record and a print to `sys.stderr` are writes to the output: the function
+/// is impure for that reason alone, also where the catalog row is an excluded logging member,
+/// which no rule reports.
+#[test]
+fn a_write_to_the_output_makes_the_function_impure() {
+    let p = Project::new("inspect_writes_output");
+    p.write("m.py", WRITES_OUTPUT);
+    for (symbol, line, calls) in [
+        ("m.warns", 10, "warnings.warn"),
+        ("m.prints_to_stderr", 14, "builtins.print"),
+        ("m.warns_explicit", 18, "warnings.warn_explicit"),
+        ("m.adapter_logs", 22, "logging.LoggerAdapter.warn"),
+        ("m.module_logger_logs", 26, "logging.Logger.warning"),
+        ("m.root_logs", 30, "logging.warning"),
+        ("m.annotated_logger_logs", 34, "logging.Logger.info"),
+    ] {
+        let r = report(&p, symbol);
+        assert_eq!(r["purity"]["verdict"], "impure", "{symbol}: {r:#}");
+        assert_eq!(r["purity"]["because"], json!(["writes_output"]), "{symbol}");
+        let effects = r["effects"].as_array().unwrap();
+        assert_eq!(effects.len(), 1, "{symbol}: {r:#}");
+        assert_eq!(effects[0]["effect"], "output", "{symbol}");
+        assert_eq!(effects[0]["blocking"], false, "{symbol}");
+        let hop = &effects[0]["chain"][0];
+        assert_eq!(
+            (&hop["line"], &hop["calls"]),
+            (&json!(line), &json!(calls)),
+            "{symbol}"
+        );
+    }
+    let r = report(&p, "m.adds");
+    assert_eq!(r["purity"]["verdict"], "pure", "{r:#}");
+    assert!(r["effects"].as_array().unwrap().is_empty(), "{r:#}");
+    let r = report(&p, "m.counts_and_prints");
+    assert_eq!(
+        r["purity"]["because"],
+        json!(["writes_output", "changes_globals"]),
+        "{r:#}"
+    );
+    // heki check reports none of them.
+    let (code, out, err) = p.heki(&["check", "--heuristic", "."]);
+    assert_eq!(code, 0, "{out}\n{err}");
 }

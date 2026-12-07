@@ -546,7 +546,7 @@ pub struct Purity {
     /// `pure`, `impure`, or `unknown`.
     #[schemars(extend("enum" = ["pure", "impure", "unknown"]))]
     pub verdict: &'static str,
-    /// Why the verdict is `unknown`: `unresolved_calls`, `untracked_writes`, or `no_body`; for `impure`, the effects found.
+    /// Why the verdict is `unknown`: `unresolved_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.
     pub because: Vec<&'static str>,
     /// The first entry of `unknown_reach`, whatever the verdict.
     pub unknown_at: Option<UnknownAt>,
@@ -1964,8 +1964,12 @@ fn purity(
     let index = b.inputs.index;
     let self_of_method = |c: &ParamChangeInfo| c.index == 0 && s.owner_class_qualname.is_some();
     // Impure rests on evidence; it wins over unknown.
+    // A write to the output is no effect of the other kinds, but a function writing one is
+    // not safe to cache or to call twice either.
+    let output = effect_name(ExecEffectKind::Output);
     let impure: Vec<&'static str> = [
-        ("effects", !effects.is_empty()),
+        ("effects", effects.iter().any(|e| e.effect != output)),
+        ("writes_output", effects.iter().any(|e| e.effect == output)),
         (
             "changes_params",
             changes.params.iter().any(|c| !self_of_method(c)),

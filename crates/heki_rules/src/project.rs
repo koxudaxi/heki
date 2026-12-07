@@ -1939,7 +1939,8 @@ impl IndexFacts {
         })
     }
 
-    /// Every fact, with no contract: what a summary snapshot records (`MUT103`).
+    /// Every fact, with no contract: what a summary snapshot records (`MUT103`; its entries
+    /// leave the writes to the output out).
     pub fn snapshot() -> Self {
         Self {
             contracts: None,

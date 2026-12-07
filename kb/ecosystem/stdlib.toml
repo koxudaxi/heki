@@ -9,7 +9,7 @@ opaque_packages = [
     "itertools", "collections", "threading", "multiprocessing", "concurrent", "dataclasses",
     "queue", "contextlib", "importlib", "platform", "sys", "sysconfig", "html", "json", "tomllib",
     "re", "pprint", "atexit", "signal", "weakref", "typing", "contextvars", "tempfile", "glob", "ftplib", "unittest",
-    "zipfile", "warnings", "locale",
+    "zipfile", "warnings", "locale", "traceback",
 ]
 
 # --- Sleep ---
@@ -2722,6 +2722,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.print"
+effects = ["output"]
 writes_in_order = {}
 opaque_to_layer3 = true
 
@@ -2738,6 +2739,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pprint.pprint"
+effects = ["output"]
 writes_in_order = { arg = 0, param = "object", sorted_by = "sort_dicts", sorted_by_default = true }
 opaque_to_layer3 = true
 
@@ -2748,6 +2750,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pprint.pp"
+effects = ["output"]
 writes_in_order = { arg = 0, param = "object", sorted_by = "sort_dicts" }
 opaque_to_layer3 = true
 
@@ -2755,71 +2758,85 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.Logger.debug"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.Logger.info"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.Logger.warning"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.Logger.error"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.Logger.critical"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.Logger.exception"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.Logger.log"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.debug"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.info"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.warning"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.error"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.critical"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.exception"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.log"
+effects = ["output"]
 excluded = true
 opaque_to_layer3 = true
 
@@ -2829,6 +2846,97 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "logging.getLogger"
 return_type = "logging.Logger"
+opaque_to_layer3 = true
+
+# --- Writes to the output (`output`) ---
+# A warning, a log record, or text written to `sys.stdout` or `sys.stderr`. `heki inspect`
+# shows it (`impure: writes_output`); no rule reads it yet. `print`, `pprint`, and the logging
+# members listed above carry the effect where they are listed. The logging members here are
+# excluded as those are: an excluded entry keeps only its write to the output.
+
+[[entries]]
+symbol = "warnings.warn"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "warnings.warn_explicit"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "traceback.print_exc"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "traceback.print_exception"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "traceback.print_stack"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.warn"
+effects = ["output"]
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.Logger.warn"
+effects = ["output"]
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.LoggerAdapter.debug"
+effects = ["output"]
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.LoggerAdapter.info"
+effects = ["output"]
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.LoggerAdapter.warning"
+effects = ["output"]
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.LoggerAdapter.warn"
+effects = ["output"]
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.LoggerAdapter.error"
+effects = ["output"]
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.LoggerAdapter.exception"
+effects = ["output"]
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.LoggerAdapter.critical"
+effects = ["output"]
+excluded = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.LoggerAdapter.log"
+effects = ["output"]
+excluded = true
 opaque_to_layer3 = true
 
 # --- Regular expressions and URLs ---

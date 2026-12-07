@@ -946,6 +946,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
             .any(|code| selection.is_enabled(code)),
         guarded: selection.is_enabled("EFF117"),
         checkpoints: selection.is_enabled("EFF118"),
+        output: false,
         task_scopes: selection.is_enabled("EFF119"),
         fresh_returns: selection.is_enabled("MUT119"),
         shared_state: false,
@@ -962,12 +963,14 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
 }
 
 /// [`opt_in_facts`] with the facts `heki inspect` reads besides the rules: the shared state
-/// functions change, what they return (`returns.origins`), and the parameters they only read
-/// (`only_reads`). `heki check` computes them only for the rules it runs.
+/// functions change, their writes to the output (`ExecEffectKind::Output`), what they return
+/// (`returns.origins`), and the parameters they only read (`only_reads`). `heki check`
+/// computes them only for the rules it runs.
 pub fn inspect_facts(selection: &RuleSelection) -> OptInFacts {
     OptInFacts {
         return_origins: true,
         shared_state: true,
+        output: true,
         only_read: true,
         dispatch: true,
         raises: true,

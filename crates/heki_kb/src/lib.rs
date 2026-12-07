@@ -255,6 +255,9 @@ pub enum ExecEffectKind {
     /// An await where a cancelled AnyIO or Trio scope raises its cancellation (`EFF118`): kept
     /// only on an awaited call, and only while a rule reading it runs.
     Checkpoint,
+    /// A write to the program's output: a warning, a log record, `print`, a write to
+    /// `sys.stdout` or `sys.stderr`. Kept only while a reader of it runs (`heki inspect`).
+    Output,
 }
 
 impl ExecEffectKind {
@@ -280,6 +283,7 @@ impl ExecEffectKind {
         Self::DbQuery,
         Self::QuadraticRealloc,
         Self::Checkpoint,
+        Self::Output,
     ];
 
     /// The effect's name in the catalogs and in `[[tool.heki.ecosystem]]` (`blocking_net`).
@@ -295,6 +299,7 @@ impl ExecEffectKind {
             Self::DbQuery => "db_query",
             Self::QuadraticRealloc => "quadratic_realloc",
             Self::Checkpoint => "checkpoint",
+            Self::Output => "output",
         }
     }
 
@@ -306,7 +311,8 @@ impl ExecEffectKind {
     /// Whether a catalog call with the effect has had it once it was made, also when it raised:
     /// a blocking call has waited and a statement has gone out before the call fails, and a
     /// checkpoint is where the cancellation is raised. A constructor that raised may have made
-    /// no client, and a reallocation that raised has copied nothing.
+    /// no client, a reallocation that raised has copied nothing, and a write to the output that
+    /// raised may have written nothing.
     pub const fn had_when_raised(self) -> bool {
         match self {
             Self::BlockingNet
@@ -317,7 +323,7 @@ impl ExecEffectKind {
             | Self::BlockingFs
             | Self::DbQuery
             | Self::Checkpoint => true,
-            Self::UnpooledClientAlloc | Self::QuadraticRealloc => false,
+            Self::UnpooledClientAlloc | Self::QuadraticRealloc | Self::Output => false,
         }
     }
 
@@ -333,7 +339,8 @@ impl ExecEffectKind {
             Self::UnpooledClientAlloc
             | Self::DbQuery
             | Self::QuadraticRealloc
-            | Self::Checkpoint => None,
+            | Self::Checkpoint
+            | Self::Output => None,
         }
     }
 
@@ -3920,6 +3927,7 @@ mod tests {
             environment_reads(),
             process_state_writes(),
             ordered_outputs(),
+            output_writes(),
             unawaited_calls(),
             pydantic_models(),
             llm_requests(),
@@ -5133,15 +5141,11 @@ mod tests {
     fn ordered_outputs() -> Vec<(Vec<String>, EcosystemEntry)> {
         vec![
             (
-                s(&[
-                    "builtins.print",
-                    "json.dump",
-                    "pprint.pprint",
-                    "pprint.pformat",
-                    "pprint.pp",
-                    "yaml.dump",
-                    "yaml.safe_dump",
-                ]),
+                s(&["builtins.print", "pprint.pprint", "pprint.pp"]),
+                entry(&[Output]),
+            ),
+            (
+                s(&["json.dump", "pprint.pformat", "yaml.dump", "yaml.safe_dump"]),
                 entry(&[]),
             ),
             (s(&["json.dumps"]), returning("builtins.str", entry(&[]))),
@@ -5151,6 +5155,22 @@ mod tests {
                 entry(&[]),
             ),
         ]
+    }
+
+    /// The warnings and traceback printing that write to the output (`output`). A write to
+    /// `sys.stdout` or `sys.stderr` resolves through the stream class its stub declares, a blocking
+    /// write.
+    fn output_writes() -> Vec<(Vec<String>, EcosystemEntry)> {
+        vec![(
+            s(&[
+                "warnings.warn",
+                "warnings.warn_explicit",
+                "traceback.print_exc",
+                "traceback.print_exception",
+                "traceback.print_stack",
+            ]),
+            entry(&[Output]),
+        )]
     }
 
     /// The calls and module attributes `reads-environment` effect boundaries forbid; they carry
@@ -5594,6 +5614,20 @@ mod tests {
                             "debug",
                             "info",
                             "warning",
+                            "warn",
+                            "error",
+                            "critical",
+                            "exception",
+                            "log",
+                        ],
+                    ),
+                    with_prefix(
+                        "logging.LoggerAdapter",
+                        &[
+                            "debug",
+                            "info",
+                            "warning",
+                            "warn",
                             "error",
                             "critical",
                             "exception",
@@ -5606,6 +5640,7 @@ mod tests {
                             "debug",
                             "info",
                             "warning",
+                            "warn",
                             "error",
                             "critical",
                             "exception",
@@ -5614,7 +5649,10 @@ mod tests {
                     ),
                 ]
                 .concat(),
-                excluded,
+                EcosystemEntry {
+                    effects: vec![Output],
+                    ..excluded
+                },
             ),
             (
                 s(&["copy.deepcopy", "pydantic.BaseModel.__deepcopy__"]),
