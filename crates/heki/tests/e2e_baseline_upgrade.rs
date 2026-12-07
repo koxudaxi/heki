@@ -774,17 +774,21 @@ fn entries_the_configuration_turns_off_or_that_name_no_rule_go_as_before() {
     }
 }
 
-/// `--no-heuristic` over `lint.heuristic = true` leaves the heuristic rules out as `--select`
-/// leaves rules out: the entry of a heuristic rule is refused, and one of an exact rule is not.
+/// `--ignore` over a configuration that names a rule leaves the rule out as `--select` does: its
+/// entry is refused. `--no-heuristic` leaves out no rule, since `lint.heuristic` runs none.
 #[test]
-fn an_upgrade_is_refused_where_no_heuristic_leaves_out_the_rules_the_configuration_runs() {
+fn an_upgrade_is_refused_where_ignore_leaves_out_a_rule_the_configuration_runs() {
     let entries = [
         sleeping("EFF101", "a.py", "handler"),
         sleeping("OPT112", "a.py", "f"),
     ];
-    let p = ruled("up_no_heuristic", "heuristic = true", &entries);
+    let p = ruled(
+        "up_no_heuristic",
+        "heuristic = true\nextend-select = [\"OPT112\"]",
+        &entries,
+    );
     let file = p.read("base.toml");
-    let (code, stdout, stderr) = upgrade(&p, &["--no-heuristic"]);
+    let (code, stdout, stderr) = upgrade(&p, &["--ignore", "OPT112"]);
     assert_eq!(code, 2, "{stdout}{stderr}");
     assert!(
         stderr.contains(
@@ -793,19 +797,22 @@ fn an_upgrade_is_refused_where_no_heuristic_leaves_out_the_rules_the_configurati
         "{stderr}"
     );
     assert!(
-        stderr.contains("`--no-heuristic` or `--no-preview`"),
+        stderr.contains("`--ignore` or `--no-heuristic` that leaves out"),
         "{stderr}"
     );
     assert_eq!(p.read("base.toml"), file);
-    let (code, stdout, stderr) = upgrade(&p, &[]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
-    assert!(
-        flat(&stderr).contains("removed, matched no report: OPT112 1"),
-        "{stderr}"
-    );
+    for args in [&[][..], &["--no-heuristic"]] {
+        p.write("base.toml", &file);
+        let (code, stdout, stderr) = upgrade(&p, args);
+        assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+        assert!(
+            flat(&stderr).contains("removed, matched no report: OPT112 1"),
+            "{args:?}: {stderr}"
+        );
+    }
 
-    // The configuration leaves the heuristic rules off: nothing to leave out.
-    let p = ruled("up_no_heuristic_off", "heuristic = false", &entries);
+    // The configuration does not name the rule: nothing to leave out.
+    let p = ruled("up_no_heuristic_off", "heuristic = true", &entries);
     let (code, stdout, stderr) = upgrade(&p, &["--no-heuristic"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(

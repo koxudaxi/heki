@@ -648,7 +648,10 @@ mod tests {
             }
             for named in [code, rule.slug] {
                 let s = sel(&plain, &[], &[named], &[]);
-                assert!(s.is_enabled(code) && !s.withholds_heuristic(code), "{named}");
+                assert!(
+                    s.is_enabled(code) && !s.withholds_heuristic(code),
+                    "{named}"
+                );
             }
         }
         assert!(sel(&plain, &["MUT"], &[], &[]).is_enabled("MUT201"));
@@ -841,7 +844,10 @@ mod tests {
             (&["IMP101", "import-cycle"], &[]),
             (&[], &["IMP"]),
         ] {
-            assert!(sel(&plain, select, &[], ignore).warnings().is_empty(), "{select:?}");
+            assert!(
+                sel(&plain, select, &[], ignore).warnings().is_empty(),
+                "{select:?}"
+            );
         }
     }
 }

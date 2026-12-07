@@ -2045,7 +2045,9 @@ fn rule_is_colored_with_the_styles_of_the_reports() {
         "{all}"
     );
     assert!(
-        all.contains(&format!("\n\n{DIM}on: runs by default.")),
+        all.contains(&format!(
+            "\n\n{DIM}default: runs by default and for a prefix or `ALL`."
+        )),
         "{all}"
     );
     let (_, page, _) = heki(&["rule", "EFF101", "--color", "always"]);
@@ -2145,11 +2147,11 @@ fn rule_and_explain_commands() {
     assert_eq!(lines[66], "", "{all}");
     assert_eq!(
         lines[67],
-        "on: runs by default. off: a heuristic rule, runs with `--heuristic`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it. preview: runs with `--preview`."
+        "default: runs by default and for a prefix or `ALL`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it."
     );
     assert_eq!(
         words(lines[1]),
-        "MUT101 cached-property-stale-mutation exact error opt-in no"
+        "MUT101 cached-property-stale-mutation exact error opt-in, experimental"
     );
     // Every column starts where its title starts.
     let summary_at = lines[0].find("Summary").unwrap();
@@ -2161,10 +2163,10 @@ fn rule_and_explain_commands() {
     }
     // Each rule's certainty, default severity, when it runs with no configuration, and fix.
     for (code, state) in [
-        ("OPT101", "exact warning on yes"),
+        ("OPT101", "exact warning default yes"),
         ("EFF105", "exact warning opt-in no"),
-        ("MUT114", "exact error on no"),
-        ("MUT110", "exact warning on no"),
+        ("MUT114", "exact error default no"),
+        ("MUT110", "exact warning default no"),
         ("MUT201", "heuristic error contract no"),
         ("MUT202", "heuristic error contract no"),
         ("EFF124", "heuristic error opt-in no"),

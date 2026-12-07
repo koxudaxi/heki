@@ -1,6 +1,6 @@
-//! `lint.preview` and `--preview` / `--no-preview`, and the stage `heki rule` gives each rule (end
-//! to end, through the real binary). Which rules a preview rule's selection takes is tested on a
-//! rule table with preview rules in `heki_rules::selection`.
+//! What replaced the preview stage (end to end, through the real binary): `lint.preview`,
+//! `--preview` and `--no-preview` are removed, the rule JSON has no `stage`, and `heki check`
+//! warns about `ALL` and a prefix that selects no default rule in `select` / `extend-select`.
 
 mod common;
 
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 const PYPROJECT: &str = "[project]\nname = \"app\"\nversion = \"0\"\n";
 
-/// A blocking call in a coroutine: `EFF101`, an error of a rule on by default.
+/// A blocking call in a coroutine: `EFF101`, an error of a default rule.
 const CODE: &str = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";
 
 fn project(name: &str, lint: &str) -> Project {
@@ -20,87 +20,92 @@ fn project(name: &str, lint: &str) -> Project {
 }
 
 #[test]
-fn preview_is_set_by_the_configuration_or_the_command_line_and_the_last_option_wins() {
-    let p = project("preview_modes", "");
+fn the_preview_options_and_key_are_removed() {
+    let p = project("preview_removed", "");
+    for args in [
+        &["check", "--preview"][..],
+        &["check", "--no-preview"],
+        &["server", "--preview"],
+    ] {
+        let (code, _, stderr) = p.heki(args);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+        assert!(stderr.contains("unexpected argument"), "{args:?}: {stderr}");
+    }
+    let configured = project("preview_key", "\n[tool.heki.lint]\npreview = true\n");
+    let (code, out, err) = configured.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(err.contains("`preview` is removed"), "{err}");
+    // The prompt's selection has no `preview` field any more.
+    let (code, out, err) = p.heki(&[
+        "check",
+        "--no-cache",
+        "--generate-prompt",
+        "--output-format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let prompt: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(prompt["version"], 2);
+    let selection = &prompt["configuration"]["selection"];
+    assert!(selection.get("preview").is_none(), "{selection}");
+    assert!(prompt.get("heuristic_rules_off").is_none(), "{prompt}");
+}
+
+#[test]
+fn no_rule_has_a_stage() {
+    let p = Project::new("preview_stages");
+    let (code, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
+    assert_eq!(code, 0);
+    let rules: Vec<Value> = serde_json::from_str(&out).unwrap();
+    for rule in &rules {
+        assert!(rule.get("stage").is_none(), "{}", rule["code"]);
+        let activation = rule["activation"].as_str().unwrap();
+        assert!(
+            ["default", "opt-in", "contract"].contains(&activation),
+            "{}",
+            rule["code"]
+        );
+        // A default rule is exact.
+        assert!(
+            activation != "default" || rule["certainty"] == "exact",
+            "{}",
+            rule["code"]
+        );
+    }
+}
+
+#[test]
+fn all_and_a_prefix_that_selects_no_default_rule_warn() {
+    let p = project("select_hint", "");
     let check = |args: &[&str]| {
         let mut all = vec!["check", "--no-cache"];
         all.extend_from_slice(args);
         p.heki(&all)
     };
     let plain = check(&[]);
-    assert_eq!(plain.0, 1, "{plain:?}");
-    assert!(plain.1.contains("EFF101"), "{plain:?}");
-    // No rule is in preview, so preview changes no report; every spelling is accepted.
-    for args in [
-        &["--preview"][..],
-        &["--no-preview"],
-        &["--preview", "--no-preview"],
-        &["--no-preview", "--preview"],
-    ] {
-        assert_eq!(check(args), plain, "{args:?}");
-    }
-    let prompt = |args: &[&str]| -> Value {
-        let mut all = vec!["--generate-prompt", "--output-format", "json"];
-        all.extend_from_slice(args);
-        let (code, out, err) = check(&all);
-        assert_eq!(code, 0, "{err}");
-        let prompt: Value = serde_json::from_str(&out).unwrap();
-        prompt["configuration"]["selection"]["preview"].clone()
-    };
-    assert_eq!(prompt(&[]), false);
-    assert_eq!(prompt(&["--no-preview", "--preview"]), true);
-    assert_eq!(prompt(&["--preview", "--no-preview"]), false);
-
-    let configured = project("preview_configured", "\n[tool.heki.lint]\npreview = true\n");
-    let configured_check = |args: &[&str]| {
-        let mut all = vec!["check", "--no-cache"];
-        all.extend_from_slice(args);
-        configured.heki(&all)
-    };
-    assert_eq!(configured_check(&[]), plain);
-    let (_, out, _) = configured_check(&["--generate-prompt", "--output-format", "json"]);
-    let prompt: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(prompt["configuration"]["selection"]["preview"], true);
-    // The command line wins over the configuration.
-    let (_, out, _) = configured_check(&[
-        "--no-preview",
-        "--generate-prompt",
-        "--output-format",
-        "json",
-    ]);
-    let prompt: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(prompt["configuration"]["selection"]["preview"], false);
-}
-
-#[test]
-fn lint_preview_takes_a_boolean() {
-    let p = project(
-        "preview_not_boolean",
-        "\n[tool.heki.lint]\npreview = \"yes\"\n",
+    // `ALL` selects what no `select` selects, and says so.
+    let (code, out, err) = check(&["--select", "ALL"]);
+    assert_eq!((code, &out), (plain.0, &plain.1), "{err}");
+    assert!(
+        err.contains(
+            "warning: Selection `ALL` selects the default rules, as no `select` does. Name an \
+             opt-in rule by its code or name to run it (`heki rule --all` lists them)"
+        ),
+        "{err}"
     );
-    let (code, out, err) = p.heki(&["check", "--no-cache"]);
-    assert_eq!(code, 2, "{out}{err}");
-    assert!(err.contains("preview"), "{err}");
-}
-
-#[test]
-fn every_rule_has_a_stage() {
-    let p = Project::new("preview_stages");
-    let (code, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
-    assert_eq!(code, 0);
-    let rules: Vec<Value> = serde_json::from_str(&out).unwrap();
-    // A rule the experimental registry lists is `experimental`, every other one `stable`: no
-    // rule is in preview yet.
-    for rule in &rules {
-        let stage = if rule["experimental"].is_null() {
-            "stable"
-        } else {
-            "experimental"
-        };
-        assert_eq!(rule["stage"], stage, "{}", rule["code"]);
+    // `IMP` matches opt-in and contract rules only.
+    let (code, out, err) = check(&["--select", "IMP"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        err.contains(
+            "warning: Selection `IMP` selects no default rule: `IMP` and other prefixes select \
+             only the default rules and the contract rules."
+        ),
+        "{err}"
+    );
+    // A prefix that selects a default rule, and a code, do not warn.
+    for args in [&["--select", "EFF"][..], &["--extend-select", "IMP101"]] {
+        let (_, _, err) = check(args);
+        assert!(!err.contains("warning: Selection"), "{args:?}: {err}");
     }
-    assert!(rules.iter().any(|r| r["stage"] == "experimental"));
-    let (_, out, _) = p.heki(&["rule", "EFF101", "--output-format", "json"]);
-    let rule: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(rule["stage"], "stable");
 }

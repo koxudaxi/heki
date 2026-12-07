@@ -163,8 +163,7 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          annotation, or say `Any` or `object`. Naming the class lets heki check what the calls \
          do (Code heki cannot see into)\n\
          \n\
-         Reports now  2 shown (2 exact, 0 heuristic), 2 heuristic withheld, 4 heuristic rule(s) \
-         off\n\
+         Reports now  2 shown (2 exact, 0 heuristic), 2 heuristic withheld\n\
          \n\
          Read-only parameters\n\
          \x20 No read-only parameter to suggest a type for here.\n\

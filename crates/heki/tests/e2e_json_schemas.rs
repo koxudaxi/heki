@@ -432,7 +432,7 @@ fn the_configuration_schema_names_the_default_of_every_key() {
     let lint = &schema["properties"]["lint"]["properties"];
     assert_eq!(lint["fail-on"]["default"], json!("error"));
     assert_eq!(lint["relax-async-in-tests"]["default"], json!(true));
-    assert_eq!(lint["preview"]["default"], json!(false));
+    assert!(lint.get("preview").is_none());
     assert_eq!(
         schema["properties"]["cache-dir"]["default"],
         json!(".heki_cache")

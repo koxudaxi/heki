@@ -1,4 +1,4 @@
-//! The v1.x default rules end to end: `MUT107` (an attribute `__hash__` reads, mutated after
+//! The v1.x rules end to end: `MUT107` (an attribute `__hash__` reads, mutated after
 //! initialization), `OPT112` (`list.index` / `remove` / `count` inside a loop), and `OPT113`
 //! (nested-loop equi-joins) — true positives, every false-positive filter, inline
 //! suppressions, the ratchet baseline, and `heki rule`.
@@ -656,7 +656,7 @@ def modes(xs):
 fn opt112_reports_linear_scans_of_long_lived_lists_in_data_sized_loops() {
     let p = Project::new("v1x_opt112");
     p.write("consts.py", CONSTS).write("lookups.py", LOOKUPS);
-    let diags: Vec<Value> = diagnostics(&p, &[])
+    let diags: Vec<Value> = diagnostics(&p, &["--extend-select", "OPT112"])
         .into_iter()
         .filter(|d| d["rule_code"] == "OPT112")
         .collect();
@@ -1242,7 +1242,13 @@ fn v1x_rules_take_part_in_the_ratchet_baseline() {
         "a.py",
         "def f(items: list[int], xs):\n    for x in xs:\n        items.remove(x)\n",
     );
-    let (code, _, stderr) = p.check(&["--baseline", "heki-baseline.toml", "--update-baseline"]);
+    let (code, _, stderr) = p.check(&[
+        "--extend-select",
+        "OPT112",
+        "--baseline",
+        "heki-baseline.toml",
+        "--update-baseline",
+    ]);
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("heki-baseline.toml");
     assert!(
@@ -1254,13 +1260,24 @@ fn v1x_rules_take_part_in_the_ratchet_baseline() {
         "a.py",
         "\n\ndef f(items: list[int], xs):\n    for x in xs:\n        items.remove(x)\n",
     );
-    assert_eq!(p.check(&["--baseline", "heki-baseline.toml"]).0, 0);
+    assert_eq!(
+        p.check(&[
+            "--extend-select",
+            "OPT112",
+            "--baseline",
+            "heki-baseline.toml"
+        ])
+        .0,
+        0
+    );
     // A new one is, and only it is reported.
     p.write(
         "b.py",
         "class C:\n    def __init__(self):\n        self.k = 1\n\n    def __hash__(self):\n        return hash(self.k)\n\n    def bump(self):\n        self.k += 1\n",
     );
     let (code, stdout, _) = p.check(&[
+        "--extend-select",
+        "OPT112",
         "--baseline",
         "heki-baseline.toml",
         "--extend-select",
