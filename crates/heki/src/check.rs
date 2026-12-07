@@ -45,6 +45,7 @@ pub(crate) fn selectors(args: &AnalysisArgs) -> Selectors {
         ignore: args.ignore.clone(),
         heuristic: args.modes.heuristic(),
         preview: args.modes.preview(),
+        measured: args.modes.measured(),
         size_dependent_rewrites: false,
     }
 }

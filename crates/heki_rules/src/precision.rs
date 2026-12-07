@@ -424,6 +424,32 @@ pub fn measurements() -> impl Iterator<Item = Measurement> {
     )
 }
 
+/// The least sample of a measurement that can show a rule's heuristic reports by default.
+pub const SHOWN_BY_DEFAULT_MIN_SAMPLE: u32 = 25;
+
+/// The least share right about the code, in percent, of a measurement that shows a rule's
+/// heuristic reports by default.
+pub const SHOWN_BY_DEFAULT_MIN_RIGHT_PERCENT: u32 = 95;
+
+impl Measurement {
+    /// Whether the measurement shows the rule's heuristic reports by default
+    /// (docs/precision.md, "Measured heuristic rules"): a sample of at least
+    /// [`SHOWN_BY_DEFAULT_MIN_SAMPLE`] reports, of which at least
+    /// [`SHOWN_BY_DEFAULT_MIN_RIGHT_PERCENT`] are right about the code, compared on the exact
+    /// share, not on the rounded percent.
+    pub fn shows_by_default(&self) -> bool {
+        let (right, all) = self.weighted_share(|s| s.right);
+        self.sample() >= SHOWN_BY_DEFAULT_MIN_SAMPLE
+            && 100 * right >= u128::from(SHOWN_BY_DEFAULT_MIN_RIGHT_PERCENT) * all
+    }
+}
+
+/// Whether the latest measurement of the rule `code` shows its heuristic reports by default
+/// ([`Measurement::shows_by_default`]); `false` for a rule that was not measured.
+pub fn shown_by_default(code: &str) -> bool {
+    measurement(code).is_some_and(|m| m.shows_by_default())
+}
+
 /// The certification of the rule `code`, if it is certified.
 pub fn certification(code: &str) -> Option<Certification> {
     certifications().find(|c| c.rule == code)
@@ -495,6 +521,39 @@ mod tests {
         assert!(!sampled([0, 3, 17, 8]).real_harm_below(10));
         assert!(!sampled([0, 2, 18, 0]).real_harm_below(10));
         assert!(sampled([1, 1, 37, 11]).real_harm_below(10));
+    }
+
+    #[test]
+    fn a_measurement_shows_by_default_at_95_percent_right_in_25_reports() {
+        for (classes, shows) in [
+            ([0, 0, 25, 0], true),
+            ([0, 0, 24, 0], false),
+            ([1, 2, 92, 5], true),
+            // 94 of 99 rounds to 95%, but is below it.
+            ([0, 0, 94, 5], false),
+            ([10, 8, 31, 1], true),
+            ([1, 19, 26, 4], false),
+        ] {
+            assert_eq!(sampled(classes).shows_by_default(), shows, "{classes:?}");
+        }
+        // With added reports the weighted share decides, not the share of the sample.
+        let with_added = |kept: [u32; 4], [right, wrong]: [u32; 2], [surviving, new]: [u32; 2]| {
+            Measurement {
+                added: Some(Added {
+                    confirmed: 0,
+                    plausible: 0,
+                    benign: right,
+                    false_claims: wrong,
+                    surviving,
+                    new,
+                }),
+                ..sampled([kept[0], kept[1], kept[2] + right, kept[3] + wrong])
+            }
+        };
+        assert!(with_added([0, 0, 45, 5], [10, 0], [100, 900]).shows_by_default());
+        assert!(!with_added([0, 0, 50, 0], [5, 5], [100, 900]).shows_by_default());
+        assert!(shown_by_default("MUT107") && !shown_by_default("MUT110"));
+        assert!(!shown_by_default("NOPE"));
     }
 
     /// 50 sampled reports of 900 still given, 42 of them right and 20 of real harm, and 10

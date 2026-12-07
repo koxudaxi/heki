@@ -243,6 +243,7 @@ mod tests {
         ("include-overrides", flags::INCLUDE_OVERRIDES, 10),
         ("relax-async-in-tests", flags::RELAX_ASYNC_IN_TESTS, 1),
         ("relax-slowdown-in-tests", flags::RELAX_SLOWDOWN_IN_TESTS, 1),
+        ("measured-heuristic", flags::MEASURED_HEURISTIC, 1),
     ];
 
     #[test]

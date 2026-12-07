@@ -147,6 +147,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.relax-async-in-tests", "false"),
     ("lint.relax-slowdown-in-tests", "false"),
     ("lint.heuristic", "true"),
+    ("lint.measured-heuristic", "false"),
     ("lint.preview", "true"),
     ("lint.fail-on", r#""warning""#),
     ("lint.fail", r#"["IMP101"]"#),

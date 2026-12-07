@@ -34,7 +34,7 @@ use clap::parser::ValueSource;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use heki_ast::LineIndex;
 use heki_diagnostics::Cell;
-use heki_env::{Docs, Problem};
+use heki_env::{Docs, Problem, flags};
 use heki_rules::experimental::{
     EXPERIMENTAL_FEATURES, EXPERIMENTAL_POLICY, ExperimentalFeature, experimental_rule,
 };
@@ -713,8 +713,9 @@ struct ServerArgs {
     modes: RuleModeArgs,
 }
 
-/// `--heuristic` / `--no-heuristic` over `lint.heuristic`, and `--preview` / `--no-preview` over
-/// `lint.preview`; of each pair, the last one given wins.
+/// `--heuristic` / `--no-heuristic` over `lint.heuristic`, `--preview` / `--no-preview` over
+/// `lint.preview`, and `--measured-heuristic` / `--no-measured-heuristic` over
+/// `lint.measured-heuristic`; of each pair, the last one given wins.
 #[derive(Debug, Args)]
 struct RuleModeArgs {
     /// Also run the heuristic rules, whose reports can be wrong about the code, by default and
@@ -731,6 +732,14 @@ struct RuleModeArgs {
     /// Run no preview rule, even when its code or name is selected (`lint.preview = false`).
     #[arg(long, overrides_with = "preview")]
     no_preview: bool,
+    /// Run the rules whose heuristic reports are measured at least 95% right about the code by
+    /// default, as the exact rules run (`lint.measured-heuristic = true`, the default).
+    #[arg(long, overrides_with = "no_measured_heuristic")]
+    measured_heuristic: bool,
+    /// Run a measured rule only when its code or name is selected
+    /// (`lint.measured-heuristic = false`).
+    #[arg(long, overrides_with = "measured_heuristic")]
+    no_measured_heuristic: bool,
 }
 
 impl RuleModeArgs {
@@ -744,9 +753,18 @@ impl RuleModeArgs {
         on_off(self.preview, self.no_preview)
     }
 
+    /// `lint.measured-heuristic` from the command line; `None`: the configuration decides.
+    fn measured(&self) -> Option<bool> {
+        on_off(self.measured_heuristic, self.no_measured_heuristic)
+    }
+
     /// The options that give the same values again (`--heuristic`, `--no-preview`).
     fn words(&self) -> impl Iterator<Item = String> {
-        [("heuristic", self.heuristic()), ("preview", self.preview())]
+        [
+            ("heuristic", self.heuristic()),
+            ("preview", self.preview()),
+            ("measured-heuristic", self.measured()),
+        ]
             .into_iter()
             .filter_map(|(name, on)| {
                 on.map(|on| format!("--{}{name}", if on { "" } else { "no-" }))
@@ -811,7 +829,7 @@ impl RuleRecord {
     fn new(rule: &'static RuleMeta) -> Self {
         Self {
             rule,
-            default_enabled: rule.runs_unnamed(false, false),
+            default_enabled: rule.runs_unnamed(false, false, flags::MEASURED_HEURISTIC),
             stage: rule.stage(),
             heuristic_note: rule.heuristic_note(),
             experimental: experimental_rule(rule.code),
@@ -825,13 +843,14 @@ impl RuleRecord {
 }
 
 /// The line under the `heki rule --all` table: what each word of its `Activation` column means.
-const ACTIVATION_LEGEND: &str = "on: runs by default. off: a heuristic rule, runs with `--heuristic`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it. preview: runs with `--preview`.";
+const ACTIVATION_LEGEND: &str = "on: runs by default. off: a heuristic rule, runs with `--heuristic`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. measured: runs by default, as its reports are measured at least 95% right; `--no-measured-heuristic` makes it opt-in. contract: runs when a declared contract selects it. preview: runs with `--preview`.";
 
 /// When a rule runs with no configuration, as `heki rule --all` lists it: `off` for a heuristic
 /// rule that would be on once exact.
 fn activation_word(rule: &RuleMeta) -> &'static str {
     match rule.activation {
-        Activation::Default if rule.runs_unnamed(false, false) => "on",
+        Activation::Default if rule.runs_unnamed(false, false, false) => "on",
+        Activation::Default | Activation::OptIn if rule.measured_default() => "measured",
         Activation::Default => "off",
         other => other.word(),
     }
@@ -1049,6 +1068,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let selectors = heki_lsp::Selectors {
                 heuristic: args.modes.heuristic(),
                 preview: args.modes.preview(),
+                measured: args.modes.measured(),
                 ..heki_lsp::Selectors::default()
             };
             Ok(if heki_lsp::run_stdio(selectors)? {
