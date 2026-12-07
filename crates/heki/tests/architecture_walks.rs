@@ -16,7 +16,11 @@
 //!   sweep takes grow with the chain;
 //! - W4: a linear lookup that `heki_ir::walk::FnShape` answers from a table (`def_inst`,
 //!   `const_int`, `const_str`, `const_bool`, `block_loop_depth`, `innermost_loop`,
-//!   `is_in_loop`, `predecessors`, `rpo_blocks`, `.body.contains(..)`).
+//!   `is_in_loop`, `predecessors`, `rpo_blocks`, `.body.contains(..)`);
+//! - W5: a chain followed by hand: a loop whose body matches on a value read through a local
+//!   (`match def(v)`, `if let .. = defs.get(&at)`, `while let Some(x) = next(v)`) and sets the
+//!   local to a name the pattern binds (`v = obj`, `at = *obj`): a step to another value per
+//!   pass, whose answers nothing keeps per value and whose bound is the loop's own.
 //!
 //! Calls are resolved by name within a crate: through `self.` and `Self::` to the methods of
 //! the impl, through a type's path to its methods, and other method calls to every method of
@@ -209,6 +213,7 @@ struct Scan {
     linear: BTreeSet<String>,
     worklist: bool,
     dense: bool,
+    chase: bool,
     nested: Vec<syn::ItemFn>,
 }
 
@@ -517,6 +522,101 @@ fn dense_body(body: &syn::Block, stop: Stop<'_>) -> bool {
     dense.found || flag || (dense.size_test && !matches!(stop, Stop::Count))
 }
 
+/// The names `expr` reads as plain paths (`v` of `defs.get(&v)`).
+fn path_names(expr: &Expr) -> BTreeSet<String> {
+    struct Names(BTreeSet<String>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
+            if let Some(id) = p.path.get_ident() {
+                self.0.insert(id.to_string());
+            }
+        }
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+    }
+    let mut names = Names(BTreeSet::new());
+    names.visit_expr(expr);
+    names.0
+}
+
+/// The names a pattern binds (`obj` of `InstKind::AttrLoad { obj, .. }`).
+fn bindings(pat: &Pat) -> BTreeSet<String> {
+    struct Bound(BTreeSet<String>);
+    impl<'ast> Visit<'ast> for Bound {
+        fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) {
+            self.0.insert(p.ident.to_string());
+            visit::visit_pat_ident(self, p);
+        }
+    }
+    let mut bound = Bound(BTreeSet::new());
+    bound.visit_pat(pat);
+    bound.0
+}
+
+/// Whether `body` (outside closures) sets a name of `read` to a name of `bound`, also through
+/// a dereference (`at = *obj`).
+fn steps_to_bound(body: &Expr, read: &BTreeSet<String>, bound: &BTreeSet<String>) -> bool {
+    struct Steps<'s>(&'s BTreeSet<String>, &'s BTreeSet<String>, bool);
+    impl<'ast> Visit<'ast> for Steps<'_> {
+        fn visit_expr_assign(&mut self, a: &'ast syn::ExprAssign) {
+            let mut value = &*a.right;
+            while let Expr::Unary(syn::ExprUnary {
+                op: syn::UnOp::Deref(_),
+                expr,
+                ..
+            })
+            | Expr::Paren(syn::ExprParen { expr, .. }) = value
+            {
+                value = expr;
+            }
+            let ident = |e: &Expr| match e {
+                Expr::Path(p) => p.path.get_ident().map(ToString::to_string),
+                _ => None,
+            };
+            self.2 |= ident(&a.left).is_some_and(|n| self.0.contains(&n))
+                && ident(value).is_some_and(|n| self.1.contains(&n));
+            visit::visit_expr_assign(self, a);
+        }
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+    }
+    let mut steps = Steps(read, bound, false);
+    steps.visit_expr(body);
+    steps.2
+}
+
+/// `block` as an expression.
+fn block_expr(block: &syn::Block) -> Expr {
+    Expr::Block(syn::ExprBlock {
+        attrs: Vec::new(),
+        label: None,
+        block: block.clone(),
+    })
+}
+
+/// Whether a loop body follows a chain by hand (W5): a `match` or an `if let` on a value read
+/// through a local, with an arm that sets the local to a name its pattern binds.
+fn chases(body: &syn::Block) -> bool {
+    struct Chase(bool);
+    impl<'ast> Visit<'ast> for Chase {
+        fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
+            let read = path_names(&m.expr);
+            self.0 |= (m.arms.iter()).any(|a| steps_to_bound(&a.body, &read, &bindings(&a.pat)));
+            visit::visit_expr_match(self, m);
+        }
+        fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
+            if let Expr::Let(l) = &*i.cond {
+                let then = block_expr(&i.then_branch);
+                self.0 |= steps_to_bound(&then, &path_names(&l.expr), &bindings(&l.pat));
+            }
+            visit::visit_expr_if(self, i);
+        }
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+        fn visit_item_fn(&mut self, _: &'ast syn::ItemFn) {}
+    }
+    let mut chase = Chase(false);
+    chase.visit_block(body);
+    chase.0
+}
+
 impl<'ast> Visit<'ast> for Scan {
     fn visit_ident(&mut self, i: &'ast proc_macro2::Ident) {
         self.idents.insert(i.to_string());
@@ -566,19 +666,24 @@ impl<'ast> Visit<'ast> for Scan {
                 let pops =
                     matches!(&*l.expr, Expr::MethodCall(m) if POPS.iter().any(|p| m.method == p));
                 self.worklist |= some && pops;
+                let body = block_expr(&w.body);
+                self.chase |= steps_to_bound(&body, &path_names(&l.expr), &bindings(&l.pat));
             }
             cond => self.dense |= dense_body(&w.body, Stop::While(cond)),
         }
+        self.chase |= chases(&w.body);
         visit::visit_expr_while(self, w);
     }
 
     fn visit_expr_loop(&mut self, l: &'ast syn::ExprLoop) {
         self.dense |= dense_body(&l.body, Stop::Body);
+        self.chase |= chases(&l.body);
         visit::visit_expr_loop(self, l);
     }
 
     fn visit_expr_for_loop(&mut self, f: &'ast syn::ExprForLoop) {
         self.dense |= repeats_unboundedly(f) && dense_body(&f.body, Stop::Count);
+        self.chase |= chases(&f.body);
         visit::visit_expr_for_loop(self, f);
     }
 
@@ -888,6 +993,9 @@ fn findings() -> BTreeMap<String, BTreeMap<&'static str, String>> {
             if f.scan.dense {
                 codes.insert("W3", "passes until nothing changes".to_owned());
             }
+            if f.scan.chase && touches {
+                codes.insert("W5", "a chain followed by hand".to_owned());
+            }
             if !f.scan.linear.is_empty() {
                 let names: Vec<&str> = f.scan.linear.iter().map(String::as_str).collect();
                 codes.insert("W4", names.join(", "));
@@ -967,6 +1075,39 @@ fn hand_written_walks_are_only_those_allowed() {
         ));
     }
     assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}
+
+/// W5 by what the loop sets: a local the match or `if let` reads, to a name its pattern binds,
+/// not another value, and not in a closure.
+#[test]
+fn chains_are_told_by_the_step() {
+    let chase = |code: &str| {
+        let f: syn::ItemFn = syn::parse_str(code).unwrap();
+        let mut scan = Scan::default();
+        scan.visit_block(&f.block);
+        scan.chase
+    };
+    assert!(chase(
+        "fn f() { for _ in 0..MAX { match part(v) { Attr(obj, a) => v = obj, _ => break } } }"
+    ));
+    assert!(chase(
+        "fn f() { loop { if let Some(Copy { src }) = defs.get(&at) { at = *src; } else { break } } }"
+    ));
+    assert!(chase(
+        "fn f() { while let Some(Copy { src, .. }) = defs.get(&v) { v = *src; } }"
+    ));
+    assert!(!chase(
+        "fn f() { loop { match part(v) { Attr(obj, a) => v = next(obj), _ => break } } }"
+    ));
+    assert!(!chase(
+        "fn f() { loop { match part(v) { Attr(obj, a) => w = obj, _ => break } } }"
+    ));
+    assert!(!chase(
+        "fn f() { loop { match part(v) { Attr(obj, a) => { let s = || v = obj; s() } _ => break } } }"
+    ));
+    assert!(!chase(
+        "fn f() { if let Some(Copy { src }) = defs.get(&at) { at = *src; } }"
+    ));
 }
 
 /// W3 by how a loop stops: a pass count only a test that leaves the loop caps, a flag or a

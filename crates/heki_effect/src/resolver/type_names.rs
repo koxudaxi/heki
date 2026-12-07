@@ -291,23 +291,29 @@ fn type_expression(shape: &FnShape<'_>, decls: &ModuleDecls, var: VarId) -> Opti
 /// object and attributes of it, at most [`MAX_TYPE_EXPRESSION_PARTS`] parts. `None` for any
 /// other value (`Box[int]` of `Box[int][Model, ...]`), which names no `Annotated`.
 fn dotted_text(shape: &FnShape<'_>, var: VarId) -> Option<String> {
+    let budget = Budget::unmetered("heki_effect::resolver::type_names::dotted_text");
     let mut attrs = Vec::new();
-    let mut v = var;
-    for _ in 0..MAX_TYPE_EXPRESSION_PARTS {
-        match TypePart::of(shape, v, &|_| false)? {
-            TypePart::Name(name) => {
-                attrs.push(name);
-                attrs.reverse();
-                return Some(attrs.join("."));
+    // Each value is a name, which ends the walk, or an attribute of the one value it goes on to.
+    let name = reach(
+        &budget,
+        [var],
+        |v, next| {
+            if let Some(TypePart::Attr(obj, _)) = TypePart::of(shape, v, &|_| false) {
+                next.push(obj);
             }
-            TypePart::Attr(obj, attr) => {
+        },
+        |v| match TypePart::of(shape, v, &|_| false) {
+            Some(TypePart::Name(name)) => Visit::Stop(Some(name)),
+            Some(TypePart::Attr(_, attr)) if attrs.len() + 1 < MAX_TYPE_EXPRESSION_PARTS => {
                 attrs.push(attr);
-                v = obj;
+                Visit::Expand
             }
-            _ => break,
-        }
-    }
-    None
+            _ => Visit::Stop(None),
+        },
+    );
+    attrs.push(name.open_means(None).flatten()?);
+    attrs.reverse();
+    Some(attrs.join("."))
 }
 
 /// One part of a type expression ([`type_expression_text`]).

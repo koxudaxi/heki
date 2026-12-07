@@ -1,6 +1,7 @@
 # Walks written by hand that `architecture_walks.rs` still allows, until they move onto
 # `heki_ir::walk` (docs/development.md, "Analysis cost"). One function per line: its path, the
-# codes it is allowed (W1 recursion, W2 worklist, W3 dense fixpoint, W4 linear lookup), and why.
+# codes it is allowed (W1 recursion, W2 worklist, W3 dense fixpoint, W4 linear lookup, W5
+# chain followed by hand), and why.
 # The list only shrinks: the test fails on an entry that no longer finds anything.
 
 heki_effect::ProjectIndex::callers_closure  W2  worklist: reach, Closure, or fixpoint
@@ -119,7 +120,7 @@ heki_ir::builder::accumulating_updates  W2  worklist: reach, Closure, or fixpoin
 heki_ir::builder::collect_expr_bindings  W1  AST lowering, bounded by the IR unit budget
 heki_ir::builder::reaches_var  W2  worklist: reach, Closure, or fixpoint
 heki_ir::dominators::DominatorTree::over  W2  numbers the tree FnShape keeps, each block once
-heki_ir::facts::FnIndex::caps_on_the_way  W1  recursion (through FnIndex::implied_caps): Memo or Closure
+heki_ir::facts::FnIndex::caps_on_the_way  W1,W5  recursion (through FnIndex::implied_caps): Memo or Closure; chain: reach
 heki_ir::facts::FnIndex::const_int_depth  W1  recursion (calls itself): Memo or Closure
 heki_ir::facts::FnIndex::constructed  W1  recursion (through FnIndex::container_bound_nested, FnIndex::decide_bound, FnIndex::display_at and 13 more): Memo or Closure
 heki_ir::facts::FnIndex::container_bound_nested  W1  recursion (through FnIndex::decide_bound, FnIndex::display_at, FnIndex::decide_display and 13 more): Memo or Closure
@@ -179,3 +180,31 @@ heki_soundness::obligations::Checker::name  W1  recursion (calls itself): Memo o
 heki_soundness::obligations::Checker::names_read_from  W2  worklist: reach, Closure, or fixpoint
 heki_soundness::obligations::Checker::reachable_from  W2  worklist: reach, Closure, or fixpoint
 heki_soundness::opt_rules::Rules::alias_closure  W3  passes until nothing changes: fixpoint
+heki_effect::capacity::note_maxsize_name  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::handlers::clause_chain  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::locks::through_copies  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::order_flow::LocalFlow::key_shown  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::resolver::fields::dotted_text  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::resolver::fields::module_function  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::resolver::handed_back  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::resolver::returns::TypeCtx::partial_object  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::resolver::returns::bound_method  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::resolver::stores::literal_param_names  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::resolver::sym_paths::SymPaths::chain  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::summary::Extractor::copied  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::summary::Extractor::declared_type  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::summary::Extractor::may_be_new  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::summary::Extractor::may_hold_or_read_new  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_effect::summary::Extractor::untyped_container  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_ir::builder::resolve_replacement  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_ir::facts::holds_imported  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_rules::eff_rules::fanout_exclusive::Frame::root  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_rules::eff_rules::path_boundaries::sanitizes  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_rules::mut_rules::below_copies::Mut202Fn::value_text  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_rules::mut_rules::conditional_ownership::enclosing_first  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_rules::mut_rules::conditional_ownership::identity_condition  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_rules::mut_rules::delegated_reports  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_rules::mut_rules::guarded_by::HeldLocks::held_along  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_rules::opt_rules::Defs::keyed_mapping  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_soundness::opt_rules::Rules::str_valued  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
+heki_soundness::opt_rules::copy_root  W5  chain: reach (FnShape::copy_root for copies); found when W5 came in
