@@ -489,11 +489,6 @@ impl MayRaise {
         for (span, _) in &mut self.catches {
             *span = Span { start: 0, end: 0 };
         }
-        if let Some(order) = &mut self.order {
-            for (span, _) in &mut order.calls {
-                *span = Span { start: 0, end: 0 };
-            }
-        }
         for ways in self.classes.values_mut() {
             for way in &mut ways.ways {
                 Arc::make_mut(&mut way.origin).span = Span { start: 0, end: 0 };
