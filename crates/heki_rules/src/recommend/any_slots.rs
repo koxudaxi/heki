@@ -242,14 +242,16 @@ fn declared_annotation(
         let annotation = body.iter().find_map(|s| match s {
             Stmt::AnnAssign(a) if is_name(&a.target, &slot.attr) => Some(&*a.annotation),
             Stmt::FunctionDef(f) => f.body.iter().find_map(|s| match s {
-                Stmt::AnnAssign(a) if is_self_attr(&a.target, &slot.attr) => {
-                    Some(&*a.annotation)
-                }
+                Stmt::AnnAssign(a) if is_self_attr(&a.target, &slot.attr) => Some(&*a.annotation),
                 _ => None,
             }),
             _ => None,
         })?;
-        Some((class.clone(), file, any_item(&files[file].source, annotation, &slot.part)))
+        Some((
+            class.clone(),
+            file,
+            any_item(&files[file].source, annotation, &slot.part),
+        ))
     };
     let (class, file, found) = decls.mro_of(&slot.holder).iter().find_map(annotated)?;
     let (span, text, item) = found?;
@@ -283,7 +285,9 @@ fn any_item(
         return None;
     }
     let span = range(annotation.range());
-    let text = source.get(span.start as usize..span.end as usize)?.to_owned();
+    let text = source
+        .get(span.start as usize..span.end as usize)?
+        .to_owned();
     let item = range(item.range());
     let at = |o: u32| (o - span.start) as usize;
     Some((span, text, (at(item.start), at(item.end))))
@@ -333,7 +337,14 @@ fn local_name(file: &ParsedFile, class: &str) -> Option<String> {
         let from = i.module.as_ref()?.as_str();
         (from == module).then_some(())?;
         let alias = i.names.iter().find(|a| a.name.as_str() == name)?;
-        Some(alias.asname.as_ref().unwrap_or(&alias.name).as_str().to_owned())
+        Some(
+            alias
+                .asname
+                .as_ref()
+                .unwrap_or(&alias.name)
+                .as_str()
+                .to_owned(),
+        )
     };
     imports.into_iter().find_map(bound)
 }
@@ -352,7 +363,10 @@ pub(super) fn trial(
     }
     let mut by_file: BTreeMap<usize, Vec<(Span, String)>> = BTreeMap::new();
     for c in &candidates {
-        by_file.entry(c.file).or_default().push((c.span, c.text.clone()));
+        by_file
+            .entry(c.file)
+            .or_default()
+            .push((c.span, c.text.clone()));
     }
     // The edit puts names joined by `|` in place of a name, so the file parses as it did; one
     // that did not would stay as it is, and its offers would change nothing (withheld).
@@ -409,10 +423,12 @@ pub(super) fn line(slot: &AnySlot, lines: &mut Vec<String>) {
         sites.sort_unstable();
         sites.dedup();
         let shown: Vec<String> = (sites.iter().enumerate())
-            .map(|(i, (path, line))| match i.checked_sub(1).map(|j| sites[j].0) {
-                Some(before) if before == *path => format!(":{line}"),
-                _ => format!("{path}:{line}"),
-            })
+            .map(
+                |(i, (path, line))| match i.checked_sub(1).map(|j| sites[j].0) {
+                    Some(before) if before == *path => format!(":{line}"),
+                    _ => format!("{path}:{line}"),
+                },
+            )
             .collect();
         shown.join(", ")
     };

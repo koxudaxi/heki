@@ -3204,10 +3204,18 @@ fn the_text_report_is_colored_as_heki_check_colors() {
 
 /// The `slot` of each listed `any-value` group, by function.
 fn slots(report: &Value) -> BTreeMap<String, Value> {
-    (report["blind_spots"]["unresolved"].as_array().unwrap().iter())
-        .filter(|u| u["reason"] == "any-value")
-        .map(|u| (u["function"].as_str().unwrap().to_owned(), u["slot"].clone()))
-        .collect()
+    (report["blind_spots"]["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter())
+    .filter(|u| u["reason"] == "any-value")
+    .map(|u| {
+        (
+            u["function"].as_str().unwrap().to_owned(),
+            u["slot"].clone(),
+        )
+    })
+    .collect()
 }
 
 #[test]
@@ -3296,7 +3304,10 @@ def retarget(leaf: Leaf, kept: Reference) -> None:
                           {"class": "pkg.graph.DataType", "path": "pkg/graph.py", "line": 21}]}),
         "{err}"
     );
-    assert_eq!(slots["pkg.passes.retarget"]["offer"], json!("list[DataType]"));
+    assert_eq!(
+        slots["pkg.passes.retarget"]["offer"],
+        json!("list[DataType]")
+    );
     let labels: Vec<&Value> = (report["runs"].as_array().unwrap().iter())
         .map(|r| &r["label"])
         .collect();
@@ -3515,8 +3526,17 @@ def returned(h: Holder) -> None:
         if s.is_null() {
             return json!(null);
         }
-        let holder = s["holder"].as_str().unwrap().trim_start_matches("app.model.");
-        json!([holder, s["attribute"], s["part"], s["annotation"], s["offer"]])
+        let holder = s["holder"]
+            .as_str()
+            .unwrap()
+            .trim_start_matches("app.model.");
+        json!([
+            holder,
+            s["attribute"],
+            s["part"],
+            s["annotation"],
+            s["offer"]
+        ])
     };
     let got: BTreeMap<&str, Value> = (slots.iter())
         .map(|(f, s)| (&f["app.read.".len()..], shown(s)))
@@ -3524,28 +3544,70 @@ def returned(h: Holder) -> None:
     let none = || json!(null);
     let expected: BTreeMap<&str, Value> = [
         ("anykeys", none()),
-        ("by_key", json!(["Holder", "table", "values", "dict[str, Any]", "dict[str, A]"])),
-        ("comprehension", json!(["Holder", "items", "items", "list[Any]", "list[A | B]"])),
+        (
+            "by_key",
+            json!([
+                "Holder",
+                "table",
+                "values",
+                "dict[str, Any]",
+                "dict[str, A]"
+            ]),
+        ),
+        (
+            "comprehension",
+            json!(["Holder", "items", "items", "list[Any]", "list[A | B]"]),
+        ),
         // Annotated in the base class.
-        ("copied", json!(["Sub", "items", "items", "list[Any]", "list[A | B]"])),
-        ("dotted", json!(["Holder", "dotted", "items", "list[typing.Any]", "list[A]"])),
-        ("each", json!(["Holder", "items", "items", "list[Any]", "list[A | B]"])),
+        (
+            "copied",
+            json!(["Sub", "items", "items", "list[Any]", "list[A | B]"]),
+        ),
+        (
+            "dotted",
+            json!(["Holder", "dotted", "items", "list[typing.Any]", "list[A]"]),
+        ),
+        (
+            "each",
+            json!(["Holder", "items", "items", "list[Any]", "list[A | B]"]),
+        ),
         // `Near` would need an import in app/model.py.
         ("far", json!(["Holder", "far", "items", "list[Any]", null])),
-        ("first", json!(["Holder", "items", "items", "list[Any]", "list[A | B]"])),
+        (
+            "first",
+            json!(["Holder", "items", "items", "list[Any]", "list[A | B]"]),
+        ),
         ("generator.<locals>.<genexpr>", none()),
         // The name the module's import binds.
-        ("imported", json!(["Holder", "imported", "items", "list[Any]", "list[Faraway]"])),
-        ("literal", json!(["Holder", "keyed", "[\"x\"]", "dict[str, Any]", null])),
-        ("literal_open", json!(["Holder", "table", "[\"z\"]", "dict[str, Any]", null])),
+        (
+            "imported",
+            json!(["Holder", "imported", "items", "list[Any]", "list[Faraway]"]),
+        ),
+        (
+            "literal",
+            json!(["Holder", "keyed", "[\"x\"]", "dict[str, Any]", null]),
+        ),
+        (
+            "literal_open",
+            json!(["Holder", "table", "[\"z\"]", "dict[str, Any]", null]),
+        ),
         ("local", none()),
         // No `Any` item type in the annotation to replace.
         ("maybe", json!(["Holder", "maybe", "items", null, null])),
         ("module_global", none()),
-        ("names", json!(["Holder", "names", "items", "list[Any]", "list[str]"])),
+        (
+            "names",
+            json!(["Holder", "names", "items", "list[Any]", "list[str]"]),
+        ),
         // `list[object]` changes nothing: the trial withholds it.
-        ("objects", json!(["Holder", "objs", "items", "list[Any]", null])),
-        ("optional", json!(["Holder", "optional", "items", null, null])),
+        (
+            "objects",
+            json!(["Holder", "objs", "items", "list[Any]", null]),
+        ),
+        (
+            "optional",
+            json!(["Holder", "optional", "items", null, null]),
+        ),
         ("returned", none()),
         ("sliced", none()),
         ("tupled", json!(["Holder", "pairs", "items", null, null])),

@@ -60,7 +60,10 @@ impl SlotPart {
         let sequence = |kind: &str| {
             matches!(
                 kind,
-                "builtins.list" | "builtins.tuple" | "builtins.set" | "builtins.frozenset"
+                "builtins.list"
+                    | "builtins.tuple"
+                    | "builtins.set"
+                    | "builtins.frozenset"
                     | "collections.deque"
             )
         };

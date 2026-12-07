@@ -8,7 +8,6 @@
 //! source root enters it only after its trial.
 
 use super::any_slots::{self, AnySlot, short};
-use heki_effect::SlotRef;
 use super::{ISSUES_URL, MAX_EXAMPLES, MAX_LISTED, RecommendError, analyze, printed};
 use crate::DottedPattern;
 use crate::blind_spots::{BlindSite, BlindSpots, CallCounts};
@@ -17,6 +16,7 @@ use crate::project::{ParsedFile, Project, display_path, module_of, parse_source,
 use heki_ast::LineIndex;
 use heki_diagnostics::{Certainty, RatchetBaseline, Stylesheet};
 use heki_effect::ProjectDeclarations;
+use heki_effect::SlotRef;
 use heki_effect::code_kind::{is_sample, is_test_module, is_vendored};
 use heki_effect::{
     BLOCKING_EFFECTS, FuncKey, ModuleLayout, ProjectIndex, is_source_dir, is_stub,
@@ -1650,7 +1650,9 @@ fn uncatalogued_names(out: &mut String, section: &BlindSpotsSection) -> bool {
 /// The unresolved calls as rows: a function's groups are one row, and the rows of one file
 /// whose groups say the same (the same receiver, as far as the facts tell) are one row, in the
 /// order of the first.
-fn unresolved_rows<'u>(listed: &'u [UnresolvedCalls]) -> Vec<(Vec<&'u str>, Vec<&'u UnresolvedCalls>)> {
+fn unresolved_rows<'u>(
+    listed: &'u [UnresolvedCalls],
+) -> Vec<(Vec<&'u str>, Vec<&'u UnresolvedCalls>)> {
     let mut by_function: Vec<(&str, Vec<&UnresolvedCalls>)> = Vec::new();
     for u in listed {
         match by_function.iter_mut().find(|(f, _)| *f == u.function) {
@@ -1750,7 +1752,9 @@ fn unresolved_table(out: &mut String, section: &BlindSpotsSection) {
     }
     let mut offers = Vec::new();
     for u in shown.iter().flat_map(|(_, groups)| groups) {
-        u.slot.iter().for_each(|slot| any_slots::line(slot, &mut offers));
+        u.slot
+            .iter()
+            .for_each(|slot| any_slots::line(slot, &mut offers));
     }
     // Groups of several functions read one slot: its line once.
     let mut seen = FxHashSet::default();

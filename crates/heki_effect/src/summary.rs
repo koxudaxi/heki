@@ -4,7 +4,6 @@
 //! fixpoint (`callgraph`) maps callee facts through. No IR survives this module.
 
 use crate::blind_spots::{self, Blind, BlindCall, UnresolvedReason};
-use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::cache_flow::{self, KeptRemovalKind};
 use crate::cancellation;
 use crate::capacity::{self, Bound, CapacityOf, CapacityWait, SiteQueues, WhileFull};
@@ -40,6 +39,7 @@ use crate::resolver::{
     self, Callee, Constructor, DeclKeys, FunctionDecl, ModuleDecls, Recv, TypeCtx, Val,
     func_qualname, is_generator_function, is_overload, self_aliases,
 };
+use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::task_scopes;
 use crate::types::{Args, Elem, Held, HeldKeywords, Ty};
 use crate::witness;
