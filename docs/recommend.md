@@ -86,7 +86,8 @@ every exact group, and `--focus types --diff` prints them as a patch
   source-root candidates, the one part that enters the block, come first.
 - **Notes**: what to know to weigh the advice. How many of the reports shown now (with a
   baseline, the regressions) make `heki check` fail, with the Ratchet baseline that records them
-  so that only new ones fail; and at the default `fail-on`, how many do not (warnings), which `fail-on = "warning"` would make fail it.
+  so that only new ones fail. At the default `fail-on`, how many do not (warnings), which
+  `fail-on = "warning"` would make fail it.
   When contract candidates are listed, a note says that they are invariants the code keeps today,
   not architectural intent: adopt only the boundaries you intend to keep, give each an actionable
   `message`, set `fail = true` on each kept table (unless `fail-on = "warning"` is set), and consider
