@@ -3937,12 +3937,14 @@ class B:
 
 
 class Holder:
-    def __init__(self, src: list[Any], given: list[Any], typed: list[B]) -> None:
+    def __init__(
+        self, src: list[Any], given: list[Any], typed: list[B], base: dict[str, A]
+    ) -> None:
         self.items: list[Any] = [B()]
         self.empty: list[Any] = []
         self.copied: list[Any] = list(src)
         self.table: dict[str, Any] = {"x": B()}
-        self.mixed: dict[str, Any] = {"x": A(), **{}}
+        self.mixed: dict[str, Any] = {"x": A(), **base}
         self.given = given
         self.typed: list[Any] = typed
 
@@ -3955,6 +3957,8 @@ def fill(h: Holder) -> None:
     h.mixed["x"] = A()
     h.given.append(A())
     h.typed.append(A())
+    for x in h.items:
+        h.items.append(x)
 
 
 def each(h: Holder) -> None:
@@ -4004,27 +4008,28 @@ def each_typed(h: Holder) -> None:
         })
         .collect();
     let expected = BTreeMap::from([
-        // The `B` of the display is in the list as well as the `A` appended.
+        // The `B` of the display is in the list as well as the `A` appended, and the items
+        // `fill` reads from the list and appends again add nothing.
         (
             "app.each",
-            json!(["list[A | B]", null, [["app.A", 26], ["app.B", 16]]]),
+            json!(["list[A | B]", null, [["app.A", 28], ["app.B", 18]]]),
         ),
         // A copy of a list heki cannot type: what it holds is unknown, so no offer.
         ("app.each_copied", json!([null, null, []])),
-        ("app.each_empty", json!(["list[A]", null, [["app.A", 27]]])),
+        ("app.each_empty", json!(["list[A]", null, [["app.A", 29]]])),
         // A parameter of no item class: the callers may pass anything, so no offer.
         ("app.each_given", json!([null, null, []])),
         // A parameter's declared items count, with what `fill` appends.
         (
             "app.each_typed",
-            json!(["list[A | B]", null, [["app.A", 32], ["app.B", 22]]]),
+            json!(["list[A | B]", null, [["app.A", 34], ["app.B", 24]]]),
         ),
         // The display's literal key is a key of the candidate.
         (
             "app.key",
             json!([null,
                    [{"key": "x", "classes": ["app.B"]}, {"key": "y", "classes": ["app.A"]}],
-                   [["app.B", 19], ["app.A", 29]]]),
+                   [["app.B", 21], ["app.A", 31]]]),
         ),
         // A display unpacking another dict adds keys heki does not list: no candidate.
         ("app.key_mixed", json!([null, null, []])),
