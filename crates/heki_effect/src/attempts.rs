@@ -394,7 +394,7 @@ fn reaches(budget: &Budget, f: &IrFunction, from: BlockId, to: BlockId) -> Answe
 }
 
 /// The second attempts in the function of `shape`. `callee` gives what a call at a span runs,
-/// `None` for a call the rule does not follow; two calls run the same functions when it gives
+/// `None` for a call the rule does not follow. Two calls run the same functions when it gives
 /// equal answers.
 pub fn attempts<'f, K: Eq + std::hash::Hash>(
     shape: &FnShape<'f>,
