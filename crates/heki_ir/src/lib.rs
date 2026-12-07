@@ -1037,6 +1037,11 @@ pub struct IrFunction {
     /// instructions keep the spans of its statements.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finally_bodies: Vec<Span>,
+    /// The spans of the `try` statements of [`Self::finally_bodies`], one per body: a place
+    /// from the `try` to its `finally` body (the body, a clause, the `else`) leaves it through
+    /// that body, however it leaves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finally_trys: Vec<Span>,
     /// The blocks a `raise` statement naming what it raises ends, in order, with the cause of
     /// `raise ... from` when it names one. A failed `assert` also ends in a `Raise`, of the
     /// message, but raises `AssertionError` with it: no entry.

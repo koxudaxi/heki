@@ -106,6 +106,11 @@ pub struct Around {
 pub struct Targets {
     #[serde(default, skip_serializing_if = "crate::no_params")]
     pub params: u64,
+    /// Bit `i`: parameter `i` is changed below its top level (an object it holds as an
+    /// attribute, an item or an element), which a shallow copy of it shares
+    /// (`EffectSummary::changed_param_attrs`).
+    #[serde(default, skip_serializing_if = "crate::no_params")]
+    pub params_below: u64,
     /// Sorted, at most [`MAX_SELF_ATTRS`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub self_attrs: Vec<String>,
@@ -140,7 +145,9 @@ impl Targets {
 impl Join for Targets {
     fn join(&mut self, other: &Self) -> bool {
         let mut grew = other.params & !self.params != 0;
+        grew |= other.params_below & !self.params_below != 0;
         self.params |= other.params;
+        self.params_below |= other.params_below;
         for attr in &other.self_attrs {
             grew |= self.add_self_attr(attr);
         }
@@ -606,6 +613,108 @@ impl BlockSides {
     }
 }
 
+/// The code that runs however a place leaves the constructs around it, so a raise there skips
+/// none of it: a `finally` body, when the place lies in its `try` before the body
+/// ([`IrFunction::finally_trys`]). The builder lowers the body once per way out (the normal
+/// copy, the exceptional one, one per `return`, `break` and `continue`), each copy keeping the
+/// body's spans ([`IrFunction::finally_bodies`]), so the copy a raise's way on reaches is told
+/// apart by its spans. The exits of a `with` statement need no region: the calls of a project
+/// manager's `__enter__` and `__exit__` are no ordered project calls, and an exit has no
+/// effect of its own.
+struct Cleanups<'f> {
+    f: &'f IrFunction,
+    /// The `finally` bodies holding an effect or a project call: the spans of the places that
+    /// leave through each, and the body.
+    regions: Vec<(Span, Span)>,
+}
+
+/// Whether `inner` lies in `outer`.
+fn within(inner: Span, outer: Span) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+impl<'f> Cleanups<'f> {
+    /// The `finally` bodies of `f` that hold one of `items` (by block, by instruction).
+    fn of(f: &'f IrFunction, items: &[Vec<(usize, Side)>]) -> Self {
+        let bodies = (f.finally_bodies.iter().zip(&f.finally_trys)).map(|(body, t)| {
+            let places = Span {
+                start: t.start,
+                end: body.start,
+            };
+            (places, *body)
+        });
+        let mut out = Self {
+            f,
+            regions: bodies.collect(),
+        };
+        let held: Vec<bool> = (0..out.regions.len())
+            .map(|r| {
+                (items.iter().enumerate()).any(|(b, at)| {
+                    at.iter()
+                        .any(|(at, _)| out.holds(r, BlockId(b as u32), *at))
+                })
+            })
+            .collect();
+        let mut held = held.into_iter();
+        out.regions.retain(|_| held.next().unwrap_or_default());
+        out
+    }
+
+    /// Whether the body of region `r` holds instruction `at` of block `b` (the block's length:
+    /// its terminator).
+    fn holds(&self, r: usize, b: BlockId, at: usize) -> bool {
+        let block = self.f.block(b);
+        let span = block.insts.get(at).map(|i| i.span).or(block.term_span);
+        span.is_some_and(|span| within(span, self.regions[r].1))
+    }
+
+    /// The regions `place` leaves through: their bodies run when the place raises. A raise
+    /// origin has its statement's span (`Extractor::raise_facts` skips one without), a call
+    /// its instruction's.
+    fn left(&self, place: Place) -> Vec<usize> {
+        let span = match place {
+            Place::Raise(b) => self.f.block(b).term_span,
+            Place::At(b, at) => self.f.block(b).insts.get(at).map(|i| i.span),
+        };
+        (self.regions.iter().enumerate())
+            .filter(|(_, (places, _))| span.is_some_and(|span| within(span, *places)))
+            .map(|(r, _)| r)
+            .collect()
+    }
+
+    /// Whether the body of a region of `key` holds instruction `at` of block `b`.
+    fn runs(&self, key: &[usize], b: BlockId, at: usize) -> bool {
+        key.iter().any(|&r| self.holds(r, b, at))
+    }
+
+    /// Per block, the sides of `items` a place leaving through the regions `key` may skip.
+    fn lasting(&self, key: &[usize], items: &[Vec<(usize, Side)>]) -> Vec<Side> {
+        (items.iter().enumerate())
+            .map(|(b, at)| {
+                let mut side = Side::default();
+                for (at, s) in at {
+                    if !self.runs(key, BlockId(b as u32), *at) {
+                        side.join(s);
+                    }
+                }
+                side
+            })
+            .collect()
+    }
+
+    /// The sides of the instructions of block `b` (`items`) past `at` that a place leaving
+    /// through the regions `key` may skip.
+    fn past(&self, key: &[usize], b: BlockId, at: usize, items: &[(usize, Side)]) -> Side {
+        let mut side = Side::default();
+        for (i, s) in items {
+            if *i > at && !self.runs(key, b, *i) {
+                side.join(s);
+            }
+        }
+        side
+    }
+}
+
 /// The order ways are kept in: no doubt first, then the shortest chain, then the origin.
 fn rank(w: &RaiseWay) -> (bool, usize, &PathBuf, u32, u32) {
     (
@@ -807,6 +916,20 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             };
             items[at.0.0 as usize].push((at.1, side));
         }
+        let cleanups = Cleanups::of(f, &items);
+        let places: Vec<Place> = (input.origins.iter().map(|(_, place)| *place))
+            .chain(input.calls.iter().map(|&(_, (b, at))| Place::At(b, at)))
+            .collect();
+        // The places by the cleanup code they leave through, each set with what runs past a
+        // place in it on the way on (the cleanup it runs as it raises left out).
+        let mut keys: Vec<Vec<usize>> = places.iter().map(|&p| cleanups.left(p)).collect();
+        keys.push(Vec::new());
+        keys.sort();
+        keys.dedup();
+        let lasting: Vec<Vec<Side>> = (keys.iter())
+            .map(|key| cleanups.lasting(key, &items))
+            .collect();
+        let raw = items.clone();
         let items: Vec<BlockSides> = items.into_iter().map(BlockSides::of).collect();
         let whole: Vec<Side> = items.iter().map(|v| v.upto(usize::MAX).clone()).collect();
         let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); n];
@@ -816,7 +939,9 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             }
         }
         let budget = Budget::of_function("raises::effect_order", f);
-        let (back, fwd, on) = (Closure::new(), Closure::new(), Closure::new());
+        let back = Closure::new();
+        let fwd: Vec<_> = keys.iter().map(|_| Closure::new()).collect();
+        let on: Vec<_> = keys.iter().map(|_| Closure::new()).collect();
         let unknown = Side {
             own: Targets {
                 open: true,
@@ -832,12 +957,12 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             let next = |b: BlockId, out: &mut Vec<BlockId>| out.extend(&preds[b.0 as usize]);
             settle(back.ask(&budget, b, own, next))
         };
-        let reached = |b: BlockId| {
-            let own = |b: BlockId| whole[b.0 as usize].clone();
+        let reached = |k: usize, b: BlockId| {
+            let own = |b: BlockId| lasting[k][b.0 as usize].clone();
             let next = |b: BlockId, out: &mut Vec<BlockId>| {
                 out.extend(f.block(b).terminator.successors());
             };
-            settle(fwd.ask(&budget, b, own, next))
+            settle(fwd[k].ask(&budget, b, own, next))
         };
         // A `raise` skips what its block would have gone on to had it not raised. That way on
         // may pass blocks no path reaches (code after the `raise`, the join of a construct whose
@@ -848,9 +973,9 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             let to = f.fall_through.partition_point(|&(a, _)| a <= b);
             f.fall_through[from..to].iter().map(|&(_, s)| s)
         };
-        let skipped = |b: BlockId| {
+        let skipped = |k: usize, b: BlockId| {
             let own = |b: BlockId| match self.shape.reachable(b) {
-                true => whole[b.0 as usize].clone(),
+                true => lasting[k][b.0 as usize].clone(),
                 false => Side::default(),
             };
             let next = |b: BlockId, out: &mut Vec<BlockId>| {
@@ -859,7 +984,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
                     out.extend(ways_on(b));
                 }
             };
-            settle(on.ask(&budget, b, own, next))
+            settle(on[k].ask(&budget, b, own, next))
         };
         let before = |b: BlockId, at: usize| {
             let mut side = Side::default();
@@ -869,25 +994,32 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             side.join(items[b.0 as usize].upto(at));
             side
         };
-        let anchor = |place: Place| match place {
-            Place::Raise(b) => {
-                let mut after = Side::default();
-                for s in ways_on(b) {
-                    after.join(&skipped(s));
+        let anchor = |place: Place| {
+            let key = cleanups.left(place);
+            let k = keys.binary_search(&key).unwrap_or_default();
+            match place {
+                Place::Raise(b) => {
+                    let mut after = Side::default();
+                    for s in ways_on(b) {
+                        after.join(&skipped(k, s));
+                    }
+                    Anchor {
+                        before: before(b, usize::MAX),
+                        after,
+                    }
                 }
-                Anchor {
-                    before: before(b, usize::MAX),
-                    after,
-                }
-            }
-            Place::At(b, at) => {
-                let mut after = items[b.0 as usize].past(at).clone();
-                for s in f.block(b).terminator.successors() {
-                    after.join(&reached(s));
-                }
-                Anchor {
-                    before: before(b, at),
-                    after,
+                Place::At(b, at) => {
+                    let mut after = match key.is_empty() {
+                        true => items[b.0 as usize].past(at).clone(),
+                        false => cleanups.past(&key, b, at, &raw[b.0 as usize]),
+                    };
+                    for s in f.block(b).terminator.successors() {
+                        after.join(&reached(k, s));
+                    }
+                    Anchor {
+                        before: before(b, at),
+                        after,
+                    }
                 }
             }
         };

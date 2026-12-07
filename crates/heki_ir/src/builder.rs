@@ -539,6 +539,7 @@ impl<'a> ModuleLowerer<'a> {
             templates: Vec::new(),
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
+            finally_trys: Vec::new(),
             raises: Vec::new(),
             fall_through: Vec::new(),
             except_star: Vec::new(),
@@ -876,6 +877,8 @@ struct FnBuilder<'m, 'a> {
     class_patterns: Vec<ClassPattern>,
     /// `IrFunction::finally_bodies`.
     finally_bodies: Vec<Span>,
+    /// `IrFunction::finally_trys`.
+    finally_trys: Vec<Span>,
     /// `IrFunction::raises`.
     raises: Vec<(BlockId, Option<VarId>)>,
     /// `IrFunction::fall_through`, unsorted.
@@ -992,6 +995,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             templates: Vec::new(),
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
+            finally_trys: Vec::new(),
             raises: Vec::new(),
             fall_through: Vec::new(),
             except_star: Vec::new(),
@@ -2870,6 +2874,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 start: Span::from(first.range()).start,
                 end: Span::from(last.range()).end,
             });
+            self.finally_trys.push(Span::from(t.range));
         }
         if has_finally {
             self.unwind.push(Unwind::Finally {
@@ -4536,6 +4541,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.shape_patterns.clear();
         self.class_patterns.clear();
         self.finally_bodies.clear();
+        self.finally_trys.clear();
         self.raises.clear();
         self.except_star.clear();
         self.statement_uses.clear();
@@ -4659,6 +4665,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             templates: self.templates,
             class_patterns: self.class_patterns,
             finally_bodies: self.finally_bodies,
+            finally_trys: self.finally_trys,
             raises: self.raises,
             fall_through: {
                 let mut edges = self.fall_through;

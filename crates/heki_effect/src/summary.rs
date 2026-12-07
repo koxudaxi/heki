@@ -8239,6 +8239,12 @@ impl<'a> Extractor<'a> {
 
     /// A change below the attribute `attr` of parameter `i` (of the object `p.attr` holds).
     fn change_below_param_attr(&mut self, i: u8, attr: String, span: Span) {
+        let bit = 1u64.checked_shl(u32::from(i)).unwrap_or(0);
+        self.effect_point(raises::Targets {
+            params: bit,
+            params_below: bit,
+            ..raises::Targets::default()
+        });
         self.summary
             .changed_param_attrs
             .entry(i)

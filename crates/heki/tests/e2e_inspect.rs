@@ -4986,3 +4986,249 @@ def retry(err, name: str) -> None:
         raise ValueError(name)
     fail(err)
 "#;
+
+/// A `finally` body runs however its `try` is left, also when a raise in the `try` (its body, a
+/// clause) leaves it: a raise skips none of it, in the copy for normal completion or for a
+/// `return`, nested or not, and a call that may raise neither. What a raise in the body itself
+/// skips of the rest of it, and the body of a `try` after the raise, are skipped. The body a later
+/// iteration of a loop would run has this iteration's spans: left out as well.
+#[test]
+fn a_raise_skips_no_finally_body_it_runs_on_its_way_out() {
+    let p = Project::new("inspect_raise_effects_cleanup");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/cleanup.py", CLEANUP_ON_RAISE);
+    let mut got = Vec::new();
+    for name in [
+        "finally_prints",
+        "finally_changes",
+        "nested_finally",
+        "call_in_try",
+        "finally_on_return",
+        "in_handler",
+        "in_loop",
+        "later_try",
+        "in_finally_body",
+    ] {
+        got.push((name, around(&report(&p, &format!("pkg.cleanup.{name}")))));
+    }
+    let sides = |before: &str, after: &str| {
+        vec![(
+            "builtins.ValueError".to_owned(),
+            before.to_owned(),
+            after.to_owned(),
+        )]
+    };
+    let want = vec![
+        ("finally_prints", sides("", "")),
+        ("finally_changes", sides("", "ys")),
+        ("nested_finally", sides("", "")),
+        ("call_in_try", sides("", "")),
+        ("finally_on_return", sides("", "ys")),
+        ("in_handler", sides("", "")),
+        ("in_loop", sides("xs", "")),
+        ("later_try", sides("", "xs")),
+        ("in_finally_body", sides("", "xs")),
+    ];
+    assert_eq!(got, want);
+}
+
+/// A callee's change of an argument is the caller's change of what it passes: a module global
+/// it hands (directly or through another call), both for the call's own effects and around the
+/// callee's raises. A shallow copy (`xs.copy()`, `list(xs)`, `xs[:]`, `copy.copy(xs)`) shares
+/// only what lies below its top level: an append to the copy leaves `xs` as it was, a change of
+/// an item of the copy changes `xs`'s item.
+#[test]
+fn a_raise_maps_handed_globals_and_shallow_copies_like_the_call() {
+    let p = Project::new("inspect_raise_effects_handed");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/handed.py", HANDED_AROUND);
+    let mut got = Vec::new();
+    for name in [
+        "relay",
+        "direct",
+        "through_two",
+        "then_fails",
+        "by_copy",
+        "by_list",
+        "by_slice",
+        "by_copy_copy",
+        "below_copy",
+        "copy_then_fails",
+    ] {
+        got.push((name, around(&report(&p, &format!("pkg.handed.{name}")))));
+    }
+    let side = |class: &str, before: &str| {
+        (
+            format!("builtins.{class}"),
+            before.to_owned(),
+            String::new(),
+        )
+    };
+    let want = vec![
+        ("relay", vec![side("ValueError", "ys")]),
+        ("direct", vec![side("ValueError", "globals")]),
+        ("through_two", vec![side("ValueError", "globals")]),
+        (
+            "then_fails",
+            vec![side("KeyError", "globals"), side("ValueError", "globals")],
+        ),
+        ("by_copy", vec![side("ValueError", "")]),
+        ("by_list", vec![side("ValueError", "")]),
+        ("by_slice", vec![side("ValueError", "")]),
+        ("by_copy_copy", vec![side("ValueError", "")]),
+        ("below_copy", vec![side("ValueError", "xs")]),
+        (
+            "copy_then_fails",
+            vec![side("KeyError", ""), side("ValueError", "")],
+        ),
+    ];
+    assert_eq!(got, want);
+}
+
+const CLEANUP_ON_RAISE: &str = r#"def fail(flag: bool) -> None:
+    if flag:
+        raise ValueError()
+
+
+def finally_prints(flag: bool) -> None:
+    try:
+        if flag:
+            raise ValueError()
+    finally:
+        print("cleanup")
+
+
+def finally_changes(flag: bool, xs: list[int], ys: list[int]) -> None:
+    try:
+        if flag:
+            raise ValueError()
+        ys.append(1)
+    finally:
+        xs.append(1)
+
+
+def nested_finally(flag: bool, xs: list[int], ys: list[int]) -> None:
+    try:
+        try:
+            if flag:
+                raise ValueError()
+        finally:
+            xs.append(1)
+    finally:
+        ys.append(1)
+
+
+def call_in_try(flag: bool, xs: list[int]) -> None:
+    try:
+        fail(flag)
+    finally:
+        xs.append(1)
+
+
+def later_try(flag: bool, xs: list[int]) -> None:
+    if flag:
+        raise ValueError()
+    try:
+        pass
+    finally:
+        xs.append(1)
+
+
+def in_finally_body(flag: bool, xs: list[int]) -> None:
+    try:
+        pass
+    finally:
+        if flag:
+            raise ValueError()
+        xs.append(1)
+
+
+def finally_on_return(flag: bool, xs: list[int], ys: list[int]) -> None:
+    try:
+        if flag:
+            raise ValueError()
+        ys.append(1)
+        return
+    finally:
+        xs.append(1)
+
+
+def in_handler(flag: bool, xs: list[int]) -> None:
+    try:
+        try:
+            fail(flag)
+        except KeyError:
+            raise ValueError()
+    finally:
+        xs.append(1)
+
+
+def in_loop(items: list[int], xs: list[int]) -> None:
+    for item in items:
+        try:
+            if item:
+                raise ValueError()
+        finally:
+            xs.append(item)
+"#;
+
+const HANDED_AROUND: &str = r#"import copy
+
+SEEN: list[int] = []
+
+
+def note(xs: list[int], flag: bool) -> None:
+    xs.append(1)
+    if flag:
+        raise ValueError()
+
+
+def relay(ys: list[int], flag: bool) -> None:
+    note(ys, flag)
+
+
+def direct(flag: bool) -> None:
+    note(SEEN, flag)
+
+
+def through_two(flag: bool) -> None:
+    relay(SEEN, flag)
+
+
+def note_below(xs: list[list[int]], flag: bool) -> None:
+    xs[0].append(1)
+    if flag:
+        raise ValueError()
+
+
+def by_copy(xs: list[int], flag: bool) -> None:
+    note(xs.copy(), flag)
+
+
+def by_list(xs: list[int], flag: bool) -> None:
+    note(list(xs), flag)
+
+
+def by_slice(xs: list[int], flag: bool) -> None:
+    note(xs[:], flag)
+
+
+def by_copy_copy(xs: list[int], flag: bool) -> None:
+    note(copy.copy(xs), flag)
+
+
+def below_copy(xs: list[list[int]], flag: bool) -> None:
+    note_below(xs.copy(), flag)
+
+
+def then_fails(flag: bool) -> None:
+    note(SEEN, False)
+    if flag:
+        raise KeyError()
+
+
+def copy_then_fails(xs: list[int], flag: bool) -> None:
+    note(xs.copy(), False)
+    if flag:
+        raise KeyError()
+"#;
