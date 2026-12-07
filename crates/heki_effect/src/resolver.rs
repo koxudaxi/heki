@@ -2196,6 +2196,13 @@ pub struct ModuleDecls {
     /// `Callable[..., MaybeModel]` gives no known class ([`Self::admits_none`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub nullable_type_names: BTreeSet<String>,
+    /// The [`Self::type_names`] whose type an `Annotated[...]` gives with metadata other than
+    /// strings, `None`, and `...` (`Tags = Annotated[list[str], Field(max_length=3)]`): a
+    /// validator there may cap a list, at a length heki does not read
+    /// ([`CheckedLen::Unread`] of a field annotated with the name, [`len_caps`] and
+    /// [`ProjectDecls::metadata_type_name`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub metadata_type_names: BTreeSet<String>,
     /// The module globals the module stores or deletes (in its body, or in a function after
     /// `global name`) that are no runtime import, class, or function of it: its own objects,
     /// of a value heki may not know ([`Symbol::Unknown`]), never a builtin of the same name.
@@ -7654,7 +7661,7 @@ impl ProjectDecls {
                 let caps = (d.field_len_caps.iter())
                     .filter(|(_, _, defaulted)| !(held && *defaulted))
                     .map(|(a, cap, _)| (&**a, *cap));
-                len_cap(caps, attr)
+                len_cap(caps.chain(self.imported_metadata_cap(d, attr)), attr)
             })
         };
         let post_cap = post_init
@@ -7671,6 +7678,21 @@ impl ProjectDecls {
         ConstructionCaps {
             held: counted(|r| r == CheckRun::Runs, field_cap(true)),
             may_be_small: counted(|r| r != CheckRun::Skipped, field_cap(false)),
+        }
+    }
+
+    /// The cap a validator in the `Annotated[...]` metadata of a type an import names may give
+    /// the field `attr` of the class `decl` annotated with that name, at a length heki does not
+    /// read ([`Self::metadata_type_name`]); a name the module itself binds is in
+    /// `ClassDecl::field_len_caps` ([`len_caps`]).
+    fn imported_metadata_cap<'d>(
+        &self,
+        decl: &'d ClassDecl,
+        attr: &'d str,
+    ) -> Option<(&'d str, CheckedLen)> {
+        match decl.attr_types.get(attr)? {
+            Ty::Inst(o) if self.metadata_type_name(&o.class) => Some((attr, CheckedLen::Unread)),
+            _ => None,
         }
     }
 
@@ -9640,6 +9662,14 @@ impl ProjectDecls {
             .is_some_and(|(m, rest)| m.nullable_type_names.contains(rest))
     }
 
+    /// Whether the project name `fqn` names a type through `Annotated[...]` metadata a validator
+    /// may cap a list with ([`ModuleDecls::metadata_type_names`]).
+    fn metadata_type_name(&self, fqn: &str) -> bool {
+        let named = self.named_through(fqn, Chase::Types);
+        self.split_module(&named)
+            .is_some_and(|(m, rest)| m.metadata_type_names.contains(rest))
+    }
+
     /// The canonical class of the class object type `type[C]` ([`Ty::Class`]) for the name `C`
     /// (`class`): the class `C` names through re-exports and module aliases, or with `names`, the
     /// one class of the type `C` names ([`Self::type_name`]: `type Kind = Model`, a type variable
@@ -11541,7 +11571,7 @@ fn container_base(
     shape: &FnShape<'_>,
     value: VarId,
 ) -> Option<crate::types::Obj> {
-    let text = type_names::type_expression_text(shape, value)?;
+    let text = type_names::type_expression_text(shape, decls, value)?;
     let o = decls.resolve_annotation_ty(&text)?.obj()?.clone();
     let resolved = &decls.classes.get(qualname)?.bases;
     (o.args != Args::None && generic(&o.class).is_some() && resolved.contains(&o.class))
@@ -12544,6 +12574,16 @@ fn len_caps(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             };
             let mut caps: Vec<(Box<str>, CheckedLen, bool)> = Vec::new();
             for a in (f.local_annotations.iter()).filter(|a| !a.target.contains('.')) {
+                // A type the module names through `Annotated[...]` metadata, whose validator may
+                // cap the field at a length heki does not read.
+                let resolve = |head: &str| decls.resolve_dotted(head, true);
+                if let Some(head) = head_of(&a.annotation, &resolve)
+                    && head.args.is_none()
+                    && members.is_none_or(|m| !m.contains(head.head))
+                    && decls.metadata_type_names.contains(head.head)
+                {
+                    caps.push((a.target.as_str().into(), CheckedLen::Unread, false));
+                }
                 // A module input built from other text than its IR (a unit test's) holds no
                 // statement there.
                 let Some(text) = input.source.get(a.span.start as usize..a.span.end as usize)
@@ -16310,6 +16350,7 @@ static EMPTY_DECLS: ModuleDecls = ModuleDecls {
     alias_paths: BTreeMap::new(),
     type_names: BTreeMap::new(),
     nullable_type_names: BTreeSet::new(),
+    metadata_type_names: BTreeSet::new(),
     unknown_globals: BTreeSet::new(),
     rebound_imports: None,
     small_globals: BTreeMap::new(),

@@ -476,6 +476,39 @@ fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
     }
 }
 
+/// The heads of the subscripts in the type expression `text` that hold, past their first
+/// item, a value other than a string, `None`, or `...` (`Annotated` of `Annotated[list[str],
+/// Field(max_length=3)]`, also nested), as dotted names, which only the module's names resolve.
+/// Text that is no expression gives none.
+pub fn subscripts_with_values(text: &str) -> Vec<String> {
+    use ruff_python_ast::Expr;
+    use ruff_python_ast::visitor::{Visitor, walk_expr};
+    struct Finder(Vec<String>);
+    impl<'a> Visitor<'a> for Finder {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if let Expr::Subscript(s) = expr
+                && let Expr::Tuple(t) = &*s.slice
+                && (t.elts.iter().skip(1)).any(|e| {
+                    !matches!(
+                        e,
+                        Expr::StringLiteral(_) | Expr::NoneLiteral(_) | Expr::EllipsisLiteral(_)
+                    )
+                })
+                && let Some(head) = dotted_name(&s.value)
+            {
+                self.0.push(head);
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let Some(expr) = parse_expression(text) else {
+        return Vec::new();
+    };
+    let mut finder = Finder(Vec::new());
+    finder.visit_expr(&expr);
+    finder.0
+}
+
 /// A call an annotated statement makes at a place that types what it binds, passing a length
 /// cap ([`len_cap_calls`]).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -4579,7 +4579,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// type, though it is an alias of its class.
     fn type_form(&self, var: VarId) -> Option<Ty> {
         let cx = self.cx;
-        let named = resolver::type_expression_text(self.shape, var)
+        let named = resolver::type_expression_text(self.shape, cx.module, var)
             .and_then(|text| cx.module.resolve_annotation_ty(&text))
             .and_then(|t| cx.project.declared_ty(&t))
             .and_then(|t| t.bind_self(self.self_ty.as_ref()));

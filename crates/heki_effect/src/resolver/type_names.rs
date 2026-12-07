@@ -44,11 +44,14 @@ pub(super) fn type_names(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     };
     for (name, value) in bound_once() {
         let annotation = annotations.get(name.as_str()).copied();
-        let Some(text) = alias_value(input, &shape, decls, annotation, value) else {
+        let Some(alias) = alias_value(input, &shape, decls, annotation, value) else {
             continue;
         };
-        if let Some(ty) = decls.resolve_annotation_ty(&text) {
-            let nullable = decls.admits_none(&text);
+        if let Some(ty) = decls.resolve_annotation_ty(&alias.text) {
+            let nullable = decls.admits_none(&alias.text);
+            if alias.metadata {
+                decls.metadata_type_names.insert(name.to_owned());
+            }
             name_type(decls, name, ty, nullable);
         }
     }
@@ -79,7 +82,7 @@ fn alias_value(
     decls: &ModuleDecls,
     annotation: Option<&str>,
     value: VarId,
-) -> Option<String> {
+) -> Option<TypeExpression> {
     if let Some(annotation) = annotation {
         let alias = decls
             .resolve_dotted(unquote(annotation), true)
@@ -89,12 +92,20 @@ fn alias_value(
                     "typing.TypeAlias" | "typing_extensions.TypeAlias"
                 )
             });
-        return alias.then(|| type_expression_text(shape, value)).flatten();
+        return alias
+            .then(|| type_expression(shape, decls, value))
+            .flatten();
     }
     let root = shape.copy_root(value);
     match &shape.inst(root)?.kind {
+        // The text of a `type` statement is its source: an annotation reader reads what
+        // `Annotated[...]` metadata it holds there ([`ModuleDecls::metadata_type_names`]).
         InstKind::MakeClosure { func_id: None, .. } => {
-            input.ir.type_value(shape.f.id, root).map(str::to_owned)
+            let text = input.ir.type_value(shape.f.id, root)?.to_owned();
+            let metadata = heki_ast::subscripts_with_values(&text).iter().any(|head| {
+                decls.typing_name(head, &LocalNames::default()).as_deref() == Some("Annotated")
+            });
+            Some(TypeExpression { text, metadata })
         }
         InstKind::SubscriptLoad {
             is_slice: false, ..
@@ -103,7 +114,7 @@ fn alias_value(
             op: BinOpKind::BitOr,
             in_place: false,
             ..
-        } => type_expression_text(shape, root),
+        } => type_expression(shape, decls, root),
         _ => None,
     }
 }
@@ -115,7 +126,7 @@ fn alias_value(
 /// type expression ([`type_expression_text`]: `bound="ContextView"`,
 /// `bound=views.ContextView`); anything else leaves the variable unbounded.
 fn type_var_type(shape: &FnShape<'_>, decls: &ModuleDecls, value: VarId) -> Option<(Ty, bool)> {
-    let text = |var: VarId| type_expression_text(shape, var);
+    let text = |var: VarId| type_expression_text(shape, decls, var);
     let (callee, args, kwargs) = typing_call(shape, decls, value)?;
     if callee != "TypeVar" {
         return None;
@@ -145,7 +156,7 @@ fn typing_call<'f>(
     decls: &ModuleDecls,
     value: VarId,
 ) -> Option<(String, &'f [VarId], &'f [(Option<String>, VarId)])> {
-    let text = |var: VarId| type_expression_text(shape, var);
+    let text = |var: VarId| type_expression_text(shape, decls, var);
     let (callee, args, kwargs) = match &shape.inst(shape.copy_root(value))?.kind {
         InstKind::Call {
             callee_var: Some(c),
@@ -193,28 +204,53 @@ pub(super) fn type_variables(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Fx
     out
 }
 
+/// The text of a type expression ([`type_expression`]), and whether a subscript of
+/// `Annotated` in it holds metadata other than strings, `None`, and `...` (a call:
+/// `Field(max_length=3)`, `Depends(get_session)`), which the text leaves out.
+pub(super) struct TypeExpression {
+    pub(super) text: String,
+    pub(super) metadata: bool,
+}
+
 /// The text of the type expression `var` spells, as an annotation writes it: the text of a
 /// string, or an expression of names of module-level objects (any name of the module body, a
 /// global a function loads), attributes of them, subscripts (`dict[str, Model]`), unions (`Model
 /// | None`), `None`, `...`, strings (forward references), and lists (`Callable[[Model], None]`).
-/// `None` for any other value (a local, a parameter, a call's result, a value of several paths)
-/// and past [`MAX_TYPE_EXPRESSION_PARTS`] parts, counted as the text writes them: a value read by
-/// two parts (`kind | kind`) is written twice, so a chain of such unions doubles its text with
-/// every link while it adds one value.
-pub(crate) fn type_expression_text(shape: &FnShape<'_>, var: VarId) -> Option<String> {
+/// A subscript of `Annotated` (as `decls` names it, also unimported) spells its type and `...`
+/// for its metadata, which is a value of any kind and no type (`Annotated[Session, ...]` of
+/// `Annotated[Session, Depends(get_session)]`). `None` for any other value (a local, a
+/// parameter, a call's result, a value of several paths) and past [`MAX_TYPE_EXPRESSION_PARTS`]
+/// parts, counted as the text writes them: a value read by two parts (`kind | kind`) is written
+/// twice, so a chain of such unions doubles its text with every link while it adds one value.
+pub(crate) fn type_expression_text(
+    shape: &FnShape<'_>,
+    decls: &ModuleDecls,
+    var: VarId,
+) -> Option<String> {
+    type_expression(shape, decls, var).map(|t| t.text)
+}
+
+/// [`type_expression_text`], with whether it leaves out metadata ([`TypeExpression`]).
+fn type_expression(shape: &FnShape<'_>, decls: &ModuleDecls, var: VarId) -> Option<TypeExpression> {
     let budget = Budget::unmetered("heki_effect::resolver::type_names::type_expression_text");
+    let annotated = |head: VarId| {
+        dotted_text(shape, head).is_some_and(|head| {
+            decls.typing_name(&head, &LocalNames::default()).as_deref() == Some("Annotated")
+        })
+    };
+    let part_of = |v: VarId| TypePart::of(shape, v, &annotated);
     let mut parts: Vec<VarId> = Vec::new();
     let other = reach(
         &budget,
         [var],
         |v, next| {
-            if let Some(part) = TypePart::of(shape, v) {
+            if let Some(part) = part_of(v) {
                 part.operands(next);
             }
         },
         |v| {
             parts.push(v);
-            match TypePart::of(shape, v) {
+            match part_of(v) {
                 Some(_) if parts.len() <= MAX_TYPE_EXPRESSION_PARTS => Visit::Expand,
                 _ => Visit::Stop(()),
             }
@@ -230,8 +266,10 @@ pub(crate) fn type_expression_text(shape: &FnShape<'_>, var: VarId) -> Option<St
     let mut texts: FxHashMap<VarId, String> = FxHashMap::default();
     let mut written: FxHashMap<VarId, usize> = FxHashMap::default();
     let mut operands = Vec::new();
+    let mut metadata = false;
     for v in parts {
-        let part = TypePart::of(shape, v)?;
+        let part = part_of(v)?;
+        metadata |= part.leaves_out_metadata(shape);
         operands.clear();
         part.operands(&mut operands);
         let size = 1 + operands
@@ -245,7 +283,31 @@ pub(crate) fn type_expression_text(shape: &FnShape<'_>, var: VarId) -> Option<St
         let text = part.text(&texts, v == var)?;
         texts.insert(v, text);
     }
-    texts.remove(&var)
+    let text = texts.remove(&var)?;
+    Some(TypeExpression { text, metadata })
+}
+
+/// The dotted name `var` spells (`Annotated`, `typing.Annotated`): a name of a module-level
+/// object and attributes of it, at most [`MAX_TYPE_EXPRESSION_PARTS`] parts.
+fn dotted_text(shape: &FnShape<'_>, var: VarId) -> Option<String> {
+    let mut attrs = Vec::new();
+    let mut v = var;
+    for _ in 0..MAX_TYPE_EXPRESSION_PARTS {
+        match TypePart::of(shape, v, &|_| false)? {
+            TypePart::Name(name) => {
+                attrs.push(name);
+                attrs.reverse();
+                return Some(attrs.join("."));
+            }
+            TypePart::Copy(src) => v = src,
+            TypePart::Attr(obj, attr) => {
+                attrs.push(attr);
+                v = obj;
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// One part of a type expression ([`type_expression_text`]).
@@ -258,6 +320,8 @@ enum TypePart<'a> {
     Copy(VarId),
     Attr(VarId, &'a str),
     Subscript(VarId, VarId),
+    /// A subscript of `Annotated`: its head, its type, and its metadata, which is spelled `...`.
+    Annotated(VarId, VarId, &'a [VarId]),
     Union(VarId, VarId),
     /// The arguments of a subscript (`str, Model` of `dict[str, Model]`).
     Tuple(&'a [VarId]),
@@ -266,8 +330,9 @@ enum TypePart<'a> {
 }
 
 impl<'a> TypePart<'a> {
-    /// The part `v` is, if it is one.
-    fn of(shape: &FnShape<'a>, v: VarId) -> Option<Self> {
+    /// The part `v` is, if it is one; `annotated` says whether a subscript's head names
+    /// `Annotated`.
+    fn of(shape: &FnShape<'a>, v: VarId, annotated: &dyn Fn(VarId) -> bool) -> Option<Self> {
         let f = shape.f;
         let inst = shape.inst(v);
         let name = match inst.map(|i| &i.kind) {
@@ -295,7 +360,19 @@ impl<'a> TypePart<'a> {
                 index,
                 is_slice: false,
                 ..
-            } => Self::Subscript(*obj, *index),
+            } => match shape.inst(*index).map(|i| &i.kind) {
+                Some(InstKind::AllocBuiltin {
+                    kind: BuiltinKind::Tuple,
+                    elems,
+                    ..
+                }) if !unpacks(elems) && annotated(*obj) => match elems.as_slice() {
+                    [ty, metadata @ ..] if !metadata.is_empty() => {
+                        Self::Annotated(*obj, *ty, metadata)
+                    }
+                    _ => Self::Subscript(*obj, *index),
+                },
+                _ => Self::Subscript(*obj, *index),
+            },
             InstKind::BinOp {
                 op: BinOpKind::BitOr,
                 lhs,
@@ -320,10 +397,26 @@ impl<'a> TypePart<'a> {
     fn operands(&self, next: &mut Vec<VarId>) {
         match self {
             Self::Copy(v) | Self::Attr(v, _) => next.push(*v),
-            Self::Subscript(a, b) | Self::Union(a, b) => next.extend([*a, *b]),
+            Self::Subscript(a, b) | Self::Annotated(a, b, _) | Self::Union(a, b) => {
+                next.extend([*a, *b]);
+            }
             Self::Tuple(elems) | Self::List(elems) => next.extend(elems.iter().copied()),
             Self::Name(_) | Self::Str(_) | Self::Constant(_) => {}
         }
+    }
+
+    /// Whether the part is a subscript of `Annotated` whose metadata holds a value other than a
+    /// string, `None`, or `...` ([`TypeExpression::metadata`]).
+    fn leaves_out_metadata(&self, shape: &FnShape<'a>) -> bool {
+        let Self::Annotated(_, _, metadata) = self else {
+            return false;
+        };
+        metadata.iter().any(|m| {
+            !matches!(
+                TypePart::of(shape, *m, &|_| false),
+                Some(Self::Str(_) | Self::Constant(_))
+            )
+        })
     }
 
     /// The part's text, from the texts of its operands (`spelled`); `whole` for the expression
@@ -346,6 +439,7 @@ impl<'a> TypePart<'a> {
             Self::Copy(v) => of(v)?.to_owned(),
             Self::Attr(obj, attr) => format!("{}.{attr}", of(obj)?),
             Self::Subscript(obj, index) => format!("{}[{}]", of(obj)?, of(index)?),
+            Self::Annotated(obj, ty, _) => format!("{}[{}, ...]", of(obj)?, of(ty)?),
             Self::Union(lhs, rhs) => format!("{} | {}", of(lhs)?, of(rhs)?),
             // `tuple[()]` subscripts the empty tuple.
             Self::Tuple([]) => "()".to_owned(),
