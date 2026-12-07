@@ -18,7 +18,7 @@
 //! 4. `report`: Boundary-Only Reporting.
 
 mod blind_spots;
-pub use blind_spots::{Blind, BlindCall, BlindSpotReach, UnresolvedReason};
+pub use blind_spots::{Blind, BlindCall, BlindSpotReach, SlotRef, UnresolvedReason};
 pub mod cache_flow;
 mod callgraph;
 pub mod cancellation;

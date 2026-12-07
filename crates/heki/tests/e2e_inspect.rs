@@ -4485,6 +4485,46 @@ class Holder:
 
 /// An attribute whose type is a union of container kinds: a store valid for each kind adds to
 /// the part of each.
+/// The fields of a dataclass hold what the callers of its generated constructor pass: open. A
+/// class variable is no field, so the classes stored into it count.
+#[test]
+fn slots_of_a_dataclass_are_open_except_its_class_variables() {
+    let p = Project::new("inspect_slot_dataclass");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/data.py",
+        r#"from dataclasses import dataclass, field
+from typing import Any, ClassVar
+
+
+class A:
+    pass
+
+
+@dataclass
+class Data:
+    items: list[Any] = field(default_factory=list)
+    registry: ClassVar[list[Any]] = []
+
+    def add(self) -> None:
+        self.items.append(A())
+        self.registry.append(A())
+"#,
+    );
+    let v = report(&p, "pkg.data.Data.add");
+    let slots: Vec<String> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| format!("{} {} {}", s["attr"], s["part"], s["classes"]))
+        .collect();
+    let a = r#"[{"class":"pkg.data.A","sites":["pkg/data.py:16"]}]"#;
+    assert_eq!(
+        slots,
+        [
+            r#""items" "items" null"#.to_owned(),
+            r#""items" "values" null"#.to_owned(),
+            format!(r#""registry" "items" {a}"#),
+        ]
+    );
+}
+
 #[test]
 fn slots_of_a_union_of_container_kinds_take_every_kind() {
     let p = Project::new("inspect_slot_union");
@@ -4505,11 +4545,33 @@ class Holder:
         self.data[0] = A()
 "#,
     );
+    // The parameter's items are what the callers pass, `Any` here: the slot is open, whatever
+    // `put` stores.
+    let v = report(&p, "pkg.holder.Holder.__init__");
+    let open: Vec<String> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| format!("{} {} {}", s["attr"], s["part"], s["classes"]))
+        .collect();
+    assert_eq!(open, [r#""data" "items" null"#, r#""data" "values" null"#]);
+    p.write(
+        "pkg/holder.py",
+        r#"class A:
+    pass
+
+
+class Holder:
+    def __init__(self, data: dict[int, A] | list[A]) -> None:
+        self.data = data
+
+    def put(self) -> None:
+        self.data[0] = A()
+"#,
+    );
     let v = report(&p, "pkg.holder.Holder.__init__");
     let slots: Vec<String> = (v["slots"].as_array().unwrap().iter())
         .map(|s| format!("{} {} {}", s["attr"], s["part"], s["classes"]))
         .collect();
-    let a = r#"[{"class":"pkg.holder.A","sites":["pkg/holder.py:13"]}]"#;
+    // The binding counts the declared items, `put` stores another.
+    let a = r#"[{"class":"pkg.holder.A","sites":["pkg/holder.py:7","pkg/holder.py:10"]}]"#;
     assert_eq!(
         slots,
         [
