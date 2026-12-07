@@ -5769,6 +5769,57 @@ fn raised_classes_are_looked_up_once_per_statement() {
     );
 }
 
+/// A method with many branches, each writing a new attribute of `self` and raising, then
+/// calling a helper changing a list: the effects around the raises are placed with one closure
+/// over the blocks each way, in steps linear in the method. A side names eight attributes of
+/// `self` and is open past them. Past 64 project calls every side counts every call: the calls
+/// after the one raise of `first` count before it too.
+#[test]
+fn effects_around_raises_take_steps_linear_in_the_function() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "class Bad(Exception):".to_owned(),
+            "    pass".to_owned(),
+            String::new(),
+            String::new(),
+            "def helper(xs):".to_owned(),
+            "    xs.append(1)".to_owned(),
+            String::new(),
+            String::new(),
+            "def first(flag, ys, zs):".to_owned(),
+            "    if flag:".to_owned(),
+            "        raise Bad".to_owned(),
+        ];
+        lines.extend((0..64).map(|_| "    helper(ys)".to_owned()));
+        lines.extend([
+            "    helper(zs)".to_owned(),
+            String::new(),
+            String::new(),
+            "class C:".to_owned(),
+            "    def run(self, flags, ys):".to_owned(),
+        ]);
+        for i in 0..n {
+            lines.push(format!("        if flags[{i}]:"));
+            lines.push(format!("            self.a{i} = 1"));
+            lines.push("            raise Bad".to_owned());
+            lines.push("        helper(ys)".to_owned());
+        }
+        let p = Project::new(&format!("bounds_raise_effects_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let run = past_budgets(2_000, &[], shape, |p| inspect_counted(p, "m.C.run"));
+    let bad = &run["raises"]["classes"][0];
+    assert_eq!(bad["class"], json!("m.Bad"), "{run:#}");
+    assert_eq!(bad["before"]["params"], json!(["self", "ys"]));
+    assert_eq!(bad["before"]["self_attrs"].as_array().unwrap().len(), 8);
+    assert_eq!(bad["before"]["open"], json!(true));
+    let (first, _) = inspect_counted(&shape(1), "m.first");
+    let bad = &first["raises"]["classes"][0];
+    assert_eq!(bad["before"]["params"], json!(["ys", "zs"]), "{first:#}");
+    assert_eq!(bad["after"]["params"], json!(["ys", "zs"]));
+}
+
 /// Puts after each of many branches that may build a new unbounded queue: the queue of each put
 /// is a phi of the previous one and a new queue, back to a bounded one.
 fn queue_rebindings(steps: usize) -> String {

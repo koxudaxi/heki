@@ -1411,6 +1411,8 @@ struct Extractor<'a> {
     sites: Vec<CallSite>,
     /// The calls of catalog entries with `raises` rows ([`Self::raise_facts`]).
     raise_calls: Vec<raises::CatalogCall>,
+    /// The function's own outliving effects by instruction ([`raises::MayRaise::around`]).
+    effect_points: Vec<(Position, raises::Targets)>,
     /// [`raises::MayRaise::exits_with_one`]: a `return 1` or a `sys.exit(1)` was seen.
     exits_with_one: bool,
     /// Resolved callee of every `Call` / `MethodCall` by position (for the iteration flow).
@@ -1994,6 +1996,7 @@ impl<'a> Extractor<'a> {
             one_thread_steps: OnceCell::new(),
             shields: OnceCell::new(),
             raise_calls: Vec::new(),
+            effect_points: Vec::new(),
             exits_with_one: false,
             redelivery_budget: OnceCell::new(),
             state_tests: OnceCell::new(),
@@ -3346,6 +3349,12 @@ impl<'a> Extractor<'a> {
         if !self.opt_in.shared_state {
             return;
         }
+        if matches!(state, SharedState::Global(_)) {
+            self.effect_point(raises::Targets {
+                globals: true,
+                ..raises::Targets::default()
+            });
+        }
         let f = self.summary.shared_state_mut();
         match &state {
             SharedState::Global(_) => f.globals = true,
@@ -4318,6 +4327,7 @@ impl<'a> Extractor<'a> {
             .collect();
         self.raise_calls.push(raises::CatalogCall {
             block: bb,
+            at: self.pos.1,
             span,
             callee: entry.api.clone().unwrap_or_else(|| symbol.to_owned()),
             rows,
@@ -4354,10 +4364,11 @@ impl<'a> Extractor<'a> {
             ..raises::MayRaise::default()
         };
         let path = self.path.to_path_buf();
+        let mut origins: Vec<(String, raises::Place)> = Vec::new();
         let add = |may: &mut raises::MayRaise, block, class: &str, origin, chain| {
             let mro: Option<Arc<[String]>> = classes.mro(class).map(Arc::from);
             let Some(doubt) = raises::past(&local.levels_at(block), mro.as_deref()) else {
-                return;
+                return false;
             };
             let way = raises::RaiseWay {
                 origin: Arc::new(origin),
@@ -4365,6 +4376,7 @@ impl<'a> Extractor<'a> {
                 maybe_taken: doubt,
             };
             may.add(class, mro.as_ref(), way);
+            true
         };
         for &(block, _) in &self.f.raises {
             let bb = self.f.block(block);
@@ -4405,7 +4417,9 @@ impl<'a> Extractor<'a> {
                 span: statement,
                 kind: raises::OriginKind::Raise { message },
             };
-            add(&mut may, block, &class, origin, Vec::new());
+            if add(&mut may, block, &class, origin, Vec::new()) {
+                origins.push((class, raises::Place::Raise(block)));
+            }
         }
         let mut calls = std::mem::take(&mut self.raise_calls);
         calls.sort_by(|a, b| {
@@ -4424,7 +4438,9 @@ impl<'a> Extractor<'a> {
                         constant: call.constant,
                     },
                 };
-                add(&mut may, call.block, class, origin, vec![hop.clone()]);
+                if add(&mut may, call.block, class, origin, vec![hop.clone()]) {
+                    origins.push((class.clone(), raises::Place::At(call.block, call.at)));
+                }
             }
         }
         let mut catches: Vec<(Span, Arc<[raises::Level]>)> = (self.project_calls.iter())
@@ -4436,9 +4452,59 @@ impl<'a> Extractor<'a> {
         catches.sort_by_key(|(s, _)| (s.start, s.end));
         catches.dedup_by_key(|(s, _)| (s.start, s.end));
         may.catches = catches;
+        if self.opt_in.raise_effects {
+            may.effects_open = self.summary.unknown_calls;
+            may.order = self.effect_order(&local, &origins);
+        }
         if may != raises::MayRaise::default() {
             self.summary.raises = Some(Box::new(may));
         }
+    }
+
+    /// The outliving effects the catalog declares of the function itself, which may run
+    /// wherever it runs. Read from the declaration, as [`Self::apply_declaration`] runs after
+    /// [`Self::raise_facts`].
+    fn declared_targets(&self) -> raises::Targets {
+        let declared = self.cx.kb.declared(&self.key.fqn());
+        let effects = declared.iter().flat_map(|entry| &entry.effects);
+        raises::Targets {
+            output: effects
+                .filter(|e| self.opt_in.keeps(**e))
+                .any(|e| *e == ExecEffectKind::Output),
+            ..raises::Targets::default()
+        }
+    }
+
+    /// [`raises::MayRaise::order`]: where the function's own effects and its project calls are
+    /// relative to its origins `origins` and its calls. `None` when nothing it does outlives it
+    /// or nothing in it may raise.
+    fn effect_order(
+        &mut self,
+        local: &raises::LocalRaises<'_, '_>,
+        origins: &[(String, raises::Place)],
+    ) -> Option<Box<raises::EffectOrder>> {
+        let mut calls: Vec<(Span, Position)> = (self.project_calls.iter())
+            .map(|c| (self.sites[c.site].span, c.at))
+            .collect();
+        calls.sort_by_key(|(s, at)| (s.start, s.end, *at));
+        calls.dedup_by_key(|(s, _)| (s.start, s.end));
+        // A call heki cannot resolve is open where it runs (an effect point); an A1 hazard
+        // (`exec`, `locals()`, a body too large to model) everywhere.
+        let mut everywhere = self.declared_targets();
+        everywhere.open |= !self.f.a1_hazards.is_empty();
+        let effects = std::mem::take(&mut self.effect_points);
+        if (origins.is_empty() && calls.is_empty())
+            || (effects.is_empty() && calls.is_empty() && everywhere.is_empty())
+        {
+            return None;
+        }
+        let input = raises::OrderInput {
+            effects: &effects,
+            calls: &calls,
+            origins,
+            everywhere,
+        };
+        Some(Box::new(local.effect_order(&input)))
     }
 
     /// The task scopes a context-manager generator holds at its yields
@@ -8173,6 +8239,12 @@ impl<'a> Extractor<'a> {
 
     /// A change below the attribute `attr` of parameter `i` (of the object `p.attr` holds).
     fn change_below_param_attr(&mut self, i: u8, attr: String, span: Span) {
+        let bit = 1u64.checked_shl(u32::from(i)).unwrap_or(0);
+        self.effect_point(raises::Targets {
+            params: bit,
+            params_below: bit,
+            ..raises::Targets::default()
+        });
         self.summary
             .changed_param_attrs
             .entry(i)
@@ -8195,6 +8267,23 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// An outliving effect at the instruction in view ([`raises::MayRaise::around`]).
+    fn effect_point(&mut self, targets: raises::Targets) {
+        if self.opt_in.raises && self.opt_in.raise_effects {
+            self.effect_points.push((self.pos, targets));
+        }
+    }
+
+    /// [`Self::effect_point`] of a change of an attribute of `self`.
+    fn self_attr_effect(&mut self, attr: &str) {
+        let mut targets = raises::Targets {
+            params: 1,
+            ..raises::Targets::default()
+        };
+        targets.add_self_attr(attr);
+        self.effect_point(targets);
+    }
+
     /// The function's own change, at `span`, of parameter `i` at `path`.
     fn mutate_param(&mut self, i: u8, path: String, span: Span) {
         self.mutate_param_keyed(i, path, None, span);
@@ -8204,6 +8293,10 @@ impl<'a> Extractor<'a> {
     /// itself stores or removes ([`EffectSummary::param_store_keys`]).
     fn mutate_param_keyed(&mut self, i: u8, path: String, key: Option<&str>, span: Span) {
         let memo = self.memo_fills.contains(&self.pos);
+        self.effect_point(raises::Targets {
+            params: 1u64.checked_shl(u32::from(i)).unwrap_or(0),
+            ..raises::Targets::default()
+        });
         let keys =
             (self.ownership && path.is_empty()).then(|| BTreeSet::from([key.map(str::to_owned)]));
         (self.summary).note_keyed_param_change(i, path, memo, keys.as_ref());
@@ -8439,6 +8532,7 @@ impl<'a> Extractor<'a> {
             self.opt_in.imports && !owner.is_self && imports::module_store_reaches_imports(attr);
         let written = owner.written();
         if owner.is_self {
+            self.self_attr_effect(attr);
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
                 attr: attr.to_owned(),
                 const_key: None,
@@ -9118,6 +9212,7 @@ impl<'a> Extractor<'a> {
             self.external_write(holder, item_key.0.clone(), WriteKind::ContainerMut, span);
         }
         if let Some(attr) = self.self_attr_alias.get(&var).cloned() {
+            self.self_attr_effect(&attr);
             self.summary.mutates_self_attrs.insert(AttrKeyPath {
                 attr,
                 const_key: const_key.map(str::to_owned),
@@ -10476,6 +10571,10 @@ impl<'a> Extractor<'a> {
             }
             Callee::TooMany(_) | Callee::Unresolved => {
                 self.summary.unknown_calls = true;
+                self.effect_point(raises::Targets {
+                    open: true,
+                    ..raises::Targets::default()
+                });
                 None
             }
         }
@@ -12493,6 +12592,12 @@ impl<'a> Extractor<'a> {
                     .filter(|(of, _)| of == e)
                     .map(|(_, g)| g.clone()),
             );
+            if *e == ExecEffectKind::Output {
+                self.effect_point(raises::Targets {
+                    output: true,
+                    ..raises::Targets::default()
+                });
+            }
             let had = !self.summary.direct_exec_effects.insert(*e);
             guards::add_occurrence(&mut self.summary.exec_guards, *e, had, &guards);
             let chain = vec![Arc::new(self.hop(api.clone(), span))];

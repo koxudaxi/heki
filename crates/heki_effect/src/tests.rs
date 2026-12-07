@@ -3437,14 +3437,49 @@ fn exception_classes_are_placed_through_the_project_and_the_class_rows() {
     assert_eq!(takes("builtins.Exception", "errors.Stop"), Takes::No);
 }
 
+/// A comment that moves the code changes no set-order fact (`EFF112`'s flows): Early Cutoff
+/// compares them without their spans, whatever end a flow has (here a progress line).
+#[test]
+fn a_moved_line_changes_no_set_order_fact() {
+    let src = "from pathlib import Path\n\n\ndef clean(names: set[str]) -> None:\n    for name in names:\n        print(\"removing \" + name)\n        Path(name).unlink()\n";
+    let order = |src: &str| {
+        let built = [build("tidy.py", src)];
+        let inputs: Vec<ModuleInput<'_>> = built.iter().map(input).collect();
+        let index = analyze_project_for(
+            &inputs,
+            &[],
+            &kb(),
+            None,
+            None,
+            TypedWrites::default(),
+            OptInFacts::ALL,
+        );
+        let s = summary(&index, "tidy", "clean");
+        (
+            s.set_order.clone().unwrap(),
+            s.without_locations().set_order.unwrap(),
+        )
+    };
+    let (here, here_without) = order(src);
+    let (moved, moved_without) = order(&format!("# moved\n{src}"));
+    let ends = || here.flows.iter().flat_map(|f| &f.ends);
+    assert!(
+        ends().any(|e| matches!(e, crate::order_flow::OrderEnd::Progress { .. })),
+        "{here:?}"
+    );
+    assert_ne!(here, moved);
+    assert_eq!(here_without, moved_without);
+}
+
 /// A cycle past its iteration budget may raise more than its members say, also with the raise
-/// facts opted in (as EFF121 reads them), where the cycle marks each member's fact open.
+/// facts opted in (as EFF121 reads them), where the cycle marks each member's fact open, and
+/// the effects around its raises may be more than they list.
 #[test]
 fn a_cycle_past_its_iteration_budget_may_raise_anything() {
-    let mut src = String::new();
+    let mut src = String::from("SEEN: list[int] = []\n\n");
     for i in 0..24 {
         src.push_str(&format!(
-            "def f{i}(n: int) -> int:\n    if n == {i}:\n        raise ValueError(n)\n    return f{}(n - 1)\n\n",
+            "def f{i}(n: int) -> int:\n    SEEN.append(n)\n    if n == {i}:\n        raise ValueError(n)\n    return f{}(n - 1)\n\n",
             (i + 1) % 24
         ));
     }
@@ -3463,10 +3498,13 @@ fn a_cycle_past_its_iteration_budget_may_raise_anything() {
     );
     let raises = |index: &ProjectIndex| summary(index, "ring", "f0").raises.clone().unwrap();
     assert!(!raises(&index).open);
+    let before = |index: &ProjectIndex| raises(index).around["builtins.ValueError"].before.clone();
+    assert!(before(&index).globals && !before(&index).open);
     let all: FxHashSet<FuncKey> = index.all_functions().collect();
     crate::callgraph::reset_to_local(&mut index, &all);
     crate::callgraph::propagate_with_budget(&mut index, &all, 1);
     assert!(raises(&index).open);
+    assert!(before(&index).open);
     // With the raise facts off, the cycle past its budget leaves them unset.
     let opt_in = OptInFacts {
         raises: false,

@@ -10,6 +10,7 @@ use crate::fresh::FreshReturn;
 use crate::guards;
 use crate::guards::{given_at_call, returned_given};
 use crate::iterations;
+use crate::raises::Targets;
 use crate::scc::tarjan_scc;
 use crate::task_scopes::{HoldsScope, TaskScopeFacts};
 use crate::witness;
@@ -797,6 +798,11 @@ fn recompute(
 fn join_raises(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut EffectSummary) {
     let mut may = s.raises.take().map_or_else(Default::default, |b| *b);
     join_sites(index, sites, &mut may);
+    // The order is local: the final summary keeps only the sides it joins.
+    if let Some(order) = may.order.take() {
+        let calls = call_effects(index, sites, &may, s);
+        may.join_around(&order, &calls);
+    }
     if may != crate::raises::MayRaise::default() {
         s.raises = Some(Box::new(may));
     }
@@ -837,6 +843,129 @@ impl ProjectIndex {
         part.catches = Vec::new();
         part
     }
+}
+
+/// What each call of `sites` running a callee's body there changes, and what its callees change
+/// around the raises it lets through its clauses, mapped into the caller
+/// ([`crate::raises::MayRaise::join_around`]).
+fn call_effects(
+    index: &ProjectIndex,
+    sites: &[(PathBuf, usize)],
+    may: &crate::raises::MayRaise,
+    local: &EffectSummary,
+) -> Vec<crate::raises::CallEffects> {
+    use crate::raises::CallEffects;
+    let mut out = Vec::with_capacity(sites.len());
+    for (path, i) in sites {
+        let site = &index.files[path].call_sites[*i];
+        let mut call = CallEffects {
+            span: site.span,
+            whole: Targets::default(),
+            raised: BTreeMap::new(),
+        };
+        let callees = (site.project_callees().iter())
+            .filter_map(|bc| Some((bc, index.summary(&bc.callee)?)))
+            .filter(|(_, callee)| body_runs_on_stack(site, callee));
+        for (bc, callee) in callees {
+            let map = |t: &Targets| targets_at_call(t, local, site, bc);
+            call.whole.join(&map(&changed_targets(callee)));
+            let Some(raised) = callee.raises.as_deref() else {
+                continue;
+            };
+            for (class, ways) in &raised.classes {
+                if !may.lets_through(site.span, ways.mro.as_deref()) {
+                    continue;
+                }
+                let sides = call.raised.entry(class.clone()).or_default();
+                if let Some(a) = raised.around.get(class) {
+                    sides.before.join(&map(&a.before));
+                    sides.after.join(&map(&a.after));
+                }
+            }
+        }
+        out.push(call);
+    }
+    out
+}
+
+/// What a call of the function with the summary `s` may change that outlives it, in its own
+/// terms: the parameters it changes (`self` when it changes an attribute of it), the `self`
+/// attributes, module globals, the output, and `open` when it, or a function it calls, makes a
+/// call heki cannot resolve ([`crate::raises::MayRaise::effects_open`]).
+fn changed_targets(s: &EffectSummary) -> Targets {
+    let mut t = Targets {
+        params: s.mutates_params,
+        globals: s.changes_globals(),
+        output: s.transitive_exec_effects.contains(&ExecEffectKind::Output)
+            || s.direct_exec_effects.contains(&ExecEffectKind::Output),
+        open: s.unknown_calls || s.raises.as_deref().is_some_and(|r| r.effects_open),
+        ..Targets::default()
+    };
+    for &i in s.changed_param_attrs.keys().filter(|i| **i < 64) {
+        t.params_below |= 1u64 << i;
+    }
+    for w in &s.mutates_self_attrs {
+        t.params |= 1;
+        t.add_self_attr(&w.attr);
+    }
+    t
+}
+
+/// The targets `t` of a callee in the terms of the caller (whose local facts are `local`) at
+/// `site`: a changed parameter is the caller's parameters, or the attribute of the caller's
+/// `self`, the argument may be, or the shared state the caller hands it
+/// ([`handed_changes`]); a change of an object the caller made itself does not outlive it, and
+/// a shallow copy shares only a change below its top level ([`copy_shares`]). The callee's
+/// `self` attributes are the caller's when the call is on the caller's `self`.
+fn targets_at_call(
+    t: &Targets,
+    local: &EffectSummary,
+    site: &CallSite,
+    bc: &BoundCallee,
+) -> Targets {
+    let mut out = Targets {
+        globals: t.globals,
+        output: t.output,
+        open: t.open,
+        ..Targets::default()
+    };
+    let bits = |ps: &mut dyn Iterator<Item = u8>| {
+        ps.filter(|p| *p < 64).fold(0, |acc, p| acc | (1u64 << p))
+    };
+    for (k, o) in bc.params.iter().enumerate().take(64) {
+        if t.params & (1u64 << k) == 0 {
+            continue;
+        }
+        let below = t.params_below & (1u64 << k) != 0;
+        let whole = o.may_params | bits(&mut o.param.iter().map(|(p, _)| *p));
+        let held = o.typed_field_holder
+            | bits(&mut (o.param.iter().filter(|(_, a)| a.is_some()).map(|(p, _)| *p)))
+            | bits(&mut o.param_elements.iter().map(|(p, _)| *p))
+            | bits(&mut copy_shares(o, below).map(|(p, _)| *p).into_iter());
+        out.params |= whole | held;
+        out.params_below |= held | if below { whole } else { 0 };
+        if let Some(attr) = &o.self_attr {
+            out.add_self_attr(attr);
+        }
+    }
+    if site.recv_is_self {
+        for attr in &t.self_attrs {
+            out.add_self_attr(attr);
+        }
+    }
+    let changes = |j: u8| {
+        1u64.checked_shl(u32::from(j))
+            .is_some_and(|bit| t.params & bit != 0)
+    };
+    out.globals |= (handed_changes(local, site, bc, changes))
+        .any(|state| matches!(state, SharedState::Global(_)));
+    out
+}
+
+/// The caller's parameter and the path a shallow copy `o` of it hands a callee: it shares a
+/// change of the callee's parameter only below the copied top level (`below`).
+fn copy_shares(o: &ArgOrigin, below: bool) -> Option<&(u8, Option<String>)> {
+    o.param_copy.as_ref().filter(|_| below)
 }
 
 /// Join into `may` what each call of `sites` running a callee's body there lets through its
@@ -2160,6 +2289,24 @@ fn add_cell_changes(
     }
 }
 
+/// The shared state the caller (whose local summary is `local`) hands to the callee `bc` at
+/// `site` as an argument the callee changes (`changes`: by the callee's parameter).
+fn handed_changes<'l>(
+    local: &'l EffectSummary,
+    site: &CallSite,
+    bc: &BoundCallee,
+    changes: impl Fn(u8) -> bool,
+) -> impl Iterator<Item = &'l SharedState> {
+    let ci = site
+        .project_callees()
+        .iter()
+        .position(|b| std::ptr::eq(b, bc))
+        .expect("an edge's callee is one of its call site's callees");
+    (local.handed_at(site.span, ci))
+        .filter(move |h| changes(h.param))
+        .map(|h| &h.state)
+}
+
 /// Add to `t` the shared state the caller (whose local summary is `local`) hands to the callee
 /// `bc` at `site` when the callee's `facts` change that argument (`helper(CACHE)`, a method of a
 /// module-level object changing `self`).
@@ -2173,16 +2320,8 @@ fn add_handed_changes(
     if local.shared_state.is_none() {
         return;
     }
-    let ci = site
-        .project_callees()
-        .iter()
-        .position(|b| std::ptr::eq(b, bc))
-        .expect("an edge's callee is one of its call site's callees");
-    let changed: Vec<&SharedState> = local
-        .handed_at(site.span, ci)
-        .filter(|h| facts.changes_argument(h.param))
-        .map(|h| &h.state)
-        .collect();
+    let changed: Vec<&SharedState> =
+        handed_changes(local, site, bc, |j| facts.changes_argument(j)).collect();
     if changed.is_empty() {
         return;
     }
@@ -2488,9 +2627,8 @@ fn add_param_changes(
     }
     // A shallow copy of the caller's parameter shares exactly the objects below its top
     // level with it.
-    if let Some((p, copied)) = &o.param_copy
-        && let Some(attrs) = facts.changed_param_attrs.get(&i)
-    {
+    let below = facts.changed_param_attrs.get(&i);
+    if let (Some((p, copied)), Some(attrs)) = (copy_shares(o, below.is_some()), below) {
         for attr in attrs {
             let path = copied.clone().unwrap_or_else(|| attr.clone());
             t.note_param_change(*p, path.clone(), memo(attr));

@@ -683,7 +683,7 @@ pub fn owned_chain(chain: &[Arc<CallHop>]) -> Vec<CallHop> {
 }
 
 /// A parameter mask that names no parameter: left out of a serialized fact.
-fn no_params(mask: &u64) -> bool {
+pub(crate) fn no_params(mask: &u64) -> bool {
     *mask == 0
 }
 
@@ -2478,6 +2478,7 @@ impl EffectSummary {
             r.without_locations();
         }
         out.data_values = (out.data_values).map(|d| Box::new(d.without_locations()));
+        out.set_order = (out.set_order).map(|o| Box::new(o.without_locations()));
         out.retyped_param_changes = None;
         out.guarded = out.guarded.map(|g| Box::new(g.without_locations()));
         if let Some(t) = &mut out.task_scopes {
@@ -2654,7 +2655,9 @@ impl EffectSummary {
     /// are kept), and it holds no task scope.
     pub(crate) fn lose_cycle_facts(&mut self, raises_kept: bool) {
         if raises_kept {
-            self.raises.get_or_insert_with(Default::default).open = true;
+            let may = self.raises.get_or_insert_with(Default::default);
+            may.open = true;
+            may.open_around();
         }
         self.unknown_calls = true;
         self.only_read_params = 0;
@@ -4361,6 +4364,8 @@ pub struct OptInFacts {
     /// [`EffectSummary::raises`], which `heki inspect` shows and the language server keeps
     /// current.
     pub raises: bool,
+    /// [`raises::MayRaise::around`] besides [`Self::raises`], which `heki inspect` shows.
+    pub raise_effects: bool,
     /// [`OptInTables::slot_stores`], which `heki inspect` lists and `heki recommend`'s offer
     /// for an `Any` slot reads ([`slots`]).
     pub slot_classes: bool,
@@ -4394,6 +4399,7 @@ impl OptInFacts {
         dispatch: false,
         class_owners: false,
         raises: true,
+        raise_effects: true,
         slot_classes: true,
     };
 

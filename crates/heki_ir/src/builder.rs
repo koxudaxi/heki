@@ -539,7 +539,10 @@ impl<'a> ModuleLowerer<'a> {
             templates: Vec::new(),
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
+            finally_trys: Vec::new(),
+            finally_loops: Vec::new(),
             raises: Vec::new(),
+            fall_through: Vec::new(),
             except_star: Vec::new(),
             blocks: Vec::new(),
             loops: Vec::new(),
@@ -875,8 +878,14 @@ struct FnBuilder<'m, 'a> {
     class_patterns: Vec<ClassPattern>,
     /// `IrFunction::finally_bodies`.
     finally_bodies: Vec<Span>,
+    /// `IrFunction::finally_trys`.
+    finally_trys: Vec<Span>,
+    /// `IrFunction::finally_loops`.
+    finally_loops: Vec<Vec<BlockId>>,
     /// `IrFunction::raises`.
     raises: Vec<(BlockId, Option<VarId>)>,
+    /// `IrFunction::fall_through`, unsorted.
+    fall_through: Vec<(BlockId, BlockId)>,
     /// `IrFunction::except_star`.
     except_star: Vec<ExceptStar>,
     /// The statement uses of the function (`ModuleIr::statement_uses`).
@@ -989,7 +998,10 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             templates: Vec::new(),
             class_patterns: Vec::new(),
             finally_bodies: Vec::new(),
+            finally_trys: Vec::new(),
+            finally_loops: Vec::new(),
             raises: Vec::new(),
+            fall_through: Vec::new(),
             except_star: Vec::new(),
             statement_uses: Vec::new(),
             pytestmark: Vec::new(),
@@ -1067,6 +1079,7 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     fn ensure_open_block(&mut self) {
         if self.is_terminated(self.cur_bb) {
             let dead = self.new_block(true);
+            self.fall_through.push((self.cur_bb, dead));
             self.cur_bb = dead;
         }
     }
@@ -1120,11 +1133,13 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
     fn terminate(&mut self, term: Terminator) {
         let bb = self.cur_bb;
         if self.terminated[bb.0 as usize] {
+            (self.fall_through).extend(term.successors().into_iter().map(|s| (bb, s)));
             return;
         }
         // Code no path reaches (after a `return`, or after a `try` every path leaves) flows
         // nowhere: its jumps would give live blocks a predecessor with unbound values.
         let term = if self.is_dead(bb) {
+            (self.fall_through).extend(term.successors().into_iter().map(|s| (bb, s)));
             Terminator::Unreachable
         } else {
             term
@@ -2623,15 +2638,15 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.unwind.push(Unwind::Loop);
         self.lower_suite(&f.body);
         self.unwind.pop();
-        if !self.is_terminated(self.cur_bb) {
-            let tail = self.cur_bb;
-            if !self.is_dead(tail)
-                && let Some(top) = self.loop_stack.last_mut()
-            {
-                top.back_edges.push(tail);
-            }
-            self.terminate(Terminator::Jump(header_bb));
+        // A body its terminator ended still records the edge back as its way on.
+        let tail = self.cur_bb;
+        if !self.is_terminated(tail)
+            && !self.is_dead(tail)
+            && let Some(top) = self.loop_stack.last_mut()
+        {
+            top.back_edges.push(tail);
         }
+        self.terminate(Terminator::Jump(header_bb));
 
         // Pop loop BEFORE lowering `orelse` (which runs at outer depth `d`).
         let finished = self.loop_stack.pop().unwrap();
@@ -2712,15 +2727,15 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.unwind.push(Unwind::Loop);
         self.lower_suite(&w.body);
         self.unwind.pop();
-        if !self.is_terminated(self.cur_bb) {
-            let tail = self.cur_bb;
-            if !self.is_dead(tail)
-                && let Some(top) = self.loop_stack.last_mut()
-            {
-                top.back_edges.push(tail);
-            }
-            self.terminate(Terminator::Jump(header_bb));
+        // A body its terminator ended still records the edge back as its way on.
+        let tail = self.cur_bb;
+        if !self.is_terminated(tail)
+            && !self.is_dead(tail)
+            && let Some(top) = self.loop_stack.last_mut()
+        {
+            top.back_edges.push(tail);
         }
+        self.terminate(Terminator::Jump(header_bb));
 
         let finished = self.loop_stack.pop().unwrap();
         self.seal_block(header_bb);
@@ -2863,6 +2878,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
                 start: Span::from(first.range()).start,
                 end: Span::from(last.range()).end,
             });
+            self.finally_trys.push(Span::from(t.range));
+            (self.finally_loops).push(self.loop_stack.iter().map(|l| l.header).collect());
         }
         if has_finally {
             self.unwind.push(Unwind::Finally {
@@ -2898,6 +2915,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             }
             self.terminate(Terminator::Jump(normal_next));
         }
+        // A body its terminator ended goes on there had it not ended.
+        self.terminate(Terminator::Jump(normal_next));
 
         if let Some(disp) = dispatch_bb {
             self.seal_block(disp);
@@ -4527,6 +4546,8 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
         self.shape_patterns.clear();
         self.class_patterns.clear();
         self.finally_bodies.clear();
+        self.finally_trys.clear();
+        self.finally_loops.clear();
         self.raises.clear();
         self.except_star.clear();
         self.statement_uses.clear();
@@ -4650,7 +4671,15 @@ impl<'m, 'a> FnBuilder<'m, 'a> {
             templates: self.templates,
             class_patterns: self.class_patterns,
             finally_bodies: self.finally_bodies,
+            finally_trys: self.finally_trys,
+            finally_loops: self.finally_loops,
             raises: self.raises,
+            fall_through: {
+                let mut edges = self.fall_through;
+                edges.sort_unstable();
+                edges.dedup();
+                edges
+            },
             except_star: self.except_star,
             blocks: self.blocks,
             loops: self.finished_loops,

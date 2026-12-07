@@ -4600,3 +4600,813 @@ fn slots_keep_at_most_sixteen_literal_keys() {
     assert_eq!(parts[0], "values");
     assert_eq!(parts[16], "[\"k15\"]");
 }
+
+const AROUND_EFFECTS: &str = r#"import json
+import warnings
+from typing import Any
+
+LOG: list[str] = []
+
+
+class Bad(Exception):
+    pass
+
+
+def check(name: str) -> None:
+    if name.endswith("?"):
+        raise Bad(name)
+    LOG.append(name)
+
+
+def record(out: list[str], name: str) -> None:
+    out.append(name)
+
+
+def load(names: list[str], out: list[str]) -> None:
+    record(out, "start")
+    for name in names:
+        check(name)
+    warnings.warn("loaded")
+    record(names, "end")
+
+
+def parsed(text: str, out: list[str]) -> Any:
+    out.append("parsing")
+    value = json.loads(text)
+    print("parsed")
+    return value
+
+
+def guarded(names: list[str], out: list[str]) -> None:
+    try:
+        load(names, out)
+    except Bad:
+        pass
+
+
+def blind(code: str, name: str) -> None:
+    exec(code)
+    check(name)
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.items: list[str] = []
+        self.seen: list[str] = []
+
+    def add(self, name: str) -> None:
+        self.items.append(name)
+        check(name)
+        self.seen.append(name)
+
+    def run(self, name: str) -> None:
+        self.add(name)
+
+    def fill(self, name: str) -> None:
+        load([name], self.seen)
+"#;
+
+const AROUND_ATTEMPTS: &str = r#"class Refused(Exception):
+    pass
+
+
+class Parser:
+    def __init__(self, diagnostics: list[str]) -> None:
+        self.diagnostics = diagnostics  # outlives the parser: the run's diagnostics
+        self.models: list[str] = []
+
+    def parse(self, names: list[str], *, strict: bool = True, quiet: bool = False) -> list[str]:
+        for name in names:
+            if name.startswith("x-") and not quiet:
+                self.diagnostics.append(f"{name} is an extension")  # early: before a raise
+            if strict and name.endswith("?"):
+                raise Refused(name)
+            self.models.append(name.rstrip("?"))
+        if not quiet:
+            self.diagnostics.append(f"{len(self.models)} models")  # late: only past every raise
+        return self.models
+
+    def parse_checked(self, names: list[str], *, strict: bool = True, quiet: bool = False) -> list[str]:
+        """Every diagnostic comes before the first raise."""
+        if not quiet:
+            self.diagnostics.extend(f"{name} is an extension" for name in names if name.startswith("x-"))
+            self.diagnostics.append(f"{len(names)} names")
+        for name in names:
+            if strict and name.endswith("?"):
+                raise Refused(name)
+            self.models.append(name.rstrip("?"))
+        return self.models
+"#;
+
+/// Per class of the `raises` object, what may change before a raise of it and past one, each as
+/// `names, self.<attr>, globals, output, open` in that order.
+fn around(v: &Value) -> Vec<(String, String, String)> {
+    let side = |s: &Value| {
+        let mut names: Vec<String> = strings(&s["params"]);
+        names.extend(
+            strings(&s["self_attrs"])
+                .into_iter()
+                .map(|a| format!("self.{a}")),
+        );
+        for flag in ["globals", "output", "open"] {
+            if s[flag].as_bool().unwrap() {
+                names.push(flag.to_owned());
+            }
+        }
+        names.join(", ")
+    };
+    (v["raises"]["classes"].as_array().unwrap().iter())
+        .map(|c| {
+            let class = c["class"].as_str().unwrap().to_owned();
+            (class, side(&c["before"]), side(&c["after"]))
+        })
+        .collect()
+}
+
+/// The effects around raises: per class, what outlives the call and may change before a raise
+/// of it, and what lies past one on the way the call would have gone on. A raise skips what its
+/// block would have gone on to, a call that may raise adds its callees' sides mapped through
+/// the arguments it binds (a parameter, an attribute of `self`, the receiver `self`), a change of
+/// an object the caller made itself does not outlive it, a clause taking the class drops it, and
+/// a call heki cannot resolve leaves both sides open.
+#[test]
+fn raises_list_the_effects_before_and_past_each_raise() {
+    let p = Project::new("inspect_raise_effects");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/fx.py", AROUND_EFFECTS)
+        .write("pkg/attempts.py", AROUND_ATTEMPTS);
+    let bad = |before: &str, after: &str| {
+        vec![("pkg.fx.Bad".to_owned(), before.to_owned(), after.to_owned())]
+    };
+    assert_eq!(around(&report(&p, "pkg.fx.check")), bad("", "globals"));
+    assert_eq!(
+        around(&report(&p, "pkg.fx.load")),
+        bad("out, globals", "names, globals, output")
+    );
+    assert_eq!(
+        around(&report(&p, "pkg.fx.parsed")),
+        [(
+            "json.JSONDecodeError".to_owned(),
+            "out".to_owned(),
+            "output".to_owned()
+        )]
+    );
+    assert_eq!(around(&report(&p, "pkg.fx.guarded")), []);
+    assert_eq!(
+        around(&report(&p, "pkg.fx.blind")),
+        bad("open", "globals, open")
+    );
+    let add = bad("self, self.items", "self, self.seen, globals");
+    assert_eq!(around(&report(&p, "pkg.fx.Holder.add")), add);
+    assert_eq!(around(&report(&p, "pkg.fx.Holder.run")), add);
+    assert_eq!(
+        around(&report(&p, "pkg.fx.Holder.fill")),
+        bad("self, self.seen, globals", "globals, output")
+    );
+    // Every diagnostic of `parse_checked` comes before the loop that raises: none lies past it.
+    let refused = |after: &str| {
+        vec![(
+            "pkg.attempts.Refused".to_owned(),
+            "self, self.diagnostics, self.models".to_owned(),
+            after.to_owned(),
+        )]
+    };
+    let parse = report(&p, "pkg.attempts.Parser.parse");
+    assert_eq!(
+        around(&parse),
+        refused("self, self.diagnostics, self.models")
+    );
+    let checked = report(&p, "pkg.attempts.Parser.parse_checked");
+    assert_eq!(around(&checked), refused("self, self.models"));
+    let (code, text, err) = p.heki(&["inspect", "pkg.attempts.Parser.parse_checked"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        text.contains(concat!(
+            "  pkg.attempts.Refused before: changes self, self.diagnostics, self.models\n",
+            "  pkg.attempts.Refused after: changes self, self.models\n"
+        )),
+        "{text}"
+    );
+}
+
+const SKIPPED_PAST_BLOCKS: &str = r#"import contextlib
+
+
+def _check(flag):
+    if flag:
+        raise ValueError()
+
+
+def call_in_try(flag, out, xs):
+    try:
+        _check(flag)
+        out.append("done")
+    finally:
+        xs.clear()
+
+
+def nested_if(flag, other, out):
+    if flag:
+        if other:
+            pass
+        raise ValueError()
+    out.append("done")
+
+
+def nested_else(flag, other, out, xs):
+    if flag:
+        if other:
+            xs.append(1)
+        else:
+            xs.append(2)
+        raise ValueError()
+    out.append("done")
+
+
+def matched(kind, other, out):
+    match kind:
+        case 1:
+            if other:
+                pass
+            raise ValueError()
+        case _:
+            pass
+    out.append("done")
+
+
+def in_try(flag, other, out):
+    if flag:
+        try:
+            if other:
+                pass
+            raise ValueError()
+        except KeyError:
+            pass
+    out.append("done")
+
+
+def in_with(flag, other, out):
+    if flag:
+        with contextlib.suppress(KeyError):
+            if other:
+                pass
+            raise ValueError()
+    out.append("done")
+
+
+def suppressed(other, out):
+    with contextlib.suppress(KeyError):
+        if other:
+            pass
+        raise ValueError()
+    out.append("done")
+
+
+def loop_break(items, other, out):
+    for item in items:
+        if item:
+            if other:
+                break
+            raise ValueError()
+        out.append(item)
+
+
+def loop_continue(items, other, out):
+    for item in items:
+        if item:
+            if other:
+                continue
+            raise ValueError()
+        out.append(item)
+
+
+def loop_body_ends(flag, other, out):
+    while flag:
+        if other:
+            pass
+        raise ValueError()
+    out.append("done")
+
+
+def other_arm(flag, out, xs):
+    if flag:
+        raise ValueError()
+    else:
+        xs.append(1)
+    out.append("done")
+"#;
+
+/// A `raise` skips what its block would have gone on to through every construct around it, also
+/// past blocks that lead only to it: the code after an `if`, a `match`, a `try` or a `with` whose
+/// body raises after a nested `if`, and the rest of a loop's body past a `break` or `continue`.
+/// What only another arm runs is not skipped.
+#[test]
+fn a_raise_skips_the_code_past_the_constructs_around_it() {
+    let p = Project::new("inspect_raise_effects_skipped");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/skip.py", SKIPPED_PAST_BLOCKS);
+    let sides = |before: &str, after: &str| {
+        vec![(
+            "builtins.ValueError".to_owned(),
+            before.to_owned(),
+            after.to_owned(),
+        )]
+    };
+    let mut got = Vec::new();
+    for name in [
+        "nested_if",
+        "nested_else",
+        "matched",
+        "in_try",
+        "in_with",
+        "suppressed",
+        "loop_break",
+        "loop_continue",
+        "loop_body_ends",
+        "other_arm",
+        "call_in_try",
+    ] {
+        got.push((name, around(&report(&p, &format!("pkg.skip.{name}")))));
+    }
+    // A method call on an untyped parameter is a call heki cannot resolve: open where it runs.
+    let want = vec![
+        ("nested_if", sides("", "out, open")),
+        ("nested_else", sides("xs, open", "out, open")),
+        ("matched", sides("", "out, open")),
+        ("in_try", sides("", "out, open")),
+        ("in_with", sides("", "out, open")),
+        ("suppressed", sides("", "out, open")),
+        ("loop_break", sides("out, open", "out, open")),
+        ("loop_continue", sides("out, open", "out, open")),
+        ("loop_body_ends", sides("", "out, open")),
+        ("other_arm", sides("", "out, open")),
+        ("call_in_try", sides("", "out, open")),
+    ];
+    assert_eq!(got, want);
+}
+
+/// What heki cannot see sits where it runs. A project function the configuration declares as
+/// writing to the output may write anywhere in its body: the output is on both sides of its
+/// raise, and of its caller's. A call heki cannot resolve is open only on the side it is on, and
+/// a raise of a value of no class heki knows leaves what a call of its function changes known.
+#[test]
+fn a_declared_output_is_on_both_sides_of_the_raises() {
+    let p = Project::new("inspect_raise_effects_declared");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.ecosystem]]\nsymbol = \"pkg.fx.announce\"\neffects = [\"output\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/fx.py", DECLARED_AROUND);
+    let sides = |before: &str, after: &str| {
+        vec![(
+            "builtins.ValueError".to_owned(),
+            before.to_owned(),
+            after.to_owned(),
+        )]
+    };
+    assert_eq!(
+        around(&report(&p, "pkg.fx.announce")),
+        sides("output", "output")
+    );
+    assert_eq!(
+        around(&report(&p, "pkg.fx.greet")),
+        sides("output", "output")
+    );
+    assert_eq!(around(&report(&p, "pkg.fx.relay")), sides("", "open"));
+    assert_eq!(around(&report(&p, "pkg.fx.retry")), sides("", ""));
+}
+
+const DECLARED_AROUND: &str = r#"def announce(name: str) -> None:
+    if not name:
+        raise ValueError(name)
+
+
+def greet(name: str) -> None:
+    announce(name)
+
+
+def relay(handler, name: str) -> None:
+    if not name:
+        raise ValueError(name)
+    handler(name)
+
+
+def fail(err) -> None:
+    raise err
+
+
+def retry(err, name: str) -> None:
+    if not name:
+        raise ValueError(name)
+    fail(err)
+"#;
+
+/// A `finally` body runs however its `try` is left, also when a raise in the `try` (its body, a
+/// clause) leaves it: a raise skips none of it, in the copy for normal completion or for a
+/// `return`, nested or not, and a call that may raise neither. What a raise in the body itself
+/// skips of the rest of it, and the body of a `try` after the raise, are skipped, and so is the
+/// body a later iteration of a loop would run.
+#[test]
+fn a_raise_skips_no_finally_body_it_runs_on_its_way_out() {
+    let p = Project::new("inspect_raise_effects_cleanup");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/cleanup.py", CLEANUP_ON_RAISE);
+    let mut got = Vec::new();
+    for name in [
+        "finally_prints",
+        "finally_changes",
+        "nested_finally",
+        "call_in_try",
+        "finally_on_return",
+        "in_handler",
+        "in_loop",
+        "later_try",
+        "in_finally_body",
+    ] {
+        got.push((name, around(&report(&p, &format!("pkg.cleanup.{name}")))));
+    }
+    let sides = |before: &str, after: &str| {
+        vec![(
+            "builtins.ValueError".to_owned(),
+            before.to_owned(),
+            after.to_owned(),
+        )]
+    };
+    let want = vec![
+        ("finally_prints", sides("", "")),
+        ("finally_changes", sides("", "ys")),
+        ("nested_finally", sides("", "")),
+        ("call_in_try", sides("", "")),
+        ("finally_on_return", sides("", "ys")),
+        ("in_handler", sides("", "")),
+        ("in_loop", sides("xs", "xs")),
+        ("later_try", sides("", "xs")),
+        ("in_finally_body", sides("", "xs")),
+    ];
+    assert_eq!(got, want);
+}
+
+/// A raise in a `try` in a loop runs the `finally` body once as it leaves, and skips the later
+/// iterations, their copies of the body included: the way back to the header of a loop around
+/// the `try` (the back edge, a `continue`) starts a later iteration. A loop inside the `try`
+/// starts none, and a `break` leaves the loop.
+#[test]
+fn a_raise_in_a_loop_skips_the_finally_body_of_the_later_iterations() {
+    let p = Project::new("inspect_raise_effects_loop_cleanup");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/loops.py", CLEANUP_IN_LOOPS);
+    let mut got = Vec::new();
+    for name in [
+        "for_loop",
+        "while_loop",
+        "while_true",
+        "in_handler",
+        "nested_loops",
+        "loop_in_try",
+        "try_around_loop",
+        "may_break",
+        "always_break",
+        "with_continue",
+        "no_loop",
+    ] {
+        got.push((name, around(&report(&p, &format!("pkg.loops.{name}")))));
+    }
+    let sides = |before: &str, after: &str| {
+        vec![(
+            "builtins.ValueError".to_owned(),
+            before.to_owned(),
+            after.to_owned(),
+        )]
+    };
+    let want = vec![
+        ("for_loop", sides("output", "output")),
+        ("while_loop", sides("xs", "xs")),
+        ("while_true", sides("xs", "xs")),
+        ("in_handler", sides("xs", "xs")),
+        ("nested_loops", sides("xs", "xs")),
+        ("loop_in_try", sides("xs", "xs")),
+        ("try_around_loop", sides("ys", "ys")),
+        ("may_break", sides("xs", "xs")),
+        ("always_break", sides("", "")),
+        ("with_continue", sides("output", "output")),
+        ("no_loop", sides("", "")),
+    ];
+    assert_eq!(got, want);
+}
+
+const CLEANUP_IN_LOOPS: &str = r#"def lookup(flag: bool) -> None:
+    if flag:
+        raise KeyError()
+
+
+def for_loop(items: list[int]) -> None:
+    for item in items:
+        try:
+            if item:
+                raise ValueError()
+        finally:
+            print(item)
+
+
+def while_loop(n: int, xs: list[int]) -> None:
+    while n:
+        n -= 1
+        try:
+            if n == 3:
+                raise ValueError()
+        finally:
+            xs.append(n)
+
+
+def while_true(xs: list[int]) -> None:
+    while True:
+        try:
+            if len(xs) > 3:
+                raise ValueError()
+        finally:
+            xs.append(1)
+
+
+def in_handler(items: list[int], xs: list[int]) -> None:
+    for item in items:
+        try:
+            try:
+                lookup(item > 0)
+            except KeyError:
+                raise ValueError()
+        finally:
+            xs.append(item)
+
+
+def nested_loops(rows: list[list[int]], xs: list[int]) -> None:
+    for row in rows:
+        for item in row:
+            try:
+                if item:
+                    raise ValueError()
+            finally:
+                xs.append(item)
+
+
+def loop_in_try(items: list[int], xs: list[int], ys: list[int]) -> None:
+    try:
+        for item in items:
+            try:
+                if item:
+                    raise ValueError()
+            finally:
+                xs.append(item)
+    finally:
+        ys.append(1)
+
+
+def try_around_loop(items: list[int], xs: list[int], ys: list[int]) -> None:
+    try:
+        for item in items:
+            if item:
+                raise ValueError()
+            ys.append(item)
+    finally:
+        xs.append(1)
+
+
+def may_break(items: list[int], xs: list[int]) -> None:
+    for item in items:
+        try:
+            if item > 1:
+                raise ValueError()
+            if item:
+                break
+        finally:
+            xs.append(item)
+
+
+def always_break(items: list[int], xs: list[int]) -> None:
+    for item in items:
+        try:
+            if item:
+                raise ValueError()
+            break
+        finally:
+            xs.append(item)
+
+
+def with_continue(items: list[int], xs: list[int]) -> None:
+    for item in items:
+        try:
+            if item:
+                raise ValueError()
+            continue
+        finally:
+            print(item)
+
+
+def no_loop(flag: bool, xs: list[int]) -> None:
+    try:
+        if flag:
+            raise ValueError()
+    finally:
+        print(flag)
+"#;
+
+/// A callee's change of an argument is the caller's change of what it passes: a module global
+/// it hands (directly or through another call), both for the call's own effects and around the
+/// callee's raises. A shallow copy (`xs.copy()`, `list(xs)`, `xs[:]`, `copy.copy(xs)`) shares
+/// only what lies below its top level: an append to the copy leaves `xs` as it was, a change of
+/// an item of the copy changes `xs`'s item.
+#[test]
+fn a_raise_maps_handed_globals_and_shallow_copies_like_the_call() {
+    let p = Project::new("inspect_raise_effects_handed");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/handed.py", HANDED_AROUND);
+    let mut got = Vec::new();
+    for name in [
+        "relay",
+        "direct",
+        "through_two",
+        "then_fails",
+        "by_copy",
+        "by_list",
+        "by_slice",
+        "by_copy_copy",
+        "below_copy",
+        "copy_then_fails",
+    ] {
+        got.push((name, around(&report(&p, &format!("pkg.handed.{name}")))));
+    }
+    let side = |class: &str, before: &str| {
+        (
+            format!("builtins.{class}"),
+            before.to_owned(),
+            String::new(),
+        )
+    };
+    let want = vec![
+        ("relay", vec![side("ValueError", "ys")]),
+        ("direct", vec![side("ValueError", "globals")]),
+        ("through_two", vec![side("ValueError", "globals")]),
+        (
+            "then_fails",
+            vec![side("KeyError", "globals"), side("ValueError", "globals")],
+        ),
+        ("by_copy", vec![side("ValueError", "")]),
+        ("by_list", vec![side("ValueError", "")]),
+        ("by_slice", vec![side("ValueError", "")]),
+        ("by_copy_copy", vec![side("ValueError", "")]),
+        ("below_copy", vec![side("ValueError", "xs")]),
+        (
+            "copy_then_fails",
+            vec![side("KeyError", ""), side("ValueError", "")],
+        ),
+    ];
+    assert_eq!(got, want);
+}
+
+const CLEANUP_ON_RAISE: &str = r#"def fail(flag: bool) -> None:
+    if flag:
+        raise ValueError()
+
+
+def finally_prints(flag: bool) -> None:
+    try:
+        if flag:
+            raise ValueError()
+    finally:
+        print("cleanup")
+
+
+def finally_changes(flag: bool, xs: list[int], ys: list[int]) -> None:
+    try:
+        if flag:
+            raise ValueError()
+        ys.append(1)
+    finally:
+        xs.append(1)
+
+
+def nested_finally(flag: bool, xs: list[int], ys: list[int]) -> None:
+    try:
+        try:
+            if flag:
+                raise ValueError()
+        finally:
+            xs.append(1)
+    finally:
+        ys.append(1)
+
+
+def call_in_try(flag: bool, xs: list[int]) -> None:
+    try:
+        fail(flag)
+    finally:
+        xs.append(1)
+
+
+def later_try(flag: bool, xs: list[int]) -> None:
+    if flag:
+        raise ValueError()
+    try:
+        pass
+    finally:
+        xs.append(1)
+
+
+def in_finally_body(flag: bool, xs: list[int]) -> None:
+    try:
+        pass
+    finally:
+        if flag:
+            raise ValueError()
+        xs.append(1)
+
+
+def finally_on_return(flag: bool, xs: list[int], ys: list[int]) -> None:
+    try:
+        if flag:
+            raise ValueError()
+        ys.append(1)
+        return
+    finally:
+        xs.append(1)
+
+
+def in_handler(flag: bool, xs: list[int]) -> None:
+    try:
+        try:
+            fail(flag)
+        except KeyError:
+            raise ValueError()
+    finally:
+        xs.append(1)
+
+
+def in_loop(items: list[int], xs: list[int]) -> None:
+    for item in items:
+        try:
+            if item:
+                raise ValueError()
+        finally:
+            xs.append(item)
+"#;
+
+const HANDED_AROUND: &str = r#"import copy
+
+SEEN: list[int] = []
+
+
+def note(xs: list[int], flag: bool) -> None:
+    xs.append(1)
+    if flag:
+        raise ValueError()
+
+
+def relay(ys: list[int], flag: bool) -> None:
+    note(ys, flag)
+
+
+def direct(flag: bool) -> None:
+    note(SEEN, flag)
+
+
+def through_two(flag: bool) -> None:
+    relay(SEEN, flag)
+
+
+def note_below(xs: list[list[int]], flag: bool) -> None:
+    xs[0].append(1)
+    if flag:
+        raise ValueError()
+
+
+def by_copy(xs: list[int], flag: bool) -> None:
+    note(xs.copy(), flag)
+
+
+def by_list(xs: list[int], flag: bool) -> None:
+    note(list(xs), flag)
+
+
+def by_slice(xs: list[int], flag: bool) -> None:
+    note(xs[:], flag)
+
+
+def by_copy_copy(xs: list[int], flag: bool) -> None:
+    note(copy.copy(xs), flag)
+
+
+def below_copy(xs: list[list[int]], flag: bool) -> None:
+    note_below(xs.copy(), flag)
+
+
+def then_fails(flag: bool) -> None:
+    note(SEEN, False)
+    if flag:
+        raise KeyError()
+
+
+def copy_then_fails(xs: list[int], flag: bool) -> None:
+    note(xs.copy(), False)
+    if flag:
+        raise KeyError()
+"#;

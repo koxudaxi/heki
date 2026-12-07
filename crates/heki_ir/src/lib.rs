@@ -1037,11 +1037,27 @@ pub struct IrFunction {
     /// instructions keep the spans of its statements.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finally_bodies: Vec<Span>,
+    /// The spans of the `try` statements of [`Self::finally_bodies`], one per body: a place
+    /// from the `try` to its `finally` body (the body, a clause, the `else`) leaves it through
+    /// that body, however it leaves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finally_trys: Vec<Span>,
+    /// The headers of the loops around the `try` of each of [`Self::finally_bodies`], outermost
+    /// first: the way back to one starts a later iteration, which runs the body again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finally_loops: Vec<Vec<BlockId>>,
     /// The blocks a `raise` statement naming what it raises ends, in order, with the cause of
     /// `raise ... from` when it names one. A failed `assert` also ends in a `Raise`, of the
     /// message, but raises `AssertionError` with it: no entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raises: Vec<(BlockId, Option<VarId>)>,
+    /// The edges a block's code would go on along had nothing ended it, sorted: after a
+    /// `raise`, `return`, `break` or `continue`, the way on of each construct around it (the
+    /// jump to the join of an `if` or a `match`, back to a loop's header, past a `try` or a
+    /// `with`), which its block never takes; and from code no path reaches, its own edges.
+    /// Following them from a `raise` through blocks no path reaches finds the code it skips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fall_through: Vec<(BlockId, BlockId)>,
     /// The `try` statements with `except*` clauses, in the order their clauses are lowered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub except_star: Vec<ExceptStar>,
