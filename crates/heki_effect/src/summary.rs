@@ -369,6 +369,8 @@ fn extract_module(
         .map(|listed| crate::exempt_marks::ScopeMarks::new(input.ir, cx.module, listed));
     // What the module's own lookups above rest on, every function's facts may rest on.
     let module_used_environment = used_environment.get();
+    // The qualnames defined more than once, whose merged shared state is normalized once.
+    let mut merged: FxHashSet<FuncKey> = FxHashSet::default();
     for f in &input.ir.functions {
         if f.is_class_body || (is_overload(f) && implemented.contains(func_qualname(f))) {
             continue;
@@ -570,10 +572,22 @@ fn extract_module(
         }
         // Same qualname defined twice (conditional definitions): keep the union of facts.
         match file.local_functions.get_mut(&key) {
-            Some(existing) => merge_duplicate(Arc::make_mut(existing), summary, &key),
+            Some(existing) => {
+                merge_duplicate(Arc::make_mut(existing), summary, &key);
+                merged.insert(key);
+            }
             None => {
                 file.local_functions.insert(key, Arc::new(summary));
             }
+        }
+    }
+    // Once per qualname, not once per definition: the generator expressions of a function share
+    // its qualname, and normalizing after each would copy the facts of all before it.
+    for key in &merged {
+        if let Some(s) = file.local_functions.get_mut(key)
+            && s.shared_state.is_some()
+        {
+            Arc::make_mut(s).change_shared_state(|_| {});
         }
     }
     for argument in &lambda_arguments {
@@ -827,17 +841,25 @@ fn merge_container_params(
 /// globals, cells, and the state its calls hand on) to `into`'s, keeping the first change of
 /// each.
 fn add_state_changes(into: &mut EffectSummary, other: Option<&SharedStateFacts>) {
+    if append_state_changes(into, other) {
+        into.change_shared_state(|_| {});
+    }
+}
+
+/// [`add_state_changes`] without normalizing the result, for a caller that adds the changes of
+/// many bodies and normalizes once ([`SharedStateFacts::normalize`]). Whether it added any.
+fn append_state_changes(into: &mut EffectSummary, other: Option<&SharedStateFacts>) -> bool {
     let Some(other) = other.filter(|o| {
         o.globals || !o.cells.is_empty() || !o.changed.is_empty() || !o.handed.is_empty()
     }) else {
-        return;
+        return false;
     };
-    into.change_shared_state(|f| {
-        f.globals |= other.globals;
-        f.cells.extend(other.cells.iter().cloned());
-        f.changed.extend(other.changed.iter().cloned());
-        f.handed.extend(other.handed.iter().cloned());
-    });
+    let f = into.shared_state_mut();
+    f.globals |= other.globals;
+    f.cells.extend(other.cells.iter().cloned());
+    f.changed.extend(other.changed.iter().cloned());
+    f.handed.extend(other.handed.iter().cloned());
+    true
 }
 
 /// `after` with each call index moved by `offset`.
@@ -1028,14 +1050,12 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     into.private_calls.extend(other.private_calls);
     into.offloads_blocking_params |= other.offloads_blocking_params;
     into.unknown_calls |= other.unknown_calls;
-    add_state_changes(into, other.shared_state.as_deref());
+    // The caller normalizes the shared state once all definitions are merged.
+    append_state_changes(into, other.shared_state.as_deref());
     // A must-fact: new in every definition.
     if !into.new_cells().is_empty() {
         let other_new = other.shared_state.as_ref().map(|f| &f.new_cells);
-        into.change_shared_state(|f| {
-            f.new_cells
-                .retain(|c| other_new.is_some_and(|o| o.contains(c)));
-        });
+        (into.shared_state_mut().new_cells).retain(|c| other_new.is_some_and(|o| o.contains(c)));
     }
     if let Some(o) = other.returns_protected {
         ProtectedReturn::add(&mut into.returns_protected, *o, ReturnStep::ITSELF);
