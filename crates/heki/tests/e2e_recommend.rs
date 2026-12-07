@@ -773,8 +773,8 @@ fn rules_worth_enabling_follow_the_policy() {
         \x20 Optional (experimental, never in the block)\n\
         \x20 EFF110        1      -  bug          not measured                      -          no: experimental\n\
         \x20 see the 7 report(s): heki check --extend-select EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110\n\
-        \x20 No reports here: 34 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
-        experimental and exact: MUT101, MUT111; heki recommend --all names the 26 heuristic one(s)"
+        \x20 No reports here: 35 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; \
+        experimental and exact: MUT101, MUT111; heki recommend --all names the 27 heuristic one(s)"
     );
     assert!(
         out.contains(
@@ -798,8 +798,8 @@ fn rules_worth_enabling_follow_the_policy() {
     assert!(
         listed[0].ends_with(
             "; experimental and exact: MUT101, MUT111; heuristic: DATA102, DATA103, DATA104, EFF106, EFF112, EFF114, \
-             EFF115, EFF117, EFF118, EFF119, EFF121, IMP101, IMP102, IMP104, IMP105, IMP106, IMP301, IMP302, MUT108, \
-             MUT112, MUT113, MUT115, MUT118, MUT120, MUT121, OPT112"
+             EFF115, EFF117, EFF118, EFF119, EFF121, EFF124, IMP101, IMP102, IMP104, IMP105, IMP106, IMP301, IMP302, \
+             MUT108, MUT112, MUT113, MUT115, MUT118, MUT120, MUT121, OPT112"
         ),
         "{listed:?}"
     );

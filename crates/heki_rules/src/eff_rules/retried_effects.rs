@@ -139,10 +139,7 @@ impl Judge<'_, '_> {
         let shown = silence1 == Silence::None && silence2 == Silence::None;
         let silenced = silence2 == Silence::Ignored;
         let inside = match a.kind {
-            AttemptKind::Loop => self
-                .f
-                .innermost_loop(a.first.block)
-                .map(|l| l.body.as_slice()),
+            AttemptKind::Loop => self.shape.innermost_index(a.first.block),
             AttemptKind::Handler | AttemptKind::Redo => None,
         };
         let mut finding = Finding {
@@ -259,7 +256,7 @@ impl Judge<'_, '_> {
     /// `ignore` filter.
     fn ignores_inside(&self, exit: BlockId, manager: &InstKind) -> bool {
         let by_action =
-            call_arguments(manager).is_some_and(|(_, kw)| ignores_by_action(self.f, kw));
+            call_arguments(manager).is_some_and(|(_, kw)| ignores_by_action(self.shape, kw));
         by_action || self.ignoring.contains(&exit)
     }
 
@@ -271,8 +268,8 @@ impl Judge<'_, '_> {
             call_arguments(kind).is_some_and(|(args, kwargs)| {
                 (args
                     .first()
-                    .is_some_and(|v| f.const_str(*v) == Some("ignore"))
-                    || ignores_by_action(f, kwargs))
+                    .is_some_and(|v| self.shape.str_const(*v) == Some("ignore"))
+                    || ignores_by_action(self.shape, kwargs))
                     && (self.called(kind)).is_some_and(|s| FILTERS.contains(&s.as_str()))
             })
         };
@@ -283,14 +280,17 @@ impl Judge<'_, '_> {
     }
 }
 
+/// The keyword arguments of a call: each name (`None` for `**kw`) and value.
+type Kwargs = [(Option<String>, VarId)];
+
 /// Whether the keyword arguments `kwargs` pass `action="ignore"`.
-fn ignores_by_action(f: &IrFunction, kwargs: &[(Option<String>, VarId)]) -> bool {
+fn ignores_by_action(shape: &FnShape<'_>, kwargs: &Kwargs) -> bool {
     (kwargs.iter())
-        .any(|(k, v)| k.as_deref() == Some("action") && f.const_str(*v) == Some("ignore"))
+        .any(|(k, v)| k.as_deref() == Some("action") && shape.str_const(*v) == Some("ignore"))
 }
 
 /// The positional and keyword arguments of a call or method call.
-fn call_arguments(kind: &InstKind) -> Option<(&[VarId], &[(Option<String>, VarId)])> {
+fn call_arguments(kind: &InstKind) -> Option<(&[VarId], &Kwargs)> {
     match kind {
         InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
             Some((args, kwargs))
@@ -305,7 +305,8 @@ struct Pair<'p, 'j, 'f> {
     calls: (heki_effect::attempts::CallAt, heki_effect::attempts::CallAt),
     sites: (&'p CallSite, &'p CallSite),
     bound: (&'p BoundCallee, &'p BoundCallee),
-    inside: Option<&'p [BlockId]>,
+    /// The loop running the call again, for a retry loop: an index into the function's loops.
+    inside: Option<usize>,
 }
 
 impl Pair<'_, '_, '_> {
@@ -331,7 +332,11 @@ impl Pair<'_, '_, '_> {
         if offset == 1 && t.params & 1 != 0 {
             let on_self = self.sites.0.recv_is_self && self.sites.1.recv_is_self;
             let same = match (recv1, recv2) {
-                (Some(a), Some(b)) => self.judge.values.same_object(a, b, self.inside),
+                (Some(a), Some(b)) => {
+                    self.judge
+                        .values
+                        .same_object(self.judge.shape, a, b, self.inside)
+                }
                 _ => false,
             };
             if on_self || same {
@@ -358,7 +363,11 @@ impl Pair<'_, '_, '_> {
             });
             let i = k - offset;
             let by_value = match (args1.get(i), args2.get(i)) {
-                (Some(&a), Some(&b)) => self.judge.values.same_object(a, b, self.inside),
+                (Some(&a), Some(&b)) => {
+                    self.judge
+                        .values
+                        .same_object(self.judge.shape, a, b, self.inside)
+                }
                 _ => false,
             };
             if by_origin || by_value {
