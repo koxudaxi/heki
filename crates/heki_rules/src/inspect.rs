@@ -1245,14 +1245,8 @@ impl<'a, 'i> Inspector<'a, 'i> {
         };
         let (index, decls) = (b.inputs.index, b.inputs.decls);
         let class = decls.canonical(&format!("{}.{class}", key.module));
-        let root = b.inputs.root;
-        let shown = |path: &str| {
-            let path = std::path::Path::new(path);
-            path.strip_prefix(root)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned()
-        };
+        // The project-relative POSIX path, as every other location of the report gives it.
+        let shown = |path: &str| b.rel(std::path::Path::new(path));
         (index.slot_classes(decls, &class).into_iter())
             .map(|slot| SlotInfo {
                 attr: slot.attr,
