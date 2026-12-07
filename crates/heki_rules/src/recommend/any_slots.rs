@@ -417,7 +417,7 @@ pub(super) fn trial(
 
 /// The text line of a listed slot with an offer or a `TypedDict` candidate.
 pub(super) fn line(slot: &AnySlot, lines: &mut Vec<String>) {
-    // `a.py:3, :9, b.py:4`: a path once, before its first line.
+    // Each path once, before its first line, and the later lines of the same path alone.
     let at = |stores: &[SlotStoreAt]| {
         let mut sites: Vec<(&str, u32)> = stores.iter().map(|s| (&*s.path, s.line)).collect();
         sites.sort_unstable();

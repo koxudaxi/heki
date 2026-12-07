@@ -91,6 +91,61 @@
       ],
       "type": "object"
     },
+    "AnySlot": {
+      "additionalProperties": false,
+      "description": "The slot an `any-value` group's calls read their receiver from.",
+      "properties": {
+        "annotation": {
+          "description": "The attribute's annotation as the class writes it, when heki finds it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attribute": {
+          "type": "string"
+        },
+        "holder": {
+          "description": "The class of the instance the attribute is read from.",
+          "type": "string"
+        },
+        "offer": {
+          "description": "The annotation naming the classes stored into the part, offered when the annotation\ntrial resolved calls on the slot's items with it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "part": {
+          "description": "`items` (a list, tuple, set or deque), `values` (a dict), or `[\"key\"]` (the value of a\ndict under one literal key).",
+          "type": "string"
+        },
+        "stores": {
+          "description": "The stores of the classes `offer` or `typed_dict` names.",
+          "items": {
+            "$ref": "#/$defs/SlotStoreAt"
+          },
+          "type": "array"
+        },
+        "typed_dict": {
+          "description": "For a literal key of a dict whose every key the project's stores write as a literal:\neach key with the classes stored under it, a `TypedDict` candidate.",
+          "items": {
+            "$ref": "#/$defs/SlotKey"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "holder",
+        "attribute",
+        "part",
+        "stores"
+      ],
+      "type": "object"
+    },
     "BaselineSplit": {
       "additionalProperties": false,
       "properties": {
@@ -1780,6 +1835,11 @@
           "type": "string"
         },
         {
+          "const": "slot-trial",
+          "description": "The project analyzed again with the annotations offered for the attributes whose `Any`\nitems calls read applied (`unresolved[].slot.offer`).",
+          "type": "string"
+        },
+        {
           "const": "contract-trial",
           "description": "The configuration with every contract candidate declared, the contract rules selected.",
           "type": "string"
@@ -1887,6 +1947,49 @@
         "line",
         "column",
         "function"
+      ],
+      "type": "object"
+    },
+    "SlotKey": {
+      "additionalProperties": false,
+      "description": "One key of a [`AnySlot::typed_dict`] candidate.",
+      "properties": {
+        "classes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "classes"
+      ],
+      "type": "object"
+    },
+    "SlotStoreAt": {
+      "additionalProperties": false,
+      "description": "A store of a class into a slot.",
+      "properties": {
+        "class": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "class",
+        "path",
+        "line"
       ],
       "type": "object"
     },
@@ -2370,6 +2473,17 @@
         "reason": {
           "description": "Why: `unannotated-parameter`, `unresolved-annotation`, `any-value`, `callable-value`,\n`unbound-name`, `unlisted-protocol`, `call-result`, `attribute`, `computed-name`,\n`too-many-implementations`, `unknown-member`, or `untyped-value`.",
           "type": "string"
+        },
+        "slot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnySlot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For `any-value`: the attribute whose items the calls' receivers are, when they read it\nby iterating or subscripting it; absent otherwise."
         }
       },
       "required": [

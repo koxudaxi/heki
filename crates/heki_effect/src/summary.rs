@@ -9817,7 +9817,10 @@ impl<'a> Extractor<'a> {
     fn any_slot(&self, var: VarId) -> Option<blind_spots::SlotRef> {
         let def = |v: VarId| self.defs.get(&self.shape.copy_root(v)).map(|i| &i.kind);
         let (container, key) = match def(var)? {
-            InstKind::IterNext { iter, .. } => (self.items_read(*iter), None),
+            InstKind::IterNext { .. } => {
+                let iterable = self.shape.iterated_by(self.shape.copy_root(var))?;
+                (self.items_read(iterable), None)
+            }
             InstKind::SubscriptLoad {
                 obj,
                 key_const,
@@ -9840,15 +9843,10 @@ impl<'a> Extractor<'a> {
         })
     }
 
-    /// The container the iterator `iter` reads the items of: what it iterates, or the argument
+    /// The container a loop over `iterable` reads the items of: the iterable, or the argument
     /// of a builtin that copies its items (`list(x)`, `tuple(x)`, `sorted(x)`, `reversed(x)`).
-    /// An iterator made elsewhere (a generator expression's) stands for itself.
-    fn items_read(&self, iter: VarId) -> VarId {
+    fn items_read(&self, iterable: VarId) -> VarId {
         let def = |v: VarId| self.defs.get(&self.shape.copy_root(v)).map(|i| &i.kind);
-        let iterable = match def(iter) {
-            Some(InstKind::MakeIter { iterable, .. }) => *iterable,
-            _ => iter,
-        };
         let copied = match def(iterable) {
             Some(InstKind::Call {
                 callee_var: Some(f),

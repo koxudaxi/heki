@@ -3220,7 +3220,8 @@ fn slots(report: &Value) -> BTreeMap<String, Value> {
 
 #[test]
 fn a_call_on_an_any_item_of_an_attribute_names_it_and_offers_the_classes_stored() {
-    // dcg request 62, item 2: the toy's Shape B.
+    // Two functions append different classes to one `list[Any]` attribute, and a third calls a
+    // member of its items.
     let p = Project::new("recommend_any_slot_toy");
     p.write("pkg/__init__.py", "");
     p.write(
@@ -3369,6 +3370,7 @@ class Holder:
         self.dotted: list[typing.Any] = []
         self.optional: list[Any | None] = []
         self.names: list[Any] = []
+        self.mixed: dict[str, Any] = {}
 
 
     def opaque_call(self) -> Any:
@@ -3398,6 +3400,8 @@ def fill(h: Holder, a: A, b: B, k: str, o: object, f: Far, n: Near) -> None:
     h.dotted.append(a)
     h.optional.append(a)
     h.names.append(k)
+    h.mixed["x"] = a
+    h.mixed[k] = b
 "#,
     );
     p.write(
@@ -3432,6 +3436,10 @@ def literal(h: Holder) -> None:
 
 def literal_open(h: Holder) -> None:
     h.table["z"].go()
+
+
+def literal_mixed(h: Holder) -> None:
+    h.mixed["x"].go()
 
 
 def tupled(h: Holder) -> None:
@@ -3587,6 +3595,11 @@ def returned(h: Holder) -> None:
             "literal",
             json!(["Holder", "keyed", "[\"x\"]", "dict[str, Any]", null]),
         ),
+        // A literal key of a slot that also takes a computed key: no `TypedDict` candidate.
+        (
+            "literal_mixed",
+            json!(["Holder", "mixed", "[\"x\"]", "dict[str, Any]", null]),
+        ),
         (
             "literal_open",
             json!(["Holder", "table", "[\"z\"]", "dict[str, Any]", null]),
@@ -3626,6 +3639,7 @@ def returned(h: Holder) -> None:
     );
     assert_eq!(s("literal")["stores"].as_array().unwrap().len(), 2);
     assert_eq!(s("literal_open")["typed_dict"], json!(null));
+    assert_eq!(s("literal_mixed")["typed_dict"], json!(null));
     let (_, text, _) = p.heki(&["recommend", "--all"]);
     let line = "annotate `Holder.items` as `list[A | B]` (stored at app/fill.py:6, :7)";
     assert!(text.contains(line), "{text}");
