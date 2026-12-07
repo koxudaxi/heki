@@ -22,10 +22,12 @@ use std::time::{Duration, Instant};
 /// growth from a smaller one instead.
 pub const HANG: Duration = Duration::from_secs(300);
 
-/// The opt-in `OPT` rules with a size-dependent rewrite. `--heuristic` does not select them, so
-/// a run meant to take every rule `--heuristic` selects and every Soundness-lane rule names them
-/// too.
-pub const SIZE_DEPENDENT_OPT_RULES: &str = "OPT103,OPT110,OPT111,OPT120,OPT121,OPT130";
+/// The opt-in rules a run meant to take every analysis names: the heuristic rules `MUT118`,
+/// `EFF117`, `EFF118` and `OPT112`, and the `OPT` rules with a size-dependent rewrite, whose
+/// Soundness-lane walks the shapes bound too. An opt-in rule runs only when selected;
+/// `--heuristic` runs none of them.
+pub const WALKING_OPT_IN_RULES: &str =
+    "MUT118,EFF117,EFF118,OPT112,OPT103,OPT110,OPT111,OPT120,OPT121,OPT130";
 
 /// Makes `dir` the top of a Git working tree, as `git init` leaves it: a `.git` directory with
 /// `HEAD`, `objects`, and `refs`.

@@ -111,7 +111,12 @@ class Stats:
     def reset(self) -> None:
         self.received = 0
 ";
-    assert_only_the_plain_module_reported("conftest_eff117", "EFF117", source, &[]);
+    assert_only_the_plain_module_reported(
+        "conftest_eff117",
+        "EFF117",
+        source,
+        &["--extend-select", "EFF117"],
+    );
 }
 
 #[test]
@@ -129,7 +134,12 @@ async def run(name: str) -> None:
     finally:
         await anyio.to_thread.run_sync(_delete, name)
 ";
-    assert_only_the_plain_module_reported("conftest_eff118", "EFF118", source, &[]);
+    assert_only_the_plain_module_reported(
+        "conftest_eff118",
+        "EFF118",
+        source,
+        &["--extend-select", "EFF118"],
+    );
 }
 
 #[test]

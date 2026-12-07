@@ -414,11 +414,15 @@ fn leaves_held_setup_unshared_and_unthreaded_writes() {
 }
 
 #[test]
-fn runs_only_when_selected_or_heuristic() {
+fn runs_only_when_selected_not_with_heuristic_alone() {
     let p = Project::new("eff117_selection");
     p.write("pkg/__init__.py", "").write("pkg/stats.py", STATS);
-    assert_eq!(found(&diagnostics(&p, &["--no-heuristic"])), vec![]);
-    assert_eq!(found(&diagnostics(&p, &[])).len(), 2);
+    // `check` passes `--heuristic`: that alone runs no rule.
+    assert_eq!(found(&diagnostics(&p, &[])), vec![]);
+    assert_eq!(
+        found(&diagnostics(&p, &["--extend-select", "EFF117"])).len(),
+        2
+    );
     let plain = Project::new("eff117_no_locks");
     plain.write("m.py", "def f(xs: list[int]) -> None:\n    xs.append(1)\n");
     assert_eq!(found(&diagnostics(&plain, SELECT)), vec![]);

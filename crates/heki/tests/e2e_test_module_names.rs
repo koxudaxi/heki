@@ -78,8 +78,8 @@ async def run(name: str) -> None:
     for (code, source, args) in [
         ("EFF101", BLOCKING, &[][..]),
         ("EFF106", eff106, &["--select", "EFF106"][..]),
-        ("EFF117", eff117, &[][..]),
-        ("EFF118", eff118, &[][..]),
+        ("EFF117", eff117, &["--extend-select", "EFF117"][..]),
+        ("EFF118", eff118, &["--extend-select", "EFF118"][..]),
     ] {
         let mut files = vec![("shop/__init__.py", "")];
         files.extend(places.iter().map(|p| (*p, source)));
