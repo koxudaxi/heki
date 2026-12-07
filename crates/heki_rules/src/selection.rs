@@ -717,7 +717,10 @@ mod tests {
             let prefix = sel(&with_heuristic(), &[&code[..3]], &[], &[]);
             assert!(!prefix.is_enabled(code), "{code}");
             let named = sel(&plain, &[], &[code], &[]);
-            assert!(named.is_enabled(code) && !named.withholds_heuristic(code), "{code}");
+            assert!(
+                named.is_enabled(code) && !named.withholds_heuristic(code),
+                "{code}"
+            );
         }
     }
 
@@ -889,10 +892,7 @@ mod tests {
     fn a_preview_rule_runs_only_with_lint_preview() {
         let rules = with_preview_rules();
         let base = find_rule("EFF102").unwrap();
-        assert!(
-            base.runs_unnamed(false, false)
-                && find_rule("OPT110").unwrap().size_dependent_fix
-        );
+        assert!(base.runs_unnamed(false, false) && find_rule("OPT110").unwrap().size_dependent_fix);
         let run = |lint: &LintConfig, cli: Selectors| {
             RuleSelection::resolve_in(rules, lint, &cli).unwrap()
         };

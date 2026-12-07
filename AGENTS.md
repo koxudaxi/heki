@@ -60,7 +60,7 @@ python3.15 scripts/build_llms_txt.py --check
   checker can decide belongs to Ruff or ty; heki takes only what needs control flow, the call
   graph, alias facts, or the project's import facts. It is measured on a corpus and reviewed by
   hand, and it is heuristic until it is exact, its reports built from established premises only
-  and certified as `docs/precision.md` describes; only then can it run by default.
+  and certified as `docs/precision.md` describes. Only then can it run by default.
 - A rule's page lists the premises of its claim. A false claim of an exact rule is fixed in the
   fact of the premise behind it, never by an exclusion in the rule. A new suggestion kind of
   `heki recommend` passes the same gate, with premises of its own.

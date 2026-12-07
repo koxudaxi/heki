@@ -3064,18 +3064,12 @@ mod registry_tests {
             // A preview rule runs as a default one with `lint.preview`, and never without it.
             let preview = activation == Preview;
             assert_eq!(
-                (
-                    r.runs_unnamed(false, true),
-                    r.runs_unnamed(true, true)
-                ),
+                (r.runs_unnamed(false, true), r.runs_unnamed(true, true)),
                 (plain, with_heuristic),
                 "{certainty:?} {activation:?}"
             );
             assert_eq!(
-                (
-                    r.runs_unnamed(false, false),
-                    r.runs_unnamed(true, false)
-                ),
+                (r.runs_unnamed(false, false), r.runs_unnamed(true, false)),
                 if preview {
                     (false, false)
                 } else {

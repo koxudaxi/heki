@@ -746,12 +746,11 @@ impl RuleModeArgs {
 
     /// The options that give the same values again (`--heuristic`, `--no-preview`).
     fn words(&self) -> impl Iterator<Item = String> {
-        [
-            ("heuristic", self.heuristic()),
-            ("preview", self.preview()),
-        ]
-        .into_iter()
-        .filter_map(|(name, on)| on.map(|on| format!("--{}{name}", if on { "" } else { "no-" })))
+        [("heuristic", self.heuristic()), ("preview", self.preview())]
+            .into_iter()
+            .filter_map(|(name, on)| {
+                on.map(|on| format!("--{}{name}", if on { "" } else { "no-" }))
+            })
     }
 }
 

@@ -612,7 +612,10 @@ fn the_formerly_measured_rules_are_opt_in_and_their_key_and_flags_are_gone() {
     let named = ["--extend-select", "MUT107,OPT103"];
     let (code, codes, _) = plain(&p, &named);
     assert_eq!((code, codes), (0, shown));
-    assert_eq!(plain(&p, &[&named[..], &["--fail-on", "warning"]].concat()).0, 1);
+    assert_eq!(
+        plain(&p, &[&named[..], &["--fail-on", "warning"]].concat()).0,
+        1
+    );
     // The removed flags are unknown to `heki check` and `heki server`.
     for args in [
         &["check", "--no-measured-heuristic"][..],

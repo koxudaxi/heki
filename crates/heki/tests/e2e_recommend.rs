@@ -1361,7 +1361,7 @@ fn a_baseline_splits_each_rules_reports() {
         rule(&report, "MUT106")["baseline"],
         json!({"allowed": 0, "regressions": 1})
     );
-    // The baseline holds the heuristic `OPT110` report; the second is new.
+    // The baseline holds the heuristic `OPT110` report, and the second is new.
     assert_eq!(
         rule(&report, "OPT110")["baseline"],
         json!({"allowed": 1, "regressions": 1})
