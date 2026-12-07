@@ -237,14 +237,6 @@ pub enum Consequence {
     Slowdown,
 }
 
-impl Consequence {
-    /// Whether a report of this consequence is a bug (`Bug` or `MinorBug`), and not an
-    /// improvement: text output counts and lists the two apart.
-    pub const fn is_bug(self) -> bool {
-        matches!(self, Self::Bug | Self::MinorBug)
-    }
-}
-
 /// Whether a report can be wrong about the code. A report's claim is a conjunction of
 /// premises (its rule page lists them under "What a report states").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
