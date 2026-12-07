@@ -723,6 +723,30 @@ class DefaultedUnderAComputedName:
 
     def use(self) -> None:
         print(self._lock)  # MUT121
+
+
+class LockedBase:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+
+class ReinitByBase(LockedBase):
+    """`__setstate__` runs the base class's `__init__` through the class: not reported."""
+
+    def __init__(self, name: str) -> None:
+        LockedBase.__init__(self)
+        self.name = name
+
+    def __getstate__(self):
+        return {"name": self.name}
+
+    def __setstate__(self, state) -> None:
+        LockedBase.__init__(self)
+        self.name = state["name"]
+
+    def use(self) -> None:
+        with self._lock:
+            pass
 "#;
 
 /// A serializer and a lazy module in another module of the project: both store under a name heki

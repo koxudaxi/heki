@@ -5144,7 +5144,11 @@ fn restore_stores(cx: &TypeCtx<'_>, f: &IrFunction) -> RestoreStores {
                     recv, method, args, ..
                 } if method == "__init__" || method == "setdefault" => {
                     if method == "__init__" {
-                        calls_init |= selfs.contains(recv) || supers.contains(recv);
+                        // `self.__init__()`, `super().__init__()`, or a class's `__init__`
+                        // handed the object itself (`Base.__init__(self)`).
+                        calls_init |= selfs.contains(recv)
+                            || supers.contains(recv)
+                            || args.first().is_some_and(|a| selfs.contains(a));
                     } else if the_state(*recv) {
                         let k = args
                             .first()
