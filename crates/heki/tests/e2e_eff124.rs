@@ -236,7 +236,7 @@ def retry_repeats(names: list[str]) -> list[str]:
 
 
 def retry_shared_parser(names: list[str]) -> list[str]:
-    """REPORT (repeat): one parser for both attempts; the models the failed attempt appended stay."""
+    """REPORT (repeat): one parser for both attempts, so the models the failed attempt appended stay."""
     parser = Parser([])
     try:
         return parser.parse(names)
@@ -267,7 +267,7 @@ def repair_repeats(names: list[str]) -> list[str]:
 
 
 def retry_buffered(names: list[str]) -> list[str]:
-    """No report: each attempt writes to its own buffer; only the kept attempt's buffer reaches the run."""
+    """No report: each attempt writes to its own buffer, and only the kept attempt's buffer reaches the run."""
     diagnostics: list[str] = []
     attempt: list[str] = []
     try:

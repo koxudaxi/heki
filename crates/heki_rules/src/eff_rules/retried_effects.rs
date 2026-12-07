@@ -311,7 +311,7 @@ struct Pair<'p, 'j, 'f> {
 
 impl Pair<'_, '_, '_> {
     /// The targets of `t`, in the callee's terms, that both calls share, by the names a report
-    /// gives them; the output only with `output`.
+    /// gives them. The output counts only with `output`.
     fn shared(&self, t: &Targets, output: bool) -> Vec<String> {
         let f = self.judge.f;
         let mut out = Vec::new();
@@ -425,7 +425,7 @@ fn report(
         };
         if !finding.lost.is_empty() {
             message.push_str(&format!(
-                "; it runs silenced and loses what the first never reached {lost}"
+                ", and it runs silenced and loses what the first never reached {lost}"
             ));
         }
         message
