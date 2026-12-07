@@ -3740,6 +3740,11 @@ def each(left: Left) -> None:
         item.go()
 
 
+def each_right(right: Right) -> None:
+    for item in right.items:
+        item.go()
+
+
 def literal(h: Holder) -> None:
     h.table["x"].go()
 "#,
@@ -3762,9 +3767,15 @@ def literal(h: Holder) -> None:
         (&json!("[\"x\"]"), &json!(null), &json!([])),
         "{err}"
     );
+    // Read through `Right` too: the same annotation, edited once in the trial and shown once.
+    assert_eq!(
+        listed["app.each_right"]["offer"],
+        json!("list[A | B]"),
+        "{err}"
+    );
     let (_, text, _) = p.heki(&["recommend", "--all"]);
     let line = "annotate `Base.items` as `list[A | B]` (stored at app.py:32, :33)";
-    assert!(text.contains(line), "{text}");
+    assert_eq!(text.matches(line).count(), 1, "{text}");
     assert!(!text.contains("TypedDict"), "{text}");
     // Literal keys only, past the keys the fact keeps for a slot: no candidate either.
     for (keys, candidate) in [(16, true), (17, false)] {
@@ -3787,4 +3798,215 @@ def literal(h: Holder) -> None:
             .map(Vec::len);
         assert_eq!(found, candidate.then_some(keys), "{err}");
     }
+}
+
+#[test]
+fn an_offer_edits_the_annotation_on_the_instance_parameter_and_quotes_a_class_body_annotation_read_before_its_classes()
+ {
+    // Each module: one `Holder` attribute read by `each`, its annotation written in a different
+    // place. A class body evaluates its annotations when the class statement runs, unless the
+    // module postpones them or the target Python defers them (3.14); a method's never are.
+    let p = Project::new("recommend_any_slot_placement");
+    let reader = "\n\ndef each(h: Holder) -> None:\n    for x in h.items:\n        x.go()\n";
+    let classes = "class A:\n    def go(self) -> None:\n        pass\n\n\n";
+    let late = "class Late:\n    def go(self) -> None:\n        pass\n\n\n";
+    let modules = [
+        // Another object's attribute annotated first, in a method of `Holder`.
+        (
+            "foreign",
+            format!(
+                "from typing import Any\n\n\n{classes}class Other:\n    def __init__(self) -> None:\n        \
+                 self.items: list[Any] = []\n\n\nclass Holder:\n    def setup(self, other: Other) -> None:\n        \
+                 other.items: list[Any] = []\n        self.items: list[object] = []\n\n\n\
+                 def fill(h: Holder, a: A) -> None:\n    h.items.append(a)\n"
+            ),
+        ),
+        // The instance parameter named `this`, after a staticmethod whose first parameter is not it.
+        (
+            "renamed",
+            format!(
+                "from typing import Any\n\n\n{classes}class Holder:\n    @staticmethod\n    \
+                 def make(other: object) -> None:\n        other.items: list[object] = []\n\n    \
+                 def __init__(this) -> None:\n        this.items: list[Any] = []\n\n\n\
+                 def fill(h: Holder, a: A) -> None:\n    h.items.append(a)\n"
+            ),
+        ),
+        (
+            "early",
+            format!(
+                "from typing import Any\n\n\n{classes}class Holder:\n    items: list[Any] = []\n\n\n{late}\
+                 def fill(h: Holder, a: A, b: Late) -> None:\n    h.items.append(a)\n    h.items.append(b)\n"
+            ),
+        ),
+        (
+            "bound",
+            format!(
+                "from typing import Any\n\n\n{classes}class Holder:\n    items: list[Any] = []\n\n\n\
+                 def fill(h: Holder, a: A) -> None:\n    h.items.append(a)\n"
+            ),
+        ),
+        (
+            "method",
+            format!(
+                "from typing import Any\n\n\nclass Holder:\n    def __init__(self) -> None:\n        \
+                 self.items: list[Any] = []\n\n\n{classes}def fill(h: Holder, a: A) -> None:\n    h.items.append(a)\n"
+            ),
+        ),
+        (
+            "postponed",
+            format!(
+                "from __future__ import annotations\n\nfrom typing import Any\n\n\nclass Holder:\n    \
+                 items: list[Any] = []\n\n\n{classes}def fill(h: Holder, a: A) -> None:\n    h.items.append(a)\n"
+            ),
+        ),
+        (
+            "imported_below",
+            "from typing import Any\n\n\nclass Holder:\n    items: list[Any] = []\n\n\n\
+             from kinds import A  # noqa: E402\n\n\ndef fill(h: Holder, a: A) -> None:\n    h.items.append(a)\n"
+                .to_owned(),
+        ),
+        (
+            "imported_above",
+            "from typing import Any\n\nfrom kinds import A\n\n\nclass Holder:\n    items: list[Any] = []\n\n\n\
+             def fill(h: Holder, a: A) -> None:\n    h.items.append(a)\n"
+                .to_owned(),
+        ),
+    ];
+    p.write("kinds.py", classes);
+    for (module, text) in &modules {
+        p.write(&format!("{module}.py"), &format!("{text}{reader}"));
+    }
+    let offers = |p: &Project| {
+        let (_, report, err) = recommend_json(p, &["--all"]);
+        assert_follows_the_schema(&report);
+        let listed = slots(&report);
+        let offers: BTreeMap<String, (Value, Value)> = (modules.iter())
+            .map(|(module, _)| {
+                let slot = &listed[&format!("{module}.each")];
+                let found = (slot["annotation"].clone(), slot["offer"].clone());
+                ((*module).to_owned(), found)
+            })
+            .collect();
+        (offers, err)
+    };
+    let (found, err) = offers(&p);
+    let expected: BTreeMap<String, (Value, Value)> = [
+        ("foreign", "list[object]", "list[A]"),
+        ("renamed", "list[Any]", "list[A]"),
+        ("early", "list[Any]", "list[\"A | Late\"]"),
+        ("bound", "list[Any]", "list[A]"),
+        ("method", "list[Any]", "list[A]"),
+        ("postponed", "list[Any]", "list[A]"),
+        ("imported_below", "list[Any]", "list[\"A\"]"),
+        ("imported_above", "list[Any]", "list[A]"),
+    ]
+    .into_iter()
+    .map(|(m, a, o)| (m.to_owned(), (json!(a), json!(o))))
+    .collect();
+    assert_eq!(found, expected, "{err}");
+    let (_, text, _) = p.heki(&["recommend", "--all"]);
+    let line = "annotate `Holder.items` as `list[\"A | Late\"]` (stored at early.py:";
+    assert!(text.contains(line), "{text}");
+    // Python 3.14 defers every annotation: the names stay bare.
+    p.write(
+        "pyproject.toml",
+        "[tool.heki]\ntarget-version = \"py314\"\n",
+    );
+    let (found, err) = offers(&p);
+    assert_eq!(found["early"].1, json!("list[A | Late]"), "{err}");
+    assert_eq!(found["imported_below"].1, json!("list[A]"), "{err}");
+}
+
+#[test]
+fn an_offer_and_a_typed_dict_candidate_count_the_items_of_a_container_bound_to_the_attribute() {
+    // `__init__` binds each attribute to a display or a copy, and `fill` adds `A` in place.
+    let p = Project::new("recommend_any_slot_bound");
+    p.write(
+        "app.py",
+        r#"from typing import Any
+
+
+class A:
+    def go(self) -> None:
+        pass
+
+
+class B:
+    def go(self) -> None:
+        pass
+
+
+class Holder:
+    def __init__(self, src: list[Any]) -> None:
+        self.items: list[Any] = [B()]
+        self.empty: list[Any] = []
+        self.copied: list[Any] = list(src)
+        self.table: dict[str, Any] = {"x": B()}
+        self.mixed: dict[str, Any] = {"x": A(), **{}}
+
+
+def fill(h: Holder) -> None:
+    h.items.append(A())
+    h.empty.append(A())
+    h.copied.append(A())
+    h.table["y"] = A()
+    h.mixed["x"] = A()
+
+
+def each(h: Holder) -> None:
+    for x in h.items:
+        x.go()
+
+
+def each_empty(h: Holder) -> None:
+    for x in h.empty:
+        x.go()
+
+
+def each_copied(h: Holder) -> None:
+    for x in h.copied:
+        x.go()
+
+
+def key(h: Holder) -> None:
+    h.table["x"].go()
+
+
+def key_mixed(h: Holder) -> None:
+    h.mixed["x"].go()
+"#,
+    );
+    let (_, report, err) = recommend_json(&p, &["--all"]);
+    assert_follows_the_schema(&report);
+    let listed = slots(&report);
+    // Per function: the offer, the `TypedDict` candidate, and the stores as `[class, line]`.
+    let found: BTreeMap<&str, Value> = (listed.iter())
+        .map(|(function, s)| {
+            let stores: Vec<Value> = (s["stores"].as_array().unwrap().iter())
+                .map(|s| json!([s["class"], s["line"]]))
+                .collect();
+            let row = json!([s["offer"], s["typed_dict"], stores]);
+            (function.as_str(), row)
+        })
+        .collect();
+    let expected = BTreeMap::from([
+        // The `B` of the display is in the list as well as the `A` appended.
+        (
+            "app.each",
+            json!(["list[A | B]", null, [["app.A", 24], ["app.B", 16]]]),
+        ),
+        // A copy of a list heki cannot type: what it holds is unknown, so no offer.
+        ("app.each_copied", json!([null, null, []])),
+        ("app.each_empty", json!(["list[A]", null, [["app.A", 25]]])),
+        // The display's literal key is a key of the candidate.
+        (
+            "app.key",
+            json!([null,
+                   [{"key": "x", "classes": ["app.B"]}, {"key": "y", "classes": ["app.A"]}],
+                   [["app.B", 19], ["app.A", 27]]]),
+        ),
+        // A display unpacking another dict adds keys heki does not list: no candidate.
+        ("app.key_mixed", json!([null, null, []])),
+    ]);
+    assert_eq!(found, expected, "{err}");
 }

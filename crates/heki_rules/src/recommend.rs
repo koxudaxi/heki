@@ -443,6 +443,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         &discovery.index,
         &discovery.decls,
         files_analyzed,
+        discovery.project.env.runtime.pep649_deferred_annotations,
         shown,
     );
     let mut rules = rules::advise(&rules::Inputs {

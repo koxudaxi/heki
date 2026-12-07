@@ -110,7 +110,7 @@
           "type": "string"
         },
         "offer": {
-          "description": "The annotation naming the classes stored into the part, offered when the annotation\ntrial resolved calls on the slot's items with it.",
+          "description": "The annotation naming the classes stored into the part, offered when, in the annotation\ntrial with it, the function makes fewer calls on `Any` items of the slot.",
           "type": [
             "string",
             "null"

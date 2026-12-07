@@ -2,8 +2,8 @@
 //! attribute annotated with `Any` or `object` items (`list[Any]`) names the attribute
 //! ([`heki_effect::SlotRef`]), and the classes the project stores there
 //! ([`heki_effect::slots::SlotClasses`]) are offered as the annotation that names them, once the
-//! annotation trial shows that the annotation changes what heki sees: the calls on the slot's
-//! items resolve. The value under a literal key of a dict whose every key is literal is a
+//! annotation trial shows that the annotation changes what heki sees: the function makes fewer
+//! calls on `Any` items of the slot. The value under a literal key of a dict whose every key is literal is a
 //! `TypedDict` candidate, listed with no edit. The offer is no report and makes no claim of a
 //! bug: a type checker reads the slot once it is annotated.
 
@@ -32,8 +32,8 @@ pub struct AnySlot {
     pub part: String,
     /// The attribute's annotation as the class writes it, when heki finds it.
     pub annotation: Option<String>,
-    /// The annotation naming the classes stored into the part, offered when the annotation
-    /// trial resolved calls on the slot's items with it.
+    /// The annotation naming the classes stored into the part, offered when, in the annotation
+    /// trial with it, the function makes fewer calls on `Any` items of the slot.
     pub offer: Option<String>,
     /// For a literal key of a dict whose every key the project's stores write as a literal:
     /// each key with the classes stored under it, a `TypedDict` candidate.
@@ -102,6 +102,7 @@ pub(super) fn prepare(
     index: &ProjectIndex,
     decls: &ProjectDecls,
     files: &[ParsedFile],
+    deferred_annotations: bool,
     shown: &dyn Fn(&std::path::Path) -> String,
 ) -> Vec<Candidate> {
     let mut candidates = Vec::new();
@@ -138,13 +139,25 @@ pub(super) fn prepare(
             continue;
         };
         let file = &files[found.file];
-        let names: Option<Vec<String>> = (classes.iter())
-            .map(|c| local_name(file, &c.class))
+        let names: Option<Vec<(String, bool)>> = (classes.iter())
+            .map(|c| local_name(file, &c.class, found.span.start))
             .collect();
         let Some(names) = names else {
             continue;
         };
-        let union = names.join(" | ");
+        let union = (names.iter().map(|(name, _)| name.as_str()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        // A class-body annotation evaluated where the class statement runs raises `NameError`
+        // on a name the module binds only below it: the union goes in quotes then (all of it, as
+        // `str | type` raises `TypeError`).
+        let evaluated =
+            found.in_class_body && !file.semantic.has_future_annotations && !deferred_annotations;
+        let union = if evaluated && names.iter().any(|(_, bound)| !bound) {
+            format!("\"{union}\"")
+        } else {
+            union
+        };
         let text = format!(
             "{}{union}{}",
             &found.text[..found.item.0],
@@ -216,6 +229,9 @@ struct Annotation {
     text: String,
     /// The item type's offsets in `text`: `Any` of `list[Any]`, the value type of a dict.
     item: (usize, usize),
+    /// Written in the class body, where the class statement evaluates it when it runs (unless
+    /// annotations are deferred); one on an attribute in a method is never evaluated.
+    in_class_body: bool,
 }
 
 /// The annotation of `slot`'s attribute in the first class of the holder's MRO that annotates
@@ -234,21 +250,28 @@ fn declared_annotation(
             Stmt::ClassDef(c) if c.name.as_str() == name => Some(&c.body),
             _ => None,
         })?;
-        let annotation = body.iter().find_map(|s| match s {
-            Stmt::AnnAssign(a) if is_name(&a.target, &slot.attr) => Some(&*a.annotation),
-            Stmt::FunctionDef(f) => f.body.iter().find_map(|s| match s {
-                Stmt::AnnAssign(a) if is_self_attr(&a.target, &slot.attr) => Some(&*a.annotation),
-                _ => None,
-            }),
+        let (annotation, in_class_body) = body.iter().find_map(|s| match s {
+            Stmt::AnnAssign(a) if is_name(&a.target, &slot.attr) => Some((&*a.annotation, true)),
+            Stmt::FunctionDef(f) => {
+                let this = instance_parameter(f)?;
+                f.body.iter().find_map(|s| match s {
+                    Stmt::AnnAssign(a) if is_attr_of(&a.target, this, &slot.attr) => {
+                        Some((&*a.annotation, false))
+                    }
+                    _ => None,
+                })
+            }
             _ => None,
         })?;
         Some((
             class.clone(),
             file,
+            in_class_body,
             any_item(&files[file].source, annotation, &slot.part),
         ))
     };
-    let (class, file, found) = decls.mro_of(&slot.holder).iter().find_map(annotated)?;
+    let (class, file, in_class_body, found) =
+        decls.mro_of(&slot.holder).iter().find_map(annotated)?;
     let (span, text, item) = found?;
     Some(Annotation {
         class,
@@ -256,7 +279,20 @@ fn declared_annotation(
         span,
         text,
         item,
+        in_class_body,
     })
+}
+
+/// The parameter a method's instance is bound to: its first, unless a `staticmethod` or
+/// `classmethod` decorator binds something else there.
+fn instance_parameter(f: &ast::StmtFunctionDef) -> Option<&str> {
+    let not_instance = |d: &ast::Decorator| matches!(&d.expression, Expr::Name(n) if matches!(n.id.as_str(), "staticmethod" | "classmethod"));
+    if f.decorator_list.iter().any(not_instance) {
+        return None;
+    }
+    let p = &f.parameters;
+    let first = p.posonlyargs.iter().chain(&p.args).next()?;
+    Some(first.parameter.name.as_str())
 }
 
 /// The span and text of `annotation`, and the offsets in the text of the item type `part`
@@ -299,8 +335,8 @@ fn is_name(e: &Expr, name: &str) -> bool {
     matches!(e, Expr::Name(n) if n.id.as_str() == name)
 }
 
-fn is_self_attr(e: &Expr, attr: &str) -> bool {
-    matches!(e, Expr::Attribute(a) if a.attr.as_str() == attr && matches!(&*a.value, Expr::Name(_)))
+fn is_attr_of(e: &Expr, name: &str, attr: &str) -> bool {
+    matches!(e, Expr::Attribute(a) if a.attr.as_str() == attr && is_name(&a.value, name))
 }
 
 /// `Any`, `typing.Any`, or `object`.
@@ -313,35 +349,34 @@ fn is_any(e: &Expr) -> bool {
 }
 
 /// The name `file`'s module binds `class` to: a builtin's name, a class the module defines, or
-/// one a `from` import at the top of the module binds. `None` when the annotation would need an
-/// import, which may not run where the module is imported (a cycle): no offer then.
-fn local_name(file: &ParsedFile, class: &str) -> Option<String> {
+/// one a `from` import at the top of the module binds, and whether a statement of the module above
+/// `at` binds it (a builtin's always). `None` when the annotation would need an import, which may
+/// not run where the module is imported (a cycle): no offer then.
+fn local_name(file: &ParsedFile, class: &str, at: u32) -> Option<(String, bool)> {
     if let Some(builtin) = class.strip_prefix("builtins.") {
-        return Some(builtin.to_owned());
+        return Some((builtin.to_owned(), true));
     }
     let (module, name) = class.rsplit_once('.')?;
-    if module == file.module_name {
-        return Some(name.to_owned());
-    }
     let parsed = heki_ast::parse_module(&file.source).ok()?;
-    let imports = parsed.suite().iter().filter_map(|s| match s {
-        Stmt::ImportFrom(i) if i.level == 0 => Some(i),
-        _ => None,
-    });
-    let bound = |i: &ast::StmtImportFrom| {
-        let from = i.module.as_ref()?.as_str();
-        (from == module).then_some(())?;
+    let above = |s: &Stmt| range(s.range()).end <= at;
+    if module == file.module_name {
+        // A class defined only below `at`, or not at the top of the module, is not bound there.
+        let defined_above = parsed
+            .suite()
+            .iter()
+            .any(|s| matches!(s, Stmt::ClassDef(c) if c.name.as_str() == name) && above(s));
+        return Some((name.to_owned(), defined_above));
+    }
+    let bound = |s: &Stmt| {
+        let Stmt::ImportFrom(i) = s else {
+            return None;
+        };
+        (i.level == 0 && i.module.as_ref()?.as_str() == module).then_some(())?;
         let alias = i.names.iter().find(|a| a.name.as_str() == name)?;
-        Some(
-            alias
-                .asname
-                .as_ref()
-                .unwrap_or(&alias.name)
-                .as_str()
-                .to_owned(),
-        )
+        let local = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+        Some((local.to_owned(), above(s)))
     };
-    imports.into_iter().find_map(bound)
+    parsed.suite().iter().find_map(bound)
 }
 
 /// The annotation trial of the offers: `project` analyzed with every candidate's edit applied;

@@ -6471,7 +6471,7 @@ pub(crate) fn slot_stores(
     kb: &EffectiveEcosystemKb,
 ) -> Vec<crate::slots::SlotStore> {
     use crate::slots::{SlotAdds, SlotPart, SlotValue};
-    use crate::types::{Container, Elem};
+    use crate::types::{Args, Container, Elem, Operands};
     let cx = TypeCtx::new(input, project, kb);
     let fns = storing_functions(input, &cx);
     // The semantic model declares every module the analysis summarizes.
@@ -6504,7 +6504,14 @@ pub(crate) fn slot_stores(
                 LoadOf::Name(_) | LoadOf::Import(_) => None,
             })
             .collect();
-        if loads.is_empty() {
+        let assigned: Vec<(&Inst, VarId, &str, VarId)> = (s.f.blocks.iter())
+            .flat_map(|b| &b.insts)
+            .filter_map(|inst| match &inst.kind {
+                InstKind::AttrStore { obj, attr, value } => Some((inst, *obj, &**attr, *value)),
+                _ => None,
+            })
+            .collect();
+        if loads.is_empty() && assigned.is_empty() {
             continue;
         }
         let types = cx.infer_types(s.f);
@@ -6520,7 +6527,8 @@ pub(crate) fn slot_stores(
             let classes: Vec<String> = (t.members().iter())
                 .map(|o| project.canonical(&o.class))
                 .collect();
-            if classes.is_empty() {
+            // A value typed `Any` is of a class heki does not know.
+            if classes.is_empty() || classes.iter().any(|c| c == "typing.Any") {
                 return Some(SlotValue::Open);
             }
             let lines = BTreeSet::from([at]);
@@ -6529,14 +6537,96 @@ pub(crate) fn slot_stores(
             value.join(&SlotValue::Classes(classes.collect()));
             Some(value)
         };
-        for (load, obj, attr) in loads {
-            let holders: Vec<String> = (classifier.holders(obj).into_iter())
+        let holders_of = |obj: VarId| -> Vec<String> {
+            (classifier.holders(obj).into_iter())
                 .filter_map(|holder| match holder {
                     Holder::Own { class, .. } => Some(format!("{}.{class}", input.module_name)),
                     Holder::Class(class) => Some(class),
                     Holder::Module(_) | Holder::AnyModule => None,
                 })
-                .collect();
+                .collect()
+        };
+        let mut add_to = |holders: &[String], attr: &str, adds: &SlotAdds| {
+            for holder in holders {
+                for (part, value) in &adds.parts {
+                    add(holder, attr, part.clone(), value.clone());
+                }
+                if adds.other_keys {
+                    other_keys.insert((holder.clone(), attr.to_owned()));
+                }
+            }
+        };
+        // What a container bound to the attribute holds from the start: the items of a display
+        // or of another container heki types, and the values of a dict display under its literal
+        // keys. A value of no type heki knows adds what heki cannot type; one heki knows as no
+        // container holds no items.
+        let bound_adds = |value: VarId, at: u32| -> SlotAdds {
+            // The inference gives an empty display the declared type (`list[Any]`): it holds
+            // nothing. A comprehension's accumulator starts as one too, but the function adds
+            // to it in place (and an open list of changes may).
+            let root = s.shape.copy_root(value);
+            let empty = match s.shape.inst(root).map(|i| &i.kind) {
+                Some(InstKind::AllocBuiltin { elems, .. }) => elems.is_empty(),
+                Some(InstKind::DictLiteral { entries, .. }) => entries.is_empty(),
+                _ => false,
+            };
+            let changed = (s.changes.as_ref())
+                .map(|c| c.by_receiver.get(&root).is_some_and(|i| !i.is_empty()))
+                .open_means(true);
+            if empty && !changed {
+                return SlotAdds::default();
+            }
+            let members = types.ty(value).map(Ty::members).unwrap_or_default();
+            if members.is_empty() {
+                return open_adds();
+            }
+            let mut adds = SlotAdds::default();
+            for o in members {
+                let kind = Container::of_class(&o.class);
+                if kind != Some(Container::Map) {
+                    if kind.is_none()
+                        && !matches!(&*o.class, "builtins.tuple" | "builtins.frozenset")
+                    {
+                        continue;
+                    }
+                    if let Some(v) = value_of(&o.args.item(), at) {
+                        adds.add(SlotPart::Items, v);
+                    }
+                    continue;
+                }
+                let Args::Map(_, values) = &o.args else {
+                    return open_adds();
+                };
+                let Some(v) = value_of(values, at) else {
+                    continue;
+                };
+                adds.add(SlotPart::Values, v);
+                let display = s.shape.inst(s.shape.copy_root(value));
+                let Some(InstKind::DictLiteral { entries, .. }) = display.map(|i| &i.kind) else {
+                    adds.other_keys = true;
+                    continue;
+                };
+                for entry in entries {
+                    let heki_ir::DictEntry::KeyValue { key, value } = entry else {
+                        adds.other_keys = true;
+                        continue;
+                    };
+                    let Some(key) = s.shape.str_const(s.shape.copy_root(*key)) else {
+                        adds.other_keys = true;
+                        continue;
+                    };
+                    let v = value_of(&types.operand_item(*value), at).unwrap_or(SlotValue::Open);
+                    adds.add(SlotPart::Key(key.to_owned()), v);
+                }
+            }
+            adds
+        };
+        for (inst, obj, attr, value) in assigned {
+            let holders = holders_of(obj);
+            add_to(&holders, attr, &bound_adds(value, line(inst.span.start)));
+        }
+        for (load, obj, attr) in loads {
+            let holders = holders_of(obj);
             if holders.is_empty() {
                 continue;
             }
@@ -6551,10 +6641,6 @@ pub(crate) fn slot_stores(
                 kinds = all.to_vec();
             }
             // What the changes of the load's value and of every value aliasing it add.
-            let mut open = SlotAdds::default();
-            open.add(SlotPart::Items, SlotValue::Open);
-            open.add(SlotPart::Values, SlotValue::Open);
-            open.other_keys = true;
             let added = s.changes.as_ref().and_then(|changes| {
                 Closure::new().ask(
                     &budget,
@@ -6596,16 +6682,19 @@ pub(crate) fn slot_stores(
             });
             // Past the budget, or when heki cannot list the changes, they add what heki cannot
             // type.
-            let added = added.open_means(Rc::new(open));
-            for holder in &holders {
-                for (part, value) in &added.parts {
-                    add(holder, attr, part.clone(), value.clone());
-                }
-                if added.other_keys {
-                    other_keys.insert((holder.clone(), attr.to_owned()));
-                }
-            }
+            let added = added.open_means(Rc::new(open_adds()));
+            add_to(&holders, attr, &added);
         }
     }
     crate::slots::bounded(out, &other_keys)
+}
+
+/// What a container heki cannot type adds to a slot: every part open, keys past the literal ones.
+fn open_adds() -> crate::slots::SlotAdds {
+    use crate::slots::{SlotAdds, SlotPart, SlotValue};
+    let mut open = SlotAdds::default();
+    open.add(SlotPart::Items, SlotValue::Open);
+    open.add(SlotPart::Values, SlotValue::Open);
+    open.other_keys = true;
+    open
 }
