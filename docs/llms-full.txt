@@ -243,7 +243,7 @@ $ heki check
 $ heki check --heuristic
 ```
 
-The first command runs the exact rules that are not opt-in, and the rules of the
+The first command runs the default rules, which are exact, and the rules of the
 [contracts](https://heki.koxudaxi.dev/contracts/) you declare. An exact rule is certified: every report it
 made on the development corpus and on a frozen holdout corpus was checked by hand, and none was
 false ([Rule Precision](https://heki.koxudaxi.dev/precision/#certifications)). Without configuration, it runs:
@@ -504,7 +504,7 @@ $ heki check --ignore OPT113         # everything except one rule
 ```
 
 Codes, code prefixes, and rule names (`async-blocking-call`) are accepted. A prefix does not
-enable the opt-in rules, nor the heuristic ones without `--heuristic`: see
+enable the opt-in rules: see
 [Rule selection](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint).
 
 ## Output formats
@@ -656,7 +656,7 @@ extend-select = [
 | [`EFF107`](https://heki.koxudaxi.dev/rules/unretained-async-task/) | heuristic | starts background work with `asyncio.create_task` |
 | [`EFF110`](https://heki.koxudaxi.dev/rules/exclusive-object-fanout/) | heuristic, experimental | shares a connection, a stream, or a WebSocket between tasks started with `asyncio.gather` or a task group |
 | [`EFF115`](https://heki.koxudaxi.dev/rules/async-def-as-sync-callback/) | heuristic, experimental | hands `async def` functions to threads, executors, or signal handlers |
-| [`EFF117`](https://heki.koxudaxi.dev/rules/unlocked-write-of-guarded-state/) | heuristic | changes state its threads share without the lock its other writers hold. It is not opt-in and runs with `--heuristic` |
+| [`EFF117`](https://heki.koxudaxi.dev/rules/unlocked-write-of-guarded-state/) | heuristic | changes state its threads share without the lock its other writers hold |
 
 Their reports can be wrong about the code: they are printed, and fail the run only with
 `fail-on = "warning"`. A [contract](https://heki.koxudaxi.dev/contracts/) can make its own reports fail it with
@@ -844,8 +844,7 @@ they are, since the run did not analyze them. A baseline written before version 
 whole first. `--update-baseline` takes directories: a file given to `heki check` selects what is
 shown, and a baseline records every report of what a run covers.
 
-A run that leaves a rule off (not selected, a heuristic rule without `--heuristic`,
-`per-file-ignores`) updates only the entries of the rules it ran:
+A run that leaves a rule off (not selected, `per-file-ignores`) updates only the entries of the rules it ran:
 `heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are. Of an entry
 of the other code of a family, it keeps what the reports of the run did not take.
 [`--fix` and `--diff`](https://heki.koxudaxi.dev/fixes/#fix-commands) rewrite only what a check shows: a report the
@@ -975,8 +974,8 @@ error: baseline entry app/x.py::f MUT204 `app.db:Session.commit` can shrink 2 ->
   and an entry that matched no report, as with
   [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions).
 - An entry is judged as an unused one is: when the run checked its files and its rule ran on
-  each. An entry of a rule the run left off (not selected, a heuristic rule without
-  `--heuristic`, `per-file-ignores`) keeps its note. A run over part of the project judges the
+  each. An entry of a rule the run left off (not selected, `per-file-ignores`) keeps its
+  note. A run over part of the project judges the
   entries of the files below its paths, and `--touched` the entries in view.
 - A heuristic report that the run withholds (an exact rule's report without `--heuristic`)
   counts for its entry, so an entry it fills is no error.
@@ -1440,8 +1439,8 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
    the project, what heki could not see, and the contracts the code already keeps, with the keys
    to add. It writes no file.
 2. Start with the default rules and a baseline, or `--select` one family at a time. Only the
-   exact rules that are not opt-in run by default. Add the heuristic ones with
-   `lint.heuristic = true` (or `--heuristic`), or name the ones you want in `extend-select`.
+   default rules, which are exact, run by default. Name the heuristic rules you want in
+   `extend-select`.
    Their reports can be wrong about the code, and every output labels them `heuristic`
    ([Rule Precision](https://heki.koxudaxi.dev/precision/)).
 3. Declare [contracts](https://heki.koxudaxi.dev/contracts/) for the shared state and the operations you
@@ -1466,9 +1465,9 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 heki 0.1 ran every rule that is not opt-in by default. Since rules have a certainty, only the
 exact ones that are not opt-in do ([Getting Started](https://heki.koxudaxi.dev/getting-started/#run-it) lists them).
 
-- `lint.heuristic = true` restores the rules of 0.1, now labelled `heuristic` in every output,
-  except the size-dependent `OPT` rules, which are opt-in since 0.3.0: name them in
-  `extend-select` or `--select`, or pass `--include-size-dependent` for all but `OPT103` (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`).
+- The heuristic rules of 0.1 are opt-in, labelled `heuristic` in every output: name them in
+  `extend-select` or `--select`. `--include-size-dependent` runs the size-dependent `OPT` rules
+  but `OPT103` (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`).
 - A baseline keeps its entries: their keys (file, function, rule, target) do not change, with one
   exception. `MUT109` is now `MUT208` and the old code is no alias, so an entry with rule `MUT109`
   no longer matches: its report counts as a regression. Change `rule_code = "MUT109"` to
@@ -1853,8 +1852,8 @@ A typical instruction for the agent:
 $ heki check --touched app/users.py app/api.py --output-format json
 ```
 
-The configuration decides which rules run. `--heuristic` also runs the heuristic rules that are
-off by default, whose reports can be wrong about the code.
+The configuration decides which rules run. `--heuristic` also shows the heuristic reports of the
+default rules, which can be wrong about the code.
 
 Each diagnostic has:
 
@@ -2445,7 +2444,7 @@ heki finds in-place changes of read-only parameters, cached results, and frozen 
 
 Python has no owner for a value: any code that reaches an object can change it. Type checkers see a change made on a value of a read-only type. heki follows the value through aliases and helper calls, so it also sees the change that a function three calls below makes. This page has three parts: who may change, read, or call what, how to leave a borrowed or shared value alone, and values that may be used only once. A table at the end maps the ideas to the words Rust uses for them. [Contracts](https://heki.koxudaxi.dev/contracts/) has every key, and [Rules](https://heki.koxudaxi.dev/rules/) has one page per rule.
 
-Each entry names its rule and its tier, as `heki rule --all` gives it. An exact rule states a fact about the code. A heuristic rule can be wrong about the code, runs with `--heuristic` (or `lint.heuristic = true`) when it is on by default, and its reports count as warnings. An opt-in rule is off until you name it in `extend-select`, for example `--extend-select MUT115`. A prefix such as `MUT` or `ALL` never enables it. An experimental rule can change or go away between releases, and [Experimental Features](https://heki.koxudaxi.dev/experimental/) says why each one is marked.
+Each entry names its rule and its tier, as `heki rule --all` gives it. An exact rule states a fact about the code. A heuristic rule can be wrong about the code, runs only when you name it or declare its contract, and its reports count as warnings. An opt-in rule is off until you name it in `extend-select`, for example `--extend-select MUT115`. A prefix such as `MUT` or `ALL` never enables it. An experimental rule can change or go away between releases, and [Experimental Features](https://heki.koxudaxi.dev/experimental/) says why each one is marked.
 
 ## 📜 Who may change, read, or call what
 
@@ -2779,7 +2778,7 @@ heki reports: `Subscriptions._cycle` suspends at a `yield` while iterating `self
 | Rule | Reports | Tier |
 | --- | --- | --- |
 | [`MUT119`](https://heki.koxudaxi.dev/rules/change-lost-on-new-object/) | an in-place change of a new container that nothing keeps, such as `list(xs).sort()`: the change is lost | exact, default |
-| [`MUT118`](https://heki.koxudaxi.dev/rules/sentinel-lost-in-deepcopy/) | `copy.deepcopy` of an instance whose `object()` sentinel a function tests by identity | heuristic, runs with `--heuristic` |
+| [`MUT118`](https://heki.koxudaxi.dev/rules/sentinel-lost-in-deepcopy/) | `copy.deepcopy` of an instance whose `object()` sentinel a function tests by identity | heuristic, opt-in |
 | [`MUT108`](https://heki.koxudaxi.dev/rules/readonly-type-mutation/) | an in-place change of a field that a standard type declares read-only: a frozen dataclass, a `NamedTuple`, `Final` and `ReadOnly` attributes, `ReadOnly` `TypedDict` keys | heuristic, opt-in |
 | [`MUT107`](https://heki.koxudaxi.dev/rules/hash-attr-mutation/) | a method other than an initializer that changes an attribute the class's `__hash__` reads | heuristic, opt-in |
 | [`MUT120`](https://heki.koxudaxi.dev/rules/readonly-view-mutation/) | a change of a value held through a read-only view (a protocol of properties without setters) that a type checker does not see | heuristic, experimental, opt-in |
@@ -2887,7 +2886,7 @@ A client or a query under a cache that keeps it runs once per key, so a loop tha
 
 `EFF109` (a lock taken again while it is held) is under [Exclusive use and lock safety](https://heki.koxudaxi.dev/effects/#a-lock-taken-again-while-it-is-held), and `EFF116` (a generator that nothing iterates) is on [State Ownership and Mutation](https://heki.koxudaxi.dev/ownership/#a-generator-that-is-never-iterated). Both are exact and run by default.
 
-Two rules run by default only when you pass `--heuristic` (or set `lint.heuristic = true`), because they can be wrong about the code. They are about locks and cancellation: `EFF117` is under [Exclusive use and lock safety](https://heki.koxudaxi.dev/effects/#exclusive-use-and-lock-safety), and `EFF118` under [Resource and cancellation lifetimes](https://heki.koxudaxi.dev/effects/#resource-and-cancellation-lifetimes).
+Two heuristic rules about locks and cancellation are opt-in, because they can be wrong about the code: name them in `extend-select` to run them. `EFF117` is under [Exclusive use and lock safety](https://heki.koxudaxi.dev/effects/#exclusive-use-and-lock-safety), and `EFF118` under [Resource and cancellation lifetimes](https://heki.koxudaxi.dev/effects/#resource-and-cancellation-lifetimes).
 
 The knowledge base names the calls that wait. Besides `requests` and `httpx.Client`, it lists the synchronous clients of Xinference (`xinference_client.RESTfulClient` and the handles of its models) and of Supabase and PostgREST (`supabase.Client`, `postgrest.SyncPostgrestClient`): building a table query, including through `.not_`, sends nothing, and `execute()` waits for the server, so `EFF101` and `EFF103` report it there. An `httpx.Client` built with `httpx.WSGITransport`, `httpx.ASGITransport` or `httpx.MockTransport` hands the request to code in the process and is not reported as a network wait (the handler may itself wait; heki does not look); with a `proxy` argument HTTPX uses a proxy transport instead and the client is reported again; one built with another transport or with `mounts` is reported only as heuristic. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/), [`EFF103`](https://heki.koxudaxi.dev/rules/loop-db-query/)).
 
@@ -6538,8 +6537,7 @@ every exact group, and `--focus types --diff` prints them as a patch
   A kind with nothing behind it has no line ([below](https://heki.koxudaxi.dev/recommend/#the-takeaways)).
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
   reports (reports sharing a root cause count once, as `heki check` folds them), the heuristic
-  reports of exact rules that `lint.heuristic = false` withholds, and the heuristic rules it
-  leaves off. With a baseline, the reports it allows and the regressions.
+  reports of exact rules that `lint.heuristic = false` withholds. With a baseline, the reports it allows and the regressions.
 - **Read-only parameters**: the [suggestions](https://heki.koxudaxi.dev/recommend/#suggestions), counted exact and
   heuristic, and whether heki found a type checker's configuration (without one, half of each
   guard is missing). The first 3 exact groups by rank are listed, each on one line with its
@@ -6938,7 +6936,7 @@ heki recommend (experimental) on .: 4 file(s), 13 function(s)
 3. See what 2 more rule(s) find here: 2 report(s) not shown now (MUT106 1, OPT110 1). heki check app --extend-select MUT106,OPT110 shows them (Rules to turn on)
 4. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
 
-Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
+Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld
 
 Read-only parameters
   2 read-only parameter group(s) heki is sure of, 2 heuristic (heki recommend app --all lists them)
@@ -7435,15 +7433,14 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `select` | the exact rules that are not opt-in, and the contract rules | Rules to enable instead of the defaults. An empty list enables no rule before `extend-select`, as in Ruff. |
+| `select` | the default rules, and the contract rules | Rules to enable instead of the defaults. An empty list enables no rule before `extend-select`, as in Ruff. |
 | `extend-select` | `[]` | Rules to add. |
 | `ignore` | `[]` | Rules to disable. |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too, and a glob starting with `!` matches every file the rest of it does not: `"!src/**" = ["EFF"]` turns `EFF` off everywhere but below `src/`. |
 | `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task) | Rule → `"error"` or `"warning"`. It changes the output and the SARIF level. By default only exact errors make `heki check` fail: a heuristic report counts as a warning, whatever its severity; `fail-on = "warning"` makes warnings and heuristic reports fail it too. |
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
 | `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
-| `heuristic` | `false` | Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`, as the exact rules do. `--heuristic` and `--no-heuristic` override it. |
-| `preview` | `false` | Whether the preview rules run, as the rules on by default do. Without it a preview rule does not run even when its code or name is selected. `--preview` and `--no-preview` override it. |
+| `heuristic` | `false` | Whether the rules that run without their code or name being selected also show their heuristic reports (an `OPT` report whose rewrite is not proven). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report counts as a warning, whatever its severity: it can be wrong about the code, so at `"error"` only exact errors fail the run. Warnings and heuristic reports are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
@@ -7458,25 +7455,25 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 
 - A rule is named by its code (`EFF101`), its name (`async-blocking-call`), a code prefix
   (`EFF`, `MUT2`), or `ALL`. An unknown rule is a configuration error.
-- Every rule is exact or heuristic ([Rule Precision](https://heki.koxudaxi.dev/precision/)). The defaults, a prefix, and
-  `ALL` enable the exact rules that are not opt-in, and the contract rules; with
-  `heuristic = true` they also enable the heuristic rules that are not opt-in. Its code or name
-  enables a heuristic rule either way.
-- A rule is `stable`, `preview`, or `experimental` (its `stage` in
-  `heki rule --output-format json`). An experimental rule's behavior may still change
-  ([Experimental Features](https://heki.koxudaxi.dev/experimental/)). A preview rule's behavior is stable, and it is a
-  candidate for the default set: it runs only with `preview = true`, then as a rule on by
-  default does, as Ruff's `lint.preview`. Without it, a `select` or `extend-select` entry that
-  would select only preview rules has no effect, and `heki check` warns about it.
-- An exact rule's report that did not establish every premise of its claim (an `OPT` report
-  whose rewrite is not proven) is heuristic, and is shown where a heuristic rule would run: with
-  `heuristic = true`, or when its code or name is selected.
-- A run of `full` or `concise` output that leaves heuristic rules off, or heuristic reports out,
-  says how many.
+- Every rule is exact or heuristic ([Rule Precision](https://heki.koxudaxi.dev/precision/)), and its activation is
+  `default`, `opt-in`, or `contract` (`heki rule --all` lists it). The default rules are exact.
+  A heuristic rule is opt-in or a contract rule.
+- A code or name selects its rule whatever its activation, and the rule then shows every report.
+- The defaults, a prefix, and `ALL` select the default rules and the contract rules, and never
+  an opt-in rule. `select = ["ALL"]` selects the same rules as no `select`. `heki check` warns
+  about `ALL` in `select` or `extend-select`, and about a prefix that matches opt-in rules and
+  no default rule (`IMP`).
+- An experimental rule's behavior may still change
+  ([Experimental Features](https://heki.koxudaxi.dev/experimental/)). Its `experimental` field in
+  `heki rule --output-format json` says why.
+- A default rule's report that did not establish every premise of its claim (an `OPT` report
+  whose rewrite is not proven) is heuristic, and is shown with `heuristic = true` or when the
+  rule's code or name is selected.
+- A run of `full` or `concise` output that leaves heuristic reports out says how many.
 - A prefix or `ALL` never enables the opt-in rules (`DATA102`, `DATA103`, `DATA104`, `EFF105`, `EFF106`,
-  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF119`, `EFF121`, `EFF124`, `IMP101`, `IMP102`,
+  `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `IMP101`, `IMP102`,
   `IMP104`, `IMP105`, `IMP106`, `IMP301`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
-  `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT120`,
+  `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT112`, `OPT120`,
   `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
 - `heki check --include-size-dependent` also runs the opt-in rules whose size-dependent rewrites
   it applies (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`), as if `--extend-select` named
@@ -7486,7 +7483,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 
 ```toml
 [tool.heki.lint]
-heuristic = true   # also the heuristic rules that are not opt-in
+heuristic = true   # also the heuristic reports of the default rules
 ```
 
 ## Contracts
@@ -7781,8 +7778,7 @@ a.py:6:12: unused-suppression No `EFF101` report on this line to suppress
 ```
 
 - A code is judged only when its rule ran on the file. A rule that did not run reported nothing a
-  suppression could match, so its codes are never reported: a heuristic rule left off (select it,
-  or set `heuristic = true`, to have its suppressions judged), an opt-in rule not selected, a
+  suppression could match, so its codes are never reported: an opt-in rule not selected, a
   rule `--select` leaves out or `per-file-ignores` turns off in the file, and `MUT103` without
   its summary snapshot.
 - A code that names no heki rule is another tool's and stays: `F401` in `# noqa: F401, EFF101`.
@@ -7873,9 +7869,8 @@ Source: https://heki.koxudaxi.dev/rules/
 
 heki has 65 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
-- The exact rules run by default, and for a prefix such as `EFF` or `ALL`. A report of an exact rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown where a heuristic rule would run.
-- A heuristic rule runs when `select` / `extend-select` names its code or name. With `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by default and for a prefix or `ALL`.
-- The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name.
+- The default rules are exact. They run by default, and for a prefix such as `EFF` or `ALL`. A report of a default rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
+- The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name, and then show every report. A prefix or `ALL` never selects them.
 - The contract rules marked 📜 run when their contract is declared, whatever their certainty.
 
 ## Legend
@@ -7885,7 +7880,7 @@ heki has 65 rules in four families. A rule is exact when it reports only what it
 - ≈ Heuristic rule: a report can be wrong about the code. Every output labels its reports `heuristic`.
 - 🔌 Opt-in rule.
 - 📜 Contract rule: it reports only what a declared contract asks for.
-- 🧪 Experimental rule. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](https://heki.koxudaxi.dev/experimental/).
+- 🧪 Experimental rule. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](https://heki.koxudaxi.dev/experimental/).
 
 ## Mutation & State (MUT)
 
@@ -7895,19 +7890,19 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | ---- | ---- | ------- | ------: |
 | MUT101 | [cached-property-stale-mutation](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/) | Mutating an attribute read by `@cached_property` without invalidating the cache. | 🔌 🧪 |
 | MUT103 | [summary-effect-regression](https://heki.koxudaxi.dev/rules/summary-effect-regression/) | Interprocedural mutation/escape/effect regression against saved summary snapshot. | ≈ 🔌 |
-| MUT106 | [iterator-double-consumption](https://heki.koxudaxi.dev/rules/iterator-double-consumption/) | Opt-in: consuming a single-pass iterator or generator a second time (the second pass sees no items). | ≈ 🔌 |
-| MUT107 | [hash-attr-mutation](https://heki.koxudaxi.dev/rules/hash-attr-mutation/) | Opt-in: a method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads. | ≈ 🔌 |
-| MUT108 | [readonly-type-mutation](https://heki.koxudaxi.dev/rules/readonly-type-mutation/) | Opt-in: changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper. | ≈ 🔌 |
+| MUT106 | [iterator-double-consumption](https://heki.koxudaxi.dev/rules/iterator-double-consumption/) | Consuming a single-pass iterator or generator a second time (the second pass sees no items). | ≈ 🔌 |
+| MUT107 | [hash-attr-mutation](https://heki.koxudaxi.dev/rules/hash-attr-mutation/) | A method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads. | ≈ 🔌 |
+| MUT108 | [readonly-type-mutation](https://heki.koxudaxi.dev/rules/readonly-type-mutation/) | Changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper. | ≈ 🔌 |
 | MUT110 | [readonly-param-mutation](https://heki.koxudaxi.dev/rules/readonly-param-mutation/) | Handing a `Sequence` / `Mapping` / `AbstractSet` / `ReadOnly` parameter, as itself, to a function whose body (or a helper's) changes it in place at a named line. |  |
-| MUT111 | [cached-property-stale-read](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | Opt-in: reading a `@cached_property` that a method of its class family can leave stale (a write `MUT101` reports). | 🔌 🧪 |
-| MUT112 | [conditional-ownership-mutation](https://heki.koxudaxi.dev/rules/conditional-ownership-mutation/) | Opt-in: changing in place a value that is a new object on one path and borrowed state (a parameter, an attribute, a global, or what a function returns of such state) on another. | ≈ 🔌 🧪 |
-| MUT113 | [iterated-container-mutation](https://heki.koxudaxi.dev/rules/iterated-container-mutation/) | Opt-in: a dict, set, or deque of the instance changed while a method iterates it, by another method while a generator is suspended in the loop or by a function the loop's body calls (the next step raises `RuntimeError`). | ≈ 🔌 🧪 |
+| MUT111 | [cached-property-stale-read](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | Reading a `@cached_property` that a method of its class family can leave stale (a write `MUT101` reports). | 🔌 🧪 |
+| MUT112 | [conditional-ownership-mutation](https://heki.koxudaxi.dev/rules/conditional-ownership-mutation/) | Changing in place a value that is a new object on one path and borrowed state (a parameter, an attribute, a global, or what a function returns of such state) on another. | ≈ 🔌 🧪 |
+| MUT113 | [iterated-container-mutation](https://heki.koxudaxi.dev/rules/iterated-container-mutation/) | A dict, set, or deque of the instance changed while a method iterates it, by another method while a generator is suspended in the loop or by a function the loop's body calls (the next step raises `RuntimeError`). | ≈ 🔌 🧪 |
 | MUT114 | [cached-result-mutation](https://heki.koxudaxi.dev/rules/cached-result-mutation/) | Changing in place the list, dict, or set that a `functools.lru_cache` / `functools.cache` function returned (the cache hands the same object to later calls with the same arguments), directly or through the functions that return it. |  |
-| MUT115 | [shallow-copy-nested-mutation](https://heki.koxudaxi.dev/rules/shallow-copy-nested-mutation/) | Opt-in: changing in place an object below a shallow copy the function made of state that outlives the call (`dict(x)`, `x.copy()`, `copy.copy(x)`, `model_copy()`): the copied value holds the same object, so the change is seen through it too. | ≈ 🔌 |
-| MUT118 | [sentinel-lost-in-deepcopy](https://heki.koxudaxi.dev/rules/sentinel-lost-in-deepcopy/) | `copy.deepcopy` of an instance holding an `object()` sentinel in an attribute that a function tests against the sentinel by identity (the copy holds a new object, which the test does not match). | ≈ |
+| MUT115 | [shallow-copy-nested-mutation](https://heki.koxudaxi.dev/rules/shallow-copy-nested-mutation/) | Changing in place an object below a shallow copy the function made of state that outlives the call (`dict(x)`, `x.copy()`, `copy.copy(x)`, `model_copy()`): the copied value holds the same object, so the change is seen through it too. | ≈ 🔌 |
+| MUT118 | [sentinel-lost-in-deepcopy](https://heki.koxudaxi.dev/rules/sentinel-lost-in-deepcopy/) | `copy.deepcopy` of an instance holding an `object()` sentinel in an attribute that a function tests against the sentinel by identity (the copy holds a new object, which the test does not match). | ≈ 🔌 |
 | MUT119 | [change-lost-on-new-object](https://heki.koxudaxi.dev/rules/change-lost-on-new-object/) | An in-place change of a builtin container applied to a new object that nothing else holds and no name keeps (`list(xs).sort()`, `env = os.environ.copy().update(...)`, `obj.settings[k] = v` with a getter returning a new dict): the change is lost when the statement ends. |  |
-| MUT120 | [readonly-view-mutation](https://heki.koxudaxi.dev/rules/readonly-view-mutation/) | Opt-in: changing a value held through a read-only view (a protocol or class whose members are all properties without a setter) where a type checker does not see it: a helper that does not see the view's type rebinds one of its properties, or code changes in place the container a property returns. | ≈ 🔌 🧪 |
-| MUT121 | [restored-attribute-unset](https://heki.koxudaxi.dev/rules/restored-attribute-unset/) | Opt-in: an instance rebuilt by pickle or copy from a state, or made by `cls.__new__(cls)`, lacks an attribute `__init__` sets, nothing sets it later, and a method reads it: the read raises AttributeError on such an instance. | ≈ 🔌 |
+| MUT120 | [readonly-view-mutation](https://heki.koxudaxi.dev/rules/readonly-view-mutation/) | Changing a value held through a read-only view (a protocol or class whose members are all properties without a setter) where a type checker does not see it: a helper that does not see the view's type rebinds one of its properties, or code changes in place the container a property returns. | ≈ 🔌 🧪 |
+| MUT121 | [restored-attribute-unset](https://heki.koxudaxi.dev/rules/restored-attribute-unset/) | An instance rebuilt by pickle or copy from a state, or made by `cls.__new__(cls)`, lacks an attribute `__init__` sets, nothing sets it later, and a method reads it: the read raises AttributeError on such an instance. | ≈ 🔌 |
 | MUT201 | [write-owner-violation](https://heki.koxudaxi.dev/rules/write-owner-violation/) | Writing a guarded attribute/container (directly, via alias, or via helper) outside declared `write-owners`. | ≈ 📜 |
 | MUT202 | [readonly-return-mutation](https://heki.koxudaxi.dev/rules/readonly-return-mutation/) | Mutating a shared object returned by a declared `readonly-returns` producer, directly or through the functions that return it. | ≈ 📜 |
 | MUT203 | [read-owner-violation](https://heki.koxudaxi.dev/rules/read-owner-violation/) | Reading a guarded attribute (directly, via alias, `getattr`, or `__dict__`) outside declared `read-owners`. | ≈ 📜 |
@@ -7926,20 +7921,20 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 | EFF101 | [async-blocking-call](https://heki.koxudaxi.dev/rules/async-blocking-call/) | A call in `async def` that always runs a network, database, subprocess, or sleep call that waits on the event loop; its heuristic reports, a call that can reach a blocking call. |  |
 | EFF102 | [loop-unpooled-client](https://heki.koxudaxi.dev/rules/loop-unpooled-client/) | A loop over data whose every iteration makes an unpooled HTTP/DB/RPC client or a sessionless request; its heuristic reports, a loop that can make one on every iteration. |  |
 | EFF103 | [loop-db-query](https://heki.koxudaxi.dev/rules/loop-db-query/) | A loop over data whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration. |  |
-| EFF105 | [async-blocking-fs](https://heki.koxudaxi.dev/rules/async-blocking-fs/) | Opt-in: a call in `async def` that always runs blocking local filesystem I/O on the event loop; its heuristic reports, a call that can reach it. | 🔌 |
-| EFF106 | [lock-or-tx-held-across-io](https://heki.koxudaxi.dev/rules/lock-or-tx-held-across-io/) | Opt-in: `await` or blocking network I/O while holding a `threading` lock or a DB transaction. | ≈ 🔌 |
-| EFF107 | [unretained-async-task](https://heki.koxudaxi.dev/rules/unretained-async-task/) | Opt-in: an `asyncio.create_task` result bound to a local variable but never awaited, returned, or stored. | ≈ 🔌 |
+| EFF105 | [async-blocking-fs](https://heki.koxudaxi.dev/rules/async-blocking-fs/) | A call in `async def` that always runs blocking local filesystem I/O on the event loop, and in its heuristic reports a call that can reach it. | 🔌 |
+| EFF106 | [lock-or-tx-held-across-io](https://heki.koxudaxi.dev/rules/lock-or-tx-held-across-io/) | `await` or blocking network I/O while holding a `threading` lock or a DB transaction. | ≈ 🔌 |
+| EFF107 | [unretained-async-task](https://heki.koxudaxi.dev/rules/unretained-async-task/) | An `asyncio.create_task` result bound to a local variable but never awaited, returned, or stored. | ≈ 🔌 |
 | EFF109 | [lock-reacquired-while-held](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/) | A non-reentrant lock (`threading.Lock`, `asyncio.Lock`) taken again, directly or through a call, while it is held (the thread or task waits for itself). |  |
-| EFF110 | [exclusive-object-fanout](https://heki.koxudaxi.dev/rules/exclusive-object-fanout/) | Opt-in: an object allowing one operation at a time (`asyncio.StreamReader`, an asyncpg connection, a WebSocket) used by tasks started together (`asyncio.gather`, a task group). | ≈ 🔌 🧪 |
-| EFF112 | [set-order-output](https://heki.koxudaxi.dev/rules/set-order-output/) | Opt-in: the iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaches a file, a stream, a serializer, or a raised exception's message. | ≈ 🔌 🧪 |
-| EFF114 | [recursion-error-as-value](https://heki.koxudaxi.dev/rules/recursion-error-as-value/) | Opt-in: an `except` clause around a recursion (a call cycle reached from its `try` body) takes the `RecursionError` and goes on without raising, so the result depends on the stack depth. | ≈ 🔌 🧪 |
-| EFF115 | [async-def-as-sync-callback](https://heki.koxudaxi.dev/rules/async-def-as-sync-callback/) | Opt-in: an `async def` handed to a library call that calls it without awaiting what it returns (a thread's target, an executor's function, an `atexit` or signal handler, a `filter` predicate), so the call only creates a coroutine and the body does not run. | ≈ 🔌 🧪 |
+| EFF110 | [exclusive-object-fanout](https://heki.koxudaxi.dev/rules/exclusive-object-fanout/) | An object allowing one operation at a time (`asyncio.StreamReader`, an asyncpg connection, a WebSocket) used by tasks started together (`asyncio.gather`, a task group). | ≈ 🔌 🧪 |
+| EFF112 | [set-order-output](https://heki.koxudaxi.dev/rules/set-order-output/) | The iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaches a file, a stream, a serializer, or a raised exception's message. | ≈ 🔌 🧪 |
+| EFF114 | [recursion-error-as-value](https://heki.koxudaxi.dev/rules/recursion-error-as-value/) | An `except` clause around a recursion (a call cycle reached from its `try` body) takes the `RecursionError` and goes on without raising, so the result depends on the stack depth. | ≈ 🔌 🧪 |
+| EFF115 | [async-def-as-sync-callback](https://heki.koxudaxi.dev/rules/async-def-as-sync-callback/) | An `async def` handed to a library call that calls it without awaiting what it returns (a thread's target, an executor's function, an `atexit` or signal handler, a `filter` predicate), so the call only creates a coroutine and the body does not run. | ≈ 🔌 🧪 |
 | EFF116 | [generator-never-iterated](https://heki.koxudaxi.dev/rules/generator-never-iterated/) | A call of a generator function whose generator nothing iterates (a statement, a value only tested for truth, a function handed to a thread, an `atexit` handler, or a `filter` predicate), so its body does not run. |  |
-| EFF117 | [unlocked-write-of-guarded-state](https://heki.koxudaxi.dev/rules/unlocked-write-of-guarded-state/) | State that another writer changes holding a thread lock (`threading.Lock`, `RLock`, `Condition`, `Semaphore`), changed here holding none, where a thread heki resolves can run one of the writes: an update can be lost. | ≈ |
-| EFF118 | [unshielded-cleanup-checkpoint](https://heki.koxudaxi.dev/rules/unshielded-cleanup-checkpoint/) | A cleanup (a `finally` body, an `except` taking the cancellation, an `__aexit__`) that awaits a call reaching an AnyIO or Trio cancellation checkpoint with no shield on the way: in a cancelled scope the cleanup stops there. | ≈ |
-| EFF119 | [yield-in-cancel-scope](https://heki.koxudaxi.dev/rules/yield-in-cancel-scope/) | Opt-in: a `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed. | ≈ 🔌 |
-| EFF121 | [input-error-escapes-entry](https://heki.koxudaxi.dev/rules/input-error-escapes-entry/) | Opt-in: a call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message. | ≈ 🔌 |
-| EFF124 | [retry-repeats-effects](https://heki.koxudaxi.dev/rules/retry-repeats-effects/) | Opt-in: a second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument). | ≈ 🔌 |
+| EFF117 | [unlocked-write-of-guarded-state](https://heki.koxudaxi.dev/rules/unlocked-write-of-guarded-state/) | State that another writer changes holding a thread lock (`threading.Lock`, `RLock`, `Condition`, `Semaphore`), changed here holding none, where a thread heki resolves can run one of the writes: an update can be lost. | ≈ 🔌 |
+| EFF118 | [unshielded-cleanup-checkpoint](https://heki.koxudaxi.dev/rules/unshielded-cleanup-checkpoint/) | A cleanup (a `finally` body, an `except` taking the cancellation, an `__aexit__`) that awaits a call reaching an AnyIO or Trio cancellation checkpoint with no shield on the way: in a cancelled scope the cleanup stops there. | ≈ 🔌 |
+| EFF119 | [yield-in-cancel-scope](https://heki.koxudaxi.dev/rules/yield-in-cancel-scope/) | A `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed. | ≈ 🔌 |
+| EFF121 | [input-error-escapes-entry](https://heki.koxudaxi.dev/rules/input-error-escapes-entry/) | A call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message. | ≈ 🔌 |
+| EFF124 | [retry-repeats-effects](https://heki.koxudaxi.dev/rules/retry-repeats-effects/) | A second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument). | ≈ 🔌 |
 | EFF201 | [effect-boundary-violation](https://heki.koxudaxi.dev/rules/effect-boundary-violation/) | Reaching a forbidden effect (directly or through calls) from a declared `effect-boundaries` scope. | ≈ 📜 |
 | EFF202 | [path-boundary-violation](https://heki.koxudaxi.dev/rules/path-boundary-violation/) | Reading, copying, or listing a file whose path is built from a constant path below a root of a declared `path-boundaries` contract, in one of its scopes. | ≈ 📜 🧪 |
 
@@ -7950,9 +7945,9 @@ Values of data formats and data libraries: quadratic re-allocation of DataFrames
 | Code | Name | Message | |
 | ---- | ---- | ------- | ------: |
 | DATA101 | [loop-carried-concat](https://heki.koxudaxi.dev/rules/loop-carried-concat/) | Loop-carried quadratic `pandas.concat` / `numpy.vstack` / `numpy.append` accumulation. |  |
-| DATA102 | [merged-json-kinds](https://heki.koxudaxi.dev/rules/merged-json-kinds/) | Opt-in: a JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`. | ≈ 🔌 |
-| DATA103 | [json-falsy-as-absent](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/) | Opt-in: a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `""` reads as absent. | ≈ 🔌 |
-| DATA104 | [invalid-regex-pattern](https://heki.koxudaxi.dev/rules/invalid-regex-pattern/) | Opt-in: a regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`. | ≈ 🔌 |
+| DATA102 | [merged-json-kinds](https://heki.koxudaxi.dev/rules/merged-json-kinds/) | A JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`. | ≈ 🔌 |
+| DATA103 | [json-falsy-as-absent](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/) | A truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `""` reads as absent. | ≈ 🔌 |
+| DATA104 | [invalid-regex-pattern](https://heki.koxudaxi.dev/rules/invalid-regex-pattern/) | A regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`. | ≈ 🔌 |
 
 ## Complexity Rewrites (OPT)
 
@@ -7962,14 +7957,14 @@ Quadratic patterns heki can rewrite, each proven safe by the alias analysis befo
 | ---- | ---- | ------- | ------: |
 | OPT101 | [list-quadratic-concat](https://heki.koxudaxi.dev/rules/list-quadratic-concat/) | Unconditionally profitable `list` quadratic concatenation (`x = x + [e]` -> `x.append(e)`). | 🛠️ |
 | OPT102 | [set-dict-quadratic-merge](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/) | Unconditionally profitable `set`/`dict` quadratic merge (`{**d, ...}` with `d` first). | 🛠️ |
-| OPT103 | [immutable-quadratic-concat](https://heki.koxudaxi.dev/rules/immutable-quadratic-concat/) | Opt-in: size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`). | 🔌 |
-| OPT110 | [loop-linear-membership](https://heki.koxudaxi.dev/rules/loop-linear-membership/) | Opt-in: size-dependent `e in lst` inside a loop -> hoist `set` outside loop. | 🔧 🔌 |
-| OPT111 | [loop-linear-dedup](https://heki.koxudaxi.dev/rules/loop-linear-dedup/) | Opt-in: size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`. | 🔧 🔌 |
-| OPT112 | [loop-linear-list-lookup](https://heki.koxudaxi.dev/rules/loop-linear-list-lookup/) | Size-dependent `list.index` / `list.remove` / `list.count` inside a loop (repeated linear scans). | ≈ |
+| OPT103 | [immutable-quadratic-concat](https://heki.koxudaxi.dev/rules/immutable-quadratic-concat/) | Size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`). | 🔌 |
+| OPT110 | [loop-linear-membership](https://heki.koxudaxi.dev/rules/loop-linear-membership/) | Size-dependent `e in lst` inside a loop -> hoist `set` outside loop. | 🔧 🔌 |
+| OPT111 | [loop-linear-dedup](https://heki.koxudaxi.dev/rules/loop-linear-dedup/) | Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`. | 🔧 🔌 |
+| OPT112 | [loop-linear-list-lookup](https://heki.koxudaxi.dev/rules/loop-linear-list-lookup/) | Size-dependent `list.index` / `list.remove` / `list.count` inside a loop (repeated linear scans). | ≈ 🔌 |
 | OPT113 | [nested-loop-equijoin](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/) | Size-dependent nested-loop equi-join (`for a in A: for b in B: if a.k == b.k`) -> `dict` index. |  |
-| OPT120 | [list-front-pop](https://heki.koxudaxi.dev/rules/list-front-pop/) | Opt-in: size-dependent `q.pop(0)` / `del q[0]` / `q = q[1:]` -> `collections.deque`. | 🔧 🔌 |
-| OPT121 | [list-front-insert](https://heki.koxudaxi.dev/rules/list-front-insert/) | Opt-in: size-dependent `q.insert(0, v)` -> `collections.deque`. | 🔧 🔌 |
-| OPT130 | [loop-invariant-container-rebuild](https://heki.koxudaxi.dev/rules/loop-invariant-container-rebuild/) | Opt-in: size-dependent loop-invariant container reconstruction (`e in set(keys)`). | 🔧 🔌 |
+| OPT120 | [list-front-pop](https://heki.koxudaxi.dev/rules/list-front-pop/) | Size-dependent `q.pop(0)` / `del q[0]` / `q = q[1:]` -> `collections.deque`. | 🔧 🔌 |
+| OPT121 | [list-front-insert](https://heki.koxudaxi.dev/rules/list-front-insert/) | Size-dependent `q.insert(0, v)` -> `collections.deque`. | 🔧 🔌 |
+| OPT130 | [loop-invariant-container-rebuild](https://heki.koxudaxi.dev/rules/loop-invariant-container-rebuild/) | Size-dependent loop-invariant container reconstruction (`e in set(keys)`). | 🔧 🔌 |
 
 ## Imports (IMP)
 
@@ -7977,15 +7972,15 @@ Imports a contract does not allow, modules importing each other, and code or dep
 
 | Code | Name | Message | |
 | ---- | ---- | ------- | ------: |
-| IMP101 | [import-cycle](https://heki.koxudaxi.dev/rules/import-cycle/) | Opt-in: project modules that import each other while they load (an import cycle), reported once per group at the import closing a shortest cycle. | ≈ 🔌 🧪 |
-| IMP102 | [circular-import-failure](https://heki.koxudaxi.dev/rules/circular-import-failure/) | Opt-in: a `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`. | ≈ 🔌 🧪 |
-| IMP104 | [development-code-import](https://heki.koxudaxi.dev/rules/development-code-import/) | Opt-in: a module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs. | ≈ 🔌 🧪 |
-| IMP105 | [lazy-name-listed-twice](https://heki.koxudaxi.dev/rules/lazy-name-listed-twice/) | Opt-in: a module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice. | ≈ 🔌 |
-| IMP106 | [lazy-name-missing-from-dir](https://heki.koxudaxi.dev/rules/lazy-name-missing-from-dir/) | Opt-in: a literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out. | ≈ 🔌 |
+| IMP101 | [import-cycle](https://heki.koxudaxi.dev/rules/import-cycle/) | Project modules that import each other while they load (an import cycle), reported once per group at the import closing a shortest cycle. | ≈ 🔌 🧪 |
+| IMP102 | [circular-import-failure](https://heki.koxudaxi.dev/rules/circular-import-failure/) | A `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`. | ≈ 🔌 🧪 |
+| IMP104 | [development-code-import](https://heki.koxudaxi.dev/rules/development-code-import/) | A module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs. | ≈ 🔌 🧪 |
+| IMP105 | [lazy-name-listed-twice](https://heki.koxudaxi.dev/rules/lazy-name-listed-twice/) | A module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice. | ≈ 🔌 |
+| IMP106 | [lazy-name-missing-from-dir](https://heki.koxudaxi.dev/rules/lazy-name-missing-from-dir/) | A literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out. | ≈ 🔌 |
 | IMP201 | [import-boundary-violation](https://heki.koxudaxi.dev/rules/import-boundary-violation/) | An import that an `import-boundaries` contract does not allow: a forbidden module, or one outside the allowed imports. | ≈ 📜 🧪 |
 | IMP202 | [unresolved-guarded-import](https://heki.koxudaxi.dev/rules/unresolved-guarded-import/) | Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an import whose module heki cannot name, which may be one the contract does not allow. | ≈ 📜 🧪 |
-| IMP301 | [development-dependency-at-import-time](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) | Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras. | ≈ 🔌 🧪 |
-| IMP302 | [optional-dependency-at-import-time](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them. | ≈ 🔌 🧪 |
+| IMP301 | [development-dependency-at-import-time](https://heki.koxudaxi.dev/rules/development-dependency-at-import-time/) | Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras. | ≈ 🔌 🧪 |
+| IMP302 | [optional-dependency-at-import-time](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) | Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them. | ≈ 🔌 🧪 |
 
 
 ---
@@ -8106,16 +8101,10 @@ Options:
           Comma-separated rule codes or slugs to ignore
 
       --heuristic
-          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+          Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`). It runs no other rule
 
       --no-heuristic
-          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
-
-      --preview
-          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
-
-      --no-preview
-          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+          Show the heuristic reports of a default rule only when its code or name is selected (`lint.heuristic = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -8200,7 +8189,7 @@ Options:
           - baseline-summary-1:  The output of `heki baseline summary --output-format json`
           - inspect-1:           The output of `heki inspect --output-format json`
           - inspect-imports-1:   The output of `heki inspect --imports --output-format json`
-          - rule-1:              The output of `heki rule --output-format json`
+          - rule-2:              The output of `heki rule --output-format json`
           - assumptions-1:       The output of `heki assumptions --json`
           - error-1:             What a failed command writes to stdout with `--output-format json`
           - config-1:            The configuration, `heki.toml` or `[tool.heki]`: its keys, and the default of each key that has a fixed one
@@ -8258,16 +8247,10 @@ Options:
           Use stdio transport (default LSP mode)
 
       --heuristic
-          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+          Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`). It runs no other rule
 
       --no-heuristic
-          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
-
-      --preview
-          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
-
-      --no-preview
-          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+          Show the heuristic reports of a default rule only when its code or name is selected (`lint.heuristic = false`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -8503,16 +8486,10 @@ Options:
           Comma-separated rule codes or slugs to ignore
 
       --heuristic
-          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+          Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`). It runs no other rule
 
       --no-heuristic
-          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
-
-      --preview
-          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
-
-      --no-preview
-          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+          Show the heuristic reports of a default rule only when its code or name is selected (`lint.heuristic = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -8623,16 +8600,10 @@ Options:
           Comma-separated rule codes or slugs to ignore
 
       --heuristic
-          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+          Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`). It runs no other rule
 
       --no-heuristic
-          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
-
-      --preview
-          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
-
-      --no-preview
-          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+          Show the heuristic reports of a default rule only when its code or name is selected (`lint.heuristic = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -8792,13 +8763,9 @@ Options:
       --ignore <IGNORE>
           Comma-separated rule codes or slugs to ignore
       --heuristic
-          Also run the heuristic rules, whose reports can be wrong about the code, by default and for every prefix and `ALL` (`lint.heuristic = true`)
+          Also show the heuristic reports, which can be wrong about the code, of the rules that run without their code or name being selected (`lint.heuristic = true`). It runs no other rule
       --no-heuristic
-          Run a heuristic rule only when its code or name is selected (`lint.heuristic = false`)
-      --preview
-          Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
-      --no-preview
-          Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+          Show the heuristic reports of a default rule only when its code or name is selected (`lint.heuristic = false`)
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
       --target-version <TARGET_VERSION>
@@ -8999,7 +8966,7 @@ and coding agents can check what they read. The schemas are in
 | Baseline counts per rule and contract | `heki baseline summary --output-format json` | [baseline-summary-1](https://heki.koxudaxi.dev/schemas/baseline-summary-1.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](https://heki.koxudaxi.dev/schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](https://heki.koxudaxi.dev/schemas/inspect-imports-1.json) |
-| Rule metadata | `heki rule [CODE] --output-format json` | [rule-1](https://heki.koxudaxi.dev/schemas/rule-1.json) |
+| Rule metadata | `heki rule [CODE] --output-format json` | [rule-2](https://heki.koxudaxi.dev/schemas/rule-2.json), and [version 1](https://heki.koxudaxi.dev/schemas/rule-1.json) |
 | Assumption A1 hazards | `heki assumptions --json` | [assumptions-1](https://heki.koxudaxi.dev/schemas/assumptions-1.json) |
 | Failure of a command | any command, with `--output-format json` | [error-1](https://heki.koxudaxi.dev/schemas/error-1.json) |
 | Configuration | `heki.toml` and `[tool.heki]` | [config-1](https://heki.koxudaxi.dev/schemas/config-1.json) |
@@ -9112,7 +9079,7 @@ Source: https://heki.koxudaxi.dev/experimental/
 
 # Experimental Features
 
-Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. A feature leaves this page when it becomes stable.
+Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. A feature leaves this page when it becomes stable.
 
 An experimental rule is never enabled by default: it runs only when `select` or `extend-select` names its code or name, and `heki check` then reports it like any other rule. `heki rule <CODE>` and the rule's page say that it is experimental.
 
@@ -9577,17 +9544,16 @@ declaration of the project's Python environment
 targets: nothing pins the declaration, so a report resting on the call is heuristic. The same
 holds for every report, of any rule, made in a function whose analysis reads such a declaration,
 or that calls a project function that does: `heki check --fix` applies no `OPT` rewrite there by
-default. By default heki shows the exact reports of the exact rules that are
-not opt-in, and every violation of a declared contract, the heuristic ones included.
+default. By default heki shows the exact reports of the default rules, which are all exact,
+and every violation of a declared contract, the heuristic ones included.
 
-- A heuristic rule runs when `select` or `extend-select` names its code or name. With
-  `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by
-  default and for their prefixes and `ALL`.
-- The heuristic reports of an exact rule are shown under the same conditions: with
-  `lint.heuristic = true`, or when its code or name is selected.
+- A heuristic rule is opt-in or a contract rule. An opt-in rule runs when `select` or
+  `extend-select` names its code or name, and then shows every report.
+- The heuristic reports of a default rule are shown with `lint.heuristic = true`
+  (`--heuristic`), or when its code or name is selected.
 - A contract rule runs when its contract is declared, whatever its certainty.
-- A run of `full` or `concise` output that leaves heuristic rules off, or heuristic reports out,
-  ends with a note saying how many.
+- A run of `full` or `concise` output that leaves heuristic reports out ends with a note saying
+  how many.
 - Only an exact report fails a run by default: a heuristic report counts as a warning for
   [`fail-on`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint), whatever its rule's severity, and
   fails the run only with `fail-on = "warning"`, or when its contract table sets `fail = true`. A
