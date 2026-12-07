@@ -5,8 +5,8 @@
 //! As a `with` module, it serializes and deserializes a `Vec<Diagnostic>`.
 
 use super::{
-    AllowedExample, Certainty, ContractEntry, ContractLocation, Diagnostic, OpenRecord,
-    RelatedLocation, Severity, Span, TextEdit, UnresolvedSite,
+    AllowedExample, Certainty, Consequence, ContractEntry, ContractLocation, Diagnostic,
+    OpenRecord, RelatedLocation, Severity, Span, TextEdit, UnresolvedSite,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
@@ -25,6 +25,7 @@ struct Whole {
     target: String,
     severity: Severity,
     certainty: Certainty,
+    consequence: Option<Consequence>,
     message: String,
     help: Option<String>,
     evidence: Option<String>,

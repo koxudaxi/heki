@@ -222,6 +222,29 @@ pub struct TextEdit {
     pub replacement: String,
 }
 
+/// What happens in the code a rule reports, which sets its default severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Consequence {
+    /// A bug that can be critical: a wrong result, an exception, a lost update, a deadlock, an
+    /// event loop held up for every other task, or a broken contract.
+    Bug,
+    /// A bug that is rarely harmful: a promise the code makes is broken, such as a read-only
+    /// annotation, where the callers seldom notice; or a bug the first test that runs the code
+    /// shows, such as a generator whose body never runs.
+    MinorBug,
+    /// Slower code that computes the right result.
+    Slowdown,
+}
+
+impl Consequence {
+    /// Whether a report of this consequence is a bug (`Bug` or `MinorBug`), and not an
+    /// improvement: text output counts and lists the two apart.
+    pub const fn is_bug(self) -> bool {
+        matches!(self, Self::Bug | Self::MinorBug)
+    }
+}
+
 /// Whether a report can be wrong about the code. A report's claim is a conjunction of
 /// premises (its rule page lists them under "What a report states").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
@@ -300,6 +323,11 @@ pub struct Diagnostic {
     /// where the report did not establish a premise its rule's exact reports have (an `OPT`
     /// report whose rewrite is not proven).
     pub certainty: Certainty,
+    /// What happens in the code the report is about, as its rule declares: a bug, a minor bug,
+    /// or a slowdown, which text output lists after the bugs as an improvement. `None` for a
+    /// report of no rule (`invalid-syntax`, a report on a suppression comment).
+    #[serde(default)]
+    pub consequence: Option<Consequence>,
     /// One sentence saying what happens, without advice.
     pub message: String,
     /// What to do about it (`= help:` in the full output); `None` when the rule has no advice
@@ -459,6 +487,19 @@ fn is_one(n: &u32) -> bool {
 }
 
 impl Diagnostic {
+    /// Whether the report is an improvement (its rule's consequence is a slowdown): text output
+    /// counts and lists these apart from the bugs, after them.
+    pub fn is_improvement(&self) -> bool {
+        self.consequence.is_some_and(|c| !c.is_bug())
+    }
+
+    /// Whether the report is a possible bug: its rule's consequence is a bug, but heki has not
+    /// shown that it holds (a heuristic report). Text output counts and lists these apart from
+    /// the bugs, before the improvements.
+    pub fn is_possible_bug(&self) -> bool {
+        self.certainty == Certainty::Heuristic && self.consequence.is_some_and(Consequence::is_bug)
+    }
+
     /// Deterministic report order: path, position, rule, target.
     pub fn sort_key(&self) -> (&Path, u32, u32, &str, &str) {
         (
@@ -2875,6 +2916,7 @@ mod tests {
             target: "DataModel.fields".into(),
             severity: Severity::Error,
             certainty: Certainty::Exact,
+            consequence: None,
             message: message.into(),
             help: None,
             evidence: None,

@@ -34,6 +34,26 @@
         }
       ]
     },
+    "Consequence": {
+      "description": "What happens in the code a rule reports, which sets its default severity.",
+      "oneOf": [
+        {
+          "const": "bug",
+          "description": "A bug that can be critical: a wrong result, an exception, a lost update, a deadlock, an\nevent loop held up for every other task, or a broken contract.",
+          "type": "string"
+        },
+        {
+          "const": "minor-bug",
+          "description": "A bug that is rarely harmful: a promise the code makes is broken, such as a read-only\nannotation, where the callers seldom notice; or a bug the first test that runs the code\nshows, such as a generator whose body never runs.",
+          "type": "string"
+        },
+        {
+          "const": "slowdown",
+          "description": "Slower code that computes the right result.",
+          "type": "string"
+        }
+      ]
+    },
     "ContractLocation": {
       "additionalProperties": false,
       "description": "Where the configuration defines a contract a report is of, or the entry of it the report\nnames: where a configuration file writes it, or the place the contract's `source` or\n`entry-sources` names instead.",
@@ -93,6 +113,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "consequence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Consequence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What happens in the code the report is about, as its rule declares: a bug, a minor bug,\nor a slowdown, which text output lists after the bugs as an improvement. `None` for a\nreport of no rule (`invalid-syntax`, a report on a suppression comment)."
         },
         "contract_locations": {
           "description": "Where the configuration defines the contracts a contract report is of: each contract,\nthen the entry of it the report names as its target. Written to JSON only when not\nempty; SARIF and the language server add them to the related locations.",
@@ -195,6 +226,7 @@
         "target",
         "severity",
         "certainty",
+        "consequence",
         "message",
         "help",
         "evidence",

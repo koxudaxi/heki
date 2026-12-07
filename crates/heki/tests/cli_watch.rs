@@ -564,6 +564,21 @@ fn watch_rechecks_the_user_of_a_small_display_in_another_file() {
     );
 }
 
+/// The output of `heki check` without the headings it puts above the possible bugs and the
+/// improvements: the watch prints the reports alone.
+fn without_headings(check: &str) -> String {
+    let mut text = check.to_owned();
+    for heading in [
+        "Possible bugs: heki has not shown that they hold",
+        "Improvements: slower code that computes the right result",
+    ] {
+        text = text
+            .replace(&format!("{heading}\n\n"), "")
+            .replace(&format!("{heading}\n"), "");
+    }
+    text
+}
+
 const SORT_LOW: &str = "def sort_values(values):\n    values.sort()\n";
 const SORT_MID: &str =
     "from pkg.low import sort_values\n\n\ndef relay(values):\n    sort_values(values)\n";
@@ -585,6 +600,7 @@ fn watch_rechecks_a_call_chain_whose_end_moves() {
     wait_for(&rx, "[heki watch] 1 diagnostic(s) in 4 file(s)");
     let (code, check, _) = p.check(&[]);
     assert_eq!(code, 1, "{check}");
+    let check = without_headings(&check);
     // The helpers type nothing, so the report names no line (it is heuristic): its chain is
     // the call into `relay` alone.
     assert_eq!(
@@ -836,8 +852,7 @@ fn watch_counts_withheld_reports_as_they_fold() {
         .unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr
-            .contains("Not shown: 2 heuristic report(s) (EFF101 1, OPT101 1), which may be wrong"),
+        stderr.contains("Not shown: 2 heuristic report(s), which may be wrong"),
         "{stderr}"
     );
 }

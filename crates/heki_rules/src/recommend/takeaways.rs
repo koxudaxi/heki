@@ -14,34 +14,59 @@ use std::fmt::Write as _;
 /// The reasons an annotation removes: the parameter has none, or it says `Any` or `object`.
 const ANNOTATION_REASONS: [&str; 2] = ["unannotated-parameter", "any-value"];
 
-/// The takeaways, in the order the text prints them, unnumbered.
+/// The takeaways, in the order the text prints them, unnumbered: what is found in the code of the
+/// project first (a bug to fix or a rule to turn on, the types to apply, the reports of more
+/// rules, a rule the code follows), then what heki cannot see, on one line.
 pub(super) fn lines(
     report: &RecommendReport,
     text: TextOptions,
     styles: &Stylesheet,
 ) -> Vec<String> {
-    // A source root renames modules: the other counts, and the contract candidates, come from a
-    // run with it.
-    let (first, last) = match blind_spot(report) {
-        Some(b) if b.source_root => (Some(b.line), None),
-        b => (None, b.map(|b| b.line)),
-    };
-    (first.into_iter())
-        .chain(safety_win(report, styles))
-        .chain(wall(&report.contracts, text.ask_fail))
+    (safety_win(report, styles).into_iter())
         .chain(types(report, styles))
-        .chain(last)
+        .chain(more_rules(report, styles))
+        .chain(wall(&report.contracts, text.ask_fail))
+        .chain(blind_spot(report))
         .collect()
+}
+
+/// The rule the block enables with the most exact reports of a bug here.
+fn best_rule(report: &RecommendReport) -> Option<&rules::RuleAdvice> {
+    (report.rules.iter().enumerate())
+        .filter(|(_, r)| r.in_block && r.exact > 0 && r.consequence == Consequence::Bug)
+        .min_by_key(|(i, r)| (std::cmp::Reverse(r.exact), *i))
+        .map(|(_, r)| r)
+}
+
+/// When no rule the block enables finds a bug heki is sure of ([`safety_win`]): the reports the
+/// rules of "Rules to turn on" add, by rule, with the command that shows them. With a baseline the
+/// command shows only the regressions among them, and the line says so.
+fn more_rules(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
+    if best_rule(report).is_some() {
+        return None;
+    }
+    let shown = rules::shown_by_check(&report.rules, &report.analyzed)?;
+    let by_rule = (shown.counts.iter())
+        .map(|(code, n)| format!("{} {n}", styles.rule_code(code)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (regressions, which) = match shown.regressions {
+        Some(n) => (format!(", {n} regression(s) among them"), "the regressions"),
+        None => (String::new(), "them"),
+    };
+    Some(format!(
+        "See what {} more rule(s) find here: {} report(s) not shown now ({by_rule}){regressions}. \
+         {} shows {which} (Rules to turn on)",
+        shown.counts.len(),
+        shown.reports,
+        styles.command(&shown.command)
+    ))
 }
 
 /// The rule the block enables with the most exact reports here, with the command showing them;
 /// without one, the exact report of a bug shown now that names the fewest other places.
 fn safety_win(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
-    let best = (report.rules.iter().enumerate())
-        .filter(|(_, r)| r.in_block && r.exact > 0 && r.consequence == Consequence::Bug)
-        .min_by_key(|(i, r)| (std::cmp::Reverse(r.exact), *i))
-        .map(|(_, r)| r);
-    if let Some(rule) = best {
+    if let Some(rule) = best_rule(report) {
         let regressions = match &rule.baseline {
             Some(split) => format!(", {} regression(s) among its reports", split.regressions),
             None => String::new(),
@@ -143,10 +168,9 @@ fn wall(contracts: &[ContractAdvice], ask_fail: bool) -> Option<String> {
         "makes heki check fail at fail-on = \"warning\" on"
     };
     Some(format!(
-        "Keep a rule the code follows today: {crossing}. The {} table \"{name}\" \
+        "Keep a rule the code follows today: {crossing}. The contract \"{name}\" \
          ({confidence} confidence, in the keys at the end) {fail} {failure} (Rules the code \
-         already follows)",
-        block.kind.key()
+         already follows)"
     ))
 }
 
@@ -166,21 +190,12 @@ fn types(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
 }
 
 /// The line on the largest part of "Code heki cannot see into" that a setting, a catalog row, or an
-/// annotation removes, and whether it is a source root the block adds.
-struct BlindSpot {
-    line: String,
-    source_root: bool,
-}
-
-/// A source root the block adds comes before the other parts; of the others, the one with the
-/// most calls, in the order the section lists them on a tie.
-fn blind_spot(report: &RecommendReport) -> Option<BlindSpot> {
+/// annotation removes: a source root the block adds before the other parts, of the others the one
+/// with the most calls, in the order the section lists them on a tie.
+fn blind_spot(report: &RecommendReport) -> Option<String> {
     let section = &report.blind_spots;
     if let Some(line) = source_root(report) {
-        return Some(BlindSpot {
-            line,
-            source_root: true,
-        });
+        return Some(line);
     }
     let t = &section.totals;
     let ecosystem = match report.table_prefix.as_str() {
@@ -233,10 +248,7 @@ fn blind_spot(report: &RecommendReport) -> Option<BlindSpot> {
         .filter(|(_, (calls, _))| *calls > 0)
         .min_by_key(|(i, (calls, _))| (std::cmp::Reverse(*calls), *i))
         .map(|(_, part)| part)?;
-    Some(BlindSpot {
-        line: format!("{part} (Code heki cannot see into)"),
-        source_root: false,
-    })
+    Some(format!("{part} (Code heki cannot see into)"))
 }
 
 /// The source roots the block adds, and the `src` key that adds them.

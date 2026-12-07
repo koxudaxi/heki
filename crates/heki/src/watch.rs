@@ -252,13 +252,8 @@ impl Watcher<'_> {
                 all.len(),
                 report.diags.len()
             );
-            let (rules_off, withheld) = ws.map_or((0, Default::default()), |ws| {
-                (
-                    ws.selection().heuristic_off().len(),
-                    ws.withheld_heuristic(),
-                )
-            });
-            crate::color::print_part(heki_rules::heuristic_hint(rules_off, &withheld));
+            let withheld = ws.map_or_else(Default::default, |ws| ws.withheld_heuristic());
+            crate::color::print_part(heki_rules::heuristic_hint(&withheld));
         }
         if matches!(self.args.output_format, OutputFormat::Full) {
             crate::check::rule_pages(&all, &crate::color::stderr_styles(self.args.color));

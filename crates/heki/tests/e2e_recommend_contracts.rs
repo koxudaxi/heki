@@ -1756,22 +1756,22 @@ fn the_wall_for_an_agent_is_the_high_block_with_the_most_modules_around_it() {
     assert_eq!(
         wall(&p, &[]),
         "4 other module(s) use the class of app.models:Order._level, where an edit could read it. \
-         The read-owners table \"Order._level readers\" (high confidence, in the keys at the end) \
+         The contract \"Order._level readers\" (high confidence, in the keys at the end) \
          with fail = true makes heki check fail on such a read (Rules the code already follows)"
     );
     // Without read-owners candidates, the write-owners block with the most readers.
     assert_eq!(
         wall(&p, &["--ignore", "MUT203"]),
         "2 other module(s) read app.models:Order.kind and 1 more, where an edit could write them. \
-         The write-owners table \"attributes written only while constructed\" (high confidence, \
-         in the keys at the end) with fail = true makes heki check fail on such a write (Rules \
+         The contract \"attributes written only while constructed\" (high confidence, in the \
+         keys at the end) with fail = true makes heki check fail on such a write (Rules \
          the code already follows)"
     );
     let q = layers("recommend_contract_wall_boundary");
     assert_eq!(
         wall(&q, &[]),
         "12 function(s) of app.domain and 3 more reach no blocking call heki sees, called from 3 \
-         other module(s). The effect-boundaries table \"scopes without blocking calls\" (medium \
+         other module(s). The contract \"scopes without blocking calls\" (medium \
          confidence, in the keys at the end) with fail = true makes heki check fail on an edit \
          that makes one reach a blocking call (Rules the code already follows)"
     );

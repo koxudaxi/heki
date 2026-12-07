@@ -12,10 +12,10 @@ use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, CountUnit, Diagnostic, Groups, KeyCounts,
-    NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release, RunNotice, StaleEntry,
-    Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts,
-    fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
+    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, Consequence, CountUnit, Diagnostic,
+    Groups, KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release,
+    RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
+    baseline_counts, fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::problem::INVALID_SYNTAX;
@@ -196,8 +196,6 @@ struct Analyzed {
     /// Dropped between fix passes and left to the operating system when the final report exits.
     analysis: Option<(ProjectIndex, Vec<ParsedModule>)>,
     found: Findings,
-    /// The heuristic rules that did not run only because `lint.heuristic` is off.
-    heuristic_off: usize,
     /// The reports inline suppressions and exempting decorators hid, when `--report-suppressed`
     /// is given.
     hidden: Vec<Hidden>,
@@ -253,7 +251,6 @@ fn analyze(
         let key = Key::of(&sources, &selection, snapshot.as_ref(), &command);
         (cache, key)
     });
-    let heuristic_off = selection.heuristic_off().len();
     let snapshot_used = snapshot.is_some();
     if let Some(pack) = cache
         .as_ref()
@@ -267,7 +264,6 @@ fn analyze(
             analysis: None,
             found,
             hidden: Vec::new(),
-            heuristic_off,
             selection,
             snapshot: snapshot_used,
             touched,
@@ -317,7 +313,6 @@ fn analyze(
         analysis: Some((index, parsed)),
         found,
         hidden,
-        heuristic_off,
         selection,
         snapshot: snapshot_used,
         touched,
@@ -1910,20 +1905,41 @@ fn report(
     let failed = notices.fail();
     let mut notices = notices.found;
     notices.extend(shown_failures(errors.iter().copied(), &base));
-    print!(
-        "{}",
-        render(
-            &diags,
-            &notices,
-            format_of(args.output_format, fail_on),
-            styles,
-            &source_line
-        )
-    );
     let text = matches!(
         args.output_format,
         OutputFormat::Full | OutputFormat::Concise
     );
+    // The full format lists the bugs first, then the possible bugs and the improvements under
+    // their own headings. The concise format (one line per report, which scripts read) and the
+    // formats programs read keep the report order.
+    let grouped = matches!(args.output_format, OutputFormat::Full);
+    let list_rank = |d: &Diagnostic| match (d.is_improvement(), d.is_possible_bug()) {
+        (true, _) => 2,
+        (_, true) => 1,
+        _ => 0,
+    };
+    let (possible_from, improved_from) = if grouped {
+        diags.sort_by_key(list_rank);
+        (
+            diags.partition_point(|d| list_rank(d) < 1),
+            diags.partition_point(|d| list_rank(d) < 2),
+        )
+    } else {
+        (diags.len(), diags.len())
+    };
+    let format = format_of(args.output_format, fail_on);
+    let (bugs, rest) = diags.split_at(possible_from);
+    let (possible, improved) = rest.split_at(improved_from - possible_from);
+    print!("{}", render(bugs, &notices, format, styles, &source_line));
+    for (part, heading) in [
+        (possible, POSSIBLE_BUGS_HEADING),
+        (improved, IMPROVEMENTS_HEADING),
+    ] {
+        if !part.is_empty() {
+            print!("{}", list_heading(heading, styles));
+            print!("{}", render(part, &notices, format, styles, &source_line));
+        }
+    }
     let passed = diags.is_empty() && errors.is_empty() && !failed && touched.is_none();
     let notes = stderr_styles(args.color);
     if text {
@@ -1941,6 +1957,7 @@ fn report(
             ),
             baseline_path.as_deref().map(|bp| (bp, held)),
             touched.map(Touched::file_count),
+            &checked_note(analyzed),
             &notes,
         );
     }
@@ -1950,21 +1967,21 @@ fn report(
         for note in &analyzed.found.hook_notes {
             eprintln!("{note}");
         }
-        let checked = passed.then(|| checked_note(analyzed));
         let not_failing = not_failing_hint(&diags, fail_on, baseline_path.is_some())
             .map(|note| notes.dim(note).to_string());
-        let heuristic = heki_rules::heuristic_hint(
-            analyzed.heuristic_off,
-            &Touched::shown(touched, &analyzed.found.withheld),
-        );
+        let heuristic =
+            heki_rules::heuristic_hint(&Touched::shown(touched, &analyzed.found.withheld));
         // A file given as a path selects what is shown, as `--touched` does.
         let next = (passed && baseline_path.is_none() && !project.env.cfg.declares_contracts())
             .then(|| heki_rules::RECOMMEND_HINT.to_owned());
-        print_part(
-            [checked, not_failing, heuristic, next]
-                .into_iter()
-                .flatten(),
-        );
+        let lines = [not_failing, heuristic, next].into_iter().flatten();
+        // A run that shows nothing prints at most three lines: no blank line sets the notes
+        // apart from reports.
+        if passed {
+            lines.for_each(|line| eprintln!("{line}"));
+        } else {
+            print_part(lines);
+        }
     }
     if matches!(args.output_format, OutputFormat::Full) {
         rule_pages(&diags, &notes);
@@ -2317,6 +2334,9 @@ pub(crate) fn not_written(what: &str, path: &Path, failed: usize) -> Problem {
 /// `files`: the files analyzed, and those that do not parse or decode, which a run over the
 /// whole of them checked too (each has its report). `baseline`: its path and the reports its
 /// entries hold back, which a run that passes names, so that it does not read as clean.
+/// `checked`: what the run checked ([`checked_note`]), which a run that shows nothing starts
+/// with, so that its first line says what heki looked for, not that the code is right.
+#[allow(clippy::too_many_arguments)]
 fn summary(
     diags: &[Diagnostic],
     errors: usize,
@@ -2324,6 +2344,7 @@ fn summary(
     (files, unparsed): (usize, usize),
     baseline: Option<(&Path, usize)>,
     touched: Option<usize>,
+    checked_rules: &str,
     styles: &Stylesheet,
 ) {
     let what = if baseline.is_some() {
@@ -2332,6 +2353,17 @@ fn summary(
         "diagnostic(s)"
     };
     let found = diags.len();
+    let improvements = diags.iter().filter(|d| d.is_improvement()).count();
+    let possible = diags.iter().filter(|d| d.is_possible_bug()).count();
+    let bugs = (diags.iter())
+        .filter(|d| d.consequence.is_some_and(Consequence::is_bug) && !d.is_possible_bug())
+        .count();
+    let counts = found_counts(
+        bugs,
+        possible,
+        improvements,
+        found - bugs - possible - improvements,
+    );
     let checked = files + unparsed;
     let scope = match touched.filter(|_| baseline.is_none()) {
         None => format!("in {checked} file(s)"),
@@ -2340,11 +2372,15 @@ fn summary(
     let line = match (found, errors, failed, touched) {
         (0, 0, false, None) => match baseline {
             Some((path, held)) if held > 0 => format!(
-                "All checks passed ({checked} file(s)); {held} report(s) recorded in {} are not shown.",
+                "{checked_rules}: no reports besides the {held} recorded in {}.",
                 shown_path(path).display()
             ),
-            _ => format!("All checks passed ({checked} file(s))."),
+            _ => format!("{checked_rules}: no reports."),
         },
+        // Only improvements: the line says what was checked, as a run with no report does.
+        (found, 0, false, None) if baseline.is_none() && improvements == found => {
+            format!("{checked_rules}: no bugs, {improvements} improvement(s).")
+        }
         (0, 0, false, Some(_)) if baseline.is_some() => format!("No Ratchet regressions {scope}."),
         (0, 0, false, Some(touched)) => format!(
             "No reports in or through {touched} touched file(s) ({files} file(s) analyzed)."
@@ -2355,9 +2391,13 @@ fn summary(
                 0 => String::new(),
                 n => format!("; {n} file(s) could not be analyzed"),
             };
+            let found = match baseline {
+                Some(_) => format!("Found {found} {what} {scope} ({counts}):"),
+                None => format!("Found {counts} {scope}:"),
+            };
             let line = format!(
                 "{} {}{unanalyzed}.",
-                styles.heading(format!("Found {found} {what} {scope}:")),
+                styles.heading(found),
                 styles.severity_counts(
                     diags
                         .iter()
@@ -2374,6 +2414,41 @@ fn summary(
         }
     };
     eprintln!("{}", styles.heading(line));
+}
+
+/// The reports of the summary's first line, by class: `bugs`, `possible` bugs (heuristic
+/// reports of a bug rule, [`Diagnostic::is_possible_bug`]), `improvements`
+/// ([`Diagnostic::is_improvement`]), and `others`, the reports of no rule. With only
+/// improvements, it says there is no bug.
+fn found_counts(bugs: usize, possible: usize, improvements: usize, others: usize) -> String {
+    let mut parts = Vec::new();
+    if bugs > 0 {
+        parts.push(format!("{bugs} bug(s)"));
+    } else if possible == 0 && improvements > 0 {
+        parts.push("no bugs".to_owned());
+    }
+    if possible > 0 {
+        parts.push(format!("{possible} possible bug(s)"));
+    }
+    if improvements > 0 {
+        parts.push(format!("{improvements} improvement(s)"));
+    }
+    if others > 0 || parts.is_empty() {
+        let other = if parts.is_empty() { "" } else { "other " };
+        parts.push(format!("{others} {other}report(s)"));
+    }
+    match parts.split_last() {
+        Some((last, init)) if !init.is_empty() => format!("{} and {last}", init.join(", ")),
+        _ => parts.concat(),
+    }
+}
+
+const POSSIBLE_BUGS_HEADING: &str = "Possible bugs: heki has not shown that they hold";
+const IMPROVEMENTS_HEADING: &str = "Improvements: slower code that computes the right result";
+
+/// The heading the full format prints above a later class of reports.
+fn list_heading(heading: &str, styles: &Stylesheet) -> String {
+    format!("{}\n\n", styles.heading(heading))
 }
 
 /// The note of a run over touched files without a baseline that leaves out `not_shown` reports
@@ -2428,8 +2503,8 @@ fn not_failing_hint(diags: &[Diagnostic], fail_on: Severity, baseline: bool) -> 
     })
 }
 
-/// After "All checks passed": what the run checked ([`heki_rules::checked_line`]), the functions
-/// of the analyzed files and the rules that ran without a contract.
+/// What a run that shows nothing checked ([`heki_rules::checked_line`]): the analyzed files and
+/// their functions, and the rules that ran without a contract.
 fn checked_note(analyzed: &Analyzed) -> String {
     let rules: Vec<&heki_rules::RuleMeta> = (heki_rules::CORE_RULES.iter())
         .filter(|r| {
@@ -2438,7 +2513,12 @@ fn checked_note(analyzed: &Analyzed) -> String {
         })
         .collect();
     let contracts = analyzed.project.env.cfg.declares_contracts();
-    heki_rules::checked_line(analyzed.found.functions, &rules, contracts)
+    heki_rules::checked_line(
+        analyzed.project.files.len(),
+        analyzed.found.functions,
+        &rules,
+        contracts,
+    )
 }
 
 /// Write one line to stderr. GitHub Actions reads every line of a job's log for workflow
@@ -2585,6 +2665,7 @@ mod tests {
             target: "x".to_owned(),
             severity: Severity::Warning,
             certainty: heki_diagnostics::Certainty::Exact,
+            consequence: None,
             message: String::new(),
             help: None,
             evidence: None,

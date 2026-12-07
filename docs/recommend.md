@@ -29,11 +29,12 @@ every exact group, and `--focus types --diff` prints them as a patch
 ## What it prints
 
 - **The project**: the root, and the files and functions analyzed.
-- **The takeaways**: at most four numbered lines, one of each kind: a bug to fix or a rule to
-  turn on, a rule the code already follows that a contract can keep, read-only parameters to
-  mark, and the largest part of the code heki cannot see into. Each starts with what to do,
-  repeats what a part further down says, gives the command or the setting that acts on it, and
-  names that part at the end.
+- **The takeaways**: at most five numbered lines, one of each kind. What heki found in the code
+  comes first: a bug to fix or a rule to turn on, read-only parameters to mark, the reports more
+  rules would add, and a rule the code already follows that a contract can keep. The last line is
+  the largest part of the code heki cannot see into. Each starts with what to do, repeats what a
+  part further down says, gives the command or the setting that acts on it, and names that part
+  at the end.
   A kind with nothing behind it has no line ([below](#the-takeaways)).
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
   reports (reports sharing a root cause count once, as `heki check` folds them), the heuristic
@@ -46,7 +47,7 @@ every exact group, and `--focus types --diff` prints them as a patch
   `--focus types` lists every exact group, and `--all` every group, the heuristic ones last with
   the premises they leave open. The lines under them say what each group states, what reports a
   later change of the type it writes, what each label shown means, and the command that applies
-  the exact groups. The edits are in the JSON object; none of it enters the block.
+  the groups heki is sure of. The edits are in the JSON object; none of it enters the block.
 - **Rules to turn on**: every rule the configuration leaves off, and every exact rule
   whose heuristic reports it withholds, with the reports naming it in `extend-select` would add
   (exact and heuristic, and with a baseline the regressions among them), its consequence, and
@@ -58,9 +59,6 @@ every exact group, and `--focus types --diff` prints them as a patch
   many, the exact ones by code, the experimental exact ones apart, and the number of heuristic
   ones, which `--all` names. `--all`, or a saved summary snapshot, also shows how to run
   `MUT103`.
-- **Code heki cannot see into**: where heki is silent, so no count of reports applies (see
-  [below](#code-heki-cannot-see-into)). The source-root candidates, the one part that enters the
-  block, come first.
 - **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`, and `effect-boundaries`
   contracts the code already keeps, as blocks: the candidates whose entries differ only in their
   targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
@@ -85,6 +83,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   or nothing you can apply. The first 5 causes are listed and the others counted, and `--all`
   lists every one. None of it enters the block. A report whose rule records no cause is counted
   as "not recorded", never given a guessed one.
+- **Code heki cannot see into**: where heki is silent, so no count of reports applies (see
+  [below](#code-heki-cannot-see-into)). It comes after what heki found in the code. The
+  source-root candidates, the one part that enters the block, come first.
 - **Notes**: what to know to weigh the advice. How many of the reports shown now (with a
   baseline, the regressions) make `heki check` fail, with the Ratchet baseline that records them
   so that only new ones fail; and at the default `fail-on`, how many do not (warnings, and
@@ -115,18 +116,23 @@ with the same lines:
   of a bug that `heki check` shows now (with a baseline, a regression) naming the fewest other
   places (the hops of its call chain, a definition), with the `heki check` command that shows
   it.
+- **Read-only parameters to mark**: the exact groups of "Read-only parameters", with
+  `heki recommend --focus types --diff | git apply`, the command that adds their annotations:
+  an annotation is an edit of the program, so it is never in the block, and this line is the way
+  to it.
+- **The reports of more rules**: when no rule the block enables finds a bug heki is sure of, the
+  reports the rules of "Rules to turn on" would add, by rule, with the
+  `heki check --extend-select` command that shows them (the command under the rows). With a
+  baseline the line gives the regressions among them, as the command shows only those.
 - **A rule the code already follows**: the contract block that, with `fail = true` on its table,
-  guards the most code an edit could cross it from (a wall as
-  [Coding Agents](coding-agents.md#architecture-rules-with-agents) describes them). Of the blocks
+  guards the most code an edit could cross it from (see
+  [Coding Agents](coding-agents.md#architecture-rules-with-agents)). The line calls it a
+  contract and gives its name, and the block shows its table. Of the blocks
   shown without `--all`, a high one before a medium one, then the one with the most other
   modules reading its targets (`write-owners`), using their classes (`read-owners`), or calling
   into its scopes (`effect-boundaries`), then the one with the fewest targets. With
   `fail-on = "warning"`, its reports fail `heki check` without `fail = true`. Without a
   candidate (when the block sets `src`, for one), there is no line.
-- **Read-only parameters to mark**: the exact groups of "Read-only parameters", with
-  `heki recommend --focus types --diff | git apply`, the command that adds their annotations:
-  an annotation is an edit of the program, so it is never in the block, and this line is the way
-  to it.
 - **What heki cannot see into**: a source root the block adds, with its `src` key. Otherwise the part
   of "Code heki cannot see into" with the most calls among those something you can write removes:
   the calls of library names without a catalog entry (an `[[tool.heki.ecosystem]]` entry, for a
@@ -138,8 +144,9 @@ with the same lines:
   annotation naming the class). The other calls heki does not resolve, and the functions with
   an A1 hazard, have no such remedy and make no line.
 
-A source root the block adds comes first: it renames modules, so the other counts, and the
-contract candidates, come from a run with it. Otherwise the lines come in the order above.
+The lines come in the order above: what heki found in the code first, then what it cannot see.
+A source root the block adds is that last line, and it says to run `heki recommend` again with
+it, as it renames modules, so the other counts and the contract candidates change.
 
 ## Code heki cannot see into
 
@@ -430,31 +437,26 @@ heki recommend (experimental) on .: 4 file(s), 13 function(s)
 
 1. Fix the bug heki is sure of at app/api.py:5 in get_user (EFF101), the only one here, through 4 place(s). heki check app shows it (Reports now)
 2. Mark 2 group(s) of parameters the code never changes as read-only (`Sequence`, `Mapping`), so that a type checker keeps them so: heki recommend app --focus types --diff | git apply (Read-only parameters)
-3. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
+3. See what 1 more rule(s) find here: 1 report(s) not shown now (MUT106 1). heki check app --extend-select MUT106 shows them (Rules to turn on)
+4. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
 
 Reports now  2 shown (1 exact, 1 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
 
 Read-only parameters
-  2 read-only parameter group(s), exact; 2 heuristic (heki recommend app --all lists them)
+  2 read-only parameter group(s) heki is sure of, 2 heuristic (heki recommend app --all lists them)
   No type checker configuration found: half of each guard is a type checker's.
     app/report.py:2  total_and_count(rows)  list[int] -> Sequence[int]  public
     app/report.py:9  average(rows)          list[int] -> Sequence[int]  public
   Each group states that the parameter itself is never changed, in its function and in every function it is handed to, and that it does not leave them. The edits of a group go together; --output-format json has them.
   After the edit, a type checker reports a change of the parameter in the function and handing it to a `list`, `dict`, or `set` parameter; MUT110 (exact, on) reports handing it to a function without annotations that changes it.
   public: a name without a leading underscore along it (a special method is as public as its class); callers, overriders, and implementers outside the checked files are not known
-  To apply the exact groups: heki recommend app --focus types --diff | git apply
+  To apply the groups heki is sure of: heki recommend app --focus types --diff | git apply
 
 Rules to turn on
   rule    reports  exact  consequence  right about the code (published)  real harm  block
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   see the 1 report(s): heki check app --extend-select MUT106
   No reports here: 32 rule(s); exact: EFF105, OPT120; experimental and exact: MUT101, MUT111; heki recommend --all names the 28 heuristic one(s)
-
-Code heki cannot see into (no report either way)
-  calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
-    name                  calls  async  loops  if it waits     if it sends a query
-    stripe.Charge.create      1      1      0  EFF101 1 exact  -
-  if it waits, if it sends a query: what heki check would print if the call waited on the network or sent a database query; a trial, not a fact (Notes)
 
 Rules the code already follows (contract candidates)
   None here.
@@ -469,6 +471,12 @@ Why some reports are heuristic
     the value looked up may compare otherwise through `hash` than through `==`: a custom `__eq__` / `__hash__`, or an unhashable value
     e.g. app/users.py:14 OPT110
   Nothing here enters the block: an annotation or a change of the code is an edit of the program.
+
+Code heki cannot see into (no report either way)
+  calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
+    name                  calls  async  loops  if it waits     if it sends a query
+    stripe.Charge.create      1      1      0  EFF101 1 exact  -
+  if it waits, if it sends a query: what heki check would print if the call waited on the network or sent a database query; a trial, not a fact (Notes)
 
 Notes
   - 1 Python file(s) below the project root were not analyzed (tests/test_users.py): heki takes the analyzed files as the whole project, so what it says about callers, readers, and writers holds for those files only.

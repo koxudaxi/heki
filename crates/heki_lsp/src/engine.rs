@@ -837,10 +837,6 @@ impl Workspace {
         &self.stats
     }
 
-    pub fn selection(&self) -> &RuleSelection {
-        &self.selection
-    }
-
     /// The heuristic reports of exact rules the latest checks of the files withheld, counted as
     /// output prints them: reports sharing a root cause across the files folded into one.
     pub fn withheld_heuristic(&self) -> FoldedCount {

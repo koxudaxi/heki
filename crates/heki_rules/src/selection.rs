@@ -552,28 +552,17 @@ impl RuleSelection {
 }
 
 /// The line a text output ends with when a run withholds heuristic reports of the rules that ran
-/// (`lint.heuristic` is off): their count by rule code, as output would show them, and how to see
-/// them (as Ruff says how to apply the fixes it holds back). `--heuristic` also runs the
-/// `rules_off` heuristic rules, whose reports were never computed, so they are only counted.
-/// Nothing withheld, no line: the rules that are off alone are no report the run held back.
-pub fn heuristic_hint(rules_off: usize, withheld: &crate::FoldedCount) -> Option<String> {
-    let by_rule = withheld.by_rule();
-    let reports: usize = by_rule.values().sum();
-    if reports == 0 {
-        return None;
-    }
-    let rules = (by_rule.iter())
-        .map(|(code, n)| format!("{code} {n}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let also = match rules_off {
-        0 => String::new(),
-        n => format!(" and runs {n} more heuristic rule(s)"),
-    };
-    Some(format!(
-        "Not shown: {reports} heuristic report(s) ({rules}), which may be wrong about the code. \
-         `--heuristic` shows them{also}."
-    ))
+/// (`lint.heuristic` is off): how many, as output would show them, and how to see them (as Ruff
+/// says how to apply the fixes it holds back). Nothing withheld, no line: the heuristic rules that
+/// are off alone are no report the run held back.
+pub fn heuristic_hint(withheld: &crate::FoldedCount) -> Option<String> {
+    let reports: usize = withheld.by_rule().values().sum();
+    (reports > 0).then(|| {
+        format!(
+            "Not shown: {reports} heuristic report(s), which may be wrong about the code. Add \
+             `--heuristic` to see them."
+        )
+    })
 }
 
 /// The plain words for what the rules of `family` look for, in the line saying what a run
@@ -588,10 +577,16 @@ fn family_words(family: crate::RuleFamily) -> &'static str {
     }
 }
 
-/// The line after "All checks passed": the `functions` of the files analyzed, and the `rules`
-/// that ran by their families in plain words, with `contracts` when the configuration declares
-/// some (the contract rules report only for those, so they are not counted among the rules).
-pub fn checked_line(functions: usize, rules: &[&crate::RuleMeta], contracts: bool) -> String {
+/// What a run checked, as the first line of a text run that shows no report starts: the `files`
+/// and `functions` analyzed, and the `rules` that ran by their families in plain words, with
+/// `contracts` when the configuration declares some (the contract rules report only for those,
+/// so they are not counted among the rules).
+pub fn checked_line(
+    files: usize,
+    functions: usize,
+    rules: &[&crate::RuleMeta],
+    contracts: bool,
+) -> String {
     let mut families: Vec<crate::RuleFamily> = Vec::new();
     for family in [
         crate::RuleFamily::Mut,
@@ -610,8 +605,9 @@ pub fn checked_line(functions: usize, rules: &[&crate::RuleMeta], contracts: boo
     } else {
         ""
     };
+    let checked = format!("Checked {files} file(s) ({functions} function(s))");
     match words.len() {
-        0 => format!("Checked {functions} function(s) with no rule{contracts}."),
+        0 => format!("{checked} with no rule{contracts}"),
         _ => {
             let last = words.pop().unwrap_or_default();
             let list = match words.len() {
@@ -620,7 +616,7 @@ pub fn checked_line(functions: usize, rules: &[&crate::RuleMeta], contracts: boo
                 _ => format!("{}, and {last}", words.join(", ")),
             };
             format!(
-                "Checked {functions} function(s) with {} rule(s){contracts} for {list}.",
+                "{checked} with {} rule(s){contracts} for {list}",
                 rules.len()
             )
         }
@@ -799,6 +795,7 @@ mod tests {
             target: String::new(),
             severity: heki_env::Severity::Warning,
             certainty,
+            consequence: None,
             message: String::new(),
             help: None,
             evidence: None,
@@ -855,7 +852,7 @@ mod tests {
 
     #[test]
     fn nothing_withheld_is_no_line() {
-        assert_eq!(heuristic_hint(4, &crate::FoldedCount::default()), None);
+        assert_eq!(heuristic_hint(&crate::FoldedCount::default()), None);
     }
 
     #[test]
@@ -867,28 +864,29 @@ mod tests {
             (
                 &[][..],
                 true,
-                "Checked 5 function(s) with no rule and the declared contracts.",
+                "Checked 2 file(s) (5 function(s)) with no rule and the declared contracts",
             ),
             (
                 &["EFF101"],
                 false,
-                "Checked 5 function(s) with 1 rule(s) for blocking calls and other side effects.",
+                "Checked 2 file(s) (5 function(s)) with 1 rule(s) for blocking calls and other \
+                 side effects",
             ),
             (
                 &["OPT101", "EFF101"],
                 true,
-                "Checked 5 function(s) with 2 rule(s) and the declared contracts for blocking calls \
-                 and other side effects and slow code in loops.",
+                "Checked 2 file(s) (5 function(s)) with 2 rule(s) and the declared contracts for \
+                 blocking calls and other side effects and slow code in loops",
             ),
             (
                 &["IMP101", "OPT101", "DATA101", "EFF101", "MUT110"],
                 false,
-                "Checked 5 function(s) with 5 rule(s) for changes to objects other code holds, \
-                 blocking calls and other side effects, slow pandas and NumPy building, slow code \
-                 in loops, and imports.",
+                "Checked 2 file(s) (5 function(s)) with 5 rule(s) for changes to objects other code \
+                 holds, blocking calls and other side effects, slow pandas and NumPy building, \
+                 slow code in loops, and imports",
             ),
         ] {
-            assert_eq!(checked_line(5, &rules(codes), contracts), line);
+            assert_eq!(checked_line(2, 5, &rules(codes), contracts), line);
         }
     }
 

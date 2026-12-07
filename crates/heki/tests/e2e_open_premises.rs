@@ -1405,6 +1405,7 @@ fn heki_check_writes_no_open_premise() {
             "blocker",
             "certainty",
             "column",
+            "consequence",
             "evidence",
             "fix",
             "help",

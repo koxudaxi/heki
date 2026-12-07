@@ -631,7 +631,10 @@ fn ratchet_baseline_files_that_cannot_be_read_or_written() {
     );
     let (code, _, stderr) = p.check(&[]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(stderr.contains("All checks passed"), "{stderr}");
+    assert!(
+        stderr.contains(": no reports besides the 1 recorded in"),
+        "{stderr}"
+    );
 }
 
 #[test]

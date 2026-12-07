@@ -116,7 +116,7 @@ $ heki check --output-format concise
 app/api.py:6:12: EFF101 `app.users.load_user` always runs the waiting call `requests.get` on the event loop (3 calls down, on every path)
 app/models.py:18:5: MUT201 [heuristic] `parse` writes `Model.fields` (through a helper) via `app.models.add_default` outside the write owners of `model-store`
 
-Found 2 diagnostic(s) in 4 file(s): 2 error(s).
+Found 1 bug(s) and 1 possible bug(s) in 4 file(s): 2 error(s).
 
 heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. `fail-on = "warning"` in the lint settings makes them fail it.
 ```

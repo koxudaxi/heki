@@ -156,7 +156,7 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     p.write("heki.toml", &format!("{head}{PROPOSED_END}{uncommented}"));
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
-    assert!(stderr.starts_with("All checks passed"), "{stderr}");
+    assert!(stderr.starts_with("Checked 4 file(s)"), "{stderr}");
 }
 
 #[test]

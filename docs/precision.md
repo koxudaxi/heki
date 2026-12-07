@@ -27,7 +27,7 @@ async def handler(url):
 $ heki check .
 app.py:9:12: EFF101 (async-blocking-call) [error] `app.fetch` always runs the waiting call `requests.get` on the event loop (1 call down, on every path)
 ...
-Found 1 diagnostic(s) in 1 file(s): 1 error(s).
+Found 1 bug(s) in 1 file(s): 1 error(s).
 ...
 $ echo $?
 1
@@ -45,14 +45,13 @@ def fetch(url, refresh):
 
 ```console
 $ heki check .
-All checks passed (1 file(s)).
-...
-Not shown: 1 heuristic report(s) (EFF101 1), which may be wrong about the code. `--heuristic` shows them and runs 4 more heuristic rule(s).
+Checked 1 file(s) (3 function(s)) with 18 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Not shown: 1 heuristic report(s), which may be wrong about the code. Add `--heuristic` to see them.
 ...
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [error, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
 ...
-Found 1 diagnostic(s) in 1 file(s): 1 error(s).
+Found 1 possible bug(s) in 1 file(s): 1 error(s).
 
 heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. `fail-on = "warning"` in the lint settings makes them fail it.
 ...
@@ -69,7 +68,7 @@ async def handler(url, callback):
 
 ```console
 $ heki check --heuristic .
-All checks passed (1 file(s)).
+Checked 1 file(s) (2 function(s)) with 22 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 ...
 $ heki recommend .
 ...

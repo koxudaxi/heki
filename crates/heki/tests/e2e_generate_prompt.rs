@@ -108,7 +108,22 @@ fn schema(p: &Project) -> Value {
 fn concise(p: &Project, args: &[&str]) -> Vec<String> {
     let all = [&["check", "--output-format", "concise"][..], args].concat();
     let (_, out, _) = p.heki(&all);
-    out.lines().map(str::to_owned).collect()
+    // The reports only, in the order of the report (the prompt and the JSON keep it): the text
+    // output lists the possible bugs and the improvements under headings after the bugs.
+    let mut lines: Vec<String> = (out.lines())
+        .filter(|l| {
+            !l.is_empty() && !l.starts_with("Improvements: ") && !l.starts_with("Possible bugs: ")
+        })
+        .map(str::to_owned)
+        .collect();
+    lines.sort_by_key(|l| {
+        let mut parts = l.split(':');
+        (
+            parts.next().unwrap().to_owned(),
+            parts.next().unwrap().parse::<u32>().unwrap(),
+        )
+    });
+    lines
 }
 
 /// The section of the Markdown prompt under `## heading`, up to the next `## `.
@@ -595,8 +610,8 @@ fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() 
     );
     assert!(
         diagnostics.contains(
-            "\nNot shown: 1 heuristic report(s) (OPT101 1), which may be wrong about the code. \
-             `--heuristic` shows them.\n"
+            "\nNot shown: 1 heuristic report(s), which may be wrong about the code. Add \
+             `--heuristic` to see them.\n"
         ),
         "{diagnostics}"
     );
