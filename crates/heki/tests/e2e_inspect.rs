@@ -4792,6 +4792,19 @@ fn raises_list_the_effects_before_and_past_each_raise() {
 const SKIPPED_PAST_BLOCKS: &str = r#"import contextlib
 
 
+def _check(flag):
+    if flag:
+        raise ValueError()
+
+
+def call_in_try(flag, out, xs):
+    try:
+        _check(flag)
+        out.append("done")
+    finally:
+        xs.clear()
+
+
 def nested_if(flag, other, out):
     if flag:
         if other:
@@ -4911,6 +4924,7 @@ fn a_raise_skips_the_code_past_the_constructs_around_it() {
         "loop_continue",
         "loop_body_ends",
         "other_arm",
+        "call_in_try",
     ] {
         got.push((name, around(&report(&p, &format!("pkg.skip.{name}")))));
     }
@@ -4926,6 +4940,7 @@ fn a_raise_skips_the_code_past_the_constructs_around_it() {
         ("loop_continue", sides("out, open", "out, open")),
         ("loop_body_ends", sides("", "out, open")),
         ("other_arm", sides("", "out, open")),
+        ("call_in_try", sides("", "out, open")),
     ];
     assert_eq!(got, want);
 }
