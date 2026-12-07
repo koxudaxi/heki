@@ -249,12 +249,12 @@ fn declared_annotation(
             }),
             _ => None,
         })?;
-        Some((class, file, any_item(&files[file].source, annotation, &slot.part)))
+        Some((class.clone(), file, any_item(&files[file].source, annotation, &slot.part)))
     };
     let (class, file, found) = decls.mro_of(&slot.holder).iter().find_map(annotated)?;
     let (span, text, item) = found?;
     Some(Annotation {
-        class: class.clone(),
+        class,
         file,
         span,
         text,
