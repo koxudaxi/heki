@@ -70,7 +70,7 @@ Each diagnostic has:
 | `path`, `line`, `column`, `span` | location (byte span in the file) |
 | `rule_code`, `rule_slug`, `severity`, `message` | the finding: `message` is one sentence saying what happens |
 | `certainty` | `exact`, or `heuristic` when a premise of the report's claim can be open, so that it can be wrong about the code ([Rule Precision](precision.md)) |
-| `consequence` | what the rule says happens in the code: `bug`, `minor-bug`, or `slowdown`, slower code that computes the right result, which the text output counts and lists apart as an improvement. `null` for a report of no rule (`invalid-syntax`, a report on a suppression comment) |
+| `consequence` | what the rule says happens in the code: `bug`, `minor-bug`, or `slowdown`, slower code that computes the right result. It decides the rule's default severity. `null` for a report of no rule (`invalid-syntax`, a report on a suppression comment) |
 | `help` | what to do about it (`null` when the rule has no advice for the report) |
 | `qualname`, `target` | the function and the object involved |
 | `related` | every hop of the call chain behind the finding |
@@ -83,9 +83,10 @@ Each diagnostic has:
 
 A text run ends with one line per reported rule: `heki rule <CODE>` and the rule's page.
 
-The run exits with 1 when it shows an exact `error`, a bug that can be critical, a report of a
-contract with `fail = true`, a report of a rule `lint.fail` lists, or with `fail-on = "warning"` any report: a heuristic report counts
-as a warning, whatever its `severity`.
+The run exits with 1 when it shows an `error`, or with `fail-on = "warning"` any report. An exact
+report of a bug that can be critical is an `error`. A heuristic report is a `warning` unless
+`lint.severity` names its rule, and a report of a contract with `fail = true` or of a rule
+`lint.fail` lists is an `error`.
 
 When the run cannot check (exit code 2: a configuration, path, or file error), the error says
 where the cause is, what to write instead, and which section of the documentation explains it.

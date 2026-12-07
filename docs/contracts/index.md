@@ -53,7 +53,7 @@ table](#defaults-for-the-tables-of-a-kind) sets keys once for every table of its
   `functools.cache` functions, and of functions that keep their results in a memo they fill
   themselves, are checked without one by `MUT114` (`cached-result-mutation`).
 - Declaring a contract selects its rule, whatever its certainty.
-- Their reports are heuristic, so they count as warnings for
+- Their reports are heuristic, so they are warnings for
   [`fail-on`](../configuration.md#rule-selection-toolhekilint) and do not fail the run by default: to make a broken
   contract fail `heki check`, the pre-commit hook, and CI, set `fail = true` in its table
   ([below](#failing-on-a-contract)).
@@ -459,12 +459,10 @@ allowed-writers = ["Store.*"]
 fail = true
 ```
 
-- Other warnings and heuristic reports stay advisory: `fail = true` does not change `fail-on`,
-  the rules' severities, or the tier of a report. The outputs (text, JSON, SARIF) are the same
-  with and without it. Only the level of a GitHub annotation, which says whether its report
-  fails the run, follows it: an `error` report of a contract is an `error` annotation with
-  `fail = true` and a `warning` one without it (see
-  [Continuous integration](../adoption.md#continuous-integration)).
+- Other warnings stay advisory: `fail = true` does not change `fail-on` or the tier of a
+  report. It makes the severity of the contract's reports `error` in every output, so a
+  heuristic report of the contract shows `[error, heuristic]`, and its GitHub annotation is an
+  `error` (see [Continuous integration](../adoption.md#continuous-integration)).
 - A report that several contracts find stands for each of them, and fails the run when one of
   them has `fail = true`. A `MUT202` report is of the `readonly-returns` tables naming a producer
   the changed value may come from: all of them when the change reaches the producer's result

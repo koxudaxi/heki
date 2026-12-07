@@ -7,8 +7,8 @@ user what each one found, and stop where a step says to ask.
 
 1. Read `pyproject.toml`: the Python version, the development dependencies, and an existing
    `[tool.heki]` table or `heki.toml`.
-2. Run `heki check` from the project root and read the reports and the closing note. An exact
-   error fails the run; warnings and heuristic reports do not.
+2. Run `heki check` from the project root and read the reports and the closing note. An error
+   fails the run, and warnings do not. A heuristic report is a warning.
 3. Run `heki recommend` (experimental). It writes no file. It says which parameter types and
    contracts the code already keeps, which rules would report on the project, and what heki could
    not see, with the keys to add. When it lists no contract candidates (for example because the

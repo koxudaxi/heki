@@ -4,7 +4,7 @@ heki finds in-place changes of read-only parameters, cached results, and frozen 
 
 Python has no owner for a value: any code that reaches an object can change it. Type checkers see a change made on a value of a read-only type. heki follows the value through aliases and helper calls, so it also sees the change that a function three calls below makes. This page has three parts: who may change, read, or call what, how to leave a borrowed or shared value alone, and values that may be used only once. A table at the end maps the ideas to the words Rust uses for them. [Contracts](contracts/index.md) has every key, and [Rules](rules/index.md) has one page per rule.
 
-Each entry names its rule and its tier, as `heki rule --all` gives it. An exact rule states a fact about the code. A heuristic rule can be wrong about the code, runs only when you name it or declare its contract, and its reports count as warnings. An opt-in rule is off until you name it in `extend-select`, for example `--extend-select MUT115`. A prefix such as `MUT` or `ALL` never enables it. An experimental rule can change or go away between releases, and [Experimental Features](experimental.md) says why each one is marked.
+Each entry names its rule and its tier, as `heki rule --all` gives it. An exact rule states a fact about the code. A heuristic rule can be wrong about the code, runs only when you name it or declare its contract, and its reports are warnings. An opt-in rule is off until you name it in `extend-select`, for example `--extend-select MUT115`. A prefix such as `MUT` or `ALL` never enables it. An experimental rule can change or go away between releases, and [Experimental Features](experimental.md) says why each one is marked.
 
 ## 📜 Who may change, read, or call what
 
@@ -78,8 +78,6 @@ def add_gift_wrap(order: Order) -> None:
 
 ```console
 $ heki check
-Possible bugs: heki has not shown that they hold
-
 app/checkout.py:7:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift_wrap` writes `app.models.Order.items` (through a helper) via `app.util.append_to` outside the write owners of `order-store`
   |
 7 |     append_to(order.items, "gift-wrap")
@@ -87,7 +85,7 @@ app/checkout.py:7:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift
   = related: app/checkout.py:7:5: `add_gift_wrap` calls `app.util.append_to`
   = help: change Order.items through app.store; allowed writers of `app.models.Order.items`: `app.store.add_item`
 
-Found 1 possible bug(s) in 4 file(s): 1 error(s).
+Found 1 error(s) in 4 file(s) (1 heuristic).
 ```
 
 The files pass Ruff, and mypy, Pyright, Pyrefly, and ty in strict mode. The run exits with code 1. `read-owners` and `call-owners` take the same shape with `allowed-readers` and `allowed-callers`. A target covers the subclasses of its class too, and a read or call through a value typed with a project `Protocol` that only the class and its subclasses implement: with `Order` the one class implementing `HasItems`, `cart.items` with `cart: HasItems` reads `Order.items` ([`read-owners`](contracts/ownership.md#read-owners)). A class target of `call-owners` also covers the copies `dataclasses.replace(order, ...)` and `copy.replace(order, ...)` make of an instance of a stdlib dataclass (or a `NamedTuple`, for `copy.replace`), which call the class with the changed fields. Where a class along the MRO defines its own `__replace__`, that method decides what the copy is, and the call is not reported (`MUT204`, heuristic, contract).
@@ -121,7 +119,7 @@ message = "call order_changed() after changing Order.items"
 
 ```console
 $ heki check
-app/cart.py:11:5: MUT208 (write-without-invalidation) [error, heuristic] `remove` writes `app.models.Order.items` (in place) and returns on some path without calling an invalidator of `order-total`
+app/cart.py:11:5: MUT208 (write-without-invalidation) [warning, heuristic] `remove` writes `app.models.Order.items` (in place) and returns on some path without calling an invalidator of `order-total`
    |
 11 |     order.items.remove(name)
    |     ^
@@ -129,7 +127,7 @@ app/cart.py:11:5: MUT208 (write-without-invalidation) [error, heuristic] `remove
 ...
 ```
 
-Without `fail = true` this run exits with code 0, because a heuristic report counts as a warning.
+Without `fail = true` this report is a warning and the run exits with code 0.
 
 ### Which contract do I need?
 

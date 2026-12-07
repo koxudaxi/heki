@@ -254,14 +254,14 @@ def refresh(url: str) -> str:
 
 ```console
 $ heki check
-app/sync.py:10:16: EFF106 (lock-or-tx-held-across-io) [error, heuristic] `refresh` calls `requests.get` (blocking network I/O) while holding the synchronous `threading.Lock` taken at line 9
+app/sync.py:10:16: EFF106 (lock-or-tx-held-across-io) [warning, heuristic] `refresh` calls `requests.get` (blocking network I/O) while holding the synchronous `threading.Lock` taken at line 9
    |
 10 |         return requests.get(url, timeout=5).text
    |                ^
   = related: app/sync.py:10:16: `refresh` calls `requests.get`
   = help: make the request before taking the lock and hold it only for the update
 
-Found 1 bug(s) in 2 file(s): 1 error(s).
+Checked 2 file(s) (3 function(s)) with 13 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s).
 ...
 ```
 
@@ -344,7 +344,7 @@ app/render.py:5:19: EFF201 (effect-boundary-violation) [error, heuristic] `rende
   = related: app/loader.py:5:12: `load_title` calls `requests.get`
   = help: render from data the caller already loaded
 
-Found 1 bug(s) in 3 file(s): 1 error(s).
+Found 1 error(s) in 3 file(s) (1 heuristic).
 ```
 
 The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `writes-targets`, `reads-targets`, `calls`, `reads-environment`, and `writes-environment` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`). [`effect-boundaries`](contracts/effects.md#effect-boundaries) lists them all with their extra keys.
@@ -398,19 +398,19 @@ Commit the file. Later, `total` starts to sort its argument, and so does `checko
 
 ```console
 $ heki check --select MUT103 --fail-on warning
-app/billing.py:1:1: MUT103 (summary-effect-regression) [error, heuristic] `total` gained side effects since the summary snapshot: mutates parameter `prices`
+app/billing.py:1:1: MUT103 (summary-effect-regression) [warning, heuristic] `total` gained side effects since the summary snapshot: mutates parameter `prices`
   |
 1 | def total(prices: list[int]) -> int:
   | ^
   = help: if the change is intended, refresh the snapshot with `heki snapshot --write`
 
-app/billing.py:6:1: MUT103 (summary-effect-regression) [error, heuristic] `checkout` gained side effects since the summary snapshot: mutates parameter `prices`
+app/billing.py:6:1: MUT103 (summary-effect-regression) [warning, heuristic] `checkout` gained side effects since the summary snapshot: mutates parameter `prices`
   |
 6 | def checkout(prices: list[int]) -> int:
   | ^
   = help: if the change is intended, refresh the snapshot with `heki snapshot --write`
 
-Found 2 bug(s) in 2 file(s): 2 error(s).
+Checked 2 file(s) (4 function(s)) with 1 rule(s) for changes to objects other code holds: no errors, 2 warning(s).
 ```
 
 The run exits with code 1. When the new effect is intended, refresh the snapshot in the same pull request, so the diff of the JSON file shows reviewers what changed. A pull request can also be compared with a snapshot of its base branch, with `heki check --snapshot PATH`. [Effect snapshots](adoption.md#effect-snapshots-mut103) has both workflows.

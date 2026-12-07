@@ -27,7 +27,7 @@ async def handler(url):
 $ heki check .
 app.py:9:12: EFF101 (async-blocking-call) [error] `app.fetch` always runs the waiting call `requests.get` on the event loop (1 call down, on every path)
 ...
-Found 1 bug(s) in 1 file(s): 1 error(s).
+Found 1 error(s) in 1 file(s).
 ...
 $ echo $?
 1
@@ -49,11 +49,11 @@ Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other c
 Not shown: 1 heuristic report(s), which may be wrong about the code. Add `--heuristic` to see them.
 ...
 $ heki check --heuristic .
-app.py:11:12: EFF101 (async-blocking-call) [error, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
+app.py:11:12: EFF101 (async-blocking-call) [warning, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
 ...
-Found 1 possible bug(s) in 1 file(s): 1 error(s).
+Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s).
 
-heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. `fail-on = "warning"` in the lint settings makes them fail it.
+heki check does not fail on 1 report(s) shown now: warnings. `fail-on = "warning"` in the lint settings makes them fail it.
 ...
 $ echo $?
 0
@@ -118,10 +118,14 @@ and every violation of a declared contract, the heuristic ones included.
 - A contract rule runs when its contract is declared, whatever its certainty.
 - A run of `full` or `concise` output that leaves heuristic reports out ends with a note saying
   how many.
-- Only an exact report fails a run by default: a heuristic report counts as a warning for
-  [`fail-on`](configuration.md#rule-selection-toolhekilint), whatever its rule's severity, and
-  fails the run only with `fail-on = "warning"`, or when its contract table sets `fail = true`. A
-  false heuristic report never stops a CI or a hook that keeps the default.
+- Only an exact report fails a run by default: a heuristic report is a `warning`, whatever its
+  rule's default severity, and fails the run only with
+  [`fail-on`](configuration.md#rule-selection-toolhekilint) `= "warning"`, or when the
+  configuration asks for it. A report of a contract table with `fail = true`, or of a rule that
+  `lint.fail` names, is an `error` and shows `[error, heuristic]` when it is heuristic. So is a
+  heuristic report of a rule that `lint.severity` sets to `"error"`. A false heuristic report
+  never stops a CI or a hook that keeps the default. The severity a report shows is the one
+  text, JSON, SARIF, GitHub annotations and editors show, and an `error` fails the run.
 
 See [Rule selection](configuration.md#rule-selection-toolhekilint). `EFF101`, `EFF102`,
 `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`

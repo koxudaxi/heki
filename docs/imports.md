@@ -46,7 +46,8 @@ $ heki check --output-format concise
 pkg/a.py:1:19: IMP102 [heuristic] `<module>` imports `make_b` from `pkg.b` while `pkg.b` is still loading, at its import of `pkg.a`, and has not bound it: importing `pkg.b` while no module of the import cycle has loaded raises `ImportError` here
 pkg/b.py:1:19: IMP101 [heuristic] `<module>` imports `pkg.a` while `pkg.b` loads, which closes the import cycle `pkg.a` -> `pkg.b` -> `pkg.a`
 pkg/b.py:1:19: IMP102 [heuristic] `<module>` imports `make_a` from `pkg.a` while `pkg.a` is still loading, at its import of `pkg.b`, and has not bound it: importing `pkg.a` while no module of the import cycle has loaded raises `ImportError` here
-Found 3 bug(s) in 3 file(s): 2 error(s), 1 warning(s).
+
+Found 3 error(s) in 3 file(s) (3 heuristic).
 ```
 
 This output is from heki 0.9.0. The full format adds the source line and a `help`. When one import is on every cycle of the modules, the help names it, as here, where each of the two imports is:
@@ -88,7 +89,8 @@ With `faker` declared only in the `dev` dependency group:
 $ heki check --output-format concise
 pkg/core.py:1:27: IMP104 [heuristic] `<module>` imports `tests.helpers` while `pkg.core` loads, test code outside the package (`tests/helpers.py`) that the installed package does not include
 pkg/fixtures.py:1:19: IMP301 [heuristic] `<module>` imports `faker` while `pkg.fixtures` loads, which importing `pkg` loads, and the project declares `faker`, which provides it, only in the development group `dev`: `import pkg` needs it
-Found 2 bug(s) in 5 file(s): 2 error(s).
+
+Checked 5 file(s) (6 function(s)) with 14 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 2 warning(s).
 ```
 
 `IMP104` leaves out an import under `if __name__ == "__main__":`, which runs only when the module runs as a script, and gives no report in a project with a `setup.py` at its root, which may ship any file and which heki does not read. An import that importing the package module runs on every load (in the module body, on every path, not lazy) leaves no premise of its claim open. One in a function, a lazy import, or one on a branch stays heuristic for that reason. The message of one on a branch (or in a class body) says it "may run" while the module loads. A function import says when it runs and a lazy one at its first use.
@@ -100,7 +102,8 @@ A runtime dependency whose `python_version` or `python_full_version` marker is f
 ```console
 $ heki check --output-format concise
 pkg/__init__.py:1:8: IMP301 [heuristic] `<module>` imports `typing_extensions` while `pkg` loads, and the project declares `typing-extensions`, which provides it, only in the development group `dev`: `import pkg` needs it
-Found 1 bug(s) in 1 file(s): 1 error(s).
+
+Checked 1 file(s) (1 function(s)) with 14 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 1 warning(s).
 ```
 
 `IMP104` takes the same files for test code as the async rules (see [Effects](effects.md)): pytest's default names, an app's `tests.py`, and the files `python_files` names in the pytest settings file in use, below its `testpaths` when it sets them. A package module that imports one of them is reported (heuristic, experimental, opt-in), and `tests.py` or a configured name is no longer treated as production code.
@@ -134,7 +137,7 @@ app/domain/orders.py:2:31: IMP201 (import-boundary-violation) [error, heuristic]
   |                               ^
   = help: the domain must not know the web layer
 
-Found 1 bug(s) in 5 file(s): 1 error(s).
+Found 1 error(s) in 5 file(s) (1 heuristic).
 ```
 
 The run exits with code 1. A table can also list `allowed-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"`, an import whose module heki cannot name is reported as `IMP202`.
