@@ -56,7 +56,7 @@ use crate::{
 };
 use crate::{ArgumentValues, ClassOwner, PassedFunctions, UnboundCall};
 use heki_ast::Span;
-use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
+use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use, Visit, reach};
 use heki_ir::{
     BasicBlock, BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry,
     FunctionId, FunctionKind, Inst, InstKind, IrFunction, ModuleIr, Must, NaturalLoop, PhiNode,
@@ -1483,6 +1483,11 @@ struct Extractor<'a> {
     /// The module globals and closure cells each value may be reached from
     /// ([`Self::global_roots`]), on the function's tables and budget.
     roots: Closure<VarId, KeySet<Root<'a>>>,
+    /// Whether each value may be reached from a module global ([`Self::reaches_global`]).
+    global_reach: Closure<VarId, bool>,
+    /// The changes of objects [`Self::change_object`] recorded: the value, the span, and how
+    /// many changes of shared state were recorded before it ([`Self::add_object_changes`]).
+    object_changes: Vec<(VarId, Span, usize)>,
     /// The ways each mapping a call reads the entries of may be built, by its copy root
     /// ([`Self::mapping`]).
     mappings: RefCell<FxHashMap<VarId, keywords::Ways>>,
@@ -2045,6 +2050,8 @@ impl<'a> Extractor<'a> {
             exempt: None,
             reach: FxHashMap::default(),
             roots: Closure::new(),
+            global_reach: Closure::new(),
+            object_changes: Vec::new(),
             mappings: RefCell::default(),
             walk_budget: Budget::of_function("summary::walks", f),
             last_library_marks: RefCell::default(),
@@ -3326,42 +3333,75 @@ impl<'a> Extractor<'a> {
     /// it binds to the module's names) it is reached from along the steps of [`Self::reach`];
     /// open past the function's budget.
     fn global_roots(&self, var: VarId) -> Answer<std::rc::Rc<KeySet<Root<'a>>>> {
+        let own = |v: VarId| self.own_roots(v);
+        let sources = |v: VarId, out: &mut Vec<VarId>| self.root_sources(v, |s| out.push(s));
+        self.roots.ask(&self.walk_budget, var, own, sources)
+    }
+
+    /// The roots of [`Self::global_roots`] the value `v` itself is: the load of a global or of
+    /// an enclosing function's variable, and in the module body a value bound to a module name.
+    fn own_roots(&self, v: VarId) -> KeySet<Root<'a>> {
         let f = self.f;
         let shape = self.shape;
-        let own = |v: VarId| {
-            let mut roots = KeySet::new();
-            if let Some(inst) = shape.inst(v) {
-                if let Some((_, name)) = self.global_load(&inst.kind) {
+        let mut roots = KeySet::new();
+        if let Some(inst) = shape.inst(v) {
+            if let Some((_, name)) = self.global_load(&inst.kind) {
+                roots.insert(Root::Global(name));
+            } else if let InstKind::LoadDeref { name, .. } = &inst.kind {
+                roots.insert(Root::Cell(name));
+            }
+        }
+        if f.is_module_body {
+            for u in shape.readers(v) {
+                if let Use::Inst(b, i) = *u
+                    && let InstKind::StoreGlobal { name, value } =
+                        &f.block(b).insts[i as usize].kind
+                    && *value == v
+                {
                     roots.insert(Root::Global(name));
-                } else if let InstKind::LoadDeref { name, .. } = &inst.kind {
-                    roots.insert(Root::Cell(name));
                 }
             }
-            if f.is_module_body {
-                for u in shape.readers(v) {
-                    if let Use::Inst(b, i) = *u
-                        && let InstKind::StoreGlobal { name, value } =
-                            &f.block(b).insts[i as usize].kind
-                        && *value == v
-                    {
-                        roots.insert(Root::Global(name));
-                    }
-                }
-            }
-            roots
-        };
-        let sources = |v: VarId, out: &mut Vec<VarId>| match shape.def(v) {
-            Def::Inst(b, i) => out.extend(
-                reached_through(&f.block(b).insts[i as usize].kind)
-                    .filter(|(dst, _)| *dst == v)
-                    .map(|(_, src)| src),
-            ),
+        }
+        roots
+    }
+
+    /// The values the object of `v` is reached from in one step of [`Self::reach`], each
+    /// given to `source`.
+    fn root_sources(&self, v: VarId, mut source: impl FnMut(VarId)) {
+        let f = self.f;
+        match self.shape.def(v) {
+            Def::Inst(b, i) => reached_through(&f.block(b).insts[i as usize].kind)
+                .filter(|(dst, _)| *dst == v)
+                .into_iter()
+                .for_each(|(_, src)| source(src)),
             Def::Phi(b, i) => {
-                out.extend(f.block(b).phis[i as usize].incoming.iter().map(|(_, v)| *v))
+                (f.block(b).phis[i as usize].incoming.iter()).for_each(|(_, v)| source(*v))
             }
             Def::Param | Def::None => {}
+        }
+    }
+
+    /// Whether the object `var` holds may be reached from a module global, or from a closure
+    /// cell whose owner heki cannot find, which counts as one ([`Self::cell_state`]): a
+    /// yes/no question of [`Self::global_roots`], which keeps no set of names per value. Open
+    /// past the function's budget, which reads as yes.
+    fn reaches_global(&self, var: VarId) -> bool {
+        let own = |v: VarId| {
+            (self.own_roots(v).iter())
+                .any(|root| matches!(self.root_state(*root), SharedState::Global(_)))
         };
-        self.roots.ask(&self.walk_budget, var, own, sources)
+        let sources = |v: VarId, out: &mut Vec<VarId>| self.root_sources(v, |s| out.push(s));
+        (self.global_reach.ask(&self.walk_budget, var, own, sources))
+            .map(|reaches| *reaches)
+            .open_means(true)
+    }
+
+    /// The shared state of the root `root` ([`Self::shared_states`]).
+    fn root_state(&self, root: Root<'_>) -> SharedState {
+        match root {
+            Root::Global(name) => SharedState::Global(name.to_owned()),
+            Root::Cell(name) => self.cell_state(name, false),
+        }
     }
 
     /// A change, at `span`, of state that outlives the call.
@@ -3423,13 +3463,7 @@ impl<'a> Extractor<'a> {
     /// known (an empty name).
     fn shared_states(&self, var: VarId) -> Vec<SharedState> {
         match self.global_roots(var) {
-            Answer::Known(roots) => roots
-                .iter()
-                .map(|root| match root {
-                    Root::Global(name) => SharedState::Global((*name).to_owned()),
-                    Root::Cell(name) => self.cell_state(name, false),
-                })
-                .collect(),
+            Answer::Known(roots) => roots.iter().map(|root| self.root_state(*root)).collect(),
             Answer::Open => vec![SharedState::Global(String::new())],
         }
     }
@@ -3501,14 +3535,90 @@ impl<'a> Extractor<'a> {
     }
 
     /// A change of the object `var` holds, at `span`: a change of the global or closure cell it
-    /// is reached from, if any.
+    /// is reached from, if any. Whether it changes a module global is known here, where its
+    /// effect point is ([`Self::reaches_global`]). Which states it changes is found once the
+    /// body is read ([`Self::add_object_changes`]).
     fn change_object(&mut self, var: VarId, span: Span) {
         if !self.opt_in.shared_state {
             return;
         }
-        for state in self.shared_states(var) {
-            self.change_state(state, span);
+        if self.reaches_global(var) {
+            self.effect_point(raises::Targets {
+                globals: true,
+                ..raises::Targets::default()
+            });
+            self.summary.shared_state_mut().globals = true;
         }
+        let before = (self.summary.shared_state.as_ref()).map_or(0, |f| f.changed.len());
+        self.object_changes.push((var, span, before));
+    }
+
+    /// The changes of shared state of the objects [`Self::change_object`] recorded: each module
+    /// global and closure cell an object may be reached from ([`Self::shared_states`]), with
+    /// the span of the first change that reaches it, which is the change of it
+    /// [`SharedStateFacts::normalize`] keeps. One walk over the changes in the order of their
+    /// spans visits each value once: a value an earlier change reached was changed there
+    /// first, and so was each value it is reached from. Each change of state goes where its
+    /// object change was recorded among the other changes of state, which decides the change
+    /// `normalize` keeps of two at one start. Past the budget, the changes the walk did not
+    /// finish change a module global whose name is not known, as in [`Self::shared_states`].
+    fn add_object_changes(&mut self) {
+        let mut changes = std::mem::take(&mut self.object_changes);
+        changes.sort_by_key(|&(_, span, _)| span.start);
+        let mut found: Vec<(usize, SharedState, Span)> = Vec::new();
+        let mut current = 0;
+        let next = |node: ChangeNode, out: &mut Vec<ChangeNode>| match node {
+            ChangeNode::Change(i) => out.push(ChangeNode::Value(changes[i].0)),
+            ChangeNode::Value(v) => self.root_sources(v, |s| out.push(ChangeNode::Value(s))),
+        };
+        let visit = |node: ChangeNode| {
+            match node {
+                ChangeNode::Change(i) => current = i,
+                ChangeNode::Value(v) => {
+                    let (_, span, before) = changes[current];
+                    let roots = self.own_roots(v);
+                    let states = roots.iter().map(|root| self.root_state(*root));
+                    found.extend(states.map(|state| (before, state, span)));
+                }
+            }
+            Visit::<()>::Expand
+        };
+        let starts = (0..changes.len()).map(ChangeNode::Change);
+        let done = match reach(&self.walk_budget, starts, next, visit) {
+            Answer::Known(_) => changes.len(),
+            Answer::Open => current,
+        };
+        let unknown = SharedState::Global(String::new());
+        found.extend(
+            changes[done..]
+                .iter()
+                .map(|&(_, span, before)| (before, unknown.clone(), span)),
+        );
+        if found.is_empty() {
+            return;
+        }
+        found.sort_by_key(|&(before, ..)| before);
+        let f = self.summary.shared_state_mut();
+        f.globals |= done < changes.len();
+        f.cells
+            .extend(found.iter().filter_map(|(_, state, _)| match state {
+                SharedState::Cell(cell) => Some(cell.clone()),
+                SharedState::Global(_) => None,
+            }));
+        // A recorded object change goes before the change of state that was recorded at its
+        // count of changes.
+        let mut all: Vec<(usize, (SharedState, Span))> = (std::mem::take(&mut f.changed))
+            .into_iter()
+            .enumerate()
+            .map(|(i, change)| (2 * i + 1, change))
+            .chain(
+                found
+                    .into_iter()
+                    .map(|(before, state, span)| (2 * before, (state, span))),
+            )
+            .collect();
+        all.sort_by_key(|&(order, _)| order);
+        f.changed = all.into_iter().map(|(_, change)| change).collect();
     }
 
     /// [`EffectSummary::new_cells`]: the captured variables every assignment of which binds a
@@ -4284,6 +4394,7 @@ impl<'a> Extractor<'a> {
         self.keep_returned_tuples();
         self.keep_exit_tests();
         self.summary.refresh_typed_field_writes(self.key);
+        self.add_object_changes();
         if let Some(state) = &mut self.summary.shared_state {
             Arc::make_mut(state).normalize();
         }
@@ -13914,6 +14025,14 @@ fn joined_item<'m>(inputs: impl IntoIterator<Item = Option<&'m ItemOf>>) -> Opti
         }
     }
     found
+}
+
+/// A node of the walk of [`Extractor::add_object_changes`]: a recorded change of an object, by
+/// its index, or a value it is reached from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ChangeNode {
+    Change(usize),
+    Value(VarId),
 }
 
 /// Where an object that outlives the call is held ([`Extractor::global_roots`]).

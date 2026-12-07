@@ -2085,22 +2085,28 @@ fn every_root_of_a_merged_value_and_deleted_cells_count() {
         "A = []\nB = []\n\n\ndef either(flag):\n    target = A if flag else B\n    target.clear()\n\n\ndef outer(flag):\n    out = []\n\n    def add():\n        t = out if flag else A\n        t.append(1)\n\n    add()\n    return out\n\n\ndef keeper():\n    value = 1\n\n    def drop():\n        nonlocal value\n        del value\n\n    drop()\n",
     )]);
     assert_eq!(changed_globals(summary(&index, "m", "either")), ["A", "B"]);
-    // A value chosen among ten globals changes each of them; past the function's budget the
-    // walk is open, and the value changes a global whose name is not known.
-    let choice = |n: usize| {
+    // A value chosen among ten globals changes each of them, and so does one chosen among
+    // thousands. Past the function's budget, which the walk of the globals the value holds
+    // spends when a call hands it on, the value changes a global whose name is not known.
+    let choice = |n: usize, handed: &str| {
         (0..n).map(|i| format!("G{i} = []\n")).collect::<String>()
-            + "\n\ndef choose(k):\n    x = G0\n"
+            + "\n\ndef keep(xs):\n    return xs\n\n\ndef choose(k):\n    x = G0\n"
             + &(1..n)
                 .map(|i| format!("    if k == {i}:\n        x = G{i}\n"))
                 .collect::<String>()
+            + handed
             + "    x.append(1)\n"
     };
-    let ten = project(&[("ten.py", &choice(10))]);
+    let ten = project(&[("ten.py", &choice(10, "    keep(x)\n"))]);
     let names = changed_globals(summary(&ten, "ten", "choose"));
     assert_eq!(names.len(), 10);
     assert!(!names.contains(&""));
-    let wide = project(&[("wide.py", &choice(2_000))]);
-    let choose = summary(&wide, "wide", "choose");
+    let wide = project(&[("wide.py", &choice(2_000, ""))]);
+    let names = changed_globals(summary(&wide, "wide", "choose"));
+    assert_eq!(names.len(), 2_000);
+    assert!(!names.contains(&""));
+    let handed = project(&[("handed.py", &choice(2_000, "    keep(x)\n"))]);
+    let choose = summary(&handed, "handed", "choose");
     assert!(choose.changes_globals());
     assert_eq!(changed_globals(choose), [""]);
     // The owner keeps its new list inside its call, but the global still changes.
