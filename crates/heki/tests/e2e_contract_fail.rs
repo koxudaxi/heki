@@ -194,8 +194,23 @@ fn fail_in_a_defaults_table_applies_to_its_tables_and_their_own_fail_wins() {
     }
 }
 
+/// The severity of each report of `out` in `format`, set to null in the returned output.
+fn without_severities(format: &str, out: &str) -> (Vec<Value>, Value) {
+    let mut out: Value = serde_json::from_str(out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    let (list, field) = match format {
+        "json" => (&mut out, "severity"),
+        _ => (&mut out["runs"][0]["results"], "level"),
+    };
+    let severities = (list.as_array_mut().unwrap().iter_mut())
+        .map(|d| d[field].take())
+        .collect();
+    (severities, out)
+}
+
+/// `fail = true` makes each report of the contract an `error` and changes nothing else in the
+/// output. Without it a heuristic report of a contract is a `warning`.
 #[test]
-fn the_outputs_do_not_change_with_fail_true() {
+fn fail_true_changes_only_the_severity_of_the_reports() {
     for kind in KINDS {
         for format in ["json", "sarif", "concise"] {
             let without = project("fail_same", kind, "");
@@ -203,7 +218,24 @@ fn the_outputs_do_not_change_with_fail_true() {
             let (_, plain, _) = check(&without, &["--output-format", format]);
             let (_, failing, _) = check(&with, &["--output-format", format]);
             assert!(!plain.is_empty(), "{} {format}", kind.key);
+            if format == "concise" {
+                assert_eq!(plain, failing, "{} {format}", kind.key);
+                continue;
+            }
+            let (plain_severities, plain) = without_severities(format, &plain);
+            let (failing_severities, failing) = without_severities(format, &failing);
             assert_eq!(plain, failing, "{} {format}", kind.key);
+            assert!(!plain_severities.is_empty(), "{} {format}", kind.key);
+            assert!(
+                plain_severities.iter().all(|s| s == "warning"),
+                "{} {format}: {plain_severities:?}",
+                kind.key
+            );
+            assert!(
+                failing_severities.iter().all(|s| s == "error"),
+                "{} {format}: {failing_severities:?}",
+                kind.key
+            );
         }
         let with = project("fail_tier", kind, "fail = true\n");
         let (_, out, _) = check(&with, &["--output-format", "json"]);
@@ -213,10 +245,10 @@ fn the_outputs_do_not_change_with_fail_true() {
     }
 }
 
-/// A GitHub annotation says whether its report fails the run: a heuristic report of a contract
-/// is a warning, and with `fail = true` it keeps its severity. Nothing else in the line changes.
+/// A GitHub annotation has the severity of its report: a heuristic report of a contract is a
+/// warning, and with `fail = true` an error. Nothing else in the line changes.
 #[test]
-fn a_github_annotation_of_a_failing_contract_keeps_its_severity() {
+fn a_github_annotation_of_a_failing_contract_is_an_error() {
     let level_and_rest = |line: &str| -> (String, String) {
         let (level, rest) = line.strip_prefix("::").unwrap().split_once(' ').unwrap();
         (level.to_owned(), rest.to_owned())
@@ -244,6 +276,7 @@ fn a_github_annotation_of_a_failing_contract_keeps_its_severity() {
             let (failing_level, failing_rest) = level_and_rest(failing);
             assert_eq!(plain_rest, failing_rest, "{key}");
             assert_eq!(plain_level, "warning", "{key}: {plain}");
+            assert_eq!(failing_level, "error", "{key}: {failing}");
             assert_eq!(
                 failing_level,
                 severity.as_str().unwrap(),

@@ -41,10 +41,10 @@ fn a_listed_rule_fails_the_run_and_without_the_list_a_new_cycle_passes() {
     let (code, out, err) = check(&cycle("lint_fail_on", lint), &[]);
     assert_eq!(code, 1, "{out}{err}");
     assert!(out.contains("IMP101"), "{out}");
-    // The report fails the run: the closing note has nothing to say about it, and its tier and
-    // severity are the ones it had.
+    // The report fails the run: the closing note has nothing to say about it. It keeps its tier,
+    // and its severity is `error`.
     assert!(!err.contains("does not fail on"), "{err}");
-    assert!(out.contains("[warning, heuristic]"), "{out}");
+    assert!(out.contains("[error, heuristic]"), "{out}");
 }
 
 #[test]
