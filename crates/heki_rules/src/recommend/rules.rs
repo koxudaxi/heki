@@ -318,7 +318,7 @@ pub(super) struct ShownByCheck {
     /// The rules the command names, each with its reports, in its order.
     pub(super) counts: Vec<(String, usize)>,
     /// With a baseline: the regressions among them, which a run with the baseline prints.
-    regressions: usize,
+    pub(super) regressions: Option<usize>,
 }
 
 /// The command naming in `extend-select` every rule with reports here, in the order the section
@@ -339,10 +339,12 @@ pub(super) fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Optio
         counts: (named.iter())
             .map(|r| (r.code.clone(), r.reports.unwrap_or_default()))
             .collect(),
-        regressions: (named.iter())
-            .filter_map(|r| r.baseline.as_ref())
-            .map(|b| b.regressions)
-            .sum(),
+        regressions: (named.iter().any(|r| r.baseline.is_some())).then(|| {
+            (named.iter())
+                .filter_map(|r| r.baseline.as_ref())
+                .map(|b| b.regressions)
+                .sum()
+        }),
     })
 }
 
@@ -449,7 +451,10 @@ pub(super) fn render(
     }
     if let Some(shown) = shown_by_check(rules, analyzed) {
         let regressions = if baseline {
-            format!(", {} regression(s) among them", shown.regressions)
+            format!(
+                ", {} regression(s) among them",
+                shown.regressions.unwrap_or_default()
+            )
         } else {
             String::new()
         };

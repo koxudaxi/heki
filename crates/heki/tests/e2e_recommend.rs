@@ -1353,6 +1353,13 @@ fn a_baseline_splits_each_rules_reports() {
         )),
         "{out}"
     );
+    // The takeaway says the command shows only the regressions, as the run uses the baseline.
+    assert!(
+        out.contains(&format!(
+            ", {regressions} regression(s) among them. heki check --baseline b.toml --extend-select "
+        )) && out.contains(" shows the regressions (Rules to turn on)"),
+        "{out}"
+    );
     assert_follows_the_schema(&report);
 }
 

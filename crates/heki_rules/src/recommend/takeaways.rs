@@ -39,7 +39,8 @@ fn best_rule(report: &RecommendReport) -> Option<&rules::RuleAdvice> {
 }
 
 /// When no rule the block enables finds a bug heki is sure of ([`safety_win`]): the reports the
-/// rules of "Rules to turn on" add, by rule, with the command that shows them.
+/// rules of "Rules to turn on" add, by rule, with the command that shows them. With a baseline the
+/// command shows only the regressions among them, and the line says so.
 fn more_rules(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
     if best_rule(report).is_some() {
         return None;
@@ -49,9 +50,13 @@ fn more_rules(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
         .map(|(code, n)| format!("{} {n}", styles.rule_code(code)))
         .collect::<Vec<_>>()
         .join(", ");
+    let (regressions, which) = match shown.regressions {
+        Some(n) => (format!(", {n} regression(s) among them"), "the regressions"),
+        None => (String::new(), "them"),
+    };
     Some(format!(
-        "See what {} more rule(s) find here: {} report(s) not shown now ({by_rule}). {} shows \
-         them (Rules to turn on)",
+        "See what {} more rule(s) find here: {} report(s) not shown now ({by_rule}){regressions}. \
+         {} shows {which} (Rules to turn on)",
         shown.counts.len(),
         shown.reports,
         styles.command(&shown.command)

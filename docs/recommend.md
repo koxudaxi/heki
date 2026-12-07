@@ -122,7 +122,8 @@ with the same lines:
   to it.
 - **The reports of more rules**: when no rule the block enables finds a bug heki is sure of, the
   reports the rules of "Rules to turn on" would add, by rule, with the
-  `heki check --extend-select` command that shows them (the command under the rows).
+  `heki check --extend-select` command that shows them (the command under the rows). With a
+  baseline the line gives the regressions among them, as the command shows only those.
 - **A rule the code already follows**: the contract block that, with `fail = true` on its table,
   guards the most code an edit could cross it from (see
   [Coding Agents](coding-agents.md#architecture-rules-with-agents)). The line calls it a
