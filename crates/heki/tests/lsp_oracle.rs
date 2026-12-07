@@ -3974,12 +3974,9 @@ fn steps_annotated_alias_caps() -> Vec<Step> {
         )
         .present(EXACT)
         .absent(HEURISTIC),
-        Step::new(
-            "the cap is back",
-            vec![save("pkg/tags_alias.py", CAPPED)],
-        )
-        .present(HEURISTIC)
-        .absent(EXACT),
+        Step::new("the cap is back", vec![save("pkg/tags_alias.py", CAPPED)])
+            .present(HEURISTIC)
+            .absent(EXACT),
     ]
 }
 
