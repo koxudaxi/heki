@@ -4,6 +4,9 @@
 
 mod common;
 
+// Every run here passes `--no-measured-heuristic`: the tests below read the advice on rules that
+// are opt-in without it. docs/recommend.md shows the report with the measured rules on.
+
 use common::{Project, schema};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -83,7 +86,7 @@ fn shop(name: &str) -> Project {
 
 /// `heki recommend --output-format json <args>`, with its exit code.
 fn recommend_json(p: &Project, args: &[&str]) -> (i32, Value, String) {
-    let mut all = vec!["recommend", "--output-format", "json"];
+    let mut all = vec!["recommend", "--no-measured-heuristic", "--output-format", "json"];
     all.extend_from_slice(args);
     let (code, out, err) = p.heki(&all);
     let value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
@@ -122,7 +125,7 @@ fn assert_follows_the_schema(report: &Value) {
     static PUBLISHED: OnceLock<Value> = OnceLock::new();
     let published = PUBLISHED.get_or_init(|| {
         let (code, out, _) =
-            Project::new("recommend_schema").heki(&["recommend", "--output-format-json-schema"]);
+            Project::new("recommend_schema").heki(&["recommend", "--no-measured-heuristic", "--output-format-json-schema"]);
         assert_eq!(code, 0);
         serde_json::from_str(&out).unwrap()
     });
@@ -134,7 +137,7 @@ fn assert_follows_the_schema(report: &Value) {
 #[test]
 fn reports_now_are_what_heki_check_shows_and_withholds() {
     let p = shop("recommend_now");
-    let (code, out, err) = p.heki(&["recommend"]);
+    let (code, out, err) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert_eq!((code, err.as_str()), (0, ""));
     // The sections of what keeps reports heuristic and what heki cannot see have tests of their
     // own.
@@ -338,7 +341,7 @@ fn the_json_object_names_the_project_and_its_run() {
             )
         )
     );
-    let (_, text, _) = p.heki(&["recommend"]);
+    let (_, text, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert_eq!(report["content"], json!(text));
     // Without a contract or rule to add, the discovery run is the only one.
     let (_, ignoring, _) = recommend_json(&p, &["--heuristic", "--ignore", "EFF201"]);
@@ -375,7 +378,7 @@ fn the_candidates_note_does_not_ask_for_a_fail_on_that_is_set() {
 #[test]
 fn paths_narrower_than_the_root_leave_files_out_with_a_note() {
     let p = shop("recommend_left_out");
-    let (code, out, _) = p.heki(&["recommend", "app"]);
+    let (code, out, _) = p.heki(&["recommend", "--no-measured-heuristic", "app"]);
     assert_eq!(code, 0);
     assert!(
         out.contains(
@@ -435,7 +438,7 @@ fn a_baseline_splits_the_reports_into_allowed_and_regressions() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"b.toml\"\n",
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.contains("\n  with the baseline: 2 allowed, 1 regression(s)\n"),
         "{out}"
@@ -448,7 +451,7 @@ fn a_baseline_splits_the_reports_into_allowed_and_regressions() {
 fn a_file_that_does_not_parse_is_named_by_its_report_after_the_advice() {
     let p = shop("recommend_errors");
     p.write("app/broken.py", "def f(:\n");
-    let (code, out, err) = p.heki(&["recommend"]);
+    let (code, out, err) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert_eq!(code, 0, "{err}");
     assert!(
         out.starts_with("heki recommend (experimental) on .: 8 file(s)"),
@@ -484,7 +487,7 @@ fn a_file_that_does_not_parse_is_named_by_its_report_after_the_advice() {
     );
     // A configuration error is an error of the command.
     p.write("pyproject.toml", "[tool.heki]\nnope = 1\n");
-    let (code, out, err) = p.heki(&["recommend"]);
+    let (code, out, err) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(
         err.starts_with("error: pyproject.toml:2:1: unknown key `nope` in [tool.heki]\n"),
@@ -505,7 +508,7 @@ fn the_configuration_file_decides_where_the_keys_go() {
         (&report["config_file"], &report["table_prefix"]),
         (&json!("heki.toml"), &json!(""))
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.ends_with(
             "\nheki.toml: keys to add or change\n  [[effect-boundaries]]\n  name = \"app.lists \
@@ -565,7 +568,7 @@ fn it_writes_nothing_and_prints_the_same_report_on_every_run() {
         "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT103\"]\n",
     );
     let before = tree(&p);
-    let (code, first, err) = p.heki(&["recommend", "--output-format", "json"]);
+    let (code, first, err) = p.heki(&["recommend", "--no-measured-heuristic", "--output-format", "json"]);
     assert_eq!(code, 0);
     // `MUT103` compares with a snapshot, as in `heki check`.
     assert!(
@@ -573,9 +576,9 @@ fn it_writes_nothing_and_prints_the_same_report_on_every_run() {
             && err.contains("run `heki snapshot --write` first"),
         "{err}"
     );
-    let (_, second, _) = p.heki(&["recommend", "--output-format", "json"]);
+    let (_, second, _) = p.heki(&["recommend", "--no-measured-heuristic", "--output-format", "json"]);
     let one_thread = common::heki_command()
-        .args(["recommend", "--output-format", "json"])
+        .args(["recommend", "--no-measured-heuristic", "--output-format", "json"])
         .env("RAYON_NUM_THREADS", "1")
         .current_dir(&p.dir)
         .output()
@@ -587,7 +590,7 @@ fn it_writes_nothing_and_prints_the_same_report_on_every_run() {
 
 #[test]
 fn the_command_says_it_is_experimental() {
-    let (code, out, _) = Project::new("recommend_help").heki(&["recommend", "--help"]);
+    let (code, out, _) = Project::new("recommend_help").heki(&["recommend", "--no-measured-heuristic", "--help"]);
     assert_eq!(code, 0);
     assert!(
         out.starts_with("Experimental: advice on the configuration"),
@@ -753,7 +756,7 @@ fn every_rule() -> String {
 #[test]
 fn rules_worth_enabling_follow_the_policy() {
     let p = shop_with_opt_in("recommend_rules_policy");
-    let (code, out, _) = p.heki(&["recommend"]);
+    let (code, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert_eq!(code, 0);
     let section = out
         .split("\nRules to turn on\n")
@@ -784,7 +787,7 @@ fn rules_worth_enabling_follow_the_policy() {
     );
     // `--all` names the heuristic ones, and `MUT103`, as a saved snapshot does.
     let quiet_lines = |args: &[&str]| -> Vec<String> {
-        let mut all = vec!["recommend"];
+        let mut all = vec!["recommend", "--no-measured-heuristic"];
         all.extend_from_slice(args);
         let (_, out, _) = p.heki(&all);
         (out.lines())
@@ -1002,7 +1005,7 @@ fn the_block_enables_exactly_the_reports_it_promises() {
 
 /// The command the text of `heki recommend <args>` names under "Rules to turn on".
 fn command_shown(p: &Project, args: &[&str]) -> Vec<String> {
-    let mut all = vec!["recommend"];
+    let mut all = vec!["recommend", "--no-measured-heuristic"];
     all.extend_from_slice(args);
     let (_, out, _) = p.heki(&all);
     let line = (out.lines())
@@ -1093,7 +1096,7 @@ fn the_command_under_the_rules_shows_every_report_they_count() {
     // A path a shell would split is quoted.
     let q = Project::new("recommend_rules_command_quoted");
     q.write("my app/opt_in.py", OPT_IN);
-    let (_, out, _) = q.heki(&["recommend", "my app"]);
+    let (_, out, _) = q.heki(&["recommend", "--no-measured-heuristic", "my app"]);
     assert!(
         out.contains(": heki check 'my app' --extend-select "),
         "{out}"
@@ -1116,7 +1119,7 @@ const SECTIONS: &[&str] = &[
 #[test]
 fn the_sections_come_in_their_order() {
     let p = shop_with_opt_in("recommend_section_order");
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     let at: Vec<usize> = SECTIONS
         .iter()
         .map(|s| out.find(s).unwrap_or_else(|| panic!("{s:?}: {out}")))
@@ -1127,7 +1130,7 @@ fn the_sections_come_in_their_order() {
 /// The takeaways `heki recommend <args>` starts with, without their numbers, which count up
 /// from 1.
 fn takeaways(p: &Project, args: &[&str]) -> Vec<String> {
-    let mut all = vec!["recommend"];
+    let mut all = vec!["recommend", "--no-measured-heuristic"];
     all.extend_from_slice(args);
     let (_, out, _) = p.heki(&all);
     let mut lines = out.lines().skip(2);
@@ -1143,7 +1146,7 @@ fn takeaways(p: &Project, args: &[&str]) -> Vec<String> {
 #[test]
 fn the_takeaways_come_first_one_of_each_kind() {
     let p = shop_with_opt_in("recommend_takeaways");
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     let lines = takeaways(&p, &[]);
     assert_eq!(
         lines,
@@ -1236,14 +1239,14 @@ fn the_quickest_safety_win_is_the_rule_with_the_most_exact_reports_of_a_bug() {
 fn a_takeaway_with_nothing_behind_it_is_left_out() {
     let p = Project::new("recommend_takeaways_none");
     p.write("app.py", "def f():\n    return 1\n");
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.lines().nth(2).unwrap().starts_with("Reports now  "),
         "{out}"
     );
     // Nothing removes an A1 hazard but a change of the code.
     p.write("app.py", "def introspect():\n    return locals()\n");
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(out.contains(" function(s) with an A1 hazard"), "{out}");
     assert_eq!(takeaways(&p, &[]), Vec::<String>::new(), "{out}");
 }
@@ -1362,7 +1365,7 @@ fn a_baseline_splits_each_rules_reports() {
         rule(&report, "OPT110")["baseline"],
         json!({"allowed": 1, "regressions": 1})
     );
-    let (_, out, _) = p.heki(&["recommend", "--baseline", "b.toml"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic", "--baseline", "b.toml"]);
     assert!(
         out.contains("  rule    reports  exact  regressions  consequence  ")
             && out.contains("\n  MUT106        1      -            1  bug  "),
@@ -1400,7 +1403,7 @@ fn a_rarely_harmful_bug_is_listed_without_entering_the_block() {
         (&mut110["in_block"], &mut110["reason"]),
         (&json!(false), &json!("a bug that is rarely harmful"))
     );
-    let (_, out, _) = p.heki(&["recommend", "--select", "EFF101"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic", "--select", "EFF101"]);
     assert!(
         out.contains(
             "\n  MUT110        1      0  minor bug    100% (57-100%), n=5, 2026-12-04   0%         \
@@ -1482,7 +1485,7 @@ fn paths_are_written_as_heki_check_writes_them() {
     // Run from below the project root: the root and the files outside the working directory
     // are written as they are, the files below it relative to it.
     let out = common::heki_command()
-        .args(["recommend", "--output-format", "json", "sub"])
+        .args(["recommend", "--no-measured-heuristic", "--output-format", "json", "sub"])
         .current_dir(p.dir.join("app"))
         .output()
         .unwrap();
@@ -1577,7 +1580,7 @@ fn the_text_lists_the_first_five_causes_and_counts_the_others() {
     let p = heuristic_claims("recommend_open_premises_cap");
     p.write("app/steps.py", WORK_LIST);
     let section = |args: &[&str]| {
-        let (_, out, _) = p.heki(&[&["recommend", "--extend-select", "OPT120"][..], args].concat());
+        let (_, out, _) = p.heki(&[&["recommend", "--no-measured-heuristic", "--extend-select", "OPT120"][..], args].concat());
         let start = out.find("\nWhy some reports are heuristic\n").unwrap();
         let rest = &out[start + 1..];
         rest[..rest.find("\n\n").unwrap_or(rest.len())].to_owned()
@@ -1673,7 +1676,7 @@ fn heuristic_reports_are_counted_by_the_premise_they_leave_open_and_why() {
         "{report:#}"
     );
     assert_follows_the_schema(&report);
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     let text = out
         .split("\nWhy some reports are heuristic\n")
         .nth(1)
@@ -1758,7 +1761,7 @@ fn closing_the_cause_in_the_code_makes_the_report_exact() {
     );
     // Without heuristic reports of exact claims, the section says so.
     p.write("app/queries.py", "");
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.contains(
             "\nWhy some reports are heuristic\n  No heuristic reports of exact claims here.\n"
@@ -1901,7 +1904,7 @@ fn library_names_without_a_catalog_entry_are_listed_with_what_heki_would_report(
         "{report:#}"
     );
     assert_follows_the_schema(&report);
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     for line in [
         "  calls of packages heki's catalog does not cover: 3 call(s) of 3 name(s) in 1 \
          package(s)",
@@ -1934,7 +1937,7 @@ fn library_names_without_a_catalog_entry_are_listed_with_what_heki_would_report(
         busy["blind_spots"]["uncatalogued"][0]["symbols"][0]["symbol"],
         "stripe.Refund.create_async"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.contains(
             "\n    stripe.Charge (2 names)      2      1      1  EFF101 1 exact  EFF103 1 exact\n    \
@@ -1992,7 +1995,7 @@ fn calls_heki_does_not_resolve_are_listed_with_why() {
             &json!({"functions": 1, "unmodeled": 0})
         )
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.contains(
             "\n  calls heki does not resolve: 1 call(s) in 1 function(s)\n    function          \
@@ -2089,7 +2092,7 @@ fn a_directory_whose_files_imports_name_becomes_a_source_root_after_its_trial() 
     );
     assert_eq!(report["config"], json!({"src": ["backend"]}));
     assert_follows_the_schema(&report);
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.contains(
             "\n  source root `backend`: 2 import(s) name its files (config.env.load, config.env): \
@@ -2472,7 +2475,7 @@ fn a_source_root_stays_out_when_it_would_rename_what_a_root_taken_before_resolve
     );
     assert_eq!(report["config"], json!({"src": ["a"]}));
     assert_follows_the_schema(&report);
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.contains(
             "\n  source root `a/b`: 1 import(s) name its files (c): stays out: `b.c` in \
@@ -2565,7 +2568,7 @@ fn the_text_lists_the_unresolved_calls_with_the_most_reach_first() {
     assert_eq!(blind["unresolved"][1]["function"], json!("app.job_00"));
     // The functions of one file heki misses the same calls in for the same reason are one row,
     // named after the first.
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.contains(
             "\n    app.job_11 and 11 more     12      1      0  -         parameter `client` has \
@@ -2598,7 +2601,7 @@ fn the_text_lists_the_unresolved_calls_with_the_most_reach_first() {
             Some(&"tests.test_jobs.test_poll")
         )
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     let rows: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
         .skip(2)
@@ -2660,7 +2663,7 @@ fn long_lists_fold_into_counts_in_the_text() {
         ),
         (&json!(64), &json!(6), &json!(53))
     );
-    let (_, out, _) = p.heki(&["recommend", "proj"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic", "proj"]);
     // 50 names of `alpha` are listed, and 10 of `beta`, 6 of which are past the 64 tried; no
     // trial changes a report, so there is no table.
     for line in [
@@ -2698,7 +2701,7 @@ fn rows_past_the_text_limit_are_counted() {
             "def f(a, b):\n    a.run()\n    b.walk()\n",
         );
     }
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     for line in [
         "    and 1 more receiver(s) whose trial changes a report",
         "    and 1 more row(s)",
@@ -2714,7 +2717,7 @@ fn rows_past_the_text_limit_are_counted() {
             "tests/test_app.py",
             "def test_job(client):\n    client.run()\n",
         );
-    let (_, out, _) = tests.heki(&["recommend"]);
+    let (_, out, _) = tests.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(out.contains("in tests, samples or vendored code"), "{out}");
 }
 
@@ -2749,7 +2752,7 @@ fn unresolved_calls_in_loops_come_before_more_groups() {
         ],
         "{report:#}"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     let rows: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
         .skip(2)
@@ -2772,7 +2775,7 @@ fn a_project_heki_sees_whole_says_so() {
             "mod.py",
             "from . import other\n\n\ndef g() -> int:\n    return other.f()\n",
         );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.contains(
             "\nCode heki cannot see into (no report either way)\n  Nothing: every call resolves, every \
@@ -2830,7 +2833,7 @@ fn an_import_below_several_directories_is_the_one_of_the_importing_files_own() {
     );
     p.write("tool.py", "");
     assert_eq!(verdict(&p).2, json!({"src": ["svc_a", "tools"]}));
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         out.contains(
             "\n  source root `svc_a`: 4 import(s) name its files (forms, jobs, utils, ...): in the \
@@ -2952,7 +2955,7 @@ fn the_report_lists_the_contract_entries_that_match_nothing() {
         }])
     );
     assert_follows_the_schema(&report);
-    let (_, text, _) = p.heki(&["recommend"]);
+    let (_, text, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert!(
         text.contains("\nContract entries that match nothing\n  - `targets` entry `pkg.model.Field.knd` of write-owners `fields` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field.kind` exists\n"),
         "{text}"
@@ -3010,7 +3013,7 @@ fn blind_spots_list_tests_samples_and_vendored_code_apart() {
         ],
         "{report}"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     let rows: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
         .skip(1)
@@ -3074,7 +3077,7 @@ fn library_names_are_one_row_per_receiver_and_test_only_names_apart() {
         ]),
         "{report}"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     let rows: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls of packages heki's catalog does not cover: "))
         .skip(2)
@@ -3147,11 +3150,11 @@ fn the_text_report_is_colored_as_heki_check_colors() {
         out.push_str(rest);
         out
     };
-    let (code, plain, _) = p.heki(&["recommend"]);
+    let (code, plain, _) = p.heki(&["recommend", "--no-measured-heuristic"]);
     assert_eq!(code, 0);
     assert!(!plain.contains('\x1b'), "{plain}");
     // The cold and the warm run (the cache keeps the colored report apart) print the same.
-    let (code, colored, _) = p.heki(&["recommend", "--color", "always"]);
+    let (code, colored, _) = p.heki(&["recommend", "--no-measured-heuristic", "--color", "always"]);
     assert_eq!(code, 0);
     assert_eq!(uncolored(&colored), plain);
     let check = "heki check --extend-select EFF101,OPT101,OPT110";
@@ -3181,20 +3184,20 @@ fn the_text_report_is_colored_as_heki_check_colors() {
             .envs(vars.iter().copied());
         common::output(&mut command).1
     };
-    assert_eq!(run(&["recommend"], &[("FORCE_COLOR", "1")]), colored);
+    assert_eq!(run(&["recommend", "--no-measured-heuristic"], &[("FORCE_COLOR", "1")]), colored);
     for (args, vars) in [
         (
-            &["recommend", "--color", "never"][..],
+            &["recommend", "--no-measured-heuristic", "--color", "never"][..],
             &[("FORCE_COLOR", "1")][..],
         ),
-        (&["recommend"], &[("NO_COLOR", "1")]),
-        (&["recommend", "--color", "auto"], &[]),
+        (&["recommend", "--no-measured-heuristic"], &[("NO_COLOR", "1")]),
+        (&["recommend", "--no-measured-heuristic", "--color", "auto"], &[]),
     ] {
         assert_eq!(run(args, vars), plain, "{args:?} {vars:?}");
     }
     for args in [
-        &["recommend", "--output-format", "json"][..],
-        &["recommend", "--focus", "types", "--diff"],
+        &["recommend", "--no-measured-heuristic", "--output-format", "json"][..],
+        &["recommend", "--no-measured-heuristic", "--focus", "types", "--diff"],
     ] {
         let machine = run(args, &[]);
         let always = run(&[args, &["--color", "always"]].concat(), &[]);

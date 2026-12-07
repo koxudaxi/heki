@@ -362,7 +362,8 @@ def configure(config: Config) -> None:
 fn mut110_runs_by_default_and_mut108_does_not() {
     let p = Project::new("mut110_default");
     p.write("pkg/__init__.py", "").write("pkg/both.py", BOTH);
-    let diags = diagnostics(&p, &[]);
+    // `MUT108` is a measured rule: it does not run with the measured rules off.
+    let diags = diagnostics(&p, &["--no-measured-heuristic"]);
     assert_eq!(
         found(&diags),
         vec![d("pkg/both.py", 10, "median", "values")]

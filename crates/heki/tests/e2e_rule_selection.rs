@@ -505,14 +505,16 @@ fn the_size_dependent_rewrites_are_opt_in_and_the_option_applying_them_selects_t
             })
             .collect()
     };
-    // A run without configuration, a prefix, `ALL`, and `--heuristic` leave them off.
+    // With the measured rules off, a run without configuration, a prefix, `ALL`, and
+    // `--heuristic` leave them off (the measured ones among them run by default otherwise).
     for args in [
         &[][..],
         &["--heuristic"],
         &["--select", "OPT"],
         &["--select", "ALL", "--heuristic"],
     ] {
-        assert_eq!(lines(args), [], "{args:?}");
+        let args = [args, &["--no-measured-heuristic"]].concat();
+        assert_eq!(lines(&args), [], "{args:?}");
     }
     // Their codes select them, with their heuristic reports.
     let named = [("OPT103".to_owned(), 4), ("OPT110".to_owned(), 5)];
@@ -545,7 +547,7 @@ fn the_size_dependent_rewrites_are_opt_in_and_the_option_applying_them_selects_t
 fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     let families = "for changes to objects other code holds, blocking calls and other side \
                     effects, slow pandas and NumPy building, and slow code in loops.";
-    let checked = format!("Checked 3 function(s) with 12 rule(s) {families}\n");
+    let checked = format!("Checked 3 function(s) with 19 rule(s) {families}\n");
     let hint = "Next: `heki recommend` lists the rules worth turning on here and the parameter \
                 types the code already keeps.\n";
     let p = Project::new("recommend_hint");

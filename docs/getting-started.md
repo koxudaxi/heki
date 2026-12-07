@@ -67,7 +67,7 @@ tests:
 $ heki check
 All checks passed (4 file(s)).
 
-Checked 11 function(s) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops.
+Checked 11 function(s) with 19 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops.
 Next: `heki recommend` lists the rules worth turning on here and the parameter types the code already keeps.
 $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s)
