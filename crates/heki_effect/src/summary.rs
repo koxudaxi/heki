@@ -4,6 +4,7 @@
 //! fixpoint (`callgraph`) maps callee facts through. No IR survives this module.
 
 use crate::blind_spots::{self, Blind, BlindCall, UnresolvedReason};
+use crate::slots::{COPYING_BUILTINS, SlotPart};
 use crate::cache_flow::{self, KeptRemovalKind};
 use crate::cancellation;
 use crate::capacity::{self, Bound, CapacityOf, CapacityWait, SiteQueues, WhileFull};
@@ -9791,7 +9792,8 @@ impl<'a> Extractor<'a> {
     fn opaque_target(&self, var: VarId) -> Option<UnresolvedReason> {
         let of_class = |class: &String| {
             if resolver::of_any_class(class) {
-                Some(UnresolvedReason::AnyValue)
+                let slot = self.any_slot(var).map(Box::new);
+                Some(UnresolvedReason::AnyValue { slot })
             } else {
                 resolver::is_any_callable(class).then_some(UnresolvedReason::CallableValue)
             }
@@ -9805,6 +9807,62 @@ impl<'a> Extractor<'a> {
             Val::Union(classes) => classes.iter().find_map(of_class),
             Val::OneOf(_) | Val::Open(_) => None,
         }
+    }
+
+    /// The attribute slot `var` is an item of ([`blind_spots::SlotRef`]): an item of iterating
+    /// an attribute of an instance (itself, or a copy `list(...)`, `tuple(...)`,
+    /// `sorted(...)` or `reversed(...)` makes) or of subscripting it, when the attribute holds
+    /// a list, tuple, set or deque (its items) or a dict (subscripted: the value under a literal
+    /// key, or any value).
+    fn any_slot(&self, var: VarId) -> Option<blind_spots::SlotRef> {
+        let def = |v: VarId| self.defs.get(&self.shape.copy_root(v)).map(|i| &i.kind);
+        let (container, key) = match def(var)? {
+            InstKind::IterNext { iter, .. } => (self.items_read(*iter), None),
+            InstKind::SubscriptLoad {
+                obj,
+                key_const,
+                is_slice: false,
+                ..
+            } => (*obj, Some(key_const.as_deref())),
+            _ => return None,
+        };
+        let InstKind::AttrLoad { obj, attr, .. } = def(container)? else {
+            return None;
+        };
+        let Some(Val::Inst(holder, _)) = self.val(*obj) else {
+            return None;
+        };
+        let part = SlotPart::of_read(self.val(container), key)?;
+        Some(blind_spots::SlotRef {
+            holder: holder.clone(),
+            attr: attr.clone(),
+            part,
+        })
+    }
+
+    /// The container the iterator `iter` reads the items of: what it iterates, or the argument
+    /// of a builtin that copies its items (`list(x)`, `tuple(x)`, `sorted(x)`, `reversed(x)`).
+    /// An iterator made elsewhere (a generator expression's) stands for itself.
+    fn items_read(&self, iter: VarId) -> VarId {
+        let def = |v: VarId| self.defs.get(&self.shape.copy_root(v)).map(|i| &i.kind);
+        let iterable = match def(iter) {
+            Some(InstKind::MakeIter { iterable, .. }) => *iterable,
+            _ => iter,
+        };
+        let copied = match def(iterable) {
+            Some(InstKind::Call {
+                callee_var: Some(f),
+                args,
+                kwargs,
+                ..
+            }) if args.len() == 1 && kwargs.is_empty() => matches!(
+                self.val(*f),
+                Some(Val::Ref(name)) if COPYING_BUILTINS.contains(&name.as_str())
+            )
+            .then(|| args[0]),
+            _ => None,
+        };
+        copied.unwrap_or(iterable)
     }
 
     /// Where `var`, a value heki gives no class, comes from.

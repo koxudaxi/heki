@@ -7,6 +7,8 @@
 //! A library entry never enters the block: heki cannot verify what a library call does. A
 //! source root enters it only after its trial.
 
+use super::any_slots::{self, AnySlot, short};
+use heki_effect::SlotRef;
 use super::{ISSUES_URL, MAX_EXAMPLES, MAX_LISTED, RecommendError, analyze, printed};
 use crate::DottedPattern;
 use crate::blind_spots::{BlindSite, BlindSpots, CallCounts};
@@ -185,6 +187,10 @@ pub struct UnresolvedCalls {
     pub reason: String,
     /// The parameter, for a reason about one.
     pub parameter: Option<String>,
+    /// For `any-value`: the attribute whose items the calls' receivers are, when they read it
+    /// by iterating or subscripting it; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot: Option<AnySlot>,
     /// The methods and names called, each once, sorted.
     pub names: Vec<String>,
     /// Where the function is.
@@ -397,6 +403,7 @@ impl Discovered {
                 path: shown(u.path),
                 reason: u.reason.as_str().to_owned(),
                 parameter: u.reason.parameter().map(str::to_owned),
+                slot: u.reason.slot().map(AnySlot::of),
                 names: u.names.iter().map(|n| (*n).to_owned()).collect(),
                 code: code(u.path),
                 reaches_blocking: reaches_blocking(u.function),
@@ -1363,7 +1370,20 @@ fn why(u: &UnresolvedCalls) -> String {
         "unresolved-annotation" => {
             format!("the annotation of parameter `{parameter}` names no class heki knows")
         }
-        "any-value" => "a value annotated `Any` or `object`".to_owned(),
+        "any-value" => match &u.slot {
+            Some(slot) => {
+                let annotated = (slot.annotation.as_deref())
+                    .map(|a| format!(", annotated `{a}`"))
+                    .unwrap_or_default();
+                let attr = format!("{}.{}", short(&slot.holder), slot.attribute);
+                match slot.part.as_str() {
+                    "items" => format!("the items of `{attr}`{annotated}"),
+                    "values" => format!("the values of `{attr}`{annotated}"),
+                    key => format!("the value of `{attr}{key}`{annotated}"),
+                }
+            }
+            None => "a value annotated `Any` or `object`".to_owned(),
+        },
         "callable-value" => "a value annotated `Callable`".to_owned(),
         "unbound-name" => "a name nothing heki sees binds".to_owned(),
         "unlisted-protocol" => "a protocol whose implementations heki cannot list".to_owned(),
@@ -1630,7 +1650,7 @@ fn uncatalogued_names(out: &mut String, section: &BlindSpotsSection) -> bool {
 /// The unresolved calls as rows: a function's groups are one row, and the rows of one file
 /// whose groups say the same (the same receiver, as far as the facts tell) are one row, in the
 /// order of the first.
-fn unresolved_rows(listed: &[UnresolvedCalls]) -> Vec<(Vec<&str>, Vec<&UnresolvedCalls>)> {
+fn unresolved_rows<'u>(listed: &'u [UnresolvedCalls]) -> Vec<(Vec<&'u str>, Vec<&'u UnresolvedCalls>)> {
     let mut by_function: Vec<(&str, Vec<&UnresolvedCalls>)> = Vec::new();
     for u in listed {
         match by_function.iter_mut().find(|(f, _)| *f == u.function) {
@@ -1638,9 +1658,13 @@ fn unresolved_rows(listed: &[UnresolvedCalls]) -> Vec<(Vec<&str>, Vec<&Unresolve
             None => by_function.push((&u.function, vec![u])),
         }
     }
-    let says = |groups: &[&UnresolvedCalls]| -> Vec<(String, Option<String>, Vec<String>)> {
+    type Says<'u> = (String, Option<String>, Option<&'u SlotRef>, Vec<String>);
+    let says = |groups: &[&'u UnresolvedCalls]| -> Vec<Says<'u>> {
         (groups.iter())
-            .map(|u| (u.reason.clone(), u.parameter.clone(), u.names.clone()))
+            .map(|u| {
+                let slot = u.slot.as_ref().map(|s| &s.slot);
+                (u.reason.clone(), u.parameter.clone(), slot, u.names.clone())
+            })
             .collect()
     };
     let mut rows: Vec<(Vec<&str>, Vec<&UnresolvedCalls>)> = Vec::new();
@@ -1723,6 +1747,14 @@ fn unresolved_table(out: &mut String, section: &BlindSpotsSection) {
                 row_why(groups)
             );
         }
+    }
+    let mut offers = Vec::new();
+    for u in shown.iter().flat_map(|(_, groups)| groups) {
+        u.slot.iter().for_each(|slot| any_slots::line(slot, &mut offers));
+    }
+    offers.dedup();
+    for line in offers {
+        let _ = writeln!(out, "    {line}");
     }
     if own.len() > shown.len() {
         let _ = writeln!(out, "    and {} more row(s)", own.len() - shown.len());
@@ -1918,6 +1950,7 @@ mod tests {
                 path: "a.py".into(),
                 reason: reason.into(),
                 parameter: parameter.map(str::to_owned),
+                slot: None,
                 names: names.into_iter().map(str::to_owned).collect(),
                 code: Code::Own,
                 reaches_blocking: false,

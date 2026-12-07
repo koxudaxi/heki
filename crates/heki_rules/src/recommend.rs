@@ -11,6 +11,7 @@
 //! The report is the same for the same input, configuration, and heki version: every list is
 //! sorted, and every cap is a count.
 
+mod any_slots;
 pub mod blind_spots;
 pub mod block;
 pub mod contracts;
@@ -293,6 +294,9 @@ pub enum RunLabel {
     /// The files of the suggestions analyzed again with their edits applied, every rule
     /// selected (the annotation trial).
     AnnotationTrial,
+    /// The project analyzed again with the annotations offered for the attributes whose `Any`
+    /// items calls read applied (`unresolved[].slot.offer`).
+    SlotTrial,
     /// The configuration with every contract candidate declared, the contract rules selected.
     ContractTrial,
     /// The configuration with each class pattern of the blocks shown declared alone, the rules
@@ -428,10 +432,17 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let (diags, _) = discovery.diagnose_units(&discovery.project.units(), true)?;
     let files_analyzed = &discovery.project.files;
     let open_premises = premises::open_premises(&diags, shown);
-    let discovered = blind_spots::Discovered::of(
+    let mut discovered = blind_spots::Discovered::of(
         &discovery.index,
         files_analyzed,
         &discovery.project.env.cfg.test_files,
+        shown,
+    );
+    let slot_edits = any_slots::prepare(
+        &mut discovered.unresolved,
+        &discovery.index,
+        &discovery.decls,
+        files_analyzed,
         shown,
     );
     let mut rules = rules::advise(&rules::Inputs {
@@ -486,8 +497,20 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     }
     // One index at a time: the trials build their own. (A partial move would keep it until the
     // end of the function.)
-    let Indexed { project, index, .. } = discovery;
+    let Indexed {
+        project,
+        index,
+        selection,
+        ..
+    } = discovery;
     drop(index);
+    // The annotation trial of the slot offers: one analysis with their edits, when any.
+    if !slot_edits.is_empty() {
+        runs.push(Run {
+            label: RunLabel::SlotTrial,
+        });
+    }
+    let project = any_slots::trial(project, selection, &mut discovered.unresolved, slot_edits)?;
     let left_out_files = (!left_out.truncated).then_some(&left_out_files[..]);
     let roots = blind_spots::source_roots(&project, left_out_files, baseline.as_ref(), shown);
     if !roots.candidates.is_empty() {

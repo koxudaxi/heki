@@ -7,6 +7,7 @@
 
 use crate::FuncKey;
 use crate::resolver::TypeCtx;
+use crate::slots::SlotPart;
 use heki_ast::Span;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
@@ -73,8 +74,13 @@ pub enum UnresolvedReason {
     /// Parameter `param` (named `name`), whose annotation gives heki no class (`type`, a type
     /// variable, a name heki does not find).
     UnresolvedAnnotation { param: u8, name: String },
-    /// A value annotated, or narrowed to, `Any` or `object`.
-    AnyValue,
+    /// A value annotated, or narrowed to, `Any` or `object`. `slot`: the value is an item of
+    /// an attribute of a project instance whose annotation gives its items that type
+    /// (`list[Any]`), read by iterating or subscripting the attribute.
+    AnyValue {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<Box<SlotRef>>,
+    },
     /// A value annotated `Callable`: heki does not know which function it holds.
     CallableValue,
     /// A name nothing heki sees binds: a star import of a module outside the project, or a
@@ -103,7 +109,7 @@ impl UnresolvedReason {
         match self {
             Self::UnannotatedParameter { .. } => "unannotated-parameter",
             Self::UnresolvedAnnotation { .. } => "unresolved-annotation",
-            Self::AnyValue => "any-value",
+            Self::AnyValue { .. } => "any-value",
             Self::CallableValue => "callable-value",
             Self::UnboundName => "unbound-name",
             Self::UnlistedProtocol => "unlisted-protocol",
@@ -116,6 +122,14 @@ impl UnresolvedReason {
         }
     }
 
+    /// The attribute slot an `Any` value is an item of.
+    pub fn slot(&self) -> Option<&SlotRef> {
+        match self {
+            Self::AnyValue { slot } => slot.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The parameter's name, for a reason about a parameter.
     pub fn parameter(&self) -> Option<&str> {
         match self {
@@ -125,6 +139,16 @@ impl UnresolvedReason {
             _ => None,
         }
     }
+}
+
+/// An attribute of the instances of a project class, and the part of the container it holds
+/// that a value is read from ([`crate::slots::SlotClasses`] names the classes stored there).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SlotRef {
+    /// The class of the instance the attribute is read from (fqn).
+    pub holder: String,
+    pub attr: String,
+    pub part: SlotPart,
 }
 
 /// Whether a call of the library name `symbol` is blind ([`Blind::Uncatalogued`]), and if so

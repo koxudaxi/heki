@@ -10,7 +10,7 @@
 //! unlike the type of a read ([`crate::resolver::ProjectDecls::member_type`]), so `heki inspect`
 //! and `heki recommend` can name the classes an `Any` slot holds.
 
-use crate::resolver::ProjectDecls;
+use crate::resolver::{ProjectDecls, Val};
 use crate::types::MAX_UNION;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,6 +38,37 @@ impl SlotPart {
             SlotPart::Items => "items".to_owned(),
             SlotPart::Values => "values".to_owned(),
             SlotPart::Key(k) => format!("[{k:?}]"),
+        }
+    }
+}
+
+/// The builtins whose result iterates the items of their one argument, in order or not:
+/// iterating `list(obj.items)` reads the items of `obj.items`.
+pub(crate) const COPYING_BUILTINS: &[&str] = &[
+    "builtins.list",
+    "builtins.tuple",
+    "builtins.sorted",
+    "builtins.reversed",
+];
+
+impl SlotPart {
+    /// The part a read of `container` reads: iterated (`key` `None`) or subscripted (`Some`,
+    /// with the literal key if any), when it is an instance of a list, tuple, set, deque or
+    /// dict. Iterating a dict reads its keys, which no store adds to a part.
+    pub(crate) fn of_read(container: Option<&Val>, key: Option<Option<&str>>) -> Option<Self> {
+        let classes = container.map_or(&[][..], Val::instance_classes);
+        let sequence = |kind: &str| {
+            matches!(
+                kind,
+                "builtins.list" | "builtins.tuple" | "builtins.set" | "builtins.frozenset"
+                    | "collections.deque"
+            )
+        };
+        match (classes, key) {
+            ([kind], Some(Some(k))) if kind == "builtins.dict" => Some(SlotPart::Key(k.to_owned())),
+            ([kind], Some(None)) if kind == "builtins.dict" => Some(SlotPart::Values),
+            ([kind], _) if sequence(kind) => Some(SlotPart::Items),
+            _ => None,
         }
     }
 }

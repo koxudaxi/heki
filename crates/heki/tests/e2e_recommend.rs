@@ -3201,3 +3201,413 @@ fn the_text_report_is_colored_as_heki_check_colors() {
         assert_eq!(always, machine, "{args:?}");
     }
 }
+
+/// The `slot` of each listed `any-value` group, by function.
+fn slots(report: &Value) -> BTreeMap<String, Value> {
+    (report["blind_spots"]["unresolved"].as_array().unwrap().iter())
+        .filter(|u| u["reason"] == "any-value")
+        .map(|u| (u["function"].as_str().unwrap().to_owned(), u["slot"].clone()))
+        .collect()
+}
+
+#[test]
+fn a_call_on_an_any_item_of_an_attribute_names_it_and_offers_the_classes_stored() {
+    // dcg request 62, item 2: the toy's Shape B.
+    let p = Project::new("recommend_any_slot_toy");
+    p.write("pkg/__init__.py", "");
+    p.write(
+        "pkg/graph.py",
+        r#"from __future__ import annotations
+
+from typing import Any
+
+
+class Reference:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.children: list[Any] = []
+
+
+class DataType:
+    def __init__(self, reference: Reference | None, parent: object | None = None) -> None:
+        self.reference = reference
+        self.parent = parent
+        if reference is not None:
+            reference.children.append(self)
+
+    def replace_reference(self, reference: Reference) -> None:
+        self.reference = reference
+        reference.children.append(self)
+
+
+class DataModel:
+    def __init__(self, reference: Reference, base: Reference | None = None) -> None:
+        self.reference = reference
+        self.base = base
+        if base is not None:
+            base.children.append(self)
+
+
+class Leaf:
+    def __init__(self) -> None:
+        self.users: list[Any] = []
+
+    def add(self, data_type: DataType) -> None:
+        self.users.append(data_type)
+"#,
+    );
+    p.write(
+        "pkg/passes.py",
+        r#"from __future__ import annotations
+
+from pkg.graph import DataType, Leaf, Reference
+
+
+def delete_duplicate(duplicate: Reference, kept: Reference) -> None:
+    for child in list(duplicate.children):
+        child.replace_reference(kept)
+
+
+def collapse_root(root: Reference) -> None:
+    root.children = [child for child in root.children if child.parent]
+
+
+def delete_duplicate_tested(duplicate: Reference, kept: Reference) -> None:
+    for child in list(duplicate.children):
+        if isinstance(child, DataType):
+            child.replace_reference(kept)
+
+
+def retarget(leaf: Leaf, kept: Reference) -> None:
+    for user in leaf.users:
+        user.replace_reference(kept)
+"#,
+    );
+    let (_, report, err) = recommend_json(&p, &[]);
+    assert_follows_the_schema(&report);
+    let slots = slots(&report);
+    assert_eq!(
+        slots["pkg.passes.delete_duplicate"],
+        json!({"holder": "pkg.graph.Reference", "attribute": "children", "part": "items",
+               "annotation": "list[Any]", "offer": "list[DataModel | DataType]",
+               "typed_dict": null,
+               "stores": [{"class": "pkg.graph.DataModel", "path": "pkg/graph.py", "line": 31},
+                          {"class": "pkg.graph.DataType", "path": "pkg/graph.py", "line": 19},
+                          {"class": "pkg.graph.DataType", "path": "pkg/graph.py", "line": 23}]}),
+        "{err}"
+    );
+    assert_eq!(slots["pkg.passes.retarget"]["offer"], json!("list[DataType]"));
+    let labels: Vec<&Value> = (report["runs"].as_array().unwrap().iter())
+        .map(|r| &r["label"])
+        .collect();
+    assert!(labels.contains(&&json!("slot-trial")), "{labels:?}");
+    let (_, text, _) = p.heki(&["recommend"]);
+    for line in [
+        "the items of `Reference.children`, annotated `list[Any]` (replace_reference)",
+        "annotate `Reference.children` as `list[DataModel | DataType]` (stored at \
+         pkg/graph.py:19, :23, :31)",
+        "annotate `Leaf.users` as `list[DataType]` (stored at pkg/graph.py:41)",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+}
+
+#[test]
+fn each_read_of_an_any_slot_names_its_part_and_an_offer_only_where_the_trial_holds_it() {
+    let p = Project::new("recommend_any_slot_reads");
+    p.write("app/__init__.py", "");
+    p.write(
+        "app/other.py",
+        "class Far:\n    def go(self) -> None:\n        pass\n\n\nclass Near:\n    def go(self) -> None:\n        pass\n",
+    );
+    p.write(
+        "app/model.py",
+        r#"import typing
+from typing import Any
+
+from app.other import Far as Faraway
+
+
+class A:
+    def go(self) -> None:
+        pass
+
+
+class B:
+    def go(self) -> None:
+        pass
+
+
+GLOBAL: list[Any] = []
+
+
+class Holder:
+    items: list[Any]
+
+    def __init__(self) -> None:
+        self.items = []
+        self.table: dict[str, Any] = {}
+        self.keyed: dict[str, Any] = {}
+        self.pairs: tuple[Any, ...] = ()
+        self.objs: list[Any] = []
+        self.far: list[Any] = []
+        self.imported: list[Any] = []
+        self.opaque: Any = None
+        self.maybe: list[Any] | None = None
+        self.anykeys: dict[Any, Any] = {}
+        self.dotted: list[typing.Any] = []
+        self.optional: list[Any | None] = []
+        self.names: list[Any] = []
+
+
+    def opaque_call(self) -> Any:
+        return None
+
+
+class Sub(Holder):
+    pass
+"#,
+    );
+    p.write(
+        "app/fill.py",
+        r#"from app.model import A, B, Holder
+from app.other import Far, Near
+
+
+def fill(h: Holder, a: A, b: B, k: str, o: object, f: Far, n: Near) -> None:
+    h.items.append(a)
+    h.items.append(b)
+    h.table[k] = a
+    h.keyed["x"] = a
+    h.keyed["y"] = b
+    h.objs.append(o)
+    h.far.append(f)
+    h.far.append(n)
+    h.imported.append(f)
+    h.dotted.append(a)
+    h.optional.append(a)
+    h.names.append(k)
+"#,
+    );
+    p.write(
+        "app/read.py",
+        r#"from typing import Any
+
+import app.model as m
+from app.model import Holder, Sub
+
+
+def each(h: Holder) -> None:
+    for x in h.items:
+        x.go()
+
+
+def copied(h: Sub) -> None:
+    for x in sorted(h.items):
+        x.go()
+
+
+def first(h: Holder) -> None:
+    h.items[0].go()
+
+
+def by_key(h: Holder, k: str) -> None:
+    h.table[k].go()
+
+
+def literal(h: Holder) -> None:
+    h.keyed["x"].go()
+
+
+def literal_open(h: Holder) -> None:
+    h.table["z"].go()
+
+
+def tupled(h: Holder) -> None:
+    for x in h.pairs:
+        x.go()
+
+
+def objects(h: Holder) -> None:
+    for x in h.objs:
+        x.go()
+
+
+def far(h: Holder) -> None:
+    for x in h.far:
+        x.go()
+
+
+def imported(h: Holder) -> None:
+    for x in h.imported:
+        x.go()
+
+
+def opaque(h: Holder) -> None:
+    for x in h.opaque:
+        x.go()
+
+
+def maybe(h: Holder) -> None:
+    for x in h.maybe:
+        x.go()
+
+
+def anykeys(h: Holder) -> None:
+    for x in h.anykeys:
+        x.go()
+
+
+def dotted(h: Holder) -> None:
+    for x in h.dotted:
+        x.go()
+
+
+def optional(h: Holder) -> None:
+    for x in h.optional:
+        x.go()
+
+
+def names(h: Holder) -> None:
+    for x in h.names:
+        x.go()
+
+
+def module_global() -> None:
+    for x in m.GLOBAL:
+        x.go()
+
+
+def wrapped(h: Holder) -> None:
+    for x in iter(h.items):
+        x.go()
+
+
+def local(xs: list[Any]) -> None:
+    for x in xs:
+        x.go()
+
+
+def sliced(h: Holder) -> None:
+    h.items[1:][0].go()
+
+
+def comprehension(h: Holder) -> list[None]:
+    return [x.go() for x in h.items]
+
+
+def generator(h: Holder) -> list[None]:
+    return list(x.go() for x in h.items)
+
+
+def returned(h: Holder) -> None:
+    y = h.opaque_call()
+    y.go()
+"#,
+    );
+    let (_, report, err) = recommend_json(&p, &["--all"]);
+    assert_follows_the_schema(&report);
+    let slots = slots(&report);
+    // Per function: the slot's holder, attribute, part, annotation and offer; `null` where the
+    // receiver is no item of an attribute (a local, a module global, a slice, a call's result,
+    // `iter(...)`, a generator expression's iterator, the keys of a dict).
+    let shown = |s: &Value| {
+        if s.is_null() {
+            return json!(null);
+        }
+        let holder = s["holder"].as_str().unwrap().trim_start_matches("app.model.");
+        json!([holder, s["attribute"], s["part"], s["annotation"], s["offer"]])
+    };
+    let got: BTreeMap<&str, Value> = (slots.iter())
+        .map(|(f, s)| (&f["app.read.".len()..], shown(s)))
+        .collect();
+    let none = || json!(null);
+    let expected: BTreeMap<&str, Value> = [
+        ("anykeys", none()),
+        ("by_key", json!(["Holder", "table", "values", "dict[str, Any]", "dict[str, A]"])),
+        ("comprehension", json!(["Holder", "items", "items", "list[Any]", "list[A | B]"])),
+        // Annotated in the base class.
+        ("copied", json!(["Sub", "items", "items", "list[Any]", "list[A | B]"])),
+        ("dotted", json!(["Holder", "dotted", "items", "list[typing.Any]", "list[A]"])),
+        ("each", json!(["Holder", "items", "items", "list[Any]", "list[A | B]"])),
+        // `Near` would need an import in app/model.py.
+        ("far", json!(["Holder", "far", "items", "list[Any]", null])),
+        ("first", json!(["Holder", "items", "items", "list[Any]", "list[A | B]"])),
+        ("generator.<locals>.<genexpr>", none()),
+        // The name the module's import binds.
+        ("imported", json!(["Holder", "imported", "items", "list[Any]", "list[Faraway]"])),
+        ("literal", json!(["Holder", "keyed", "[\"x\"]", "dict[str, Any]", null])),
+        ("literal_open", json!(["Holder", "table", "[\"z\"]", "dict[str, Any]", null])),
+        ("local", none()),
+        // No `Any` item type in the annotation to replace.
+        ("maybe", json!(["Holder", "maybe", "items", null, null])),
+        ("module_global", none()),
+        ("names", json!(["Holder", "names", "items", "list[Any]", "list[str]"])),
+        // `list[object]` changes nothing: the trial withholds it.
+        ("objects", json!(["Holder", "objs", "items", "list[Any]", null])),
+        ("optional", json!(["Holder", "optional", "items", null, null])),
+        ("returned", none()),
+        ("sliced", none()),
+        ("tupled", json!(["Holder", "pairs", "items", null, null])),
+        ("wrapped", none()),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(got, expected, "{err}");
+    // A withheld offer lists no stores; every key literal: a `TypedDict` candidate, with the
+    // stores of every key; a computed key in the slot: none.
+    let s = |f: &str| &slots[&format!("app.read.{f}")];
+    assert_eq!(s("objects")["stores"], json!([]));
+    assert_eq!(
+        s("literal")["typed_dict"],
+        json!([{"key": "x", "classes": ["app.model.A"]}, {"key": "y", "classes": ["app.model.B"]}])
+    );
+    assert_eq!(s("literal")["stores"].as_array().unwrap().len(), 2);
+    assert_eq!(s("literal_open")["typed_dict"], json!(null));
+    let (_, text, _) = p.heki(&["recommend", "--all"]);
+    let line = "annotate `Holder.items` as `list[A | B]` (stored at app/fill.py:6, :7)";
+    assert!(text.contains(line), "{text}");
+    // The read through `Sub` names the class that writes the annotation, once.
+    assert!(!text.contains("annotate `Sub.items`"), "{text}");
+    // The text of a dict's parts, alone in a project so that its rows are among those shown.
+    let p = Project::new("recommend_any_slot_keys");
+    p.write(
+        "app.py",
+        r#"from typing import Any
+
+
+class A:
+    def go(self) -> None:
+        pass
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.keyed: dict[str, Any] = {}
+        self.table: dict[str, Any] = {}
+
+
+def fill(h: Holder, a: A, k: str) -> None:
+    h.keyed["x"] = a
+    h.keyed["y"] = a
+    h.table[k] = a
+
+
+def literal(h: Holder) -> None:
+    h.keyed["x"].go()
+
+
+def by_key(h: Holder, k: str) -> None:
+    h.table[k].go()
+"#,
+    );
+    let (_, text, _) = p.heki(&["recommend"]);
+    for line in [
+        "the value of `Holder.keyed[\"x\"]`, annotated `dict[str, Any]` (go)",
+        "the values of `Holder.table`, annotated `dict[str, Any]` (go)",
+        "`Holder.keyed` could be a `TypedDict` (\"x\": A, \"y\": A; stored at app.py:16, :17)",
+        "annotate `Holder.table` as `dict[str, A]` (stored at app.py:18)",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+}
