@@ -288,7 +288,8 @@ fn type_expression(shape: &FnShape<'_>, decls: &ModuleDecls, var: VarId) -> Opti
 }
 
 /// The dotted name `var` spells (`Annotated`, `typing.Annotated`): a name of a module-level
-/// object and attributes of it, at most [`MAX_TYPE_EXPRESSION_PARTS`] parts.
+/// object and attributes of it, at most [`MAX_TYPE_EXPRESSION_PARTS`] parts. `None` for any
+/// other value (`Box[int]` of `Box[int][Model, ...]`), which names no `Annotated`.
 fn dotted_text(shape: &FnShape<'_>, var: VarId) -> Option<String> {
     let mut attrs = Vec::new();
     let mut v = var;
@@ -299,12 +300,11 @@ fn dotted_text(shape: &FnShape<'_>, var: VarId) -> Option<String> {
                 attrs.reverse();
                 return Some(attrs.join("."));
             }
-            TypePart::Copy(src) => v = src,
             TypePart::Attr(obj, attr) => {
                 attrs.push(attr);
                 v = obj;
             }
-            _ => return None,
+            _ => break,
         }
     }
     None
@@ -361,16 +361,14 @@ impl<'a> TypePart<'a> {
                 is_slice: false,
                 ..
             } => match shape.inst(*index).map(|i| &i.kind) {
+                // `Annotated` takes a type and at least one item of metadata.
                 Some(InstKind::AllocBuiltin {
                     kind: BuiltinKind::Tuple,
                     elems,
                     ..
-                }) if !unpacks(elems) && annotated(*obj) => match elems.as_slice() {
-                    [ty, metadata @ ..] if !metadata.is_empty() => {
-                        Self::Annotated(*obj, *ty, metadata)
-                    }
-                    _ => Self::Subscript(*obj, *index),
-                },
+                }) if elems.len() > 1 && !unpacks(elems) && annotated(*obj) => {
+                    Self::Annotated(*obj, elems[0], &elems[1..])
+                }
                 _ => Self::Subscript(*obj, *index),
             },
             InstKind::BinOp {

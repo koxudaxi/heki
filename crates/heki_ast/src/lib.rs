@@ -1045,6 +1045,23 @@ mod tests {
     }
 
     #[test]
+    fn finds_subscripts_with_values_past_their_first_item() {
+        let heads = |text: &str| subscripts_with_values(text);
+        assert_eq!(
+            heads("Annotated[list[str], Field(max_length=3)]"),
+            ["Annotated"]
+        );
+        assert_eq!(
+            heads("t.Annotated[t.Annotated[Session, Depends(get)], \"doc\"] | None"),
+            ["t.Annotated"]
+        );
+        assert_eq!(heads("dict[str, Model]"), ["dict"]);
+        assert!(heads("Annotated[str, \"doc\", None, ...]").is_empty());
+        assert!(heads("list[str]").is_empty());
+        assert!(heads("def").is_empty());
+    }
+
+    #[test]
     fn parses_one_expression() {
         assert!(matches!(
             parse_expression("a | None"),

@@ -153,8 +153,8 @@ fn a_query_per_item_through_an_annotated_alias_is_reported_and_its_fix_is_not() 
     assert_eq!(
         reported(&p),
         pairs(&[
-            ("service.py:30", "EFF103"),
-            ("service.py:37", "EFF103 [heuristic]"),
+            ("service.py:29", "EFF103"),
+            ("service.py:36", "EFF103 [heuristic]"),
         ])
     );
     p.write("service.py", ONE_QUERY_FOR_ALL);
@@ -251,7 +251,7 @@ fn every_way_to_name_an_annotated_type_with_call_metadata_names_its_type() {
         p.write("app.py", &session_module(defs, annotation));
         assert_eq!(
             reported(&p),
-            pairs(&[("app.py:21", "EFF103")]),
+            pairs(&[("app.py:22", "EFF103")]),
             "{name}: {annotation}"
         );
     }
@@ -264,11 +264,13 @@ fn every_way_to_name_an_annotated_type_with_call_metadata_names_its_type() {
         ),
     ] {
         let p = Project::new(&format!("annotated_alias_{name}"));
-        p.write("deps.py", &session_module(defs, "Session"))
-            .write("app.py", &session_module("from deps import SessionDep", "SessionDep"));
+        p.write("deps.py", &session_module(defs, "Session")).write(
+            "app.py",
+            &session_module("from deps import SessionDep", "SessionDep"),
+        );
         assert_eq!(
             reported(&p),
-            pairs(&[("app.py:21", "EFF103"), ("deps.py:21", "EFF103")]),
+            pairs(&[("app.py:22", "EFF103"), ("deps.py:22", "EFF103")]),
             "{name}"
         );
     }
@@ -277,6 +279,15 @@ fn every_way_to_name_an_annotated_type_with_call_metadata_names_its_type() {
     p.write(
         "app.py",
         &session_module("SessionDep = Dict[Session, Depends(get)]", "SessionDep"),
+    );
+    assert_eq!(reported(&p), pairs(&[]));
+    let p = Project::new("annotated_alias_subscript_head");
+    p.write(
+        "app.py",
+        &session_module(
+            "SessionDep = Dict[int][Session, Depends(get)]",
+            "SessionDep",
+        ),
     );
     assert_eq!(reported(&p), pairs(&[]));
 }
