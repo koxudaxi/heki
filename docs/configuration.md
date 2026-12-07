@@ -317,7 +317,6 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
 | `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
 | `heuristic` | `false` | Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`, as the exact rules do. `--heuristic` and `--no-heuristic` override it. |
-| `measured-heuristic` | `true` | Whether the [measured rules](precision.md#measured-heuristic-rules), whose heuristic reports were measured at least 95% right about the code in a sample of at least 25, run by default and for a prefix or `ALL`, as the exact rules do, and show their heuristic reports. Their reports never fail `heki check` at the default `fail-on`. `false` makes them opt-in again. `--measured-heuristic` and `--no-measured-heuristic` override it. |
 | `preview` | `false` | Whether the preview rules run, as the rules on by default do. Without it a preview rule does not run even when its code or name is selected. `--preview` and `--no-preview` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report counts as a warning, whatever its severity: it can be wrong about the code, so at `"error"` only exact errors fail the run. Warnings and heuristic reports are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](contracts/index.md#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](contracts/index.md#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](adoption.md#ratchet-baselines) records or an inline [suppression](#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
@@ -337,11 +336,6 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `ALL` enable the exact rules that are not opt-in, and the contract rules; with
   `heuristic = true` they also enable the heuristic rules that are not opt-in. Its code or name
   enables a heuristic rule either way.
-- The measured rules (`MUT107`, `OPT103`, `OPT110`, `OPT111`, `OPT121`, `OPT130` as of
-  the round-5 measurement) are enabled as the exact rules that are not opt-in are, and show their
-  heuristic reports, while `measured-heuristic` is `true` (the default): [Measured heuristic
-  rules](precision.md#measured-heuristic-rules) says how a measurement selects a rule. An
-  experimental rule is never a measured one.
 - A rule is `stable`, `preview`, or `experimental` (its `stage` in
   `heki rule --output-format json`). An experimental rule's behavior may still change
   ([Experimental Features](experimental.md)). A preview rule's behavior is stable, and it is a
@@ -357,19 +351,16 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF119`, `EFF121`, `IMP101`, `IMP102`, `IMP104`,
   `IMP105`, `IMP106`, `IMP301`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`, `MUT111`,
   `MUT112`, `MUT113`, `MUT115`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`,
-  `OPT130`), except the measured ones while `measured-heuristic` is `true`: they need their exact
-  code or name. In `ignore`, a prefix covers every rule it matches.
+  `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
 - `heki check --include-size-dependent` also runs the opt-in rules whose size-dependent rewrites
   it applies (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`), as if `--extend-select` named
   them; `ignore` still removes them.
 - The command line wins: `--select` replaces `select`, `--extend-select` and `--ignore` add to the
-  configured lists, `--heuristic` / `--no-heuristic` replace `heuristic`, and
-  `--measured-heuristic` / `--no-measured-heuristic` replace `measured-heuristic`.
+  configured lists, and `--heuristic` / `--no-heuristic` replace `heuristic`.
 
 ```toml
 [tool.heki.lint]
-heuristic = true              # also the heuristic rules that are not opt-in
-measured-heuristic = false    # the measured rules only when selected by code or name
+heuristic = true   # also the heuristic rules that are not opt-in
 ```
 
 ## Contracts

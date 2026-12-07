@@ -302,9 +302,9 @@ class Remote(Tagged):
 fn mut107_reports_writes_after_initialization_and_keeps_every_filter() {
     let p = Project::new("v1x_mut107");
     p.write("shapes.py", SHAPES).write("other.py", REMOTE);
-    // A measured rule: with the measured rules off, it runs when `select` names it.
+    // Opt-in: it runs when `select` names it.
     assert!(
-        diagnostics(&p, &["--no-measured-heuristic"])
+        diagnostics(&p, &[])
             .iter()
             .all(|d| d["rule_code"] != "MUT107")
     );

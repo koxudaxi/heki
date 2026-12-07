@@ -16,8 +16,7 @@ $ heki recommend app --output-format json
 ```
 
 It takes the options of `heki check` that decide what is analyzed: `--select`,
-`--extend-select`, `--ignore`, `--heuristic` / `--no-heuristic`,
-`--measured-heuristic` / `--no-measured-heuristic`, `--config`,
+`--extend-select`, `--ignore`, `--heuristic` / `--no-heuristic`, `--config`,
 `--target-version`, and `--baseline`. The advice is relative to that configuration. `--all`
 shows every block of contracts, where the report shows the first 3 of each kind, lists up
 to 50 of the sites that keep blocks at `unresolved = "ignore"`, where it lists 5, lists every

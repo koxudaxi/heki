@@ -177,28 +177,15 @@ pub struct RuleMeta {
 
 impl RuleMeta {
     /// Whether the rule runs without being named: in the default selection and for a prefix or
-    /// `ALL`. `heuristic` is `lint.heuristic`, `preview` is `lint.preview`, and `measured` is
-    /// `lint.measured-heuristic`, under which a [measured](Self::measured_default) rule runs as an
-    /// exact `Default` rule does.
-    pub fn runs_unnamed(&self, heuristic: bool, preview: bool, measured: bool) -> bool {
-        let measured = measured && self.measured_default();
-        let default = heuristic || measured || matches!(self.certainty, Certainty::Exact);
+    /// `ALL`. `heuristic` is `lint.heuristic` and `preview` is `lint.preview`.
+    pub fn runs_unnamed(&self, heuristic: bool, preview: bool) -> bool {
+        let default = heuristic || matches!(self.certainty, Certainty::Exact);
         match self.activation {
             Activation::Default => default,
             Activation::Preview => preview && default,
             Activation::Contract => true,
-            Activation::OptIn => measured,
+            Activation::OptIn => false,
         }
-    }
-
-    /// Whether `lint.measured-heuristic` runs the rule by default and shows its heuristic
-    /// reports: its heuristic reports are measured right about the code often enough
-    /// ([`precision::shown_by_default`]), and it is neither experimental (an experimental rule
-    /// runs only where a configuration names it) nor a contract rule (its contract selects it).
-    pub fn measured_default(&self) -> bool {
-        self.activation != Activation::Contract
-            && experimental::experimental_rule(self.code).is_none()
-            && precision::shown_by_default(self.code)
     }
 
     /// Whether the rule runs when `select` or `extend-select` names its code or name: a preview
@@ -221,15 +208,11 @@ impl RuleMeta {
     /// Whether the enabled rule shows its heuristic reports, those of a heuristic rule or the
     /// single heuristic reports of an exact one (an `OPT` report whose rewrite is not proven):
     /// where a heuristic rule would run, that is with `lint.heuristic` (`heuristic`), when
-    /// `select` / `extend-select` names its code or name (`named`), for a contract rule, or for a
-    /// [measured](Self::measured_default) rule with `lint.measured-heuristic` (`measured`).
-    pub fn shows_heuristic_reports(&self, named: bool, heuristic: bool, measured: bool) -> bool {
+    /// `select` / `extend-select` names its code or name (`named`), or for a contract rule.
+    pub fn shows_heuristic_reports(&self, named: bool, heuristic: bool) -> bool {
         match self.activation {
             Activation::Default | Activation::Preview => {
-                heuristic
-                    || named
-                    || matches!(self.certainty, Certainty::Heuristic)
-                    || measured && self.measured_default()
+                heuristic || named || matches!(self.certainty, Certainty::Heuristic)
             }
             Activation::OptIn | Activation::Contract => true,
         }
@@ -242,13 +225,6 @@ impl RuleMeta {
             return None;
         }
         let runs = match self.activation {
-            _ if self.measured_default() => {
-                "Its reports are measured right about the code often enough that it runs by \
-                 default and for its prefixes and `ALL`, as an exact rule does, while `lint.measured-heuristic` is `true` (the default); with \
-                 `lint.measured-heuristic = false` (`--no-measured-heuristic`) it runs only when \
-                 `select` or `extend-select` names its code or name. Its reports never fail a \
-                 run by default."
-            }
             Activation::Default => {
                 "It runs when `select` or `extend-select` names its code or name, and with \
                  `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes \
@@ -346,7 +322,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "A method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads.",
+        summary: "Opt-in: a method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads.",
         doc: include_str!("../rule-docs/MUT107.md"),
     },
     RuleMeta {
@@ -1088,7 +1064,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`).",
+        summary: "Opt-in: size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`).",
         doc: include_str!("../rule-docs/OPT103.md"),
     },
     RuleMeta {
@@ -1102,7 +1078,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Size-dependent `e in lst` inside a loop -> hoist `set` outside loop.",
+        summary: "Opt-in: size-dependent `e in lst` inside a loop -> hoist `set` outside loop.",
         doc: include_str!("../rule-docs/OPT110.md"),
     },
     RuleMeta {
@@ -1116,7 +1092,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`.",
+        summary: "Opt-in: size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`.",
         doc: include_str!("../rule-docs/OPT111.md"),
     },
     RuleMeta {
@@ -1172,7 +1148,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Size-dependent `q.insert(0, v)` -> `collections.deque`.",
+        summary: "Opt-in: size-dependent `q.insert(0, v)` -> `collections.deque`.",
         doc: include_str!("../rule-docs/OPT121.md"),
     },
     RuleMeta {
@@ -1186,7 +1162,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Size-dependent loop-invariant container reconstruction (`e in set(keys)`).",
+        summary: "Opt-in: size-dependent loop-invariant container reconstruction (`e in set(keys)`).",
         doc: include_str!("../rule-docs/OPT130.md"),
     },
 ];
@@ -3089,16 +3065,16 @@ mod registry_tests {
             let preview = activation == Preview;
             assert_eq!(
                 (
-                    r.runs_unnamed(false, true, true),
-                    r.runs_unnamed(true, true, true)
+                    r.runs_unnamed(false, true),
+                    r.runs_unnamed(true, true)
                 ),
                 (plain, with_heuristic),
                 "{certainty:?} {activation:?}"
             );
             assert_eq!(
                 (
-                    r.runs_unnamed(false, false, true),
-                    r.runs_unnamed(true, false, true)
+                    r.runs_unnamed(false, false),
+                    r.runs_unnamed(true, false)
                 ),
                 if preview {
                     (false, false)
@@ -3123,9 +3099,9 @@ mod registry_tests {
             );
             assert_eq!(
                 [
-                    r.shows_heuristic_reports(false, false, true),
-                    r.shows_heuristic_reports(false, true, true),
-                    r.shows_heuristic_reports(true, false, true),
+                    r.shows_heuristic_reports(false, false),
+                    r.shows_heuristic_reports(false, true),
+                    r.shows_heuristic_reports(true, false),
                 ],
                 [shows_plain, true, true],
                 "{certainty:?} {activation:?}"
@@ -3230,80 +3206,6 @@ mod registry_tests {
                 r.code
             );
         }
-    }
-
-    #[test]
-    fn measured_rules_run_by_default_with_lint_measured_heuristic() {
-        use Activation::{Contract, OptIn, Preview};
-        // MUT107 is a heuristic opt-in rule whose heuristic reports pass the measured bar.
-        let mut107 = find_rule("MUT107").unwrap();
-        assert!(precision::shown_by_default("MUT107") && mut107.activation == OptIn);
-        assert!(mut107.measured_default());
-        assert!(mut107.runs_unnamed(false, false, true));
-        assert!(!mut107.runs_unnamed(true, true, false));
-        assert!(mut107.runs_named(false));
-        // The same measurement on an exact rule on by default shows its heuristic reports.
-        let exact = RuleMeta {
-            certainty: Certainty::Exact,
-            activation: Activation::Default,
-            ..*mut107
-        };
-        assert!(exact.shows_heuristic_reports(false, false, true));
-        assert!(!exact.shows_heuristic_reports(false, false, false));
-        // A preview rule still needs `lint.preview`; a contract rule is selected by its contract.
-        let preview = RuleMeta {
-            activation: Preview,
-            ..*mut107
-        };
-        assert!(
-            !preview.runs_unnamed(false, false, true) && preview.runs_unnamed(false, true, true)
-        );
-        let contract = RuleMeta {
-            activation: Contract,
-            ..*mut107
-        };
-        assert!(!contract.measured_default() && contract.runs_unnamed(false, false, false));
-        // An experimental rule stays opt-in whatever its measurement.
-        let imp101 = find_rule("IMP101").unwrap();
-        assert!(precision::shown_by_default("IMP101") && imp101.stage() == Stage::Experimental);
-        assert!(!imp101.measured_default() && !imp101.runs_unnamed(false, false, true));
-        // A rule the measurement leaves out does not move.
-        let eff102 = find_rule("EFF102").unwrap();
-        assert!(!eff102.measured_default());
-    }
-
-    #[test]
-    fn a_measured_rule_says_so_and_is_not_called_opt_in() {
-        // The measurements decide which rules are measured, so the texts that say how a rule
-        // runs follow them: a new measurement that moves a rule fails here until they do.
-        for r in CORE_RULES {
-            let measured = r.measured_default();
-            assert_eq!(r.doc.contains("measured-heuristic"), measured, "{}", r.code);
-            assert!(!(measured && r.summary.starts_with("Opt-in")), "{}", r.code);
-        }
-    }
-
-    #[test]
-    fn measured_rules_never_fail_a_run_by_default() {
-        // Their reports count as warnings at the default `fail-on`: heuristic, or of severity
-        // `warning`. A measurement that selects an exact rule of severity `error` needs an owner
-        // call before it turns failing reports on by default.
-        let selected: Vec<_> = (CORE_RULES.iter())
-            .filter(|r| r.measured_default())
-            .inspect(|r| {
-                assert!(
-                    r.certainty == Certainty::Heuristic
-                        || r.default_severity() == Severity::Warning,
-                    "{} would fail runs by default",
-                    r.code
-                );
-            })
-            .map(|r| r.code)
-            .collect();
-        assert_eq!(
-            selected,
-            ["MUT107", "OPT103", "OPT110", "OPT111", "OPT121", "OPT130"]
-        );
     }
 
     #[test]

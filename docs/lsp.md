@@ -82,10 +82,7 @@ is not loaded, as for any other configuration error.
   `data.certainty` is `"exact"` or `"heuristic"`. The rule code links to the rule's page
   (`codeDescription`).
 - `heki server --heuristic` (or `--no-heuristic`) overrides `lint.heuristic` of the
-  configuration, and `--measured-heuristic` (or `--no-measured-heuristic`) overrides
-  `lint.measured-heuristic`, as on the command line. The reports of the
-  [measured rules](precision.md#measured-heuristic-rules) are shown by default, with
-  `data.certainty` `"heuristic"`.
+  configuration, as on the command line.
 - Quick fixes for the safe `OPT101` / `OPT102` rewrites, and a quick fix that is not preferred
   for the unsafe `MUT118` fix (`heki check --fix --unsafe-fixes`).
 - `refactor.rewrite.heki` code actions for the proven-safe size-dependent rewrites. A fix whose

@@ -250,7 +250,7 @@ impl Consequence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Certainty {
-    /// Every premise of the claim was established, under the assumptions R1-R5, and the rule's
+    /// Every premise of the claim was established, under the assumptions R1-R10, and the rule's
     /// reports were checked on the measurement corpus with none wrong: a wrong one is a bug.
     Exact,
     /// A premise of the claim may be unknown, which does not stop the report: it can be wrong
