@@ -937,7 +937,7 @@ pub(super) fn record(
     let cx = TypeCtx::new(input, project, kb);
     record_restore_facts(input, &cx, decls);
     record_construction_facts(input, &cx, decls);
-    let fns = storing_functions(input, &cx);
+    let fns = storing_functions(input, &cx, false);
     if fns.is_empty() {
         return;
     }
@@ -1943,7 +1943,13 @@ fn holds_load_of(budget: &Budget, shape: &FnShape<'_>, value: VarId, name: &str)
 /// of a namespace, or a call of `__setattr__` or of what `cx` may type as `setattr`,
 /// `object.__setattr__`, or `vars`; and those changing in place what a load of a global or an
 /// attribute gives ([`StoringFn::changed`]).
-fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<StoringFn<'f>> {
+/// With `class_bodies`, also every class body, whose bindings are the defaults of the class's
+/// attributes ([`slot_stores`]).
+fn storing_functions<'f>(
+    input: &'f ModuleInput<'_>,
+    cx: &TypeCtx<'f>,
+    class_bodies: bool,
+) -> Vec<StoringFn<'f>> {
     // Whether a module-level name may hold one of `STORE_BUILTINS`, by name.
     let named: RefCell<FxHashMap<&str, bool>> = RefCell::default();
     let names_builtin = |name: &'f str| {
@@ -1990,7 +1996,12 @@ fn storing_functions<'f>(input: &'f ModuleInput<'_>, cx: &TypeCtx<'f>) -> Vec<St
         let (changed, changes) = changed_loads(input, cx, f, &shape, imported);
         // A `__setstate__` may hand its base a state it builds (`super().__setstate__(new)`).
         let restores = f.name == "__setstate__" && f.owner_class_qualname.is_some();
-        if changed.is_empty() && !restores && !insts(f).any(|inst| calls.may_store(&inst.kind)) {
+        let kept = class_bodies && f.is_class_body;
+        if !kept
+            && changed.is_empty()
+            && !restores
+            && !insts(f).any(|inst| calls.may_store(&inst.kind))
+        {
             continue;
         }
         let selfs = is_summarized_function(f).then(|| self_of(cx, f)).flatten();
@@ -6465,8 +6476,10 @@ impl ProjectDecls {
 /// the declarations, an annotation naming item types (`list[Any]`) does not hide them. `self`
 /// added in a method is an instance of the method's class. A container bound to the attribute
 /// adds what it holds (`bound_adds`), and an item read out of the same slot adds nothing
-/// ([`SlotOperands`]). A change heki cannot type, and a function whose changes heki cannot list,
-/// leave the part open.
+/// ([`SlotOperands`]). So does a class-body binding, the default an instance reads until it
+/// binds its own. An attribute a class body annotates is open when a constructor heki does not
+/// see may bind it ([`built_elsewhere`]). A change heki cannot type, and a function whose
+/// changes heki cannot list, leave the part open.
 pub(crate) fn slot_stores(
     input: &ModuleInput<'_>,
     project: &ProjectDecls,
@@ -6475,7 +6488,7 @@ pub(crate) fn slot_stores(
     use crate::slots::{SlotAdds, SlotPart, SlotValue};
     use crate::types::{Args, Container, Elem, Operands};
     let cx = TypeCtx::new(input, project, kb);
-    let fns = storing_functions(input, &cx);
+    let fns = storing_functions(input, &cx, true);
     // The semantic model declares every module the analysis summarizes.
     let decls = project
         .module(&input.module_name)
@@ -6513,7 +6526,58 @@ pub(crate) fn slot_stores(
                 _ => None,
             })
             .collect();
-        if loads.is_empty() && assigned.is_empty() {
+        // The names a class body binds, other than its methods: the class's defaults
+        // (`items: list[Any] = [B()]`), which an instance reads until it binds its own. A read
+        // of a name (`str` in `name: str`) binds nothing.
+        let members = (decls.classes.get(&s.f.qualname)).map(|c| &c.members);
+        let defaults: Vec<(&Inst, &str, VarId)> = match (s.f.is_class_body, members) {
+            (true, Some(members)) => (s.f.blocks.iter())
+                .flat_map(|b| &b.insts)
+                .filter(|inst| !matches!(inst.kind, InstKind::MakeClosure { .. }))
+                .filter_map(|inst| {
+                    let dst = inst.kind.dst()?;
+                    let name = s.f.var_name(dst)?;
+                    let read = match &inst.kind {
+                        InstKind::LoadGlobal { name, .. }
+                        | InstKind::LoadDeref { name, .. }
+                        | InstKind::LoadCell { name, .. }
+                        | InstKind::LoadName { name, .. } => Some(name.as_str()),
+                        _ => None,
+                    };
+                    if read == Some(name) || !members.contains(name) {
+                        return None;
+                    }
+                    let value = match &inst.kind {
+                        InstKind::Copy { src, .. } => *src,
+                        _ => dst,
+                    };
+                    Some((inst, name, value))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let class_body =
+            (s.f.is_class_body).then(|| format!("{}.{}", input.module_name, s.f.qualname));
+        // A constructor heki does not see binds the attributes the body annotates to what its
+        // callers pass, so heki cannot list what they hold. A `ClassVar` is no attribute of an
+        // instance.
+        if let Some(class) = &class_body
+            && built_elsewhere(project, class)
+        {
+            let resolve = |name: &str| decls.resolve_dotted(name, true);
+            for ann in &s.f.local_annotations {
+                if !ann.target.contains('.')
+                    && !super::qualifiers(&ann.annotation, &resolve).0.class_var
+                {
+                    let key = (class.clone(), ann.target.clone());
+                    for part in [SlotPart::Items, SlotPart::Values] {
+                        add(class, &ann.target, part, SlotValue::Open);
+                    }
+                    other_keys.insert(key);
+                }
+            }
+        }
+        if loads.is_empty() && assigned.is_empty() && defaults.is_empty() {
             continue;
         }
         let types = cx.infer_types(s.f);
@@ -6739,6 +6803,13 @@ pub(crate) fn slot_stores(
             let adds = bound_adds(value, line(inst.span.start), &holders, attr);
             add_to(&holders, attr, &adds);
         }
+        if let Some(class) = class_body {
+            let holders = [class];
+            for (inst, name, value) in defaults {
+                let adds = bound_adds(value, line(inst.span.start), &holders, name);
+                add_to(&holders, name, &adds);
+            }
+        }
         for (load, obj, attr) in loads {
             let holders = holders_of(obj);
             if holders.is_empty() {
@@ -6749,6 +6820,34 @@ pub(crate) fn slot_stores(
         }
     }
     crate::slots::bounded(out, &other_keys)
+}
+
+/// Whether a constructor heki does not see may build the instances of the project class `class`
+/// and bind its attributes: along the MRO, before the first class of the project that defines
+/// `__init__`, a class with a generated constructor (a dataclass, a class a transform of the
+/// project builds: [`super::ClassDecl::init_fields`]), a decorator or a metaclass of its own ([`super::ClassDecl::custom_metaclass`]),
+/// or a class outside the project (a library model base).
+fn built_elsewhere(project: &ProjectDecls, class: &str) -> bool {
+    for c in project.mro_of(class) {
+        if super::PLAIN_BASES.contains(&c.as_str()) {
+            continue;
+        }
+        project.read(|k| super::note(&mut k.class_facts, &c));
+        let Some(d) = project.class_decl(&c) else {
+            return true;
+        };
+        if d.members.contains("__init__") {
+            return false;
+        }
+        // A class a transform may build has one only when the project applies one.
+        let generated = (d.init_fields.as_deref()).is_some_and(|f| {
+            f.by != super::fields::Generated::Transform || project.built.contains_key(&c)
+        });
+        if generated || d.custom_metaclass || !d.decorators.is_empty() {
+            return true;
+        }
+    }
+    false
 }
 
 /// The operand types of the changes into one slot, where an item read out of that same slot adds

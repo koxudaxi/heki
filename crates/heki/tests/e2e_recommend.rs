@@ -3918,6 +3918,121 @@ fn an_offer_edits_the_annotation_on_the_instance_parameter_and_quotes_a_class_bo
 }
 
 #[test]
+fn an_offer_counts_a_class_default_and_none_comes_where_a_constructor_heki_does_not_see_binds() {
+    // A class default is what an instance reads until it binds its own. A dataclass's generated
+    // constructor and a library model's bind the fields to what the callers pass.
+    let p = Project::new("recommend_any_slot_class_body");
+    p.write(
+        "app.py",
+        r#"from abc import ABCMeta
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import BaseModel
+
+
+class A:
+    def go(self) -> None:
+        pass
+
+
+class B:
+    def go(self) -> None:
+        pass
+
+
+class Plain:
+    filled: list[Any] = [B()]
+    empty: list[Any] = []
+
+
+class Owned:
+    items: list[Any]
+
+    def __init__(self) -> None:
+        self.items = []
+
+
+class Abstract(metaclass=ABCMeta):
+    items: list[Any] = []
+
+
+@dataclass
+class Data:
+    items: list[Any] = field(default_factory=list)
+
+
+class Model(BaseModel):
+    items: list[Any] = []
+
+
+class Sub(Model):
+    more: list[Any] = []
+
+
+def fill(p: Plain, o: Owned, a: Abstract, d: Data, m: Model, s: Sub) -> None:
+    p.filled.append(A())
+    p.empty.append(A())
+    o.items.append(A())
+    a.items.append(A())
+    d.items.append(A())
+    m.items.append(A())
+    s.more.append(A())
+
+
+def each_filled(p: Plain) -> None:
+    for x in p.filled:
+        x.go()
+
+
+def each_empty(p: Plain) -> None:
+    for x in p.empty:
+        x.go()
+
+
+def each_owned(o: Owned) -> None:
+    for x in o.items:
+        x.go()
+
+
+def each_abstract(a: Abstract) -> None:
+    for x in a.items:
+        x.go()
+
+
+def each_data(d: Data) -> None:
+    for x in d.items:
+        x.go()
+
+
+def each_model(m: Model) -> None:
+    for x in m.items:
+        x.go()
+
+
+def each_sub(s: Sub) -> None:
+    for x in s.more:
+        x.go()
+"#,
+    );
+    let (_, report, err) = recommend_json(&p, &[]);
+    let slots = slots(&report);
+    let got: BTreeMap<&str, Value> = (slots.iter())
+        .map(|(f, s)| (f.as_str(), s["offer"].clone()))
+        .collect();
+    let want = BTreeMap::from([
+        ("app.each_filled", json!("list[A | B]")),
+        ("app.each_empty", json!("list[A]")),
+        ("app.each_owned", json!("list[A]")),
+        ("app.each_abstract", json!("list[A]")),
+        ("app.each_data", Value::Null),
+        ("app.each_model", Value::Null),
+        ("app.each_sub", Value::Null),
+    ]);
+    assert_eq!(got, want, "{err}");
+}
+
+#[test]
 fn an_offer_and_a_typed_dict_candidate_count_the_items_of_a_container_bound_to_the_attribute() {
     // `__init__` binds each attribute to a display or a copy, and `fill` adds `A` in place.
     let p = Project::new("recommend_any_slot_bound");
