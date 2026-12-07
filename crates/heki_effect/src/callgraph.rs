@@ -798,9 +798,10 @@ fn recompute(
 fn join_raises(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut EffectSummary) {
     let mut may = s.raises.take().map_or_else(Default::default, |b| *b);
     join_sites(index, sites, &mut may);
-    if may.order.is_some() {
+    // The order is local: the final summary keeps only the sides it joins.
+    if let Some(order) = may.order.take() {
         let calls = call_effects(index, sites, &may);
-        may.join_around(&calls);
+        may.join_around(&order, &calls);
     }
     if may != crate::raises::MayRaise::default() {
         s.raises = Some(Box::new(may));

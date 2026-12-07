@@ -683,7 +683,7 @@ pub fn owned_chain(chain: &[Arc<CallHop>]) -> Vec<CallHop> {
 }
 
 /// A parameter mask that names no parameter: left out of a serialized fact.
-fn no_params(mask: &u64) -> bool {
+pub(crate) fn no_params(mask: &u64) -> bool {
     *mask == 0
 }
 

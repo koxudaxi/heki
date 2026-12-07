@@ -97,7 +97,7 @@ pub struct Around {
 /// resolve, past [`MAX_SELF_ATTRS`], past a walk's budget).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Targets {
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::no_params")]
     pub params: u64,
     /// Sorted, at most [`MAX_SELF_ATTRS`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -108,10 +108,6 @@ pub struct Targets {
     pub output: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
-}
-
-fn is_zero(v: &u64) -> bool {
-    *v == 0
 }
 
 impl Targets {
@@ -156,7 +152,7 @@ impl Join for Targets {
 pub struct Side {
     #[serde(default, skip_serializing_if = "Targets::is_empty")]
     pub own: Targets,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::no_params")]
     pub calls: u64,
 }
 
@@ -176,14 +172,8 @@ impl Join for Side {
 /// would have gone on had it not raised.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Anchor {
-    #[serde(default, skip_serializing_if = "side_is_empty")]
     pub before: Side,
-    #[serde(default, skip_serializing_if = "side_is_empty")]
     pub after: Side,
-}
-
-fn side_is_empty(s: &Side) -> bool {
-    *s == Side::default()
 }
 
 impl Anchor {
@@ -426,15 +416,12 @@ impl MayRaise {
         past(&self.catches_at(span), mro).is_some()
     }
 
-    /// [`Self::around`] from [`Self::order`], which it drops, and the calls `calls`: per call its
+    /// [`Self::around`] from the local `order` and the calls `calls`: per call its
     /// span, the effects of its callees, and per class it may let through its clauses, the
     /// effects around its callees' raises of it, each mapped into this function. A call that may
     /// raise a class adds what may run before it to `before` and what may run past it to
     /// `after`, with what its callees do around their raises.
-    pub fn join_around(&mut self, calls: &[CallEffects]) {
-        let Some(order) = self.order.take() else {
-            return;
-        };
+    pub fn join_around(&mut self, order: &EffectOrder, calls: &[CallEffects]) {
         let whole: Vec<Targets> = (order.calls.iter())
             .map(|(span, _)| {
                 let mut t = Targets::default();
