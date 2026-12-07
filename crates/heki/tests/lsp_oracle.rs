@@ -3939,6 +3939,47 @@ fn steps_validated_caps() -> Vec<Step> {
     ]
 }
 
+/// A type alias of another module whose `Annotated[...]` metadata holds a validator
+/// (`ModuleDecls::metadata_type_names`, read through `ProjectDecls::metadata_type_name`) may cap
+/// a field a class of a third module annotates with it: editing the alias's metadata between a
+/// string and `Field(max_length=3)` changes the tier of the loop over the field in its unchanged
+/// reader.
+fn steps_annotated_alias_caps() -> Vec<Step> {
+    const ALIAS: &str = "from typing import Annotated\n\nfrom pydantic import Field\n\nTags = Annotated[list[str], \"doc\"]\n";
+    const CAPPED: &str = "from typing import Annotated\n\nfrom pydantic import Field\n\nTags = Annotated[list[str], Field(max_length=3)]\n";
+    const MODEL: &str = "from pydantic import BaseModel\n\nfrom pkg.tags_alias import Tags\n\n\nclass Request(BaseModel):\n    tags: Tags\n";
+    const USE: &str = "import sqlite3\n\nfrom pkg.tags_model import Request\n\n\ndef run(req: Request, conn: sqlite3.Connection):\n    for t in req.tags:\n        conn.execute(\"SELECT ?\", (t,))\n";
+    const EXACT: &[(&str, &str)] = &[("pkg/tags_use.py", "EFF103")];
+    const HEURISTIC: &[(&str, &str)] = &[("pkg/tags_use.py", "EFF103 [heuristic]")];
+    vec![
+        Step::new(
+            "a loop over a field whose alias holds a string as metadata",
+            vec![
+                Action::Create("pkg/tags_alias.py", ALIAS.to_owned()),
+                Action::Create("pkg/tags_model.py", MODEL.to_owned()),
+                Action::Create("pkg/tags_use.py", USE.to_owned()),
+            ],
+        )
+        .present(EXACT)
+        .absent(HEURISTIC),
+        Step::new(
+            "the alias's metadata caps the list at three items",
+            vec![save("pkg/tags_alias.py", CAPPED)],
+        )
+        .present(HEURISTIC)
+        .absent(EXACT),
+        Step::new(
+            "the alias holds a string again",
+            vec![save("pkg/tags_alias.py", ALIAS)],
+        )
+        .present(EXACT)
+        .absent(HEURISTIC),
+        Step::new("the cap is back", vec![save("pkg/tags_alias.py", CAPPED)])
+            .present(HEURISTIC)
+            .absent(EXACT),
+    ]
+}
+
 /// A loop over what a function of another module returns of its argument's items steps through
 /// the argument's (`ReturnFact::passed`): the report is exact while the function returns them.
 fn steps_passed_items() -> Vec<Step> {
@@ -14083,6 +14124,7 @@ sessions!(editing, Session::start, {
     returned_rows: steps_returned_rows,
     passed_items: steps_passed_items,
     validated_caps: steps_validated_caps,
+    annotated_alias_caps: steps_annotated_alias_caps,
     returned_types: steps_returned_types,
     declared_types: steps_declared_types,
     held_functions_stores: steps_held_functions_stores,
