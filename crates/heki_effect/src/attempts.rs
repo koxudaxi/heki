@@ -27,6 +27,10 @@ use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BlockId, InstKind, IrFunction, LoopBound, Terminator, VarId};
 use rustc_hash::FxHashMap;
 
+/// The most first calls a second call is tried against: past them a second call over the same
+/// input as a later one is not found.
+pub const MAX_TRIED: usize = 8;
+
 /// How the second call comes to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttemptKind {
@@ -123,6 +127,8 @@ enum Use {
 pub struct Values<'f> {
     f: &'f IrFunction,
     defs: FxHashMap<VarId, &'f InstKind>,
+    /// The block defining each value (parameters aside).
+    blocks: FxHashMap<VarId, BlockId>,
     joins: FxHashMap<VarId, Vec<VarId>>,
     uses: FxHashMap<VarId, Vec<Use>>,
     /// The elements a comprehension appends to the accumulator it builds.
@@ -134,6 +140,7 @@ impl<'f> Values<'f> {
         let mut flow = Self {
             f,
             defs: FxHashMap::default(),
+            blocks: FxHashMap::default(),
             joins: FxHashMap::default(),
             uses: FxHashMap::default(),
             filled: FxHashMap::default(),
@@ -144,11 +151,13 @@ impl<'f> Values<'f> {
                     flow.uses.entry(v).or_default().push(Use::Join);
                 }
                 (flow.joins.entry(phi.dst).or_default()).extend(phi.incoming.iter().map(|i| i.1));
+                flow.blocks.insert(phi.dst, b.id);
             }
             for inst in &b.insts {
                 let dst = inst.kind.dst();
                 if let Some(d) = dst {
                     flow.defs.insert(d, &inst.kind);
+                    flow.blocks.insert(d, b.id);
                 }
                 let fills = match &inst.kind {
                     InstKind::MethodCall {
@@ -382,7 +391,7 @@ fn reaches(budget: &Budget, f: &IrFunction, from: BlockId, to: BlockId) -> Answe
 /// The second attempts in the function of `shape`. `callee` gives what a call at a span runs,
 /// `None` for a call the rule does not follow; two calls run the same functions when it gives
 /// equal answers.
-pub fn attempts<'f, K: PartialEq>(
+pub fn attempts<'f, K: Eq + std::hash::Hash>(
     shape: &FnShape<'f>,
     budget: &Budget,
     callee: impl Fn(Span) -> Option<K>,
@@ -399,7 +408,7 @@ fn known<T>(answer: Answer<T>) -> Option<T> {
 }
 
 /// [`attempts`], `None` past the budget.
-fn find<'f, K: PartialEq>(
+fn find<'f, K: Eq + std::hash::Hash>(
     shape: &FnShape<'f>,
     budget: &Budget,
     callee: impl Fn(Span) -> Option<K>,
@@ -433,94 +442,120 @@ fn find<'f, K: PartialEq>(
         .map(|&d| (d, clause_chain(shape, d).0))
         .filter(|(_, chain)| !chain.is_empty())
         .collect();
-    for (first, args, key) in &calls {
-        let Some(chain) = dispatch_of(shape, &chains, first.block).and_then(|d| chains.get(&d))
-        else {
+    // The calls of each `try` body by what they run, in order.
+    let mut firsts: FxHashMap<BlockId, FxHashMap<&K, Vec<usize>>> = FxHashMap::default();
+    for (i, (first, _, key)) in calls.iter().enumerate() {
+        if let Some(d) = dispatch_of(shape, &chains, first.block) {
+            (firsts.entry(d).or_default().entry(key).or_default()).push(i);
+        }
+    }
+    for d in &dispatches {
+        let (Some(chain), Some(firsts)) = (chains.get(d), firsts.get(d)) else {
             continue;
         };
-        let retry_loop =
-            (f.innermost_loop(first.block)).filter(|l| matches!(l.bound, LoopBound::RetryPattern));
         for (k, clause) in chain.iter().enumerate() {
-            for (second, again, other) in &calls {
-                if !within(second.span, clause.span) || other != key {
-                    continue;
+            for (second, again, key) in calls.iter().filter(|c| within(c.0.span, clause.span)) {
+                for &i in firsts.get(key).into_iter().flatten().take(MAX_TRIED) {
+                    if !budget.take(1) {
+                        return None;
+                    }
+                    let (first, args, _) = &calls[i];
+                    if let Some(input) = known(flow.input(budget, args, again))? {
+                        out.push(Attempt {
+                            kind: AttemptKind::Handler,
+                            first: *first,
+                            second: *second,
+                            clauses: chain[..=k].to_vec(),
+                            input,
+                        });
+                        break;
+                    }
                 }
+            }
+            for &i in firsts.values().flatten() {
+                let (first, args, _) = &calls[i];
+                let outside = |l: &&heki_ir::NaturalLoop| {
+                    let mut inputs = args.args.iter().chain(args.kwargs.iter().map(|(_, v)| v));
+                    l.body.contains(&clause.body)
+                        && inputs.all(|&v| {
+                            matches!(flow.defs.get(&flow.root(v)), Some(InstKind::Const { .. }))
+                                || !flow.defined_in(v, &l.body)
+                        })
+                };
+                let retry_loop = (f.innermost_loop(first.block))
+                    .filter(|l| matches!(l.bound, LoopBound::RetryPattern));
+                if retry_loop.filter(outside).is_some() {
+                    out.push(Attempt {
+                        kind: AttemptKind::Loop,
+                        first: *first,
+                        second: *first,
+                        clauses: chain[..=k].to_vec(),
+                        input: Input::Same,
+                    });
+                }
+            }
+        }
+    }
+    // The calls binding their result to each name, by what they run, in order.
+    let mut bound: FxHashMap<(&str, &K), Vec<usize>> = FxHashMap::default();
+    for (i, (_, args, key)) in calls.iter().enumerate() {
+        if let Some(name) = flow.bound_name(args.dst) {
+            bound.entry((name, key)).or_default().push(i);
+        }
+    }
+    let mut groups: Vec<&Vec<usize>> = bound.values().filter(|g| g.len() > 1).collect();
+    groups.sort_unstable();
+    for group in groups {
+        for (n, &i) in group.iter().enumerate() {
+            let (first, args, _) = &calls[i];
+            let mut tests = None;
+            for &j in group[n + 1..].iter().take(MAX_TRIED) {
+                let (second, again, _) = &calls[j];
                 if !budget.take(1) {
                     return None;
                 }
-                let Some(input) = known(flow.input(budget, args, again))? else {
-                    continue;
+                let tests = match &tests {
+                    Some(t) => t,
+                    None => tests.insert(known(flow.only_tested(budget, args.dst))?),
                 };
-                out.push(Attempt {
-                    kind: AttemptKind::Handler,
-                    first: *first,
-                    second: *second,
-                    clauses: chain[..=k].to_vec(),
-                    input,
-                });
-            }
-            if retry_loop.is_some_and(|l| l.body.contains(&clause.body)) {
-                out.push(Attempt {
-                    kind: AttemptKind::Loop,
-                    first: *first,
-                    second: *first,
-                    clauses: chain[..=k].to_vec(),
-                    input: Input::Same,
-                });
-            }
-        }
-    }
-    for (i, (first, args, key)) in calls.iter().enumerate() {
-        let Some(name) = flow.bound_name(args.dst) else {
-            continue;
-        };
-        let mut tests = None;
-        for (second, again, other) in &calls[i + 1..] {
-            if other != key || flow.bound_name(again.dst) != Some(name) {
-                continue;
-            }
-            if !budget.take(1) {
-                return None;
-            }
-            let tests = match &tests {
-                Some(t) => t,
-                None => tests.insert(known(flow.only_tested(budget, args.dst))?),
-            };
-            let Some(tests) = tests else {
-                break;
-            };
-            let mut decided = false;
-            for &t in tests {
-                if known(reaches(budget, f, t, second.block))? {
-                    decided = true;
+                let Some(tests) = tests else {
+                    break;
+                };
+                let mut decided = false;
+                for &t in tests {
+                    if known(reaches(budget, f, t, second.block))? {
+                        decided = true;
+                        break;
+                    }
+                }
+                if !decided {
+                    continue;
+                }
+                if let Some(input) = known(flow.input(budget, args, again))? {
+                    out.push(Attempt {
+                        kind: AttemptKind::Redo,
+                        first: *first,
+                        second: *second,
+                        clauses: Vec::new(),
+                        input,
+                    });
                     break;
                 }
             }
-            if !decided {
-                continue;
-            }
-            if let Some(input) = known(flow.input(budget, args, again))? {
-                out.push(Attempt {
-                    kind: AttemptKind::Redo,
-                    first: *first,
-                    second: *second,
-                    clauses: Vec::new(),
-                    input,
-                });
-            }
         }
     }
+    out.sort_by_key(|a| (a.second.span.start, a.first.span.start));
     Some(out)
 }
 
-/// The receiver of the call instruction at `call` (`None` for a call of a function), and the
-/// positional argument at `i`.
+/// The receiver of the call instruction at `call` (`None` for a call of a function) and its
+/// positional arguments.
 pub fn call_operands(f: &IrFunction, call: CallAt) -> Option<(Option<VarId>, &[VarId])> {
     let args = call_args(&f.block(call.block).insts.get(call.at)?.kind)?;
     Some((args.recv, args.args))
 }
 
-impl Values<'_> {
+impl<'f> Values<'f> {
     /// Whether the values `a` and `b` hold the same object ([`Self::same`]), and for a call run
     /// again by a loop whose blocks are `inside`, `a` is defined outside it (one iteration's
     /// object is not the next's).
@@ -528,15 +563,17 @@ impl Values<'_> {
         if !self.same(a, b) {
             return false;
         }
-        let root = self.root(a);
-        let defined_in = |blocks: &[BlockId]| {
-            (self.f.blocks.iter()).any(|bb| {
-                blocks.contains(&bb.id)
-                    && (bb.insts.iter().any(|i| i.kind.dst() == Some(root))
-                        || bb.phis.iter().any(|p| p.dst == root))
-            })
-        };
-        !inside.is_some_and(defined_in)
+        !inside.is_some_and(|blocks| self.defined_in(a, blocks))
+    }
+
+    /// The instruction defining the value `v` (none for a parameter or a phi).
+    pub fn def(&self, v: VarId) -> Option<&'f InstKind> {
+        self.defs.get(&v).copied()
+    }
+
+    /// Whether the value `v` is a copy of one defined in one of `blocks`.
+    fn defined_in(&self, v: VarId, blocks: &[BlockId]) -> bool {
+        (self.blocks.get(&self.root(v))).is_some_and(|b| blocks.contains(b))
     }
 }
 
@@ -712,6 +749,14 @@ def in_with(names, lock):
     return []
 
 
+def flagged(names):
+    for strict in (True, False):
+        try:
+            return parse(names, strict=strict)
+        except Refused:
+            continue
+
+
 def once(names):
     for name in names:
         try:
@@ -725,6 +770,7 @@ def once(names):
             [(AttemptKind::Loop, 12, 12, Input::Same, 1)]
         );
         assert_eq!(found(&src, "once"), []);
+        assert_eq!(found(&src, "flagged"), []);
     }
 
     #[test]
