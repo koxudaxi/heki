@@ -6,10 +6,12 @@ mod common;
 use common::Project;
 use serde_json::{Value, json};
 
-/// `heki inspect --heuristic <args> --output-format json`: exit code, the JSON object, stderr.
-/// The heuristic rules run, as in `Project::check`, so the reports are the same.
+/// `heki inspect --heuristic --no-measured-heuristic <args> --output-format json`: exit code,
+/// the JSON object, stderr. The heuristic rules run, as in `Project::check`, so the reports are
+/// the same; the measured rules stay off, so the facts only they compute stay null unless a test
+/// selects them.
 fn inspect(p: &Project, args: &[&str]) -> (i32, Value, String) {
-    let mut all = vec!["inspect", "--heuristic"];
+    let mut all = vec!["inspect", "--heuristic", "--no-measured-heuristic"];
     all.extend_from_slice(args);
     all.extend(["--output-format", "json"]);
     let (code, out, err) = p.heki(&all);
@@ -2034,7 +2036,13 @@ fn contracts_name_the_contracts_of_the_reports_shown() {
 #[test]
 fn the_text_form_has_one_line_per_fact() {
     let p = users_project("inspect_text");
-    let (code, out, err) = p.heki(&["inspect", "--heuristic", "Loader.load", "--callers"]);
+    let (code, out, err) = p.heki(&[
+        "inspect",
+        "--heuristic",
+        "--no-measured-heuristic",
+        "Loader.load",
+        "--callers",
+    ]);
     assert_eq!(code, 0, "{err}");
     let expected = "\
 Loader.load  (pkg.users)

@@ -505,14 +505,16 @@ fn the_size_dependent_rewrites_are_opt_in_and_the_option_applying_them_selects_t
             })
             .collect()
     };
-    // A run without configuration, a prefix, `ALL`, and `--heuristic` leave them off.
+    // With the measured rules off, a run without configuration, a prefix, `ALL`, and
+    // `--heuristic` leave them off (the measured ones among them run by default otherwise).
     for args in [
         &[][..],
         &["--heuristic"],
         &["--select", "OPT"],
         &["--select", "ALL", "--heuristic"],
     ] {
-        assert_eq!(lines(args), [], "{args:?}");
+        let args = [args, &["--no-measured-heuristic"]].concat();
+        assert_eq!(lines(&args), [], "{args:?}");
     }
     // Their codes select them, with their heuristic reports.
     let named = [("OPT103".to_owned(), 4), ("OPT110".to_owned(), 5)];
@@ -524,12 +526,16 @@ fn the_size_dependent_rewrites_are_opt_in_and_the_option_applying_them_selects_t
             ("OPT110".to_owned(), 14)
         ]
     );
-    // `--include-size-dependent` selects the rules whose rewrites it applies, so not `OPT103`;
-    // `ignore` still removes them.
-    let with_rewrites = [("OPT110".to_owned(), 5), ("OPT110".to_owned(), 14)];
+    // `--include-size-dependent` selects the rules whose rewrites it applies, so not `OPT103`,
+    // which runs as a measured rule; `ignore` still removes them.
+    let with_rewrites = [
+        named[0].clone(),
+        named[1].clone(),
+        ("OPT110".to_owned(), 14),
+    ];
     assert_eq!(lines(&["--include-size-dependent"]), with_rewrites);
     let ignored = ["--include-size-dependent", "--ignore", "OPT110"];
-    assert_eq!(lines(&ignored), []);
+    assert_eq!(lines(&ignored), [named[0].clone()]);
     // It applies the proven rewrite over the loop the code fixes at 50 trips too.
     let (code, _, stderr) = p.heki(&["check", "--diff", "--include-size-dependent"]);
     assert_eq!(code, 1, "{stderr}");
@@ -545,7 +551,7 @@ fn the_size_dependent_rewrites_are_opt_in_and_the_option_applying_them_selects_t
 fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     let families = "for changes to objects other code holds, blocking calls and other side \
                     effects, slow pandas and NumPy building, and slow code in loops.";
-    let checked = format!("Checked 3 function(s) with 12 rule(s) {families}\n");
+    let checked = format!("Checked 3 function(s) with 18 rule(s) {families}\n");
     let hint = "Next: `heki recommend` lists the rules worth turning on here and the parameter \
                 types the code already keeps.\n";
     let p = Project::new("recommend_hint");
@@ -597,7 +603,7 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     assert_eq!(
         stderr(&[]),
         format!(
-            "All checks passed (2 file(s)).\n\nChecked 3 function(s) with 12 rule(s) and the \
+            "All checks passed (2 file(s)).\n\nChecked 3 function(s) with 18 rule(s) and the \
              declared contracts {families}\n"
         )
     );
@@ -607,4 +613,63 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
         "All checks passed (2 file(s)).\n\nChecked 3 function(s) with no rule and the declared \
          contracts.\n"
     );
+}
+
+/// A method that rebinds an attribute the hash reads (`MUT107`, a heuristic rule) and bytes built
+/// up over a parameter's items (`OPT103`): the reports of two measured rules.
+const MEASURED: &str = "class Key:\n    def __init__(self, name):\n        self.name = name\n\n    def __hash__(self):\n        return hash(self.name)\n\n    def __eq__(self, other):\n        return isinstance(other, Key) and self.name == other.name\n\n    def rename(self, name):\n        self.name = name\n\n\ndef join(parts: list[bytes]) -> bytes:\n    out = b\"\"\n    for part in parts:\n        out += part\n    return out\n";
+
+#[test]
+fn the_measured_rules_run_by_default_never_fail_the_run_and_turn_off() {
+    let p = Project::new("measured_rules");
+    p.write("app.py", MEASURED);
+    let shown = vec!["MUT107".to_owned(), "OPT103".to_owned()];
+    // On by default, with no configuration: shown as heuristic, and the run passes.
+    let (code, codes, _) = plain(&p, &[]);
+    assert_eq!((code, &codes), (0, &shown));
+    // For their prefixes and `ALL`, as the exact rules; `select` replaces the default set.
+    assert_eq!(plain(&p, &["--select", "MUT,OPT"]).1, shown);
+    assert_eq!(plain(&p, &["--select", "ALL"]).1, shown);
+    assert_eq!(plain(&p, &["--select", "EFF101"]).1, Vec::<String>::new());
+    assert_eq!(plain(&p, &["--ignore", "MUT107"]).1, shown[1..]);
+    // They fail the run as any warning does.
+    assert_eq!(plain(&p, &["--fail-on", "warning"]).0, 1);
+    // Off on the command line, or in the configuration, they run only when named.
+    let (code, codes, _) = plain(&p, &["--no-measured-heuristic"]);
+    assert_eq!((code, codes), (0, Vec::new()));
+    assert_eq!(
+        plain(&p, &["--no-measured-heuristic", "--heuristic"]).1,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        plain(
+            &p,
+            &["--no-measured-heuristic", "--extend-select", "MUT107"]
+        )
+        .1,
+        shown[..1]
+    );
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nmeasured-heuristic = false\n",
+    );
+    assert_eq!(plain(&p, &["--select", "MUT"]).1, Vec::<String>::new());
+    // The command line wins over the configuration.
+    assert_eq!(plain(&p, &["--measured-heuristic"]).1, shown);
+    // `heki rule` says which rules are measured, and that they run by default.
+    let (code, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
+    assert_eq!(code, 0);
+    let rules: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    let rule = |code: &str| rules.iter().find(|r| r["code"] == code).unwrap().clone();
+    assert_eq!(rule("MUT107")["default_enabled"], true);
+    assert_eq!(rule("IMP101")["default_enabled"], false);
+    let (_, text, _) = p.heki(&["rule", "--all"]);
+    let row = |code: &str| {
+        text.lines()
+            .find(|l| l.starts_with(code))
+            .unwrap()
+            .to_owned()
+    };
+    assert!(row("OPT103").contains(" measured "), "{}", row("OPT103"));
+    assert!(row("OPT120").contains(" opt-in "), "{}", row("OPT120"));
 }

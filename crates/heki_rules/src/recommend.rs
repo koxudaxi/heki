@@ -712,6 +712,7 @@ fn selection_of(lint: &LintConfig, codes: Vec<String>) -> Result<RuleSelection, 
         ignore: Vec::new(),
         heuristic: Some(true),
         preview: None,
+        measured: None,
         size_dependent_rewrites: false,
     };
     RuleSelection::resolve(&lint, &selectors)

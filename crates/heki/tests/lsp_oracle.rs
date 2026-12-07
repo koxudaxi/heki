@@ -12811,13 +12811,21 @@ fn steps_project_assumptions() -> Vec<Step> {
             vec![Action::Delete("pkg/compat.py")],
         )
         .present(&[("pkg/loops.py", "OPT110")]),
-        // The size-dependent rewrites are opt-in: without their codes the report goes.
+        // Without their codes and with the measured rules made opt-in again, the size-dependent
+        // rewrites do not run and the report goes.
         Step::new(
             "the configuration stops naming the size-dependent rules",
-            vec![Action::Configure(CONFIG.replace(
-                ", \"OPT103\", \"OPT110\", \"OPT111\", \"OPT120\", \"OPT121\", \"OPT130\"",
-                "",
-            ))],
+            vec![Action::Configure(
+                CONFIG
+                    .replace(
+                        ", \"OPT103\", \"OPT110\", \"OPT111\", \"OPT120\", \"OPT121\", \"OPT130\"",
+                        "",
+                    )
+                    .replace(
+                        "[tool.heki.lint]\n",
+                        "[tool.heki.lint]\nmeasured-heuristic = false\n",
+                    ),
+            )],
         )
         .absent(&[("pkg/loops.py", "OPT110")]),
         Step::new(

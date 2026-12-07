@@ -295,7 +295,7 @@ tests:
 $ heki check
 All checks passed (4 file(s)).
 
-Checked 11 function(s) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops.
+Checked 11 function(s) with 18 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops.
 Next: `heki recommend` lists the rules worth turning on here and the parameter types the code already keeps.
 $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s)
@@ -874,11 +874,13 @@ checks part of its tree, such as `heki check src`, upgrades with the same paths
 (`heki baseline upgrade src`). Paths that leave out the file of an entry, or a module of a group
 entry, are an error, because the upgrade would stamp the new release on entries it never saw.
 So is a rule selection that leaves out the rule of an entry: `--select`, `--ignore` or
-`--no-heuristic` that runs fewer rules than the configuration does is an error that names the
+`--no-heuristic` or `--no-measured-heuristic` that runs fewer rules than the configuration does is an error that names the
 entries, because the upgrade would remove them as matching no report. A `--select` that keeps
 every rule the entries name, or `--extend-select`, upgrades. An entry of a rule the
-configuration itself turns off (`select`, `per-file-ignores`, `lint.heuristic`), and one of a
-rule heki no longer has, are removed as before.
+configuration itself turns off (`select`, `per-file-ignores`, `lint.heuristic`,
+`lint.measured-heuristic`), and one of a rule heki no longer has, are removed as before. A
+baseline recorded before the [measured rules](https://heki.koxudaxi.dev/precision/#measured-heuristic-rules) ran by
+default holds none of their reports, so they show as new until the baseline is upgraded.
 For the same reason, an entry that holds reports of a file that does not parse or decode is an error: an entry
 of that file other than the one of its `invalid-syntax` report, or a group with its module.
 Repair the file, then run the upgrade. It does three things:
@@ -1640,7 +1642,10 @@ is not loaded, as for any other configuration error.
   `data.certainty` is `"exact"` or `"heuristic"`. The rule code links to the rule's page
   (`codeDescription`).
 - `heki server --heuristic` (or `--no-heuristic`) overrides `lint.heuristic` of the
-  configuration, as on the command line.
+  configuration, and `--measured-heuristic` (or `--no-measured-heuristic`) overrides
+  `lint.measured-heuristic`, as on the command line. The reports of the
+  [measured rules](https://heki.koxudaxi.dev/precision/#measured-heuristic-rules) are shown by default, with
+  `data.certainty` `"heuristic"`.
 - Quick fixes for the safe `OPT101` / `OPT102` rewrites, and a quick fix that is not preferred
   for the unsafe `MUT118` fix (`heki check --fix --unsafe-fixes`).
 - `refactor.rewrite.heki` code actions for the proven-safe size-dependent rewrites. A fix whose
@@ -6512,7 +6517,8 @@ $ heki recommend app --output-format json
 ```
 
 It takes the options of `heki check` that decide what is analyzed: `--select`,
-`--extend-select`, `--ignore`, `--heuristic` / `--no-heuristic`, `--config`,
+`--extend-select`, `--ignore`, `--heuristic` / `--no-heuristic`,
+`--measured-heuristic` / `--no-measured-heuristic`, `--config`,
 `--target-version`, and `--baseline`. The advice is relative to that configuration. `--all`
 shows every block of contracts, where the report shows the first 3 of each kind, lists up
 to 50 of the sites that keep blocks at `unresolved = "ignore"`, where it lists 5, lists every
@@ -6925,7 +6931,7 @@ heki recommend (experimental) on .: 4 file(s), 13 function(s)
 2. Mark 2 group(s) of parameters the code never changes as read-only (`Sequence`, `Mapping`), so that a type checker keeps them so: heki recommend app --focus types --diff | git apply (Read-only parameters)
 3. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
 
-Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
+Reports now  2 shown (1 exact, 1 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
 
 Read-only parameters
   2 read-only parameter group(s), exact; 2 heuristic (heki recommend app --all lists them)
@@ -6940,9 +6946,8 @@ Read-only parameters
 Rules to turn on
   rule    reports  exact  consequence  right about the code (published)  real harm  block
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
-  OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
-  see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 37 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 29 heuristic one(s)
+  see the 1 report(s): heki check app --extend-select MUT106
+  No reports here: 32 rule(s); exact: EFF105, OPT120; experimental and exact: MUT101, MUT111; heki recommend --all names the 28 heuristic one(s)
 
 Code heki cannot see into (no report either way)
   calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
@@ -6967,6 +6972,7 @@ Why some reports are heuristic
 Notes
   - 1 Python file(s) below the project root were not analyzed (tests/test_users.py): heki takes the analyzed files as the whole project, so what it says about callers, readers, and writers holds for those files only.
   - heki check fails on 1 report(s) shown now (exit code 1): a Ratchet baseline records them, so that it fails only on new ones (`heki check --baseline heki-baseline.toml --update-baseline`, then `baseline = "heki-baseline.toml"` in the configuration).
+  - heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. `fail-on = "warning"` in the lint settings makes them fail it.
   - "if it waits" and "if it sends a query" come from a trial run that gives each library name tried a catalog entry with `effects = ["blocking_net", "db_query"]`: what `heki check` would print if the call waited on the network or sent a database query. heki cannot see what these calls do, so no entry for them is in the block; add one in `[[tool.heki.ecosystem]]` if you know.
   - 1 module(s) reach no blocking call but no `async def` runs their code, so no effect-boundaries contract forbidding blocking calls is proposed for them
 
@@ -7430,6 +7436,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
 | `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
 | `heuristic` | `false` | Whether the heuristic rules that are not opt-in run by default and for a prefix or `ALL`, as the exact rules do. `--heuristic` and `--no-heuristic` override it. |
+| `measured-heuristic` | `true` | Whether the [measured rules](https://heki.koxudaxi.dev/precision/#measured-heuristic-rules), whose heuristic reports were measured at least 95% right about the code in a sample of at least 25, run by default and for a prefix or `ALL`, as the exact rules do, and show their heuristic reports. Their reports never fail `heki check` at the default `fail-on`. `false` makes them opt-in again. `--measured-heuristic` and `--no-measured-heuristic` override it. |
 | `preview` | `false` | Whether the preview rules run, as the rules on by default do. Without it a preview rule does not run even when its code or name is selected. `--preview` and `--no-preview` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report counts as a warning, whatever its severity: it can be wrong about the code, so at `"error"` only exact errors fail the run. Warnings and heuristic reports are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier and severity, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) on a contract, it leaves `fail-on`, the severities, and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
@@ -7449,6 +7456,11 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `ALL` enable the exact rules that are not opt-in, and the contract rules; with
   `heuristic = true` they also enable the heuristic rules that are not opt-in. Its code or name
   enables a heuristic rule either way.
+- The measured rules (`MUT107`, `OPT103`, `OPT110`, `OPT111`, `OPT121`, `OPT130` as of
+  the round-5 measurement) are enabled as the exact rules that are not opt-in are, and show their
+  heuristic reports, while `measured-heuristic` is `true` (the default): [Measured heuristic
+  rules](https://heki.koxudaxi.dev/precision/#measured-heuristic-rules) says how a measurement selects a rule. An
+  experimental rule is never a measured one.
 - A rule is `stable`, `preview`, or `experimental` (its `stage` in
   `heki rule --output-format json`). An experimental rule's behavior may still change
   ([Experimental Features](https://heki.koxudaxi.dev/experimental/)). A preview rule's behavior is stable, and it is a
@@ -7464,16 +7476,19 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF119`, `EFF121`, `IMP101`, `IMP102`, `IMP104`,
   `IMP105`, `IMP106`, `IMP301`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`, `MUT111`,
   `MUT112`, `MUT113`, `MUT115`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`,
-  `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
+  `OPT130`), except the measured ones while `measured-heuristic` is `true`: they need their exact
+  code or name. In `ignore`, a prefix covers every rule it matches.
 - `heki check --include-size-dependent` also runs the opt-in rules whose size-dependent rewrites
   it applies (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`), as if `--extend-select` named
   them; `ignore` still removes them.
 - The command line wins: `--select` replaces `select`, `--extend-select` and `--ignore` add to the
-  configured lists, and `--heuristic` / `--no-heuristic` replace `heuristic`.
+  configured lists, `--heuristic` / `--no-heuristic` replace `heuristic`, and
+  `--measured-heuristic` / `--no-measured-heuristic` replace `measured-heuristic`.
 
 ```toml
 [tool.heki.lint]
-heuristic = true   # also the heuristic rules that are not opt-in
+heuristic = true              # also the heuristic rules that are not opt-in
+measured-heuristic = false    # the measured rules only when selected by code or name
 ```
 
 ## Contracts
@@ -7863,6 +7878,7 @@ heki has 64 rules in four families. A rule is exact when it reports only what it
 - The exact rules run by default, and for a prefix such as `EFF` or `ALL`. A report of an exact rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown where a heuristic rule would run.
 - A heuristic rule runs when `select` / `extend-select` names its code or name. With `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by default and for a prefix or `ALL`.
 - The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name.
+- The measured rules marked 📏, whose heuristic reports were measured at least 95% right about the code, run by default and for a prefix or `ALL`, and their reports never fail a run by default; `lint.measured-heuristic = false` makes them opt-in ([Measured heuristic rules](https://heki.koxudaxi.dev/precision/#measured-heuristic-rules)).
 - The contract rules marked 📜 run when their contract is declared, whatever their certainty.
 
 ## Legend
@@ -7871,6 +7887,7 @@ heki has 64 rules in four families. A rule is exact when it reports only what it
 - 🔧 A proven-safe rewrite applied only with `--fix --include-size-dependent` (it can be slower for tiny inputs).
 - ≈ Heuristic rule: a report can be wrong about the code. Every output labels its reports `heuristic`.
 - 🔌 Opt-in rule.
+- 📏 Measured rule: on by default for its measured precision.
 - 📜 Contract rule: it reports only what a declared contract asks for.
 - 🧪 Experimental rule. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](https://heki.koxudaxi.dev/experimental/).
 
@@ -7883,8 +7900,8 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT101 | [cached-property-stale-mutation](https://heki.koxudaxi.dev/rules/cached-property-stale-mutation/) | Mutating an attribute read by `@cached_property` without invalidating the cache. | 🔌 🧪 |
 | MUT103 | [summary-effect-regression](https://heki.koxudaxi.dev/rules/summary-effect-regression/) | Interprocedural mutation/escape/effect regression against saved summary snapshot. | ≈ 🔌 |
 | MUT106 | [iterator-double-consumption](https://heki.koxudaxi.dev/rules/iterator-double-consumption/) | Opt-in: consuming a single-pass iterator or generator a second time (the second pass sees no items). | ≈ 🔌 |
-| MUT107 | [hash-attr-mutation](https://heki.koxudaxi.dev/rules/hash-attr-mutation/) | Opt-in: a method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads. | ≈ 🔌 |
-| MUT108 | [readonly-type-mutation](https://heki.koxudaxi.dev/rules/readonly-type-mutation/) | Opt-in: changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper. | ≈ 🔌 |
+| MUT107 | [hash-attr-mutation](https://heki.koxudaxi.dev/rules/hash-attr-mutation/) | A method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads. | ≈ 📏 |
+| MUT108 | [readonly-type-mutation](https://heki.koxudaxi.dev/rules/readonly-type-mutation/) | Changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper. | ≈ 🔌 |
 | MUT110 | [readonly-param-mutation](https://heki.koxudaxi.dev/rules/readonly-param-mutation/) | Handing a `Sequence` / `Mapping` / `AbstractSet` / `ReadOnly` parameter, as itself, to a function whose body (or a helper's) changes it in place at a named line. |  |
 | MUT111 | [cached-property-stale-read](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | Opt-in: reading a `@cached_property` that a method of its class family can leave stale (a write `MUT101` reports). | 🔌 🧪 |
 | MUT112 | [conditional-ownership-mutation](https://heki.koxudaxi.dev/rules/conditional-ownership-mutation/) | Opt-in: changing in place a value that is a new object on one path and borrowed state (a parameter, an attribute, a global, or what a function returns of such state) on another. | ≈ 🔌 🧪 |
@@ -7948,14 +7965,14 @@ Quadratic patterns heki can rewrite, each proven safe by the alias analysis befo
 | ---- | ---- | ------- | ------: |
 | OPT101 | [list-quadratic-concat](https://heki.koxudaxi.dev/rules/list-quadratic-concat/) | Unconditionally profitable `list` quadratic concatenation (`x = x + [e]` -> `x.append(e)`). | 🛠️ |
 | OPT102 | [set-dict-quadratic-merge](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/) | Unconditionally profitable `set`/`dict` quadratic merge (`{**d, ...}` with `d` first). | 🛠️ |
-| OPT103 | [immutable-quadratic-concat](https://heki.koxudaxi.dev/rules/immutable-quadratic-concat/) | Opt-in: size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`). | 🔌 |
-| OPT110 | [loop-linear-membership](https://heki.koxudaxi.dev/rules/loop-linear-membership/) | Opt-in: size-dependent `e in lst` inside a loop -> hoist `set` outside loop. | 🔧 🔌 |
-| OPT111 | [loop-linear-dedup](https://heki.koxudaxi.dev/rules/loop-linear-dedup/) | Opt-in: size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`. | 🔧 🔌 |
+| OPT103 | [immutable-quadratic-concat](https://heki.koxudaxi.dev/rules/immutable-quadratic-concat/) | Size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`). | 📏 |
+| OPT110 | [loop-linear-membership](https://heki.koxudaxi.dev/rules/loop-linear-membership/) | Size-dependent `e in lst` inside a loop -> hoist `set` outside loop. | 🔧 📏 |
+| OPT111 | [loop-linear-dedup](https://heki.koxudaxi.dev/rules/loop-linear-dedup/) | Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`. | 🔧 📏 |
 | OPT112 | [loop-linear-list-lookup](https://heki.koxudaxi.dev/rules/loop-linear-list-lookup/) | Size-dependent `list.index` / `list.remove` / `list.count` inside a loop (repeated linear scans). | ≈ |
 | OPT113 | [nested-loop-equijoin](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/) | Size-dependent nested-loop equi-join (`for a in A: for b in B: if a.k == b.k`) -> `dict` index. |  |
 | OPT120 | [list-front-pop](https://heki.koxudaxi.dev/rules/list-front-pop/) | Opt-in: size-dependent `q.pop(0)` / `del q[0]` / `q = q[1:]` -> `collections.deque`. | 🔧 🔌 |
-| OPT121 | [list-front-insert](https://heki.koxudaxi.dev/rules/list-front-insert/) | Opt-in: size-dependent `q.insert(0, v)` -> `collections.deque`. | 🔧 🔌 |
-| OPT130 | [loop-invariant-container-rebuild](https://heki.koxudaxi.dev/rules/loop-invariant-container-rebuild/) | Opt-in: size-dependent loop-invariant container reconstruction (`e in set(keys)`). | 🔧 🔌 |
+| OPT121 | [list-front-insert](https://heki.koxudaxi.dev/rules/list-front-insert/) | Size-dependent `q.insert(0, v)` -> `collections.deque`. | 🔧 📏 |
+| OPT130 | [loop-invariant-container-rebuild](https://heki.koxudaxi.dev/rules/loop-invariant-container-rebuild/) | Size-dependent loop-invariant container reconstruction (`e in set(keys)`). | 🔧 📏 |
 
 ## Imports (IMP)
 
@@ -8102,6 +8119,12 @@ Options:
 
       --no-preview
           Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+
+      --measured-heuristic
+          Run the rules whose heuristic reports are measured at least 95% right about the code by default, as the exact rules run (`lint.measured-heuristic = true`, the default)
+
+      --no-measured-heuristic
+          Run a measured rule only when its code or name is selected (`lint.measured-heuristic = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -8254,6 +8277,12 @@ Options:
 
       --no-preview
           Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+
+      --measured-heuristic
+          Run the rules whose heuristic reports are measured at least 95% right about the code by default, as the exact rules run (`lint.measured-heuristic = true`, the default)
+
+      --no-measured-heuristic
+          Run a measured rule only when its code or name is selected (`lint.measured-heuristic = false`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -8500,6 +8529,12 @@ Options:
       --no-preview
           Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
+      --measured-heuristic
+          Run the rules whose heuristic reports are measured at least 95% right about the code by default, as the exact rules run (`lint.measured-heuristic = true`, the default)
+
+      --no-measured-heuristic
+          Run a measured rule only when its code or name is selected (`lint.measured-heuristic = false`)
+
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
 
@@ -8619,6 +8654,12 @@ Options:
 
       --no-preview
           Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+
+      --measured-heuristic
+          Run the rules whose heuristic reports are measured at least 95% right about the code by default, as the exact rules run (`lint.measured-heuristic = true`, the default)
+
+      --no-measured-heuristic
+          Run a measured rule only when its code or name is selected (`lint.measured-heuristic = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -8785,6 +8826,10 @@ Options:
           Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
       --no-preview
           Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+      --measured-heuristic
+          Run the rules whose heuristic reports are measured at least 95% right about the code by default, as the exact rules run (`lint.measured-heuristic = true`, the default)
+      --no-measured-heuristic
+          Run a measured rule only when its code or name is selected (`lint.measured-heuristic = false`)
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
       --target-version <TARGET_VERSION>
@@ -9537,7 +9582,7 @@ $ heki recommend .
 | Stage | Example | Default `heki check` | With `--heuristic` |
 | ----- | ------- | -------------------- | ------------------ |
 | exact | A | reported, exit code 1 | reported, exit code 1 |
-| heuristic | B | not shown, exit code 0 | reported as `heuristic`, exit code 0 |
+| heuristic | B | not shown, exit code 0; reported as `heuristic` for a [measured rule](https://heki.koxudaxi.dev/precision/#measured-heuristic-rules), exit code 0 | reported as `heuristic`, exit code 0 |
 | no report | C | silent, exit code 0 | silent, exit code 0 |
 
 The rest of this page defines the two tiers and says how a rule becomes exact.
@@ -9565,7 +9610,8 @@ targets: nothing pins the declaration, so a report resting on the call is heuris
 holds for every report, of any rule, made in a function whose analysis reads such a declaration,
 or that calls a project function that does: `heki check --fix` applies no `OPT` rewrite there by
 default. By default heki shows the exact reports of the exact rules that are
-not opt-in, and every violation of a declared contract, the heuristic ones included.
+not opt-in, every report of the [measured rules](https://heki.koxudaxi.dev/precision/#measured-heuristic-rules), and every violation
+of a declared contract, the heuristic ones included.
 
 - A heuristic rule runs when `select` or `extend-select` names its code or name. With
   `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by
@@ -9573,6 +9619,9 @@ not opt-in, and every violation of a declared contract, the heuristic ones inclu
 - The heuristic reports of an exact rule are shown under the same conditions: with
   `lint.heuristic = true`, or when its code or name is selected.
 - A contract rule runs when its contract is declared, whatever its certainty.
+- A measured rule, whose heuristic reports were measured right about the code often enough, runs
+  by default and for its prefixes and `ALL`, and shows its heuristic reports, while
+  `lint.measured-heuristic` is `true` (the default; `--no-measured-heuristic` turns it off).
 - A run of `full` or `concise` output that leaves heuristic rules off, or heuristic reports out,
   ends with a note saying how many.
 - Only an exact report fails a run by default: a heuristic report counts as a warning for
@@ -9585,7 +9634,8 @@ See [Rule selection](https://heki.koxudaxi.dev/configuration/#rule-selection-too
 rewrite rules, and the exact tier of `OPT113` are exact (certified below); the other rules are
 heuristic. `MUT101`, `MUT111`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
 `OPT111`, `OPT120`, `OPT121`, `OPT130`) are exact and opt-in, for their share of real harm
-(below); `EFF105` is exact and opt-in, as local file I/O is usually fast.
+(below), but five of the six (all but `OPT120`) are measured rules and run by default;
+`EFF105` is exact and opt-in, as local file I/O is usually fast.
 
 ## What a report states
 
@@ -9769,7 +9819,9 @@ reports](https://heki.koxudaxi.dev/precision/#harm-of-the-exact-reports)):
 
 - The six size-dependent rules are opt-in: their rewrites are proven, but of their exact reports
   only 2 of the 203 the census classified, and 1 of the 233 of the holdout run, were of real
-  harm.
+  harm. Five of them are [measured rules](https://heki.koxudaxi.dev/precision/#measured-heuristic-rules) all the same, and run by
+  default: their heuristic reports, measured since, pass the bar, and their reports are warnings
+  that never fail a run at the default `fail-on`.
 - `OPT101` and `OPT102` run by default although none of their exact reports was: their rewrite
   is faster for every input and the default `heki check --fix` applies it
   ([Fixes and Safety](https://heki.koxudaxi.dev/fixes/)), so a report is a fix, not only a line to read.
@@ -9913,6 +9965,32 @@ across one vendored library.
 | `OPT121` | 0 | - |
 | `OPT130` | 0 | - |
 | `OPT113` | 6 | 0 / 0 / 6 |
+
+## Measured heuristic rules
+
+A rule whose heuristic reports are measured right about the code often enough is a measured
+rule: its latest measurement in the table below has a sample of at least 25 reports, and at least
+95% of them are right about the code (C, P, and B), compared on the exact share, weighted as the
+table weighs it, not on the rounded percent, and its real harm (C and P) is not below 10%, the bar
+`heki recommend` uses too. A rule whose reports are right but almost never do harm stays opt-in. An experimental rule is never a measured one, and a
+contract rule is selected by its contract. A new measurement moves a rule in or out with no other
+change: `heki rule --all` prints `measured` in its Activation column, and
+`heki rule --output-format json` gives it `default_enabled: true`.
+
+While `lint.measured-heuristic` is `true` (the default), a measured rule runs by default and for
+its prefixes and `ALL`, as an exact rule that is not opt-in does, and shows its heuristic reports.
+They keep the certainty `heuristic`, count as warnings for `fail-on`, and so never fail a run at
+the default `fail-on = "error"`. The exact reports of a measured exact rule are shown too; those
+of the measured `OPT` rules are warnings, so they do not fail a run either, and
+`heki check --fix` applies no size-dependent rewrite without `--include-size-dependent`.
+`lint.measured-heuristic = false` (`--no-measured-heuristic`) makes the measured rules opt-in
+again. A rule below 25 sampled reports is not a measured rule until a new measurement samples
+more.
+
+As of round 5 the measured rules are `MUT107` (98% right, 36% real harm),
+`OPT103` (100%, 36%), `OPT110` (100%, 32%), `OPT111` (100%, 38%), `OPT121` (100%, 16%), and
+`OPT130` (100%, 46%). `IMP101` (98%) is experimental, so it stays opt-in, and `MUT108` (98% right,
+2% real harm) is below the harm bar.
 
 ## Measurements of heuristic reports
 

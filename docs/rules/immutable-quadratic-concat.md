@@ -2,9 +2,9 @@
 
 # immutable-quadratic-concat (OPT103)
 
-Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · No automatic fix
+Family: Complexity Rewrites (OPT) · Exact · Measured, enabled by default · Severity `warning` (slower code) · No automatic fix
 
-Opt-in: size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`).
+Size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`).
 
 ## What it does
 Checks quadratic accumulation of immutable values in a loop:
@@ -31,7 +31,7 @@ no other reference. Neither are:
 - `obj.attr += x` where `obj` is a different object in every iteration (the loop element, or
   an object created in the iteration): each attribute gets one piece.
 
-Opt-in and size-dependent: it runs when `extend-select` names it. It has no automatic rewrite.
+Size-dependent, and a [measured rule](../precision.md#measured-heuristic-rules): it runs by default, and when `lint.measured-heuristic = false` only when `extend-select` names it. It has no automatic rewrite.
 
 ## What a report states
 

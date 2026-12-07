@@ -167,6 +167,12 @@ pub struct LintConfig {
     /// as the exact ones do. Defaults to `false`.
     #[schemars(extend("default" = false))]
     pub heuristic: Option<bool>,
+    /// Whether the rules whose heuristic reports are measured at least 95 % right about the code,
+    /// in a sample of at least 25 (docs/precision.md, "Measured heuristic rules"), run by default
+    /// and for a prefix or `ALL`, as the exact ones do, and show their heuristic reports. Their
+    /// reports never fail a run at the default `fail-on`. Defaults to `true`.
+    #[schemars(extend("default" = flags::MEASURED_HEURISTIC))]
+    pub measured_heuristic: Option<bool>,
     /// Whether the preview rules run: then as the rules on by default do, and otherwise not even
     /// by their code or name, as Ruff's `lint.preview`. Defaults to `false`.
     #[schemars(extend("default" = false))]
