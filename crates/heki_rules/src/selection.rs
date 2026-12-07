@@ -397,7 +397,8 @@ impl RuleSelection {
     ) -> Result<Self, SelectionError> {
         let heuristic = cli.heuristic.or(lint.heuristic).unwrap_or(false);
         let preview = cli.preview.or(lint.preview).unwrap_or(false);
-        let measured = (cli.measured.or(lint.measured_heuristic)).unwrap_or(flags::MEASURED_HEURISTIC);
+        let measured =
+            (cli.measured.or(lint.measured_heuristic)).unwrap_or(flags::MEASURED_HEURISTIC);
         let takes = Takes::Running {
             heuristic,
             preview,
@@ -771,8 +772,16 @@ mod tests {
             measured: Some(measured),
             ..Selectors::default()
         };
-        assert!(RuleSelection::resolve(&off, &cli(true)).unwrap().is_enabled("MUT107"));
-        assert!(!RuleSelection::resolve(&plain, &cli(false)).unwrap().is_enabled("MUT107"));
+        assert!(
+            RuleSelection::resolve(&off, &cli(true))
+                .unwrap()
+                .is_enabled("MUT107")
+        );
+        assert!(
+            !RuleSelection::resolve(&plain, &cli(false))
+                .unwrap()
+                .is_enabled("MUT107")
+        );
     }
 
     #[test]
@@ -942,7 +951,10 @@ mod tests {
     fn a_preview_rule_runs_only_with_lint_preview() {
         let rules = with_preview_rules();
         let base = find_rule("EFF102").unwrap();
-        assert!(base.runs_unnamed(false, false, true) && find_rule("OPT110").unwrap().size_dependent_fix);
+        assert!(
+            base.runs_unnamed(false, false, true)
+                && find_rule("OPT110").unwrap().size_dependent_fix
+        );
         let run = |lint: &LintConfig, cli: Selectors| {
             RuleSelection::resolve_in(rules, lint, &cli).unwrap()
         };

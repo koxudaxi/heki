@@ -337,7 +337,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `ALL` enable the exact rules that are not opt-in, and the contract rules; with
   `heuristic = true` they also enable the heuristic rules that are not opt-in. Its code or name
   enables a heuristic rule either way.
-- The measured rules (`MUT107`, `MUT108`, `OPT103`, `OPT110`, `OPT111`, `OPT121`, `OPT130` as of
+- The measured rules (`MUT107`, `OPT103`, `OPT110`, `OPT111`, `OPT121`, `OPT130` as of
   the round-5 measurement) are enabled as the exact rules that are not opt-in are, and show their
   heuristic reports, while `measured-heuristic` is `true` (the default): [Measured heuristic
   rules](precision.md#measured-heuristic-rules) says how a measurement selects a rule. An

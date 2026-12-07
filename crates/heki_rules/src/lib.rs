@@ -3102,12 +3102,18 @@ mod registry_tests {
             // A preview rule runs as a default one with `lint.preview`, and never without it.
             let preview = activation == Preview;
             assert_eq!(
-                (r.runs_unnamed(false, true, true), r.runs_unnamed(true, true, true)),
+                (
+                    r.runs_unnamed(false, true, true),
+                    r.runs_unnamed(true, true, true)
+                ),
                 (plain, with_heuristic),
                 "{certainty:?} {activation:?}"
             );
             assert_eq!(
-                (r.runs_unnamed(false, false, true), r.runs_unnamed(true, false, true)),
+                (
+                    r.runs_unnamed(false, false, true),
+                    r.runs_unnamed(true, false, true)
+                ),
                 if preview {
                     (false, false)
                 } else {
@@ -3263,7 +3269,9 @@ mod registry_tests {
             activation: Preview,
             ..*mut107
         };
-        assert!(!preview.runs_unnamed(false, false, true) && preview.runs_unnamed(false, true, true));
+        assert!(
+            !preview.runs_unnamed(false, false, true) && preview.runs_unnamed(false, true, true)
+        );
         let contract = RuleMeta {
             activation: Contract,
             ..*mut107
@@ -3308,7 +3316,7 @@ mod registry_tests {
             .collect();
         assert_eq!(
             selected,
-            ["MUT107", "MUT108", "OPT103", "OPT110", "OPT111", "OPT121", "OPT130"]
+            ["MUT107", "OPT103", "OPT110", "OPT111", "OPT121", "OPT130"]
         );
     }
 

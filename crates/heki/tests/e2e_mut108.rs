@@ -675,14 +675,10 @@ fn mut108_is_opt_in_and_honors_suppressions() {
             "pkg/cfg.py",
             "from dataclasses import dataclass, field\n\n\n@dataclass(frozen=True)\nclass Config:\n    tags: list[str] = field(default_factory=list)\n\n\ndef f(c: Config) -> None:\n    c.tags.append(\"a\")\n    c.tags.append(\"b\")  # heki: ignore[MUT108]\n    c.tags.append(\"c\")  # noqa: MUT108\n    c.tags.append(\"d\")  # heki: ignore[readonly-type-mutation]\n",
         );
-    // A measured rule: on by default and for the `MUT` prefix. With the measured rules off,
-    // neither enables it; its code or slug does.
+    // Neither the default rules nor the `MUT` prefix enable it; its code or slug does.
+    assert!(diagnostics(&p, &[]).is_empty());
+    assert!(diagnostics(&p, &["--select", "MUT"]).is_empty());
     let expected = vec![d("pkg/cfg.py", 10, "f", "Config.tags")];
-    assert_eq!(found(&diagnostics(&p, &[])), expected);
-    assert_eq!(found(&diagnostics(&p, &["--select", "MUT"])), expected);
-    let off = "--no-measured-heuristic";
-    assert!(diagnostics(&p, &[off]).is_empty());
-    assert!(diagnostics(&p, &[off, "--select", "MUT"]).is_empty());
     assert_eq!(
         found(&diagnostics(&p, &["--extend-select", "MUT108"])),
         expected

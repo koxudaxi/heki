@@ -448,7 +448,7 @@ Rules to turn on
   rule    reports  exact  consequence  right about the code (published)  real harm  block
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   see the 1 report(s): heki check app --extend-select MUT106
-  No reports here: 31 rule(s); exact: EFF105, OPT120; experimental and exact: MUT101, MUT111; heki recommend --all names the 27 heuristic one(s)
+  No reports here: 32 rule(s); exact: EFF105, OPT120; experimental and exact: MUT101, MUT111; heki recommend --all names the 28 heuristic one(s)
 
 Code heki cannot see into (no report either way)
   calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)

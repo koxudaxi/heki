@@ -479,7 +479,8 @@ across one vendored library.
 A rule whose heuristic reports are measured right about the code often enough is a measured
 rule: its latest measurement in the table below has a sample of at least 25 reports, and at least
 95% of them are right about the code (C, P, and B), compared on the exact share, weighted as the
-table weighs it, not on the rounded percent. An experimental rule is never a measured one, and a
+table weighs it, not on the rounded percent, and its real harm (C and P) is not below 10%, the bar
+`heki recommend` uses too. A rule whose reports are right but almost never do harm stays opt-in. An experimental rule is never a measured one, and a
 contract rule is selected by its contract. A new measurement moves a rule in or out with no other
 change: `heki rule --all` prints `measured` in its Activation column, and
 `heki rule --output-format json` gives it `default_enabled: true`.
@@ -494,9 +495,10 @@ of the measured `OPT` rules are warnings, so they do not fail a run either, and
 again. A rule below 25 sampled reports is not a measured rule until a new measurement samples
 more.
 
-As of round 5 the measured rules are `MUT107` (98% right, 36% real harm), `MUT108` (98%, 2%),
+As of round 5 the measured rules are `MUT107` (98% right, 36% real harm),
 `OPT103` (100%, 36%), `OPT110` (100%, 32%), `OPT111` (100%, 38%), `OPT121` (100%, 16%), and
-`OPT130` (100%, 46%). `IMP101` (98%) is experimental, so it stays opt-in.
+`OPT130` (100%, 46%). `IMP101` (98%) is experimental, so it stays opt-in, and `MUT108` (98% right,
+2% real harm) is below the harm bar.
 
 ## Measurements of heuristic reports
 

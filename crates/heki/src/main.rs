@@ -765,10 +765,8 @@ impl RuleModeArgs {
             ("preview", self.preview()),
             ("measured-heuristic", self.measured()),
         ]
-            .into_iter()
-            .filter_map(|(name, on)| {
-                on.map(|on| format!("--{}{name}", if on { "" } else { "no-" }))
-            })
+        .into_iter()
+        .filter_map(|(name, on)| on.map(|on| format!("--{}{name}", if on { "" } else { "no-" })))
     }
 }
 

@@ -295,7 +295,7 @@ tests:
 $ heki check
 All checks passed (4 file(s)).
 
-Checked 11 function(s) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops.
+Checked 11 function(s) with 19 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops.
 Next: `heki recommend` lists the rules worth turning on here and the parameter types the code already keeps.
 $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s)
@@ -6947,7 +6947,7 @@ Rules to turn on
   rule    reports  exact  consequence  right about the code (published)  real harm  block
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   see the 1 report(s): heki check app --extend-select MUT106
-  No reports here: 31 rule(s); exact: EFF105, OPT120; experimental and exact: MUT101, MUT111; heki recommend --all names the 27 heuristic one(s)
+  No reports here: 32 rule(s); exact: EFF105, OPT120; experimental and exact: MUT101, MUT111; heki recommend --all names the 28 heuristic one(s)
 
 Code heki cannot see into (no report either way)
   calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
@@ -7456,7 +7456,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   `ALL` enable the exact rules that are not opt-in, and the contract rules; with
   `heuristic = true` they also enable the heuristic rules that are not opt-in. Its code or name
   enables a heuristic rule either way.
-- The measured rules (`MUT107`, `MUT108`, `OPT103`, `OPT110`, `OPT111`, `OPT121`, `OPT130` as of
+- The measured rules (`MUT107`, `OPT103`, `OPT110`, `OPT111`, `OPT121`, `OPT130` as of
   the round-5 measurement) are enabled as the exact rules that are not opt-in are, and show their
   heuristic reports, while `measured-heuristic` is `true` (the default): [Measured heuristic
   rules](https://heki.koxudaxi.dev/precision/#measured-heuristic-rules) says how a measurement selects a rule. An
@@ -7901,7 +7901,7 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT103 | [summary-effect-regression](https://heki.koxudaxi.dev/rules/summary-effect-regression/) | Interprocedural mutation/escape/effect regression against saved summary snapshot. | ≈ 🔌 |
 | MUT106 | [iterator-double-consumption](https://heki.koxudaxi.dev/rules/iterator-double-consumption/) | Opt-in: consuming a single-pass iterator or generator a second time (the second pass sees no items). | ≈ 🔌 |
 | MUT107 | [hash-attr-mutation](https://heki.koxudaxi.dev/rules/hash-attr-mutation/) | A method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads. | ≈ 📏 |
-| MUT108 | [readonly-type-mutation](https://heki.koxudaxi.dev/rules/readonly-type-mutation/) | Changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper. | ≈ 📏 |
+| MUT108 | [readonly-type-mutation](https://heki.koxudaxi.dev/rules/readonly-type-mutation/) | Changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper. | ≈ 🔌 |
 | MUT110 | [readonly-param-mutation](https://heki.koxudaxi.dev/rules/readonly-param-mutation/) | Handing a `Sequence` / `Mapping` / `AbstractSet` / `ReadOnly` parameter, as itself, to a function whose body (or a helper's) changes it in place at a named line. |  |
 | MUT111 | [cached-property-stale-read](https://heki.koxudaxi.dev/rules/cached-property-stale-read/) | Opt-in: reading a `@cached_property` that a method of its class family can leave stale (a write `MUT101` reports). | 🔌 🧪 |
 | MUT112 | [conditional-ownership-mutation](https://heki.koxudaxi.dev/rules/conditional-ownership-mutation/) | Opt-in: changing in place a value that is a new object on one path and borrowed state (a parameter, an attribute, a global, or what a function returns of such state) on another. | ≈ 🔌 🧪 |
@@ -9971,7 +9971,8 @@ across one vendored library.
 A rule whose heuristic reports are measured right about the code often enough is a measured
 rule: its latest measurement in the table below has a sample of at least 25 reports, and at least
 95% of them are right about the code (C, P, and B), compared on the exact share, weighted as the
-table weighs it, not on the rounded percent. An experimental rule is never a measured one, and a
+table weighs it, not on the rounded percent, and its real harm (C and P) is not below 10%, the bar
+`heki recommend` uses too. A rule whose reports are right but almost never do harm stays opt-in. An experimental rule is never a measured one, and a
 contract rule is selected by its contract. A new measurement moves a rule in or out with no other
 change: `heki rule --all` prints `measured` in its Activation column, and
 `heki rule --output-format json` gives it `default_enabled: true`.
@@ -9986,9 +9987,10 @@ of the measured `OPT` rules are warnings, so they do not fail a run either, and
 again. A rule below 25 sampled reports is not a measured rule until a new measurement samples
 more.
 
-As of round 5 the measured rules are `MUT107` (98% right, 36% real harm), `MUT108` (98%, 2%),
+As of round 5 the measured rules are `MUT107` (98% right, 36% real harm),
 `OPT103` (100%, 36%), `OPT110` (100%, 32%), `OPT111` (100%, 38%), `OPT121` (100%, 16%), and
-`OPT130` (100%, 46%). `IMP101` (98%) is experimental, so it stays opt-in.
+`OPT130` (100%, 46%). `IMP101` (98%) is experimental, so it stays opt-in, and `MUT108` (98% right,
+2% real harm) is below the harm bar.
 
 ## Measurements of heuristic reports
 
