@@ -41,7 +41,7 @@ JSON_SCHEMAS = (
     "baseline-summary-1",
     "inspect-1",
     "inspect-imports-1",
-    "rule-1",
+    "rule-2",
     "assumptions-1",
     "error-1",
     "config-1",

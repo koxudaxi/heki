@@ -81,9 +81,14 @@ RSS_RUNS = 3
 MIB = 1024 * 1024
 HEAP_LINE = re.compile(r"^heki heap: peak (\d+) bytes, total (\d+) bytes$", re.MULTILINE)
 
-# `--heuristic`: every rule that is not opt-in runs, the heuristic ones too; the opt-in
-# size-dependent `OPT` rules are named, so the Soundness lane's rewrites run as well.
-EVERY_RULE = ["--heuristic", "--extend-select", "OPT103,OPT110,OPT111,OPT120,OPT121,OPT130"]
+# The default rules with their heuristic reports (`--heuristic`), the heuristic rules that ran
+# with `--heuristic` before they became opt-in, and the opt-in size-dependent `OPT` rules, so
+# the Soundness lane's rewrites run as well.
+EVERY_RULE = [
+    "--heuristic",
+    "--extend-select",
+    "MUT118,EFF117,EFF118,OPT112,OPT103,OPT110,OPT111,OPT120,OPT121,OPT130",
+]
 MODES = {
     "check": (["check", *EVERY_RULE, "--output-format", "json", "."], {}),
     "watch": (

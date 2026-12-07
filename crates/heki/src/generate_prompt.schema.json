@@ -8,7 +8,6 @@
     "question",
     "configuration",
     "rules",
-    "heuristic_rules_off",
     "diagnostics",
     "guidance"
   ],
@@ -16,7 +15,7 @@
   "properties": {
     "version": {
       "description": "The version of this object.",
-      "const": 1
+      "const": 2
     },
     "question": {
       "description": "The question given to --generate-prompt, or null without one.",
@@ -30,13 +29,6 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/rule"
-      }
-    },
-    "heuristic_rules_off": {
-      "description": "The heuristic rules that are off only because lint.heuristic is: --heuristic runs them.",
-      "type": "array",
-      "items": {
-        "type": "string"
       }
     },
     "diagnostics": {
@@ -166,7 +158,6 @@
         "ignore",
         "per_file_ignores",
         "heuristic",
-        "preview",
         "fail_on"
       ],
       "additionalProperties": false,
@@ -192,11 +183,7 @@
           }
         },
         "heuristic": {
-          "description": "lint.heuristic: whether the heuristic rules run as the exact ones do.",
-          "type": "boolean"
-        },
-        "preview": {
-          "description": "lint.preview: whether the preview rules run as the rules on by default do.",
+          "description": "lint.heuristic: whether the heuristic reports of the rules that run without being named are shown.",
           "type": "boolean"
         },
         "fail_on": {
@@ -221,7 +208,7 @@
         },
         "activation": {
           "description": "default: runs without being named; opt-in: only when named; contract: when its contract is declared.",
-          "enum": ["default", "opt-in", "contract", "preview"]
+          "enum": ["default", "opt-in", "contract"]
         },
         "claim": {
           "description": "What a report states: the first paragraph of the rule documentation's section of that name.",

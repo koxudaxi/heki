@@ -317,7 +317,8 @@ pub struct ReportsNow {
     pub heuristic: usize,
     /// The heuristic reports of exact rules that `lint.heuristic = false` leaves out.
     pub withheld_heuristic: usize,
-    /// The heuristic rules that are off only because `lint.heuristic` is false.
+    /// Always 0: `lint.heuristic` no longer turns rules on, so no rule is off only because it
+    /// is false. Kept for the readers of version 3.
     pub heuristic_rules_off: usize,
     /// With a baseline: the reports it allows, and the regressions `heki check` prints.
     pub baseline: Option<BaselineSplit>,
@@ -711,7 +712,6 @@ fn selection_of(lint: &LintConfig, codes: Vec<String>) -> Result<RuleSelection, 
         extend_select: Vec::new(),
         ignore: Vec::new(),
         heuristic: Some(true),
-        preview: None,
         size_dependent_rewrites: false,
     };
     RuleSelection::resolve(&lint, &selectors)
@@ -825,7 +825,7 @@ fn reports_now(
         exact,
         heuristic: shown.len() - exact,
         withheld_heuristic,
-        heuristic_rules_off: current.heuristic_off().len(),
+        heuristic_rules_off: 0,
         baseline,
         failing,
         easiest_exact,
@@ -1007,13 +1007,12 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
     let now = &report.reports_now;
     let _ = writeln!(
         out,
-        "{}  {} shown ({} exact, {} heuristic), {} heuristic withheld, {} heuristic rule(s) off",
+        "{}  {} shown ({} exact, {} heuristic), {} heuristic withheld",
         styles.heading("Reports now"),
         now.shown,
         now.exact,
         now.heuristic,
-        now.withheld_heuristic,
-        now.heuristic_rules_off
+        now.withheld_heuristic
     );
     if let Some(split) = &now.baseline {
         let _ = writeln!(

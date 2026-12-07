@@ -147,7 +147,6 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.relax-async-in-tests", "false"),
     ("lint.relax-slowdown-in-tests", "false"),
     ("lint.heuristic", "true"),
-    ("lint.preview", "true"),
     ("lint.fail-on", r#""warning""#),
     ("lint.fail", r#"["IMP101"]"#),
     ("lint.report-unused-suppressions", "true"),
@@ -540,6 +539,11 @@ const REMOVED_KEYS: &[(&str, &str, &str)] = &[
         "lint",
         "measured-heuristic",
         "`measured-heuristic` is removed: `MUT107`, `OPT103`, `OPT110`, `OPT111`, `OPT121`, and `OPT130` are opt-in, so name the ones to run in `extend-select`",
+    ),
+    (
+        "lint",
+        "preview",
+        "`preview` is removed: no rule is a preview rule, and a rule runs when `select` or `extend-select` names its code or name",
     ),
 ];
 

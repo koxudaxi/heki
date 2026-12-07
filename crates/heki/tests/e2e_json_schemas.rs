@@ -1167,8 +1167,8 @@ fn the_inspect_imports_output_meets_its_schema() {
 
 #[test]
 fn the_rule_output_meets_its_schema() {
-    let schema = schema("rule-1");
-    assert_closed_and_described("rule-1", &schema);
+    let schema = schema("rule-2");
+    assert_closed_and_described("rule-2", &schema);
     let p = Project::new("schema_rule");
     let (code, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
     assert_eq!(code, 0);

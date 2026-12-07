@@ -23,7 +23,7 @@ and coding agents can check what they read. The schemas are in
 | Baseline counts per rule and contract | `heki baseline summary --output-format json` | [baseline-summary-1](schemas/baseline-summary-1.json) |
 | Function facts | `heki inspect SYMBOL --output-format json` | [inspect-1](schemas/inspect-1.json) |
 | Import facts | `heki inspect --imports MODULE --output-format json` | [inspect-imports-1](schemas/inspect-imports-1.json) |
-| Rule metadata | `heki rule [CODE] --output-format json` | [rule-1](schemas/rule-1.json) |
+| Rule metadata | `heki rule [CODE] --output-format json` | [rule-2](schemas/rule-2.json), and [version 1](schemas/rule-1.json) |
 | Assumption A1 hazards | `heki assumptions --json` | [assumptions-1](schemas/assumptions-1.json) |
 | Failure of a command | any command, with `--output-format json` | [error-1](schemas/error-1.json) |
 | Configuration | `heki.toml` and `[tool.heki]` | [config-1](schemas/config-1.json) |

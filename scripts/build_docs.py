@@ -14,7 +14,8 @@
   (`recommend-1.json` and `recommend-2.json` stay published, unchanged, for the objects of
   versions 1 and 2).
 - `docs/schemas/<name>.json`: the JSON Schema of every other JSON format heki writes
-  (`heki check --output-format-json-schema <name>`), listed in `docs/output-formats.md`.
+  (`heki check --output-format-json-schema <name>`), listed in `docs/output-formats.md`
+  (`rule-1.json` stays published, unchanged, for the rule metadata of heki 0.24.0 and before).
 - `docs/index.md`: the README, with its link line and badges turned into the site's buttons and
   its links to the site and to its images turned into links between the pages.
 - `docs/assets/example-check.svg`: `heki check --color always` on the README's example, drawn
@@ -204,13 +205,7 @@ def badges(rule: dict) -> str:
 
 
 def activation_label(rule: dict) -> str:
-    if rule["activation"] == "opt-in":
-        return "Opt-in"
-    if rule["activation"] == "contract":
-        return "Runs when its contract is declared"
-    if rule["default_enabled"]:
-        return "Enabled by default"
-    return "Off by default"
+    return {"default": "Default", "opt-in": "Opt-in", "contract": "Contract"}[rule["activation"]]
 
 
 def rules_index(rules: list[dict], policy: str) -> str:
@@ -223,14 +218,12 @@ def rules_index(rules: list[dict], policy: str) -> str:
         "can be wrong about the code: [Rule Precision](../precision.md) says how a rule is "
         "certified and what each one measured. Each rule's page says what a report states.",
         "",
-        "- The exact rules run by default, and for a prefix such as `EFF` or `ALL`. A report "
-        "of an exact rule that did not establish every premise (an `OPT` report whose rewrite "
-        "is not proven) is shown where a heuristic rule would run.",
-        "- A heuristic rule runs when `select` / `extend-select` names its code or name. With "
-        "`lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also "
-        "run by default and for a prefix or `ALL`.",
+        "- The default rules are exact. They run by default, and for a prefix such as `EFF` or "
+        "`ALL`. A report of a default rule that did not establish every premise (an `OPT` "
+        "report whose rewrite is not proven) is shown with `lint.heuristic = true` "
+        "(`--heuristic`) or when `select` / `extend-select` names the rule's code or name.",
         "- The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact "
-        "code or name.",
+        "code or name, and then show every report. A prefix or `ALL` never selects them.",
         "- The contract rules marked 📜 run when their contract is declared, whatever their "
         "certainty.",
         "",

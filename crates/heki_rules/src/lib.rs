@@ -104,42 +104,25 @@ pub enum RuleFamily {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Activation {
-    /// In the default selection, and matched by a prefix or `ALL`, while the rule is exact;
-    /// whatever its certainty with `lint.heuristic`.
+    /// In the default selection, and matched by a prefix or `ALL`. Only an exact rule is a
+    /// `Default` one.
     Default,
     /// Only by its exact code or name.
     OptIn,
-    /// Selected as an exact `Default` rule is, whatever its certainty: it reports only what a
-    /// declared contract asks for, so declaring the contract is what selects it.
+    /// Selected as a `Default` rule is, whatever its certainty: it reports only what a declared
+    /// contract asks for, so declaring the contract is what selects it.
     Contract,
-    /// A candidate for the default set: with `lint.preview` it is selected as a `Default` rule
-    /// is, and without it not at all, not even by its exact code or name.
-    Preview,
 }
 
 impl Activation {
-    /// The name `heki rule --output-format json` writes.
+    /// The name `heki rule --output-format json` and `heki rule --all` write.
     pub const fn word(self) -> &'static str {
         match self {
             Self::Default => "default",
             Self::OptIn => "opt-in",
             Self::Contract => "contract",
-            Self::Preview => "preview",
         }
     }
-}
-
-/// How settled a rule is, as `heki rule --output-format json` writes it (`stage`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum Stage {
-    /// Its behavior is settled.
-    Stable,
-    /// Its behavior is settled, and it is a candidate for the default set
-    /// ([`Activation::Preview`]).
-    Preview,
-    /// Its behavior may still change ([`experimental`]).
-    Experimental,
 }
 
 /// What `heki rule` knows about a rule.
@@ -177,43 +160,18 @@ pub struct RuleMeta {
 
 impl RuleMeta {
     /// Whether the rule runs without being named: in the default selection and for a prefix or
-    /// `ALL`. `heuristic` is `lint.heuristic` and `preview` is `lint.preview`.
-    pub fn runs_unnamed(&self, heuristic: bool, preview: bool) -> bool {
-        let default = heuristic || matches!(self.certainty, Certainty::Exact);
+    /// `ALL`.
+    pub const fn runs_unnamed(&self) -> bool {
+        matches!(self.activation, Activation::Default | Activation::Contract)
+    }
+
+    /// Whether the enabled rule shows its heuristic reports, the single heuristic reports of an
+    /// exact `Default` rule (an `OPT` report whose rewrite is not proven) or every report of
+    /// another rule: with `lint.heuristic` (`heuristic`), when `select` / `extend-select` names
+    /// its code or name (`named`), and always for an opt-in or contract rule.
+    pub const fn shows_heuristic_reports(&self, named: bool, heuristic: bool) -> bool {
         match self.activation {
-            Activation::Default => default,
-            Activation::Preview => preview && default,
-            Activation::Contract => true,
-            Activation::OptIn => false,
-        }
-    }
-
-    /// Whether the rule runs when `select` or `extend-select` names its code or name: a preview
-    /// rule only with `lint.preview` (`preview`).
-    pub const fn runs_named(&self, preview: bool) -> bool {
-        preview || !matches!(self.activation, Activation::Preview)
-    }
-
-    /// The rule's stage: experimental while the registry lists it ([`experimental`]).
-    pub fn stage(&self) -> Stage {
-        if experimental::experimental_rule(self.code).is_some() {
-            Stage::Experimental
-        } else if self.activation == Activation::Preview {
-            Stage::Preview
-        } else {
-            Stage::Stable
-        }
-    }
-
-    /// Whether the enabled rule shows its heuristic reports, those of a heuristic rule or the
-    /// single heuristic reports of an exact one (an `OPT` report whose rewrite is not proven):
-    /// where a heuristic rule would run, that is with `lint.heuristic` (`heuristic`), when
-    /// `select` / `extend-select` names its code or name (`named`), or for a contract rule.
-    pub fn shows_heuristic_reports(&self, named: bool, heuristic: bool) -> bool {
-        match self.activation {
-            Activation::Default | Activation::Preview => {
-                heuristic || named || matches!(self.certainty, Certainty::Heuristic)
-            }
+            Activation::Default => heuristic || named,
             Activation::OptIn | Activation::Contract => true,
         }
     }
@@ -225,20 +183,10 @@ impl RuleMeta {
             return None;
         }
         let runs = match self.activation {
-            Activation::Default => {
-                "It runs when `select` or `extend-select` names its code or name, and with \
-                 `lint.heuristic = true` (`--heuristic`) also by default and for its prefixes \
-                 and `ALL`."
-            }
-            Activation::OptIn => {
+            Activation::OptIn | Activation::Default => {
                 "It runs only when `select` or `extend-select` names its code or name."
             }
             Activation::Contract => "It runs when its contract is declared.",
-            Activation::Preview => {
-                "It runs only with `lint.preview = true` (`--preview`): then when `select` or \
-                 `extend-select` names its code or name, and with `lint.heuristic = true` \
-                 (`--heuristic`) also by default and for its prefixes and `ALL`."
-            }
         };
         Some(format!(
             "This rule is heuristic: a premise of its claim can be open (\"What a report \
@@ -308,7 +256,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: consuming a single-pass iterator or generator a second time (the second pass sees no items).",
+        summary: "Consuming a single-pass iterator or generator a second time (the second pass sees no items).",
         doc: include_str!("../rule-docs/MUT106.md"),
     },
     RuleMeta {
@@ -322,7 +270,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads.",
+        summary: "A method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads.",
         doc: include_str!("../rule-docs/MUT107.md"),
     },
     RuleMeta {
@@ -336,7 +284,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper.",
+        summary: "Changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper.",
         doc: include_str!("../rule-docs/MUT108.md"),
     },
     RuleMeta {
@@ -364,7 +312,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: reading a `@cached_property` that a method of its class family can leave stale (a write `MUT101` reports).",
+        summary: "Reading a `@cached_property` that a method of its class family can leave stale (a write `MUT101` reports).",
         doc: include_str!("../rule-docs/MUT111.md"),
     },
     RuleMeta {
@@ -378,7 +326,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: changing in place a value that is a new object on one path and borrowed state (a parameter, an attribute, a global, or what a function returns of such state) on another.",
+        summary: "Changing in place a value that is a new object on one path and borrowed state (a parameter, an attribute, a global, or what a function returns of such state) on another.",
         doc: include_str!("../rule-docs/MUT112.md"),
     },
     RuleMeta {
@@ -392,7 +340,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a dict, set, or deque of the instance changed while a method iterates it, by another method while a generator is suspended in the loop or by a function the loop's body calls (the next step raises `RuntimeError`).",
+        summary: "A dict, set, or deque of the instance changed while a method iterates it, by another method while a generator is suspended in the loop or by a function the loop's body calls (the next step raises `RuntimeError`).",
         doc: include_str!("../rule-docs/MUT113.md"),
     },
     RuleMeta {
@@ -420,7 +368,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: changing in place an object below a shallow copy the function made of state that outlives the call (`dict(x)`, `x.copy()`, `copy.copy(x)`, `model_copy()`): the copied value holds the same object, so the change is seen through it too.",
+        summary: "Changing in place an object below a shallow copy the function made of state that outlives the call (`dict(x)`, `x.copy()`, `copy.copy(x)`, `model_copy()`): the copied value holds the same object, so the change is seen through it too.",
         doc: include_str!("../rule-docs/MUT115.md"),
     },
     RuleMeta {
@@ -428,7 +376,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "sentinel-lost-in-deepcopy",
         family: RuleFamily::Mut,
         certainty: Certainty::Heuristic,
-        activation: Activation::Default,
+        activation: Activation::OptIn,
         consequence: Consequence::Bug,
         size_dependent_fix: false,
         unsafe_fix: true,
@@ -462,7 +410,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: changing a value held through a read-only view (a protocol or class whose members are all properties without a setter) where a type checker does not see it: a helper that does not see the view's type rebinds one of its properties, or code changes in place the container a property returns.",
+        summary: "Changing a value held through a read-only view (a protocol or class whose members are all properties without a setter) where a type checker does not see it: a helper that does not see the view's type rebinds one of its properties, or code changes in place the container a property returns.",
         doc: include_str!("../rule-docs/MUT120.md"),
     },
     RuleMeta {
@@ -476,7 +424,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: an instance rebuilt by pickle or copy from a state, or made by `cls.__new__(cls)`, lacks an attribute `__init__` sets, nothing sets it later, and a method reads it: the read raises AttributeError on such an instance.",
+        summary: "An instance rebuilt by pickle or copy from a state, or made by `cls.__new__(cls)`, lacks an attribute `__init__` sets, nothing sets it later, and a method reads it: the read raises AttributeError on such an instance.",
         doc: include_str!("../rule-docs/MUT121.md"),
     },
     RuleMeta {
@@ -644,7 +592,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a call in `async def` that always runs blocking local filesystem I/O on the event loop; its heuristic reports, a call that can reach it.",
+        summary: "A call in `async def` that always runs blocking local filesystem I/O on the event loop, and in its heuristic reports a call that can reach it.",
         doc: include_str!("../rule-docs/EFF105.md"),
     },
     RuleMeta {
@@ -658,7 +606,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: `await` or blocking network I/O while holding a `threading` lock or a DB transaction.",
+        summary: "`await` or blocking network I/O while holding a `threading` lock or a DB transaction.",
         doc: include_str!("../rule-docs/EFF106.md"),
     },
     RuleMeta {
@@ -672,7 +620,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: an `asyncio.create_task` result bound to a local variable but never awaited, returned, or stored.",
+        summary: "An `asyncio.create_task` result bound to a local variable but never awaited, returned, or stored.",
         doc: include_str!("../rule-docs/EFF107.md"),
     },
     RuleMeta {
@@ -700,7 +648,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: an object allowing one operation at a time (`asyncio.StreamReader`, an asyncpg connection, a WebSocket) used by tasks started together (`asyncio.gather`, a task group).",
+        summary: "An object allowing one operation at a time (`asyncio.StreamReader`, an asyncpg connection, a WebSocket) used by tasks started together (`asyncio.gather`, a task group).",
         doc: include_str!("../rule-docs/EFF110.md"),
     },
     RuleMeta {
@@ -714,7 +662,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: the iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaches a file, a stream, a serializer, or a raised exception's message.",
+        summary: "The iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaches a file, a stream, a serializer, or a raised exception's message.",
         doc: include_str!("../rule-docs/EFF112.md"),
     },
     RuleMeta {
@@ -728,7 +676,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: an `except` clause around a recursion (a call cycle reached from its `try` body) takes the `RecursionError` and goes on without raising, so the result depends on the stack depth.",
+        summary: "An `except` clause around a recursion (a call cycle reached from its `try` body) takes the `RecursionError` and goes on without raising, so the result depends on the stack depth.",
         doc: include_str!("../rule-docs/EFF114.md"),
     },
     RuleMeta {
@@ -742,7 +690,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: an `async def` handed to a library call that calls it without awaiting what it returns (a thread's target, an executor's function, an `atexit` or signal handler, a `filter` predicate), so the call only creates a coroutine and the body does not run.",
+        summary: "An `async def` handed to a library call that calls it without awaiting what it returns (a thread's target, an executor's function, an `atexit` or signal handler, a `filter` predicate), so the call only creates a coroutine and the body does not run.",
         doc: include_str!("../rule-docs/EFF115.md"),
     },
     RuleMeta {
@@ -764,7 +712,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "unlocked-write-of-guarded-state",
         family: RuleFamily::Eff,
         certainty: Certainty::Heuristic,
-        activation: Activation::Default,
+        activation: Activation::OptIn,
         consequence: Consequence::Bug,
         size_dependent_fix: false,
         unsafe_fix: false,
@@ -778,7 +726,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "unshielded-cleanup-checkpoint",
         family: RuleFamily::Eff,
         certainty: Certainty::Heuristic,
-        activation: Activation::Default,
+        activation: Activation::OptIn,
         consequence: Consequence::Bug,
         size_dependent_fix: false,
         unsafe_fix: false,
@@ -798,7 +746,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed.",
+        summary: "A `yield` of a plain generator while a cancel scope of the running task is open (a task group, a nursery, a timeout, a cancel scope, or a project context manager holding one across its own `yield`): a cancellation of the scope while the generator is suspended lands in the code iterating it, and the scope exits wherever the generator is resumed or closed.",
         doc: include_str!("../rule-docs/EFF119.md"),
     },
     RuleMeta {
@@ -812,7 +760,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message.",
+        summary: "A call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message.",
         doc: include_str!("../rule-docs/EFF121.md"),
     },
     RuleMeta {
@@ -826,7 +774,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument).",
+        summary: "A second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument).",
         doc: include_str!("../rule-docs/EFF124.md"),
     },
     RuleMeta {
@@ -882,7 +830,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`.",
+        summary: "A JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`.",
         doc: include_str!("../rule-docs/DATA102.md"),
     },
     RuleMeta {
@@ -896,7 +844,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `\"\"` reads as absent.",
+        summary: "A truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `\"\"` reads as absent.",
         doc: include_str!("../rule-docs/DATA103.md"),
     },
     RuleMeta {
@@ -910,7 +858,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`.",
+        summary: "A regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`.",
         doc: include_str!("../rule-docs/DATA104.md"),
     },
     RuleMeta {
@@ -924,7 +872,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: project modules that import each other while they load (an import cycle), reported once per group at the import closing a shortest cycle.",
+        summary: "Project modules that import each other while they load (an import cycle), reported once per group at the import closing a shortest cycle.",
         doc: include_str!("../rule-docs/IMP101.md"),
     },
     RuleMeta {
@@ -938,7 +886,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`.",
+        summary: "A `from M import name` that raises `ImportError` when a module of its import cycle is imported before the others, because `M` is still loading and has not bound `name`.",
         doc: include_str!("../rule-docs/IMP102.md"),
     },
     RuleMeta {
@@ -952,7 +900,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs.",
+        summary: "A module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs.",
         doc: include_str!("../rule-docs/IMP104.md"),
     },
     RuleMeta {
@@ -966,7 +914,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice.",
+        summary: "A module with a `__getattr__` (PEP 562) whose `__dir__`, or another module function, returns its namespace and the table of lazy names joined as a list, while the hook or a submodule import binds a lazy name in the module: once read, the name is listed twice.",
         doc: include_str!("../rule-docs/IMP105.md"),
     },
     RuleMeta {
@@ -980,7 +928,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out.",
+        summary: "A literal `__all__` listing a name that only the module's `__getattr__` (PEP 562) serves, in a module with no `__dir__`: `dir()` of the module leaves the name out.",
         doc: include_str!("../rule-docs/IMP106.md"),
     },
     RuleMeta {
@@ -1022,7 +970,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras.",
+        summary: "Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only for development (a dependency group), not in its dependencies or extras.",
         doc: include_str!("../rule-docs/IMP301.md"),
     },
     RuleMeta {
@@ -1036,7 +984,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them.",
+        summary: "Importing a top-level package or a script's module loads, while it loads, a module whose distribution the project declares only in extras, so the import fails without them.",
         doc: include_str!("../rule-docs/IMP302.md"),
     },
     RuleMeta {
@@ -1078,7 +1026,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`).",
+        summary: "Size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`).",
         doc: include_str!("../rule-docs/OPT103.md"),
     },
     RuleMeta {
@@ -1092,7 +1040,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent `e in lst` inside a loop -> hoist `set` outside loop.",
+        summary: "Size-dependent `e in lst` inside a loop -> hoist `set` outside loop.",
         doc: include_str!("../rule-docs/OPT110.md"),
     },
     RuleMeta {
@@ -1106,7 +1054,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`.",
+        summary: "Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`.",
         doc: include_str!("../rule-docs/OPT111.md"),
     },
     RuleMeta {
@@ -1114,7 +1062,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "loop-linear-list-lookup",
         family: RuleFamily::Opt,
         certainty: Certainty::Heuristic,
-        activation: Activation::Default,
+        activation: Activation::OptIn,
         consequence: Consequence::Slowdown,
         size_dependent_fix: false,
         unsafe_fix: false,
@@ -1148,7 +1096,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent `q.pop(0)` / `del q[0]` / `q = q[1:]` -> `collections.deque`.",
+        summary: "Size-dependent `q.pop(0)` / `del q[0]` / `q = q[1:]` -> `collections.deque`.",
         doc: include_str!("../rule-docs/OPT120.md"),
     },
     RuleMeta {
@@ -1162,7 +1110,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent `q.insert(0, v)` -> `collections.deque`.",
+        summary: "Size-dependent `q.insert(0, v)` -> `collections.deque`.",
         doc: include_str!("../rule-docs/OPT121.md"),
     },
     RuleMeta {
@@ -1176,7 +1124,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent loop-invariant container reconstruction (`e in set(keys)`).",
+        summary: "Size-dependent loop-invariant container reconstruction (`e in set(keys)`).",
         doc: include_str!("../rule-docs/OPT130.md"),
     },
 ];
@@ -3060,52 +3008,19 @@ mod registry_tests {
             activation,
             ..*find_rule("EFF102").unwrap()
         };
-        use Activation::{Contract, OptIn, Preview};
+        use Activation::{Contract, Default, OptIn};
         use Certainty::{Exact, Heuristic};
-        let on = Activation::Default;
         // Whether it runs without being named, and whether it shows its heuristic reports when
-        // it runs unnamed, both without and with `lint.heuristic`; named, every rule shows them.
-        for (certainty, activation, plain, with_heuristic, shows_plain) in [
-            (Exact, on, true, true, false),
-            (Heuristic, on, false, true, true),
-            (Exact, Contract, true, true, true),
-            (Heuristic, Contract, true, true, true),
-            (Exact, OptIn, false, false, true),
-            (Heuristic, OptIn, false, false, true),
-            (Exact, Preview, true, true, false),
-            (Heuristic, Preview, false, true, true),
+        // it runs unnamed without `lint.heuristic`; with it or named, every rule shows them.
+        for (certainty, activation, unnamed, shows_plain) in [
+            (Exact, Default, true, false),
+            (Exact, Contract, true, true),
+            (Heuristic, Contract, true, true),
+            (Exact, OptIn, false, true),
+            (Heuristic, OptIn, false, true),
         ] {
             let r = rule(certainty, activation);
-            // A preview rule runs as a default one with `lint.preview`, and never without it.
-            let preview = activation == Preview;
-            assert_eq!(
-                (r.runs_unnamed(false, true), r.runs_unnamed(true, true)),
-                (plain, with_heuristic),
-                "{certainty:?} {activation:?}"
-            );
-            assert_eq!(
-                (r.runs_unnamed(false, false), r.runs_unnamed(true, false)),
-                if preview {
-                    (false, false)
-                } else {
-                    (plain, with_heuristic)
-                },
-                "{certainty:?} {activation:?}"
-            );
-            assert_eq!(
-                (r.runs_named(false), r.runs_named(true)),
-                (!preview, true),
-                "{certainty:?} {activation:?}"
-            );
-            assert_eq!(
-                r.stage(),
-                if preview {
-                    Stage::Preview
-                } else {
-                    Stage::Stable
-                },
-                "{certainty:?} {activation:?}"
-            );
+            assert_eq!(r.runs_unnamed(), unnamed, "{certainty:?} {activation:?}");
             assert_eq!(
                 [
                     r.shows_heuristic_reports(false, false),
@@ -3124,12 +3039,13 @@ mod registry_tests {
     }
 
     #[test]
-    fn a_preview_rule_is_not_experimental() {
-        // Preview says the behavior is settled; experimental says it may still change.
+    fn a_default_rule_is_exact() {
+        // A heuristic rule runs only when its code or name is selected or its contract is
+        // declared: the certification that makes a rule exact is what can make it a default one.
         for r in CORE_RULES {
             assert!(
-                r.activation != Activation::Preview || r.stage() == Stage::Preview,
-                "{} is preview and experimental",
+                r.activation != Activation::Default || r.certainty == Certainty::Exact,
+                "{} is a heuristic default rule",
                 r.code
             );
         }

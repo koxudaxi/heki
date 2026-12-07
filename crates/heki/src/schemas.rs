@@ -73,7 +73,7 @@ pub(crate) fn json_schema(target: JsonSchemaTarget) -> String {
             "inspect-imports-1",
             "heki inspect --imports --output-format json",
         ),
-        T::Rule1 => published_schema::<RuleOutput>("rule-1", "heki rule --output-format json"),
+        T::Rule2 => published_schema::<RuleOutput>("rule-2", "heki rule --output-format json"),
         T::Assumptions1 => {
             published_schema::<Vec<AssumptionRecord>>("assumptions-1", "heki assumptions --json")
         }
