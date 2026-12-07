@@ -210,32 +210,46 @@ impl<'f> Values<'f> {
     }
 
     /// Whether `a` and `b` hold the same object: one value, or reads of one name, or of one
-    /// attribute of one value.
-    fn same(&self, mut a: VarId, mut b: VarId) -> bool {
-        // Each step goes to the objects of two attribute loads, defined before the loads, so
-        // there are fewer steps than the function's values.
-        for _ in 0..=self.defs.len() {
-            (a, b) = (self.root(a), self.root(b));
-            if a == b {
-                return true;
-            }
-            match (self.defs.get(&a), self.defs.get(&b)) {
-                (
-                    Some(InstKind::LoadGlobal { name: x, .. } | InstKind::LoadName { name: x, .. }),
-                    Some(InstKind::LoadGlobal { name: y, .. } | InstKind::LoadName { name: y, .. }),
-                ) => return x == y,
-                (
-                    Some(InstKind::AttrLoad {
-                        obj: o1, attr: x, ..
-                    }),
-                    Some(InstKind::AttrLoad {
-                        obj: o2, attr: y, ..
-                    }),
-                ) if x == y => (a, b) = (*o1, *o2),
-                _ => return false,
-            }
-        }
-        false
+    /// attribute of objects that are the same this way.
+    fn same(&self, budget: &Budget, a: VarId, b: VarId) -> Answer<bool> {
+        let loads =
+            |a: VarId, b: VarId| (self.defs.get(&self.root(a)), self.defs.get(&self.root(b)));
+        let found = reach(
+            budget,
+            [(a, b)],
+            |(a, b), next| {
+                if let (
+                    Some(InstKind::AttrLoad { obj: o1, .. }),
+                    Some(InstKind::AttrLoad { obj: o2, .. }),
+                ) = loads(a, b)
+                {
+                    next.push((*o1, *o2));
+                }
+            },
+            |(a, b)| {
+                if self.root(a) == self.root(b) {
+                    return Visit::Stop(true);
+                }
+                match loads(a, b) {
+                    (
+                        Some(
+                            InstKind::LoadGlobal { name: x, .. }
+                            | InstKind::LoadName { name: x, .. },
+                        ),
+                        Some(
+                            InstKind::LoadGlobal { name: y, .. }
+                            | InstKind::LoadName { name: y, .. },
+                        ),
+                    ) => Visit::Stop(x == y),
+                    (
+                        Some(InstKind::AttrLoad { attr: x, .. }),
+                        Some(InstKind::AttrLoad { attr: y, .. }),
+                    ) if x == y => Visit::Expand,
+                    _ => Visit::Stop(false),
+                }
+            },
+        );
+        found.map(|same| same == Some(true))
     }
 
     /// Whether `b` is built from `a` in the function: `a` is among the values its computation
@@ -252,7 +266,8 @@ impl<'f> Values<'f> {
                 next.extend(self.filled.get(&v).into_iter().flatten());
             },
             |v| {
-                if self.same(v, a) {
+                // Past the budget the walk around this one answers open.
+                if self.same(budget, v, a).open_means(false) {
                     Visit::Stop(())
                 } else {
                     Visit::Expand
@@ -294,13 +309,13 @@ impl<'f> Values<'f> {
             let Some(b) = again else {
                 return Answer::Known(None);
             };
-            if self.same(a, b) {
-                continue;
-            }
-            match self.built_from(budget, a, b) {
-                Answer::Known(true) => input = Input::Built,
-                Answer::Known(false) => return Answer::Known(None),
-                Answer::Open => return Answer::Open,
+            let relation = self.same(budget, a, b).and_then(|same| match same {
+                true => Answer::Known(Some(Input::Same)),
+                false => (self.built_from(budget, a, b)).map(|built| built.then_some(Input::Built)),
+            });
+            match relation {
+                Answer::Known(Some(relation)) => input = input.max(relation),
+                other => return other.map(|_| None),
             }
         }
         Answer::Known(Some(input))
@@ -308,15 +323,12 @@ impl<'f> Values<'f> {
 
     /// The name the source binds the call result `v` to: its own, or that of the one copy of it.
     fn bound_name(&self, v: VarId) -> Option<&'f str> {
-        if let Some(name) = self.f.source_var_name(v) {
-            return Some(name);
-        }
-        match self.uses.get(&v).map(Vec::as_slice) {
+        (self.f.source_var_name(v)).or_else(|| match self.uses.get(&v).map(Vec::as_slice) {
             Some([Use::Value(d)]) if matches!(self.defs.get(d), Some(InstKind::Copy { .. })) => {
                 self.f.source_var_name(*d)
             }
             _ => None,
-        }
+        })
     }
 
     /// The blocks whose branch tests the value `v`, when every use of it, and of the values
@@ -354,26 +366,29 @@ impl<'f> Values<'f> {
 /// the `with` statements around it, when it is a dispatch with clauses.
 fn dispatch_of(
     shape: &FnShape<'_>,
+    budget: &Budget,
     chains: &FxHashMap<BlockId, Vec<Clause<'_>>>,
     b: BlockId,
-) -> Option<BlockId> {
+) -> Answer<Option<BlockId>> {
     let f = shape.f;
-    let mut at = shape.raised_into(f.block(b).exc_target?);
-    // Each step goes out to an enclosing statement, so there are fewer than the blocks.
-    for _ in 0..f.blocks.len() {
-        if chains.contains_key(&at) {
-            return Some(at);
-        }
-        let exits_with = matches!(
-            f.block(at).insts.first().map(|i| &i.kind),
-            Some(InstKind::ExitWith { .. })
-        );
-        if !exits_with {
-            return None;
-        }
-        at = shape.raised_into(f.block(at).exc_target?);
-    }
-    None
+    let out = |at: BlockId| f.block(at).exc_target.map(|t| shape.raised_into(t));
+    let found = reach(
+        budget,
+        out(b),
+        |at, next| next.extend(out(at)),
+        |at| {
+            let exits_with = matches!(
+                f.block(at).insts.first().map(|i| &i.kind),
+                Some(InstKind::ExitWith { .. })
+            );
+            match (chains.contains_key(&at), exits_with) {
+                (true, _) => Visit::Stop(Some(at)),
+                (false, true) => Visit::Expand,
+                (false, false) => Visit::Stop(None),
+            }
+        },
+    );
+    found.map(Option::flatten)
 }
 
 fn within(inner: Span, outer: Span) -> bool {
@@ -410,10 +425,7 @@ pub fn attempts<'f, K: Eq + std::hash::Hash>(
 
 /// The value of a known answer, `None` past the budget.
 fn known<T>(answer: Answer<T>) -> Option<T> {
-    match answer {
-        Answer::Known(t) => Some(t),
-        Answer::Open => None,
-    }
+    answer.map(Some).open_means(None)
 }
 
 /// [`attempts`], `None` past the budget.
@@ -456,7 +468,7 @@ fn find<'f, K: Eq + std::hash::Hash>(
     // The calls of each `try` body by what they run, in order.
     let mut firsts: FxHashMap<BlockId, FxHashMap<&K, Vec<usize>>> = FxHashMap::default();
     for (i, (first, _, key)) in calls.iter().enumerate() {
-        if let Some(d) = dispatch_of(shape, &chains, first.block) {
+        if let Some(d) = known(dispatch_of(shape, budget, &chains, first.block))? {
             (firsts.entry(d).or_default().entry(key).or_default()).push(i);
         }
     }
@@ -467,9 +479,7 @@ fn find<'f, K: Eq + std::hash::Hash>(
         for (k, clause) in chain.iter().enumerate() {
             for (second, again, key) in calls.iter().filter(|c| within(c.0.span, clause.span)) {
                 for &i in firsts.get(key).into_iter().flatten().take(MAX_TRIED) {
-                    if !budget.take(1) {
-                        return None;
-                    }
+                    budget.take(1).then_some(())?;
                     let (first, args, _) = &calls[i];
                     if let Some(input) = known(flow.input(budget, args, again))? {
                         out.push(Attempt {
@@ -522,9 +532,7 @@ fn find<'f, K: Eq + std::hash::Hash>(
             let mut tests = None;
             for &j in group[n + 1..].iter().take(MAX_TRIED) {
                 let (second, again, _) = &calls[j];
-                if !budget.take(1) {
-                    return None;
-                }
+                budget.take(1).then_some(())?;
                 let tests = match &tests {
                     Some(t) => t,
                     None => tests.insert(known(flow.only_tested(budget, args.dst))?),
@@ -566,14 +574,14 @@ impl<'f> Values<'f> {
     pub fn same_object(
         &self,
         shape: &FnShape<'_>,
+        budget: &Budget,
         a: VarId,
         b: VarId,
         inside: Option<usize>,
     ) -> bool {
-        if !self.same(a, b) {
-            return false;
-        }
-        !inside.is_some_and(|li| self.defined_in(shape, a, li))
+        // Past the budget they count as different objects: no target is shared.
+        (self.same(budget, a, b)).open_means(false)
+            && !inside.is_some_and(|li| self.defined_in(shape, a, li))
     }
 
     /// The instruction defining the value `v` (none for a parameter or a phi).
