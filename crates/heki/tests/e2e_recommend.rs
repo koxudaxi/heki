@@ -3291,9 +3291,9 @@ def retarget(leaf: Leaf, kept: Reference) -> None:
         json!({"holder": "pkg.graph.Reference", "attribute": "children", "part": "items",
                "annotation": "list[Any]", "offer": "list[DataModel | DataType]",
                "typed_dict": null,
-               "stores": [{"class": "pkg.graph.DataModel", "path": "pkg/graph.py", "line": 31},
-                          {"class": "pkg.graph.DataType", "path": "pkg/graph.py", "line": 19},
-                          {"class": "pkg.graph.DataType", "path": "pkg/graph.py", "line": 23}]}),
+               "stores": [{"class": "pkg.graph.DataModel", "path": "pkg/graph.py", "line": 29},
+                          {"class": "pkg.graph.DataType", "path": "pkg/graph.py", "line": 17},
+                          {"class": "pkg.graph.DataType", "path": "pkg/graph.py", "line": 21}]}),
         "{err}"
     );
     assert_eq!(slots["pkg.passes.retarget"]["offer"], json!("list[DataType]"));
@@ -3305,8 +3305,8 @@ def retarget(leaf: Leaf, kept: Reference) -> None:
     for line in [
         "the items of `Reference.children`, annotated `list[Any]` (replace_reference)",
         "annotate `Reference.children` as `list[DataModel | DataType]` (stored at \
-         pkg/graph.py:19, :23, :31)",
-        "annotate `Leaf.users` as `list[DataType]` (stored at pkg/graph.py:41)",
+         pkg/graph.py:17, :21, :29)",
+        "annotate `Leaf.users` as `list[DataType]` (stored at pkg/graph.py:37)",
     ] {
         assert!(text.contains(line), "{line}\n{text}");
     }
