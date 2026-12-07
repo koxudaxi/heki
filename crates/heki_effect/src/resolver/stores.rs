@@ -6627,15 +6627,28 @@ pub(crate) fn slot_stores(
                                     }
                                     continue;
                                 }
-                                let Some(value) = value_of(&second, at) else {
-                                    continue;
-                                };
-                                match &inst.kind {
+                                // A change that inserts a key other than a literal subscript
+                                // store adds keys the candidate cannot list, whatever its value.
+                                let inserts = !matches!(first, Elem::Empty);
+                                let key = match &inst.kind {
                                     InstKind::SubscriptStore {
                                         key_const: Some(key),
                                         ..
-                                    } => adds.add(SlotPart::Key(key.clone()), value.clone()),
-                                    _ => adds.other_keys = true,
+                                    } => Some(key),
+                                    _ => None,
+                                };
+                                if inserts && key.is_none() {
+                                    adds.other_keys = true;
+                                }
+                                let Some(value) = value_of(&second, at) else {
+                                    // `setdefault(k)` stores `None`, a value heki does not type.
+                                    if inserts {
+                                        adds.add(SlotPart::Values, SlotValue::Open);
+                                    }
+                                    continue;
+                                };
+                                if let Some(key) = key {
+                                    adds.add(SlotPart::Key(key.clone()), value.clone());
                                 }
                                 adds.add(SlotPart::Values, value);
                             }

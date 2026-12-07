@@ -3951,16 +3951,19 @@ class Holder:
         self.table: dict[str, Any] = {"x": B()}
         self.mixed: dict[str, Any] = {"x": A(), **base}
         self.named: dict[str, Any] = {"x": A(), name: A()}
+        self.opts: dict[str, Any] = {}
         self.given = given
         self.typed: list[Any] = typed
 
 
-def fill(h: Holder) -> None:
+def fill(h: Holder, name: str) -> None:
     h.items.append(A())
     h.empty.append(A())
     h.copied.append(A())
     h.table["y"] = A()
     h.mixed["x"] = A()
+    h.opts["x"] = A()
+    h.opts.setdefault(name)
     h.given.append(A())
     h.typed.append(A())
     for x in h.items:
@@ -3995,6 +3998,10 @@ def key_named(h: Holder) -> None:
     h.named["x"].go()
 
 
+def key_opts(h: Holder) -> None:
+    h.opts["x"].go()
+
+
 def each_given(h: Holder) -> None:
     for x in h.given:
         x.go()
@@ -4023,29 +4030,31 @@ def each_typed(h: Holder) -> None:
         // `fill` reads from the list and stores again add nothing.
         (
             "app.each",
-            json!(["list[A | B]", null, [["app.A", 34], ["app.B", 23]]]),
+            json!(["list[A | B]", null, [["app.A", 35], ["app.B", 23]]]),
         ),
         // A copy of a list heki cannot type: what it holds is unknown, so no offer.
         ("app.each_copied", json!([null, null, []])),
-        ("app.each_empty", json!(["list[A]", null, [["app.A", 35]]])),
+        ("app.each_empty", json!(["list[A]", null, [["app.A", 36]]])),
         // A parameter of no item class: the callers may pass anything, so no offer.
         ("app.each_given", json!([null, null, []])),
         // A parameter's declared items count, with what `fill` appends.
         (
             "app.each_typed",
-            json!(["list[A | B]", null, [["app.A", 40], ["app.B", 30]]]),
+            json!(["list[A | B]", null, [["app.A", 43], ["app.B", 31]]]),
         ),
         // The display's literal key is a key of the candidate.
         (
             "app.key",
             json!([null,
                    [{"key": "x", "classes": ["app.B"]}, {"key": "y", "classes": ["app.A"]}],
-                   [["app.B", 26], ["app.A", 37]]]),
+                   [["app.B", 26], ["app.A", 38]]]),
         ),
         // A display unpacking another dict adds keys heki does not list: no candidate.
         ("app.key_mixed", json!([null, null, []])),
         // A display with a key that is no literal adds keys heki does not list: no candidate.
         ("app.key_named", json!([null, null, []])),
+        // `setdefault` with a key that is no literal adds a key and a `None` value: no candidate.
+        ("app.key_opts", json!([null, null, []])),
     ]);
     assert_eq!(found, expected, "{err}");
 }
