@@ -101,13 +101,13 @@ A write through a helper in another file is then reported as `MUT201` ([the whol
 
 Install heki with `uv tool install heki`, `pipx install heki`, or `pip install heki`. The prebuilt
 wheels for Linux, macOS, and Windows need no Rust toolchain ([Installation](https://heki.koxudaxi.dev/installation/)).
-heki is pre-release, so pin the version in CI with `uvx heki==0.23.0 check` and in the pre-commit hook.
+heki is pre-release, so pin the version in CI with `uvx heki==0.24.0 check` and in the pre-commit hook.
 
 ```yaml
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.23.0
+    rev: v0.24.0
     hooks:
       - id: heki
 ```
