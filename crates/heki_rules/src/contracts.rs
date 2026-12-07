@@ -959,6 +959,7 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         dispatch: false,
         class_owners: false,
         raises: selection.is_enabled("EFF121"),
+        raise_effects: false,
         slot_classes: false,
     }
 }
@@ -975,6 +976,7 @@ pub fn inspect_facts(selection: &RuleSelection) -> OptInFacts {
         only_read: true,
         dispatch: true,
         raises: true,
+        raise_effects: true,
         slot_classes: true,
         ..opt_in_facts(selection)
     }

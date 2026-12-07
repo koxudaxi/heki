@@ -17,14 +17,22 @@
 //! - **Bounds**: at most [`MAX_WAYS`] ways per class, one per origin, the shortest kept; a class
 //!   that had more says so ([`ClassWays::more`]).
 //!
-//! The fact is computed only while a reader asks for it (`OptInFacts::raises`).
+//! - **Effects around raises** ([`Around`]): per class, the outliving effects that may run
+//!   before a raise of it (`before`) and those past it that a raise there skips (`after`). The
+//!   local pass records where the function's own effects and its project calls are
+//!   ([`EffectOrder`]): two closures over the blocks, one each way. Propagation maps each call's
+//!   effects through the arguments it binds. A may-fact on both sides: an effect counts on a side
+//!   wherever it may run there.
+//!
+//! The fact is computed only while a reader asks for it (`OptInFacts::raises`, and
+//! `OptInFacts::raise_effects` for [`Around`]).
 
 use crate::handlers::{
     Clause, Takes, class_named, clause_chain, type_expression, type_expression_inst,
 };
 use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
 use heki_ast::Span;
-use heki_ir::walk::{Budget, Closure, FnShape, Join};
+use heki_ir::walk::{Answer, Budget, Closure, FnShape, Join};
 use heki_ir::{BlockId, BuiltinKind, InstKind, IrFunction, Terminator};
 use heki_kb::{RaisesOn, StubLayers};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -36,6 +44,13 @@ use std::sync::Arc;
 
 /// The most ways one class keeps: enough for a rule to name the sites raising it.
 pub const MAX_WAYS: usize = 4;
+
+/// The most `self` attributes one [`Targets`] names: past them it is [`Targets::open`].
+pub const MAX_SELF_ATTRS: usize = 8;
+
+/// The most project calls a function's [`EffectOrder`] places apart: past them every side
+/// counts every call.
+pub const MAX_ORDERED_CALLS: usize = 64;
 
 /// The class every exception derives from: its clause takes any exception.
 const BASE_EXCEPTION: &str = "builtins.BaseException";
@@ -58,6 +73,167 @@ pub struct MayRaise {
     /// The clauses around each call of a project function, by the call's span (sorted; local).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catches: Vec<(Span, Arc<[Level]>)>,
+    /// Per class of [`Self::classes`], the outliving effects around its raises (only with
+    /// `OptInFacts::raise_effects`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub around: BTreeMap<String, Around>,
+    /// Where the function's own effects and its project calls are, relative to its origins and
+    /// calls (a local fact, which the final summary drops once [`Self::around`] is joined).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Box<EffectOrder>>,
+}
+
+/// The outliving effects around the raises of one class: those that may run before a raise of
+/// it, and those past one that the raise skips.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Around {
+    pub before: Targets,
+    pub after: Targets,
+}
+
+/// What outlives a call that effects change: the function's parameters (bit `i`: parameter
+/// `i`, `self` included), the attributes of `self` it changes, module globals, the program's
+/// output (`ExecEffectKind::Output`), or more than heki can tell (`open`: a call it cannot
+/// resolve, past [`MAX_SELF_ATTRS`], past a walk's budget).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Targets {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub params: u64,
+    /// Sorted, at most [`MAX_SELF_ATTRS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub self_attrs: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub globals: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub output: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+impl Targets {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Add the attribute `attr` of `self`: past [`MAX_SELF_ATTRS`] the targets are open.
+    pub fn add_self_attr(&mut self, attr: &str) -> bool {
+        match self.self_attrs.binary_search_by(|a| a.as_str().cmp(attr)) {
+            Ok(_) => false,
+            Err(_) if self.self_attrs.len() >= MAX_SELF_ATTRS => !std::mem::replace(&mut self.open, true),
+            Err(i) => {
+                self.self_attrs.insert(i, attr.to_owned());
+                true
+            }
+        }
+    }
+}
+
+impl Join for Targets {
+    fn join(&mut self, other: &Self) -> bool {
+        let mut grew = other.params & !self.params != 0;
+        self.params |= other.params;
+        for attr in &other.self_attrs {
+            grew |= self.add_self_attr(attr);
+        }
+        grew |= self.globals.join(&other.globals);
+        grew |= self.output.join(&other.output);
+        grew |= self.open.join(&other.open);
+        grew
+    }
+
+    fn weight(&self) -> usize {
+        1 + self.self_attrs.len()
+    }
+}
+
+/// The effects on one side of a place: the function's own, and its project calls (bit `i`:
+/// call `i` of [`EffectOrder::calls`]) whose effects may run there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Side {
+    #[serde(default, skip_serializing_if = "Targets::is_empty")]
+    pub own: Targets,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub calls: u64,
+}
+
+impl Join for Side {
+    fn join(&mut self, other: &Self) -> bool {
+        let grew = other.calls & !self.calls != 0;
+        self.calls |= other.calls;
+        self.own.join(&other.own) || grew
+    }
+
+    fn weight(&self) -> usize {
+        self.own.weight()
+    }
+}
+
+/// The two sides of a place: what may run before it, and what may run past it on the way it
+/// would have gone on had it not raised.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    #[serde(default, skip_serializing_if = "side_is_empty")]
+    pub before: Side,
+    #[serde(default, skip_serializing_if = "side_is_empty")]
+    pub after: Side,
+}
+
+fn side_is_empty(s: &Side) -> bool {
+    *s == Side::default()
+}
+
+impl Anchor {
+    fn join(&mut self, other: &Self) {
+        self.before.join(&other.before);
+        self.after.join(&other.after);
+    }
+}
+
+/// Where a function's own effects and its project calls are relative to its places that may
+/// raise, recorded by the local pass for [`MayRaise::around`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectOrder {
+    /// The project calls by span (sorted), each with its sides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<(Span, Anchor)>,
+    /// The function has more than [`MAX_ORDERED_CALLS`] project calls: every side counts every
+    /// call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unordered: bool,
+    /// Per class, the sides of the function's own origins of it, joined.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub origins: BTreeMap<String, Anchor>,
+    /// Effects on every side: those the catalog declares of the function itself, and `open`
+    /// for a call heki cannot resolve.
+    #[serde(default, skip_serializing_if = "Targets::is_empty")]
+    pub everywhere: Targets,
+}
+
+impl EffectOrder {
+    /// The targets of `side`, with the effects `whole(i)` of each project call `i` it counts.
+    pub fn targets(&self, side: &Side, whole: &[Targets]) -> Targets {
+        let mut out = side.own.clone();
+        out.join(&self.everywhere);
+        for (i, w) in whole.iter().enumerate() {
+            if self.unordered || (i < MAX_ORDERED_CALLS && side.calls & (1u64 << i) != 0) {
+                out.join(w);
+            }
+        }
+        out
+    }
+
+    /// The sides of the project call at `span`.
+    pub fn call_at(&self, span: Span) -> Option<(usize, &Anchor)> {
+        let key = (span.start, span.end);
+        let i = (self.calls)
+            .binary_search_by_key(&key, |(s, _)| (s.start, s.end))
+            .ok()?;
+        Some((i, &self.calls[i].1))
+    }
 }
 
 /// The ways an exception class leaves a function.
@@ -244,6 +420,65 @@ impl MayRaise {
         }
     }
 
+    /// Whether an exception whose class has the MRO `mro` raised in the call at `span` may
+    /// leave the call's clauses.
+    pub fn lets_through(&self, span: Span, mro: Option<&[String]>) -> bool {
+        past(&self.catches_at(span), mro).is_some()
+    }
+
+    /// [`Self::around`] from [`Self::order`], which it drops, and the calls `calls`: per call its
+    /// span, the effects of its callees, and per class it may let through its clauses, the
+    /// effects around its callees' raises of it, each mapped into this function. A call that may
+    /// raise a class adds what may run before it to `before` and what may run past it to
+    /// `after`, with what its callees do around their raises.
+    pub fn join_around(&mut self, calls: &[CallEffects]) {
+        let Some(order) = self.order.take() else {
+            return;
+        };
+        let whole: Vec<Targets> = (order.calls.iter())
+            .map(|(span, _)| {
+                let mut t = Targets::default();
+                for c in calls.iter().filter(|c| c.span == *span) {
+                    t.join(&c.whole);
+                }
+                t
+            })
+            .collect();
+        let mut around = BTreeMap::new();
+        for class in self.classes.keys() {
+            let mut sides = Around::default();
+            let add = |sides: &mut Around, anchor: &Anchor| {
+                sides.before.join(&order.targets(&anchor.before, &whole));
+                sides.after.join(&order.targets(&anchor.after, &whole));
+            };
+            if let Some(anchor) = order.origins.get(class) {
+                add(&mut sides, anchor);
+            }
+            for call in calls {
+                let Some(raised) = call.raised.get(class) else {
+                    continue;
+                };
+                if let Some((_, anchor)) = order.call_at(call.span) {
+                    add(&mut sides, anchor);
+                }
+                sides.before.join(&raised.before);
+                sides.after.join(&raised.after);
+            }
+            if sides != Around::default() {
+                around.insert(class.clone(), sides);
+            }
+        }
+        self.around = around;
+    }
+
+    /// Past a cycle's pass limit: every side may hold more than it says.
+    pub fn open_around(&mut self) {
+        for sides in self.around.values_mut() {
+            sides.before.open = true;
+            sides.after.open = true;
+        }
+    }
+
     /// The clauses around the call at `span`.
     fn catches_at(&self, span: Span) -> Arc<[Level]> {
         let key = (span.start, span.end);
@@ -258,6 +493,11 @@ impl MayRaise {
         for (span, _) in &mut self.catches {
             *span = Span { start: 0, end: 0 };
         }
+        if let Some(order) = &mut self.order {
+            for (span, _) in &mut order.calls {
+                *span = Span { start: 0, end: 0 };
+            }
+        }
         for ways in self.classes.values_mut() {
             for way in &mut ways.ways {
                 Arc::make_mut(&mut way.origin).span = Span { start: 0, end: 0 };
@@ -267,9 +507,21 @@ impl MayRaise {
     }
 }
 
+/// One project call's facts for [`MayRaise::join_around`], mapped into the caller.
+#[derive(Debug)]
+pub struct CallEffects {
+    pub span: Span,
+    /// What its callees may change.
+    pub whole: Targets,
+    /// Per class its callees may raise past its clauses, the effects around their raises.
+    pub raised: BTreeMap<String, Around>,
+}
+
 /// A call of a catalog entry with `raises` rows, recorded while the function is summarized.
 pub struct CatalogCall {
     pub block: BlockId,
+    /// The call's instruction in [`Self::block`].
+    pub at: usize,
     pub span: Span,
     /// The catalogued API.
     pub callee: String,
@@ -277,6 +529,24 @@ pub struct CatalogCall {
     pub rows: Vec<(String, RaisesOn)>,
     /// Every value the call is given is a constant.
     pub constant: bool,
+}
+
+/// Where a function may raise a class itself: a `raise` ending a block, or a call at an
+/// instruction.
+#[derive(Debug, Clone, Copy)]
+pub enum Place {
+    Raise(BlockId),
+    At(BlockId, usize),
+}
+
+/// What [`LocalRaises::effect_order`] places: the function's own effects by instruction (the
+/// block's length for its terminator), its project calls (sorted by span, each once), and its
+/// own origins.
+pub struct OrderInput<'p> {
+    pub effects: &'p [((BlockId, usize), Targets)],
+    pub calls: &'p [(Span, (BlockId, usize))],
+    pub origins: &'p [(String, Place)],
+    pub everywhere: Targets,
 }
 
 /// The order ways are kept in: no doubt first, then the shortest chain, then the origin.
@@ -455,6 +725,122 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
         (self.again.ask(&self.budget, handler, own, next))
             .map(|first| first.0)
             .open_means(None)
+    }
+
+    /// [`EffectOrder`]: the sides of each origin and project call. One closure over the blocks
+    /// each way, on one budget of the function, decides every block once, whatever number of
+    /// places ask: what reaches a block (through exception edges too), and what a block reaches
+    /// through normal edges. Past the budget a side counts every call and is open.
+    pub fn effect_order(&self, input: &OrderInput<'_>) -> EffectOrder {
+        let f = self.shape.f;
+        let n = f.blocks.len();
+        let mut items: Vec<Vec<(usize, Side)>> = vec![Vec::new(); n];
+        for (at, own) in input.effects {
+            let side = Side {
+                own: own.clone(),
+                calls: 0,
+            };
+            items[at.0.0 as usize].push((at.1, side));
+        }
+        for (i, (_, at)) in input.calls.iter().enumerate().take(MAX_ORDERED_CALLS) {
+            let side = Side {
+                own: Targets::default(),
+                calls: 1u64 << i,
+            };
+            items[at.0.0 as usize].push((at.1, side));
+        }
+        let whole: Vec<Side> = (items.iter())
+            .map(|v| {
+                v.iter().fold(Side::default(), |mut acc, (_, s)| {
+                    acc.join(s);
+                    acc
+                })
+            })
+            .collect();
+        let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); n];
+        for b in &f.blocks {
+            for s in b.terminator.successors().into_iter().chain(b.exc_target) {
+                preds[s.0 as usize].push(b.id);
+            }
+        }
+        let budget = Budget::of_function("raises::effect_order", f);
+        let (back, fwd) = (Closure::new(), Closure::new());
+        let unknown = Side {
+            own: Targets {
+                open: true,
+                ..Targets::default()
+            },
+            calls: u64::MAX,
+        };
+        let settle = |answer: Answer<std::rc::Rc<Side>>| {
+            answer.map(|s| (*s).clone()).open_means(unknown.clone())
+        };
+        let reaching = |b: BlockId| {
+            let own = |b: BlockId| whole[b.0 as usize].clone();
+            let next = |b: BlockId, out: &mut Vec<BlockId>| out.extend(&preds[b.0 as usize]);
+            settle(back.ask(&budget, b, own, next))
+        };
+        let reached = |b: BlockId| {
+            let own = |b: BlockId| whole[b.0 as usize].clone();
+            let next = |b: BlockId, out: &mut Vec<BlockId>| {
+                out.extend(f.block(b).terminator.successors());
+            };
+            settle(fwd.ask(&budget, b, own, next))
+        };
+        let before = |b: BlockId, at: usize| {
+            let mut side = Side::default();
+            for &p in &preds[b.0 as usize] {
+                side.join(&reaching(p));
+            }
+            for (_, s) in items[b.0 as usize].iter().filter(|(i, _)| *i < at) {
+                side.join(s);
+            }
+            side
+        };
+        let anchor = |place: Place| match place {
+            // A `raise` skips the code its block's predecessors would have gone on to.
+            Place::Raise(b) => {
+                let mut after = Side::default();
+                for &p in &preds[b.0 as usize] {
+                    for s in f.block(p).terminator.successors() {
+                        if s != b {
+                            after.join(&reached(s));
+                        }
+                    }
+                }
+                Anchor {
+                    before: before(b, usize::MAX),
+                    after,
+                }
+            }
+            Place::At(b, at) => {
+                let mut after = Side::default();
+                for (_, s) in items[b.0 as usize].iter().filter(|(i, _)| *i > at) {
+                    after.join(s);
+                }
+                for s in f.block(b).terminator.successors() {
+                    after.join(&reached(s));
+                }
+                Anchor {
+                    before: before(b, at),
+                    after,
+                }
+            }
+        };
+        let mut origins: BTreeMap<String, Anchor> = BTreeMap::new();
+        for (class, place) in input.origins {
+            let sides = anchor(*place);
+            origins.entry(class.clone()).or_default().join(&sides);
+        }
+        let calls = (input.calls.iter())
+            .map(|&(span, (b, at))| (span, anchor(Place::At(b, at))))
+            .collect();
+        EffectOrder {
+            calls,
+            unordered: input.calls.len() > MAX_ORDERED_CALLS,
+            origins,
+            everywhere: input.everywhere.clone(),
+        }
     }
 
     /// The classes of a clause by fqn, and whether its body raises the exception again.

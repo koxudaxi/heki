@@ -618,6 +618,21 @@ fn raises_section(s: &Stylesheet, r: &crate::inspect::Raises) -> Option<Section>
                 s.path_line(&w.at.path, w.at.line)
             );
         }
+        for (side, effects) in [("before", &c.before), ("after", &c.after)] {
+            if let Some(changed) = changed_names(effects) {
+                let _ = writeln!(lines, "  {} {side}: changes {changed}", c.class);
+            }
+        }
     }
     Some(Section::new("raises", format!("{listed}{open}"), lines))
+}
+
+/// What one side of a raise changes, as a list for a person; `None` for nothing.
+fn changed_names(e: &crate::inspect::RaiseEffects) -> Option<String> {
+    let mut names: Vec<String> = e.params.clone();
+    names.extend(e.self_attrs.iter().map(|a| format!("self.{a}")));
+    names.extend(e.globals.then(|| "globals".to_owned()));
+    names.extend(e.output.then(|| "the output".to_owned()));
+    names.extend(e.open.then(|| "maybe more".to_owned()));
+    (!names.is_empty()).then(|| names.join(", "))
 }

@@ -8,6 +8,7 @@
 
 use crate::fresh::FreshReturn;
 use crate::guards;
+use crate::raises::Targets;
 use crate::guards::{given_at_call, returned_given};
 use crate::iterations;
 use crate::scc::tarjan_scc;
@@ -797,6 +798,10 @@ fn recompute(
 fn join_raises(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut EffectSummary) {
     let mut may = s.raises.take().map_or_else(Default::default, |b| *b);
     join_sites(index, sites, &mut may);
+    if may.order.is_some() {
+        let calls = call_effects(index, sites, &may);
+        may.join_around(&calls);
+    }
     if may != crate::raises::MayRaise::default() {
         s.raises = Some(Box::new(may));
     }
@@ -837,6 +842,101 @@ impl ProjectIndex {
         part.catches = Vec::new();
         part
     }
+}
+
+/// What each call of `sites` running a callee's body there changes, and what its callees change
+/// around the raises it lets through its clauses, mapped into the caller
+/// ([`crate::raises::MayRaise::join_around`]).
+fn call_effects(
+    index: &ProjectIndex,
+    sites: &[(PathBuf, usize)],
+    may: &crate::raises::MayRaise,
+) -> Vec<crate::raises::CallEffects> {
+    use crate::raises::CallEffects;
+    let mut out = Vec::with_capacity(sites.len());
+    for (path, i) in sites {
+        let site = &index.files[path].call_sites[*i];
+        let mut call = CallEffects {
+            span: site.span,
+            whole: Targets::default(),
+            raised: BTreeMap::new(),
+        };
+        let callees = (site.project_callees().iter())
+            .filter_map(|bc| Some((bc, index.summary(&bc.callee)?)))
+            .filter(|(_, callee)| body_runs_on_stack(site, callee));
+        for (bc, callee) in callees {
+            let map = |t: &Targets| targets_at_call(t, site, bc);
+            call.whole.join(&map(&changed_targets(callee)));
+            let Some(raised) = callee.raises.as_deref() else {
+                continue;
+            };
+            for (class, ways) in &raised.classes {
+                if !may.lets_through(site.span, ways.mro.as_deref()) {
+                    continue;
+                }
+                let sides = call.raised.entry(class.clone()).or_default();
+                if let Some(a) = raised.around.get(class) {
+                    sides.before.join(&map(&a.before));
+                    sides.after.join(&map(&a.after));
+                }
+            }
+        }
+        out.push(call);
+    }
+    out
+}
+
+/// What a call of the function with the summary `s` may change that outlives it, in its own
+/// terms: the parameters it changes (`self` when it changes an attribute of it), the `self`
+/// attributes, module globals, the output, and `open` when it may raise from a call heki cannot
+/// resolve or makes one itself.
+fn changed_targets(s: &EffectSummary) -> Targets {
+    let mut t = Targets {
+        params: s.mutates_params,
+        globals: s.changes_globals(),
+        output: s.transitive_exec_effects.contains(&ExecEffectKind::Output)
+            || s.direct_exec_effects.contains(&ExecEffectKind::Output),
+        open: s.unknown_calls || s.raises.as_deref().is_some_and(|r| r.open),
+        ..Targets::default()
+    };
+    for w in &s.mutates_self_attrs {
+        t.params |= 1;
+        t.add_self_attr(&w.attr);
+    }
+    t
+}
+
+/// The targets `t` of a callee in the terms of the caller at `site`: a changed parameter is the
+/// caller's parameters, or the attribute of the caller's `self`, the argument may be; a change
+/// of an object the caller made itself does not outlive it. The callee's `self` attributes
+/// are the caller's when the call is on the caller's `self`.
+fn targets_at_call(t: &Targets, site: &CallSite, bc: &BoundCallee) -> Targets {
+    let mut out = Targets {
+        globals: t.globals,
+        output: t.output,
+        open: t.open,
+        ..Targets::default()
+    };
+    for (k, o) in bc.params.iter().enumerate().take(64) {
+        if t.params & (1u64 << k) == 0 {
+            continue;
+        }
+        out.params |= o.may_params | o.typed_field_holder;
+        out.params |= (o.param.iter().map(|(p, _)| *p))
+            .chain(o.param_elements.iter().map(|(p, _)| *p))
+            .chain(o.param_copy.iter().map(|(p, _)| *p))
+            .filter(|p| *p < 64)
+            .fold(0, |acc, p| acc | (1u64 << p));
+        if let Some(attr) = &o.self_attr {
+            out.add_self_attr(attr);
+        }
+    }
+    if site.recv_is_self {
+        for attr in &t.self_attrs {
+            out.add_self_attr(attr);
+        }
+    }
+    out
 }
 
 /// Join into `may` what each call of `sites` running a callee's body there lets through its

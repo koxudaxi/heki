@@ -4600,3 +4600,187 @@ fn slots_keep_at_most_sixteen_literal_keys() {
     assert_eq!(parts[0], "values");
     assert_eq!(parts[16], "[\"k15\"]");
 }
+
+const AROUND_EFFECTS: &str = r#"import json
+import warnings
+from typing import Any
+
+LOG: list[str] = []
+
+
+class Bad(Exception):
+    pass
+
+
+def check(name: str) -> None:
+    if name.endswith("?"):
+        raise Bad(name)
+    LOG.append(name)
+
+
+def record(out: list[str], name: str) -> None:
+    out.append(name)
+
+
+def load(names: list[str], out: list[str]) -> None:
+    record(out, "start")
+    for name in names:
+        check(name)
+    warnings.warn("loaded")
+    record(names, "end")
+
+
+def parsed(text: str, out: list[str]) -> Any:
+    out.append("parsing")
+    value = json.loads(text)
+    print("parsed")
+    return value
+
+
+def guarded(names: list[str], out: list[str]) -> None:
+    try:
+        load(names, out)
+    except Bad:
+        pass
+
+
+def blind(code: str, name: str) -> None:
+    exec(code)
+    check(name)
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.items: list[str] = []
+        self.seen: list[str] = []
+
+    def add(self, name: str) -> None:
+        self.items.append(name)
+        check(name)
+        self.seen.append(name)
+
+    def run(self, name: str) -> None:
+        self.add(name)
+
+    def fill(self, name: str) -> None:
+        load([name], self.seen)
+"#;
+
+const AROUND_ATTEMPTS: &str = r#"class Refused(Exception):
+    pass
+
+
+class Parser:
+    def __init__(self, diagnostics: list[str]) -> None:
+        self.diagnostics = diagnostics  # outlives the parser: the run's diagnostics
+        self.models: list[str] = []
+
+    def parse(self, names: list[str], *, strict: bool = True, quiet: bool = False) -> list[str]:
+        for name in names:
+            if name.startswith("x-") and not quiet:
+                self.diagnostics.append(f"{name} is an extension")  # early: before a raise
+            if strict and name.endswith("?"):
+                raise Refused(name)
+            self.models.append(name.rstrip("?"))
+        if not quiet:
+            self.diagnostics.append(f"{len(self.models)} models")  # late: only past every raise
+        return self.models
+
+    def parse_checked(self, names: list[str], *, strict: bool = True, quiet: bool = False) -> list[str]:
+        """Every diagnostic comes before the first raise."""
+        if not quiet:
+            self.diagnostics.extend(f"{name} is an extension" for name in names if name.startswith("x-"))
+            self.diagnostics.append(f"{len(names)} names")
+        for name in names:
+            if strict and name.endswith("?"):
+                raise Refused(name)
+            self.models.append(name.rstrip("?"))
+        return self.models
+"#;
+
+/// Per class of the `raises` object, what may change before a raise of it and past one, each as
+/// `names, self.<attr>, globals, output, open` in that order.
+fn around(v: &Value) -> Vec<(String, String, String)> {
+    let side = |s: &Value| {
+        let mut names: Vec<String> = strings(&s["params"]);
+        names.extend(strings(&s["self_attrs"]).into_iter().map(|a| format!("self.{a}")));
+        for flag in ["globals", "output", "open"] {
+            if s[flag].as_bool().unwrap() {
+                names.push(flag.to_owned());
+            }
+        }
+        names.join(", ")
+    };
+    (v["raises"]["classes"].as_array().unwrap().iter())
+        .map(|c| {
+            let class = c["class"].as_str().unwrap().to_owned();
+            (class, side(&c["before"]), side(&c["after"]))
+        })
+        .collect()
+}
+
+/// The effects around raises: per class, what outlives the call and may change before a raise
+/// of it, and what lies past one on the way the call would have gone on. A raise skips what its
+/// block's predecessors go on to, a call that may raise adds its callees' sides mapped through
+/// the arguments it binds (a parameter, an attribute of `self`, the receiver `self`), a change of
+/// an object the caller made itself does not outlive it, a clause taking the class drops it, and
+/// a call heki cannot resolve leaves both sides open.
+#[test]
+fn raises_list_the_effects_before_and_past_each_raise() {
+    let p = Project::new("inspect_raise_effects");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/fx.py", AROUND_EFFECTS)
+        .write("pkg/attempts.py", AROUND_ATTEMPTS);
+    let bad = |before: &str, after: &str| {
+        vec![("pkg.fx.Bad".to_owned(), before.to_owned(), after.to_owned())]
+    };
+    assert_eq!(around(&report(&p, "pkg.fx.check")), bad("", "globals"));
+    assert_eq!(
+        around(&report(&p, "pkg.fx.load")),
+        bad("out, globals", "names, globals, output")
+    );
+    assert_eq!(
+        around(&report(&p, "pkg.fx.parsed")),
+        [(
+            "json.JSONDecodeError".to_owned(),
+            "out".to_owned(),
+            "output".to_owned()
+        )]
+    );
+    assert_eq!(around(&report(&p, "pkg.fx.guarded")), []);
+    assert_eq!(
+        around(&report(&p, "pkg.fx.blind")),
+        bad("open", "globals, open")
+    );
+    let add = bad("self, self.items", "self, self.seen, globals");
+    assert_eq!(around(&report(&p, "pkg.fx.Holder.add")), add);
+    assert_eq!(around(&report(&p, "pkg.fx.Holder.run")), add);
+    assert_eq!(
+        around(&report(&p, "pkg.fx.Holder.fill")),
+        bad("self, self.seen, globals", "globals, output")
+    );
+    // Every diagnostic of `parse_checked` comes before the loop that raises: none lies past it.
+    let refused = |after: &str| {
+        vec![(
+            "pkg.attempts.Refused".to_owned(),
+            "self, self.diagnostics, self.models".to_owned(),
+            after.to_owned(),
+        )]
+    };
+    let parse = report(&p, "pkg.attempts.Parser.parse");
+    assert_eq!(
+        around(&parse),
+        refused("self, self.diagnostics, self.models")
+    );
+    let checked = report(&p, "pkg.attempts.Parser.parse_checked");
+    assert_eq!(around(&checked), refused("self, self.models"));
+    let (code, text, err) = p.heki(&["inspect", "pkg.attempts.Parser.parse_checked"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        text.contains(concat!(
+            "  pkg.attempts.Refused before: changes self, self.diagnostics, self.models\n",
+            "  pkg.attempts.Refused after: changes self, self.models\n"
+        )),
+        "{text}"
+    );
+}

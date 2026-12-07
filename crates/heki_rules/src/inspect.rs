@@ -427,6 +427,28 @@ pub struct RaisedClass {
     pub ways: Vec<RaiseWay>,
     /// More ways were left out.
     pub more: bool,
+    /// What outlives the call that may change before a raise of the class.
+    pub before: RaiseEffects,
+    /// What outlives the call that may change past a raise of the class, on the way the call
+    /// would have gone on: what a raise there skips.
+    pub after: RaiseEffects,
+}
+
+/// What outlives a call that may change on one side of a raise: an effect counts wherever it may
+/// run on that side.
+#[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct RaiseEffects {
+    /// The parameters whose objects may change, by name.
+    pub params: Vec<String>,
+    /// The attributes of `self` that may change, at most eight.
+    pub self_attrs: Vec<String>,
+    /// A module global may change.
+    pub globals: bool,
+    /// The program's output may be written: a warning, a log record, `print`.
+    pub output: bool,
+    /// More may change than it lists: a call heki cannot resolve, more than eight attributes.
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -1030,8 +1052,9 @@ impl<'i> Builder<'_, 'i> {
         chain.into_iter().map(|h| self.hop(h)).collect()
     }
 
-    /// What the function with the summary `summary` may raise ([`Raises`]).
-    fn raises(&self, summary: &heki_effect::EffectSummary) -> Raises {
+    /// What the function with the summary `summary` and the parameters `params` may raise
+    /// ([`Raises`]).
+    fn raises(&self, summary: &heki_effect::EffectSummary, params: &[String]) -> Raises {
         use heki_effect::raises::OriginKind;
         let Some(may) = summary.raises.as_deref() else {
             return Raises {
@@ -1068,12 +1091,34 @@ impl<'i> Builder<'_, 'i> {
                     })
                     .collect(),
                 more: ways.more,
+                before: raise_effects(may.around.get(class).map(|a| &a.before), params),
+                after: raise_effects(may.around.get(class).map(|a| &a.after), params),
             })
             .collect();
         Raises {
             open: may.open,
             classes,
         }
+    }
+}
+
+/// [`RaiseEffects`] of `targets`, naming the parameters by `params`.
+fn raise_effects(
+    targets: Option<&heki_effect::raises::Targets>,
+    params: &[String],
+) -> RaiseEffects {
+    let Some(t) = targets else {
+        return RaiseEffects::default();
+    };
+    RaiseEffects {
+        params: (0..64u8)
+            .filter(|i| t.params & (1u64 << i) != 0)
+            .map(|i| param_name(i, params))
+            .collect(),
+        self_attrs: t.self_attrs.clone(),
+        globals: t.globals,
+        output: t.output,
+        open: t.open,
     }
 }
 
@@ -1210,7 +1255,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let contracts = inputs.contracts.of(key, &shown);
         let purity = purity(b, key, summary, &effects, &changes, function.stub);
         let registered = self.registered(key, &params);
-        let raises = b.raises(summary);
+        let raises = b.raises(summary, &params);
         let slots = self.slots(key, summary);
         InspectReport {
             version: INSPECT_VERSION,

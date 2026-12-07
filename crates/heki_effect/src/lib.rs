@@ -2654,7 +2654,9 @@ impl EffectSummary {
     /// are kept), and it holds no task scope.
     pub(crate) fn lose_cycle_facts(&mut self, raises_kept: bool) {
         if raises_kept {
-            self.raises.get_or_insert_with(Default::default).open = true;
+            let may = self.raises.get_or_insert_with(Default::default);
+            may.open = true;
+            may.open_around();
         }
         self.unknown_calls = true;
         self.only_read_params = 0;
@@ -4361,6 +4363,8 @@ pub struct OptInFacts {
     /// [`EffectSummary::raises`], which `heki inspect` shows and the language server keeps
     /// current.
     pub raises: bool,
+    /// [`raises::MayRaise::around`] besides [`Self::raises`], which `heki inspect` shows.
+    pub raise_effects: bool,
     /// [`OptInTables::slot_stores`], which `heki inspect` lists and `heki recommend`'s offer
     /// for an `Any` slot reads ([`slots`]).
     pub slot_classes: bool,
@@ -4394,6 +4398,7 @@ impl OptInFacts {
         dispatch: false,
         class_owners: false,
         raises: true,
+        raise_effects: true,
         slot_classes: true,
     };
 
