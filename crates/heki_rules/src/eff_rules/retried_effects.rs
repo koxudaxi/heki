@@ -329,7 +329,7 @@ impl Pair<'_, '_, '_> {
         }
         let (first, second) = self.calls;
         let same = |a: VarId, b: VarId| {
-            (self.judge.values).same_object(self.judge.shape, a, b, self.inside)
+            (self.judge.values).same_object(self.judge.shape, self.judge.budget, a, b, self.inside)
         };
         let name = |v: VarId| f.source_var_name(v).map(str::to_owned);
         let offset = usize::from(self.sites.0.binds_recv);
