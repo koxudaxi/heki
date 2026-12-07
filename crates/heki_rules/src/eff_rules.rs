@@ -1113,6 +1113,7 @@ mod lock_retaken;
 mod never_iterated;
 mod path_boundaries;
 pub(crate) mod recursion_handlers;
+mod retried_effects;
 mod set_order_output;
 mod unawaited_callables;
 mod unlocked_writes;
@@ -1250,6 +1251,17 @@ pub(crate) fn eff121(
     out: &mut Vec<Diagnostic>,
 ) {
     escaping_input::run(cx, entries, unit, out);
+}
+
+/// `EFF124` (opt-in, heuristic): a second attempt of a call over the same input that repeats
+/// what the first attempt did to state outliving both, or, silenced, loses what it never
+/// reached.
+pub(crate) fn eff124(
+    cx: &CheckContext<'_>,
+    unit: &crate::UnitRun<'_, '_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    retried_effects::run(cx, unit, out);
 }
 
 /// `forbid` tokens of `[[tool.heki.effect-boundaries]]` and the execution effects each one

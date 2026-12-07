@@ -29,7 +29,7 @@ const CONFIG: &str = r#"[project]
 name = "t"
 
 [tool.heki.lint]
-extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
+extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "EFF124", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA102", "DATA103"]
 
 [tool.heki.lint.exceptions]
 entries = ["pkg.escaping_cli:main"]
@@ -1521,6 +1521,11 @@ const ESCAPING_LOAD: &str = "from pathlib import Path\n\n\ndef read(path: str) -
 const ESCAPING_CLI: &str = "import sys\n\nfrom pkg.escaping_load import read\n\n\ndef main() -> None:\n    print(read(sys.argv[1]))\n";
 const ESCAPING_MID: &str =
     "from pkg.escaping_load import read\n\n\ndef relay(path: str) -> str:\n    return read(path)\n";
+
+// A parser warning before it raises, and a function of another module calling it again after
+// the exception (`EFF124`).
+const RETRY_PARSE: &str = "import warnings\n\n\nclass Refused(Exception):\n    pass\n\n\ndef parse(names: list[str], strict: bool = True) -> list[str]:\n    for name in names:\n        warnings.warn(name)\n        if strict and not name.isidentifier():\n            raise Refused(name)\n    return names\n";
+const RETRY_LOAD: &str = "from pkg.retry_parse import Refused, parse\n\n\ndef load(names: list[str]) -> list[str]:\n    try:\n        return parse(names)\n    except Refused:\n        return parse(names, strict=False)\n";
 
 // `MUT115`: the declarations of a copied class and of the builtin containers' subclasses in
 // other modules, and a helper in another module, decide whether a change below a copy states
@@ -10930,6 +10935,32 @@ fn steps_eff121() -> Vec<Step> {
     ]
 }
 
+/// `EFF124`: whether the second attempt repeats the first one's output comes from the parser, in
+/// another module, which stops and starts warning before its raise.
+fn steps_eff124() -> Vec<Step> {
+    let quiet = RETRY_PARSE.replace("        warnings.warn(name)\n", "");
+    vec![
+        Step::new(
+            "a function calls a parser of another module again after it raised",
+            vec![
+                Action::Create("pkg/retry_parse.py", RETRY_PARSE.to_owned()),
+                Action::Create("pkg/retry_load.py", RETRY_LOAD.to_owned()),
+            ],
+        )
+        .present(&[("pkg/retry_load.py", "EFF124")]),
+        Step::new(
+            "the parser stops warning",
+            vec![save("pkg/retry_parse.py", &quiet)],
+        )
+        .absent(&[("pkg/retry_load.py", "EFF124")]),
+        Step::new(
+            "the parser warns again before it raises",
+            vec![save("pkg/retry_parse.py", RETRY_PARSE)],
+        )
+        .present(&[("pkg/retry_load.py", "EFF124")]),
+    ]
+}
+
 /// `EFF119`: whether a yield is inside a task scope comes from a project context manager of
 /// another module (whose yield moves out of its task group and back), from the references of
 /// another module (handing the generator to `Depends` makes a context manager of it), and from
@@ -14107,6 +14138,7 @@ sessions!(editing, Session::start, {
     data_values: steps_data_values,
     data104: steps_data104,
     eff121: steps_eff121,
+    eff124: steps_eff124,
     attribute_types: steps_attribute_types,
     builtin_receivers: steps_builtin_receivers,
     receiver_typing: steps_receiver_typing,

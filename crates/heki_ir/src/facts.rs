@@ -532,7 +532,7 @@ pub struct ModuleConstants {
 
 impl ModuleConstants {
     /// A global load of the builtin `name` in any code of the module finds the real builtin.
-    fn trusts_builtin(&self, name: &str) -> bool {
+    pub fn trusts_builtin(&self, name: &str) -> bool {
         !self.dynamic && !self.shadowed.contains(name)
     }
 }

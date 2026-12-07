@@ -946,10 +946,12 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
             .any(|code| selection.is_enabled(code)),
         guarded: selection.is_enabled("EFF117"),
         checkpoints: selection.is_enabled("EFF118"),
-        output: false,
+        // `EFF124` reads the output among the effects around raises.
+        output: selection.is_enabled("EFF124"),
         task_scopes: selection.is_enabled("EFF119"),
         fresh_returns: selection.is_enabled("MUT119"),
-        shared_state: false,
+        // `EFF124` reads the module globals among the effects around raises.
+        shared_state: selection.is_enabled("EFF124"),
         blind_spots: false,
         imports: ["IMP101", "IMP102", "IMP104", "IMP301", "IMP302"]
             .iter()
@@ -958,8 +960,8 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         suggestions: false,
         dispatch: false,
         class_owners: false,
-        raises: selection.is_enabled("EFF121"),
-        raise_effects: false,
+        raises: selection.is_enabled("EFF121") || selection.is_enabled("EFF124"),
+        raise_effects: selection.is_enabled("EFF124"),
         slot_classes: false,
     }
 }

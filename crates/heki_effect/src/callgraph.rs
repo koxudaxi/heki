@@ -868,7 +868,7 @@ fn call_effects(
             .filter(|(_, callee)| body_runs_on_stack(site, callee));
         for (bc, callee) in callees {
             let map = |t: &Targets| targets_at_call(t, local, site, bc);
-            call.whole.join(&map(&changed_targets(callee)));
+            call.whole.join(&map(&Targets::of_summary(callee)));
             let Some(raised) = callee.raises.as_deref() else {
                 continue;
             };
@@ -886,29 +886,6 @@ fn call_effects(
         out.push(call);
     }
     out
-}
-
-/// What a call of the function with the summary `s` may change that outlives it, in its own
-/// terms: the parameters it changes (`self` when it changes an attribute of it), the `self`
-/// attributes, module globals, the output, and `open` when it, or a function it calls, makes a
-/// call heki cannot resolve ([`crate::raises::MayRaise::effects_open`]).
-fn changed_targets(s: &EffectSummary) -> Targets {
-    let mut t = Targets {
-        params: s.mutates_params,
-        globals: s.changes_globals(),
-        output: s.transitive_exec_effects.contains(&ExecEffectKind::Output)
-            || s.direct_exec_effects.contains(&ExecEffectKind::Output),
-        open: s.unknown_calls || s.raises.as_deref().is_some_and(|r| r.effects_open),
-        ..Targets::default()
-    };
-    for &i in s.changed_param_attrs.keys().filter(|i| **i < 64) {
-        t.params_below |= 1u64 << i;
-    }
-    for w in &s.mutates_self_attrs {
-        t.params |= 1;
-        t.add_self_attr(&w.attr);
-    }
-    t
 }
 
 /// The targets `t` of a callee in the terms of the caller (whose local facts are `local`) at
