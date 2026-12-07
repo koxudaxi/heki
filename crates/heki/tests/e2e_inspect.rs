@@ -4725,7 +4725,7 @@ fn around(v: &Value) -> Vec<(String, String, String)> {
 
 /// The effects around raises: per class, what outlives the call and may change before a raise
 /// of it, and what lies past one on the way the call would have gone on. A raise skips what its
-/// block's predecessors go on to, a call that may raise adds its callees' sides mapped through
+/// block would have gone on to, a call that may raise adds its callees' sides mapped through
 /// the arguments it binds (a parameter, an attribute of `self`, the receiver `self`), a change of
 /// an object the caller made itself does not outlive it, a clause taking the class drops it, and
 /// a call heki cannot resolve leaves both sides open.
@@ -4787,6 +4787,147 @@ fn raises_list_the_effects_before_and_past_each_raise() {
         )),
         "{text}"
     );
+}
+
+const SKIPPED_PAST_BLOCKS: &str = r#"import contextlib
+
+
+def nested_if(flag, other, out):
+    if flag:
+        if other:
+            pass
+        raise ValueError()
+    out.append("done")
+
+
+def nested_else(flag, other, out, xs):
+    if flag:
+        if other:
+            xs.append(1)
+        else:
+            xs.append(2)
+        raise ValueError()
+    out.append("done")
+
+
+def matched(kind, other, out):
+    match kind:
+        case 1:
+            if other:
+                pass
+            raise ValueError()
+        case _:
+            pass
+    out.append("done")
+
+
+def in_try(flag, other, out):
+    if flag:
+        try:
+            if other:
+                pass
+            raise ValueError()
+        except KeyError:
+            pass
+    out.append("done")
+
+
+def in_with(flag, other, out):
+    if flag:
+        with contextlib.suppress(KeyError):
+            if other:
+                pass
+            raise ValueError()
+    out.append("done")
+
+
+def suppressed(other, out):
+    with contextlib.suppress(KeyError):
+        if other:
+            pass
+        raise ValueError()
+    out.append("done")
+
+
+def loop_break(items, other, out):
+    for item in items:
+        if item:
+            if other:
+                break
+            raise ValueError()
+        out.append(item)
+
+
+def loop_continue(items, other, out):
+    for item in items:
+        if item:
+            if other:
+                continue
+            raise ValueError()
+        out.append(item)
+
+
+def loop_body_ends(flag, other, out):
+    while flag:
+        if other:
+            pass
+        raise ValueError()
+    out.append("done")
+
+
+def other_arm(flag, out, xs):
+    if flag:
+        raise ValueError()
+    else:
+        xs.append(1)
+    out.append("done")
+"#;
+
+/// A `raise` skips what its block would have gone on to through every construct around it, also
+/// past blocks that lead only to it: the code after an `if`, a `match`, a `try` or a `with` whose
+/// body raises after a nested `if`, and the rest of a loop's body past a `break` or `continue`.
+/// What only another arm runs is not skipped.
+#[test]
+fn a_raise_skips_the_code_past_the_constructs_around_it() {
+    let p = Project::new("inspect_raise_effects_skipped");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/skip.py", SKIPPED_PAST_BLOCKS);
+    let sides = |before: &str, after: &str| {
+        vec![(
+            "builtins.ValueError".to_owned(),
+            before.to_owned(),
+            after.to_owned(),
+        )]
+    };
+    let mut got = Vec::new();
+    for name in [
+        "nested_if",
+        "nested_else",
+        "matched",
+        "in_try",
+        "in_with",
+        "suppressed",
+        "loop_break",
+        "loop_continue",
+        "loop_body_ends",
+        "other_arm",
+    ] {
+        got.push((name, around(&report(&p, &format!("pkg.skip.{name}")))));
+    }
+    // A method call on an untyped parameter is a call heki cannot resolve: open where it runs.
+    let want = vec![
+        ("nested_if", sides("", "out, open")),
+        ("nested_else", sides("xs, open", "out, open")),
+        ("matched", sides("", "out, open")),
+        ("in_try", sides("", "out, open")),
+        ("in_with", sides("", "out, open")),
+        ("suppressed", sides("", "out, open")),
+        ("loop_break", sides("out, open", "out, open")),
+        ("loop_continue", sides("out, open", "out, open")),
+        ("loop_body_ends", sides("", "out, open")),
+        ("other_arm", sides("", "out, open")),
+    ];
+    assert_eq!(got, want);
 }
 
 /// What heki cannot see sits where it runs. A project function the configuration declares as

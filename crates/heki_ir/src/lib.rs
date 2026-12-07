@@ -1042,6 +1042,13 @@ pub struct IrFunction {
     /// message, but raises `AssertionError` with it: no entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raises: Vec<(BlockId, Option<VarId>)>,
+    /// The edges a block's code would go on along had nothing ended it, sorted: after a
+    /// `raise`, `return`, `break` or `continue`, the way on of each construct around it (the
+    /// jump to the join of an `if` or a `match`, back to a loop's header, past a `try` or a
+    /// `with`), which its block never takes; and from code no path reaches, its own edges.
+    /// Following them from a `raise` through blocks no path reaches finds the code it skips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fall_through: Vec<(BlockId, BlockId)>,
     /// The `try` statements with `except*` clauses, in the order their clauses are lowered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub except_star: Vec<ExceptStar>,

@@ -20,7 +20,8 @@
 //! - **Effects around raises** ([`Around`]): per class, the outliving effects that may run
 //!   before a raise of it (`before`) and those past it that a raise there skips (`after`). The
 //!   local pass records where the function's own effects and its project calls are
-//!   ([`EffectOrder`]): two closures over the blocks, one each way. Propagation maps each call's
+//!   ([`EffectOrder`]): closures over the blocks, backward, forward, and forward past each
+//!   `raise` along the ways on of the constructs around it. Propagation maps each call's
 //!   effects through the arguments it binds. A may-fact on both sides: an effect counts on a side
 //!   wherever it may run there.
 //!
@@ -212,14 +213,42 @@ pub struct EffectOrder {
     pub everywhere: Targets,
 }
 
+/// What each project call of an [`EffectOrder`] changes, by its index, and all of them joined.
+#[derive(Debug, Default)]
+pub struct CallTargets {
+    each: Vec<Targets>,
+    all: Targets,
+}
+
 impl EffectOrder {
-    /// The targets of `side`, with the effects `whole(i)` of each project call `i` it counts.
-    pub fn targets(&self, side: &Side, whole: &[Targets]) -> Targets {
+    /// What each project call changes: the effects of the calls `calls` at its span. One
+    /// lookup per call, so the cost grows with the calls, not with their product.
+    pub fn call_targets(&self, calls: &[CallEffects]) -> CallTargets {
+        let mut out = CallTargets {
+            each: vec![Targets::default(); self.calls.len()],
+            all: Targets::default(),
+        };
+        for c in calls {
+            if let Some((i, _)) = self.call_at(c.span) {
+                out.each[i].join(&c.whole);
+                out.all.join(&c.whole);
+            }
+        }
+        out
+    }
+
+    /// The targets of `side`, with what each project call it counts changes. A side counts at
+    /// most [`MAX_ORDERED_CALLS`] calls apart, or every call.
+    pub fn targets(&self, side: &Side, whole: &CallTargets) -> Targets {
         let mut out = side.own.clone();
         out.join(&self.everywhere);
-        for (i, w) in whole.iter().enumerate() {
-            if self.unordered || (i < MAX_ORDERED_CALLS && side.calls & (1u64 << i) != 0) {
-                out.join(w);
+        if self.unordered {
+            out.join(&whole.all);
+        } else {
+            for (i, w) in whole.each.iter().enumerate().take(MAX_ORDERED_CALLS) {
+                if side.calls & (1u64 << i) != 0 {
+                    out.join(w);
+                }
             }
         }
         out
@@ -431,15 +460,7 @@ impl MayRaise {
     /// raise a class adds what may run before it to `before` and what may run past it to
     /// `after`, with what its callees do around their raises.
     pub fn join_around(&mut self, order: &EffectOrder, calls: &[CallEffects]) {
-        let whole: Vec<Targets> = (order.calls.iter())
-            .map(|(span, _)| {
-                let mut t = Targets::default();
-                for c in calls.iter().filter(|c| c.span == *span) {
-                    t.join(&c.whole);
-                }
-                t
-            })
-            .collect();
+        let whole = order.call_targets(calls);
         let mut around = BTreeMap::new();
         for class in self.classes.keys() {
             let mut sides = Around::default();
@@ -540,6 +561,49 @@ pub struct OrderInput<'p> {
     pub calls: &'p [(Span, (BlockId, usize))],
     pub origins: &'p [(String, Place)],
     pub everywhere: Targets,
+}
+
+/// The sides of a block's own effects and project calls, by instruction: what comes before an
+/// instruction and what comes past it, each joined once for the block, so that every place in
+/// the block reads its two sides at the cost of a search.
+struct BlockSides {
+    /// The instructions, sorted.
+    at: Vec<usize>,
+    /// `before[k]`: the sides of the first `k` instructions joined.
+    before: Vec<Side>,
+    /// `past[k]`: the sides of the instructions from `k` on joined.
+    past: Vec<Side>,
+}
+
+impl BlockSides {
+    fn of(mut items: Vec<(usize, Side)>) -> Self {
+        items.sort_by_key(|(at, _)| *at);
+        let mut before = vec![Side::default()];
+        for (_, side) in &items {
+            let mut next = before[before.len() - 1].clone();
+            next.join(side);
+            before.push(next);
+        }
+        let mut past = vec![Side::default()];
+        for (_, side) in items.iter().rev() {
+            let mut next = past[past.len() - 1].clone();
+            next.join(side);
+            past.push(next);
+        }
+        past.reverse();
+        let at = items.into_iter().map(|(at, _)| at).collect();
+        Self { at, before, past }
+    }
+
+    /// The sides of the instructions before `at`.
+    fn upto(&self, at: usize) -> &Side {
+        &self.before[self.at.partition_point(|&i| i < at)]
+    }
+
+    /// The sides of the instructions past `at`.
+    fn past(&self, at: usize) -> &Side {
+        &self.past[self.at.partition_point(|&i| i <= at)]
+    }
 }
 
 /// The order ways are kept in: no doubt first, then the shortest chain, then the origin.
@@ -720,10 +784,11 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             .open_means(None)
     }
 
-    /// [`EffectOrder`]: the sides of each origin and project call. One closure over the blocks
-    /// each way, on one budget of the function, decides every block once, whatever number of
-    /// places ask: what reaches a block (through exception edges too), and what a block reaches
-    /// through normal edges. Past the budget a side counts every call and is open.
+    /// [`EffectOrder`]: the sides of each origin and project call. Three closures over the
+    /// blocks, on one budget of the function, decide every block once, whatever number of
+    /// places ask: what reaches a block (through exception edges too), what a block reaches
+    /// through normal edges, and what it reaches through the ways on that a `raise` cuts off
+    /// ([`IrFunction::fall_through`]). Past the budget a side counts every call and is open.
     pub fn effect_order(&self, input: &OrderInput<'_>) -> EffectOrder {
         let f = self.shape.f;
         let n = f.blocks.len();
@@ -742,14 +807,8 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             };
             items[at.0.0 as usize].push((at.1, side));
         }
-        let whole: Vec<Side> = (items.iter())
-            .map(|v| {
-                v.iter().fold(Side::default(), |mut acc, (_, s)| {
-                    acc.join(s);
-                    acc
-                })
-            })
-            .collect();
+        let items: Vec<BlockSides> = items.into_iter().map(BlockSides::of).collect();
+        let whole: Vec<Side> = items.iter().map(|v| v.upto(usize::MAX).clone()).collect();
         let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); n];
         for b in &f.blocks {
             for s in b.terminator.successors().into_iter().chain(b.exc_target) {
@@ -757,7 +816,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             }
         }
         let budget = Budget::of_function("raises::effect_order", f);
-        let (back, fwd) = (Closure::new(), Closure::new());
+        let (back, fwd, on) = (Closure::new(), Closure::new(), Closure::new());
         let unknown = Side {
             own: Targets {
                 open: true,
@@ -780,26 +839,41 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             };
             settle(fwd.ask(&budget, b, own, next))
         };
+        // A `raise` skips what its block would have gone on to had it not raised. That way on
+        // may pass blocks no path reaches (code after the `raise`, the join of a construct whose
+        // every arm raised): they run nothing and go on along their own ways on, to code a path
+        // reaches, which goes on along its own edges only.
+        let ways_on = |b: BlockId| {
+            let from = f.fall_through.partition_point(|&(a, _)| a < b);
+            let to = f.fall_through.partition_point(|&(a, _)| a <= b);
+            f.fall_through[from..to].iter().map(|&(_, s)| s)
+        };
+        let skipped = |b: BlockId| {
+            let own = |b: BlockId| match self.shape.reachable(b) {
+                true => whole[b.0 as usize].clone(),
+                false => Side::default(),
+            };
+            let next = |b: BlockId, out: &mut Vec<BlockId>| {
+                out.extend(f.block(b).terminator.successors());
+                if !self.shape.reachable(b) {
+                    out.extend(ways_on(b));
+                }
+            };
+            settle(on.ask(&budget, b, own, next))
+        };
         let before = |b: BlockId, at: usize| {
             let mut side = Side::default();
             for &p in &preds[b.0 as usize] {
                 side.join(&reaching(p));
             }
-            for (_, s) in items[b.0 as usize].iter().filter(|(i, _)| *i < at) {
-                side.join(s);
-            }
+            side.join(items[b.0 as usize].upto(at));
             side
         };
         let anchor = |place: Place| match place {
-            // A `raise` skips the code its block's predecessors would have gone on to.
             Place::Raise(b) => {
                 let mut after = Side::default();
-                for &p in &preds[b.0 as usize] {
-                    for s in f.block(p).terminator.successors() {
-                        if s != b {
-                            after.join(&reached(s));
-                        }
-                    }
+                for s in ways_on(b) {
+                    after.join(&skipped(s));
                 }
                 Anchor {
                     before: before(b, usize::MAX),
@@ -807,10 +881,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
                 }
             }
             Place::At(b, at) => {
-                let mut after = Side::default();
-                for (_, s) in items[b.0 as usize].iter().filter(|(i, _)| *i > at) {
-                    after.join(s);
-                }
+                let mut after = items[b.0 as usize].past(at).clone();
                 for s in f.block(b).terminator.successors() {
                     after.join(&reached(s));
                 }
