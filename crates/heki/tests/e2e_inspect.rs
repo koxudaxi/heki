@@ -2059,6 +2059,10 @@ changes
   other objects  not computed (an ownership contract, MUT108, MUT112, or MUT120 propagates them)
 
 retains  stores url; what it keeps is not computed (needs an ownership contract)
+
+slots
+  items items: values heki gives no class
+
 returns  value: state that outlives the call
 
 callees  2
@@ -2361,10 +2365,10 @@ def outer(target):
 
 
 def chain1(x):
-    return chain2(x)
+    return chaiclassless(x)
 
 
-def chain2(x):
+def chaiclassless(x):
     return chain3(x)
 
 
@@ -2667,7 +2671,7 @@ fn the_text_form_shows_every_kind_of_fact() {
     has(&text("callers.leaf", &[]), "callees   none\n");
     let unknown = text("facts.Mixin.execute", &[]);
     has(&unknown, "  pure");
-    let top = text("m.chain2", &[]);
+    let top = text("m.chaiclassless", &[]);
     has(&top, "impure: effects");
     let owned = Project::new("inspect_text_owned");
     owned
@@ -4303,4 +4307,234 @@ fn a_write_to_the_output_makes_the_function_impure() {
     // heki check reports none of them.
     let (code, out, err) = p.heki(&["check", "--heuristic", "."]);
     assert_eq!(code, 0, "{out}\n{err}");
+}
+
+/// The slots of a holder class: what the project's changes in place add
+/// to the containers its instances' attributes hold, listed on each of its methods, also where
+/// an annotation names the items as `Any`. `self` added in a method is that method's class.
+#[test]
+fn slots_list_the_classes_stored_into_a_container_attribute() {
+    let p = Project::new("inspect_slot_classes");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/graph.py",
+            r#"from typing import Any
+
+
+class Reference:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.children: list[Any] = []
+        self.table: dict[str, Any] = {}
+        self.untyped = []
+        self.many = []
+
+
+class DataType:
+    def __init__(self, reference: Reference | None) -> None:
+        if reference is not None:
+            reference.children.append(self)
+
+    def replace_reference(self, reference: Reference) -> None:
+        reference.children.append(self)
+        reference.table["kind"] = self
+        reference.table[reference.path] = 1
+
+
+class A:
+    pass
+
+
+class B:
+    pass
+
+
+def fill(r: Reference, value) -> None:
+    r.untyped.append(value)
+    r.many.append(A())
+    r.many.append(B())
+    r.many.append(1)
+    r.many.append("x")
+"#,
+        )
+        .write(
+            "pkg/model.py",
+            r#"from pkg.graph import Reference
+
+
+class DataModel:
+    def __init__(self, reference: Reference, base: Reference | None = None) -> None:
+        self.reference = reference
+        if base is not None:
+            base.children.append(self)
+"#,
+        );
+    let v = report(&p, "pkg.graph.Reference.__init__");
+    let slots: Vec<String> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| {
+            let classes = s["classes"].as_array().map_or_else(
+                || "open".to_owned(),
+                |cs| {
+                    (cs.iter())
+                        .map(|c| {
+                            format!(
+                                "{} {}",
+                                c["class"].as_str().unwrap(),
+                                strings(&c["sites"]).join(" ")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+            );
+            format!(
+                "{} {}: {classes}",
+                s["attr"].as_str().unwrap(),
+                s["part"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            "children items: pkg.graph.DataType pkg/graph.py:16 pkg/graph.py:19, pkg.model.DataModel pkg/model.py:8",
+            "many items: open",
+            "table values: builtins.int pkg/graph.py:21, pkg.graph.DataType pkg/graph.py:20",
+            "table [\"kind\"]: pkg.graph.DataType pkg/graph.py:20",
+            "untyped items: open",
+        ],
+    );
+    // A function that is no method lists none.
+    assert!(report(&p, "pkg.graph.fill").get("slots").is_none());
+    let (_, out, _) = p.heki(&["inspect", "pkg.graph.Reference.__init__"]);
+    assert!(
+        out.contains("slots\n  children items: pkg.graph.DataType (pkg/graph.py:16, pkg/graph.py:19), pkg.model.DataModel (pkg/model.py:8)\n  many items: values heki gives no class\n"),
+        "{out}"
+    );
+}
+
+/// What a store adds when its value has no class (a function), when one value takes two
+/// stores, and when two files add classes to one holder (four classes are open).
+#[test]
+fn slots_join_self_typed_classless_and_repeated_stores() {
+    let p = Project::new("inspect_slot_shapes");
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/holder.py",
+            r#"from typing import Self
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.selfs = []
+        self.classless = []
+        self.twice = []
+        self.across = []
+
+    def add(self, other: Self) -> None:
+        self.selfs.append(other)
+        self.classless.append(print)
+        items = self.twice
+        items.append(Holder())
+        items.append(Holder())
+"#,
+        )
+        .write(
+            "pkg/one.py",
+            "from pkg.holder import Holder\n\n\nclass A:\n    pass\n\n\nclass B:\n    pass\n\n\ndef fill(h: Holder) -> None:\n    h.across.append(A())\n    h.across.append(B())\n",
+        )
+        .write(
+            "pkg/two.py",
+            "from pkg.holder import Holder\n\n\nclass C:\n    pass\n\n\nclass D:\n    pass\n\n\ndef fill(h: Holder) -> None:\n    h.across.append(C())\n    h.across.append(D())\n",
+        );
+    let v = report(&p, "pkg.holder.Holder.__init__");
+    let slots: Vec<String> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| {
+            let classes = s["classes"].as_array().map_or_else(
+                || "open".to_owned(),
+                |cs| {
+                    (cs.iter())
+                        .map(|c| {
+                            format!(
+                                "{} {}",
+                                c["class"].as_str().unwrap(),
+                                strings(&c["sites"]).join(" ")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+            );
+            format!(
+                "{} {}: {classes}",
+                s["attr"].as_str().unwrap(),
+                s["part"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            "across items: open",
+            "classless items: open",
+            "selfs items: pkg.holder.Holder pkg/holder.py:12",
+            "twice items: pkg.holder.Holder pkg/holder.py:15 pkg/holder.py:16",
+        ],
+    );
+}
+
+/// An attribute whose type is a union of container kinds: a store valid for each kind adds to
+/// the part of each.
+#[test]
+fn slots_of_a_union_of_container_kinds_take_every_kind() {
+    let p = Project::new("inspect_slot_union");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/holder.py",
+        r#"from typing import Any
+
+
+class A:
+    pass
+
+
+class Holder:
+    def __init__(self, data: dict[int, Any] | list[Any]) -> None:
+        self.data = data
+
+    def put(self) -> None:
+        self.data[0] = A()
+"#,
+    );
+    let v = report(&p, "pkg.holder.Holder.__init__");
+    let slots: Vec<String> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| format!("{} {} {}", s["attr"], s["part"], s["classes"]))
+        .collect();
+    let a = r#"[{"class":"pkg.holder.A","sites":["pkg/holder.py:13"]}]"#;
+    assert_eq!(
+        slots,
+        [
+            format!(r#""data" "items" {a}"#),
+            format!(r#""data" "values" {a}"#)
+        ]
+    );
+}
+
+/// Past 16 literal keys, a slot keeps the values of its further keys only as its values.
+#[test]
+fn slots_keep_at_most_sixteen_literal_keys() {
+    let p = Project::new("inspect_slot_keys");
+    let stores: String = (0..18)
+        .map(|i| format!("        self.table[\"k{i:02}\"] = 1\n"))
+        .collect();
+    p.write("pkg/__init__.py", "").write(
+        "pkg/table.py",
+        &format!("class Table:\n    def __init__(self) -> None:\n        self.table = {{}}\n\n    def fill(self) -> None:\n{stores}"),
+    );
+    let v = report(&p, "pkg.table.Table.fill");
+    let parts: Vec<&str> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| s["part"].as_str().unwrap())
+        .collect();
+    assert_eq!(parts.len(), 17, "{parts:?}");
+    assert_eq!(parts[0], "values");
+    assert_eq!(parts[16], "[\"k15\"]");
 }

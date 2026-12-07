@@ -67,6 +67,7 @@ pub mod readonly;
 mod report;
 pub mod resolver;
 mod scc;
+pub mod slots;
 mod stub_types;
 mod summary;
 pub mod task_scopes;
@@ -3767,6 +3768,11 @@ pub struct OptInTables {
     /// point of the program ([`OptInFacts::raises`]). Read through [`FileSummary::main_guards`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub main_guards: Vec<Span>,
+    /// What the file's changes in place add to the containers attributes of project instances
+    /// hold ([`slots::SlotStore`]; local, IR-free; empty unless [`OptInFacts::slot_classes`]).
+    /// Read through [`ProjectIndex::slot_classes`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_stores: Option<Box<slots::SlotStores>>,
 }
 
 /// A class whose `class` statement the module body runs ([`OptInTables::class_owners`]).
@@ -4355,6 +4361,9 @@ pub struct OptInFacts {
     /// [`EffectSummary::raises`], which `heki inspect` shows and the language server keeps
     /// current.
     pub raises: bool,
+    /// [`OptInTables::slot_stores`], which `heki inspect` lists and `heki recommend`'s offer
+    /// for an `Any` slot reads ([`slots`]).
+    pub slot_classes: bool,
 }
 
 impl OptInFacts {
@@ -4385,6 +4394,7 @@ impl OptInFacts {
         dispatch: false,
         class_owners: false,
         raises: true,
+        slot_classes: true,
     };
 
     /// Whether the summaries keep the effect `e` of the catalog calls and declared functions:
@@ -4446,6 +4456,16 @@ pub fn summarize_project_with_reads<M: Send>(
 }
 
 impl ProjectIndex {
+    /// The slots of the instances of `class` ([`slots::of_class`]): empty while
+    /// [`OptInFacts::slot_classes`] is off.
+    pub fn slot_classes(&self, decls: &ProjectDecls, class: &str) -> Vec<slots::SlotClasses> {
+        let files = (self.files.iter()).filter_map(|(path, f)| {
+            let stores = f.opt_in_tables.as_ref()?.slot_stores.as_deref()?;
+            Some((path.as_path(), &stores.0[..]))
+        });
+        slots::of_class(decls, files, class)
+    }
+
     /// [`Contracts::rows_moved`] of the contracts the summaries were made with.
     pub fn contract_rows_moved(&self, project: &ProjectDecls) -> bool {
         self.contracts

@@ -270,6 +270,22 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
         sections.push(Section::new("registered", None, registered));
     }
     sections.extend(raises_section(s, &r.raises));
+    let mut slots = String::new();
+    for slot in &r.slots {
+        let classes = slot.classes.as_ref().map_or_else(
+            || "values heki gives no class".to_owned(),
+            |classes| {
+                (classes.iter())
+                    .map(|c| format!("{} ({})", c.class, c.sites.join(", ")))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+        );
+        let _ = writeln!(slots, "  {} {}: {classes}", slot.attr, slot.part);
+    }
+    if !slots.is_empty() {
+        sections.push(Section::new("slots", None, slots));
+    }
     let ret = &r.returns;
     let origins = match &ret.origins {
         None => "a constant or a value of unknown origin".to_owned(),

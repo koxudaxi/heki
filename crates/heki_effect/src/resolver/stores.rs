@@ -6457,3 +6457,150 @@ impl ProjectDecls {
         self.property_names.contains(attr) && self.own_method(class, attr).is_some()
     }
 }
+
+/// [`crate::OptInTables::slot_stores`]: what the module's changes in place add to the
+/// containers attributes of project instances hold, by holder class (canonical fqn), attribute
+/// and part ([`crate::slots`]). The changes and their receivers are those the declarations join
+/// ([`storing_functions`], [`Classifier::holders`], [`Classifier::added_by`]'s aliases); unlike
+/// the declarations, an annotation naming item types (`list[Any]`) does not hide them. `self`
+/// added in a method is an instance of the method's class. A change heki cannot type, and a
+/// function whose changes heki cannot list, leave the part open.
+pub(crate) fn slot_stores(
+    input: &ModuleInput<'_>,
+    project: &ProjectDecls,
+    kb: &EffectiveEcosystemKb,
+) -> Vec<crate::slots::SlotStore> {
+    use crate::slots::{SlotAdds, SlotPart, SlotValue};
+    use crate::types::{Container, Elem};
+    let cx = TypeCtx::new(input, project, kb);
+    let fns = storing_functions(input, &cx);
+    // The semantic model declares every module the analysis summarizes.
+    let decls = project
+        .module(&input.module_name)
+        .unwrap_or(&super::EMPTY_DECLS);
+    let unfixed = Unfixed::of(input, project, &fns);
+    let declared = |_: &str| None;
+    // The module's lines, indexed at its first store.
+    let lines = std::cell::OnceCell::new();
+    let line = |start: u32| {
+        (lines.get_or_init(|| heki_ast::LineIndex::from_source(input.source))).line(start)
+    };
+    let mut out: BTreeMap<(String, String, SlotPart), SlotValue> = BTreeMap::new();
+    let mut add = |class: &str, attr: &str, part: SlotPart, value: SlotValue| {
+        let key = (class.to_owned(), attr.to_owned(), part);
+        match out.get_mut(&key) {
+            Some(joined) => joined.join(&value),
+            None => {
+                out.insert(key, value);
+            }
+        }
+    };
+    for s in &fns {
+        let loads: Vec<(&ChangedLoad<'_>, VarId, &str)> = (s.changed.iter())
+            .filter(|load| !load.handed_on)
+            .filter_map(|load| match load.of {
+                LoadOf::Attr(obj, attr) => Some((load, obj, attr)),
+                LoadOf::Name(_) | LoadOf::Import(_) => None,
+            })
+            .collect();
+        if loads.is_empty() {
+            continue;
+        }
+        let types = cx.infer_types(s.f);
+        let budget = Budget::of_function("slot stores", s.f);
+        let classifier = Classifier::new(&cx, decls, s, &types, &declared, &unfixed);
+        // The classes of a value added, at the line of its store.
+        let value_of = |elem: &Elem, at: u32| -> Option<SlotValue> {
+            let t = match elem {
+                Elem::Empty => return None,
+                Elem::Unknown => return Some(SlotValue::Open),
+                Elem::Of(t) => t,
+            };
+            let classes: Vec<String> = (t.members().iter())
+                .map(|o| project.canonical(&o.class))
+                .collect();
+            if classes.is_empty() {
+                return Some(SlotValue::Open);
+            }
+            let lines = BTreeSet::from([at]);
+            let classes = classes.into_iter().map(|c| (c, lines.clone()));
+            let mut value = SlotValue::Classes(BTreeMap::new());
+            value.join(&SlotValue::Classes(classes.collect()));
+            Some(value)
+        };
+        for (load, obj, attr) in loads {
+            let holders: Vec<String> = (classifier.holders(obj).into_iter())
+                .filter_map(|holder| match holder {
+                    Holder::Own { class, .. } => Some(format!("{}.{class}", input.module_name)),
+                    Holder::Class(class) => Some(class),
+                    Holder::Module(_) | Holder::AnyModule => None,
+                })
+                .collect();
+            if holders.is_empty() {
+                continue;
+            }
+            // The container kinds the load may give (every kind of a union), or every kind when
+            // the inference knows none.
+            let all = [Container::Sequence, Container::Set, Container::Map];
+            let members = types.ty(load.dst).map(Ty::members).unwrap_or_default();
+            let mut kinds: Vec<Container> = (all.into_iter())
+                .filter(|&k| (members.iter()).any(|o| Container::of_class(&o.class) == Some(k)))
+                .collect();
+            if kinds.is_empty() {
+                kinds = all.to_vec();
+            }
+            // What the changes of the load's value and of every value aliasing it add.
+            let mut open = SlotAdds::default();
+            open.add(SlotPart::Items, SlotValue::Open);
+            open.add(SlotPart::Values, SlotValue::Open);
+            let added = s.changes.as_ref().and_then(|changes| {
+                Closure::new().ask(
+                    &budget,
+                    load.dst,
+                    |v| {
+                        let mut adds = SlotAdds::default();
+                        // The receivers of `by_receiver` are the changes `Change::of` knows.
+                        let known = (changes.by_receiver.get(&v).into_iter().flatten())
+                            .filter_map(|inst| Some((inst, Change::of(&inst.kind)?.1)));
+                        for (inst, change) in known {
+                            let at = line(inst.span.start);
+                            for &k in &kinds {
+                                let Some((first, second)) = k.added(&change, &*types) else {
+                                    continue;
+                                };
+                                if k != Container::Map {
+                                    if let Some(v) = value_of(&first, at) {
+                                        adds.add(SlotPart::Items, v);
+                                    }
+                                    continue;
+                                }
+                                let Some(value) = value_of(&second, at) else {
+                                    continue;
+                                };
+                                if let InstKind::SubscriptStore {
+                                    key_const: Some(key),
+                                    ..
+                                } = &inst.kind
+                                {
+                                    adds.add(SlotPart::Key(key.clone()), value.clone());
+                                }
+                                adds.add(SlotPart::Values, value);
+                            }
+                        }
+                        adds
+                    },
+                    |v, out| out.extend(changes.aliased_by.get(&v).into_iter().flatten()),
+                )
+            });
+            // Past the budget, or when heki cannot list the changes, they add what heki cannot
+            // type.
+            let added = added.open_means(Rc::new(open));
+            for holder in &holders {
+                for (part, value) in &added.0 {
+                    add(holder, attr, part.clone(), value.clone());
+                }
+            }
+        }
+    }
+    crate::slots::bounded(out)
+}
