@@ -104,14 +104,19 @@ impl SlotValue {
 /// What the changes of one value add to each part of its container, joined over the values
 /// that alias it (a [`heki_ir::walk::Closure`] fact).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SlotAdds(pub(crate) BTreeMap<SlotPart, SlotValue>);
+pub(crate) struct SlotAdds {
+    pub(crate) parts: BTreeMap<SlotPart, SlotValue>,
+    /// Whether a change adds a dict value under a key that is no literal (`d[k] = v`,
+    /// `d.update(m)`): the stores, not their lines, say so, as one line may hold both kinds.
+    pub(crate) other_keys: bool,
+}
 
 impl SlotAdds {
     pub(crate) fn add(&mut self, part: SlotPart, value: SlotValue) {
-        match self.0.get_mut(&part) {
+        match self.parts.get_mut(&part) {
             Some(joined) => joined.join(&value),
             None => {
-                self.0.insert(part, value);
+                self.parts.insert(part, value);
             }
         }
     }
@@ -120,14 +125,15 @@ impl SlotAdds {
 impl heki_ir::walk::Join for SlotAdds {
     fn join(&mut self, other: &Self) -> bool {
         let before = self.clone();
-        for (part, value) in &other.0 {
+        for (part, value) in &other.parts {
             self.add(part.clone(), value.clone());
         }
+        self.other_keys |= other.other_keys;
         *self != before
     }
 
     fn weight(&self) -> usize {
-        self.0.len().max(1)
+        self.parts.len().max(1)
     }
 }
 
@@ -139,6 +145,11 @@ pub struct SlotStore {
     pub attr: String,
     pub part: SlotPart,
     pub value: SlotValue,
+    /// For [`SlotPart::Values`]: whether the file adds a value under a key no
+    /// [`SlotPart::Key`] of the slot keeps (a key that is no literal, or a literal past
+    /// [`MAX_SLOT_KEYS`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_keys: bool,
 }
 
 /// [`crate::OptInTables::slot_stores`]'s entries, behind a pointer: a table without any costs
@@ -163,29 +174,43 @@ pub struct SlotClasses {
     /// The classes stored, sorted; `None` when a store adds a value heki gives no class, or
     /// more than [`MAX_UNION`] classes.
     pub classes: Option<Vec<StoredClass>>,
+    /// [`SlotStore::other_keys`] of any file.
+    pub other_keys: bool,
 }
 
 /// The sites of the stores of each class into one part of a slot, by class (`None`: open).
 type JoinedPart = Option<BTreeMap<String, Vec<(String, u32)>>>;
 
 /// The file's entries, joined by slot, past [`MAX_SLOT_KEYS`] literal keys of one slot kept as
-/// [`SlotPart::Values`] only (which every keyed store also joins).
-pub(crate) fn bounded(entries: BTreeMap<(String, String, SlotPart), SlotValue>) -> Vec<SlotStore> {
+/// [`SlotPart::Values`] only (which every keyed store also joins). `other_keys` names the
+/// slots (class, attribute) a change adds a value to under a key that is no literal.
+pub(crate) fn bounded(
+    entries: BTreeMap<(String, String, SlotPart), SlotValue>,
+    other_keys: &BTreeSet<(String, String)>,
+) -> Vec<SlotStore> {
     let mut keys: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for (class, attr, _) in (entries.keys()).filter(|(_, _, p)| matches!(p, SlotPart::Key(_))) {
+        *keys.entry((class, attr)).or_default() += 1;
+    }
+    let mut seen: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     let mut out = Vec::with_capacity(entries.len());
     for ((class, attr), part, value) in entries.iter().map(|((c, a, p), v)| ((c, a), p, v)) {
+        let slot = (class.as_str(), attr.as_str());
         if matches!(part, SlotPart::Key(_)) {
-            let seen = keys.entry((class, attr)).or_default();
+            let seen = seen.entry(slot).or_default();
             *seen += 1;
             if *seen > MAX_SLOT_KEYS {
                 continue;
             }
         }
+        let past_keys = keys.get(&slot).is_some_and(|&n| n > MAX_SLOT_KEYS);
+        let unkept = past_keys || other_keys.contains(&(class.clone(), attr.clone()));
         out.push(SlotStore {
             class: class.clone(),
             attr: attr.clone(),
             part: part.clone(),
             value: value.clone(),
+            other_keys: *part == SlotPart::Values && unkept,
         });
     }
     out
@@ -201,9 +226,13 @@ pub(crate) fn of_class<'f>(
 ) -> Vec<SlotClasses> {
     let family: BTreeSet<String> = decls.instance_family(class).into_iter().collect();
     let mut joined: BTreeMap<(String, SlotPart), JoinedPart> = BTreeMap::new();
+    let mut other_keys: BTreeSet<String> = BTreeSet::new();
     for (path, stores) in files {
         let path = path.to_string_lossy();
         for s in stores.iter().filter(|s| family.contains(&s.class)) {
+            if s.other_keys {
+                other_keys.insert(s.attr.clone());
+            }
             let slot = joined
                 .entry((s.attr.clone(), s.part.clone()))
                 .or_insert_with(|| Some(BTreeMap::new()));
@@ -224,6 +253,7 @@ pub(crate) fn of_class<'f>(
     joined
         .into_iter()
         .map(|((attr, part), classes)| SlotClasses {
+            other_keys: part == SlotPart::Values && other_keys.contains(&attr),
             attr,
             part,
             classes: classes.map(|classes| {

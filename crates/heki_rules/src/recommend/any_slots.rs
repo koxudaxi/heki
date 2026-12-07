@@ -109,13 +109,16 @@ pub(super) fn prepare(
         let Some(slot) = u.slot.as_mut() else {
             continue;
         };
-        let parts = index.slot_classes(decls, &slot.slot.holder);
-        let of_attr: Vec<_> = (parts.iter())
-            .filter(|p| p.attr == slot.slot.attr)
-            .collect();
         let found = declared_annotation(decls, files, &slot.slot);
         slot.annotation = found.as_ref().map(|f| f.text.clone());
         slot.annotated_in = found.as_ref().map(|f| f.class.clone());
+        // The edit changes the annotation for every instance of the class that writes it, so
+        // the stores of its whole family count, not only those of the holder's.
+        let annotated = slot.annotated_in.as_ref().unwrap_or(&slot.slot.holder);
+        let parts = index.slot_classes(decls, annotated);
+        let of_attr: Vec<_> = (parts.iter())
+            .filter(|p| p.attr == slot.slot.attr)
+            .collect();
         let Some(classes) = (of_attr.iter())
             .find(|p| p.part == slot.slot.part)
             .and_then(|p| p.classes.as_ref())
@@ -183,34 +186,26 @@ fn offset(at: usize) -> u32 {
 }
 
 /// The keys of a dict slot whose every value the stores write under a literal key, each with its
-/// classes: a store under a computed key, a value of no class, or more keys than the fact keeps
-/// adds sites to `values` no key has.
+/// classes: none when a store adds a value under a computed key or past the keys the fact keeps
+/// ([`heki_effect::slots::SlotClasses::other_keys`]), or a value of no class.
 fn typed_dict(parts: &[&heki_effect::slots::SlotClasses]) -> Option<Vec<SlotKey>> {
-    let sites = |p: &heki_effect::slots::SlotClasses| -> Option<Vec<(String, u32)>> {
-        let mut all: Vec<(String, u32)> = (p.classes.as_ref()?.iter())
-            .flat_map(|c| c.sites.iter().cloned())
-            .collect();
-        all.sort_unstable();
-        all.dedup();
-        Some(all)
-    };
     let values = parts.iter().find(|p| p.part == SlotPart::Values)?;
-    let mut keyed = Vec::new();
+    if values.other_keys {
+        return None;
+    }
+    values.classes.as_ref()?;
     let mut keys = Vec::new();
     for p in parts {
         let SlotPart::Key(key) = &p.part else {
             continue;
         };
-        keyed.extend(sites(p)?);
         let classes = (p.classes.as_ref()?.iter()).map(|c| c.class.clone());
         keys.push(SlotKey {
             key: key.clone(),
             classes: classes.collect(),
         });
     }
-    keyed.sort_unstable();
-    keyed.dedup();
-    (sites(values)? == keyed).then_some(keys)
+    Some(keys)
 }
 
 /// The annotation of a slot's attribute as the class declaring it writes it.

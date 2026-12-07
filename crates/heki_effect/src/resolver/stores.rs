@@ -6486,6 +6486,7 @@ pub(crate) fn slot_stores(
         (lines.get_or_init(|| heki_ast::LineIndex::from_source(input.source))).line(start)
     };
     let mut out: BTreeMap<(String, String, SlotPart), SlotValue> = BTreeMap::new();
+    let mut other_keys: BTreeSet<(String, String)> = BTreeSet::new();
     let mut add = |class: &str, attr: &str, part: SlotPart, value: SlotValue| {
         let key = (class.to_owned(), attr.to_owned(), part);
         match out.get_mut(&key) {
@@ -6553,6 +6554,7 @@ pub(crate) fn slot_stores(
             let mut open = SlotAdds::default();
             open.add(SlotPart::Items, SlotValue::Open);
             open.add(SlotPart::Values, SlotValue::Open);
+            open.other_keys = true;
             let added = s.changes.as_ref().and_then(|changes| {
                 Closure::new().ask(
                     &budget,
@@ -6577,12 +6579,12 @@ pub(crate) fn slot_stores(
                                 let Some(value) = value_of(&second, at) else {
                                     continue;
                                 };
-                                if let InstKind::SubscriptStore {
-                                    key_const: Some(key),
-                                    ..
-                                } = &inst.kind
-                                {
-                                    adds.add(SlotPart::Key(key.clone()), value.clone());
+                                match &inst.kind {
+                                    InstKind::SubscriptStore {
+                                        key_const: Some(key),
+                                        ..
+                                    } => adds.add(SlotPart::Key(key.clone()), value.clone()),
+                                    _ => adds.other_keys = true,
                                 }
                                 adds.add(SlotPart::Values, value);
                             }
@@ -6596,11 +6598,14 @@ pub(crate) fn slot_stores(
             // type.
             let added = added.open_means(Rc::new(open));
             for holder in &holders {
-                for (part, value) in &added.0 {
+                for (part, value) in &added.parts {
                     add(holder, attr, part.clone(), value.clone());
+                }
+                if added.other_keys {
+                    other_keys.insert((holder.clone(), attr.to_owned()));
                 }
             }
         }
     }
-    crate::slots::bounded(out)
+    crate::slots::bounded(out, &other_keys)
 }

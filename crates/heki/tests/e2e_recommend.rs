@@ -3687,3 +3687,83 @@ def by_key(h: Holder, k: str) -> None:
         assert!(text.contains(line), "{line}\n{text}");
     }
 }
+
+#[test]
+fn an_offer_for_a_base_annotation_names_what_every_subclass_stores_and_a_computed_key_on_a_literal_keys_line_ends_the_typed_dict()
+ {
+    // `Left` and `Right` inherit `Base.items`; each stores a class of its own, and the reader
+    // reads through `Left` only. `h.table` takes a literal and a computed key on one line.
+    let p = Project::new("recommend_any_slot_family");
+    p.write(
+        "app.py",
+        r#"from typing import Any
+
+
+class A:
+    def go(self) -> None:
+        pass
+
+
+class B:
+    pass
+
+
+class Base:
+    def __init__(self) -> None:
+        self.items: list[Any] = []
+
+
+class Left(Base):
+    pass
+
+
+class Right(Base):
+    pass
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.table: dict[str, Any] = {}
+
+
+def fill(left: Left, right: Right, a: A, b: B) -> None:
+    left.items.append(a)
+    right.items.append(b)
+
+
+def fill_table(h: Holder, a: A, b: B, k: str) -> None:
+    h.table["x"] = a; h.table[k] = b
+
+
+def each(left: Left) -> None:
+    for item in left.items:
+        item.go()
+
+
+def literal(h: Holder) -> None:
+    h.table["x"].go()
+"#,
+    );
+    let (_, report, err) = recommend_json(&p, &["--all"]);
+    assert_follows_the_schema(&report);
+    let slots = slots(&report);
+    // The edit is to `Base`, so `Right`'s `B` is in it although the reader reads `Left`.
+    assert_eq!(
+        slots["app.each"],
+        json!({"holder": "app.Left", "attribute": "items", "part": "items",
+               "annotation": "list[Any]", "offer": "list[A | B]", "typed_dict": null,
+               "stores": [{"class": "app.A", "path": "app.py", "line": 32},
+                          {"class": "app.B", "path": "app.py", "line": 33}]}),
+        "{err}"
+    );
+    let literal = &slots["app.literal"];
+    assert_eq!(
+        (&literal["part"], &literal["typed_dict"], &literal["stores"]),
+        (&json!("[\"x\"]"), &json!(null), &json!([])),
+        "{err}"
+    );
+    let (_, text, _) = p.heki(&["recommend", "--all"]);
+    let line = "annotate `Base.items` as `list[A | B]` (stored at app.py:32, :33)";
+    assert!(text.contains(line), "{text}");
+    assert!(!text.contains("TypedDict"), "{text}");
+}
