@@ -4,7 +4,7 @@
 
 Family: Execution Effects (EFF) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
 
-A second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument).
+A second attempt of a call over the same input that may repeat what the first attempt changed (the output, module globals, a shared receiver or argument): a retry after a raise (a call in an `except` clause after the same call in the `try` body, or a retry loop) repeats what the first call changed before it raised, and a redo, whose first call returned normally and whose result only a test read, repeats everything the first call changed.
 
 !!! note "Heuristic"
 
@@ -19,7 +19,8 @@ An attempt is one of:
 
 - a call in an `except` clause after a call of the same project function in the `try` body
   (inside `with` statements there too), where the clause takes a class the function may raise
-  and no clause before it does;
+  and every clause before it is known not to take it (a clause naming `self.retry_on` may take
+  it first, so it gives no report);
 - a call in the `try` body of a retry loop (`for attempt in range(3):` with a `try` that leaves
   the loop on success), whose next iteration runs it again, when the clause can go round the
   loop (`continue`, or on to the end of the loop body). A clause that leaves the loop (`break`,
@@ -27,11 +28,16 @@ An attempt is one of:
 - a redo: `r = f(x)`, then `r = f(x2)` where one outcome of a test of the first result leads to
   the second call and the other does not (`if not r:`). Nothing else may read the first result:
   a call it is passed to other than `len`, `bool`, `any`, `all` or `isinstance`, or a value it
-  is joined into other than the second result, rules the redo out.
+  is joined into other than the second result, rules the redo out. `len` runs the value's
+  `__len__`, which may keep it, so a value passed to `len` must be known to be a builtin
+  container (a `list`, `dict`, `tuple`, `set`, `frozenset`, `str`, `bytes` or `bytearray`) that
+  no class of the project derives from.
 
 Every argument of the first call that is no constant must be passed again at the same position
 or keyword, as the same value or as a value built from it (`[n.replace(".", "_") for n in
-names]` from `names`). A constant may change (`strict=False`).
+names]` from `names`). A constant may change (`strict=False`). An attribute read twice
+(`self.names`) is the same value only when no store or `del` of that attribute, on any object,
+may run between the two reads.
 
 The rule then reads what the function changes around its raises of the class (`heki inspect`
 lists it as `before` and `after` under `raises`) and reports:
@@ -50,6 +56,8 @@ It does not report:
 
 - attempts over other inputs (a fallback to another file).
 - effects on objects each attempt makes for itself (a fresh buffer per attempt).
+- an attribute target (`self.rows`, or an argument read as `self.into`) that a store of the
+  attribute may replace between the two calls (`self.rows = []` in the clause).
 - targets heki cannot tell (a call it cannot resolve). An object one attempt constructs that
   holds the shared one through an attribute (`Parser(diagnostics).parse(...)`) is not
   followed.
