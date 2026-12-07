@@ -319,14 +319,8 @@ impl<'f> Values<'f> {
                 }
                 match (def(a), def(b)) {
                     (
-                        Some(
-                            InstKind::LoadGlobal { name: x, .. }
-                            | InstKind::LoadName { name: x, .. },
-                        ),
-                        Some(
-                            InstKind::LoadGlobal { name: y, .. }
-                            | InstKind::LoadName { name: y, .. },
-                        ),
+                        Some(InstKind::LoadGlobal { name: x, .. }),
+                        Some(InstKind::LoadGlobal { name: y, .. }),
                     ) => Visit::Stop(x == y),
                     (
                         Some(InstKind::AttrLoad { attr: x, .. }),
