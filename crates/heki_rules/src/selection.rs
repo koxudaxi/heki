@@ -637,7 +637,7 @@ mod tests {
             }
         }
         // A heuristic rule that is no contract's runs neither by default nor for a prefix or
-        // `ALL`, whatever `lint.heuristic` says; its code or name selects it.
+        // `ALL`, whatever `lint.heuristic` says. Its code or name selects it.
         for code in ["MUT118", "EFF117", "EFF118", "OPT112"] {
             let rule = find_rule(code).unwrap();
             assert_eq!(rule.activation, Activation::OptIn, "{code}");
