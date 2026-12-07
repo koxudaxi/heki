@@ -753,14 +753,16 @@ mod tests {
         assert!(default.measured() && default.is_enabled("MUT107") && default.is_enabled("OPT103"));
         assert!(!default.is_enabled("IMP101") && !default.withholds_heuristic("OPT103"));
         assert!(!default.heuristic_off().contains("MUT107"));
-        assert!(sel(&plain, &["MUT"], &[], &[]).is_enabled("MUT108"));
+        assert!(sel(&plain, &["MUT"], &[], &[]).is_enabled("MUT107"));
+        // A prefix leaves a rule out whose measured real harm is below the bar.
+        assert!(!sel(&plain, &["MUT"], &[], &[]).is_enabled("MUT108"));
         assert!(sel(&plain, &["ALL"], &[], &[]).is_enabled("OPT130"));
         assert!(!sel(&plain, &["EFF101"], &[], &[]).is_enabled("MUT107"));
         assert!(!sel(&plain, &[], &[], &["OPT1"]).is_enabled("OPT110"));
         // Off: opt-in again, and `lint.heuristic` does not turn them on.
         let none = sel(&off, &[], &[], &[]);
         assert!(!none.measured() && !none.is_enabled("MUT107") && !none.is_enabled("OPT103"));
-        assert!(!sel(&off, &["MUT"], &[], &[]).is_enabled("MUT108"));
+        assert!(!sel(&off, &["MUT"], &[], &[]).is_enabled("MUT107"));
         assert!(sel(&off, &[], &["MUT107"], &[]).is_enabled("MUT107"));
         let heuristic_only = LintConfig {
             heuristic: Some(true),

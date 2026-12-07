@@ -549,15 +549,21 @@ mod tests {
         // With added reports the weighted share decides, not the share of the sample.
         let with_added =
             |kept: [u32; 4], [right, wrong]: [u32; 2], [surviving, new]: [u32; 2]| Measurement {
+                // Half of the right added reports do real harm, so the harm bar holds.
                 added: Some(Added {
-                    confirmed: 0,
+                    confirmed: right / 2,
                     plausible: 0,
-                    benign: right,
+                    benign: right - right / 2,
                     false_claims: wrong,
                     surviving,
                     new,
                 }),
-                ..sampled([kept[0], kept[1], kept[2] + right, kept[3] + wrong])
+                ..sampled([
+                    kept[0] + right / 2,
+                    kept[1],
+                    kept[2] + right - right / 2,
+                    kept[3] + wrong,
+                ])
             };
         assert!(with_added([10, 0, 35, 5], [10, 0], [100, 900]).shows_by_default());
         assert!(!with_added([10, 0, 40, 0], [5, 5], [100, 900]).shows_by_default());
