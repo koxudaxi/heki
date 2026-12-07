@@ -3435,6 +3435,35 @@ impl<'a> Extractor<'a> {
         .collect()
     }
 
+    /// The module globals the call hands its project callee `callee` (`key`, `decl`, whose
+    /// first positional argument binds parameter `offset`) through the defaults `globals` that
+    /// name them ([`ProjectDecls::default_globals`]): a default is evaluated once, where the
+    /// function is defined, so a call leaving its parameter unbound hands the global itself. A
+    /// global of another module is named with that module (`pkg.m._seen`).
+    fn handed_defaults(
+        &self,
+        call: &Call<'_>,
+        (key, decl, offset): (&FuncKey, &FunctionDecl, usize),
+        callee: usize,
+        passing: &Bindings<'_>,
+        globals: &[(u8, Box<str>)],
+    ) -> Vec<HandedState> {
+        let own = key.module == self.cx.module_name();
+        passing
+            .unbound_defaults(call, decl, offset, globals)
+            .map(|(param, name)| HandedState {
+                site: call.span,
+                callee,
+                param,
+                state: SharedState::Global(if own {
+                    name.to_owned()
+                } else {
+                    format!("{}.{name}", key.module)
+                }),
+            })
+            .collect()
+    }
+
     /// A change of the object `var` holds, at `span`: a change of the global or closure cell it
     /// is reached from, if any.
     fn change_object(&mut self, var: VarId, span: Span) {
@@ -10216,6 +10245,16 @@ impl<'a> Extractor<'a> {
                             handed_recv.filter(|_| receiver_binds),
                             &bound,
                         ));
+                        let globals = cx.project.default_globals(key);
+                        if !globals.is_empty() {
+                            handed_state.extend(self.handed_defaults(
+                                call,
+                                (key, decl, offset),
+                                callees.len(),
+                                &passing,
+                                globals,
+                            ));
+                        }
                     }
                     if self.ownership {
                         let known = self.guards.facts_at(&self.guard_inputs(), bb);
@@ -13181,6 +13220,31 @@ impl Bindings<'_> {
         (decl.varargs_param().map(|p| (p, positions)).into_iter())
             .chain(kwargs.zip(keywords))
             .collect()
+    }
+
+    /// The parameters among `defaults` (position, value) that the call may leave to their
+    /// defaults: no position before a `*` unpacking binds them, and no keyword. An unpacking
+    /// may bind one or not: it is kept, as a parameter the call may leave unbound.
+    fn unbound_defaults<'d>(
+        &self,
+        call: &Call<'_>,
+        decl: &FunctionDecl,
+        offset: usize,
+        defaults: &'d [(u8, Box<str>)],
+    ) -> impl Iterator<Item = (u8, &'d str)> {
+        let passed =
+            offset + call.args.len() + call.per_item.and_then(|p| p.positions).unwrap_or(0);
+        let exact = call
+            .star_from
+            .map_or(passed, |s| passed.min(offset + usize::from(s)));
+        let by_keyword: Vec<usize> = self.keywords.iter().filter_map(|k| k.2).collect();
+        (defaults.iter())
+            .filter(move |(p, _)| {
+                let p = usize::from(*p);
+                let by_position = decl.positional_param(p).is_some() && p < exact;
+                !by_position && !by_keyword.contains(&p)
+            })
+            .map(|(p, value)| (*p, &**value))
     }
 
     /// The parameters of `decl` that take their literal defaults: no position or keyword binds

@@ -958,6 +958,166 @@ fn shared_state_handed_to_callees_and_merged_and_at_import() {
     assert_eq!(names(&report(&p, "m.<module>")), ["os"]);
 }
 
+const DEFAULT_GLOBAL: &str = r#"_reported: set[str] = set()
+_other: set[str] = set()
+
+
+def via_default(name: str, reported: set[str] = _reported) -> None:
+    reported.add(name)
+
+
+def caller_default(name: str) -> None:
+    via_default(name)
+
+
+def caller_explicit(name: str) -> None:
+    via_default(name, _reported)
+
+
+def caller_unpacked(args: tuple[str, ...]) -> None:
+    via_default(*args)
+
+
+def keyed(name: str, key=len) -> int:
+    return key(name)
+
+
+def caller_builtin(name: str) -> int:
+    return keyed(name)
+
+
+class Shadow:
+    _reported = []
+
+    def add(self, name, reported=_reported):
+        reported.append(name)
+
+    def run(self, name):
+        self.add(name)
+
+
+class Plain:
+    def add(self, name, reported=_other):
+        reported.add(name)
+
+    def run(self, name):
+        self.add(name)
+
+
+def outer(name: str) -> None:
+    def inner(seen: set[str] = _other) -> None:
+        seen.add(name)
+
+    inner()
+
+
+__seen: set[str] = set()
+_Mangled__seen: set[str] = set()
+_Only__kept: set[str] = set()
+
+
+class Mangled:
+    def add(self, name, seen=__seen):
+        seen.add(name)
+
+    def run(self, name):
+        self.add(name)
+
+
+class Only:
+    def add(self, name, kept=__kept):
+        kept.add(name)
+
+    def run(self, name):
+        self.add(name)
+
+
+_first: set[str] = set()
+_second: set[str] = set()
+
+if _reported:
+
+    def noted(name, seen=_first):
+        seen.add(name)
+
+else:
+
+    def noted(name, seen=_second):
+        pass
+
+
+def caller_of_two_definitions(name):
+    noted(name)
+"#;
+
+const DEFAULT_GLOBAL_USER: &str = r#"from pkg.m import via_default
+
+
+def caller_other(name: str) -> None:
+    via_default(name)
+
+
+def caller_own_set(name: str) -> None:
+    mine: set[str] = set()
+    via_default(name, mine)
+
+
+def caller_keyword(name: str) -> None:
+    via_default(name, reported=set())
+"#;
+
+#[test]
+fn a_default_naming_a_module_global_is_handed_where_the_call_leaves_it() {
+    let p = Project::new("inspect_default_global");
+    p.write("pkg/__init__.py", "");
+    p.write("pkg/m.py", DEFAULT_GLOBAL);
+    p.write("pkg/user.py", DEFAULT_GLOBAL_USER);
+    let changed = |symbol: &str| -> (Vec<String>, Value) {
+        let r = report(&p, symbol);
+        let names = r["changes"]["globals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["name"].as_str().unwrap().to_owned())
+            .collect();
+        (names, r["purity"]["verdict"].clone())
+    };
+    // The call leaves `reported` to its default: the module's `_reported`, changed by the callee.
+    let r = report(&p, "pkg.m.caller_default");
+    let global = &r["changes"]["globals"][0];
+    assert_eq!(global["name"], "_reported");
+    assert_eq!(
+        hops(&global["chain"]),
+        [(10, "pkg.m.via_default".to_owned())]
+    );
+    assert_eq!(global["at"]["line"], 6);
+    assert_eq!(r["purity"]["because"], json!(["changes_globals"]));
+    // Passed explicitly, as before; an unpacking may leave it to the default.
+    for symbol in ["pkg.m.caller_explicit", "pkg.m.caller_unpacked"] {
+        assert_eq!(changed(symbol).0, ["_reported"], "{symbol}");
+    }
+    // A default the class body binds is the class's, not the module's; a builtin is no global.
+    for symbol in ["pkg.m.Shadow.run", "pkg.m.caller_builtin"] {
+        assert!(changed(symbol).0.is_empty(), "{symbol}");
+    }
+    // A method's default naming a module global; a nested function's naming one.
+    for symbol in ["pkg.m.Plain.run", "pkg.m.outer"] {
+        assert_eq!(changed(symbol).0, ["_other"], "{symbol}");
+    }
+    // A class body's default naming a private name names the global mangled with the class.
+    assert_eq!(changed("pkg.m.Mangled.run").0, ["_Mangled__seen"]);
+    assert_eq!(changed("pkg.m.Only.run").0, ["_Only__kept"]);
+    // Two definitions with different defaults: neither is handed, as the summary joins what both
+    // change and `_second` would be named for the change of `_first`.
+    assert!(changed("pkg.m.caller_of_two_definitions").0.is_empty());
+    // From another module, the global is named with its module.
+    assert_eq!(changed("pkg.user.caller_other").0, ["pkg.m._reported"]);
+    // A caller passing its own object hands no global.
+    for symbol in ["pkg.user.caller_own_set", "pkg.user.caller_keyword"] {
+        assert_eq!(changed(symbol), (vec![], Value::from("pure")), "{symbol}");
+    }
+}
+
 #[test]
 fn facts_the_configuration_does_not_compute_are_null() {
     let p = Project::new("inspect_modes");

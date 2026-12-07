@@ -2422,7 +2422,25 @@ pub struct SparseDecls {
     /// ([`identity_annotation`]), sorted by qualname ([`ProjectDecls::identity_typed`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub identity_typed: Box<[Box<str>]>,
+    /// The parameters of the module functions whose default is a bare name of a module global
+    /// ([`heki_ir::ModuleIr::default_globals`]), of the definitions [`ModuleDecls::functions`]
+    /// keep, sorted by qualname: a call that leaves one unbound hands the callee that global
+    /// ([`ProjectDecls::default_globals`]).
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub default_globals: Box<[DefaultGlobals]>,
 }
+
+/// The defaults of one function that name module globals ([`SparseDecls::default_globals`]):
+/// parameter position and the global's name in the function's module, by position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultGlobals {
+    pub qualname: Box<str>,
+    pub params: DefaultParams,
+}
+
+/// The parameters of one function whose default names a module global, by position, with the
+/// global's name ([`DefaultGlobals::params`]).
+pub type DefaultParams = Box<[(u8, Box<str>)]>;
 
 /// The classes the annotations of one method name ([`SparseDecls::method_signature_classes`]):
 /// one class, or the members of a union without `None`, and none for an annotation naming no
@@ -9317,6 +9335,16 @@ impl ProjectDecls {
             .map(Box::as_ref)
     }
 
+    /// [`SparseDecls::default_globals`] of the function `key`: the parameters whose default is a
+    /// bare name of a global of its module, with that name.
+    pub(crate) fn default_globals(&self, key: &FuncKey) -> &[(u8, Box<str>)] {
+        let all = (self.module(&key.module))
+            .and_then(|m| m.sparse.as_deref())
+            .map_or(&[][..], |s| &s.default_globals);
+        all.binary_search_by(|d| (*d.qualname).cmp(key.qualname.as_str()))
+            .map_or(&[], |i| &all[i].params)
+    }
+
     /// Whether the signature of the function `key` returns the type of its one parameter
     /// ([`SparseDecls::identity_typed`]): heki reads a call of it as passing on its argument.
     pub fn identity_typed(&self, key: &FuncKey) -> bool {
@@ -11908,6 +11936,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let type_variables = std::cell::OnceCell::new();
     // Whether the last definition of each name is identity-typed, as its decl.
     let mut identity: BTreeMap<&str, bool> = BTreeMap::new();
+    // The defaults of each name that name module globals, as its decl. `None` once two
+    // definitions differ: the summary joins what every definition changes, so a default of one
+    // definition handed for the change of another would name a global neither changes.
+    let mut default_globals: BTreeMap<&str, Option<DefaultParams>> = BTreeMap::new();
     // The classes the annotations of each method name, `None` once two definitions differ.
     let mut signature_classes: BTreeMap<&str, Option<SignatureClasses>> = BTreeMap::new();
     for f in &input.ir.functions {
@@ -12004,6 +12036,16 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
                 .any(|name| variables.contains(name))
         });
         identity.insert(&f.qualname, typed);
+        let globals: DefaultParams = (input.ir.default_globals_of(f.id))
+            .map(|(param, name)| (param, name.into()))
+            .collect();
+        (default_globals.entry(&f.qualname))
+            .and_modify(|seen| {
+                if seen.as_ref() != Some(&globals) {
+                    *seen = None;
+                }
+            })
+            .or_insert(Some(globals));
         if f.owner_class_qualname.is_some() {
             let found = signature_classes_of(f, &decls);
             (signature_classes.entry(&f.qualname))
@@ -12022,6 +12064,20 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         .collect();
     if !identity.is_empty() {
         decls.sparse.get_or_insert_with(Box::default).identity_typed = identity;
+    }
+    let default_globals: Box<[DefaultGlobals]> = (default_globals.into_iter())
+        .filter_map(|(qualname, params)| Some((qualname, params?)))
+        .filter(|(_, params)| !params.is_empty())
+        .map(|(qualname, params)| DefaultGlobals {
+            qualname: qualname.into(),
+            params,
+        })
+        .collect();
+    if !default_globals.is_empty() {
+        decls
+            .sparse
+            .get_or_insert_with(Box::default)
+            .default_globals = default_globals;
     }
     let signature_classes: Box<[SignatureClasses]> =
         signature_classes.into_values().flatten().collect();
