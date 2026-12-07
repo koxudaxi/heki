@@ -6537,10 +6537,10 @@ pub(crate) fn slot_stores(
                 .filter_map(|inst| {
                     let dst = inst.kind.dst()?;
                     let name = s.f.var_name(dst)?;
+                    // A class body reads no cell: no scope in it may rebind its names.
                     let read = match &inst.kind {
                         InstKind::LoadGlobal { name, .. }
                         | InstKind::LoadDeref { name, .. }
-                        | InstKind::LoadCell { name, .. }
                         | InstKind::LoadName { name, .. } => Some(name.as_str()),
                         _ => None,
                     };
