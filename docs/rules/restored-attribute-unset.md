@@ -4,7 +4,7 @@
 
 Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
 
-Opt-in: an instance rebuilt by pickle or copy from a state, or made by `cls.__new__(cls)`, lacks an attribute `__init__` sets, nothing sets it later, and a method reads it: the read raises AttributeError on such an instance.
+An instance rebuilt by pickle or copy from a state, or made by `cls.__new__(cls)`, lacks an attribute `__init__` sets, nothing sets it later, and a method reads it: the read raises AttributeError on such an instance.
 
 !!! note "Heuristic"
 

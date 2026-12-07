@@ -2,7 +2,7 @@
 
 # readonly-return-mutation (MUT202)
 
-Family: Mutation & State (MUT) · Heuristic · Runs when its contract is declared · Severity `error` (a bug) · No automatic fix
+Family: Mutation & State (MUT) · Heuristic · Contract · Severity `error` (a bug) · No automatic fix
 
 Mutating a shared object returned by a declared `readonly-returns` producer, directly or through the functions that return it.
 

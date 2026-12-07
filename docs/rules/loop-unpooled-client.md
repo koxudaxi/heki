@@ -2,7 +2,7 @@
 
 # loop-unpooled-client (EFF102)
 
-Family: Execution Effects (EFF) · Exact · Enabled by default · Severity `warning` (slower code) · No automatic fix
+Family: Execution Effects (EFF) · Exact · Default · Severity `warning` (slower code) · No automatic fix
 
 A loop over data whose every iteration makes an unpooled HTTP/DB/RPC client or a sessionless request; its heuristic reports, a loop that can make one on every iteration.
 

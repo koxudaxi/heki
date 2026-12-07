@@ -4,7 +4,7 @@
 
 Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
 
-Opt-in: a method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads.
+A method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads.
 
 !!! note "Heuristic"
 

@@ -4,7 +4,7 @@
 
 Family: Execution Effects (EFF) · Exact · Opt-in · Severity `warning` (slower code) · No automatic fix
 
-Opt-in: a call in `async def` that always runs blocking local filesystem I/O on the event loop; its heuristic reports, a call that can reach it.
+A call in `async def` that always runs blocking local filesystem I/O on the event loop, and in its heuristic reports a call that can reach it.
 
 ## What it does
 Checks `async def` functions that reach blocking local filesystem I/O: `open(...)`,

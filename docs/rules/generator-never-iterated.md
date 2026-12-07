@@ -2,7 +2,7 @@
 
 # generator-never-iterated (EFF116)
 
-Family: Execution Effects (EFF) · Exact · Enabled by default · Severity `warning` (a bug that is rarely harmful) · No automatic fix
+Family: Execution Effects (EFF) · Exact · Default · Severity `warning` (a bug that is rarely harmful) · No automatic fix
 
 A call of a generator function whose generator nothing iterates (a statement, a value only tested for truth, a function handed to a thread, an `atexit` handler, or a `filter` predicate), so its body does not run.
 

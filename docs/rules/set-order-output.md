@@ -4,7 +4,7 @@
 
 Family: Execution Effects (EFF) · Heuristic · Opt-in · Experimental · Severity `error` (a bug) · No automatic fix
 
-Opt-in: the iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaches a file, a stream, a serializer, or a raised exception's message.
+The iteration order of a set of strings, which changes between runs, or of a directory listing, which differs between file systems, reaches a file, a stream, a serializer, or a raised exception's message.
 
 !!! note "Heuristic"
 
@@ -12,7 +12,7 @@ Opt-in: the iteration order of a set of strings, which changes between runs, or 
 
 !!! warning "Experimental"
 
-    Its precision is measured on a sample of reports of one corpus only, and its premises are not yet certified. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](../experimental.md).
+    Its precision is measured on a sample of reports of one corpus only, and its premises are not yet certified. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
 
 ## What it does
 Checks for the iteration order of a set of strings reaching an output: a function builds a

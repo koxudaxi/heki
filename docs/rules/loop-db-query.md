@@ -2,7 +2,7 @@
 
 # loop-db-query (EFF103)
 
-Family: Execution Effects (EFF) · Exact · Enabled by default · Severity `warning` (slower code) · No automatic fix
+Family: Execution Effects (EFF) · Exact · Default · Severity `warning` (slower code) · No automatic fix
 
 A loop over data whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration.
 

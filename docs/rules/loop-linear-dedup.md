@@ -4,7 +4,7 @@
 
 Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Proven-safe suggestion (`--fix --include-size-dependent`)
 
-Opt-in: size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`.
+Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`.
 
 ## What it does
 Checks the de-duplication idiom `if v not in seen: seen.append(v)` inside a loop and suggests

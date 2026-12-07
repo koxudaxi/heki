@@ -4,7 +4,7 @@
 
 Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity `error` (a bug) · No automatic fix
 
-Opt-in: a module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs.
+A module of the package the project distributes imports test code, or a module outside the source roots of a src layout, by an import that runs.
 
 !!! note "Heuristic"
 
@@ -12,7 +12,7 @@ Opt-in: a module of the package the project distributes imports test code, or a 
 
 !!! warning "Experimental"
 
-    It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which modules count as package and development code can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](../experimental.md).
+    It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which modules count as package and development code can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
 
 ## What it does
 Reports an import, in a module of the package the project distributes, of development code: test

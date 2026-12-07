@@ -4,7 +4,7 @@
 
 Family: Data Pipelines (DATA) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
 
-Opt-in: a JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`.
+A JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`.
 
 !!! note "Heuristic"
 

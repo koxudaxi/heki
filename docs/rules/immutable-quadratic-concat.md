@@ -4,7 +4,7 @@
 
 Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · No automatic fix
 
-Opt-in: size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`).
+Size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`).
 
 ## What it does
 Checks quadratic accumulation of immutable values in a loop:

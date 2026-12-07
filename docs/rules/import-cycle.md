@@ -4,7 +4,7 @@
 
 Family: Imports (IMP) · Heuristic · Opt-in · Experimental · Severity `warning` (a bug that is rarely harmful) · No automatic fix
 
-Opt-in: project modules that import each other while they load (an import cycle), reported once per group at the import closing a shortest cycle.
+Project modules that import each other while they load (an import cycle), reported once per group at the import closing a shortest cycle.
 
 !!! note "Heuristic"
 
@@ -12,7 +12,7 @@ Opt-in: project modules that import each other while they load (an import cycle)
 
 !!! warning "Experimental"
 
-    It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports count can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](../experimental.md).
+    It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports count can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
 
 ## What it does
 Reports each group of the project's modules that import each other while they load. A group is

@@ -2,7 +2,7 @@
 
 # import-boundary-violation (IMP201)
 
-Family: Imports (IMP) · Heuristic · Runs when its contract is declared · Experimental · Severity `error` (a bug) · No automatic fix
+Family: Imports (IMP) · Heuristic · Contract · Experimental · Severity `error` (a bug) · No automatic fix
 
 An import that an `import-boundaries` contract does not allow: a forbidden module, or one outside the allowed imports.
 
@@ -12,7 +12,7 @@ An import that an `import-boundaries` contract does not allow: a forbidden modul
 
 !!! warning "Experimental"
 
-    It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](../experimental.md).
+    It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
 
 ## What it does
 Checks the imports of the modules a `[[tool.heki.import-boundaries]]` contract judges against the

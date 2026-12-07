@@ -4,7 +4,7 @@
 
 Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Proven-safe suggestion (`--fix --include-size-dependent`)
 
-Opt-in: size-dependent loop-invariant container reconstruction (`e in set(keys)`).
+Size-dependent loop-invariant container reconstruction (`e in set(keys)`).
 
 ## What it does
 Checks loops that rebuild the same container on every iteration just to test membership,

@@ -4,7 +4,7 @@
 
 Family: Data Pipelines (DATA) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
 
-Opt-in: a regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`.
+A regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`.
 
 !!! note "Heuristic"
 
