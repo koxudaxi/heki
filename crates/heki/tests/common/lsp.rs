@@ -44,7 +44,7 @@ impl Lsp {
     /// [`SERVER_THREADS`].
     pub fn start_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
         let (command, options) = args.split_first().expect("a server command");
-        let mut server = Command::new(env!("CARGO_BIN_EXE_heki"));
+        let mut server = Command::new(super::heki_exe());
         server
             .arg(command)
             .arg("--heuristic")

@@ -25,9 +25,12 @@
 //! the list does not allow, and on an allowed code that finds nothing any more: the list only
 //! shrinks.
 
+#[path = "common/paths.rs"]
+mod paths;
+
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use syn::visit::{self, Visit};
 use syn::{Expr, ImplItem, Item, Member, Pat, TraitItem, Type};
 
@@ -686,9 +689,7 @@ impl Collector<'_> {
     }
 }
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use paths::{manifest_dir, repo_root};
 
 /// The analysis sources of a crate with their module paths, without its tests and without
 /// `heki_ir::walk`.
@@ -901,7 +902,7 @@ fn findings() -> BTreeMap<String, BTreeMap<&'static str, String>> {
 
 /// `walks.allow`: function, codes, and the reason, one function per line.
 fn allowed() -> BTreeMap<String, BTreeSet<String>> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/walks.allow");
+    let path = manifest_dir().join("tests/walks.allow");
     let text = std::fs::read_to_string(path).unwrap();
     let mut out = BTreeMap::new();
     for line in text
@@ -995,4 +996,91 @@ fn dense_loops_are_told_by_how_they_stop() {
     assert!(dense(
         "fn f() { while facts != before { before = facts.clone(); step(&mut facts); } }"
     ));
+}
+
+/// The compiled-in paths a test may name, each in one place: `common/paths.rs` falls back to
+/// the package directory and `common/mod.rs` (`heki_exe`) to the `heki` binary Cargo built,
+/// when no runner set the variable at run time.
+const COMPILED_PATH_HOMES: [(&str, &str); 2] = [
+    ("crates/heki/tests/common/paths.rs", "CARGO_MANIFEST_DIR"),
+    ("crates/heki/tests/common/mod.rs", "CARGO_BIN_EXE_"),
+];
+
+/// Every workspace path a test reads is taken when the test runs (`common/paths.rs`,
+/// `common::heki_exe`), so the test binaries also run from a copy of the workspace at another
+/// path: a nextest archive extracted with `--workspace-remap` (docs/development.md, "Running the
+/// tests from an archive"). A path compiled in with `env!` or `file!` names the workspace the
+/// binary was built in, which the host running the archive does not have. Lines that are
+/// comments are skipped; `include_str!` embeds the text, not a path, and stays allowed.
+#[test]
+fn tests_read_no_compiled_in_path() {
+    // The macros are put together here so that this file does not name them.
+    let env = ["env", "!(\""].concat();
+    let needles = [
+        format!("{env}CARGO_MANIFEST_DIR"),
+        format!("{env}CARGO_BIN_EXE_"),
+        format!("{env}CARGO_TARGET_TMPDIR"),
+        format!("{env}OUT_DIR"),
+        ["file", "!()"].concat(),
+    ];
+    let root = repo_root();
+    let mut found = Vec::new();
+    let mut dirs = vec![root.join("crates")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != "target") {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap()
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (n, line) in text.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                for needle in needles
+                    .iter()
+                    .filter(|needle| line.contains(needle.as_str()))
+                {
+                    found.push((rel.clone(), n + 1, needle.clone()));
+                }
+            }
+        }
+    }
+    found.sort();
+    for (home, name) in COMPILED_PATH_HOMES {
+        let at_home = found
+            .iter()
+            .filter(|(rel, _, needle)| rel == home && needle.ends_with(name))
+            .count();
+        assert_eq!(at_home, 1, "`{home}` names `{name}` once, in its fallback");
+    }
+    let elsewhere: Vec<String> = found
+        .iter()
+        .filter(|(rel, _, needle)| {
+            !COMPILED_PATH_HOMES
+                .iter()
+                .any(|(home, name)| rel == home && needle.ends_with(name))
+        })
+        .map(|(rel, line, needle)| format!("{rel}:{line}: {needle}"))
+        .collect();
+    assert!(
+        elsewhere.is_empty(),
+        "a test reads a path compiled in; take it when the test runs through \
+         `common::repo_root`, `common::paths::manifest_dir` or `common::heki_exe` (unit tests of \
+         another crate include `common/paths.rs` with `#[path]`):\n{}",
+        elsewhere.join("\n")
+    );
 }

@@ -278,6 +278,12 @@ pub fn join_unique(lhs: &UniqueState, rhs: &UniqueState) -> UniqueState {
     }
 }
 
+// The workspace paths the tests read when they run, shared with the end-to-end tests: the test
+// binaries also run from a copy of the workspace at another path (`common::paths`).
+#[cfg(test)]
+#[path = "../../heki/tests/common/paths.rs"]
+mod test_paths;
+
 #[cfg(test)]
 mod tests;
 
@@ -312,7 +318,7 @@ mod invariant_tests {
             );
         }
         // Walk all `.rs` files in `crates/heki_soundness/src/` and ensure no PEP 484 annotation fields are accessed.
-        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src_dir = crate::test_paths::manifest_dir().join("src");
         let rs_files = std::fs::read_dir(src_dir)
             .expect("src dir readable")
             .flatten()

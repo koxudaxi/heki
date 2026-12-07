@@ -86,6 +86,27 @@ $ cargo nextest run --workspace --cargo-profile ci
   changes, those that depend on them, and the binary. rust-cache keeps the dependencies. sccache
   refuses incremental builds, so the coverage build compiles the workspace crates itself.
 
+### Running the tests from an archive
+
+A fast machine can build the test binaries and a slower one of the same platform can run them,
+from a copy of the workspace at any path:
+
+```console
+$ cargo nextest archive --workspace --archive-file heki-tests.tar.zst
+$ # copy heki-tests.tar.zst and the workspace sources to the other machine, then there:
+$ cargo nextest run --archive-file heki-tests.tar.zst --workspace-remap /path/to/heki
+```
+
+- The copy needs the sources the tests read (`docs/`, `tests/`, `scripts/`, `CHANGELOG.md`, and
+  so on), not a `target/` folder: `git archive HEAD` gives enough.
+- The tests take every workspace path when they run: the package directory from
+  `CARGO_MANIFEST_DIR` and the `heki` binary from `NEXTEST_BIN_EXE_heki`, which nextest sets to
+  the remapped places. Under plain `cargo test` they fall back to the paths Cargo compiled in. The
+  helpers are `repo_root`, `paths::manifest_dir` and `heki_exe` in `crates/heki/tests/common/`; unit
+  tests of other crates include `common/paths.rs` with `#[path]`. `architecture_walks.rs` fails
+  on a test that compiles a path in with `env!` or `file!`.
+- The archive holds no doc tests (nextest does not run them).
+
 ## Every check
 
 The checks a change passes, each described in the sections below.

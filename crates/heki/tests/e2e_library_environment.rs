@@ -379,7 +379,7 @@ fn heki_s_own_tool_environment_is_passed_over() {
     let exe = hook
         .join("bin")
         .join(format!("heki{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(env!("CARGO_BIN_EXE_heki"), &exe).unwrap();
+    std::fs::copy(common::heki_exe(), &exe).unwrap();
     let run = |venv: &Path| {
         let mut command = bare(Command::new(&exe));
         command

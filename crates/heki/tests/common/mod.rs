@@ -5,7 +5,10 @@
 
 pub mod lsp;
 pub mod panels;
+pub mod paths;
 pub mod schema;
+
+pub use paths::repo_root;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
@@ -166,7 +169,7 @@ const SPAWN_THREADS: (&str, &str) = ("RAYON_NUM_THREADS", "2");
 /// that choose `heki check`'s output format (`GITHUB_ACTIONS` is set in CI) and its colors.
 /// It reads and writes no cache (`HEKI_NO_CACHE`), unless a test turns it on.
 pub fn heki_command() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_heki"));
+    let mut command = Command::new(heki_exe());
     command
         .env_remove("GITHUB_ACTIONS")
         .env_remove("GITHUB_WORKSPACE")
@@ -265,8 +268,12 @@ pub fn report_path(path: &Path) -> String {
         .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
-pub fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+/// The `heki` binary of the tests. nextest sets `NEXTEST_BIN_EXE_heki` when it runs a test (to
+/// the binary of an archive where the archive is extracted); under plain `cargo test` the path
+/// Cargo compiled in is the binary it just built (`paths`).
+pub fn heki_exe() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_heki")
+        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_heki")), PathBuf::from)
 }
 
 pub fn repo_file(rel: &str) -> String {

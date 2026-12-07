@@ -2,7 +2,8 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use common::repo_root;
+use std::path::PathBuf;
 use std::process::Command;
 
 /// The variables that turn the colors of the text output on or off: every run starts without
@@ -78,10 +79,6 @@ const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n
 const MAYBE_BLOCKING: &str = "import time\n\n\ndef pause(seconds: float) -> None:\n    if seconds > 0:\n        time.sleep(seconds)\n\n\nasync def handler(seconds: float) -> None:\n    pause(seconds)\n";
 /// A quadratic concatenation in a loop: an exact `OPT101` report, a `warning` (slower code).
 const SLOW: &str = "def concat(items):\n    out = []\n    for x in items:\n        out = out + [x]\n    return out\n";
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 #[test]
 fn semantic_fixtures_gate_json() {

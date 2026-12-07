@@ -97,7 +97,8 @@ impl DocsTree {
     fn build_docs(&self, args: &[&str]) -> (i32, String) {
         let out = Command::new(python())
             .arg("scripts/build_docs.py")
-            .args(["--heki", env!("CARGO_BIN_EXE_heki")])
+            .arg("--heki")
+            .arg(common::heki_exe())
             .args(args)
             .current_dir(&self.0.dir)
             .output()
@@ -399,12 +400,8 @@ fn the_precision_tables_and_rule_measurements_come_from_the_data() {
     let unmarked = original.replace("<!-- End of the generated measurements. -->", "");
     docs.0.write("docs/precision.md", &unmarked);
     let out = Command::new(python())
-        .args([
-            "scripts/build_docs.py",
-            "--check",
-            "--heki",
-            env!("CARGO_BIN_EXE_heki"),
-        ])
+        .args(["scripts/build_docs.py", "--check", "--heki"])
+        .arg(common::heki_exe())
         .current_dir(&docs.0.dir)
         .output()
         .unwrap();

@@ -73,7 +73,7 @@ async def union(x: {union}):
 /// `ulimit -s` sets the main thread's where a shell runs it (a Windows program's main thread has
 /// that much), and `RUST_MIN_STACK` that of the threads spawned without a size.
 fn check_on_small_stacks(p: &Project) -> Vec<Value> {
-    let heki = env!("CARGO_BIN_EXE_heki");
+    let heki = common::heki_exe();
     let args = ["check", "--output-format", "json", "."];
     let mut command = if cfg!(windows) {
         let mut command = Command::new(heki);
@@ -216,7 +216,7 @@ fn the_language_server_answers_under_a_limit_on_virtual_memory() {
     server
         .arg("-c")
         .arg("ulimit -v 8388608 && exec \"$0\" server --stdio")
-        .arg(env!("CARGO_BIN_EXE_heki"))
+        .arg(common::heki_exe())
         .envs([("TOKIO_WORKER_THREADS", "24"), ("RAYON_NUM_THREADS", "24")])
         .current_dir(&p.dir);
     let mut lsp = Lsp::spawn(server);
@@ -263,7 +263,7 @@ fn a_language_server_without_its_protocol_threads_ends_with_an_error() {
 /// and no message on its standard output.
 fn server_without_threads(env: &[(&str, &str)]) -> String {
     let p = Project::new("deep_expressions_server_no_threads");
-    let out = Command::new(env!("CARGO_BIN_EXE_heki"))
+    let out = Command::new(common::heki_exe())
         .args(["server", "--stdio"])
         .envs(env.iter().copied())
         .current_dir(&p.dir)
@@ -286,7 +286,7 @@ fn a_host_refusing_the_analysis_stack_runs_on_the_default_stack() {
     p.write("a.py", &deep_module(3));
     p.write("b.py", &deep_module(3));
     let check = |stack: Option<usize>| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_heki"));
+        let mut command = Command::new(common::heki_exe());
         command
             .args(["check", "--output-format", "json", "."])
             .env_remove("GITHUB_ACTIONS")
