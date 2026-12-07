@@ -4,7 +4,7 @@
 //!   `MUT110`, `MUT111`, `MUT112`, `MUT113`, `MUT114`, `MUT115`, `MUT118`, `MUT119`, `MUT120`,
 //!   `MUT201`, `MUT202`, `MUT203`, `MUT204`, `MUT205`, `MUT206`, `MUT207`, `MUT208`)
 //! - Family 2 (`EFF` / `DATA`): Execution Effect (`EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF106`,
-//!   `EFF107`, `EFF109`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF116`, `EFF117`, `EFF118`, `EFF119`,
+//!   `EFF107`, `EFF109`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF116`, `EFF117`, `EFF118`, `EFF119`, `EFF124`,
 //!   `EFF201`, `DATA101`, `DATA102`, `DATA103`, `DATA104`)
 //! - Family 3 (`OPT`): Complexity Rewrite (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
 //!   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`); `OPT112` / `OPT113` are Advisory-lane
@@ -814,6 +814,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         resolved_code: None,
         summary: "Opt-in: a call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message.",
         doc: include_str!("../rule-docs/EFF121.md"),
+    },
+    RuleMeta {
+        code: "EFF124",
+        slug: "retry-repeats-or-loses-effects",
+        family: RuleFamily::Eff,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::Bug,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "Opt-in: a second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument), or, run inside `warnings.catch_warnings()` with an `ignore` filter or a stdout redirect, loses the output the first attempt never reached.",
+        doc: include_str!("../rule-docs/EFF124.md"),
     },
     RuleMeta {
         code: "EFF201",
@@ -2116,6 +2130,7 @@ pub fn check_project(
         eff_rules::eff114(&cx, u, &mut d);
         eff_rules::eff115(&cx, u, &mut d);
         eff_rules::eff116(&cx, u, &mut d);
+        eff_rules::eff124(&cx, u, &mut d);
         eff_rules::eff202(&cx, &path_boundaries, u, &mut d);
         data_rules::data101(&cx, u, &mut d);
         data_rules::data102_103(&cx, u, &mut d);

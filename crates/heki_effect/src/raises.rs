@@ -35,7 +35,7 @@ use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Closure, FnShape, Join};
 use heki_ir::{BlockId, BuiltinKind, InstKind, IrFunction, Terminator};
-use heki_kb::{RaisesOn, StubLayers};
+use heki_kb::{ExecEffectKind, RaisesOn, StubLayers};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -123,6 +123,29 @@ pub struct Targets {
 }
 
 impl Targets {
+    /// What a call of the function with the summary `s` may change that outlives it, in its own
+    /// terms: the parameters it changes (`self` when it changes an attribute of it), the `self`
+    /// attributes, module globals, the output, and `open` when it, or a function it calls, makes
+    /// a call heki cannot resolve ([`MayRaise::effects_open`]).
+    pub fn of_summary(s: &crate::EffectSummary) -> Self {
+        let mut t = Self {
+            params: s.mutates_params,
+            globals: s.changes_globals(),
+            output: s.transitive_exec_effects.contains(&ExecEffectKind::Output)
+                || s.direct_exec_effects.contains(&ExecEffectKind::Output),
+            open: s.unknown_calls || s.raises.as_deref().is_some_and(|r| r.effects_open),
+            ..Self::default()
+        };
+        for &i in s.changed_param_attrs.keys().filter(|i| **i < 64) {
+            t.params_below |= 1u64 << i;
+        }
+        for w in &s.mutates_self_attrs {
+            t.params |= 1;
+            t.add_self_attr(&w.attr);
+        }
+        t
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }

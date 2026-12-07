@@ -15305,3 +15305,58 @@ fn hundreds_of_tests_through_a_chain_of_nots_stay_within_the_budget() {
     let codes: Vec<&str> = (found.iter()).map(common::tiered_code).collect();
     assert!(codes.contains(&"EFF103"), "{codes:?}");
 }
+
+/// Many first calls of one function in a `try` body, as many second calls of it over another
+/// input in the clause, and as many redos over another input (`EFF124`): each second call is
+/// tried against at most eight first calls, so the steps grow with the function.
+#[test]
+fn retry_attempts_take_steps_linear_in_the_function() {
+    let shape = |n: usize| {
+        let mut lines: Vec<String> = [
+            "class Bad(Exception):",
+            "    pass",
+            "",
+            "",
+            "def parse(xs, strict=True):",
+            "    print(xs)",
+            "    if strict:",
+            "        raise Bad",
+            "    return xs",
+            "",
+            "",
+            "def load(xs, ys):",
+            "    try:",
+        ]
+        .iter()
+        .map(|l| (*l).to_owned())
+        .collect();
+        lines.extend((0..n).map(|_| "        parse(ys)".to_owned()));
+        lines.push("    except Bad:".to_owned());
+        lines.extend((0..n).map(|_| "        parse(xs, strict=False)".to_owned()));
+        lines.push("        parse(ys, strict=False)".to_owned());
+        lines.extend(["    r = parse(xs)".to_owned(), "    if not r:".to_owned()]);
+        lines.extend((0..n).map(|_| "        r = parse(ys)".to_owned()));
+        let p = Project::new(&format!("bounds_retry_attempts_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let counted = |p: &Project| {
+        let path = p.dir.join(".walk-steps.json");
+        let args = [
+            "check",
+            "--select",
+            "EFF124",
+            "--output-format",
+            "json",
+            "--walk-steps",
+            path.to_str().unwrap(),
+            ".",
+        ];
+        let out = run(p, &args, &[0, 1]);
+        let diags: Vec<Value> = serde_json::from_slice(&out).unwrap();
+        (diags, walk_steps(&path))
+    };
+    let diags = past_budgets(2_000, &[], shape, counted);
+    let lines: Vec<&Value> = diags.iter().map(|d| &d["line"]).collect();
+    assert_eq!(lines, [&json!(13 + 2_000 + 2_000 + 2)], "{diags:#?}");
+}
