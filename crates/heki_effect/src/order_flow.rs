@@ -200,6 +200,38 @@ impl AttrRef {
 }
 
 impl SetOrderFacts {
+    /// The facts with every span zeroed, for the Early Cutoff comparison: an edit that only
+    /// moves code changes no fact ([`crate::EffectSummary::without_locations`]).
+    pub(crate) fn without_locations(&self) -> Self {
+        let zero = Span { start: 0, end: 0 };
+        let mut out = self.clone();
+        for flow in &mut out.flows {
+            match &mut flow.source {
+                OrderSource::Take(take) => take.span = zero,
+                OrderSource::Result { span, .. } | OrderSource::Attr { span, .. } => *span = zero,
+                OrderSource::Param(_) => {}
+            }
+            for end in &mut flow.ends {
+                match end {
+                    OrderEnd::Return => {}
+                    OrderEnd::Output { span, .. }
+                    | OrderEnd::Stored { span, .. }
+                    | OrderEnd::Progress { span, .. }
+                    | OrderEnd::Arg { site: span, .. } => *span = zero,
+                }
+            }
+        }
+        if let Some(origin) = &mut out.returns {
+            let origin = Arc::make_mut(origin);
+            origin.take.span = zero;
+            crate::zero_hop_spans(&mut origin.via);
+        }
+        for chain in out.writes_params.values_mut() {
+            crate::zero_hop_spans(chain);
+        }
+        out
+    }
+
     fn is_empty(&self) -> bool {
         self.flows.is_empty()
             && self.returns.is_none()
