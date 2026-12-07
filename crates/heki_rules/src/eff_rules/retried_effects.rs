@@ -23,12 +23,12 @@
 use crate::CheckContext;
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::attempts::{Attempt, AttemptKind, Values, attempts, call_operands};
+use heki_effect::attempts::{Attempt, AttemptKind, CallAt, Values, attempts};
 use heki_effect::consumption::resolve_inst;
 use heki_effect::handlers::{Takes, clause_takes};
 use heki_effect::raises::Targets;
 use heki_effect::{BoundCallee, CallSite, Callee, FuncKey, SiteRole, TypeCtx, Val};
-use heki_ir::walk::{Answer, Budget, FnShape};
+use heki_ir::walk::{Budget, FnShape, Visit, reach};
 use heki_ir::{BlockId, InstKind, IrFunction, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -48,11 +48,11 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
     if !cx.enabled("EFF124", unit) {
         return;
     }
-    let Some(file) = cx.index.files.get(&unit.input.path) else {
-        return;
-    };
+    let file = cx.index.files.get(&unit.input.path);
     let mut sites: FxHashMap<&str, FxHashMap<Span, &CallSite>> = FxHashMap::default();
-    for site in (file.call_sites.iter()).filter(|s| matches!(s.role, SiteRole::Call)) {
+    let calls = (file.into_iter().flat_map(|file| &file.call_sites))
+        .filter(|s| matches!(s.role, SiteRole::Call));
+    for site in calls {
         if !site.project_callees().is_empty() {
             (sites.entry(site.caller.qualname.as_str()).or_default()).insert(site.span, site);
         }
@@ -75,9 +75,8 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
             keys.sort();
             Some(keys)
         };
-        let Answer::Known(found) = attempts(&shape, &budget, callee) else {
-            continue;
-        };
+        // Past the budget no attempt is known, and none is reported.
+        let found = attempts(&shape, &budget, callee).open_means(Vec::new());
         if found.is_empty() {
             continue;
         }
@@ -85,6 +84,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
             cx,
             f,
             shape: &shape,
+            budget: &budget,
             tcx: &tcx,
             types: tcx.infer(f),
             values: Values::of(f),
@@ -125,6 +125,7 @@ struct Judge<'j, 'f> {
     cx: &'j CheckContext<'j>,
     f: &'f IrFunction,
     shape: &'j FnShape<'f>,
+    budget: &'j Budget,
     tcx: &'j TypeCtx<'j>,
     types: FxHashMap<VarId, Val>,
     values: Values<'f>,
@@ -148,10 +149,10 @@ impl Judge<'_, '_> {
             repeated: Vec::new(),
             lost: Vec::new(),
         };
-        for (bc1, bc2) in first.project_callees().iter().zip(second.project_callees()) {
-            let Some(summary) = self.cx.index.summary(&bc1.callee) else {
-                continue;
-            };
+        let callees = (first.project_callees().iter())
+            .zip(second.project_callees())
+            .filter_map(|(bc1, bc2)| Some((bc1, bc2, self.cx.index.summary(&bc1.callee)?)));
+        for (bc1, bc2, summary) in callees {
             finding.callee.clone_from(&bc1.callee.qualname);
             let pair = Pair {
                 judge: self,
@@ -209,10 +210,9 @@ impl Judge<'_, '_> {
                 },
             )
         };
-        let Some((last, earlier)) = a.clauses.split_last() else {
-            return false;
-        };
-        takes(last) == Takes::Yes && earlier.iter().all(|c| takes(c) != Takes::Yes)
+        (a.clauses.split_last()).is_some_and(|(last, earlier)| {
+            takes(last) == Takes::Yes && earlier.iter().all(|c| takes(c) != Takes::Yes)
+        })
     }
 
     /// The external symbol the instruction defining `v` calls.
@@ -223,32 +223,38 @@ impl Judge<'_, '_> {
         }
     }
 
-    /// How the output of the code of block `b` is silenced ([`Silence`]).
+    /// How the output of the code of block `b` is silenced ([`Silence`]): by the innermost
+    /// `with` around it whose manager silences or records it. Past the budget the managers are
+    /// not known, and the output counts as neither shown nor dropped.
     fn silenced(&self, b: BlockId) -> Silence {
         let f = self.f;
-        let mut at = f.block(b).exc_target;
-        // Each step goes out to an enclosing statement, so there are fewer than the blocks.
-        for _ in 0..f.blocks.len() {
-            let Some(exit) = at else {
-                return Silence::None;
-            };
-            if let Some(InstKind::ExitWith { mgr, .. }) =
-                f.block(exit).insts.first().map(|i| &i.kind)
-                && let Some(manager) = self.values.def(*mgr)
-                && let Some(symbol) = self.called(manager)
-            {
-                if SILENCING.contains(&symbol.as_str())
-                    || (symbol == CATCH_WARNINGS && self.ignores_inside(exit, manager))
-                {
-                    return Silence::Ignored;
-                }
-                if symbol == CATCH_WARNINGS {
-                    return Silence::Kept;
-                }
-            }
-            at = f.block(exit).exc_target;
+        let found = reach(
+            self.budget,
+            f.block(b).exc_target,
+            |exit, next| next.extend(f.block(exit).exc_target),
+            |exit| self.silence_of(exit).map_or(Visit::Expand, Visit::Stop),
+        );
+        found
+            .open_means(Some(Silence::Kept))
+            .unwrap_or(Silence::None)
+    }
+
+    /// How the `with` exiting at block `exit` silences the output of its body: `None` when
+    /// `exit` is no `with` exit or its manager neither silences nor records the output.
+    fn silence_of(&self, exit: BlockId) -> Option<Silence> {
+        let Some(InstKind::ExitWith { mgr, .. }) =
+            self.f.block(exit).insts.first().map(|i| &i.kind)
+        else {
+            return None;
+        };
+        let manager = self.values.def(*mgr)?;
+        let symbol = self.called(manager)?;
+        if SILENCING.contains(&symbol.as_str())
+            || (symbol == CATCH_WARNINGS && self.ignores_inside(exit, manager))
+        {
+            return Some(Silence::Ignored);
         }
-        Silence::None
+        (symbol == CATCH_WARNINGS).then_some(Silence::Kept)
     }
 
     /// Whether `warnings.catch_warnings(...)`, the manager the `with` exiting at block `exit`
@@ -302,7 +308,7 @@ fn call_arguments(kind: &InstKind) -> Option<(&[VarId], &Kwargs)> {
 /// One callee of the two calls of an attempt.
 struct Pair<'p, 'j, 'f> {
     judge: &'p Judge<'j, 'f>,
-    calls: (heki_effect::attempts::CallAt, heki_effect::attempts::CallAt),
+    calls: (CallAt<'p>, CallAt<'p>),
     sites: (&'p CallSite, &'p CallSite),
     bound: (&'p BoundCallee, &'p BoundCallee),
     /// The loop running the call again, for a retry loop: an index into the function's loops.
@@ -321,29 +327,20 @@ impl Pair<'_, '_, '_> {
         if t.globals {
             out.push("module globals".to_owned());
         }
-        let (Some((recv1, args1)), Some((recv2, args2))) = (
-            call_operands(f, self.calls.0),
-            call_operands(f, self.calls.1),
-        ) else {
-            return out;
+        let (first, second) = self.calls;
+        let same = |a: VarId, b: VarId| {
+            (self.judge.values).same_object(self.judge.shape, a, b, self.inside)
         };
         let name = |v: VarId| f.source_var_name(v).map(str::to_owned);
         let offset = usize::from(self.sites.0.binds_recv);
         if offset == 1 && t.params & 1 != 0 {
             let on_self = self.sites.0.recv_is_self && self.sites.1.recv_is_self;
-            let same = match (recv1, recv2) {
-                (Some(a), Some(b)) => {
-                    self.judge
-                        .values
-                        .same_object(self.judge.shape, a, b, self.inside)
-                }
-                _ => false,
-            };
-            if on_self || same {
+            let same_recv = (first.recv.zip(second.recv)).is_some_and(|(a, b)| same(a, b));
+            if on_self || same_recv {
                 let recv = if on_self {
                     Some("self".to_owned())
                 } else {
-                    recv1.and_then(name)
+                    first.recv.and_then(name)
                 };
                 let recv = recv.unwrap_or_else(|| "the receiver".to_owned());
                 if t.self_attrs.is_empty() {
@@ -362,16 +359,10 @@ impl Pair<'_, '_, '_> {
                     || (o1.self_attr.is_some() && o1.self_attr == o2.self_attr)
             });
             let i = k - offset;
-            let by_value = match (args1.get(i), args2.get(i)) {
-                (Some(&a), Some(&b)) => {
-                    self.judge
-                        .values
-                        .same_object(self.judge.shape, a, b, self.inside)
-                }
-                _ => false,
-            };
+            let (arg1, arg2) = (first.args.get(i).copied(), second.args.get(i).copied());
+            let by_value = (arg1.zip(arg2)).is_some_and(|(a, b)| same(a, b));
             if by_origin || by_value {
-                let named = args1.get(i).and_then(|&a| name(a));
+                let named = arg1.and_then(name);
                 out.push(named.map_or_else(|| format!("argument {}", i + 1), |n| format!("`{n}`")));
             }
         }

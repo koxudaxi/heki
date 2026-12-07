@@ -2,8 +2,10 @@
 //! same input that repeats what the first attempt changed before it raised, or, silenced, loses
 //! the output the first attempt never reached. The issue's toy with one shape per case (a
 //! handler retry, a redo, a retry loop, the silencing managers, module globals, an argument, the
-//! receiver), the shapes that give no report (a function writing all its output before its
-//! raises, recorded warnings, a silenced redo, another input, a fresh object per attempt), and
+//! receiver, a silenced retry that also repeats, managers that silence nothing), the shapes that
+//! give no report (a function writing all its output before its raises, recorded warnings, a
+//! silenced redo, another input, a fresh object per attempt, a clause whose classes heki cannot
+//! tell, a new list built from the input), and
 //! the request's toy, where an object constructed per attempt holds the shared list through an
 //! attribute, which the rule does not follow.
 
@@ -178,6 +180,91 @@ class Loader:
             self.load(names)
         except Refused:
             self.load(names, strict=False)
+
+
+_names: list[str] = []
+
+
+def collect(names: list[str], strict: bool = True) -> list[str]:
+    for name in names:
+        if not name:
+            raise ValueError("empty name")
+        _names.append(name)
+        if strict and not name.isidentifier():
+            raise Refused(name)
+    print(f"collected {len(names)} names")
+    return names
+
+
+def quiet_collect(names: list[str]) -> list[str]:
+    try:
+        return collect(names)
+    except Refused:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return collect(names, strict=False)
+
+
+@contextlib.contextmanager
+def logged(label: str):
+    print(f"{label} started")
+    yield
+    print(f"{label} finished")
+
+
+def logged_load(names: list[str]) -> list[str]:
+    try:
+        return parse(names)
+    except Refused:
+        with logged("retry"):
+            return parse(names, strict=False)
+
+
+def appended_load(names: list[str], log_path: str) -> list[str]:
+    try:
+        return parse(names)
+    except Refused:
+        with open(log_path, "a") as log:
+            log.write("retrying without strict names\n")
+            return parse(names, strict=False)
+
+
+class Retrying:
+    retry_on: tuple[type[Exception], ...] = (Refused,)
+
+    def load(self, names: list[str]) -> list[str]:
+        try:
+            return parse(names)
+        except self.retry_on:
+            return parse(names, strict=False)
+
+
+class Registry(dict[str, str]):
+    def add_all(self, names: list[str], strict: bool = True) -> None:
+        for name in names:
+            self[name] = name
+            if strict and not name.isidentifier():
+                raise Refused(name)
+
+    def add_twice(self, names: list[str]) -> None:
+        try:
+            self.add_all(names)
+        except Refused:
+            self.add_all(names, strict=False)
+
+
+def sort_parse(names: list[str], strict: bool = True) -> list[str]:
+    names.sort()
+    for name in names:
+        if strict and not name.isidentifier():
+            raise Refused(name)
+    return names
+
+
+def load_cleaned(names: list[str]) -> list[str]:
+    try:
+        return sort_parse(names)
+    except Refused:
+        return sort_parse([name.replace("-", "_") for name in names], strict=False)
 "#;
 
 /// The request's toy (request 63-1), as written.
@@ -327,13 +414,19 @@ fn second_attempts_report_what_they_repeat_or_lose() {
     p.write("pkg/attempts.py", ATTEMPTS);
     // No report: `quiet_checked` (every warning before the raise), `recorded` (recorded
     // warnings), `quiet_redo` (a silenced redo), `fallback` (another input), `fill_fresh` (a
-    // list per attempt), and in the request's toy the attempts on `Parser(diagnostics)`, which
-    // holds the shared list through an attribute of an object made per attempt.
+    // list per attempt), `Retrying.load` (a clause naming `self.retry_on`), `load_cleaned` (the
+    // retry sorts a new list built from the input), and in the request's toy the attempts on
+    // `Parser(diagnostics)`, which holds the shared list through an attribute of an object made
+    // per attempt.
     let expected = [
         "pkg/attempts.py:61: This second attempt of `parse` over the same input may repeat what the call at line 59 changed before it raised `Refused`: `parser.diagnostics`, `parser.models`",
         "pkg/warned.py:117: This second attempt of `remember` over the same input may repeat what the call at line 115 changed before it raised `Refused`: module globals",
         "pkg/warned.py:134: This second attempt of `fill` over the same input may repeat what the call at line 130 changed before it raised `Refused`: `into`",
         "pkg/warned.py:162: This second attempt of `load` over the same input may repeat what the call at line 160 changed before it raised `Refused`: `self.rows`",
+        "pkg/warned.py:184: This second attempt of `collect` over the same input may repeat what the call at line 181 changed before it raised `Refused`: module globals, and it runs silenced and loses what the first never reached past its raise of `Refused`, which neither attempt writes: the output",
+        "pkg/warned.py:199: This second attempt of `parse` over the same input may repeat what the call at line 196 changed before it raised `Refused`: the output",
+        "pkg/warned.py:208: This second attempt of `parse` over the same input may repeat what the call at line 204 changed before it raised `Refused`: the output",
+        "pkg/warned.py:232: This second attempt of `add_all` over the same input may repeat what the call at line 230 changed before it raised `Refused`: `self`",
         "pkg/warned.py:26: This second attempt of `parse` over the same input may repeat what the call at line 24 changed before it raised `Refused`: the output",
         "pkg/warned.py:32: This second call of `parse` over the same input repeats what the call at line 30, whose result it replaces, changed: the output",
         "pkg/warned.py:39: This retried call of `parse` may repeat in its next iteration what it changed before it raised `Refused`: the output",
