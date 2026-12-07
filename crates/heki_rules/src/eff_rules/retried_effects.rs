@@ -75,8 +75,9 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
             keys.sort();
             Some(keys)
         };
+        let values = Values::of(f, &unit.input.ir.constants);
         // Past the budget no attempt is known, and none is reported.
-        let found = attempts(&shape, &budget, callee).open_means(Vec::new());
+        let found = attempts(&shape, &budget, &values, callee).open_means(Vec::new());
         if found.is_empty() {
             continue;
         }
@@ -87,7 +88,7 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
             budget: &budget,
             tcx: &tcx,
             types: tcx.infer(f),
-            values: Values::of(f),
+            values,
             ignoring: FxHashSet::default(),
         };
         let judge = Judge {
