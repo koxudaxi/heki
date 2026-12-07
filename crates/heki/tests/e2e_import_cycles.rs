@@ -383,7 +383,10 @@ fn the_report_of_a_group_stays_where_it_is_when_imports_are_reordered() {
     );
     let (code, _, err) = p.check(&["--select", "IMP101", "--baseline", "b.toml"]);
     assert_eq!(code, 0, "{err}");
-    assert!(err.contains(": no reports besides the 1 recorded in b.toml."), "{err}");
+    assert!(
+        err.contains(": no reports besides the 1 recorded in b.toml."),
+        "{err}"
+    );
 }
 
 /// `from . import _speedups` of a name the package binds nowhere, with no module of that name
