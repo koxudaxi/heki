@@ -3746,17 +3746,17 @@ def literal(h: Holder) -> None:
     );
     let (_, report, err) = recommend_json(&p, &["--all"]);
     assert_follows_the_schema(&report);
-    let slots = slots(&report);
+    let listed = slots(&report);
     // The edit is to `Base`, so `Right`'s `B` is in it although the reader reads `Left`.
     assert_eq!(
-        slots["app.each"],
+        listed["app.each"],
         json!({"holder": "app.Left", "attribute": "items", "part": "items",
                "annotation": "list[Any]", "offer": "list[A | B]", "typed_dict": null,
                "stores": [{"class": "app.A", "path": "app.py", "line": 32},
                           {"class": "app.B", "path": "app.py", "line": 33}]}),
         "{err}"
     );
-    let literal = &slots["app.literal"];
+    let literal = &listed["app.literal"];
     assert_eq!(
         (&literal["part"], &literal["typed_dict"], &literal["stores"]),
         (&json!("[\"x\"]"), &json!(null), &json!([])),
