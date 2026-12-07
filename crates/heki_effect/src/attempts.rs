@@ -1214,6 +1214,60 @@ def measured(names):
         );
     }
 
+    #[test]
+    fn a_module_level_retry_reads_its_names_again() {
+        let src = format!(
+            "{PARSE}NAMES = []
+try:
+    parse(NAMES)
+except Refused:
+    parse(NAMES, strict=False)
+"
+        );
+        assert_eq!(
+            found(&src, "<module>"),
+            [(AttemptKind::Handler, 11, 13, Input::Same, 1)]
+        );
+    }
+
+    #[test]
+    fn two_calls_of_a_retry_loop_go_round_one_clause() {
+        let src = format!(
+            "{PARSE}def twice(names):
+    for attempt in range(3):
+        try:
+            parse(names)
+            return parse(names)
+        except Refused:
+            continue
+"
+        );
+        assert_eq!(
+            found(&src, "twice"),
+            [
+                (AttemptKind::Loop, 12, 12, Input::Same, 1),
+                (AttemptKind::Loop, 13, 13, Input::Same, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_redo_in_a_loop_stops_where_the_first_call_runs_again() {
+        let src = format!(
+            "{PARSE}def looped(names):
+    while True:
+        models = parse(names)
+        if not models:
+            models = parse(names)
+        print(models)
+"
+        );
+        assert_eq!(
+            found(&src, "looped"),
+            [(AttemptKind::Redo, 11, 13, Input::Same, 0)]
+        );
+    }
+
     /// The manager may swallow a raise of the second call, and the first result is then
     /// returned: it reaches a join without the second result.
     #[test]
