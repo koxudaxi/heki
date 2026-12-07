@@ -68,12 +68,7 @@ fn a_report_the_baseline_holds_is_neither_shown_previewed_nor_fixed() {
     p.write("a.py", &format!("{SLOW}{SLOW_TOO}"));
     let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
     assert_eq!(code, 1, "{stderr}");
-    assert!(
-        stdout.starts_with(
-            "Improvements: slower code that computes the right result\na.py:11:9: OPT101 "
-        ),
-        "{stdout}"
-    );
+    assert!(stdout.starts_with("a.py:11:9: OPT101 "), "{stdout}");
     assert_eq!(stdout.matches("OPT101").count(), 1, "{stdout}");
     let (code, stdout, stderr) = p.check(&["--diff"]);
     assert_eq!(code, 1, "{stderr}");
@@ -104,12 +99,7 @@ fn a_touched_run_fixes_only_what_it_shows_against_the_baseline() {
     p.write("b.py", SLOW);
     let (code, stdout, stderr) = p.check(&["--touched", "a.py", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stderr}");
-    assert!(
-        stdout.starts_with(
-            "Improvements: slower code that computes the right result\nb.py:4:9: OPT101 "
-        ),
-        "{stdout}"
-    );
+    assert!(stdout.starts_with("b.py:4:9: OPT101 "), "{stdout}");
     for args in [
         &["--diff", "--touched", "a.py"][..],
         &["--fix", "--touched", "a.py"],

@@ -292,9 +292,7 @@ fn every_output_labels_a_heuristic_report_and_only_that() {
     );
     let (_, concise, _) = p.heki(&["check", "--output-format", "concise"]);
     assert!(
-        concise.starts_with(
-            "Possible bugs: heki has not shown that they hold\napp.py:5:5: EFF101 [heuristic] `handler`"
-        ),
+        concise.starts_with("app.py:5:5: EFF101 [heuristic] `handler`"),
         "{concise}"
     );
     let (_, github, _) = p.heki(&["check", "--output-format", "github"]);
@@ -689,26 +687,35 @@ fn the_text_output_counts_and_lists_bugs_and_improvements_apart() {
         |args: &[&str]| p.heki(&[&["check", "--output-format", "concise"][..], args].concat());
     let blocking =
         "app.py:5:5: EFF101 `handler` runs the waiting call `time.sleep` on the event loop\n";
-    let improvements = "Improvements: slower code that computes the right result\n\
-         app.py:12:9: OPT103 [heuristic] concatenating to `out` copies the whole `bytes` each time \
+    let improvements = "app.py:12:9: OPT103 [heuristic] concatenating to `out` copies the whole `bytes` each time \
          it runs in the loop\n\
          app.py:20:12: OPT110 `... in known` scans the list each time it runs in the loop\n";
-    // The bug first, then the improvements under their heading; the summary counts them apart.
+    // The concise format has no heading and keeps the report order; the summary counts the
+    // bugs and the improvements apart.
     let (code, out, err) = concise(&[]);
     assert_eq!(code, 1, "{out}{err}");
-    assert_eq!(out, format!("{blocking}\n{improvements}"));
+    assert_eq!(out, format!("{blocking}{improvements}"));
+    assert!(
+        !out.contains("Improvements") && !out.contains("Possible bugs"),
+        "{out}"
+    );
     assert!(
         err.starts_with(
             "\nFound 1 bug(s) and 2 improvement(s) in 1 file(s): 1 error(s), 2 warning(s).\n"
         ),
         "{err}"
     );
-    // The full format puts a blank line under the heading, as after every report.
+    // The full format puts a blank line under the heading, as after every report, and lists
+    // the bug before the improvements.
     let (_, full, _) = p.heki(&["check"]);
     assert!(
         full.contains(
             "\n\nImprovements: slower code that computes the right result\n\napp.py:12:9: OPT103"
         ),
+        "{full}"
+    );
+    assert!(
+        full.find("app.py:5:5: EFF101").unwrap() < full.find("Improvements: ").unwrap(),
         "{full}"
     );
     // Improvements alone never fail the run, and the line says what was checked.

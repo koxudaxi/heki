@@ -640,15 +640,11 @@ fn ratchet_regressions_fail_at_the_fail_on_severity() {
     // A new warning, and a new heuristic report of an error rule, are regressions reported
     // without failing the run, unless `fail-on` says so.
     for (file, text, report) in [
-        (
-            "slow.py",
-            SLOW,
-            "Improvements: slower code that computes the right result\nslow.py:4:9: OPT101 ",
-        ),
+        ("slow.py", SLOW, "slow.py:4:9: OPT101 "),
         (
             "more.py",
             "from models import Model\n\n\ndef add_more(m: Model):\n    m.fields.append(2)\n",
-            "Possible bugs: heki has not shown that they hold\nmore.py:5:5: MUT201 ",
+            "more.py:5:5: MUT201 ",
         ),
     ] {
         p.write(file, text);
@@ -707,7 +703,7 @@ fn file_names_with_backslashes_and_uri_delimiters_are_reported_as_they_are() {
     // On POSIX `\` is part of the name, not a separator.
     assert_eq!(
         paths,
-        ["a\\b.py", "c#d.py", "", "Improvements", "a\\b.py", "c#d.py"],
+        ["a\\b.py", "a\\b.py", "c#d.py", "c#d.py"],
         "{concise}"
     );
     let (_, sarif, _) = p.heki(&["--output-format", "sarif"]);
@@ -1901,8 +1897,7 @@ fn unmatched_paths_error_stops_a_run_given_a_path_it_does_not_analyze() {
     );
     assert!(!stderr.contains("names"), "{stderr}");
     let (code, stdout, _) = concise(&["--touched", "heki.toml", "--unmatched-paths", "error"]);
-    // Two reports, a blank line, the heading of the improvements and the third report.
-    assert_eq!((code, sites(&stdout).len()), (1, 5), "{stdout}");
+    assert_eq!((code, sites(&stdout).len()), (1, 3), "{stdout}");
 
     // The configuration says it too, and points at the key; the command line overrides it both
     // ways.
@@ -2169,15 +2164,7 @@ fn naming_a_configuration_file_shows_every_report() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"quick\"\nscopes = [\"app.api.handler\"]\nforbid = [\"sleep\"]\n",
     );
-    let every = [
-        "app/api.py:5:5",
-        "",
-        "Possible bugs",
-        "app/api.py:5:5",
-        "",
-        "Improvements",
-        "app/concat.py:4:9",
-    ];
+    let every = ["app/api.py:5:5", "app/api.py:5:5", "app/concat.py:4:9"];
     for named in [
         &["--touched", "pyproject.toml"][..],
         &["--touched", "./pyproject.toml", "app/backend.py"],
@@ -2211,10 +2198,7 @@ fn naming_a_configuration_file_shows_every_report() {
         let (code, stdout, stderr) = p.heki(&["--output-format", "concise", "--touched", named]);
         assert_eq!(
             (code, sites(&stdout)),
-            (
-                1,
-                vec!["app/api.py:5:5", "", "Improvements", "app/concat.py:4:9"]
-            ),
+            (1, vec!["app/api.py:5:5", "app/concat.py:4:9"]),
             "{named}: {stderr}"
         );
     }

@@ -552,20 +552,14 @@ fn watch_rechecks_the_user_of_a_small_display_in_another_file() {
     wait_for(&rx, "[heki watch] 1 diagnostic(s) in 3 file(s)");
     let (code, check, _) = p.check(&["--output-format", "concise"]);
     assert_eq!(code, 1, "{check}");
-    assert!(
-        check.starts_with(
-            "Improvements: slower code that computes the right result\npkg/user.py:7:20: OPT112 "
-        ),
-        "{check}"
-    );
+    assert!(check.starts_with("pkg/user.py:7:20: OPT112 "), "{check}");
     p.write("pkg/levels.py", LEVELS);
     wait_for(&rx, "[heki watch] 0 diagnostic(s) in 3 file(s)");
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert_eq!(
-        stdout,
-        without_headings(&check),
+        stdout, check,
         "the watch's re-check of the user equals `heki check`"
     );
 }
