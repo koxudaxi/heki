@@ -487,19 +487,6 @@ fn is_one(n: &u32) -> bool {
 }
 
 impl Diagnostic {
-    /// Whether the report is an improvement (its rule's consequence is a slowdown): text output
-    /// counts and lists these apart from the bugs, after them.
-    pub fn is_improvement(&self) -> bool {
-        self.consequence.is_some_and(|c| !c.is_bug())
-    }
-
-    /// Whether the report is a possible bug: its rule's consequence is a bug, but heki has not
-    /// shown that it holds (a heuristic report). Text output counts and lists these apart from
-    /// the bugs, before the improvements.
-    pub fn is_possible_bug(&self) -> bool {
-        self.certainty == Certainty::Heuristic && self.consequence.is_some_and(Consequence::is_bug)
-    }
-
     /// Deterministic report order: path, position, rule, target.
     pub fn sort_key(&self) -> (&Path, u32, u32, &str, &str) {
         (
@@ -512,20 +499,11 @@ impl Diagnostic {
     }
 
     /// Whether the report makes a run fail (exit code 1) when `fail_on` is the least severity
-    /// that does: an exact `error`, or any report at `warning`. A heuristic report counts as a
-    /// warning whatever its severity: it can be wrong about the code, and only a certain bug
-    /// that can be critical stops a run by default. A report of a contract with
-    /// `fail = true`, or of a rule `lint.fail` names, fails it whatever `fail_on` is.
+    /// that does: an `error`, or any report at `warning`. A report of a contract with
+    /// `fail = true`, or of a rule `lint.fail` names, fails it whatever `fail_on` is (its
+    /// severity is then `error`).
     pub fn fails_run(&self, fail_on: Severity) -> bool {
-        if self.fails_run_by_config {
-            return true;
-        }
-        match fail_on {
-            Severity::Warning => true,
-            Severity::Error => {
-                self.severity == Severity::Error && self.certainty == Certainty::Exact
-            }
-        }
+        self.fails_run_by_config || self.severity == Severity::Error || fail_on == Severity::Warning
     }
 }
 
@@ -543,10 +521,8 @@ pub enum OutputFormat {
     Full,
     Concise,
     Json,
-    /// GitHub Actions workflow commands, for a run that fails on reports at `fail_on`.
-    Github {
-        fail_on: Severity,
-    },
+    /// GitHub Actions workflow commands.
+    Github,
     Sarif,
 }
 
@@ -660,7 +636,7 @@ pub fn render(
             s.push('\n');
             s
         }
-        OutputFormat::Github { fail_on } => render_github(diags, notices, fail_on),
+        OutputFormat::Github => render_github(diags, notices),
         OutputFormat::Sarif => {
             let mut s = serde_json::to_string_pretty(&sarif(diags, notices, source_line))
                 .expect("a `serde_json::Value` always serializes");
@@ -923,18 +899,13 @@ fn gh_escape(s: &str, property: bool) -> String {
     out
 }
 
-/// One workflow command per report. Its level is the report's severity when the report fails the
-/// run at `fail_on` ([`Diagnostic::fails_run`]), and `warning` when it does not: GitHub shows an
-/// `error` annotation as a failure, which such a report does not cause. Then one per notice at
-/// its level, titled by the setting that judged it.
-fn render_github(diags: &[Diagnostic], notices: &[RunNotice], fail_on: Severity) -> String {
+/// One workflow command per report at its severity: GitHub shows an `error` annotation as a
+/// failure, and an `error` fails the run whatever `fail-on` is ([`Diagnostic::fails_run`]). Then
+/// one per notice at its level, titled by the setting that judged it.
+fn render_github(diags: &[Diagnostic], notices: &[RunNotice]) -> String {
     let mut out = String::new();
     for d in diags {
-        let level = if d.fails_run(fail_on) {
-            d.severity
-        } else {
-            Severity::Warning
-        };
+        let level = d.severity;
         let label = d.certainty.label().map(|l| format!(" ({l})"));
         let mut body = d.message.clone();
         for r in &d.related {
@@ -2890,10 +2861,7 @@ fn counted_by(
 mod tests {
     use super::*;
 
-    /// The `github` format of a run with the default `fail-on`.
-    const GITHUB: OutputFormat = OutputFormat::Github {
-        fail_on: Severity::Error,
-    };
+    const GITHUB: OutputFormat = OutputFormat::Github;
 
     fn key(path: &str, qualname: &str, target: &str) -> BaselineKey {
         BaselineKey {
@@ -3428,14 +3396,15 @@ mod tests {
         let mut heuristic = diag(2, "EFF102", "m");
         heuristic.rule_slug = "loop-unpooled-client".into();
         heuristic.certainty = Certainty::Heuristic;
+        heuristic.severity = Severity::Warning;
         heuristic.related.clear();
         let mut exact = diag(3, "MUT201", "m");
         exact.related.clear();
-        let diags = [heuristic, exact];
+        let mut diags = [heuristic, exact];
         let none = |_: &Path, _: u32| None;
         assert_eq!(
             render(&diags, &[], OutputFormat::Full, &Stylesheet::plain(), &none),
-            "src/a.py:2:5: EFF102 (loop-unpooled-client) [error, heuristic] m\n\n\
+            "src/a.py:2:5: EFF102 (loop-unpooled-client) [warning, heuristic] m\n\n\
              src/a.py:3:5: MUT201 (write-owner-violation) [error] m\n\n"
         );
         assert_eq!(
@@ -3448,24 +3417,17 @@ mod tests {
             ),
             "src/a.py:2:5: EFF102 [heuristic] m\nsrc/a.py:3:5: MUT201 m\n"
         );
-        // A heuristic report fails the run only at `fail-on = "warning"`.
+        // The level of an annotation is the report's severity.
         assert_eq!(
             render(&diags, &[], GITHUB, &Stylesheet::plain(), &none),
             "::warning file=src/a.py,line=2,col=5,title=heki EFF102 (heuristic)::m\n\
              ::error file=src/a.py,line=3,col=5,title=heki MUT201::m\n"
         );
-        let failing_on_warnings = OutputFormat::Github {
-            fail_on: Severity::Warning,
-        };
+        // A heuristic report the configuration makes fail the run is an error.
+        diags[0].severity = Severity::Error;
         assert!(
-            render(
-                &diags,
-                &[],
-                failing_on_warnings,
-                &Stylesheet::plain(),
-                &none
-            )
-            .starts_with("::error file=src/a.py,line=2,col=5,title=heki EFF102 (heuristic)::m\n")
+            render(&diags, &[], GITHUB, &Stylesheet::plain(), &none)
+                .starts_with("::error file=src/a.py,line=2,col=5,title=heki EFF102 (heuristic)::m\n")
         );
         let json: serde_json::Value = serde_json::from_str(&render(
             &diags,
