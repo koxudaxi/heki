@@ -1030,6 +1030,24 @@ class Only:
 
     def run(self, name):
         self.add(name)
+
+
+_first: set[str] = set()
+_second: set[str] = set()
+
+if _reported:
+
+    def noted(name, seen=_first):
+        seen.add(name)
+
+else:
+
+    def noted(name, seen=_second):
+        pass
+
+
+def caller_of_two_definitions(name):
+    noted(name)
 "#;
 
 const DEFAULT_GLOBAL_USER: &str = r#"from pkg.m import via_default
@@ -1089,6 +1107,9 @@ fn a_default_naming_a_module_global_is_handed_where_the_call_leaves_it() {
     // A class body's default naming a private name names the global mangled with the class.
     assert_eq!(changed("pkg.m.Mangled.run").0, ["_Mangled__seen"]);
     assert_eq!(changed("pkg.m.Only.run").0, ["_Only__kept"]);
+    // Two definitions with different defaults: neither is handed, as the summary joins what both
+    // change and `_second` would be named for the change of `_first`.
+    assert!(changed("pkg.m.caller_of_two_definitions").0.is_empty());
     // From another module, the global is named with its module.
     assert_eq!(changed("pkg.user.caller_other").0, ["pkg.m._reported"]);
     // A caller passing its own object hands no global.

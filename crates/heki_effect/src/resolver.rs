@@ -11936,8 +11936,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let type_variables = std::cell::OnceCell::new();
     // Whether the last definition of each name is identity-typed, as its decl.
     let mut identity: BTreeMap<&str, bool> = BTreeMap::new();
-    // The defaults of the last definition of each name that name module globals, as its decl.
-    let mut default_globals: BTreeMap<&str, DefaultParams> = BTreeMap::new();
+    // The defaults of each name that name module globals, as its decl. `None` once two
+    // definitions differ: the summary joins what every definition changes, so a default of one
+    // definition handed for the change of another would name a global neither changes.
+    let mut default_globals: BTreeMap<&str, Option<DefaultParams>> = BTreeMap::new();
     // The classes the annotations of each method name, `None` once two definitions differ.
     let mut signature_classes: BTreeMap<&str, Option<SignatureClasses>> = BTreeMap::new();
     for f in &input.ir.functions {
@@ -12037,7 +12039,13 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         let globals: DefaultParams = (input.ir.default_globals_of(f.id))
             .map(|(param, name)| (param, name.into()))
             .collect();
-        default_globals.insert(&f.qualname, globals);
+        (default_globals.entry(&f.qualname))
+            .and_modify(|seen| {
+                if seen.as_ref() != Some(&globals) {
+                    *seen = None;
+                }
+            })
+            .or_insert(Some(globals));
         if f.owner_class_qualname.is_some() {
             let found = signature_classes_of(f, &decls);
             (signature_classes.entry(&f.qualname))
@@ -12058,6 +12066,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         decls.sparse.get_or_insert_with(Box::default).identity_typed = identity;
     }
     let default_globals: Box<[DefaultGlobals]> = (default_globals.into_iter())
+        .filter_map(|(qualname, params)| Some((qualname, params?)))
         .filter(|(_, params)| !params.is_empty())
         .map(|(qualname, params)| DefaultGlobals {
             qualname: qualname.into(),
