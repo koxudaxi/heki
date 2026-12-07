@@ -439,7 +439,7 @@ heki recommend (experimental) on .: 4 file(s), 13 function(s)
 3. See what 1 more rule(s) find here: 1 report(s) not shown now (MUT106 1). heki check app --extend-select MUT106 shows them (Rules to turn on)
 4. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
 
-Reports now  2 shown (1 exact, 1 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
+Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
 
 Read-only parameters
   2 read-only parameter group(s) heki is sure of, 2 heuristic (heki recommend app --all lists them)
@@ -454,8 +454,9 @@ Read-only parameters
 Rules to turn on
   rule    reports  exact  consequence  right about the code (published)  real harm  block
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
-  see the 1 report(s): heki check app --extend-select MUT106
-  No reports here: 32 rule(s); exact: EFF105, OPT120; experimental and exact: MUT101, MUT111; heki recommend --all names the 28 heuristic one(s)
+  OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
+  see the 2 report(s): heki check app --extend-select MUT106,OPT110
+  No reports here: 37 rule(s); exact: EFF105, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT101, MUT111; heki recommend --all names the 29 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.
@@ -480,7 +481,6 @@ Code heki cannot see into (no report either way)
 Notes
   - 1 Python file(s) below the project root were not analyzed (tests/test_users.py): heki takes the analyzed files as the whole project, so what it says about callers, readers, and writers holds for those files only.
   - heki check fails on 1 report(s) shown now (exit code 1): a Ratchet baseline records them, so that it fails only on new ones (`heki check --baseline heki-baseline.toml --update-baseline`, then `baseline = "heki-baseline.toml"` in the configuration).
-  - heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. `fail-on = "warning"` in the lint settings makes them fail it.
   - "if it waits" and "if it sends a query" come from a trial run that gives each library name tried a catalog entry with `effects = ["blocking_net", "db_query"]`: what `heki check` would print if the call waited on the network or sent a database query. heki cannot see what these calls do, so no entry for them is in the block; add one in `[[tool.heki.ecosystem]]` if you know.
   - 1 module(s) reach no blocking call but no `async def` runs their code, so no effect-boundaries contract forbidding blocking calls is proposed for them
 

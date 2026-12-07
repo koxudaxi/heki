@@ -510,14 +510,10 @@ fn the_size_dependent_rewrites_are_opt_in_and_the_option_applying_them_selects_t
     );
     // `--include-size-dependent` selects the rules whose rewrites it applies, so not `OPT103`,
     // which has no rewrite. `ignore` still removes them.
-    let with_rewrites = [
-        named[0].clone(),
-        named[1].clone(),
-        ("OPT110".to_owned(), 14),
-    ];
+    let with_rewrites = [named[1].clone(), ("OPT110".to_owned(), 14)];
     assert_eq!(lines(&["--include-size-dependent"]), with_rewrites);
     let ignored = ["--include-size-dependent", "--ignore", "OPT110"];
-    assert_eq!(lines(&ignored), [named[0].clone()]);
+    assert_eq!(lines(&ignored), []);
     // It applies the proven rewrite over the loop the code fixes at 50 trips too.
     let (code, _, stderr) = p.heki(&["check", "--diff", "--include-size-dependent"]);
     assert_eq!(code, 1, "{stderr}");
@@ -533,7 +529,7 @@ fn the_size_dependent_rewrites_are_opt_in_and_the_option_applying_them_selects_t
 fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     let families = "for changes to objects other code holds, blocking calls and other side \
                     effects, slow pandas and NumPy building, and slow code in loops";
-    let checked = format!("Checked 2 file(s) (3 function(s)) with 18 rule(s) {families}");
+    let checked = format!("Checked 2 file(s) (3 function(s)) with 12 rule(s) {families}");
     let hint = "Next: `heki recommend` lists the rules worth turning on here and the parameter \
                 types the code already keeps.\n";
     let p = Project::new("recommend_hint");
@@ -581,7 +577,7 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     assert_eq!(
         stderr(&[]),
         format!(
-            "Checked 2 file(s) (3 function(s)) with 18 rule(s) and the declared contracts \
+            "Checked 2 file(s) (3 function(s)) with 12 rule(s) and the declared contracts \
              {families}: no reports.\n"
         )
     );
@@ -733,7 +729,7 @@ fn the_text_output_counts_and_lists_bugs_and_improvements_apart() {
     assert_eq!((code, out.as_str()), (0, improvements), "{err}");
     assert!(
         err.starts_with(
-            "\nChecked 1 file(s) (4 function(s)) with 17 rule(s) for changes to objects other code \
+            "\nChecked 1 file(s) (4 function(s)) with 13 rule(s) for changes to objects other code \
              holds, blocking calls and other side effects, slow pandas and NumPy building, and \
              slow code in loops: no bugs, 2 improvement(s).\n"
         ),

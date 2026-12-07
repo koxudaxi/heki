@@ -357,7 +357,7 @@ fn ratchet_baseline_update_and_compare() {
     assert!(stderr.contains("can shrink 1 -> 0"), "{stderr}");
     // The baseline holds nothing back.
     assert!(
-        stderr.contains("\nChecked 1 file(s) (2 function(s)) with 22 rule(s) for ")
+        stderr.contains("\nChecked 1 file(s) (2 function(s)) with 16 rule(s) for ")
             && stderr.contains("slow code in loops: no reports.\n"),
         "{stderr}"
     );
@@ -2271,7 +2271,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
     let (code, _, stderr) = p.heki(&["src"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 22 rule(s) for "),
+        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 16 rule(s) for "),
         "{stderr}"
     );
     // The note names the first three of the files it counts.
@@ -2356,7 +2356,7 @@ fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
     let (code, _, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 22 rule(s) for "),
+        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 16 rule(s) for "),
         "{stderr}"
     );
 }
