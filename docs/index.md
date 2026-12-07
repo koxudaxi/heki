@@ -16,8 +16,8 @@ your type checker (mypy, Pyright, Pyrefly, or ty), and never runs your code. hek
 
 - [Bugs found with no configuration](rules/index.md)
   - heki reports cached results changed in place, database queries and new clients in loops, blocking calls in `async` code, and locks taken again while held.
-- [Default rules report only what they prove](precision.md#certifications)
-  - Every report of the default rules on 378 packages and a holdout of 100 more was checked by hand, and none was false.
+- [Default reports are proved or measured](precision.md#certifications)
+  - Every exact report of the default rules on 378 packages and a holdout of 100 more was checked by hand, and none was false. The [measured rules](precision.md#measured-heuristic-rules) also run by default: at least 95% of their sampled reports were right. Their reports are marked `heuristic` and never fail a run.
 - [Fixes that keep behavior](fixes.md)
   - `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same.
 - [A single fast binary](installation.md)

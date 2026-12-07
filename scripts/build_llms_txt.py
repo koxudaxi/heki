@@ -38,6 +38,7 @@ CONTRACT_ROW = re.compile(r"^\| \[`([a-z-]+)`\]\((?:[a-z]+\.md)?#[a-z-]+\) \| ([
 EXIT_CODE = re.compile(r"`(\d)` (.+?)(?=, `\d` |\.$)")
 # The rule pages' metadata line of an exact rule that runs by default.
 DEFAULT_EXACT = " · Exact · Enabled by default · "
+MEASURED = re.compile(r" · (?:Exact|Heuristic) · Measured, enabled by default · ")
 # Lines that start something other than prose: admonitions, content tabs, HTML, tables, lists,
 # headings, quotes, and images.
 NOT_PROSE = ("!!!", "===", "<", "|", "-", "* ", "#", ">", "[![", "![")
@@ -239,20 +240,31 @@ def quick_reference() -> list[str]:
 
 
 def default_rules(site: str) -> list[str]:
-    """The exact rules that run by default, each with its page's description."""
-    entries = []
+    """The rules that run by default, exact and measured apart, each with its page's description."""
+    exact, measured = [], []
     for page in sorted((DOCS / "rules").glob("*.md")):
         text = GENERATED_MARK.sub("", page.read_text(encoding="utf-8"))
-        if DEFAULT_EXACT not in text:
+        if DEFAULT_EXACT in text:
+            entries, rest = exact, text.split(DEFAULT_EXACT, 1)[1]
+        elif found := MEASURED.search(text):
+            entries, rest = measured, text[found.end() :]
+        else:
             continue
-        summary = text.split(DEFAULT_EXACT, 1)[1].split("\n\n", 1)[1]
+        summary = rest.split("\n\n", 1)[1]
         entries.append(
             f"- [{title(text, page.name)}]({page_url(site, f'rules/{page.name}')}): {description(summary)}"
         )
     return [
         "## Default rules",
         "",
-        *entries,
+        "Exact rules. Their default reports are proved:",
+        "",
+        *exact,
+        "",
+        f"[Measured rules]({page_url(site, 'precision.md')}#measured-heuristic-rules). Their reports are "
+        "heuristic:",
+        "",
+        *measured,
         "",
         f"The [rule catalog]({page_url(site, 'rules/index.md')}) lists every rule, and "
         "`heki rule <CODE>` prints the page of one.",

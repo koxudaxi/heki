@@ -88,6 +88,8 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 
 ## Default rules
 
+Exact rules. Their default reports are proved:
+
 - [async-blocking-call (EFF101)](https://heki.koxudaxi.dev/rules/async-blocking-call/): A call in async def that always runs a network, database, subprocess, or sleep call that waits on the event loop; its heuristic reports, a call that can reach a blocking call
 - [cached-result-mutation (MUT114)](https://heki.koxudaxi.dev/rules/cached-result-mutation/): Changing in place the list, dict, or set that a functools.lru_cache / functools.cache function returned (the cache hands the same object to later calls with the same arguments), directly or through the functions that return it
 - [change-lost-on-new-object (MUT119)](https://heki.koxudaxi.dev/rules/change-lost-on-new-object/): An in-place change of a builtin container applied to a new object that nothing else holds and no name keeps (list(xs).sort(), env = os.environ.copy().update(...), obj.settings[k] = v with a getter returning a new dict): the change is lost when the statement ends
@@ -100,5 +102,14 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [nested-loop-equijoin (OPT113)](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/): Size-dependent nested-loop equi-join (for a in A: for b in B: if a.k == b.k) -> dict index
 - [readonly-param-mutation (MUT110)](https://heki.koxudaxi.dev/rules/readonly-param-mutation/): Handing a Sequence / Mapping / AbstractSet / ReadOnly parameter, as itself, to a function whose body (or a helper's) changes it in place at a named line
 - [set-dict-quadratic-merge (OPT102)](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/): Unconditionally profitable set/dict quadratic merge ({**d, ...} with d first)
+
+[Measured rules](https://heki.koxudaxi.dev/precision/#measured-heuristic-rules). Their reports are heuristic:
+
+- [hash-attr-mutation (MUT107)](https://heki.koxudaxi.dev/rules/hash-attr-mutation/): A method other than the initializers rebinds or changes in place an attribute that the __hash__ of its instances reads
+- [immutable-quadratic-concat (OPT103)](https://heki.koxudaxi.dev/rules/immutable-quadratic-concat/): Size-dependent immutable quadratic accumulation (bytes/tuple/attr str)
+- [list-front-insert (OPT121)](https://heki.koxudaxi.dev/rules/list-front-insert/): Size-dependent q.insert(0, v) -> collections.deque
+- [loop-invariant-container-rebuild (OPT130)](https://heki.koxudaxi.dev/rules/loop-invariant-container-rebuild/): Size-dependent loop-invariant container reconstruction (e in set(keys))
+- [loop-linear-dedup (OPT111)](https://heki.koxudaxi.dev/rules/loop-linear-dedup/): Size-dependent if v not in seen: seen.append(v) -> auxiliary set
+- [loop-linear-membership (OPT110)](https://heki.koxudaxi.dev/rules/loop-linear-membership/): Size-dependent e in lst inside a loop -> hoist set outside loop
 
 The [rule catalog](https://heki.koxudaxi.dev/rules/) lists every rule, and `heki rule <CODE>` prints the page of one.

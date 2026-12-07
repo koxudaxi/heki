@@ -197,7 +197,7 @@ premises it left open, if any.
 An exact report's message states its claim and the witnesses of its premises, nothing else: no
 cost estimate such as "(N+1)", and no advice (that goes into the help).
 
-Exact claims hold in every run consistent with eight assumptions:
+Exact claims hold in every run consistent with ten assumptions:
 
 - **R1**: the functions and classes on a call chain are not replaced at run time. A special
   method bound on a class after its body (`__setattr__`, `__delattr__`, `__getattribute__`,
@@ -487,7 +487,7 @@ change: `heki rule --all` prints `measured` in its Activation column, and
 While `lint.measured-heuristic` is `true` (the default), a measured rule runs by default and for
 its prefixes and `ALL`, as an exact rule that is not opt-in does, and shows its heuristic reports.
 They keep the certainty `heuristic`, count as warnings for `fail-on`, and so never fail a run at
-the default `fail-on = "error"`. The exact reports of a measured exact rule are shown too; those
+the default `fail-on = "error"`. The exact reports of a measured exact rule are shown too. Those
 of the measured `OPT` rules are warnings, so they do not fail a run either, and
 `heki check --fix` applies no size-dependent rewrite without `--include-size-dependent`.
 `lint.measured-heuristic = false` (`--no-measured-heuristic`) makes the measured rules opt-in
