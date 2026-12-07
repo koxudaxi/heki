@@ -1909,14 +1909,16 @@ fn report(
         args.output_format,
         OutputFormat::Full | OutputFormat::Concise
     );
-    // The text formats list the bugs first, then the possible bugs and the improvements under
-    // their own headings; the formats programs read keep the report order.
+    // The full format lists the bugs first, then the possible bugs and the improvements under
+    // their own headings. The concise format (one line per report, which scripts read) and the
+    // formats programs read keep the report order.
+    let grouped = matches!(args.output_format, OutputFormat::Full);
     let list_rank = |d: &Diagnostic| match (d.is_improvement(), d.is_possible_bug()) {
         (true, _) => 2,
         (_, true) => 1,
         _ => 0,
     };
-    let (possible_from, improved_from) = if text {
+    let (possible_from, improved_from) = if grouped {
         diags.sort_by_key(list_rank);
         (
             diags.partition_point(|d| list_rank(d) < 1),
@@ -1929,18 +1931,13 @@ fn report(
     let (bugs, rest) = diags.split_at(possible_from);
     let (possible, improved) = rest.split_at(improved_from - possible_from);
     print!("{}", render(bugs, &notices, format, styles, &source_line));
-    let mut listed = !bugs.is_empty();
     for (part, heading) in [
         (possible, POSSIBLE_BUGS_HEADING),
         (improved, IMPROVEMENTS_HEADING),
     ] {
         if !part.is_empty() {
-            print!(
-                "{}",
-                list_heading(heading, listed, args.output_format, styles)
-            );
+            print!("{}", list_heading(heading, styles));
             print!("{}", render(part, &notices, format, styles, &source_line));
-            listed = true;
         }
     }
     let passed = diags.is_empty() && errors.is_empty() && !failed && touched.is_none();
@@ -2449,20 +2446,9 @@ fn found_counts(bugs: usize, possible: usize, improvements: usize, others: usize
 const POSSIBLE_BUGS_HEADING: &str = "Possible bugs: heki has not shown that they hold";
 const IMPROVEMENTS_HEADING: &str = "Improvements: slower code that computes the right result";
 
-/// The heading the text formats print above a later class of reports, after the earlier ones
-/// (`after_listed`): a blank line sets it apart from the one-line reports of the concise format.
-fn list_heading(
-    heading: &str,
-    after_listed: bool,
-    format: OutputFormat,
-    styles: &Stylesheet,
-) -> String {
-    let heading = styles.heading(heading);
-    match format {
-        OutputFormat::Concise if after_listed => format!("\n{heading}\n"),
-        OutputFormat::Concise => format!("{heading}\n"),
-        _ => format!("{heading}\n\n"),
-    }
+/// The heading the full format prints above a later class of reports.
+fn list_heading(heading: &str, styles: &Stylesheet) -> String {
+    format!("{}\n\n", styles.heading(heading))
 }
 
 /// The note of a run over touched files without a baseline that leaves out `not_shown` reports
