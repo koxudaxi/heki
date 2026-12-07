@@ -228,12 +228,14 @@ as often in-memory work as a query.
 
 ## Which rules the block enables
 
-A rule enters the block when it reports here, is not experimental, reports bugs (its severity
-is `error`), and no published measurement shows real harm below 10%. The other rules are
-listed with the reason they stay out:
+A rule enters the block when it reports here, is not experimental, reports bugs that heki rates
+worth failing a run for (its severity is `error`), and no published measurement shows real harm
+below 10%. A rule with no published measurement can enter, and its row says "not measured". The
+other rules are listed with the reason they stay out:
 
 - slower code, and bugs that are rarely harmful, are worth reading but not worth failing a run
   for;
+- a bug rule whose harm is not assessed yet is listed "for review" and never enabled;
 - experimental rules are listed apart, under "Optional", and never enabled;
 - a rule the configuration ignores stays ignored;
 - `MUT103` compares with a summary snapshot you save with `heki snapshot --write`;

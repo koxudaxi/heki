@@ -6,11 +6,14 @@
 //!   and a redo replacing a first result that only a test reads, over the same input or one
 //!   built from it.
 //! - **Classes**: for a handler retry or a retry loop, the classes the callee may raise
-//!   (`MayRaise::classes`) that the clause takes and no clause before it does.
+//!   (`MayRaise::classes`) that the clause takes and every clause before it is known not to
+//!   take: a clause whose classes heki cannot tell may take it first.
 //! - **Repeat**: an effect of the callee that may run before a raise of such a class
 //!   (`MayRaise::around`, `before`), or for a redo any effect of it (the first call completed),
 //!   on a target both attempts share: the output, module globals, the receiver when both calls
-//!   are on one object, an argument both calls pass as one object.
+//!   are on one object, an argument both calls pass as one object. An attribute of the receiver,
+//!   or an argument read from `self`, that a store of the attribute may replace between the two
+//!   calls is not shared.
 //! - **Silencing**: a manager silences one channel of the output (`redirect_stdout` the
 //!   standard output, `redirect_stderr` the standard error, `warnings.catch_warnings` with an
 //!   `ignore` filter the warnings), and the effects of a callee do not say which channel its
