@@ -1215,10 +1215,9 @@ def measured(names):
     }
 
     #[test]
-    fn a_module_level_retry_reads_its_names_again() {
+    fn a_module_level_retry_reads_a_name_it_never_binds_again() {
         let src = format!(
-            "{PARSE}NAMES = []
-try:
+            "{PARSE}try:
     parse(NAMES)
 except Refused:
     parse(NAMES, strict=False)
@@ -1226,7 +1225,7 @@ except Refused:
         );
         assert_eq!(
             found(&src, "<module>"),
-            [(AttemptKind::Handler, 11, 13, Input::Same, 1)]
+            [(AttemptKind::Handler, 10, 12, Input::Same, 1)]
         );
     }
 
