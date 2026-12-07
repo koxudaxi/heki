@@ -1656,7 +1656,7 @@ async def handler() -> bool:
     assert!(lines[0].starts_with("app.py:20:12: MUT106"), "{stdout}");
     assert!(lines[1].starts_with("app.py:26:12: MUT106"), "{stdout}");
     assert!(
-        lines[2].starts_with("app.py:35:12: EFF101 [heuristic]"),
+        lines[2].starts_with("app.py:35:12: EFF101 [warning, heuristic]"),
         "{stdout}"
     );
 }

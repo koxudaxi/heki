@@ -389,7 +389,17 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
             )
         })
         .collect();
-    assert_eq!(shown, lines);
+    // The JSON object has no severity, so the severity is left out of the concise lines.
+    let without_severity: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            line.replace(" [error]", "")
+                .replace(" [warning]", "")
+                .replace(" [warning, heuristic]", " [heuristic]")
+                .replace(" [error, heuristic]", " [heuristic]")
+        })
+        .collect();
+    assert_eq!(shown, without_severity);
     assert_eq!(
         (
             &diagnostics["files_checked"],

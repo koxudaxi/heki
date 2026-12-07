@@ -219,7 +219,18 @@ fn fail_true_changes_only_the_severity_of_the_reports() {
             let (_, failing, _) = check(&with, &["--output-format", format]);
             assert!(!plain.is_empty(), "{} {format}", kind.key);
             if format == "concise" {
-                assert_eq!(plain, failing, "{} {format}", kind.key);
+                // The label is the report's final severity: only that differs.
+                assert!(
+                    plain.contains("[warning, heuristic]"),
+                    "{} {plain}",
+                    kind.key
+                );
+                assert_eq!(
+                    plain.replace("[warning, heuristic]", "[error, heuristic]"),
+                    failing,
+                    "{} {format}",
+                    kind.key
+                );
                 continue;
             }
             let (plain_severities, plain) = without_severities(format, &plain);

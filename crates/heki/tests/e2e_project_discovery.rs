@@ -161,7 +161,7 @@ fn src_lists_the_source_roots() {
     assert_eq!(code, 1);
     assert!(
         stdout.contains(&format!(
-            "backend/server.py:6:9: EFF102 {} (through `config.net.client`)",
+            "backend/server.py:6:9: EFF102 [warning] {} (through `config.net.client`)",
             "every iteration over parameter `items` allocates an unpooled client: `httpx.Client`"
         )),
         "{stdout}"
@@ -178,7 +178,7 @@ fn src_lists_the_source_roots() {
     assert_eq!(code, 1);
     assert!(
         stdout.contains(&format!(
-            "lib/pkg/server.py:6:9: EFF102 {} (through `pkg.net.client`)",
+            "lib/pkg/server.py:6:9: EFF102 [warning] {} (through `pkg.net.client`)",
             "every iteration over parameter `items` allocates an unpooled client: `httpx.Client`"
         )),
         "{stdout}"
@@ -360,11 +360,11 @@ fn uv_workspace_members_are_source_roots() {
             .filter(|l| l.contains(" EFF101 "))
             .collect::<Vec<_>>(),
         [
-            "packages/api/acme_api/server.py:5:5: EFF101 `acme_core.io.wait` always runs the \
+            "packages/api/acme_api/server.py:5:5: EFF101 [error] `acme_core.io.wait` always runs the \
              waiting call `time.sleep` on the event loop (1 call down, on every path)",
-            "packages/api/main.py:9:5: EFF101 `packages.api.main.wait` always runs the waiting \
+            "packages/api/main.py:9:5: EFF101 [error] `packages.api.main.wait` always runs the waiting \
              call `time.sleep` on the event loop (1 call down, on every path)",
-            "packages/api/scripts/run.py:6:5: EFF101 `packages.api.scripts.helpers.wait` always \
+            "packages/api/scripts/run.py:6:5: EFF101 [error] `packages.api.scripts.helpers.wait` always \
              runs the waiting call `time.sleep` on the event loop (1 call down, on every path)",
         ],
         "{stdout}"
@@ -500,12 +500,12 @@ fn a_file_that_does_not_parse_is_reported_and_the_others_are_checked() {
     assert!(stdout.contains("pkg/api.py:5:5: EFF101 "), "{stdout}");
     assert!(stdout.contains("pkg/build.py:4:9: OPT101 "), "{stdout}");
     assert!(
-        stdout.contains("pkg/py2.py:3:7: invalid-syntax syntax error: "),
+        stdout.contains("pkg/py2.py:3:7: invalid-syntax [error] syntax error: "),
         "{stdout}"
     );
     assert!(
         stdout.contains(
-            "pkg/bytes.py:1:1: invalid-syntax the file is not text in its encoding: stream did not contain valid UTF-8"
+            "pkg/bytes.py:1:1: invalid-syntax [error] the file is not text in its encoding: stream did not contain valid UTF-8"
         ),
         "{stdout}"
     );
@@ -576,7 +576,7 @@ fn a_module_that_does_not_parse_leaves_the_names_under_it_unresolved() {
         (code, stdout.as_str()),
         (
             1,
-            "requests.py:3:7: invalid-syntax syntax error: Simple statements must be separated by newlines or semicolons (1 error(s))\n"
+            "requests.py:3:7: invalid-syntax [error] syntax error: Simple statements must be separated by newlines or semicolons (1 error(s))\n"
         ),
         "{stderr}"
     );
@@ -601,7 +601,11 @@ fn a_module_that_does_not_parse_leaves_the_names_under_it_unresolved() {
         "rows.py",
         "import sqlalchemy.orm\n\n\nasync def rows(q: sqlalchemy.orm.Query):\n    for row in q:\n        pass\n",
     );
-    assert!(concise(&p).1.contains("rows.py:5:16: EFF101 [heuristic] "));
+    assert!(
+        concise(&p)
+            .1
+            .contains("rows.py:5:16: EFF101 [warning, heuristic] ")
+    );
     p.write("sqlalchemy/orm.py", "print \"done\"\n");
     let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
     assert_eq!(code, 1, "{stderr}");

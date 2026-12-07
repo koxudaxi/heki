@@ -74,12 +74,12 @@ fn watch_rechecks_changed_files_and_affected_callers() {
     assert_eq!(out.status.code(), Some(1));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
-        stdout.contains("pkg/api.py:5:5: EFF101 "),
+        stdout.contains("pkg/api.py:5:5: EFF101 [error] "),
         "the re-check printed the caller's diagnostic:\n{stdout}"
     );
     assert_eq!(
         stdout
-            .matches("pkg/util.py:1:12: invalid-syntax syntax error")
+            .matches("pkg/util.py:1:12: invalid-syntax [error] syntax error")
             .count(),
         2,
         "{stdout}"
@@ -258,7 +258,8 @@ fn watch_rechecks_a_coroutine_that_stops_being_sync_driven() {
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
-        stdout.contains("pkg/jobs.py:17:5: EFF101 `_job` runs the waiting call `time.sleep`"),
+        stdout
+            .contains("pkg/jobs.py:17:5: EFF101 [error] `_job` runs the waiting call `time.sleep`"),
         "{stdout}"
     );
 }
@@ -311,8 +312,8 @@ fn watch_notices_replacements_that_keep_the_modification_time() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
         stdout.contains(
-            "pkg/api.py:1:1: invalid-syntax the file is not text in its encoding: stream did not contain valid UTF-8"
-        ) && stdout.contains("pkg/api2.py:1:13: invalid-syntax syntax error"),
+            "pkg/api.py:1:1: invalid-syntax [error] the file is not text in its encoding: stream did not contain valid UTF-8"
+        ) && stdout.contains("pkg/api2.py:1:13: invalid-syntax [error] syntax error"),
         "{stdout}"
     );
 }
@@ -420,7 +421,7 @@ fn watch_validates_severities_and_loads_the_summary_snapshot() {
     assert!(
         String::from_utf8(out.stdout)
             .unwrap()
-            .starts_with("pkg/api.py:1:1: MUT103 [heuristic] `add` gained side effects"),
+            .starts_with("pkg/api.py:1:1: MUT103 [warning, heuristic] `add` gained side effects"),
     );
     // An unknown `lint.severity` key is a configuration error before watching starts.
     p.write("heki.toml", "[lint.severity]\nNOPE1 = \"warning\"\n");
@@ -827,7 +828,10 @@ fn watch_compares_the_reports_of_files_that_do_not_parse_with_the_baseline() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout.starts_with("a.py:1:7: invalid-syntax "), "{stdout}");
+    assert!(
+        stdout.starts_with("a.py:1:7: invalid-syntax [error] "),
+        "{stdout}"
+    );
 }
 
 /// The note on the heuristic reports a watch withholds counts them as `--heuristic` prints them,

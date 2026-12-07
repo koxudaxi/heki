@@ -2346,13 +2346,16 @@ fn summary(
         },
         // Only warnings: the line says what was checked, as a run with no report does.
         (_, 0, false, None) if baseline.is_none() && error_count == 0 => {
-            format!("{checked_rules}: no errors, {warning_count} warning(s).")
+            format!("{checked_rules}: no errors, {warning_count} warning(s){heuristic}.")
         }
         (0, 0, false, Some(_)) if baseline.is_some() => format!("No Ratchet regressions {scope}."),
         (0, 0, false, Some(touched)) => format!(
             "No reports in or through {touched} touched file(s) ({files} file(s) analyzed)."
         ),
         (0, 0, true, _) => format!("Found 0 {what} {scope}; the errors above fail the run."),
+        (0, errors, false, _) => {
+            format!("Found 0 {what} {scope}; {errors} file(s) could not be analyzed.")
+        }
         (found, errors, _, _) => {
             let unanalyzed = match errors {
                 0 => String::new(),

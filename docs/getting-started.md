@@ -251,7 +251,7 @@ app/shared.py:4:9: OPT101 (list-quadratic-concat) [warning, heuristic] `rows = r
   |         ^
   = help: append in place with `rows.append(...)` / `rows.extend(...)` [not auto-fixable: Unique(rows): it may be shared: passed to code heki cannot see (line 5)]
 
-Checked 1 file(s) (2 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s).
+Checked 1 file(s) (2 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
 ```
 
 [Fixes and Safety](fixes.md) lists which rules are fixed, and what a fix must prove.

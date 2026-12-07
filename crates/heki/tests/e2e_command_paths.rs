@@ -211,7 +211,7 @@ fn an_exact_report_of_a_file_holds_for_its_project() {
             .concat(),
         );
         assert!(
-            stdout.starts_with("app/api.py:9:5: EFF101 [heuristic] ")
+            stdout.starts_with("app/api.py:9:5: EFF101 [warning, heuristic] ")
                 && stdout.lines().count() == 1,
             "{args:?}: {stdout}"
         );

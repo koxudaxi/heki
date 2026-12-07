@@ -414,7 +414,10 @@ fn output_formats_and_config_selection() {
         )]
     );
     let (_, stdout, _) = p.heki(&["--output-format", "concise"]);
-    assert_eq!(stdout, format!("src/pkg/api.py:4:5: EFF101 {message}\n"));
+    assert_eq!(
+        stdout,
+        format!("src/pkg/api.py:4:5: EFF101 [error] {message}\n")
+    );
     let (_, stdout, _) = p.heki(&[]);
     assert!(
         stdout.ends_with(&format!(
@@ -2538,7 +2541,10 @@ fn the_withheld_count_is_what_the_heuristic_run_prints() {
         "{stderr}"
     );
     let (_, stdout, stderr) = p.heki(&[]);
-    assert!(stderr.contains("no errors, 1 warning(s)."), "{stderr}");
+    assert!(
+        stderr.contains("no errors, 1 warning(s) (1 heuristic)."),
+        "{stderr}"
+    );
     assert!(stdout.contains("(+11 more async call sites"), "{stdout}");
 }
 

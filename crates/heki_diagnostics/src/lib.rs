@@ -638,6 +638,18 @@ pub fn render(
     }
 }
 
+/// The bracketed label of a report in the full and concise formats: its final severity, then
+/// `heuristic` when its certainty is not exact (`[error, heuristic]`).
+fn severity_label(d: &Diagnostic, styles: &Stylesheet) -> String {
+    let severity = styles.severity(d.severity);
+    let label = d.certainty.label().map(|l| format!(", {l}"));
+    format!(
+        "[{}{}]",
+        paint(severity, d.severity.word()),
+        label.unwrap_or_default()
+    )
+}
+
 fn render_full(
     diags: &[Diagnostic],
     styles: &Stylesheet,
@@ -648,17 +660,15 @@ fn render_full(
     for d in diags {
         let path = path_text(&d.path);
         let severity = styles.severity(d.severity);
-        let label = d.certainty.label().map(|l| format!(", {l}"));
         // A report of no rule (`invalid-syntax`) has a name only.
         let slug = (d.rule_slug != d.rule_code).then(|| format!(" ({})", d.rule_slug));
         let _ = writeln!(
             out,
-            "{} {}{} [{}{}] {}",
+            "{} {}{} {} {}",
             styles.location(&path, d.line, d.column),
             paint(styles.rule_code, &d.rule_code),
             slug.unwrap_or_default(),
-            paint(severity, d.severity.word()),
-            label.unwrap_or_default(),
+            severity_label(d, styles),
             d.message
         );
         if let Some(text) = source_line(&d.path, d.line) {
@@ -860,13 +870,12 @@ fn display_width(c: char) -> usize {
 fn render_concise(diags: &[Diagnostic], styles: &Stylesheet) -> String {
     let mut out = String::new();
     for d in diags {
-        let label = d.certainty.label().map(|l| format!(" [{l}]"));
         let _ = writeln!(
             out,
-            "{} {}{} {}",
+            "{} {} {} {}",
             styles.location(&path_text(&d.path), d.line, d.column),
             paint(styles.rule_code, &d.rule_code),
-            label.unwrap_or_default(),
+            severity_label(d, styles),
             d.message
         );
     }
@@ -3343,7 +3352,7 @@ mod tests {
                 &Stylesheet::plain(),
                 &line
             ),
-            "src/a.py:2:5: MUT201 write, outside: owners\nsecond\n"
+            "src/a.py:2:5: MUT201 [error] write, outside: owners\nsecond\n"
         );
         assert_eq!(
             render(&diags, &[], GITHUB, &Stylesheet::plain(), &line),
@@ -3407,7 +3416,7 @@ mod tests {
                 &Stylesheet::plain(),
                 &none
             ),
-            "src/a.py:2:5: EFF102 [heuristic] m\nsrc/a.py:3:5: MUT201 m\n"
+            "src/a.py:2:5: EFF102 [warning, heuristic] m\nsrc/a.py:3:5: MUT201 [error] m\n"
         );
         // The level of an annotation is the report's severity.
         assert_eq!(

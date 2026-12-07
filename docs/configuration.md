@@ -313,11 +313,11 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `extend-select` | `[]` | Rules to add. |
 | `ignore` | `[]` | Rules to disable. |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too, and a glob starting with `!` matches every file the rest of it does not: `"!src/**" = ["EFF"]` turns `EFF` off everywhere but below `src/`. |
-| `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task) | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output. Without it, a heuristic report is a `warning` whatever the rule's default. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
+| `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task) | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
 | `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
 | `heuristic` | `false` | Whether the rules that run without their code or name being selected also show their heuristic reports (an `OPT` report whose rewrite is not proven). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
-| `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report is a warning unless the configuration says otherwise: it can be wrong about the code, so at `"error"` it does not fail the run. Warnings are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](contracts/index.md#failing-on-a-contract) fails the run at either value. |
+| `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report is a warning unless `lint.severity` sets its rule's severity, or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), in which case it is an `error`. It can be wrong about the code, so otherwise it does not fail the run at `"error"`. Warnings are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](contracts/index.md#failing-on-a-contract) fails the run at either value. |
 | `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](contracts/index.md#failing-on-a-contract) on a contract, it makes the severity of those reports `error` (a heuristic one shows `[error, heuristic]`) and leaves `fail-on` and the tiers as they are, and a report a [baseline](adoption.md#ratchet-baselines) records or an inline [suppression](#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, the baseline entries that matched none, and the exempting decorators that hid none. See [Unused suppressions](#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](#suppressions-that-name-no-rule). |
@@ -650,7 +650,7 @@ Ruff's `RUF100` and basedpyright's `reportUnnecessaryTypeIgnoreComment` do:
 
 ```console
 $ heki check --output-format concise
-a.py:6:12: unused-suppression No `EFF101` report on this line to suppress
+a.py:6:12: unused-suppression [error] No `EFF101` report on this line to suppress
 ```
 
 - A code is judged only when its rule ran on the file. A rule that did not run reported nothing a
@@ -717,8 +717,8 @@ def fill(items: list[int]) -> None:
 
 ```console
 $ heki check --output-format concise
-a.py:3:29: inline-suppression `# heki: ignore[OPT121]` suppresses heki rules inline
-a.py:4:30: inline-suppression `# noqa` suppresses heki rules inline
+a.py:3:29: inline-suppression [warning] `# heki: ignore[OPT121]` suppresses heki rules inline
+a.py:4:30: inline-suppression [warning] `# noqa` suppresses heki rules inline
 ```
 
 - A `# heki: ignore`, with or without codes, a bare `# noqa`, and a `# noqa:` list that names a

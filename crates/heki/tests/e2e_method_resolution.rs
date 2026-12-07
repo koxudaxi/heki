@@ -582,7 +582,7 @@ fn a_package_name_over_a_submodule_is_open_when_the_init_is_unread() {
     let (code, stdout, _) = p.check(&["--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}");
     assert!(
-        stdout.contains("pkg/unread/__init__.py:1:7: invalid-syntax syntax error: "),
+        stdout.contains("pkg/unread/__init__.py:1:7: invalid-syntax [error] syntax error: "),
         "{stdout}"
     );
     assert!(!stdout.contains("EFF101"), "{stdout}");
@@ -832,7 +832,7 @@ fn a_star_import_of_an_unread_module_binds_open_names() {
     let (code, stdout, _) = p.check(&["--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}");
     assert!(
-        stdout.contains("pkg/star/_impl.py:1:7: invalid-syntax syntax error: "),
+        stdout.contains("pkg/star/_impl.py:1:7: invalid-syntax [error] syntax error: "),
         "{stdout}"
     );
     assert!(!stdout.contains("EFF101"), "{stdout}");

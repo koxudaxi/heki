@@ -261,7 +261,7 @@ app/sync.py:10:16: EFF106 (lock-or-tx-held-across-io) [warning, heuristic] `refr
   = related: app/sync.py:10:16: `refresh` calls `requests.get`
   = help: make the request before taking the lock and hold it only for the update
 
-Checked 2 file(s) (3 function(s)) with 13 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s).
+Checked 2 file(s) (3 function(s)) with 13 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
 ...
 ```
 
@@ -410,7 +410,7 @@ app/billing.py:6:1: MUT103 (summary-effect-regression) [warning, heuristic] `che
   | ^
   = help: if the change is intended, refresh the snapshot with `heki snapshot --write`
 
-Checked 2 file(s) (4 function(s)) with 1 rule(s) for changes to objects other code holds: no errors, 2 warning(s).
+Checked 2 file(s) (4 function(s)) with 1 rule(s) for changes to objects other code holds: no errors, 2 warning(s) (2 heuristic).
 ```
 
 The run exits with code 1. When the new effect is intended, refresh the snapshot in the same pull request, so the diff of the JSON file shows reviewers what changed. A pull request can also be compared with a snapshot of its base branch, with `heki check --snapshot PATH`. [Effect snapshots](adoption.md#effect-snapshots-mut103) has both workflows.

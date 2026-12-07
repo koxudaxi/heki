@@ -49,7 +49,7 @@ Documentation:
 
 Exit codes:
   0  no diagnostic fails the run
-  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report of a rule is a `warning` unless `lint.severity` names the rule), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
+  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report is a `warning` unless `lint.severity` sets its rule's severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
   2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:
@@ -141,7 +141,7 @@ Options:
           Find no environment (`library-types.discover-python = false`)
 
       --fail-on <FAIL_ON>
-          Exit with code 1 on reports of this severity or higher: `error` (the default), or `warning` to fail on warnings too (`lint.fail-on`). A heuristic report is a warning unless the configuration makes it fail. A report of a contract with `fail = true` fails the run at either
+          Exit with code 1 on reports of this severity or higher: `error` (the default), or `warning` to fail on warnings too (`lint.fail-on`). A heuristic report is a warning unless `lint.severity` sets its rule's severity or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an error. A report of a contract with `fail = true` fails the run at either
           
           [possible values: error, warning]
 
@@ -222,7 +222,7 @@ Documentation:
 
 Exit codes:
   0  no diagnostic fails the run
-  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report of a rule is a `warning` unless `lint.severity` names the rule), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
+  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report is a `warning` unless `lint.severity` sets its rule's severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
   2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:

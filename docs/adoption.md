@@ -659,7 +659,8 @@ that touch them only: a stale entry elsewhere is left to a run over the whole pr
 A run fails (exit code 1) on an exact report of an `error` rule: a bug that can be critical, such
 as a call that blocks the event loop (`EFF101`). Warnings (slower code, or a bug that is rarely
 harmful) and heuristic reports, which can be wrong about the code, are reported without failing
-it, whatever their rule's severity: a contract report, heuristic today, is one of them.
+it by default: a contract report, heuristic today, is one of them, unless `lint.severity` or a failing
+configuration makes it an `error`.
 `fail = true` on a contract table makes the reports of that contract fail the run, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it. A
 code base with errors today records them in a [Ratchet baseline](#ratchet-baselines) first, so
@@ -692,9 +693,10 @@ annotation titled `heki`.
 
 The level of an annotation is its report's severity, as in the JSON, SARIF, and text formats.
 An `error` fails the run, so an `error` annotation reads as a failure. Warnings do not fail the
-step, and a heuristic report is a `warning` unless the configuration makes it fail. `fail-on =
-"warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes warnings fail it, as in
-pre-commit. The reports of a contract with
+step, and a heuristic report is a `warning` unless `lint.severity` sets its rule's severity or the
+configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an
+`error`. `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes warnings
+fail the step, as in pre-commit, and a heuristic report stays a warning that fails the run. The reports of a contract with
 [`fail = true`](contracts/index.md#failing-on-a-contract) and of a rule
 [`lint.fail`](configuration.md#rule-selection-toolhekilint) names are `error` annotations.
 

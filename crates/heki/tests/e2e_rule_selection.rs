@@ -292,7 +292,7 @@ fn every_output_labels_a_heuristic_report_and_only_that() {
     );
     let (_, concise, _) = p.heki(&["check", "--output-format", "concise"]);
     assert!(
-        concise.starts_with("app.py:5:5: EFF101 [heuristic] `handler`"),
+        concise.starts_with("app.py:5:5: EFF101 [warning, heuristic] `handler`"),
         "{concise}"
     );
     let (_, github, _) = p.heki(&["check", "--output-format", "github"]);
@@ -693,11 +693,10 @@ fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
     );
     let concise =
         |args: &[&str]| p.heki(&[&["check", "--output-format", "concise"][..], args].concat());
-    let blocking =
-        "app.py:5:5: EFF101 `handler` runs the waiting call `time.sleep` on the event loop\n";
-    let improvements = "app.py:12:9: OPT103 [heuristic] concatenating to `out` copies the whole `bytes` each time \
+    let blocking = "app.py:5:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event loop\n";
+    let improvements = "app.py:12:9: OPT103 [warning, heuristic] concatenating to `out` copies the whole `bytes` each time \
          it runs in the loop\n\
-         app.py:20:12: OPT110 `... in known` scans the list each time it runs in the loop\n";
+         app.py:20:12: OPT110 [warning] `... in known` scans the list each time it runs in the loop\n";
     // The concise format has no heading and keeps the report order. The summary counts the
     // errors and the warnings, and the heuristic reports among them.
     let (code, out, err) = concise(&[]);
@@ -730,7 +729,7 @@ fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
         err.starts_with(
             "\nChecked 1 file(s) (4 function(s)) with 13 rule(s) for changes to objects other code \
              holds, blocking calls and other side effects, slow pandas and NumPy building, and \
-             slow code in loops: no errors, 2 warning(s).\n"
+             slow code in loops: no errors, 2 warning(s) (1 heuristic).\n"
         ),
         "{err}"
     );
