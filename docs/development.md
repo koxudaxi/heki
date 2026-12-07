@@ -479,10 +479,7 @@ the call graph, or the class hierarchy goes through them:
 
 `crates/heki/tests/architecture_walks.rs` finds walks written by hand in the analysis crates:
 recursion over IR ids (W1), worklists (W2), passes repeated until nothing changes (W3), and the
-linear lookups `FnShape` answers from a table (W4), and chains followed by hand (W5): a loop that
-matches on the definition of a local and sets the local to a value the arm binds (`v = obj`), a
-step per pass with a limit of its own that keeps no answer per value; `reach` walks such a chain.
-A repeated pass is a `loop`, a `while`, or a
+linear lookups `FnShape` answers from a table (W4). A repeated pass is a `loop`, a `while`, or a
 `for` over a range whose end is no constant (`0..links`, `1..`), around a sweep of a function's
 blocks, phis, instructions, or reverse postorder, or stopping on the facts `before` the pass, on a
 size, or on a flag each pass clears and sets. Such a pass costs the function once per pass, and a
