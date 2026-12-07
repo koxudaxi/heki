@@ -73,6 +73,12 @@ pub struct MayRaise {
     /// The clauses around each call of a project function, by the call's span (sorted; local).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catches: Vec<(Span, Arc<[Level]>)>,
+    /// A call heki cannot resolve, or an A1 hazard, may run in the function or in a function it
+    /// calls, or it is in a cycle past its pass limit: a call of it may change more than its
+    /// summary lists (only with `OptInFacts::raise_effects`). Unlike [`Self::open`], a raise of
+    /// a value of no class heki knows leaves it unset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effects_open: bool,
     /// Per class of [`Self::classes`], the outliving effects around its raises (only with
     /// `OptInFacts::raise_effects`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -198,7 +204,8 @@ pub struct EffectOrder {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub origins: BTreeMap<String, Anchor>,
     /// Effects on every side: those the catalog declares of the function itself, and `open`
-    /// for a call heki cannot resolve.
+    /// for an A1 hazard (`exec`, `locals()`, a body too large to model). A call heki cannot
+    /// resolve is an effect point of its own, open where it runs.
     #[serde(default, skip_serializing_if = "Targets::is_empty")]
     pub everywhere: Targets,
 }
@@ -456,10 +463,12 @@ impl MayRaise {
             }
         }
         self.around = around;
+        self.effects_open |= calls.iter().any(|c| c.whole.open);
     }
 
     /// Past a cycle's pass limit: every side may hold more than it says.
     pub fn open_around(&mut self) {
+        self.effects_open = true;
         for sides in self.around.values_mut() {
             sides.before.open = true;
             sides.after.open = true;

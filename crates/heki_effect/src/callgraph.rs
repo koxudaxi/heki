@@ -889,15 +889,15 @@ fn call_effects(
 
 /// What a call of the function with the summary `s` may change that outlives it, in its own
 /// terms: the parameters it changes (`self` when it changes an attribute of it), the `self`
-/// attributes, module globals, the output, and `open` when it may raise from a call heki cannot
-/// resolve or makes one itself.
+/// attributes, module globals, the output, and `open` when it, or a function it calls, makes a
+/// call heki cannot resolve ([`crate::raises::MayRaise::effects_open`]).
 fn changed_targets(s: &EffectSummary) -> Targets {
     let mut t = Targets {
         params: s.mutates_params,
         globals: s.changes_globals(),
         output: s.transitive_exec_effects.contains(&ExecEffectKind::Output)
             || s.direct_exec_effects.contains(&ExecEffectKind::Output),
-        open: s.unknown_calls || s.raises.as_deref().is_some_and(|r| r.open),
+        open: s.unknown_calls || s.raises.as_deref().is_some_and(|r| r.effects_open),
         ..Targets::default()
     };
     for w in &s.mutates_self_attrs {

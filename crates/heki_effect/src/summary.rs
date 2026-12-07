@@ -4453,6 +4453,7 @@ impl<'a> Extractor<'a> {
         catches.dedup_by_key(|(s, _)| (s.start, s.end));
         may.catches = catches;
         if self.opt_in.raise_effects {
+            may.effects_open = self.summary.unknown_calls;
             may.order = self.effect_order(&local, &origins);
         }
         if may != raises::MayRaise::default() {
@@ -4487,8 +4488,10 @@ impl<'a> Extractor<'a> {
             .collect();
         calls.sort_by_key(|(s, at)| (s.start, s.end, *at));
         calls.dedup_by_key(|(s, _)| (s.start, s.end));
+        // A call heki cannot resolve is open where it runs (an effect point); an A1 hazard
+        // (`exec`, `locals()`, a body too large to model) everywhere.
         let mut everywhere = self.declared_targets();
-        everywhere.open |= self.summary.unknown_calls;
+        everywhere.open |= !self.f.a1_hazards.is_empty();
         let effects = std::mem::take(&mut self.effect_points);
         if (origins.is_empty() && calls.is_empty())
             || (effects.is_empty() && calls.is_empty() && everywhere.is_empty())
@@ -10562,6 +10565,10 @@ impl<'a> Extractor<'a> {
             }
             Callee::TooMany(_) | Callee::Unresolved => {
                 self.summary.unknown_calls = true;
+                self.effect_point(raises::Targets {
+                    open: true,
+                    ..raises::Targets::default()
+                });
                 None
             }
         }

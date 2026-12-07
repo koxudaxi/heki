@@ -4785,8 +4785,10 @@ fn raises_list_the_effects_before_and_past_each_raise() {
     );
 }
 
-/// A project function the configuration declares as writing to the output may write anywhere
-/// in its body: the output is on both sides of its raise, and of its caller's.
+/// What heki cannot see sits where it runs. A project function the configuration declares as
+/// writing to the output may write anywhere in its body: the output is on both sides of its
+/// raise, and of its caller's. A call heki cannot resolve is open only on the side it is on, and
+/// a raise of a value of no class heki knows leaves what a call of its function changes known.
 #[test]
 fn a_declared_output_is_on_both_sides_of_the_raises() {
     let p = Project::new("inspect_raise_effects_declared");
@@ -4795,15 +4797,41 @@ fn a_declared_output_is_on_both_sides_of_the_raises() {
         "[project]\nname = \"t\"\n\n[[tool.heki.ecosystem]]\nsymbol = \"pkg.fx.announce\"\neffects = [\"output\"]\n",
     )
     .write("pkg/__init__.py", "")
-    .write(
-        "pkg/fx.py",
-        "def announce(name: str) -> None:\n    if not name:\n        raise ValueError(name)\n\n\ndef greet(name: str) -> None:\n    announce(name)\n",
-    );
-    let both = vec![(
-        "builtins.ValueError".to_owned(),
-        "output".to_owned(),
-        "output".to_owned(),
-    )];
-    assert_eq!(around(&report(&p, "pkg.fx.announce")), both);
-    assert_eq!(around(&report(&p, "pkg.fx.greet")), both);
+    .write("pkg/fx.py", DECLARED_AROUND);
+    let sides = |before: &str, after: &str| {
+        vec![(
+            "builtins.ValueError".to_owned(),
+            before.to_owned(),
+            after.to_owned(),
+        )]
+    };
+    assert_eq!(around(&report(&p, "pkg.fx.announce")), sides("output", "output"));
+    assert_eq!(around(&report(&p, "pkg.fx.greet")), sides("output", "output"));
+    assert_eq!(around(&report(&p, "pkg.fx.relay")), sides("", "open"));
+    assert_eq!(around(&report(&p, "pkg.fx.retry")), sides("", ""));
 }
+
+const DECLARED_AROUND: &str = r#"def announce(name: str) -> None:
+    if not name:
+        raise ValueError(name)
+
+
+def greet(name: str) -> None:
+    announce(name)
+
+
+def relay(handler, name: str) -> None:
+    if not name:
+        raise ValueError(name)
+    handler(name)
+
+
+def fail(err) -> None:
+    raise err
+
+
+def retry(err, name: str) -> None:
+    if not name:
+        raise ValueError(name)
+    fail(err)
+"#;
