@@ -467,8 +467,9 @@ fn watch_reports_what_check_reports() {
     assert_eq!(json(&watch.stdout), json(check.as_bytes()));
 }
 
-/// `--watch` writes the GitHub annotations `heki check` writes, each at the level that says
-/// whether its report fails the run: a heuristic `error` fails it only at `fail-on = "warning"`.
+/// `--watch` writes the GitHub annotations `heki check` writes, each at the final severity of its
+/// report: a heuristic report of an `error` rule is a warning, at any `fail-on`, unless
+/// `lint.fail` names its rule.
 #[test]
 fn watch_writes_the_annotation_levels_check_writes() {
     let p = Project::new("watch_github_levels");
@@ -481,7 +482,12 @@ fn watch_writes_the_annotation_levels_check_writes() {
             "app/jobs.py",
             "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
         );
-    for (fail_on, maybe) in [("error", "::warning "), ("warning", "::error ")] {
+    for (config, fail_on, maybe) in [
+        ("", "error", "::warning "),
+        ("", "warning", "::warning "),
+        ("[lint]\nfail = [\"EFF101\"]\n", "error", "::error "),
+    ] {
+        p.write("heki.toml", config);
         let args = [
             "--heuristic",
             "--output-format",

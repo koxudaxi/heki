@@ -1707,7 +1707,7 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
     assert_eq!((code, shown.as_str()), (1, "app/broken.py:1:7"), "{stderr}");
     assert!(
         stderr
-            .contains("Found 1 report(s) for 1 touched file(s) (4 file(s) analyzed): 1 error(s)."),
+            .contains("Found 1 error(s) for 1 touched file(s) (4 file(s) analyzed)."),
         "{stderr}"
     );
     assert!(!stderr.contains("warning:"), "{stderr}");
@@ -2029,7 +2029,7 @@ fn annotation_levels(stdout: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-fn a_github_annotation_is_an_error_only_when_its_report_fails_the_run() {
+fn a_github_annotation_has_the_final_severity_of_its_report() {
     let p = Project::new("github_levels");
     p.write("app/__init__.py", "")
         .write("app/concat.py", SLOW)
@@ -2043,8 +2043,8 @@ fn a_github_annotation_is_an_error_only_when_its_report_fails_the_run() {
             .map(|(level, title)| ((*level).to_owned(), (*title).to_owned()))
             .collect()
     };
-    // A heuristic `error` does not fail the run: its annotation is a warning, and the title
-    // still names the rule and the tier.
+    // A heuristic report of an `error` rule is a warning and does not fail the run, and the
+    // title still names the rule and the tier.
     let (code, found, stderr) = github(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(
@@ -2054,19 +2054,19 @@ fn a_github_annotation_is_an_error_only_when_its_report_fails_the_run() {
             ("warning", "heki EFF101 (heuristic)")
         ])
     );
-    // The other formats keep the severity.
+    // The other formats show the same severity.
     let (_, json, _) = p.heki(&["--output-format", "json"]);
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(
         [&json[0]["severity"], &json[1]["severity"]],
-        ["warning", "error"]
+        ["warning", "warning"]
     );
     let (_, sarif, _) = p.heki(&["--output-format", "sarif"]);
     let sarif: serde_json::Value = serde_json::from_str(&sarif).unwrap();
     let results = sarif["runs"][0]["results"].as_array().unwrap();
     assert_eq!(
         [&results[0]["level"], &results[1]["level"]],
-        ["warning", "error"]
+        ["warning", "warning"]
     );
     // At `fail-on = "warning"` both fail the run, and each keeps its severity.
     let (code, found, _) = github(&["--fail-on", "warning"]);
@@ -2075,10 +2075,10 @@ fn a_github_annotation_is_an_error_only_when_its_report_fails_the_run() {
         found,
         levels(&[
             ("warning", "heki OPT101"),
-            ("error", "heki EFF101 (heuristic)")
+            ("warning", "heki EFF101 (heuristic)")
         ])
     );
-    // `lint.fail` makes the heuristic report fail the run.
+    // `lint.fail` makes the heuristic report an error that fails the run.
     p.write("heki.toml", "[lint]\nfail = [\"EFF101\"]\n");
     let (code, found, _) = github(&[]);
     assert_eq!(code, 1);
@@ -2222,7 +2222,7 @@ fn naming_a_configuration_file_shows_every_report() {
         );
         assert!(stdout.contains("EFF201"), "{named:?}: {stdout}");
         assert!(
-            stderr.contains("Found 1 bug(s), 1 possible bug(s) and 1 improvement(s) in 6 file(s): 2 error(s), 1 warning(s)."),
+            stderr.contains("Found 1 error(s) and 2 warning(s) in 6 file(s) (1 heuristic)."),
             "{named:?}: {stderr}"
         );
         assert!(!stderr.contains("warning:"), "{named:?}: {stderr}");
@@ -2293,7 +2293,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
     );
     assert!(
         stderr
-            .contains("Found 1 report(s) for 2 touched file(s) (2 file(s) analyzed): 1 error(s)."),
+            .contains("Found 1 error(s) for 2 touched file(s) (2 file(s) analyzed)."),
         "{stderr}"
     );
     // Directories: every file below them is asked for.
@@ -2303,7 +2303,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         assert!(!stderr.contains(": no reports"), "{dirs:?}: {stderr}");
         assert!(!stderr.contains("note: 2 file(s)"), "{dirs:?}: {stderr}");
         assert!(
-            stderr.contains("Found 2 report(s) in 4 file(s): 2 error(s)."),
+            stderr.contains("Found 2 error(s) in 4 file(s)."),
             "{dirs:?}: {stderr}"
         );
         assert_eq!(
@@ -2355,7 +2355,7 @@ fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
     }
     let (_, _, stderr) = p.heki(&[]);
     assert!(
-        stderr.contains("Found 2 report(s) in 4 file(s): 2 error(s)."),
+        stderr.contains("Found 2 error(s) in 4 file(s)."),
         "{stderr}"
     );
     // No rule makes it: its page is the one on the files heki checks.
@@ -2538,7 +2538,7 @@ fn the_withheld_count_is_what_the_heuristic_run_prints() {
     );
     let (_, stdout, stderr) = p.heki(&[]);
     assert!(
-        stderr.contains("Found 1 possible bug(s) in 3 file(s): 1 error(s)."),
+        stderr.contains("no errors, 1 warning(s)."),
         "{stderr}"
     );
     assert!(stdout.contains("(+11 more async call sites"), "{stdout}");
