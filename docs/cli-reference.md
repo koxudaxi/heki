@@ -125,6 +125,12 @@ Options:
       --no-preview
           Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
+      --measured-heuristic
+          Run the rules whose heuristic reports are measured at least 95% right about the code by default, as the exact rules run (`lint.measured-heuristic = true`, the default)
+
+      --no-measured-heuristic
+          Run a measured rule only when its code or name is selected (`lint.measured-heuristic = false`)
+
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
 
@@ -276,6 +282,12 @@ Options:
 
       --no-preview
           Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+
+      --measured-heuristic
+          Run the rules whose heuristic reports are measured at least 95% right about the code by default, as the exact rules run (`lint.measured-heuristic = true`, the default)
+
+      --no-measured-heuristic
+          Run a measured rule only when its code or name is selected (`lint.measured-heuristic = false`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -522,6 +534,12 @@ Options:
       --no-preview
           Run no preview rule, even when its code or name is selected (`lint.preview = false`)
 
+      --measured-heuristic
+          Run the rules whose heuristic reports are measured at least 95% right about the code by default, as the exact rules run (`lint.measured-heuristic = true`, the default)
+
+      --no-measured-heuristic
+          Run a measured rule only when its code or name is selected (`lint.measured-heuristic = false`)
+
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
 
@@ -641,6 +659,12 @@ Options:
 
       --no-preview
           Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+
+      --measured-heuristic
+          Run the rules whose heuristic reports are measured at least 95% right about the code by default, as the exact rules run (`lint.measured-heuristic = true`, the default)
+
+      --no-measured-heuristic
+          Run a measured rule only when its code or name is selected (`lint.measured-heuristic = false`)
 
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
@@ -807,6 +831,10 @@ Options:
           Also run the preview rules, candidates for the default set, as the rules on by default run (`lint.preview = true`)
       --no-preview
           Run no preview rule, even when its code or name is selected (`lint.preview = false`)
+      --measured-heuristic
+          Run the rules whose heuristic reports are measured at least 95% right about the code by default, as the exact rules run (`lint.measured-heuristic = true`, the default)
+      --no-measured-heuristic
+          Run a measured rule only when its code or name is selected (`lint.measured-heuristic = false`)
       --config <CONFIG>
           Explicit configuration file: a `pyproject.toml` (its `[tool.heki]` table) or a file with the keys at its top level, like `heki.toml`
       --target-version <TARGET_VERSION>

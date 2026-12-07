@@ -7,6 +7,7 @@ heki has 64 rules in four families. A rule is exact when it reports only what it
 - The exact rules run by default, and for a prefix such as `EFF` or `ALL`. A report of an exact rule that did not establish every premise (an `OPT` report whose rewrite is not proven) is shown where a heuristic rule would run.
 - A heuristic rule runs when `select` / `extend-select` names its code or name. With `lint.heuristic = true` (`--heuristic`), the heuristic rules that are not opt-in also run by default and for a prefix or `ALL`.
 - The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name.
+- The measured rules marked 📏, whose heuristic reports were measured at least 95% right about the code, run by default and for a prefix or `ALL`, and their reports never fail a run by default; `lint.measured-heuristic = false` makes them opt-in ([Measured heuristic rules](../precision.md#measured-heuristic-rules)).
 - The contract rules marked 📜 run when their contract is declared, whatever their certainty.
 
 ## Legend
@@ -15,6 +16,7 @@ heki has 64 rules in four families. A rule is exact when it reports only what it
 - 🔧 A proven-safe rewrite applied only with `--fix --include-size-dependent` (it can be slower for tiny inputs).
 - ≈ Heuristic rule: a report can be wrong about the code. Every output labels its reports `heuristic`.
 - 🔌 Opt-in rule.
+- 📏 Measured rule: on by default for its measured precision.
 - 📜 Contract rule: it reports only what a declared contract asks for.
 - 🧪 Experimental rule. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and only off by default. See [Experimental Features](../experimental.md).
 
@@ -27,8 +29,8 @@ Shared state written behind its owner's back: stale caches, write-ownership cont
 | MUT101 | [cached-property-stale-mutation](cached-property-stale-mutation.md) | Mutating an attribute read by `@cached_property` without invalidating the cache. | 🔌 🧪 |
 | MUT103 | [summary-effect-regression](summary-effect-regression.md) | Interprocedural mutation/escape/effect regression against saved summary snapshot. | ≈ 🔌 |
 | MUT106 | [iterator-double-consumption](iterator-double-consumption.md) | Opt-in: consuming a single-pass iterator or generator a second time (the second pass sees no items). | ≈ 🔌 |
-| MUT107 | [hash-attr-mutation](hash-attr-mutation.md) | Opt-in: a method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads. | ≈ 🔌 |
-| MUT108 | [readonly-type-mutation](readonly-type-mutation.md) | Opt-in: changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper. | ≈ 🔌 |
+| MUT107 | [hash-attr-mutation](hash-attr-mutation.md) | A method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads. | ≈ 📏 |
+| MUT108 | [readonly-type-mutation](readonly-type-mutation.md) | Changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper. | ≈ 📏 |
 | MUT110 | [readonly-param-mutation](readonly-param-mutation.md) | Handing a `Sequence` / `Mapping` / `AbstractSet` / `ReadOnly` parameter, as itself, to a function whose body (or a helper's) changes it in place at a named line. |  |
 | MUT111 | [cached-property-stale-read](cached-property-stale-read.md) | Opt-in: reading a `@cached_property` that a method of its class family can leave stale (a write `MUT101` reports). | 🔌 🧪 |
 | MUT112 | [conditional-ownership-mutation](conditional-ownership-mutation.md) | Opt-in: changing in place a value that is a new object on one path and borrowed state (a parameter, an attribute, a global, or what a function returns of such state) on another. | ≈ 🔌 🧪 |
@@ -92,14 +94,14 @@ Quadratic patterns heki can rewrite, each proven safe by the alias analysis befo
 | ---- | ---- | ------- | ------: |
 | OPT101 | [list-quadratic-concat](list-quadratic-concat.md) | Unconditionally profitable `list` quadratic concatenation (`x = x + [e]` -> `x.append(e)`). | 🛠️ |
 | OPT102 | [set-dict-quadratic-merge](set-dict-quadratic-merge.md) | Unconditionally profitable `set`/`dict` quadratic merge (`{**d, ...}` with `d` first). | 🛠️ |
-| OPT103 | [immutable-quadratic-concat](immutable-quadratic-concat.md) | Opt-in: size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`). | 🔌 |
-| OPT110 | [loop-linear-membership](loop-linear-membership.md) | Opt-in: size-dependent `e in lst` inside a loop -> hoist `set` outside loop. | 🔧 🔌 |
-| OPT111 | [loop-linear-dedup](loop-linear-dedup.md) | Opt-in: size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`. | 🔧 🔌 |
+| OPT103 | [immutable-quadratic-concat](immutable-quadratic-concat.md) | Size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`). | 📏 |
+| OPT110 | [loop-linear-membership](loop-linear-membership.md) | Size-dependent `e in lst` inside a loop -> hoist `set` outside loop. | 🔧 📏 |
+| OPT111 | [loop-linear-dedup](loop-linear-dedup.md) | Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`. | 🔧 📏 |
 | OPT112 | [loop-linear-list-lookup](loop-linear-list-lookup.md) | Size-dependent `list.index` / `list.remove` / `list.count` inside a loop (repeated linear scans). | ≈ |
 | OPT113 | [nested-loop-equijoin](nested-loop-equijoin.md) | Size-dependent nested-loop equi-join (`for a in A: for b in B: if a.k == b.k`) -> `dict` index. |  |
 | OPT120 | [list-front-pop](list-front-pop.md) | Opt-in: size-dependent `q.pop(0)` / `del q[0]` / `q = q[1:]` -> `collections.deque`. | 🔧 🔌 |
-| OPT121 | [list-front-insert](list-front-insert.md) | Opt-in: size-dependent `q.insert(0, v)` -> `collections.deque`. | 🔧 🔌 |
-| OPT130 | [loop-invariant-container-rebuild](loop-invariant-container-rebuild.md) | Opt-in: size-dependent loop-invariant container reconstruction (`e in set(keys)`). | 🔧 🔌 |
+| OPT121 | [list-front-insert](list-front-insert.md) | Size-dependent `q.insert(0, v)` -> `collections.deque`. | 🔧 📏 |
+| OPT130 | [loop-invariant-container-rebuild](loop-invariant-container-rebuild.md) | Size-dependent loop-invariant container reconstruction (`e in set(keys)`). | 🔧 📏 |
 
 ## Imports (IMP)
 

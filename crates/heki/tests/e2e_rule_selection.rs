@@ -608,3 +608,50 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
          contracts.\n"
     );
 }
+
+/// A method that rebinds an attribute the hash reads (`MUT107`, a heuristic rule) and bytes built
+/// up over a parameter's items (`OPT103`): the reports of two measured rules.
+const MEASURED: &str = "class Key:\n    def __init__(self, name):\n        self.name = name\n\n    def __hash__(self):\n        return hash(self.name)\n\n    def __eq__(self, other):\n        return isinstance(other, Key) and self.name == other.name\n\n    def rename(self, name):\n        self.name = name\n\n\ndef join(parts: list[bytes]) -> bytes:\n    out = b\"\"\n    for part in parts:\n        out += part\n    return out\n";
+
+#[test]
+fn the_measured_rules_run_by_default_never_fail_the_run_and_turn_off() {
+    let p = Project::new("measured_rules");
+    p.write("app.py", MEASURED);
+    let shown = vec!["MUT107 [heuristic]".to_owned(), "OPT103 [heuristic]".to_owned()];
+    // On by default, with no configuration: shown as heuristic, and the run passes.
+    let (code, codes, _) = plain(&p, &[]);
+    assert_eq!((code, &codes), (0, &shown));
+    // For their prefixes and `ALL`, as the exact rules; `select` replaces the default set.
+    assert_eq!(plain(&p, &["--select", "MUT,OPT"]).1, shown);
+    assert_eq!(plain(&p, &["--select", "ALL"]).1, shown);
+    assert_eq!(plain(&p, &["--select", "EFF101"]).1, Vec::<String>::new());
+    assert_eq!(plain(&p, &["--ignore", "MUT107"]).1, shown[1..]);
+    // They fail the run as any warning does.
+    assert_eq!(plain(&p, &["--fail-on", "warning"]).0, 1);
+    // Off on the command line, or in the configuration, they run only when named.
+    let (code, codes, _) = plain(&p, &["--no-measured-heuristic"]);
+    assert_eq!((code, codes), (0, Vec::new()));
+    assert_eq!(plain(&p, &["--no-measured-heuristic", "--heuristic"]).1, Vec::<String>::new());
+    assert_eq!(
+        plain(&p, &["--no-measured-heuristic", "--extend-select", "MUT107"]).1,
+        shown[..1]
+    );
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nmeasured-heuristic = false\n",
+    );
+    assert_eq!(plain(&p, &["--select", "MUT"]).1, Vec::<String>::new());
+    // The command line wins over the configuration.
+    assert_eq!(plain(&p, &["--measured-heuristic"]).1, shown);
+    // `heki rule` says which rules are measured, and that they run by default.
+    let (code, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
+    assert_eq!(code, 0);
+    let rules: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    let rule = |code: &str| rules.iter().find(|r| r["code"] == code).unwrap().clone();
+    assert_eq!(rule("MUT107")["default_enabled"], true);
+    assert_eq!(rule("IMP101")["default_enabled"], false);
+    let (_, text, _) = p.heki(&["rule", "--all"]);
+    let row = |code: &str| text.lines().find(|l| l.starts_with(code)).unwrap().to_owned();
+    assert!(row("OPT103").contains(" measured "), "{}", row("OPT103"));
+    assert!(row("OPT120").contains(" opt-in "), "{}", row("OPT120"));
+}

@@ -361,7 +361,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads.",
+        summary: "A method other than the initializers rebinds or changes in place an attribute that the `__hash__` of its instances reads.",
         doc: include_str!("../rule-docs/MUT107.md"),
     },
     RuleMeta {
@@ -375,7 +375,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper.",
+        summary: "Changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper.",
         doc: include_str!("../rule-docs/MUT108.md"),
     },
     RuleMeta {
@@ -1103,7 +1103,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`).",
+        summary: "Size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`).",
         doc: include_str!("../rule-docs/OPT103.md"),
     },
     RuleMeta {
@@ -1117,7 +1117,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent `e in lst` inside a loop -> hoist `set` outside loop.",
+        summary: "Size-dependent `e in lst` inside a loop -> hoist `set` outside loop.",
         doc: include_str!("../rule-docs/OPT110.md"),
     },
     RuleMeta {
@@ -1131,7 +1131,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`.",
+        summary: "Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`.",
         doc: include_str!("../rule-docs/OPT111.md"),
     },
     RuleMeta {
@@ -1187,7 +1187,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent `q.insert(0, v)` -> `collections.deque`.",
+        summary: "Size-dependent `q.insert(0, v)` -> `collections.deque`.",
         doc: include_str!("../rule-docs/OPT121.md"),
     },
     RuleMeta {
@@ -1201,7 +1201,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: size-dependent loop-invariant container reconstruction (`e in set(keys)`).",
+        summary: "Size-dependent loop-invariant container reconstruction (`e in set(keys)`).",
         doc: include_str!("../rule-docs/OPT130.md"),
     },
 ];
@@ -3276,6 +3276,17 @@ mod registry_tests {
         // A rule the measurement leaves out does not move.
         let eff102 = find_rule("EFF102").unwrap();
         assert!(!eff102.measured_default());
+    }
+
+    #[test]
+    fn a_measured_rule_says_so_and_is_not_called_opt_in() {
+        // The measurements decide which rules are measured, so the texts that say how a rule
+        // runs follow them: a new measurement that moves a rule fails here until they do.
+        for r in CORE_RULES {
+            let measured = r.measured_default();
+            assert_eq!(r.doc.contains("measured-heuristic"), measured, "{}", r.code);
+            assert!(!(measured && r.summary.starts_with("Opt-in")), "{}", r.code);
+        }
     }
 
     #[test]

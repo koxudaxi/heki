@@ -2,13 +2,13 @@
 
 # readonly-type-mutation (MUT108)
 
-Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity `error` (a bug) · No automatic fix
+Family: Mutation & State (MUT) · Heuristic · Measured, enabled by default · Severity `error` (a bug) · No automatic fix
 
-Opt-in: changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper.
+Changing in place a field that a standard type declares read-only (frozen dataclass / `NamedTuple` / `dataclass_transform` fields, `Final` / `ReadOnly` attributes, `ReadOnly` `TypedDict` keys), directly, through an alias, or in a helper.
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 5, 2026-12-04), 98% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. Its reports are measured right about the code often enough that it runs by default and for its prefixes and `ALL`, as an exact rule does, while `lint.measured-heuristic` is `true` (the default); with `lint.measured-heuristic = false` (`--no-measured-heuristic`) it runs only when `select` or `extend-select` names its code or name. Its reports never fail a run by default. Of 50 sampled reports (round 5, 2026-12-04), 98% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks in-place changes of containers held in fields that a standard type declares read-only,
@@ -134,6 +134,7 @@ def configure(config: Config) -> Config:
 No automatic fix.
 
 ## Options
-- `lint.extend-select = ["MUT108"]` (or `--extend-select MUT108`) enables the rule. It is
-  opt-in: selecting the `MUT` prefix does not enable it.
+- The rule is a [measured rule](../precision.md#measured-heuristic-rules): it runs by default and for the `MUT` prefix. With
+  `lint.measured-heuristic = false` it is opt-in: `lint.extend-select = ["MUT108"]` (or
+  `--extend-select MUT108`) enables it, and the `MUT` prefix does not.
 - No other configuration: the rule reads standard `typing` and `dataclasses` declarations only.
