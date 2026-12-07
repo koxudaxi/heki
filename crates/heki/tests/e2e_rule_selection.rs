@@ -652,3 +652,101 @@ fn the_measured_rules_run_by_default_never_fail_the_run_and_turn_off() {
     assert!(row("OPT103").contains(" measured "), "{}", row("OPT103"));
     assert!(row("OPT120").contains(" opt-in "), "{}", row("OPT120"));
 }
+
+/// A blocking call on the event loop (`EFF101`, a bug) and two loops that compute the right
+/// result slowly (`OPT103` and `OPT110`, slowdowns).
+const BUG_AND_SLOWDOWNS: &str = "import time
+
+
+async def handler(url):
+    time.sleep(1)
+    return url
+
+
+def join(parts: list[bytes]) -> bytes:
+    out = b\"\"
+    for part in parts:
+        out += part
+    return out
+
+
+def hits(probes, n):
+    known = list(range(n))
+    found = 0
+    for p in probes:
+        if int(p) in known:
+            found += 1
+    return found
+";
+
+#[test]
+fn the_text_output_counts_and_lists_bugs_and_improvements_apart() {
+    let p = Project::new("bugs_and_improvements");
+    p.write("app.py", BUG_AND_SLOWDOWNS);
+    let concise =
+        |args: &[&str]| p.heki(&[&["check", "--output-format", "concise"][..], args].concat());
+    let blocking =
+        "app.py:5:5: EFF101 `handler` runs the waiting call `time.sleep` on the event loop\n";
+    let improvements = "Improvements: slower code that computes the right result\n\
+         app.py:12:9: OPT103 [heuristic] concatenating to `out` copies the whole `bytes` each time \
+         it runs in the loop\n\
+         app.py:20:12: OPT110 `... in known` scans the list each time it runs in the loop\n";
+    // The bug first, then the improvements under their heading; the summary counts them apart.
+    let (code, out, err) = concise(&[]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(out, format!("{blocking}\n{improvements}"));
+    assert!(
+        err.starts_with(
+            "\nFound 1 bug(s) and 2 improvement(s) in 1 file(s): 1 error(s), 2 warning(s).\n"
+        ),
+        "{err}"
+    );
+    // The full format puts a blank line under the heading, as after every report.
+    let (_, full, _) = p.heki(&["check"]);
+    assert!(
+        full.contains(
+            "\n\nImprovements: slower code that computes the right result\n\napp.py:12:9: OPT103"
+        ),
+        "{full}"
+    );
+    // Improvements alone never fail the run, and the line says what was checked.
+    let (code, out, err) = concise(&["--ignore", "EFF101"]);
+    assert_eq!((code, out.as_str()), (0, improvements), "{err}");
+    assert!(
+        err.starts_with(
+            "\nChecked 1 file(s) (4 function(s)) with 17 rule(s) for changes to objects other code \
+             holds, blocking calls and other side effects, slow pandas and NumPy building, and \
+             slow code in loops: no bugs, 2 improvement(s).\n"
+        ),
+        "{err}"
+    );
+    // JSON keeps the report order and gives each report its rule's consequence.
+    let (_, json, _) = p.heki(&["check", "--output-format", "json"]);
+    let reports: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    let consequences: Vec<&str> = (reports.iter())
+        .map(|r| r["consequence"].as_str().unwrap())
+        .collect();
+    assert_eq!(consequences, ["bug", "slowdown", "slowdown"]);
+    // With a baseline, the regressions are counted apart in the same way.
+    let (code, _, err) = concise(&[
+        "--ignore",
+        "EFF101",
+        "--baseline",
+        "b.toml",
+        "--update-baseline",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    p.write(
+        "more.py",
+        "def more(chunks: list[bytes]) -> bytes:\n    out = b\"\"\n    for c in chunks:\n        out += c\n    return out\n",
+    );
+    let (code, _, err) = concise(&["--ignore", "EFF101", "--baseline", "b.toml"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains(
+            "\nFound 1 Ratchet regression(s) in 2 file(s) (no bugs and 1 improvement(s)): 1 \
+             warning(s).\n"
+        ),
+        "{err}"
+    );
+}

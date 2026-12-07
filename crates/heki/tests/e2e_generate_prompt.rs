@@ -108,7 +108,11 @@ fn schema(p: &Project) -> Value {
 fn concise(p: &Project, args: &[&str]) -> Vec<String> {
     let all = [&["check", "--output-format", "concise"][..], args].concat();
     let (_, out, _) = p.heki(&all);
-    out.lines().map(str::to_owned).collect()
+    // The reports only: the text output puts the improvements under a heading after the bugs.
+    (out.lines())
+        .filter(|l| !l.is_empty() && !l.starts_with("Improvements: "))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The section of the Markdown prompt under `## heading`, up to the next `## `.

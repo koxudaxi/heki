@@ -251,7 +251,7 @@ app/shared.py:4:9: OPT101 (list-quadratic-concat) [warning, heuristic] `rows = r
   |         ^
   = help: append in place with `rows.append(...)` / `rows.extend(...)` [not auto-fixable: Unique(rows): it may be shared: passed to code heki cannot see (line 5)]
 
-Found 1 diagnostic(s) in 1 file(s): 1 warning(s).
+Found 1 bug(s) in 1 file(s): 1 warning(s).
 ```
 
 [Fixes and Safety](fixes.md) lists which rules are fixed, and what a fix must prove.

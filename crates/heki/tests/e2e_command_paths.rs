@@ -64,9 +64,7 @@ fn a_file_is_checked_in_its_project() {
         "{stderr}"
     );
     assert!(
-        stderr.contains(
-            "Found 1 diagnostic(s) for 1 touched file(s) (4 file(s) analyzed): 1 error(s)."
-        ),
+        stderr.contains("Found 1 bug(s) for 1 touched file(s) (4 file(s) analyzed): 1 error(s)."),
         "{stderr}"
     );
     // As with `--touched`, a report whose call chain passes through the file is shown.
@@ -161,7 +159,7 @@ fn a_file_outside_any_project_is_analyzed_alone() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("Found 2 diagnostic(s) in 2 file(s): 2 error(s)."),
+        stderr.contains("Found 2 bug(s) in 2 file(s): 2 error(s)."),
         "{stderr}"
     );
     std::fs::remove_dir_all(&dir).unwrap();

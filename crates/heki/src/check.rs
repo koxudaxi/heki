@@ -12,10 +12,10 @@ use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, CountUnit, Consequence, Diagnostic, Groups, KeyCounts,
-    NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release, RunNotice, StaleEntry,
-    Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts,
-    fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
+    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, Consequence, CountUnit, Diagnostic,
+    Groups, KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release,
+    RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
+    baseline_counts, fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::problem::INVALID_SYNTAX;
@@ -1921,8 +1921,14 @@ fn report(
     let (bugs, improved) = diags.split_at(improvements);
     print!("{}", render(bugs, &notices, format, styles, &source_line));
     if !improved.is_empty() {
-        print!("{}", improvements_heading(!bugs.is_empty(), args.output_format, styles));
-        print!("{}", render(improved, &notices, format, styles, &source_line));
+        print!(
+            "{}",
+            improvements_heading(!bugs.is_empty(), args.output_format, styles)
+        );
+        print!(
+            "{}",
+            render(improved, &notices, format, styles, &source_line)
+        );
     }
     let passed = diags.is_empty() && errors.is_empty() && !failed && touched.is_none();
     let notes = stderr_styles(args.color);

@@ -436,7 +436,7 @@ heki recommend (experimental) on .: 4 file(s), 13 function(s)
 
 1. Fix the bug heki is sure of at app/api.py:5 in get_user (EFF101), the only one here, through 4 place(s). heki check app shows it (Reports now)
 2. Mark 2 group(s) of parameters the code never changes as read-only (`Sequence`, `Mapping`), so that a type checker keeps them so: heki recommend app --focus types --diff | git apply (Read-only parameters)
-3. See what 2 more rule(s) find here: 2 report(s) not shown now (MUT106 1, OPT110 1). heki check app --extend-select MUT106,OPT110 shows them (Rules to turn on)
+3. See what 1 more rule(s) find here: 1 report(s) not shown now (MUT106 1). heki check app --extend-select MUT106 shows them (Rules to turn on)
 4. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
 
 Reports now  2 shown (1 exact, 1 heuristic), 0 heuristic withheld, 4 heuristic rule(s) off
