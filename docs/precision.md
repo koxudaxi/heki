@@ -45,7 +45,7 @@ def fetch(url, refresh):
 
 ```console
 $ heki check .
-Checked 1 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (3 function(s)) with 18 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 Not shown: 1 heuristic report(s), which may be wrong about the code. Add `--heuristic` to see them.
 ...
 $ heki check --heuristic .
@@ -68,7 +68,7 @@ async def handler(url, callback):
 
 ```console
 $ heki check --heuristic .
-Checked 1 file(s) (2 function(s)) with 16 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 1 file(s) (2 function(s)) with 22 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 ...
 $ heki recommend .
 ...

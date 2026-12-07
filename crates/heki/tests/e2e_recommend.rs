@@ -153,9 +153,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \n\
          1. Fix the bug heki is sure of at app/api.py:4 in get_user (EFF101), the only one here, \
          through 4 place(s). heki check shows it (Reports now)\n\
-         2. See what 3 more rule(s) find here: 3 report(s) not shown now (EFF101 1, OPT101 1, \
-         OPT110 1). heki check --extend-select EFF101,OPT101,OPT110 shows them (Rules to turn \
-         on)\n\
+         2. See what 2 more rule(s) find here: 2 report(s) not shown now (EFF101 1, OPT101 1). \
+         heki check --extend-select EFF101,OPT101 shows them (Rules to turn on)\n\
          3. Keep a rule the code follows today: 3 function(s) of app.lists reach no blocking call \
          heki sees, called from 1 other module(s). The contract \"app.lists without blocking \
          calls\" (medium confidence, in the keys at the end) with fail = true makes heki check \
@@ -1128,9 +1127,9 @@ fn the_takeaways_come_first_one_of_each_kind() {
         [
             "Fix the bug heki is sure of at app/api.py:4 in get_user (EFF101), the only one \
              here, through 4 place(s). heki check shows it (Reports now)",
-            "See what 7 more rule(s) find here: 7 report(s) not shown now (EFF101 1, EFF107 1, \
-             MUT106 1, MUT107 1, OPT101 1, OPT110 1, EFF110 1). heki check --extend-select \
-             EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110 shows them (Rules to turn on)",
+            "See what 5 more rule(s) find here: 5 report(s) not shown now (EFF101 1, EFF107 1, \
+             MUT106 1, OPT101 1, EFF110 1). heki check --extend-select \
+             EFF101,EFF107,MUT106,OPT101,EFF110 shows them (Rules to turn on)",
             "Keep a rule the code follows today: 11 function(s) of app.lists and 1 more reach no \
              blocking call heki sees, called from 1 other module(s). The contract \
              \"scopes of app without blocking calls\" (medium confidence, in the keys at the \
@@ -3139,12 +3138,12 @@ fn the_text_report_is_colored_as_heki_check_colors() {
              {COMMAND}heki check{RESET} shows it (Reports now)\n"
         ),
         format!(
-            "\n{NUMBER}2.{RESET} See what 3 more rule(s) find here: 3 report(s) not shown now \
-             ({RULE_CODE}EFF101{RESET} 1, {RULE_CODE}OPT101{RESET} 1, {RULE_CODE}OPT110{RESET} \
-             1). {COMMAND}{check}{RESET} shows them (Rules to turn on)\n"
+            "\n{NUMBER}2.{RESET} See what 2 more rule(s) find here: 2 report(s) not shown now \
+             ({RULE_CODE}EFF101{RESET} 1, {RULE_CODE}OPT101{RESET} 1). {COMMAND}{check}{RESET} \
+             shows them (Rules to turn on)\n"
         ),
         format!("\n{NUMBER}3.{RESET} Keep a rule"),
-        format!("\n{BOLD}Reports now{RESET}  2 shown"),
+        format!("\n{BOLD}Reports now{RESET}  3 shown"),
         format!("\n\n{BOLD}Rules to turn on{RESET}\n"),
         format!("\n  {RULE_CODE}EFF101{RESET}        1      0  bug"),
         format!("\n  see the 2 report(s): {COMMAND}{check}{RESET}\n"),
