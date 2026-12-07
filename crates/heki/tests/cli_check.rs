@@ -78,7 +78,6 @@ const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n
 /// event loop, an `error` whose claim that the call always runs is open.
 const MAYBE_BLOCKING: &str = "import time\n\n\ndef pause(seconds: float) -> None:\n    if seconds > 0:\n        time.sleep(seconds)\n\n\nasync def handler(seconds: float) -> None:\n    pause(seconds)\n";
 /// A quadratic concatenation in a loop: an exact `OPT101` report, a `warning` (slower code).
-const IMPROVEMENTS: &str = "Improvements: slower code that computes the right result";
 const SLOW: &str = "def concat(items):\n    out = []\n    for x in items:\n        out = out + [x]\n    return out\n";
 
 #[test]
@@ -132,9 +131,7 @@ fn exit_codes_and_clean_runs() {
     let (code, stdout, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stdout.starts_with(&format!(
-            "{IMPROVEMENTS}\n\npkg/slow.py:4:9: OPT101 (list-quadratic-concat) [warning] "
-        )),
+        stdout.starts_with("pkg/slow.py:4:9: OPT101 (list-quadratic-concat) [warning] "),
         "{stdout}"
     );
     std::fs::remove_file(p.dir.join("pkg/slow.py")).unwrap();
@@ -147,7 +144,7 @@ fn exit_codes_and_clean_runs() {
         "{stdout}"
     );
     assert!(stdout.contains("4 |     time.sleep(1)"));
-    assert!(stderr.contains("Found 1 bug(s)"));
+    assert!(stderr.contains("Found 1 error(s)"));
 
     assert_eq!(p.heki(&["--select", "NOPE9"]).0, 2);
     assert_eq!(p.heki(&["--target-version", "py27"]).0, 2);
@@ -206,7 +203,7 @@ fn exit_codes_and_clean_runs() {
 }
 
 /// Only a certain bug that can be critical stops a run by default: an exact report of an
-/// `error` rule. A heuristic report counts as a warning, whatever its rule's severity.
+/// `error` rule. A heuristic report is a warning, whatever its rule's default severity.
 #[test]
 fn only_exact_errors_fail_a_run_by_default() {
     let p = Project::new("exact_errors_fail");
@@ -227,7 +224,7 @@ fn only_exact_errors_fail_a_run_by_default() {
     );
     std::fs::remove_file(p.dir.join("app.py")).unwrap();
     // A blocking call the event loop may run: a heuristic `EFF101` report, shown with
-    // `--heuristic` as an error, which passes the run unless `fail-on = "warning"`.
+    // `--heuristic` as a warning, which passes the run unless `fail-on = "warning"`.
     p.write("maybe.py", MAYBE_BLOCKING);
     let (code, stdout, stderr) = p.plain(&[]);
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
@@ -244,7 +241,7 @@ fn only_exact_errors_fail_a_run_by_default() {
                 &diags[0]["severity"],
                 &diags[0]["certainty"]
             ),
-            (&"EFF101".into(), &"error".into(), &"heuristic".into()),
+            (&"EFF101".into(), &"warning".into(), &"heuristic".into()),
             "{stdout}"
         );
         let failing = [selection, &["--heuristic", "--fail-on", "warning"]].concat();
@@ -256,6 +253,22 @@ fn only_exact_errors_fail_a_run_by_default() {
     );
     assert_eq!(p.plain(&[]).0, 1);
     assert_eq!(p.plain(&["--fail-on", "error"]).0, 0);
+    // `lint.severity` is honored as written: `"error"` on the rule makes its heuristic reports
+    // errors, which fail the run.
+    p.write(
+        "heki.toml",
+        "[lint]\nheuristic = true\nseverity = { EFF101 = \"error\" }\n",
+    );
+    let (code, stdout, stderr) = p.plain(&[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stdout.contains(": EFF101 (async-blocking-call) [error, heuristic] "),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("Found 1 error(s) in 1 file(s) (1 heuristic)."),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -487,9 +500,7 @@ fn slower_code_defaults_to_warning_and_a_blocked_event_loop_to_error() {
     let (code, stdout, _) = p.heki(&["--select", "OPT"]);
     assert_eq!(code, 0, "{stdout}");
     assert!(
-        stdout.starts_with(&format!(
-            "{IMPROVEMENTS}\n\napp.py:7:9: OPT101 (list-quadratic-concat) [warning] "
-        )),
+        stdout.starts_with("app.py:7:9: OPT101 (list-quadratic-concat) [warning] "),
         "{stdout}"
     );
     let (_, stdout, _) = p.heki(&["--output-format", "sarif", "--select", "OPT113"]);
@@ -527,12 +538,20 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
     let (code, stdout, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stdout.starts_with(&format!(
-            "{IMPROVEMENTS}\n\napp.py:4:9: OPT101 (list-quadratic-concat) [warning] "
-        )),
+        stdout.starts_with("app.py:4:9: OPT101 (list-quadratic-concat) [warning] "),
         "{stdout}"
     );
-    assert!(stderr.contains(": no bugs, 1 improvement(s)."), "{stderr}");
+    assert!(stderr.contains(": no errors, 1 warning(s)."), "{stderr}");
+    // `lint.fail` makes the reports of a rule errors, which fail the run.
+    p.write("heki.toml", "[lint]\nfail = [\"OPT101\"]\n");
+    let (code, stdout, stderr) = p.heki(&[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stdout.starts_with("app.py:4:9: OPT101 (list-quadratic-concat) [error] "),
+        "{stdout}"
+    );
+    assert!(stderr.contains("Found 1 error(s) in 1 file(s)."), "{stderr}");
+    std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
     // `--fail-on warning` or `lint.fail-on = "warning"` makes them fail it.
     assert_eq!(p.heki(&["--fail-on", "warning"]).0, 1);
     p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
@@ -550,8 +569,8 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
         let (code, _, _) = p.heki(&["--output-format", format, "--fail-on", "warning"]);
         assert_eq!(code, 1, "{format}");
     }
-    // A heuristic report counts as a warning, whatever its severity: a broken contract (an
-    // `error` the registry keeps heuristic) fails the run only at `warning`.
+    // A heuristic report is a warning, whatever its rule's default severity: a broken contract
+    // (an `error` rule the registry keeps heuristic) fails the run only at `warning`.
     p.write("models.py", CONTRACT_BREACH)
         .write("heki.toml", WRITE_OWNERS);
     for format in FORMATS {
@@ -564,9 +583,34 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
     let (code, stdout, _) = p.heki(&["--output-format", "full"]);
     assert_eq!(code, 0, "{stdout}");
     assert!(
+        stdout.contains(": MUT201 (write-owner-violation) [warning, heuristic] "),
+        "{stdout}"
+    );
+    // With `fail = true` the contract's reports are errors that fail the run at either setting,
+    // and a heuristic one says so.
+    p.write("heki.toml", &format!("{WRITE_OWNERS}fail = true\n"));
+    for format in FORMATS {
+        for fail_on in ["error", "warning"] {
+            let (code, stdout, _) = p.heki(&["--output-format", format, "--fail-on", fail_on]);
+            assert_eq!(code, 1, "{format} {fail_on}: {stdout}");
+        }
+    }
+    let (_, stdout, stderr) = p.heki(&["--output-format", "full"]);
+    assert!(
         stdout.contains(": MUT201 (write-owner-violation) [error, heuristic] "),
         "{stdout}"
     );
+    assert!(stderr.contains("(1 heuristic)."), "{stderr}");
+    let (_, stdout, _) = p.heki(&["--output-format", "json"]);
+    let diags: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let mut01 = (diags.as_array().unwrap().iter())
+        .find(|d| d["rule_code"] == "MUT201")
+        .unwrap();
+    assert_eq!(
+        (&mut01["severity"], &mut01["certainty"]),
+        (&"error".into(), &"heuristic".into())
+    );
+    p.write("heki.toml", WRITE_OWNERS);
     // An exact error fails the run at either setting, in every format.
     p.write("blocking.py", BLOCKING);
     for format in FORMATS {
@@ -588,7 +632,7 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
 
 #[test]
 fn a_text_run_says_which_reports_it_shows_do_not_fail_it() {
-    let note = "heki check does not fail on 1 report(s) shown now: warnings and heuristic reports";
+    let note = "heki check does not fail on 1 report(s) shown now: warnings.";
     let p = Project::new("not_failing_note");
     p.write("models.py", CONTRACT_BREACH)
         .write("heki.toml", WRITE_OWNERS);
@@ -1368,13 +1412,13 @@ fn the_summary_is_laid_out_in_parts_and_colored_like_the_reports() {
     let (p, _) = colored_project("summary_colors");
     let (code, _, plain) = outcome(p.command(&[]));
     assert_eq!(code, 1);
-    let note = "heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. \
+    let note = "heki check does not fail on 1 report(s) shown now: warnings. \
                 `fail-on = \"warning\"` in the lint settings makes them fail it.";
     let site = "https://heki.koxudaxi.dev/rules";
     assert_eq!(
         plain,
         format!(
-            "Found 1 bug(s) and 1 improvement(s) in 2 file(s): 1 error(s), 1 warning(s).\n\
+            "Found 1 error(s) and 1 warning(s) in 2 file(s).\n\
              \n\
              {note}\n\
              \n\
@@ -1387,8 +1431,8 @@ fn the_summary_is_laid_out_in_parts_and_colored_like_the_reports() {
     assert_eq!(
         colored,
         format!(
-            "{PATH}Found 1 bug(s) and 1 improvement(s) in 2 file(s):{RESET} {ERROR}1 error(s){RESET}, \
-             {WARNING}1 warning(s){RESET}.\n\
+            "{PATH}Found{RESET} {ERROR}1 error(s){RESET} and {WARNING}1 warning(s){RESET} in 2 \
+             file(s).\n\
              \n\
              {DIM}{note}{RESET}\n\
              \n\
@@ -1402,7 +1446,7 @@ fn the_summary_is_laid_out_in_parts_and_colored_like_the_reports() {
     let (_, out, err) = outcome(p.command(&["--output-format", "concise"]));
     assert!(!out.ends_with("\n\n"), "{out}");
     assert!(
-        err.starts_with("\nFound 1 bug(s) and 1 improvement(s)"),
+        err.starts_with("\nFound 1 error(s) and 1 warning(s)"),
         "{err}"
     );
     let (_, _, err) = outcome(p.command(&["--color", "never"]));
@@ -1596,7 +1640,7 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
     let (code, shown, stderr) = concise(&["app/users.py"]);
     assert_eq!((code, shown.as_str()), (1, "app/api.py:5:12"), "{stderr}");
     assert!(
-        stderr.contains("Found 1 bug(s) for 1 touched file(s) (4 file(s) analyzed): 1 error(s)."),
+        stderr.contains("Found 1 error(s) for 1 touched file(s) (4 file(s) analyzed)."),
         "{stderr}"
     );
     // A file's own reports; the paths name the file however they are spelled.
@@ -1694,7 +1738,7 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("Found 2 bug(s) for 2 touched file(s) (4 file(s) analyzed): 2 error(s)."),
+        stderr.contains("Found 2 error(s) for 2 touched file(s) (4 file(s) analyzed)."),
         "{stderr}"
     );
     assert!(!stderr.contains("are not shown"), "{stderr}");
@@ -2135,7 +2179,7 @@ fn a_touched_run_does_not_pass_a_report_the_change_added_elsewhere() {
     assert!(
         stderr.contains(
             "note: baseline entry app/api.py::handler EFF101 `time.sleep` allows 0 site(s), found 1"
-        ) && stderr.contains("Found 1 Ratchet regression(s) in 5 file(s) (1 bug(s)): 1 error(s).")
+        ) && stderr.contains("Found 1 Ratchet regression(s) in 5 file(s): 1 error(s).")
             && !stderr.contains("are not shown"),
         "{stderr}"
     );
@@ -2430,7 +2474,7 @@ fn touched_runs_show_every_regression_and_judge_the_stale_entries_they_show() {
         );
         assert!(stderr.contains(grew), "{touched}: {stderr}");
         assert!(
-            stderr.contains("Found 3 Ratchet regression(s) in 5 file(s) (3 bug(s)): 3 error(s)."),
+            stderr.contains("Found 3 Ratchet regression(s) in 5 file(s): 3 error(s)."),
             "{touched}: {stderr}"
         );
     }
