@@ -1308,6 +1308,46 @@
       ],
       "type": "object"
     },
+    "RaiseEffects": {
+      "additionalProperties": false,
+      "description": "What outlives a call that may change on one side of a raise: an effect counts wherever it may\nrun on that side.",
+      "properties": {
+        "globals": {
+          "description": "A module global may change.",
+          "type": "boolean"
+        },
+        "open": {
+          "description": "More may change than it lists: a call heki cannot resolve, more than eight attributes.",
+          "type": "boolean"
+        },
+        "output": {
+          "description": "The program's output may be written: a warning, a log record, `print`.",
+          "type": "boolean"
+        },
+        "params": {
+          "description": "The parameters whose objects may change, by name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "self_attrs": {
+          "description": "The attributes of `self` that may change, at most eight.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "params",
+        "self_attrs",
+        "globals",
+        "output",
+        "open"
+      ],
+      "type": "object"
+    },
     "RaiseWay": {
       "additionalProperties": false,
       "properties": {
@@ -1381,6 +1421,14 @@
     "RaisedClass": {
       "additionalProperties": false,
       "properties": {
+        "after": {
+          "$ref": "#/$defs/RaiseEffects",
+          "description": "What outlives the call that may change past a raise of the class, on the way the call\nwould have gone on: what a raise there skips."
+        },
+        "before": {
+          "$ref": "#/$defs/RaiseEffects",
+          "description": "What outlives the call that may change before a raise of the class."
+        },
         "class": {
           "description": "The exception class.",
           "type": "string"
@@ -1400,7 +1448,9 @@
       "required": [
         "class",
         "ways",
-        "more"
+        "more",
+        "before",
+        "after"
       ],
       "type": "object"
     },

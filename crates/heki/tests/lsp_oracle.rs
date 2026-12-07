@@ -1994,6 +1994,9 @@ struct Step {
     /// `(function, classes)`: the exception classes `heki inspect` says the function may raise
     /// after the step.
     raises: Option<(&'static str, &'static [&'static str])>,
+    /// `(function, sides)`: the effects `heki inspect` lists around the function's raises after
+    /// the step, each as `class before: names` or `class after: names` (sides with none left out).
+    around: Option<(&'static str, &'static [&'static str])>,
     /// `(function, slots)`: the slots `heki inspect` lists on the method after the step, each as
     /// `attr part: class, class` (classes sorted).
     slots: Option<(&'static str, &'static [&'static str])>,
@@ -2017,11 +2020,17 @@ impl Step {
             reads: None,
             registered: None,
             raises: None,
+            around: None,
             slots: None,
         }
     }
     fn raises(mut self, function: &'static str, classes: &'static [&'static str]) -> Self {
         self.raises = Some((function, classes));
+        self
+    }
+
+    fn around(mut self, function: &'static str, sides: &'static [&'static str]) -> Self {
+        self.around = Some((function, sides));
         self
     }
 
@@ -11496,6 +11505,53 @@ fn steps_raises() -> Vec<Step> {
     ]
 }
 
+const RAISE_EFFECTS_LOW: &str = "def check(x, out):\n    if x:\n        raise ValueError(x)\n    out.append(x)\n";
+
+const RAISE_EFFECTS_TOP: &str =
+    "from pkg.around.low import check\n\n\ndef load(x, sink):\n    check(x, sink)\n";
+
+/// The effects around a function's raises (`MayRaise::around`), which no diagnostic shows: a
+/// callee in another file moves its change of a parameter from past its raise to before it, and
+/// the caller's sides follow after the save, mapped to the argument the call binds; an edit that
+/// only moves the raise stops at the file.
+fn steps_raise_effects() -> Vec<Step> {
+    vec![
+        Step::new(
+            "a caller hands its list to a check in another file that raises before changing it",
+            vec![
+                Action::Create("pkg/around/__init__.py", String::new()),
+                Action::Create("pkg/around/low.py", RAISE_EFFECTS_LOW.to_owned()),
+                Action::Create("pkg/around/top.py", RAISE_EFFECTS_TOP.to_owned()),
+            ],
+        )
+        .around("pkg.around.top.load", &["\"builtins.ValueError\" after: sink"]),
+        Step::new(
+            "the check changes the list before it raises",
+            vec![save(
+                "pkg/around/low.py",
+                "def check(x, out):\n    out.append(x)\n    if x:\n        raise ValueError(x)\n",
+            )],
+        )
+        .propagates()
+        .around("pkg.around.top.load", &["\"builtins.ValueError\" before: sink"]),
+        Step::new(
+            "the check changes the list past its raise again",
+            vec![save("pkg/around/low.py", RAISE_EFFECTS_LOW)],
+        )
+        .propagates()
+        .around("pkg.around.top.load", &["\"builtins.ValueError\" after: sink"]),
+        Step::new(
+            "a comment moves the raise down a line",
+            vec![save(
+                "pkg/around/low.py",
+                &RAISE_EFFECTS_LOW.replace("def check(x, out):\n", "def check(x, out):\n    # checked\n"),
+            )],
+        )
+        .cutoff()
+        .around("pkg.around.top.load", &["\"builtins.ValueError\" after: sink"]),
+    ]
+}
+
 /// The parameters a function only reads (`EffectSummary::only_read_params`), which no
 /// diagnostic shows: a callee in another file starts changing its parameter, or keeping it,
 /// and the caller's fact goes after the save, in the server's index (it re-analyzes the
@@ -13740,6 +13796,30 @@ impl Session {
                 ));
             }
         }
+        if let Some((function, expected)) = step.around {
+            let (code, json, err) = self
+                .p
+                .heki(&["inspect", function, "--output-format", "json"]);
+            assert_eq!(code, 0, "step `{}`: {err}", step.name);
+            let report: Value = serde_json::from_str(&json).unwrap();
+            let mut sides: Vec<String> = Vec::new();
+            for c in report["raises"]["classes"].as_array().unwrap() {
+                for side in ["before", "after"] {
+                    let names: Vec<&str> = (c[side]["params"].as_array().unwrap().iter())
+                        .map(|p| p.as_str().unwrap())
+                        .collect();
+                    if !names.is_empty() {
+                        sides.push(format!("{} {side}: {}", c["class"], names.join(", ")));
+                    }
+                }
+            }
+            if sides != expected {
+                out.push(format!(
+                    "step `{}`: `heki inspect {function}` has around its raises {sides:?}, not {expected:?}",
+                    step.name
+                ));
+            }
+        }
         if step.propagates && after["dependent_reanalyses"] == before["dependent_reanalyses"] {
             out.push(format!(
                 "step `{}`: no caller's file was re-analyzed: stats before {before}, after {after}",
@@ -13928,6 +14008,7 @@ sessions!(editing, Session::start, {
     mut110_reexports: steps_mut110_reexports,
     only_read: steps_only_read,
     raises: steps_raises,
+    raise_effects: steps_raise_effects,
     registrations: steps_registrations,
     slot_classes: steps_slot_classes,
     mut120: steps_mut120,

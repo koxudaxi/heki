@@ -3438,13 +3438,14 @@ fn exception_classes_are_placed_through_the_project_and_the_class_rows() {
 }
 
 /// A cycle past its iteration budget may raise more than its members say, also with the raise
-/// facts opted in (as EFF121 reads them), where the cycle marks each member's fact open.
+/// facts opted in (as EFF121 reads them), where the cycle marks each member's fact open, and
+/// the effects around its raises may be more than they list.
 #[test]
 fn a_cycle_past_its_iteration_budget_may_raise_anything() {
-    let mut src = String::new();
+    let mut src = String::from("SEEN: list[int] = []\n\n");
     for i in 0..24 {
         src.push_str(&format!(
-            "def f{i}(n: int) -> int:\n    if n == {i}:\n        raise ValueError(n)\n    return f{}(n - 1)\n\n",
+            "def f{i}(n: int) -> int:\n    SEEN.append(n)\n    if n == {i}:\n        raise ValueError(n)\n    return f{}(n - 1)\n\n",
             (i + 1) % 24
         ));
     }
@@ -3463,10 +3464,13 @@ fn a_cycle_past_its_iteration_budget_may_raise_anything() {
     );
     let raises = |index: &ProjectIndex| summary(index, "ring", "f0").raises.clone().unwrap();
     assert!(!raises(&index).open);
+    let before = |index: &ProjectIndex| raises(index).around["builtins.ValueError"].before.clone();
+    assert!(before(&index).globals && !before(&index).open);
     let all: FxHashSet<FuncKey> = index.all_functions().collect();
     crate::callgraph::reset_to_local(&mut index, &all);
     crate::callgraph::propagate_with_budget(&mut index, &all, 1);
     assert!(raises(&index).open);
+    assert!(before(&index).open);
     // With the raise facts off, the cycle past its budget leaves them unset.
     let opt_in = OptInFacts {
         raises: false,
