@@ -1752,7 +1752,9 @@ fn unresolved_table(out: &mut String, section: &BlindSpotsSection) {
     for u in shown.iter().flat_map(|(_, groups)| groups) {
         u.slot.iter().for_each(|slot| any_slots::line(slot, &mut offers));
     }
-    offers.dedup();
+    // Groups of several functions read one slot: its line once.
+    let mut seen = FxHashSet::default();
+    offers.retain(|line| seen.insert(line.clone()));
     for line in offers {
         let _ = writeln!(out, "    {line}");
     }
