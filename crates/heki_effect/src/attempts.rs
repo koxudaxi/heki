@@ -788,11 +788,6 @@ impl<'f> Values<'f> {
             && !inside.is_some_and(|li| self.defined_in(shape, budget, a, li))
     }
 
-    /// The instruction defining the value `v` (none for a parameter or a phi).
-    pub fn def(&self, v: VarId) -> Option<&'f InstKind> {
-        self.defs.get(&v).copied()
-    }
-
     /// Whether the value `v` is a copy of one defined in the body of loop `li` (an index into
     /// the loops of the function of `shape`).
     fn defined_in(&self, shape: &FnShape<'_>, budget: &Budget, v: VarId, li: usize) -> bool {
