@@ -3426,8 +3426,9 @@ mod tests {
         // A heuristic report the configuration makes fail the run is an error.
         diags[0].severity = Severity::Error;
         assert!(
-            render(&diags, &[], GITHUB, &Stylesheet::plain(), &none)
-                .starts_with("::error file=src/a.py,line=2,col=5,title=heki EFF102 (heuristic)::m\n")
+            render(&diags, &[], GITHUB, &Stylesheet::plain(), &none).starts_with(
+                "::error file=src/a.py,line=2,col=5,title=heki EFF102 (heuristic)::m\n"
+            )
         );
         let json: serde_json::Value = serde_json::from_str(&render(
             &diags,

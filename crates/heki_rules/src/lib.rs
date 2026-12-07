@@ -2578,7 +2578,9 @@ impl<'a> CheckContext<'a> {
             return None;
         }
         let meta = find_rule(code).expect("emitted rules are registered");
-        let severity = meta.configured_severity(self.config).unwrap_or(meta.default_severity());
+        let severity = meta
+            .configured_severity(self.config)
+            .unwrap_or(meta.default_severity());
         out.push(Diagnostic {
             path: path.to_path_buf(),
             line,

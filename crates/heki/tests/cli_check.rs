@@ -550,7 +550,10 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
         stdout.starts_with("app.py:4:9: OPT101 (list-quadratic-concat) [error] "),
         "{stdout}"
     );
-    assert!(stderr.contains("Found 1 error(s) in 1 file(s)."), "{stderr}");
+    assert!(
+        stderr.contains("Found 1 error(s) in 1 file(s)."),
+        "{stderr}"
+    );
     std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
     // `--fail-on warning` or `lint.fail-on = "warning"` makes them fail it.
     assert_eq!(p.heki(&["--fail-on", "warning"]).0, 1);
@@ -1706,8 +1709,7 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
     let (code, shown, stderr) = concise(&["app/broken.py"]);
     assert_eq!((code, shown.as_str()), (1, "app/broken.py:1:7"), "{stderr}");
     assert!(
-        stderr
-            .contains("Found 1 error(s) for 1 touched file(s) (4 file(s) analyzed)."),
+        stderr.contains("Found 1 error(s) for 1 touched file(s) (4 file(s) analyzed)."),
         "{stderr}"
     );
     assert!(!stderr.contains("warning:"), "{stderr}");
@@ -2292,8 +2294,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         "{stderr}"
     );
     assert!(
-        stderr
-            .contains("Found 1 error(s) for 2 touched file(s) (2 file(s) analyzed)."),
+        stderr.contains("Found 1 error(s) for 2 touched file(s) (2 file(s) analyzed)."),
         "{stderr}"
     );
     // Directories: every file below them is asked for.
@@ -2537,10 +2538,7 @@ fn the_withheld_count_is_what_the_heuristic_run_prints() {
         "{stderr}"
     );
     let (_, stdout, stderr) = p.heki(&[]);
-    assert!(
-        stderr.contains("no errors, 1 warning(s)."),
-        "{stderr}"
-    );
+    assert!(stderr.contains("no errors, 1 warning(s)."), "{stderr}");
     assert!(stdout.contains("(+11 more async call sites"), "{stdout}");
 }
 

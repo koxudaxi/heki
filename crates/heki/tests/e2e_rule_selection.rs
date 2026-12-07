@@ -708,9 +708,7 @@ fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
         "{out}"
     );
     assert!(
-        err.starts_with(
-            "\nFound 1 error(s) and 2 warning(s) in 1 file(s) (1 heuristic).\n"
-        ),
+        err.starts_with("\nFound 1 error(s) and 2 warning(s) in 1 file(s) (1 heuristic).\n"),
         "{err}"
     );
     // The full format has no heading either, and keeps the same order.
@@ -759,9 +757,7 @@ fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
     let (code, _, err) = concise(&["--ignore", "EFF101", "--baseline", "b.toml"]);
     assert_eq!(code, 0, "{err}");
     assert!(
-        err.contains(
-            "\nFound 1 Ratchet regression(s) in 2 file(s): 1 warning(s) (1 heuristic).\n"
-        ),
+        err.contains("\nFound 1 Ratchet regression(s) in 2 file(s): 1 warning(s) (1 heuristic).\n"),
         "{err}"
     );
 }
