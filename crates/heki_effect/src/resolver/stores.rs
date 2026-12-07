@@ -6463,8 +6463,10 @@ impl ProjectDecls {
 /// and part ([`crate::slots`]). The changes and their receivers are those the declarations join
 /// ([`storing_functions`], [`Classifier::holders`], [`Classifier::added_by`]'s aliases); unlike
 /// the declarations, an annotation naming item types (`list[Any]`) does not hide them. `self`
-/// added in a method is an instance of the method's class. A change heki cannot type, and a
-/// function whose changes heki cannot list, leave the part open.
+/// added in a method is an instance of the method's class. A container bound to the attribute
+/// adds what it holds (`bound_adds`), and an item read out of the same slot adds nothing
+/// ([`SlotOperands`]). A change heki cannot type, and a function whose changes heki cannot list,
+/// leave the part open.
 pub(crate) fn slot_stores(
     input: &ModuleInput<'_>,
     project: &ProjectDecls,
@@ -6556,26 +6558,100 @@ pub(crate) fn slot_stores(
                 }
             }
         };
-        // What a container bound to the attribute holds from the start: the items of a display
-        // or of another container heki types, and the values of a dict display under its literal
-        // keys. A value of no type heki knows adds what heki cannot type; one heki knows as no
-        // container holds no items.
-        let bound_adds = |value: VarId, at: u32| -> SlotAdds {
-            // The inference gives an empty display the declared type (`list[Any]`): it holds
-            // nothing. A comprehension's accumulator starts as one too, but the function adds
-            // to it in place (and an open list of changes may).
-            let root = s.shape.copy_root(value);
-            let empty = match s.shape.inst(root).map(|i| &i.kind) {
-                Some(InstKind::AllocBuiltin { elems, .. }) => elems.is_empty(),
-                Some(InstKind::DictLiteral { entries, .. }) => entries.is_empty(),
-                _ => false,
-            };
-            let changed = (s.changes.as_ref())
-                .map(|c| c.by_receiver.get(&root).is_some_and(|i| !i.is_empty()))
-                .open_means(true);
-            if empty && !changed {
-                return SlotAdds::default();
+        // The container kinds `v` may hold (every kind of a union), or every kind when the
+        // inference knows none.
+        let kinds_of = |v: VarId| -> Vec<Container> {
+            let all = [Container::Sequence, Container::Set, Container::Map];
+            let members = types.ty(v).map(Ty::members).unwrap_or_default();
+            let kinds: Vec<Container> = (all.into_iter())
+                .filter(|&k| (members.iter()).any(|o| Container::of_class(&o.class) == Some(k)))
+                .collect();
+            if kinds.is_empty() {
+                all.to_vec()
+            } else {
+                kinds
             }
+        };
+        // Whether `v` is an item of the slot `attr` of the one holder `holders` names: what
+        // iterating a load of that attribute gives when it holds a sequence or a set (a dict
+        // gives its keys). Stored back into the slot, it adds nothing its join does not hold
+        // (`r.items = [x for x in r.items if x.ok]`).
+        let of_the_slot = |v: VarId, holders: &[String], attr: &str| -> bool {
+            let Some(iterable) = s.shape.iterated_by(s.shape.copy_root(v)) else {
+                return false;
+            };
+            let iterable = s.shape.copy_root(iterable);
+            let Some(InstKind::AttrLoad {
+                obj, attr: read, ..
+            }) = s.shape.inst(iterable).map(|i| &i.kind)
+            else {
+                return false;
+            };
+            let members = types.ty(iterable).map(Ty::members).unwrap_or_default();
+            let items = !members.is_empty()
+                && (members.iter()).all(|o| {
+                    matches!(
+                        Container::of_class(&o.class),
+                        Some(Container::Sequence | Container::Set)
+                    )
+                });
+            items && read == attr && holders.len() == 1 && holders_of(*obj) == holders
+        };
+        // What the changes of `start` and of every value aliasing it add to the slot `attr` of
+        // `holders`, as a container of each of `kinds`. Past the budget, or when heki cannot
+        // list the changes, they add what heki cannot type.
+        let changes_add = |start: VarId, kinds: &[Container], holders: &[String], attr: &str| {
+            let own = |v: VarId| of_the_slot(v, holders, attr);
+            let operands = SlotOperands {
+                types: &types,
+                of_the_slot: &own,
+            };
+            let added = s.changes.as_ref().and_then(|changes| {
+                Closure::new().ask(
+                    &budget,
+                    start,
+                    |v| {
+                        let mut adds = SlotAdds::default();
+                        // The receivers of `by_receiver` are the changes `Change::of` knows.
+                        let known = (changes.by_receiver.get(&v).into_iter().flatten())
+                            .filter_map(|inst| Some((inst, Change::of(&inst.kind)?.1)));
+                        for (inst, change) in known {
+                            let at = line(inst.span.start);
+                            for &k in kinds {
+                                let Some((first, second)) = k.added(&change, &operands) else {
+                                    continue;
+                                };
+                                if k != Container::Map {
+                                    if let Some(v) = value_of(&first, at) {
+                                        adds.add(SlotPart::Items, v);
+                                    }
+                                    continue;
+                                }
+                                let Some(value) = value_of(&second, at) else {
+                                    continue;
+                                };
+                                match &inst.kind {
+                                    InstKind::SubscriptStore {
+                                        key_const: Some(key),
+                                        ..
+                                    } => adds.add(SlotPart::Key(key.clone()), value.clone()),
+                                    _ => adds.other_keys = true,
+                                }
+                                adds.add(SlotPart::Values, value);
+                            }
+                        }
+                        adds
+                    },
+                    |v, out| out.extend(changes.aliased_by.get(&v).into_iter().flatten()),
+                )
+            });
+            added.open_means(Rc::new(open_adds()))
+        };
+        // The items heki types for a container bound to an attribute: those of a list, set,
+        // tuple or frozenset, and the values of a dict, also under the literal keys of a dict
+        // display. A value of no type heki knows adds what heki cannot type; one heki knows as
+        // no container holds no items.
+        let typed_items = |value: VarId, at: u32| -> SlotAdds {
             let members = types.ty(value).map(Ty::members).unwrap_or_default();
             if members.is_empty() {
                 return open_adds();
@@ -6621,72 +6697,69 @@ pub(crate) fn slot_stores(
             }
             adds
         };
+        // What a container bound to the attribute holds. A display: its items, and what the
+        // function's changes of the same object add, before or after the binding (`items = []`,
+        // `items.append(a)`, `self.items = items`); the inference gives an empty display the
+        // declared type (`list[Any]`), not its items. A parameter: what the function's changes
+        // add; its callers fill it where they build it. Another value: the items heki types.
+        let bound_adds = |value: VarId, at: u32, holders: &[String], attr: &str| -> SlotAdds {
+            let root = s.shape.copy_root(value);
+            let display = s.shape.inst(root).and_then(|i| match &i.kind {
+                InstKind::AllocBuiltin { elems, .. } => Some(elems.is_empty()),
+                InstKind::DictLiteral { entries, .. } => Some(entries.is_empty()),
+                _ => None,
+            });
+            let parameter = (s.f.params.iter()).any(|p| p.var == root);
+            if display.is_none() && !parameter {
+                return typed_items(value, at);
+            }
+            let mut adds = match display {
+                Some(false) => typed_items(value, at),
+                Some(true) | None => SlotAdds::default(),
+            };
+            adds.join(&changes_add(root, &kinds_of(root), holders, attr));
+            adds
+        };
         for (inst, obj, attr, value) in assigned {
             let holders = holders_of(obj);
-            add_to(&holders, attr, &bound_adds(value, line(inst.span.start)));
+            let adds = bound_adds(value, line(inst.span.start), &holders, attr);
+            add_to(&holders, attr, &adds);
         }
         for (load, obj, attr) in loads {
             let holders = holders_of(obj);
             if holders.is_empty() {
                 continue;
             }
-            // The container kinds the load may give (every kind of a union), or every kind when
-            // the inference knows none.
-            let all = [Container::Sequence, Container::Set, Container::Map];
-            let members = types.ty(load.dst).map(Ty::members).unwrap_or_default();
-            let mut kinds: Vec<Container> = (all.into_iter())
-                .filter(|&k| (members.iter()).any(|o| Container::of_class(&o.class) == Some(k)))
-                .collect();
-            if kinds.is_empty() {
-                kinds = all.to_vec();
-            }
-            // What the changes of the load's value and of every value aliasing it add.
-            let added = s.changes.as_ref().and_then(|changes| {
-                Closure::new().ask(
-                    &budget,
-                    load.dst,
-                    |v| {
-                        let mut adds = SlotAdds::default();
-                        // The receivers of `by_receiver` are the changes `Change::of` knows.
-                        let known = (changes.by_receiver.get(&v).into_iter().flatten())
-                            .filter_map(|inst| Some((inst, Change::of(&inst.kind)?.1)));
-                        for (inst, change) in known {
-                            let at = line(inst.span.start);
-                            for &k in &kinds {
-                                let Some((first, second)) = k.added(&change, &*types) else {
-                                    continue;
-                                };
-                                if k != Container::Map {
-                                    if let Some(v) = value_of(&first, at) {
-                                        adds.add(SlotPart::Items, v);
-                                    }
-                                    continue;
-                                }
-                                let Some(value) = value_of(&second, at) else {
-                                    continue;
-                                };
-                                match &inst.kind {
-                                    InstKind::SubscriptStore {
-                                        key_const: Some(key),
-                                        ..
-                                    } => adds.add(SlotPart::Key(key.clone()), value.clone()),
-                                    _ => adds.other_keys = true,
-                                }
-                                adds.add(SlotPart::Values, value);
-                            }
-                        }
-                        adds
-                    },
-                    |v, out| out.extend(changes.aliased_by.get(&v).into_iter().flatten()),
-                )
-            });
-            // Past the budget, or when heki cannot list the changes, they add what heki cannot
-            // type.
-            let added = added.open_means(Rc::new(open_adds()));
+            let added = changes_add(load.dst, &kinds_of(load.dst), &holders, attr);
             add_to(&holders, attr, &added);
         }
     }
     crate::slots::bounded(out, &other_keys)
+}
+
+/// The operand types of the changes into one slot, where an item read out of that same slot adds
+/// nothing: the slot's join already holds it.
+struct SlotOperands<'a> {
+    types: &'a Inferred,
+    of_the_slot: &'a dyn Fn(VarId) -> bool,
+}
+
+impl crate::types::Operands for SlotOperands<'_> {
+    fn operand_item(&self, v: VarId) -> crate::types::Elem {
+        match (self.of_the_slot)(v) {
+            true => crate::types::Elem::Empty,
+            false => self.types.item_type(v),
+        }
+    }
+
+    // An item of the slot is no container whose items or entries the slot takes.
+    fn operand_items(&self, v: VarId) -> crate::types::Elem {
+        crate::types::items_of(self.types.item_type(v))
+    }
+
+    fn operand_entries(&self, v: VarId) -> (crate::types::Elem, crate::types::Elem) {
+        crate::types::entries_of(self.types.item_type(v))
+    }
 }
 
 /// What a container heki cannot type adds to a slot: every part open, keys past the literal ones.

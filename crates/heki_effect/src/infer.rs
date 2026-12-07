@@ -361,11 +361,16 @@ pub(crate) struct Inferred {
 /// A value no path binds (`None`) adds no item type.
 impl Operands for Inferred {
     fn operand_item(&self, v: VarId) -> Elem {
-        self.facts[v.0 as usize].elem()
+        self.item_type(v)
     }
 }
 
 impl Inferred {
+    /// The type of the value `v` holds, as an item ([`Operands::operand_item`]).
+    pub(crate) fn item_type(&self, v: VarId) -> Elem {
+        self.facts[v.0 as usize].elem()
+    }
+
     /// The fact of the closure cell `name` the function binds.
     fn cell_fact(&self, name: &str) -> Fact {
         self.cells[name].clone()

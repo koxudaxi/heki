@@ -4010,3 +4010,115 @@ def key_mixed(h: Holder) -> None:
     ]);
     assert_eq!(found, expected, "{err}");
 }
+
+#[test]
+fn an_offer_counts_what_the_function_adds_to_a_display_it_binds_and_not_the_slots_own_items() {
+    // `__init__` fills each list through a local name, before or after binding it; `keep` binds
+    // a comprehension over the slot's own items, `remap` one adding a new class, and `copy` one
+    // over another attribute's items.
+    let p = Project::new("recommend_any_slot_alias");
+    p.write(
+        "app.py",
+        r#"from typing import Any
+
+
+class A:
+    def go(self) -> None:
+        pass
+
+
+class B:
+    def go(self) -> None:
+        pass
+
+
+class Holder:
+    def __init__(self, src: list[Any]) -> None:
+        items: list[Any] = []
+        items.append(A())
+        self.before: list[Any] = items
+        later: list[Any] = []
+        self.after: list[Any] = later
+        later.append(B())
+        unknown: list[Any] = []
+        unknown.append(src[0])
+        self.unknown: list[Any] = unknown
+        self.kept: list[Any] = [A()]
+        self.mapped: list[Any] = []
+        self.copied: list[Any] = []
+
+    def keep(self) -> None:
+        self.kept = [x for x in self.kept if x]
+
+    def remap(self) -> None:
+        self.mapped = [B() for _ in self.kept]
+
+    def copy(self) -> None:
+        self.copied = [x for x in self.kept]
+
+
+def each_before(h: Holder) -> None:
+    for x in h.before:
+        x.go()
+
+
+def each_after(h: Holder) -> None:
+    for x in h.after:
+        x.go()
+
+
+def each_unknown(h: Holder) -> None:
+    for x in h.unknown:
+        x.go()
+
+
+def each_kept(h: Holder) -> None:
+    for x in h.kept:
+        x.go()
+
+
+def each_mapped(h: Holder) -> None:
+    for x in h.mapped:
+        x.go()
+
+
+def each_copied(h: Holder) -> None:
+    for x in h.copied:
+        x.go()
+"#,
+    );
+    let (_, report, err) = recommend_json(&p, &["--all"]);
+    assert_follows_the_schema(&report);
+    // Per function: the offer and the stores as `[class, line]`.
+    let found: BTreeMap<String, Value> = (slots(&report).into_iter())
+        .map(|(function, s)| {
+            let stores: Vec<Value> = (s["stores"].as_array().unwrap().iter())
+                .map(|s| json!([s["class"], s["line"]]))
+                .collect();
+            (function, json!([s["offer"], stores]))
+        })
+        .collect();
+    let expected = BTreeMap::from([
+        (
+            "app.each_after".to_owned(),
+            json!(["list[B]", [["app.B", 21]]]),
+        ),
+        (
+            "app.each_before".to_owned(),
+            json!(["list[A]", [["app.A", 17]]]),
+        ),
+        // An item of `kept` is no class heki knows outside `kept`.
+        ("app.each_copied".to_owned(), json!([null, []])),
+        (
+            "app.each_kept".to_owned(),
+            json!(["list[A]", [["app.A", 25]]]),
+        ),
+        (
+            "app.each_mapped".to_owned(),
+            json!(["list[B]", [["app.B", 33]]]),
+        ),
+        // An item of no class heki knows leaves the list open.
+        ("app.each_unknown".to_owned(), json!([null, []])),
+    ]);
+    assert_eq!(found, expected, "{err}");
+}

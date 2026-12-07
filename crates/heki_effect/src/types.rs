@@ -1134,23 +1134,33 @@ pub(crate) trait Operands {
 
     /// The items iterating the value `v` holds yields.
     fn operand_items(&self, v: VarId) -> Elem {
-        match self.operand_item(v) {
-            Elem::Of(Ty::Inst(o)) if o.args != Args::None => o.args.item(),
-            Elem::Empty => Elem::Empty,
-            _ => Elem::Unknown,
-        }
+        items_of(self.operand_item(v))
     }
 
     /// The keys and values of the mapping `v` holds.
     fn operand_entries(&self, v: VarId) -> (Elem, Elem) {
-        match self.operand_item(v) {
-            Elem::Of(Ty::Inst(Obj {
-                args: Args::Map(k, v),
-                ..
-            })) => (*k, *v),
-            Elem::Empty => (Elem::Empty, Elem::Empty),
-            _ => (Elem::Unknown, Elem::Unknown),
-        }
+        entries_of(self.operand_item(v))
+    }
+}
+
+/// The items iterating a value of type `value` yields.
+pub(crate) fn items_of(value: Elem) -> Elem {
+    match value {
+        Elem::Of(Ty::Inst(o)) if o.args != Args::None => o.args.item(),
+        Elem::Empty => Elem::Empty,
+        _ => Elem::Unknown,
+    }
+}
+
+/// The keys and values of a mapping of type `value`.
+pub(crate) fn entries_of(value: Elem) -> (Elem, Elem) {
+    match value {
+        Elem::Of(Ty::Inst(Obj {
+            args: Args::Map(k, v),
+            ..
+        })) => (*k, *v),
+        Elem::Empty => (Elem::Empty, Elem::Empty),
+        _ => (Elem::Unknown, Elem::Unknown),
     }
 }
 
