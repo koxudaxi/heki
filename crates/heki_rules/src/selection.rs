@@ -795,6 +795,7 @@ mod tests {
             target: String::new(),
             severity: heki_env::Severity::Warning,
             certainty,
+            consequence: None,
             message: String::new(),
             help: None,
             evidence: None,

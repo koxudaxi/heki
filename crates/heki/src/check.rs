@@ -12,7 +12,7 @@ use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, CountUnit, Diagnostic, Groups, KeyCounts,
+    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, CountUnit, Consequence, Diagnostic, Groups, KeyCounts,
     NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release, RunNotice, StaleEntry,
     Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts,
     fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
@@ -1905,20 +1905,25 @@ fn report(
     let failed = notices.fail();
     let mut notices = notices.found;
     notices.extend(shown_failures(errors.iter().copied(), &base));
-    print!(
-        "{}",
-        render(
-            &diags,
-            &notices,
-            format_of(args.output_format, fail_on),
-            styles,
-            &source_line
-        )
-    );
     let text = matches!(
         args.output_format,
         OutputFormat::Full | OutputFormat::Concise
     );
+    // The text formats list the bugs first, then the improvements under their own heading; the
+    // formats programs read keep the report order.
+    let improvements = if text {
+        diags.sort_by_key(Diagnostic::is_improvement);
+        diags.partition_point(|d| !d.is_improvement())
+    } else {
+        diags.len()
+    };
+    let format = format_of(args.output_format, fail_on);
+    let (bugs, improved) = diags.split_at(improvements);
+    print!("{}", render(bugs, &notices, format, styles, &source_line));
+    if !improved.is_empty() {
+        print!("{}", improvements_heading(!bugs.is_empty(), args.output_format, styles));
+        print!("{}", render(improved, &notices, format, styles, &source_line));
+    }
     let passed = diags.is_empty() && errors.is_empty() && !failed && touched.is_none();
     let notes = stderr_styles(args.color);
     if text {
@@ -2332,6 +2337,11 @@ fn summary(
         "diagnostic(s)"
     };
     let found = diags.len();
+    let improvements = diags.iter().filter(|d| d.is_improvement()).count();
+    let bugs = (diags.iter())
+        .filter(|d| d.consequence.is_some_and(Consequence::is_bug))
+        .count();
+    let counts = found_counts(bugs, improvements, found - bugs - improvements);
     let checked = files + unparsed;
     let scope = match touched.filter(|_| baseline.is_none()) {
         None => format!("in {checked} file(s)"),
@@ -2345,6 +2355,10 @@ fn summary(
             ),
             _ => format!("{checked_rules}: no reports."),
         },
+        // Only improvements: the line says what was checked, as a run with no report does.
+        (found, 0, false, None) if baseline.is_none() && improvements == found => {
+            format!("{checked_rules}: no bugs, {improvements} improvement(s).")
+        }
         (0, 0, false, Some(_)) if baseline.is_some() => format!("No Ratchet regressions {scope}."),
         (0, 0, false, Some(touched)) => format!(
             "No reports in or through {touched} touched file(s) ({files} file(s) analyzed)."
@@ -2355,9 +2369,13 @@ fn summary(
                 0 => String::new(),
                 n => format!("; {n} file(s) could not be analyzed"),
             };
+            let found = match baseline {
+                Some(_) => format!("Found {found} {what} {scope} ({counts}):"),
+                None => format!("Found {counts} {scope}:"),
+            };
             let line = format!(
                 "{} {}{unanalyzed}.",
-                styles.heading(format!("Found {found} {what} {scope}:")),
+                styles.heading(found),
                 styles.severity_counts(
                     diags
                         .iter()
@@ -2374,6 +2392,40 @@ fn summary(
         }
     };
     eprintln!("{}", styles.heading(line));
+}
+
+/// The reports of the summary's first line, by class: `bugs` and `improvements`
+/// ([`Diagnostic::is_improvement`]), and `others`, the reports of no rule. With no bug, it says
+/// so before the improvements.
+fn found_counts(bugs: usize, improvements: usize, others: usize) -> String {
+    let mut parts = Vec::new();
+    match (bugs, improvements) {
+        (0, 0) => {}
+        (0, _) => parts.push("no bugs".to_owned()),
+        (n, _) => parts.push(format!("{n} bug(s)")),
+    }
+    if improvements > 0 {
+        parts.push(format!("{improvements} improvement(s)"));
+    }
+    if others > 0 || parts.is_empty() {
+        let other = if parts.is_empty() { "" } else { "other " };
+        parts.push(format!("{others} {other}report(s)"));
+    }
+    match parts.split_last() {
+        Some((last, init)) if !init.is_empty() => format!("{} and {last}", init.join(", ")),
+        _ => parts.concat(),
+    }
+}
+
+/// The heading the text formats print above the improvements, after the bugs (`after_bugs`):
+/// a blank line sets it apart from the one-line reports of the concise format.
+fn improvements_heading(after_bugs: bool, format: OutputFormat, styles: &Stylesheet) -> String {
+    let heading = styles.heading("Improvements: slower code that computes the right result");
+    match format {
+        OutputFormat::Concise if after_bugs => format!("\n{heading}\n"),
+        OutputFormat::Concise => format!("{heading}\n"),
+        _ => format!("{heading}\n\n"),
+    }
 }
 
 /// The note of a run over touched files without a baseline that leaves out `not_shown` reports
@@ -2590,6 +2642,7 @@ mod tests {
             target: "x".to_owned(),
             severity: Severity::Warning,
             certainty: heki_diagnostics::Certainty::Exact,
+            consequence: None,
             message: String::new(),
             help: None,
             evidence: None,

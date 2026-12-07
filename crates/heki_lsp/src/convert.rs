@@ -372,6 +372,7 @@ mod tests {
             target: "x".into(),
             severity: Severity::Error,
             certainty: heki_diagnostics::Certainty::Exact,
+            consequence: None,
             message: "m".into(),
             help: None,
             evidence: None,

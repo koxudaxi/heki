@@ -44,7 +44,7 @@ pub use contracts::{
 };
 pub use eff_rules::{FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
 pub use gates::entry_contracts;
-pub use heki_diagnostics::Certainty;
+pub use heki_diagnostics::{Certainty, Consequence};
 pub use imp_rules::{
     circular_failure_files, dependency_report_files, import_cycle_files, judges_imports,
     walking_importers, walks_imports,
@@ -98,21 +98,6 @@ pub enum RuleFamily {
     Opt,
     /// Imports.
     Imp,
-}
-
-/// What happens in the code a rule reports, which sets its default severity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum Consequence {
-    /// A bug that can be critical: a wrong result, an exception, a lost update, a deadlock, an
-    /// event loop held up for every other task, or a broken contract.
-    Bug,
-    /// A bug that is rarely harmful: a promise the code makes is broken, such as a read-only
-    /// annotation, where the callers seldom notice; or a bug the first test that runs the code
-    /// shows, such as a generator whose body never runs.
-    MinorBug,
-    /// Slower code that computes the right result.
-    Slowdown,
 }
 
 /// When a rule runs without being named by its code or name.
@@ -2647,6 +2632,7 @@ impl<'a> CheckContext<'a> {
             target,
             severity,
             certainty: meta.certainty,
+            consequence: Some(meta.consequence),
             message,
             help,
             evidence: None,
