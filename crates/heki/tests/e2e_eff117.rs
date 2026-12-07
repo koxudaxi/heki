@@ -2881,3 +2881,16 @@ fn a_contract_guarding_a_stream_leaves_its_writes_to_the_contract() {
     };
     assert_eq!(diags.iter().filter(stdout).count(), 0, "{diags:#?}");
 }
+
+/// A global the module body assigns holding the lock, at import, before any thread starts: that
+/// write is no guard of the global, so the writes without the lock in functions a thread runs
+/// are not reported.
+#[test]
+fn a_write_the_module_body_makes_holding_the_lock_guards_nothing() {
+    let p = Project::new("eff117_module_body_lock");
+    p.write("pkg/__init__.py", "").write(
+        "pkg/state.py",
+        "import threading\n\n_lock = threading.Lock()\n_count = 0\n\nwith _lock:\n    _count = 1\n\n\ndef bump() -> None:\n    global _count\n    _count += 1\n\n\ndef reset() -> None:\n    global _count\n    _count = 0\n\n\ndef start() -> None:\n    threading.Thread(target=bump, daemon=True).start()\n",
+    );
+    assert_eq!(found(&diagnostics(&p, SELECT)), vec![]);
+}
