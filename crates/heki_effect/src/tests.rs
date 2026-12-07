@@ -2109,6 +2109,29 @@ fn every_root_of_a_merged_value_and_deleted_cells_count() {
     let choose = summary(&handed, "handed", "choose");
     assert!(choose.changes_globals());
     assert_eq!(changed_globals(choose), [""]);
+    // A change recorded before the budget is spent keeps the state it was found to reach: a
+    // named global keeps its name, and a fresh list reaches no global.
+    let earlier = |first: &str| {
+        (0..2_000)
+            .map(|i| format!("G{i} = []\n"))
+            .collect::<String>()
+            + "AUDIT = []\n\n\ndef keep(xs):\n    return xs\n\n\ndef choose(k):\n"
+            + first
+            + "    x = G0\n"
+            + &(1..2_000)
+                .map(|i| format!("    if k == {i}:\n        x = G{i}\n"))
+                .collect::<String>()
+            + "    keep(x)\n"
+    };
+    let audited = project(&[("audited.py", &earlier("    AUDIT.append(k)\n"))]);
+    let choose = summary(&audited, "audited", "choose");
+    assert!(choose.changes_globals());
+    assert_eq!(changed_globals(choose), ["AUDIT"]);
+    let fresh = "    fresh = []\n    fresh.append(k)\n";
+    let fresh = project(&[("fresh.py", &earlier(fresh))]);
+    let choose = summary(&fresh, "fresh", "choose");
+    assert!(!choose.changes_globals());
+    assert!(changed_globals(choose).is_empty());
     // The owner keeps its new list inside its call, but the global still changes.
     let outer = summary(&index, "m", "outer");
     assert!(outer.changes_cells().is_empty());

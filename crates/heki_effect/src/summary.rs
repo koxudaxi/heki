@@ -1483,11 +1483,14 @@ struct Extractor<'a> {
     /// The module globals and closure cells each value may be reached from
     /// ([`Self::global_roots`]), on the function's tables and budget.
     roots: Closure<VarId, KeySet<Root<'a>>>,
-    /// Whether each value may be reached from a module global ([`Self::reaches_global`]).
-    global_reach: Closure<VarId, bool>,
+    /// The shared state each value may be reached from, as far as one name
+    /// ([`Self::reached_state`]).
+    global_reach: Closure<VarId, Reached>,
     /// The changes of objects [`Self::change_object`] recorded: the value, the span, and how
     /// many changes of shared state were recorded before it ([`Self::add_object_changes`]).
-    object_changes: Vec<(VarId, Span, usize)>,
+    /// The last part is the shared state the object was found to be reached from when the
+    /// change was recorded, which a change the walk of the changes does not finish keeps.
+    object_changes: Vec<(VarId, Span, usize, Reached)>,
     /// The ways each mapping a call reads the entries of may be built, by its copy root
     /// ([`Self::mapping`]).
     mappings: RefCell<FxHashMap<VarId, keywords::Ways>>,
@@ -3381,19 +3384,23 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// Whether the object `var` holds may be reached from a module global, or from a closure
-    /// cell whose owner heki cannot find, which counts as one ([`Self::cell_state`]): a
-    /// yes/no question of [`Self::global_roots`], which keeps no set of names per value. Open
-    /// past the function's budget, which reads as yes.
-    fn reaches_global(&self, var: VarId) -> bool {
+    /// The shared state the object `var` holds may be reached from ([`Reached`]): the question
+    /// of [`Self::global_roots`] kept to one name, so that no value keeps a set of names. A
+    /// closure cell whose owner heki cannot find counts as a module global
+    /// ([`Self::cell_state`]). Past the function's budget, more than one state with a module
+    /// global among them.
+    fn reached_state(&self, var: VarId) -> Reached {
         let own = |v: VarId| {
-            (self.own_roots(v).iter())
-                .any(|root| matches!(self.root_state(*root), SharedState::Global(_)))
+            let mut reached = Reached::None;
+            for root in self.own_roots(v).iter() {
+                reached.join(&Reached::One(self.root_state(*root)));
+            }
+            reached
         };
         let sources = |v: VarId, out: &mut Vec<VarId>| self.root_sources(v, |s| out.push(s));
         (self.global_reach.ask(&self.walk_budget, var, own, sources))
-            .map(|reaches| *reaches)
-            .open_means(true)
+            .map(|reached| (*reached).clone())
+            .open_means(Reached::Many { global: true })
     }
 
     /// The shared state of the root `root` ([`Self::shared_states`]).
@@ -3536,13 +3543,14 @@ impl<'a> Extractor<'a> {
 
     /// A change of the object `var` holds, at `span`: a change of the global or closure cell it
     /// is reached from, if any. Whether it changes a module global is known here, where its
-    /// effect point is ([`Self::reaches_global`]). Which states it changes is found once the
+    /// effect point is ([`Self::reached_state`]). Which states it changes is found once the
     /// body is read ([`Self::add_object_changes`]).
     fn change_object(&mut self, var: VarId, span: Span) {
         if !self.opt_in.shared_state {
             return;
         }
-        if self.reaches_global(var) {
+        let reached = self.reached_state(var);
+        if reached.global() {
             self.effect_point(raises::Targets {
                 globals: true,
                 ..raises::Targets::default()
@@ -3550,7 +3558,7 @@ impl<'a> Extractor<'a> {
             self.summary.shared_state_mut().globals = true;
         }
         let before = (self.summary.shared_state.as_ref()).map_or(0, |f| f.changed.len());
-        self.object_changes.push((var, span, before));
+        self.object_changes.push((var, span, before, reached));
     }
 
     /// The changes of shared state of the objects [`Self::change_object`] recorded: each module
@@ -3560,11 +3568,11 @@ impl<'a> Extractor<'a> {
     /// spans visits each value once: a value an earlier change reached was changed there
     /// first, and so was each value it is reached from. Each change of state goes where its
     /// object change was recorded among the other changes of state, which decides the change
-    /// `normalize` keeps of two at one start. Past the budget, the changes the walk did not
-    /// finish change a module global whose name is not known, as in [`Self::shared_states`].
+    /// `normalize` keeps of two at one start. Past the budget, each change the walk did not
+    /// finish keeps the state it was found to reach when it was recorded ([`Reached::states`]).
     fn add_object_changes(&mut self) {
         let mut changes = std::mem::take(&mut self.object_changes);
-        changes.sort_by_key(|&(_, span, _)| span.start);
+        changes.sort_by_key(|&(_, span, ..)| span.start);
         let mut found: Vec<(usize, SharedState, Span)> = Vec::new();
         let mut current = 0;
         let next = |node: ChangeNode, out: &mut Vec<ChangeNode>| match node {
@@ -3575,7 +3583,7 @@ impl<'a> Extractor<'a> {
             match node {
                 ChangeNode::Change(i) => current = i,
                 ChangeNode::Value(v) => {
-                    let (_, span, before) = changes[current];
+                    let (_, span, before, _) = changes[current];
                     let roots = self.own_roots(v);
                     let states = roots.iter().map(|root| self.root_state(*root));
                     found.extend(states.map(|state| (before, state, span)));
@@ -3588,18 +3596,18 @@ impl<'a> Extractor<'a> {
             Answer::Known(_) => changes.len(),
             Answer::Open => current,
         };
-        let unknown = SharedState::Global(String::new());
         found.extend(
-            changes[done..]
-                .iter()
-                .map(|&(_, span, before)| (before, unknown.clone(), span)),
+            (changes[done..].iter()).flat_map(|(_, span, before, reached)| {
+                (reached.states()).map(move |state| (*before, state, *span))
+            }),
         );
         if found.is_empty() {
             return;
         }
         found.sort_by_key(|&(before, ..)| before);
         let f = self.summary.shared_state_mut();
-        f.globals |= done < changes.len();
+        // A change kept as more than one closure cell reads as a module global.
+        f.globals |= (found.iter()).any(|(_, state, _)| matches!(state, SharedState::Global(_)));
         f.cells
             .extend(found.iter().filter_map(|(_, state, _)| match state {
                 SharedState::Cell(cell) => Some(cell.clone()),
@@ -14025,6 +14033,58 @@ fn joined_item<'m>(inputs: impl IntoIterator<Item = Option<&'m ItemOf>>) -> Opti
         }
     }
     found
+}
+
+/// The shared state a value may be reached from ([`Extractor::reached_state`]), kept to one
+/// name so that the fact of each value is one step to join.
+#[derive(Debug, Clone, PartialEq, Default)]
+enum Reached {
+    /// No module global and no closure cell.
+    #[default]
+    None,
+    /// This one state.
+    One(SharedState),
+    /// More than one state, a module global among them or not.
+    Many { global: bool },
+}
+
+impl Reached {
+    /// Whether a module global is among the states.
+    fn global(&self) -> bool {
+        match self {
+            Reached::None => false,
+            Reached::One(state) => matches!(state, SharedState::Global(_)),
+            Reached::Many { global } => *global,
+        }
+    }
+
+    /// The states a change of an object reached this way changes: the one state, or for more
+    /// than one a module global whose name is not known (an empty name), as in
+    /// [`Extractor::shared_states`].
+    fn states(&self) -> impl Iterator<Item = SharedState> + '_ {
+        let state = match self {
+            Reached::None => None,
+            Reached::One(state) => Some(state.clone()),
+            Reached::Many { .. } => Some(SharedState::Global(String::new())),
+        };
+        state.into_iter()
+    }
+}
+
+impl Join for Reached {
+    fn join(&mut self, other: &Self) -> bool {
+        let joined = match (&*self, other) {
+            (_, Reached::None) => return false,
+            (Reached::None, _) => other.clone(),
+            (Reached::One(a), Reached::One(b)) if a == b => return false,
+            _ => Reached::Many {
+                global: self.global() || other.global(),
+            },
+        };
+        let grew = joined != *self;
+        *self = joined;
+        grew
+    }
 }
 
 /// A node of the walk of [`Extractor::add_object_changes`]: a recorded change of an object, by
