@@ -4505,11 +4505,33 @@ class Holder:
         self.data[0] = A()
 "#,
     );
+    // The parameter's items are what the callers pass, `Any` here: the slot is open, whatever
+    // `put` stores.
+    let v = report(&p, "pkg.holder.Holder.__init__");
+    let open: Vec<String> = (v["slots"].as_array().unwrap().iter())
+        .map(|s| format!("{} {} {}", s["attr"], s["part"], s["classes"]))
+        .collect();
+    assert_eq!(open, [r#""data" "items" null"#, r#""data" "values" null"#]);
+    p.write(
+        "pkg/holder.py",
+        r#"class A:
+    pass
+
+
+class Holder:
+    def __init__(self, data: dict[int, A] | list[A]) -> None:
+        self.data = data
+
+    def put(self) -> None:
+        self.data[0] = A()
+"#,
+    );
     let v = report(&p, "pkg.holder.Holder.__init__");
     let slots: Vec<String> = (v["slots"].as_array().unwrap().iter())
         .map(|s| format!("{} {} {}", s["attr"], s["part"], s["classes"]))
         .collect();
-    let a = r#"[{"class":"pkg.holder.A","sites":["pkg/holder.py:13"]}]"#;
+    // The binding counts the declared items, `put` stores another.
+    let a = r#"[{"class":"pkg.holder.A","sites":["pkg/holder.py:7","pkg/holder.py:10"]}]"#;
     assert_eq!(
         slots,
         [

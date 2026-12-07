@@ -6700,8 +6700,9 @@ pub(crate) fn slot_stores(
         // What a container bound to the attribute holds. A display: its items, and what the
         // function's changes of the same object add, before or after the binding (`items = []`,
         // `items.append(a)`, `self.items = items`); the inference gives an empty display the
-        // declared type (`list[Any]`), not its items. A parameter: what the function's changes
-        // add; its callers fill it where they build it. Another value: the items heki types.
+        // declared type (`list[Any]`), not its items. A parameter: the items its declared type
+        // gives (what the callers may pass, open for `Any` or no annotation) and what the
+        // function's changes add. Another value: the items heki types.
         let bound_adds = |value: VarId, at: u32, holders: &[String], attr: &str| -> SlotAdds {
             let root = s.shape.copy_root(value);
             let display = s.shape.inst(root).and_then(|i| match &i.kind {
@@ -6714,8 +6715,8 @@ pub(crate) fn slot_stores(
                 return typed_items(value, at);
             }
             let mut adds = match display {
-                Some(false) => typed_items(value, at),
-                Some(true) | None => SlotAdds::default(),
+                Some(true) => SlotAdds::default(),
+                Some(false) | None => typed_items(value, at),
             };
             adds.join(&changes_add(root, &kinds_of(root), holders, attr));
             adds

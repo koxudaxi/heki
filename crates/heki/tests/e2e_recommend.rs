@@ -3937,12 +3937,14 @@ class B:
 
 
 class Holder:
-    def __init__(self, src: list[Any]) -> None:
+    def __init__(self, src: list[Any], given: list[Any], typed: list[B]) -> None:
         self.items: list[Any] = [B()]
         self.empty: list[Any] = []
         self.copied: list[Any] = list(src)
         self.table: dict[str, Any] = {"x": B()}
         self.mixed: dict[str, Any] = {"x": A(), **{}}
+        self.given = given
+        self.typed: list[Any] = typed
 
 
 def fill(h: Holder) -> None:
@@ -3951,6 +3953,8 @@ def fill(h: Holder) -> None:
     h.copied.append(A())
     h.table["y"] = A()
     h.mixed["x"] = A()
+    h.given.append(A())
+    h.typed.append(A())
 
 
 def each(h: Holder) -> None:
@@ -3974,6 +3978,16 @@ def key(h: Holder) -> None:
 
 def key_mixed(h: Holder) -> None:
     h.mixed["x"].go()
+
+
+def each_given(h: Holder) -> None:
+    for x in h.given:
+        x.go()
+
+
+def each_typed(h: Holder) -> None:
+    for x in h.typed:
+        x.go()
 "#,
     );
     let (_, report, err) = recommend_json(&p, &["--all"]);
@@ -3993,17 +4007,24 @@ def key_mixed(h: Holder) -> None:
         // The `B` of the display is in the list as well as the `A` appended.
         (
             "app.each",
-            json!(["list[A | B]", null, [["app.A", 24], ["app.B", 16]]]),
+            json!(["list[A | B]", null, [["app.A", 26], ["app.B", 16]]]),
         ),
         // A copy of a list heki cannot type: what it holds is unknown, so no offer.
         ("app.each_copied", json!([null, null, []])),
-        ("app.each_empty", json!(["list[A]", null, [["app.A", 25]]])),
+        ("app.each_empty", json!(["list[A]", null, [["app.A", 27]]])),
+        // A parameter of no item class: the callers may pass anything, so no offer.
+        ("app.each_given", json!([null, null, []])),
+        // A parameter's declared items count, with what `fill` appends.
+        (
+            "app.each_typed",
+            json!(["list[A | B]", null, [["app.A", 32], ["app.B", 22]]]),
+        ),
         // The display's literal key is a key of the candidate.
         (
             "app.key",
             json!([null,
                    [{"key": "x", "classes": ["app.B"]}, {"key": "y", "classes": ["app.A"]}],
-                   [["app.B", 19], ["app.A", 27]]]),
+                   [["app.B", 19], ["app.A", 29]]]),
         ),
         // A display unpacking another dict adds keys heki does not list: no candidate.
         ("app.key_mixed", json!([null, null, []])),
