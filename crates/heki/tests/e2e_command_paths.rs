@@ -211,8 +211,9 @@ fn an_exact_report_of_a_file_holds_for_its_project() {
             .concat(),
         );
         assert!(
-            stdout.starts_with("app/api.py:9:5: EFF101 [heuristic] ")
-                && stdout.lines().count() == 1,
+            stdout.starts_with(
+                "Possible bugs: heki has not shown that they hold\napp/api.py:9:5: EFF101 [heuristic] "
+            ) && stdout.lines().count() == 2,
             "{args:?}: {stdout}"
         );
     }

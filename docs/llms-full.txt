@@ -2524,6 +2524,8 @@ def add_gift_wrap(order: Order) -> None:
 
 ```console
 $ heki check
+Possible bugs: heki has not shown that they hold
+
 app/checkout.py:7:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift_wrap` writes `app.models.Order.items` (through a helper) via `app.util.append_to` outside the write owners of `order-store`
   |
 7 |     append_to(order.items, "gift-wrap")
@@ -2531,7 +2533,7 @@ app/checkout.py:7:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift
   = related: app/checkout.py:7:5: `add_gift_wrap` calls `app.util.append_to`
   = help: change Order.items through app.store; allowed writers of `app.models.Order.items`: `app.store.add_item`
 
-Found 1 bug(s) in 4 file(s): 1 error(s).
+Found 1 possible bug(s) in 4 file(s): 1 error(s).
 ```
 
 The files pass Ruff, and mypy, Pyright, Pyrefly, and ty in strict mode. The run exits with code 1. `read-owners` and `call-owners` take the same shape with `allowed-readers` and `allowed-callers`. A target covers the subclasses of its class too, and a read or call through a value typed with a project `Protocol` that only the class and its subclasses implement: with `Order` the one class implementing `HasItems`, `cart.items` with `cart: HasItems` reads `Order.items` ([`read-owners`](https://heki.koxudaxi.dev/contracts/ownership/#read-owners)). A class target of `call-owners` also covers the copies `dataclasses.replace(order, ...)` and `copy.replace(order, ...)` make of an instance of a stdlib dataclass (or a `NamedTuple`, for `copy.replace`), which call the class with the changed fields. Where a class along the MRO defines its own `__replace__`, that method decides what the copy is, and the call is not reported (`MUT204`, heuristic, contract).
@@ -9561,7 +9563,7 @@ Not shown: 1 heuristic report(s), which may be wrong about the code. Add `--heur
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [error, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
 ...
-Found 1 bug(s) in 1 file(s): 1 error(s).
+Found 1 possible bug(s) in 1 file(s): 1 error(s).
 
 heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. `fail-on = "warning"` in the lint settings makes them fail it.
 ...
@@ -10200,9 +10202,11 @@ heki follows the call into `load_user` and the alias into `add_default`:
 ```console
 $ heki check --output-format concise
 app/api.py:6:12: EFF101 `app.users.load_user` always runs the waiting call `requests.get` on the event loop (3 calls down, on every path)
+
+Possible bugs: heki has not shown that they hold
 app/models.py:18:5: MUT201 [heuristic] `parse` writes `Model.fields` (through a helper) via `app.models.add_default` outside the write owners of `model-store`
 
-Found 2 bug(s) in 4 file(s): 2 error(s).
+Found 1 bug(s) and 1 possible bug(s) in 4 file(s): 2 error(s).
 
 heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. `fail-on = "warning"` in the lint settings makes them fail it.
 ```

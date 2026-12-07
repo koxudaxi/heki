@@ -78,6 +78,7 @@ const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n
 /// event loop, an `error` whose claim that the call always runs is open.
 const MAYBE_BLOCKING: &str = "import time\n\n\ndef pause(seconds: float) -> None:\n    if seconds > 0:\n        time.sleep(seconds)\n\n\nasync def handler(seconds: float) -> None:\n    pause(seconds)\n";
 /// A quadratic concatenation in a loop: an exact `OPT101` report, a `warning` (slower code).
+const IMPROVEMENTS: &str = "Improvements: slower code that computes the right result";
 const SLOW: &str = "def concat(items):\n    out = []\n    for x in items:\n        out = out + [x]\n    return out\n";
 
 #[test]
@@ -131,7 +132,9 @@ fn exit_codes_and_clean_runs() {
     let (code, stdout, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stdout.starts_with("pkg/slow.py:4:9: OPT101 (list-quadratic-concat) [warning] "),
+        stdout.starts_with(&format!(
+            "{IMPROVEMENTS}\n\npkg/slow.py:4:9: OPT101 (list-quadratic-concat) [warning] "
+        )),
         "{stdout}"
     );
     std::fs::remove_file(p.dir.join("pkg/slow.py")).unwrap();
@@ -484,7 +487,9 @@ fn slower_code_defaults_to_warning_and_a_blocked_event_loop_to_error() {
     let (code, stdout, _) = p.heki(&["--select", "OPT"]);
     assert_eq!(code, 0, "{stdout}");
     assert!(
-        stdout.starts_with("app.py:7:9: OPT101 (list-quadratic-concat) [warning] "),
+        stdout.starts_with(&format!(
+            "{IMPROVEMENTS}\n\napp.py:7:9: OPT101 (list-quadratic-concat) [warning] "
+        )),
         "{stdout}"
     );
     let (_, stdout, _) = p.heki(&["--output-format", "sarif", "--select", "OPT113"]);
@@ -522,10 +527,12 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
     let (code, stdout, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stdout.starts_with("app.py:4:9: OPT101 (list-quadratic-concat) [warning] "),
+        stdout.starts_with(&format!(
+            "{IMPROVEMENTS}\n\napp.py:4:9: OPT101 (list-quadratic-concat) [warning] "
+        )),
         "{stdout}"
     );
-    assert!(stderr.contains("Found 1 bug(s)"), "{stderr}");
+    assert!(stderr.contains(": no bugs, 1 improvement(s)."), "{stderr}");
     // `--fail-on warning` or `lint.fail-on = "warning"` makes them fail it.
     assert_eq!(p.heki(&["--fail-on", "warning"]).0, 1);
     p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
@@ -633,11 +640,15 @@ fn ratchet_regressions_fail_at_the_fail_on_severity() {
     // A new warning, and a new heuristic report of an error rule, are regressions reported
     // without failing the run, unless `fail-on` says so.
     for (file, text, report) in [
-        ("slow.py", SLOW, "slow.py:4:9: OPT101 "),
+        (
+            "slow.py",
+            SLOW,
+            "Improvements: slower code that computes the right result\nslow.py:4:9: OPT101 ",
+        ),
         (
             "more.py",
             "from models import Model\n\n\ndef add_more(m: Model):\n    m.fields.append(2)\n",
-            "more.py:5:5: MUT201 ",
+            "Possible bugs: heki has not shown that they hold\nmore.py:5:5: MUT201 ",
         ),
     ] {
         p.write(file, text);
@@ -696,7 +707,7 @@ fn file_names_with_backslashes_and_uri_delimiters_are_reported_as_they_are() {
     // On POSIX `\` is part of the name, not a separator.
     assert_eq!(
         paths,
-        ["a\\b.py", "a\\b.py", "c#d.py", "c#d.py"],
+        ["a\\b.py", "c#d.py", "", "Improvements", "a\\b.py", "c#d.py"],
         "{concise}"
     );
     let (_, sarif, _) = p.heki(&["--output-format", "sarif"]);
@@ -1367,7 +1378,7 @@ fn the_summary_is_laid_out_in_parts_and_colored_like_the_reports() {
     assert_eq!(
         plain,
         format!(
-            "Found 2 bug(s) in 2 file(s): 1 error(s), 1 warning(s).\n\
+            "Found 1 bug(s) and 1 improvement(s) in 2 file(s): 1 error(s), 1 warning(s).\n\
              \n\
              {note}\n\
              \n\
@@ -1380,7 +1391,7 @@ fn the_summary_is_laid_out_in_parts_and_colored_like_the_reports() {
     assert_eq!(
         colored,
         format!(
-            "{PATH}Found 2 bug(s) in 2 file(s):{RESET} {ERROR}1 error(s){RESET}, \
+            "{PATH}Found 1 bug(s) and 1 improvement(s) in 2 file(s):{RESET} {ERROR}1 error(s){RESET}, \
              {WARNING}1 warning(s){RESET}.\n\
              \n\
              {DIM}{note}{RESET}\n\
@@ -1394,7 +1405,10 @@ fn the_summary_is_laid_out_in_parts_and_colored_like_the_reports() {
     // The concise format ends its last report without a blank line: the summary adds one.
     let (_, out, err) = outcome(p.command(&["--output-format", "concise"]));
     assert!(!out.ends_with("\n\n"), "{out}");
-    assert!(err.starts_with("\nFound 2 bug(s)"), "{err}");
+    assert!(
+        err.starts_with("\nFound 1 bug(s) and 1 improvement(s)"),
+        "{err}"
+    );
     let (_, _, err) = outcome(p.command(&["--color", "never"]));
     assert_eq!(err, plain);
 }
@@ -1652,7 +1666,8 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
     let (code, shown, stderr) = concise(&["app/broken.py"]);
     assert_eq!((code, shown.as_str()), (1, "app/broken.py:1:7"), "{stderr}");
     assert!(
-        stderr.contains("Found 1 bug(s) for 1 touched file(s) (4 file(s) analyzed): 1 error(s)."),
+        stderr
+            .contains("Found 1 report(s) for 1 touched file(s) (4 file(s) analyzed): 1 error(s)."),
         "{stderr}"
     );
     assert!(!stderr.contains("warning:"), "{stderr}");
@@ -1886,7 +1901,8 @@ fn unmatched_paths_error_stops_a_run_given_a_path_it_does_not_analyze() {
     );
     assert!(!stderr.contains("names"), "{stderr}");
     let (code, stdout, _) = concise(&["--touched", "heki.toml", "--unmatched-paths", "error"]);
-    assert_eq!((code, sites(&stdout).len()), (1, 3), "{stdout}");
+    // Two reports, a blank line, the heading of the improvements and the third report.
+    assert_eq!((code, sites(&stdout).len()), (1, 5), "{stdout}");
 
     // The configuration says it too, and points at the key; the command line overrides it both
     // ways.
@@ -2124,7 +2140,7 @@ fn a_touched_run_does_not_pass_a_report_the_change_added_elsewhere() {
     assert!(
         stderr.contains(
             "note: baseline entry app/api.py::handler EFF101 `time.sleep` allows 0 site(s), found 1"
-        ) && stderr.contains("Found 1 Ratchet regression(s) in 5 file(s): 1 error(s).")
+        ) && stderr.contains("Found 1 Ratchet regression(s) in 5 file(s) (1 bug(s)): 1 error(s).")
             && !stderr.contains("are not shown"),
         "{stderr}"
     );
@@ -2153,7 +2169,15 @@ fn naming_a_configuration_file_shows_every_report() {
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"quick\"\nscopes = [\"app.api.handler\"]\nforbid = [\"sleep\"]\n",
     );
-    let every = ["app/api.py:5:5", "app/api.py:5:5", "app/concat.py:4:9"];
+    let every = [
+        "app/api.py:5:5",
+        "",
+        "Possible bugs",
+        "app/api.py:5:5",
+        "",
+        "Improvements",
+        "app/concat.py:4:9",
+    ];
     for named in [
         &["--touched", "pyproject.toml"][..],
         &["--touched", "./pyproject.toml", "app/backend.py"],
@@ -2167,7 +2191,7 @@ fn naming_a_configuration_file_shows_every_report() {
         );
         assert!(stdout.contains("EFF201"), "{named:?}: {stdout}");
         assert!(
-            stderr.contains("Found 3 bug(s) in 6 file(s): 2 error(s), 1 warning(s)."),
+            stderr.contains("Found 1 bug(s), 1 possible bug(s) and 1 improvement(s) in 6 file(s): 2 error(s), 1 warning(s)."),
             "{named:?}: {stderr}"
         );
         assert!(!stderr.contains("warning:"), "{named:?}: {stderr}");
@@ -2187,7 +2211,10 @@ fn naming_a_configuration_file_shows_every_report() {
         let (code, stdout, stderr) = p.heki(&["--output-format", "concise", "--touched", named]);
         assert_eq!(
             (code, sites(&stdout)),
-            (1, vec!["app/api.py:5:5", "app/concat.py:4:9"]),
+            (
+                1,
+                vec!["app/api.py:5:5", "", "Improvements", "app/concat.py:4:9"]
+            ),
             "{named}: {stderr}"
         );
     }
@@ -2237,7 +2264,8 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("Found 1 bug(s) for 2 touched file(s) (2 file(s) analyzed): 1 error(s)."),
+        stderr
+            .contains("Found 1 report(s) for 2 touched file(s) (2 file(s) analyzed): 1 error(s)."),
         "{stderr}"
     );
     // Directories: every file below them is asked for.
@@ -2247,7 +2275,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         assert!(!stderr.contains(": no reports"), "{dirs:?}: {stderr}");
         assert!(!stderr.contains("note: 2 file(s)"), "{dirs:?}: {stderr}");
         assert!(
-            stderr.contains("Found 2 bug(s) in 4 file(s): 2 error(s)."),
+            stderr.contains("Found 2 report(s) in 4 file(s): 2 error(s)."),
             "{dirs:?}: {stderr}"
         );
         assert_eq!(
@@ -2299,7 +2327,7 @@ fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
     }
     let (_, _, stderr) = p.heki(&[]);
     assert!(
-        stderr.contains("Found 2 bug(s) in 4 file(s): 2 error(s)."),
+        stderr.contains("Found 2 report(s) in 4 file(s): 2 error(s)."),
         "{stderr}"
     );
     // No rule makes it: its page is the one on the files heki checks.
@@ -2418,7 +2446,7 @@ fn touched_runs_show_every_regression_and_judge_the_stale_entries_they_show() {
         );
         assert!(stderr.contains(grew), "{touched}: {stderr}");
         assert!(
-            stderr.contains("Found 3 Ratchet regression(s) in 5 file(s): 3 error(s)."),
+            stderr.contains("Found 3 Ratchet regression(s) in 5 file(s) (3 bug(s)): 3 error(s)."),
             "{touched}: {stderr}"
         );
     }
@@ -2482,7 +2510,7 @@ fn the_withheld_count_is_what_the_heuristic_run_prints() {
     );
     let (_, stdout, stderr) = p.heki(&[]);
     assert!(
-        stderr.contains("Found 1 bug(s) in 3 file(s): 1 error(s)."),
+        stderr.contains("Found 1 possible bug(s) in 3 file(s): 1 error(s)."),
         "{stderr}"
     );
     assert!(stdout.contains("(+11 more async call sites"), "{stdout}");

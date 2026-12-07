@@ -1909,26 +1909,39 @@ fn report(
         args.output_format,
         OutputFormat::Full | OutputFormat::Concise
     );
-    // The text formats list the bugs first, then the improvements under their own heading; the
-    // formats programs read keep the report order.
-    let improvements = if text {
-        diags.sort_by_key(Diagnostic::is_improvement);
-        diags.partition_point(|d| !d.is_improvement())
+    // The text formats list the bugs first, then the possible bugs and the improvements under
+    // their own headings; the formats programs read keep the report order.
+    let list_rank = |d: &Diagnostic| match (d.is_improvement(), d.is_possible_bug()) {
+        (true, _) => 2,
+        (_, true) => 1,
+        _ => 0,
+    };
+    let (possible_from, improved_from) = if text {
+        diags.sort_by_key(list_rank);
+        (
+            diags.partition_point(|d| list_rank(d) < 1),
+            diags.partition_point(|d| list_rank(d) < 2),
+        )
     } else {
-        diags.len()
+        (diags.len(), diags.len())
     };
     let format = format_of(args.output_format, fail_on);
-    let (bugs, improved) = diags.split_at(improvements);
+    let (bugs, rest) = diags.split_at(possible_from);
+    let (possible, improved) = rest.split_at(improved_from - possible_from);
     print!("{}", render(bugs, &notices, format, styles, &source_line));
-    if !improved.is_empty() {
-        print!(
-            "{}",
-            improvements_heading(!bugs.is_empty(), args.output_format, styles)
-        );
-        print!(
-            "{}",
-            render(improved, &notices, format, styles, &source_line)
-        );
+    let mut listed = !bugs.is_empty();
+    for (part, heading) in [
+        (possible, POSSIBLE_BUGS_HEADING),
+        (improved, IMPROVEMENTS_HEADING),
+    ] {
+        if !part.is_empty() {
+            print!(
+                "{}",
+                list_heading(heading, listed, args.output_format, styles)
+            );
+            print!("{}", render(part, &notices, format, styles, &source_line));
+            listed = true;
+        }
     }
     let passed = diags.is_empty() && errors.is_empty() && !failed && touched.is_none();
     let notes = stderr_styles(args.color);
@@ -2344,10 +2357,16 @@ fn summary(
     };
     let found = diags.len();
     let improvements = diags.iter().filter(|d| d.is_improvement()).count();
+    let possible = diags.iter().filter(|d| d.is_possible_bug()).count();
     let bugs = (diags.iter())
-        .filter(|d| d.consequence.is_some_and(Consequence::is_bug))
+        .filter(|d| d.consequence.is_some_and(Consequence::is_bug) && !d.is_possible_bug())
         .count();
-    let counts = found_counts(bugs, improvements, found - bugs - improvements);
+    let counts = found_counts(
+        bugs,
+        possible,
+        improvements,
+        found - bugs - possible - improvements,
+    );
     let checked = files + unparsed;
     let scope = match touched.filter(|_| baseline.is_none()) {
         None => format!("in {checked} file(s)"),
@@ -2400,15 +2419,19 @@ fn summary(
     eprintln!("{}", styles.heading(line));
 }
 
-/// The reports of the summary's first line, by class: `bugs` and `improvements`
-/// ([`Diagnostic::is_improvement`]), and `others`, the reports of no rule. With no bug, it says
-/// so before the improvements.
-fn found_counts(bugs: usize, improvements: usize, others: usize) -> String {
+/// The reports of the summary's first line, by class: `bugs`, `possible` bugs (heuristic
+/// reports of a bug rule, [`Diagnostic::is_possible_bug`]), `improvements`
+/// ([`Diagnostic::is_improvement`]), and `others`, the reports of no rule. With only
+/// improvements, it says there is no bug.
+fn found_counts(bugs: usize, possible: usize, improvements: usize, others: usize) -> String {
     let mut parts = Vec::new();
-    match (bugs, improvements) {
-        (0, 0) => {}
-        (0, _) => parts.push("no bugs".to_owned()),
-        (n, _) => parts.push(format!("{n} bug(s)")),
+    if bugs > 0 {
+        parts.push(format!("{bugs} bug(s)"));
+    } else if possible == 0 && improvements > 0 {
+        parts.push("no bugs".to_owned());
+    }
+    if possible > 0 {
+        parts.push(format!("{possible} possible bug(s)"));
     }
     if improvements > 0 {
         parts.push(format!("{improvements} improvement(s)"));
@@ -2423,12 +2446,20 @@ fn found_counts(bugs: usize, improvements: usize, others: usize) -> String {
     }
 }
 
-/// The heading the text formats print above the improvements, after the bugs (`after_bugs`):
-/// a blank line sets it apart from the one-line reports of the concise format.
-fn improvements_heading(after_bugs: bool, format: OutputFormat, styles: &Stylesheet) -> String {
-    let heading = styles.heading("Improvements: slower code that computes the right result");
+const POSSIBLE_BUGS_HEADING: &str = "Possible bugs: heki has not shown that they hold";
+const IMPROVEMENTS_HEADING: &str = "Improvements: slower code that computes the right result";
+
+/// The heading the text formats print above a later class of reports, after the earlier ones
+/// (`after_listed`): a blank line sets it apart from the one-line reports of the concise format.
+fn list_heading(
+    heading: &str,
+    after_listed: bool,
+    format: OutputFormat,
+    styles: &Stylesheet,
+) -> String {
+    let heading = styles.heading(heading);
     match format {
-        OutputFormat::Concise if after_bugs => format!("\n{heading}\n"),
+        OutputFormat::Concise if after_listed => format!("\n{heading}\n"),
         OutputFormat::Concise => format!("{heading}\n"),
         _ => format!("{heading}\n\n"),
     }

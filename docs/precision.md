@@ -51,7 +51,7 @@ Not shown: 1 heuristic report(s), which may be wrong about the code. Add `--heur
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [error, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
 ...
-Found 1 bug(s) in 1 file(s): 1 error(s).
+Found 1 possible bug(s) in 1 file(s): 1 error(s).
 
 heki check does not fail on 1 report(s) shown now: warnings and heuristic reports. `fail-on = "warning"` in the lint settings makes them fail it.
 ...

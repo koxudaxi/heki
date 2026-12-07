@@ -292,7 +292,9 @@ fn every_output_labels_a_heuristic_report_and_only_that() {
     );
     let (_, concise, _) = p.heki(&["check", "--output-format", "concise"]);
     assert!(
-        concise.starts_with("app.py:5:5: EFF101 [heuristic] `handler`"),
+        concise.starts_with(
+            "Possible bugs: heki has not shown that they hold\napp.py:5:5: EFF101 [heuristic] `handler`"
+        ),
         "{concise}"
     );
     let (_, github, _) = p.heki(&["check", "--output-format", "github"]);

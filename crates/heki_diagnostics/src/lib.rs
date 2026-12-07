@@ -493,6 +493,13 @@ impl Diagnostic {
         self.consequence.is_some_and(|c| !c.is_bug())
     }
 
+    /// Whether the report is a possible bug: its rule's consequence is a bug, but heki has not
+    /// shown that it holds (a heuristic report). Text output counts and lists these apart from
+    /// the bugs, before the improvements.
+    pub fn is_possible_bug(&self) -> bool {
+        self.certainty == Certainty::Heuristic && self.consequence.is_some_and(Consequence::is_bug)
+    }
+
     /// Deterministic report order: path, position, rule, target.
     pub fn sort_key(&self) -> (&Path, u32, u32, &str, &str) {
         (

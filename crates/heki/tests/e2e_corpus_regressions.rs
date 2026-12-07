@@ -1409,7 +1409,12 @@ fn diff_headers_and_every_output_format_print_paths_from_the_working_directory()
     let json: Value = serde_json::from_str(&run(&["--output-format", "json", "."])).unwrap();
     assert_eq!(json[0]["path"], "pkg/a.py", "{json:#}");
     let concise = run(&["--output-format", "concise", "."]);
-    assert!(concise.starts_with("pkg/a.py:8:16: OPT120 "), "{concise}");
+    assert!(
+        concise.starts_with(
+            "Improvements: slower code that computes the right result\npkg/a.py:8:16: OPT120 "
+        ),
+        "{concise}"
+    );
     let diff = run(&["--diff", "--include-size-dependent", "."]);
     assert!(
         diff.starts_with("--- a/pkg/a.py\n+++ b/pkg/a.py\n"),
@@ -1418,7 +1423,12 @@ fn diff_headers_and_every_output_format_print_paths_from_the_working_directory()
     // An absolute path inside the working directory prints the same way.
     let absolute = p.dir.join("src").canonicalize().unwrap();
     let concise = run(&["--output-format", "concise", absolute.to_str().unwrap()]);
-    assert!(concise.starts_with("pkg/a.py:8:16: OPT120 "), "{concise}");
+    assert!(
+        concise.starts_with(
+            "Improvements: slower code that computes the right result\npkg/a.py:8:16: OPT120 "
+        ),
+        "{concise}"
+    );
 }
 
 // ======================================================= declarations, star imports, elif
@@ -1965,5 +1975,10 @@ fn absolute_paths_through_a_link_into_the_working_directory_print_relative() {
         .output()
         .unwrap();
     let out = String::from_utf8(out.stdout).unwrap();
-    assert!(out.starts_with("pkg/a.py:8:16: OPT120 "), "{out}");
+    assert!(
+        out.starts_with(
+            "Improvements: slower code that computes the right result\npkg/a.py:8:16: OPT120 "
+        ),
+        "{out}"
+    );
 }
