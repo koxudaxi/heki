@@ -4784,3 +4784,26 @@ fn raises_list_the_effects_before_and_past_each_raise() {
         "{text}"
     );
 }
+
+/// A project function the configuration declares as writing to the output may write anywhere
+/// in its body: the output is on both sides of its raise, and of its caller's.
+#[test]
+fn a_declared_output_is_on_both_sides_of_the_raises() {
+    let p = Project::new("inspect_raise_effects_declared");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.ecosystem]]\nsymbol = \"pkg.fx.announce\"\neffects = [\"output\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/fx.py",
+        "def announce(name: str) -> None:\n    if not name:\n        raise ValueError(name)\n\n\ndef greet(name: str) -> None:\n    announce(name)\n",
+    );
+    let both = vec![(
+        "builtins.ValueError".to_owned(),
+        "output".to_owned(),
+        "output".to_owned(),
+    )];
+    assert_eq!(around(&report(&p, "pkg.fx.announce")), both);
+    assert_eq!(around(&report(&p, "pkg.fx.greet")), both);
+}

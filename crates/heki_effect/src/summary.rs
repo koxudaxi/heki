@@ -1413,8 +1413,6 @@ struct Extractor<'a> {
     raise_calls: Vec<raises::CatalogCall>,
     /// The function's own outliving effects by instruction ([`raises::MayRaise::around`]).
     effect_points: Vec<(Position, raises::Targets)>,
-    /// The effects the catalog declares of the function itself, which run wherever it runs.
-    declared_effects: raises::Targets,
     /// [`raises::MayRaise::exits_with_one`]: a `return 1` or a `sys.exit(1)` was seen.
     exits_with_one: bool,
     /// Resolved callee of every `Call` / `MethodCall` by position (for the iteration flow).
@@ -1999,7 +1997,6 @@ impl<'a> Extractor<'a> {
             shields: OnceCell::new(),
             raise_calls: Vec::new(),
             effect_points: Vec::new(),
-            declared_effects: raises::Targets::default(),
             exits_with_one: false,
             redelivery_budget: OnceCell::new(),
             state_tests: OnceCell::new(),
@@ -4463,6 +4460,20 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The outliving effects the catalog declares of the function itself, which may run
+    /// wherever it runs. Read from the declaration, as [`Self::apply_declaration`] runs after
+    /// [`Self::raise_facts`].
+    fn declared_targets(&self) -> raises::Targets {
+        let declared = self.cx.kb.declared(&self.key.fqn());
+        let effects = declared.iter().flat_map(|entry| &entry.effects);
+        raises::Targets {
+            output: effects
+                .filter(|e| self.opt_in.keeps(**e))
+                .any(|e| *e == ExecEffectKind::Output),
+            ..raises::Targets::default()
+        }
+    }
+
     /// [`raises::MayRaise::order`]: where the function's own effects and its project calls are
     /// relative to its origins `origins` and its calls. `None` when nothing it does outlives it
     /// or nothing in it may raise.
@@ -4476,7 +4487,7 @@ impl<'a> Extractor<'a> {
             .collect();
         calls.sort_by_key(|(s, at)| (s.start, s.end, *at));
         calls.dedup_by_key(|(s, _)| (s.start, s.end));
-        let mut everywhere = std::mem::take(&mut self.declared_effects);
+        let mut everywhere = self.declared_targets();
         everywhere.open |= self.summary.unknown_calls;
         let effects = std::mem::take(&mut self.effect_points);
         if (origins.is_empty() && calls.is_empty())
@@ -12809,7 +12820,6 @@ impl<'a> Extractor<'a> {
             BTreeSet::new()
         };
         for &e in entry.effects.iter().filter(|e| self.opt_in.keeps(**e)) {
-            self.declared_effects.output |= e == ExecEffectKind::Output;
             let had = !self.summary.direct_exec_effects.insert(e);
             guards::add_occurrence(
                 &mut self.summary.exec_guards,
