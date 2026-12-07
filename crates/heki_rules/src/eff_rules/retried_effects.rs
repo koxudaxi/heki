@@ -87,12 +87,10 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
         // A value whose `len` runs no `__len__` of the project: an instance of a builtin
         // container no project class derives from. The types are inferred on the first ask.
         let types = OnceCell::new();
-        let builtin = |v: VarId| match types.get_or_init(|| tcx.infer(f)).get(&v) {
-            Some(Val::Inst(class, _)) => {
-                CONTAINERS.contains(&class.as_str())
-                    && (tcx.project.subclasses_of(class, tcx.asker())).is_empty()
-            }
-            _ => false,
+        let builtin = |v: VarId| {
+            matches!(types.get_or_init(|| tcx.infer(f)).get(&v), Some(Val::Inst(class, _))
+                if CONTAINERS.contains(&class.as_str())
+                    && (tcx.project.subclasses_of(class, tcx.asker())).is_empty())
         };
         // Past the budget no attempt is known, and none is reported.
         let found = attempts(&shape, &budget, &values, callee, &builtin).open_means(Vec::new());
