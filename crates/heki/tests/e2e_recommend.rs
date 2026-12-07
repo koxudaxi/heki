@@ -4051,6 +4051,72 @@ def each_typed(h: Holder) -> None:
 }
 
 #[test]
+fn an_offer_takes_nothing_from_a_list_rebuilt_from_its_own_items_and_the_keys_of_a_dict() {
+    // `prune` rebinds the list to a comprehension over its own items, `collect` binds another
+    // list to one over the keys of a dict attribute.
+    let p = Project::new("recommend_any_slot_rebuilt");
+    p.write(
+        "app.py",
+        r#"from typing import Any
+
+
+class A:
+    def go(self) -> None:
+        pass
+
+
+class B:
+    def go(self) -> None:
+        pass
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.items: list[Any] = [B()]
+        self.table: dict[str, Any] = {"x": A()}
+        self.names: list[Any] = []
+
+    def prune(self) -> None:
+        self.items = [x for x in self.items if x]
+
+    def collect(self) -> None:
+        self.names = [k for k in self.table]
+
+
+def each(h: Holder) -> None:
+    for x in h.items:
+        x.go()
+
+
+def each_name(h: Holder) -> None:
+    for x in h.names:
+        x.upper()
+"#,
+    );
+    let (_, report, err) = recommend_json(&p, &["--all"]);
+    assert_follows_the_schema(&report);
+    let listed = slots(&report);
+    let found: BTreeMap<&str, Value> = (listed.iter())
+        .map(|(function, s)| {
+            let stores: Vec<Value> = (s["stores"].as_array().unwrap().iter())
+                .map(|s| json!([s["class"], s["line"]]))
+                .collect();
+            (function.as_str(), json!([s["offer"], stores]))
+        })
+        .collect();
+    let expected = BTreeMap::from([
+        // The items `prune` keeps are the `B` already in the list: no store of its own.
+        ("app.each", json!(["list[B]", [["app.B", 16]]])),
+        // Iterating a dict gives its keys, not the values it holds.
+        (
+            "app.each_name",
+            json!(["list[str]", [["builtins.str", 24]]]),
+        ),
+    ]);
+    assert_eq!(found, expected, "{err}");
+}
+
+#[test]
 fn an_offer_counts_what_the_function_adds_to_a_display_it_binds_and_not_the_slots_own_items() {
     // `__init__` fills each list through a local name, before or after binding it; `keep` binds
     // a comprehension over the slot's own items, `remap` one adding a new class, and `copy` one
