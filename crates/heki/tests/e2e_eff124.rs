@@ -1,12 +1,11 @@
 //! `EFF124` (`retry-repeats-or-loses-effects`) end to end: a second attempt of a call over the
-//! same input that repeats what the first attempt changed before it raised, or, silenced, loses
-//! the output the first attempt never reached. The issue's toy with one shape per case (a
-//! handler retry, a redo, a retry loop, the silencing managers, module globals, an argument, the
-//! receiver, a silenced retry that also repeats, managers that silence nothing), the shapes that
-//! give no report (a function writing all its output before its raises, recorded warnings, a
-//! silenced redo, another input, a fresh object per attempt, a clause whose classes heki cannot
-//! tell, a new list built from the input), and
-//! the request's toy, where an object constructed per attempt holds the shared list through an
+//! same input that repeats what the first attempt changed before it raised. The issue's toy with
+//! one shape per case (a handler retry, a redo, a retry loop, module globals, an argument, the
+//! receiver, managers that silence one channel of the output, which heki does not tell apart),
+//! the shapes that give no report (another input, a fresh object per attempt, a clause whose
+//! classes heki cannot tell, a new list built from the input, a loop clause leaving the loop, a
+//! retry loop unpacking its arguments, a second call on both outcomes of the test, a first
+//! result read through another join or by a call), and the request's toy, where an object constructed per attempt holds the shared list through an
 //! attribute, which the rule does not follow.
 
 mod common;
@@ -265,6 +264,67 @@ def load_cleaned(names: list[str]) -> list[str]:
         return sort_parse(names)
     except Refused:
         return sort_parse([name.replace("-", "_") for name in names], strict=False)
+
+
+def retry_until_broken(names: list[str]) -> list[str]:
+    for attempt in range(3):
+        try:
+            return parse(names)
+        except Refused:
+            continue
+        except ValueError:
+            break
+    return []
+
+
+def retry_or_give_up(names: list[str]) -> list[str]:
+    for attempt in range(3):
+        try:
+            return parse(names)
+        except Refused:
+            break
+    return []
+
+
+def retry_unpacked(names: list[str], options: dict[str, bool]) -> list[str]:
+    for attempt in range(3):
+        try:
+            return parse(names, **options)
+        except Refused:
+            continue
+    return []
+
+
+def logged_twice(names: list[str]) -> list[str]:
+    models = parse(names, strict=False)
+    if models:
+        print("parsed")
+    models = parse(names, strict=False)
+    return models
+
+
+def saved_twice(names: list[str], keep: bool) -> list[str]:
+    models = parse(names, strict=False)
+    saved = models if keep else None
+    if not models:
+        print(saved)
+        models = parse(names, strict=False)
+    return models
+
+
+_kept: list[list[str]] = []
+
+
+def save(models: list[str]) -> bool:
+    _kept.append(models)
+    return not models
+
+
+def stored_twice(names: list[str]) -> list[str]:
+    models = parse(names, strict=False)
+    if save(models):
+        models = parse(names, strict=False)
+    return models
 "#;
 
 /// The request's toy (request 63-1), as written.
@@ -406,16 +466,20 @@ fn reports(p: &Project) -> Vec<String> {
 }
 
 #[test]
-fn second_attempts_report_what_they_repeat_or_lose() {
+fn second_attempts_report_what_they_repeat() {
     let p = Project::new("eff124_toy");
     p.write("pyproject.toml", PYPROJECT);
     p.write("pkg/__init__.py", "");
     p.write("pkg/warned.py", WARNED);
     p.write("pkg/attempts.py", ATTEMPTS);
-    // No report: `quiet_checked` (every warning before the raise), `recorded` (recorded
-    // warnings), `quiet_redo` (a silenced redo), `fallback` (another input), `fill_fresh` (a
-    // list per attempt), `Retrying.load` (a clause naming `self.retry_on`), `load_cleaned` (the
-    // retry sorts a new list built from the input), and in the request's toy the attempts on
+    // No report: `quiet_redo` (the manager may swallow a raise of the second call and leave the
+    // first result),
+    // `fallback` (another input), `fill_fresh` (a list per attempt), `Retrying.load` (a clause
+    // naming `self.retry_on`), `load_cleaned` (the retry sorts a new list built from the input),
+    // `retry_or_give_up` (the clause leaves the loop), `retry_unpacked` (`**options`),
+    // `logged_twice` (the second call runs on both outcomes of the test), `saved_twice` (the
+    // first result is joined into `saved`), `stored_twice` (`save` may keep the first result),
+    // and in the request's toy the attempts on
     // `Parser(diagnostics)`, which holds the shared list through an attribute of an object made
     // per attempt.
     let expected = [
@@ -423,15 +487,18 @@ fn second_attempts_report_what_they_repeat_or_lose() {
         "pkg/warned.py:117: This second attempt of `remember` over the same input may repeat what the call at line 115 changed before it raised `Refused`: module globals",
         "pkg/warned.py:134: This second attempt of `fill` over the same input may repeat what the call at line 130 changed before it raised `Refused`: `into`",
         "pkg/warned.py:162: This second attempt of `load` over the same input may repeat what the call at line 160 changed before it raised `Refused`: `self.rows`",
-        "pkg/warned.py:184: This second attempt of `collect` over the same input may repeat what the call at line 181 changed before it raised `Refused`: module globals, and it runs silenced and loses what the first never reached past its raise of `Refused`, which neither attempt writes: the output",
+        "pkg/warned.py:184: This second attempt of `collect` over the same input may repeat what the call at line 181 changed before it raised `Refused`: module globals",
         "pkg/warned.py:199: This second attempt of `parse` over the same input may repeat what the call at line 196 changed before it raised `Refused`: the output",
         "pkg/warned.py:208: This second attempt of `parse` over the same input may repeat what the call at line 204 changed before it raised `Refused`: the output",
         "pkg/warned.py:232: This second attempt of `add_all` over the same input may repeat what the call at line 230 changed before it raised `Refused`: `self`",
+        "pkg/warned.py:253: This retried call of `parse` may repeat in its next iteration what it changed before it raised `Refused`: the output",
         "pkg/warned.py:26: This second attempt of `parse` over the same input may repeat what the call at line 24 changed before it raised `Refused`: the output",
         "pkg/warned.py:32: This second call of `parse` over the same input repeats what the call at line 30, whose result it replaces, changed: the output",
         "pkg/warned.py:39: This retried call of `parse` may repeat in its next iteration what it changed before it raised `Refused`: the output",
-        "pkg/warned.py:51: This silenced second attempt of `parse` over the same input loses what the call at line 47 never reached past its raise of `Refused`, which neither attempt writes: the output",
-        "pkg/warned.py:85: This silenced second attempt of `parse` over the same input loses what the call at line 82 never reached past its raise of `Refused`, which neither attempt writes: the output",
+        "pkg/warned.py:51: This second attempt of `parse` over the same input may repeat what the call at line 47 changed before it raised `Refused`: the output",
+        "pkg/warned.py:69: This second attempt of `parse_checked` over the same input may repeat what the call at line 66 changed before it raised `Refused`: the output",
+        "pkg/warned.py:77: This second attempt of `parse` over the same input may repeat what the call at line 74 changed before it raised `Refused`: the output",
+        "pkg/warned.py:85: This second attempt of `parse` over the same input may repeat what the call at line 82 changed before it raised `Refused`: the output",
     ];
     assert_eq!(reports(&p), expected);
 }

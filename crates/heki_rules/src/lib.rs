@@ -826,7 +826,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "Opt-in: a second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument), or, run inside `warnings.catch_warnings()` with an `ignore` filter or a stdout redirect, loses the output the first attempt never reached.",
+        summary: "Opt-in: a second attempt of a call over the same input (a call in an `except` clause after the same call in the `try` body, a retry loop, a redo replacing a result only tested) that may repeat what the first attempt changed before it raised (the output, module globals, a shared receiver or argument).",
         doc: include_str!("../rule-docs/EFF124.md"),
     },
     RuleMeta {
