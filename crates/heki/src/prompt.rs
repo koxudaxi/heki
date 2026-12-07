@@ -562,7 +562,7 @@ fn write_diagnostics(out: &mut String, d: &Diagnostics, c: &Configuration) {
             d.omitted, d.limit_bytes
         );
     }
-    if let Some(note) = heuristic_hint(0, &d.withheld) {
+    if let Some(note) = heuristic_hint(&d.withheld) {
         let _ = writeln!(out, "\n{note}");
     }
     if !d.files_not_analyzed.is_empty() {

@@ -836,8 +836,7 @@ fn watch_counts_withheld_reports_as_they_fold() {
         .unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr
-            .contains("Not shown: 2 heuristic report(s) (EFF101 1, OPT101 1), which may be wrong"),
+        stderr.contains("Not shown: 2 heuristic report(s), which may be wrong"),
         "{stderr}"
     );
 }

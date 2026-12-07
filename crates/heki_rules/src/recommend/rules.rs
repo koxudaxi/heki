@@ -312,9 +312,11 @@ fn decide(
 }
 
 /// The `heki check` command that shows the reports the section counts, and how many it adds.
-struct ShownByCheck {
-    command: String,
-    reports: usize,
+pub(super) struct ShownByCheck {
+    pub(super) command: String,
+    pub(super) reports: usize,
+    /// The rules the command names, each with its reports, in its order.
+    pub(super) counts: Vec<(String, usize)>,
     /// With a baseline: the regressions among them, which a run with the baseline prints.
     regressions: usize,
 }
@@ -322,7 +324,7 @@ struct ShownByCheck {
 /// The command naming in `extend-select` every rule with reports here, in the order the section
 /// lists them, but those the configuration ignores; `None` when there is none. A rule's reports do
 /// not depend on the other rules selected, so its count holds among the others.
-fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCheck> {
+pub(super) fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCheck> {
     let mut named: Vec<&RuleAdvice> = (rules.iter())
         .filter(|r| r.reports > Some(0) && r.reason != IGNORED)
         .collect();
@@ -334,6 +336,9 @@ fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCh
     Some(ShownByCheck {
         command: check_command(analyzed, &codes),
         reports: named.iter().map(|r| r.reports.unwrap_or_default()).sum(),
+        counts: (named.iter())
+            .map(|r| (r.code.clone(), r.reports.unwrap_or_default()))
+            .collect(),
         regressions: (named.iter())
             .filter_map(|r| r.baseline.as_ref())
             .map(|b| b.regressions)

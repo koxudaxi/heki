@@ -1038,7 +1038,6 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
         text,
         styles,
     );
-    blind_spots::render(&mut out, &report.blind_spots, styles);
     contracts::render(
         &mut out,
         &report.contracts,
@@ -1068,6 +1067,8 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
         ),
         styles,
     );
+    // What heki cannot see comes after what it found in the code.
+    blind_spots::render(&mut out, &report.blind_spots, styles);
     if !report.notes.is_empty() {
         let _ = writeln!(out, "\n{}", styles.heading("Notes"));
         for note in &report.notes {

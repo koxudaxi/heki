@@ -595,8 +595,8 @@ fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() 
     );
     assert!(
         diagnostics.contains(
-            "\nNot shown: 1 heuristic report(s) (OPT101 1), which may be wrong about the code. \
-             `--heuristic` shows them.\n"
+            "\nNot shown: 1 heuristic report(s), which may be wrong about the code. Add \
+             `--heuristic` to see them.\n"
         ),
         "{diagnostics}"
     );

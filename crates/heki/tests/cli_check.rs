@@ -124,7 +124,7 @@ fn exit_codes_and_clean_runs() {
         .write("pkg/ok.py", "def f():\n    return 1\n");
     let (code, stdout, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stdout}{stderr}");
-    assert!(stderr.contains("All checks passed"));
+    assert!(stderr.contains(": no reports."));
 
     // A warning is reported without failing the run.
     p.write("pkg/slow.py", SLOW);
@@ -151,7 +151,7 @@ fn exit_codes_and_clean_runs() {
     assert_eq!(p.heki(&["missing_dir"]).0, 2);
     let (code, _, stderr) = p.heki(&["--ignore", "EFF101"]);
     assert_eq!(code, 0);
-    assert!(stderr.contains("All checks passed"), "{stderr}");
+    assert!(stderr.contains(": no reports."), "{stderr}");
 
     // A file that does not parse is a report of its own, as in Ruff: it fails the run with 1.
     p.write("pkg/broken.py", "def f(:\n");
@@ -326,7 +326,7 @@ fn ratchet_baseline_update_and_compare() {
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stderr.contains(
-            "All checks passed (1 file(s)); 1 report(s) recorded in heki-baseline.toml are not shown.\n"
+            "slow code in loops: no reports besides the 1 recorded in heki-baseline.toml.\n"
         ),
         "{stderr}"
     );
@@ -354,7 +354,8 @@ fn ratchet_baseline_update_and_compare() {
     assert!(stderr.contains("can shrink 1 -> 0"), "{stderr}");
     // The baseline holds nothing back.
     assert!(
-        stderr.contains("All checks passed (1 file(s)).\n"),
+        stderr.contains("\nChecked 1 file(s) (2 function(s)) with 16 rule(s) for ")
+            && stderr.contains("slow code in loops: no reports.\n"),
         "{stderr}"
     );
 
@@ -368,7 +369,7 @@ fn ratchet_baseline_update_and_compare() {
     let (code, _, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.contains("; 1 report(s) recorded in heki-baseline.toml are not shown.\n"),
+        stderr.contains(": no reports besides the 1 recorded in heki-baseline.toml.\n"),
         "{stderr}"
     );
 }
@@ -1632,7 +1633,7 @@ fn touched_runs_show_and_fail_on_the_reports_that_touch_the_files() {
         "{stderr}"
     );
     assert!(stderr.contains(not_shown), "{stderr}");
-    assert!(!stderr.contains("All checks passed"), "{stderr}");
+    assert!(!stderr.contains(": no reports"), "{stderr}");
     assert!(!stderr.contains("warning:"), "{stderr}");
     let (code, shown, stderr) = concise(&["gone.py", "heki.toml", "app"]);
     assert_eq!((code, shown.as_str()), (0, ""), "{stderr}");
@@ -2104,7 +2105,7 @@ fn a_touched_run_does_not_pass_a_report_the_change_added_elsewhere() {
         )),
         "{stderr}"
     );
-    assert!(!stderr.contains("All checks passed"), "{stderr}");
+    assert!(!stderr.contains(": no reports"), "{stderr}");
     for format in ["json", "github", "sarif"] {
         let (code, _, stderr) = p.heki(&[&touched[..], &["--output-format", format]].concat());
         assert_eq!(code, 0, "{format}: {stderr}");
@@ -2251,7 +2252,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
     for dirs in [&["."][..], &["src", "tests"]] {
         let (code, stdout, stderr) = p.heki(dirs);
         assert_eq!(code, 1, "{dirs:?}: {stderr}");
-        assert!(!stderr.contains("All checks passed"), "{dirs:?}: {stderr}");
+        assert!(!stderr.contains(": no reports"), "{dirs:?}: {stderr}");
         assert!(!stderr.contains("note: 2 file(s)"), "{dirs:?}: {stderr}");
         assert!(
             stderr.contains("Found 2 diagnostic(s) in 4 file(s): 2 error(s)."),
@@ -2266,7 +2267,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
     let (code, _, stderr) = p.heki(&["src"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.contains("All checks passed (2 file(s))."),
+        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 16 rule(s) for "),
         "{stderr}"
     );
     // The note names the first three of the files it counts.
@@ -2351,7 +2352,7 @@ fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
     let (code, _, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.contains("All checks passed (2 file(s))."),
+        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 16 rule(s) for "),
         "{stderr}"
     );
 }
@@ -2484,7 +2485,7 @@ fn the_withheld_count_is_what_the_heuristic_run_prints() {
     let (code, _, stderr) = p.plain(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.contains("Not shown: 1 heuristic report(s) (EFF101 1), which may be wrong"),
+        stderr.contains("\nNot shown: 1 heuristic report(s), which may be wrong"),
         "{stderr}"
     );
     let (_, stdout, stderr) = p.heki(&[]);

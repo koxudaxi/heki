@@ -58,33 +58,35 @@ $ heki check app/api.py
 `heki recommend` (experimental) analyzes the project as `heki check` does and says which
 parameter types and contracts the code already keeps, which rules would report here, and what
 heki could not see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
-says what it checked, and on a project without contracts or a baseline it ends with a line that points to
+starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without contracts or a baseline it ends with a line that points to
 `heki recommend`. On the
 [sample service](https://github.com/koxudaxi/heki/tree/main/tests/sample_service) in heki's
 tests:
 
 ```console
 $ heki check
-All checks passed (4 file(s)).
-
-Checked 11 function(s) with 18 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops.
+Checked 4 file(s) (11 function(s)) with 18 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 Next: `heki recommend` lists the rules worth turning on here and the parameter types the code already keeps.
 $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s)
+
+1. Mark 1 group(s) of parameters the code never changes as read-only (`Sequence`, `Mapping`), so that a type checker keeps them so: heki recommend --focus types --diff | git apply (Read-only parameters)
+2. Keep a rule the code follows today: 2 other module(s) read app.models:Order.*, where an edit could write them. The contract "Order.* writers" (high confidence, in the keys at the end) with fail = true makes heki check fail on such a write (Rules the code already follows)
+3. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
 ...
 Read-only parameters
-  1 read-only parameter group(s), exact; 0 heuristic
+  1 read-only parameter group(s) heki is sure of, 0 heuristic
   No type checker configuration found: half of each guard is a type checker's.
     app/report.py:8  total(prices)  list[float] -> Sequence[float]  public
+...
+Rules the code already follows (contract candidates)
+  write-owners  app.models:Order.*  high
+    written by 1 function(s), all in app.store (add_item), changed in place; read in 2 other module(s)
 ...
 Code heki cannot see into (no report either way)
   calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
     name                  calls  async  loops  if it waits     if it sends a query
     stripe.Charge.create      1      1      0  EFF101 1 exact  -
-...
-Rules the code already follows (contract candidates)
-  write-owners  app.models:Order.*  high
-    written by 1 function(s), all in app.store (add_item), changed in place; read in 2 other module(s)
 ...
 ```
 

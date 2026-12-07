@@ -233,18 +233,12 @@ fn the_former_codes_of_the_heuristic_tiers_name_no_rule() {
 }
 
 #[test]
-fn a_text_run_says_how_many_heuristic_rules_and_reports_it_left_off() {
+fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
     let p = heuristic_and_contract("heuristic_hint", "");
-    let every = heki_rules_off_by_default(&p);
-    // The heuristic `EFF101` report is withheld; `--heuristic` also runs the heuristic rules
-    // that are off, whose reports were never computed.
-    let note = |also: &str| {
-        format!(
-            "Not shown: 1 heuristic report(s) (EFF101 1), which may be wrong about the code. \
-             `--heuristic` shows them{also}.\n"
-        )
-    };
-    let rules_and_report = |n: usize| format!(" and runs {n} more heuristic rule(s)");
+    // The heuristic `EFF101` report is withheld: one line counts it and names the option that
+    // shows it.
+    let note = "Not shown: 1 heuristic report(s), which may be wrong about the code. Add \
+                `--heuristic` to see them.\n";
     // The full output then names the pages of the reported rules.
     for (format, after) in [
         (
@@ -256,14 +250,17 @@ fn a_text_run_says_how_many_heuristic_rules_and_reports_it_left_off() {
         // The contract report is heuristic: it counts as a warning, and the run passes.
         let (code, stdout, stderr) = p.heki(&["check", "--output-format", format]);
         assert_eq!(code, 0, "{stdout}{stderr}");
-        let tail = format!("{}{after}", note(&rules_and_report(every)));
+        let tail = format!("{note}{after}");
         assert!(stderr.ends_with(&tail), "{format}: {stderr}");
     }
-    // Only the rules a selection would run with `lint.heuristic` count, not the ignored ones.
-    let (_, _, stderr) = p.heki(&["check", "--select", "EFF"]);
-    assert!(stderr.ends_with(&note(&rules_and_report(2))), "{stderr}");
-    let (_, _, stderr) = p.heki(&["check", "--select", "EFF", "--ignore", "EFF117,EFF118"]);
-    assert!(stderr.ends_with(&note("")), "{stderr}");
+    // The heuristic rules that are off, which `--heuristic` also runs, are not counted.
+    for args in [
+        &["--select", "EFF"][..],
+        &["--select", "EFF", "--ignore", "EFF117,EFF118"],
+    ] {
+        let (_, _, stderr) = p.heki(&[&["check"][..], args].concat());
+        assert!(stderr.ends_with(note), "{args:?}: {stderr}");
+    }
     // Nothing withheld, nothing said: also when heuristic rules are off.
     for args in [
         &["--heuristic"][..],
@@ -279,19 +276,6 @@ fn a_text_run_says_how_many_heuristic_rules_and_reports_it_left_off() {
         let (_, _, stderr) = p.heki(&["check", "--output-format", format]);
         assert!(!stderr.contains("heuristic"), "{format}: {stderr}");
     }
-}
-
-/// The heuristic rules that would run by default once exact, from `heki rule`.
-fn heki_rules_off_by_default(p: &Project) -> usize {
-    let (code, out, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
-    assert_eq!(code, 0);
-    let rules: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
-    let off = rules
-        .iter()
-        .filter(|r| r["activation"] == "default" && r["certainty"] == "heuristic")
-        .count();
-    assert!(off > 0);
-    off
 }
 
 #[test]
@@ -550,8 +534,8 @@ fn the_size_dependent_rewrites_are_opt_in_and_the_option_applying_them_selects_t
 #[test]
 fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     let families = "for changes to objects other code holds, blocking calls and other side \
-                    effects, slow pandas and NumPy building, and slow code in loops.";
-    let checked = format!("Checked 3 function(s) with 18 rule(s) {families}\n");
+                    effects, slow pandas and NumPy building, and slow code in loops";
+    let checked = format!("Checked 2 file(s) (3 function(s)) with 18 rule(s) {families}");
     let hint = "Next: `heki recommend` lists the rules worth turning on here and the parameter \
                 types the code already keeps.\n";
     let p = Project::new("recommend_hint");
@@ -566,11 +550,7 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     // A clean run says what it checked and what to do next, in both text formats.
     for args in [&[][..], &["--output-format", "concise"], &["app"]] {
         let out = stderr(args);
-        assert_eq!(
-            out,
-            format!("All checks passed (2 file(s)).\n\n{checked}{hint}"),
-            "{args:?}"
-        );
+        assert_eq!(out, format!("{checked}: no reports.\n{hint}"), "{args:?}");
     }
     // Not in the other formats, not for a file or the files of `--touched`, and not with a
     // baseline.
@@ -586,8 +566,8 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     for args in none {
         assert!(!stderr(args).contains("Next:"), "{args:?}");
     }
-    // A run that checked part of the project, or the whole with a baseline, says no "Checked"
-    // when it did not pass as a whole run; the baseline run passes and says it.
+    // A run that checked part of the project says no "Checked": it did not pass as a whole run.
+    // The baseline run passes and says it.
     assert!(!stderr(&["app/util.py"]).contains("Checked "));
     assert!(stderr(&["--baseline", "b.toml"]).contains(&checked));
     // Not when the run shows a report.
@@ -603,15 +583,14 @@ fn a_clean_text_run_of_a_project_without_contracts_points_to_recommend() {
     assert_eq!(
         stderr(&[]),
         format!(
-            "All checks passed (2 file(s)).\n\nChecked 3 function(s) with 18 rule(s) and the \
-             declared contracts {families}\n"
+            "Checked 2 file(s) (3 function(s)) with 18 rule(s) and the declared contracts \
+             {families}: no reports.\n"
         )
     );
     // Only contract rules selected: no rule besides the contracts.
     assert_eq!(
         stderr(&["--select", "EFF201"]),
-        "All checks passed (2 file(s)).\n\nChecked 3 function(s) with no rule and the declared \
-         contracts.\n"
+        "Checked 2 file(s) (3 function(s)) with no rule and the declared contracts: no reports.\n"
     );
 }
 

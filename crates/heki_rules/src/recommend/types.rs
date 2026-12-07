@@ -2754,7 +2754,7 @@ pub(super) fn render(
     };
     let _ = writeln!(
         out,
-        "  {exact} read-only parameter group(s), exact; {heuristic} heuristic{listed_later}"
+        "  {exact} read-only parameter group(s) heki is sure of, {heuristic} heuristic{listed_later}"
     );
     match (&section.type_checker.found, &section.type_checker.config) {
         (Some(found), Some(config)) => {
@@ -2800,7 +2800,7 @@ pub(super) fn render(
     if exact > 0 {
         let _ = writeln!(
             out,
-            "  To apply the exact groups: {recommend} --focus types --diff | git apply"
+            "  To apply the groups heki is sure of: {recommend} --focus types --diff | git apply"
         );
     }
 }

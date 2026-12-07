@@ -450,12 +450,12 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
                  \x20 public: a name without a leading underscore along it (a special method is as \
                  public as its class); callers, overriders, and implementers outside the checked \
                  files are not known\n\
-                 \x20 To apply the exact groups: heki recommend --focus types --diff | git apply\n";
+                 \x20 To apply the groups heki is sure of: heki recommend --focus types --diff | git apply\n";
     // The first 3 exact groups by rank, the others counted.
     assert_eq!(
         types_text(&p, &[]),
         format!(
-            "  7 read-only parameter group(s), exact; 7 heuristic (heki recommend --all lists them)\n\
+            "  7 read-only parameter group(s) heki is sure of, 7 heuristic (heki recommend --all lists them)\n\
              \x20 type checker: mypy (pyproject.toml)\n\
              \x20   app/core.py:39   outer(rows) and 1 more in the group  list[int] -> Sequence[int]           public\n\
              \x20   app/core.py:6    total(rows)                          list[int] -> Sequence[int]           public\n\
@@ -476,7 +476,7 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
     let focused = types_text(&p, &["--focus", "types"]);
     assert!(
         focused.starts_with(
-            "  7 read-only parameter group(s), exact; 7 heuristic (heki recommend --focus types \
+            "  7 read-only parameter group(s) heki is sure of, 7 heuristic (heki recommend --focus types \
              --all lists them)\n"
         ) && focused
             .lines()
@@ -535,7 +535,7 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
         );
     assert_eq!(
         types_text(&q, &[]),
-        "  1 read-only parameter group(s), exact; 0 heuristic\n\
+        "  1 read-only parameter group(s) heki is sure of, 0 heuristic\n\
          \x20 No type checker configuration found: half of each guard is a type checker's.\n\
          \x20   app/core.py:1  _total(rows)  list[int] -> Sequence[int]\n\
          \x20 Each group states that the parameter itself is never changed, in its function and \
@@ -544,7 +544,7 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
          \x20 After the edit, a type checker reports a change of the parameter in the function \
          and handing it to a `list`, `dict`, or `set` parameter; MUT110 (exact, on) reports \
          handing it to a function without annotations that changes it.\n\
-         \x20 To apply the exact groups: heki recommend --focus types --diff | git apply\n"
+         \x20 To apply the groups heki is sure of: heki recommend --focus types --diff | git apply\n"
     );
     // A guard the configuration does not run says so.
     assert!(
@@ -561,7 +561,7 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
     );
     assert_eq!(
         types_text(&q, &[]),
-        "  0 read-only parameter group(s), exact; 1 heuristic (heki recommend --all lists them)\n\
+        "  0 read-only parameter group(s) heki is sure of, 1 heuristic (heki recommend --all lists them)\n\
          \x20 No type checker configuration found: half of each guard is a type checker's.\n"
     );
     q.write("app/core.py", "def run() -> int:\n    return 1\n");

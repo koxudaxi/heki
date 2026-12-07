@@ -153,12 +153,14 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \n\
          1. Fix the bug heki is sure of at app/api.py:4 in get_user (EFF101), the only one here, \
          through 4 place(s). heki check shows it (Reports now)\n\
-         2. Keep a rule the code follows today: 3 function(s) of app.lists reach no blocking call \
-         heki sees, called from 1 other module(s). The effect-boundaries table \"app.lists \
-         without blocking calls\" (medium confidence, in the keys at the end) with fail = true \
-         makes heki check fail on an edit that makes one reach a blocking call (Rules the code \
-         already follows)\n\
-         3. Annotate the parameters behind 1 call(s) heki cannot follow: they have no \
+         2. See what 3 more rule(s) find here: 3 report(s) not shown now (EFF101 1, OPT101 1, \
+         OPT110 1). heki check --extend-select EFF101,OPT101,OPT110 shows them (Rules to turn \
+         on)\n\
+         3. Keep a rule the code follows today: 3 function(s) of app.lists reach no blocking call \
+         heki sees, called from 1 other module(s). The contract \"app.lists without blocking \
+         calls\" (medium confidence, in the keys at the end) with fail = true makes heki check \
+         fail on an edit that makes one reach a blocking call (Rules the code already follows)\n\
+         4. Annotate the parameters behind 1 call(s) heki cannot follow: they have no \
          annotation, or say `Any` or `object`. Naming the class lets heki check what the calls \
          do (Code heki cannot see into)\n\
          \n\
@@ -215,8 +217,8 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
     let (_, _, note) = p.heki(&["check"]);
     assert!(
         note.contains(
-            "Not shown: 2 heuristic report(s) (EFF101 1, OPT101 1), which may be wrong about the \
-             code. `--heuristic` shows them and runs 4 more heuristic rule(s)."
+            "Not shown: 2 heuristic report(s), which may be wrong about the code. Add \
+             `--heuristic` to see them."
         ),
         "{note}"
     );
@@ -1082,9 +1084,9 @@ const SECTIONS: &[&str] = &[
     "\nReports now  ",
     "\nRead-only parameters\n",
     "\nRules to turn on\n",
-    "\nCode heki cannot see into (no report either way)\n",
     "\nRules the code already follows (contract candidates)\n",
     "\nWhy some reports are heuristic\n",
+    "\nCode heki cannot see into (no report either way)\n",
     "\nNotes\n",
     "\npyproject.toml: keys to add or change\n",
 ];
@@ -1126,8 +1128,11 @@ fn the_takeaways_come_first_one_of_each_kind() {
         [
             "Fix the bug heki is sure of at app/api.py:4 in get_user (EFF101), the only one \
              here, through 4 place(s). heki check shows it (Reports now)",
+            "See what 7 more rule(s) find here: 7 report(s) not shown now (EFF101 1, EFF107 1, \
+             MUT106 1, MUT107 1, OPT101 1, OPT110 1, EFF110 1). heki check --extend-select \
+             EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110 shows them (Rules to turn on)",
             "Keep a rule the code follows today: 11 function(s) of app.lists and 1 more reach no \
-             blocking call heki sees, called from 1 other module(s). The effect-boundaries table \
+             blocking call heki sees, called from 1 other module(s). The contract \
              \"scopes of app without blocking calls\" (medium confidence, in the keys at the \
              end) with fail = true makes heki check fail on an edit that makes one reach a \
              blocking call (Rules the code already follows)",
@@ -1157,7 +1162,7 @@ fn the_takeaways_come_first_one_of_each_kind() {
     assert_eq!(takeaways(&p, &["--all"]), lines);
     // At `fail-on = "warning"`, a contract's reports fail the run without `fail = true`.
     p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
-    assert!(takeaways(&p, &[])[1].ends_with(
+    assert!(takeaways(&p, &[])[2].ends_with(
         " makes heki check fail at fail-on = \"warning\" on an edit that makes one reach a \
              blocking call (Rules the code already follows)"
     ));
@@ -1225,7 +1230,7 @@ fn a_takeaway_with_nothing_behind_it_is_left_out() {
 }
 
 #[test]
-fn a_source_root_the_block_adds_comes_first() {
+fn a_source_root_the_block_adds_comes_after_the_findings() {
     let p = subdirectory_app("recommend_takeaways_src");
     p.write(
         "backend/jobs.py",
@@ -1234,11 +1239,11 @@ fn a_source_root_the_block_adds_comes_first() {
     assert_eq!(
         takeaways(&p, &[]),
         [
+            "Fix the bug heki is sure of at backend/jobs.py:5 in tick (EFF101), the only one \
+             here, through 2 place(s). heki check shows it (Reports now)",
             "Add src = [\"backend\"] (in the keys at the end): 2 import(s) name files below \
              backend, which heki does not take for a source root. Then run heki recommend again, \
              as it renames modules (Code heki cannot see into)",
-            "Fix the bug heki is sure of at backend/jobs.py:5 in tick (EFF101), the only one \
-             here, through 2 place(s). heki check shows it (Reports now)",
         ]
     );
 }
@@ -3133,8 +3138,13 @@ fn the_text_report_is_colored_as_heki_check_colors() {
              get_user ({RULE_CODE}EFF101{RESET}), the only one here, through 4 place(s). \
              {COMMAND}heki check{RESET} shows it (Reports now)\n"
         ),
-        format!("\n{NUMBER}2.{RESET} Keep a rule"),
-        format!("\n{BOLD}Reports now{RESET}  3 shown"),
+        format!(
+            "\n{NUMBER}2.{RESET} See what 3 more rule(s) find here: 3 report(s) not shown now \
+             ({RULE_CODE}EFF101{RESET} 1, {RULE_CODE}OPT101{RESET} 1, {RULE_CODE}OPT110{RESET} \
+             1). {COMMAND}{check}{RESET} shows them (Rules to turn on)\n"
+        ),
+        format!("\n{NUMBER}3.{RESET} Keep a rule"),
+        format!("\n{BOLD}Reports now{RESET}  2 shown"),
         format!("\n\n{BOLD}Rules to turn on{RESET}\n"),
         format!("\n  {RULE_CODE}EFF101{RESET}        1      0  bug"),
         format!("\n  see the 2 report(s): {COMMAND}{check}{RESET}\n"),
