@@ -624,8 +624,9 @@ impl BlockSides {
 struct Cleanups<'f> {
     f: &'f IrFunction,
     /// The `finally` bodies holding an effect or a project call: the spans of the places that
-    /// leave through each, and the body.
-    regions: Vec<(Span, Span)>,
+    /// leave through each, the body, and the headers of the loops around its `try`
+    /// ([`IrFunction::finally_loops`]).
+    regions: Vec<(Span, Span, &'f [BlockId])>,
 }
 
 /// Whether `inner` lies in `outer`.
@@ -636,12 +637,13 @@ fn within(inner: Span, outer: Span) -> bool {
 impl<'f> Cleanups<'f> {
     /// The `finally` bodies of `f` that hold one of `items` (by block, by instruction).
     fn of(f: &'f IrFunction, items: &[Vec<(usize, Side)>]) -> Self {
-        let bodies = (f.finally_bodies.iter().zip(&f.finally_trys)).map(|(body, t)| {
+        let trys = f.finally_trys.iter().zip(&f.finally_loops);
+        let bodies = f.finally_bodies.iter().zip(trys).map(|(body, (t, loops))| {
             let places = Span {
                 start: t.start,
                 end: body.start,
             };
-            (places, *body)
+            (places, *body, loops.as_slice())
         });
         let mut out = Self {
             f,
@@ -677,9 +679,29 @@ impl<'f> Cleanups<'f> {
             Place::At(b, at) => self.f.block(b).insts.get(at).map(|i| i.span),
         };
         (self.regions.iter().enumerate())
-            .filter(|(_, (places, _))| span.is_some_and(|span| within(span, *places)))
+            .filter(|(_, (places, ..))| span.is_some_and(|span| within(span, *places)))
             .map(|(r, _)| r)
             .collect()
+    }
+
+    /// The headers of the loops around a `try` of the regions `key`, where a later iteration
+    /// begins.
+    fn headers(&self, key: &[usize]) -> Vec<BlockId> {
+        let mut out: Vec<BlockId> = key
+            .iter()
+            .flat_map(|&r| self.regions[r].2)
+            .copied()
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The regions of `key` whose `try` lies outside the loop of header `h`: an iteration that
+    /// begins there runs the cleanup of the others again, so it skips that cleanup.
+    fn outside(&self, key: &[usize], h: BlockId) -> Vec<usize> {
+        let keep = |r: &&usize| !self.regions[**r].2.contains(&h);
+        key.iter().filter(keep).copied().collect()
     }
 
     /// Whether the body of a region of `key` holds instruction `at` of block `b`.
@@ -712,6 +734,81 @@ impl<'f> Cleanups<'f> {
             }
         }
         side
+    }
+}
+
+/// The forward closures of [`LocalRaises::effect_order`], one per key (the cleanup regions a
+/// place leaves through) and way: what a block reaches through normal edges, or through the ways
+/// on that a `raise` cuts off as well (`skips`), each leaving out the cleanup of the key. The
+/// header of a loop around some of the key's `try`s begins a later iteration, which runs their
+/// cleanup again: from there the walk goes on with the key of the other regions
+/// (`Cleanups::outside`), whose sides from that header (`later`) are asked first, as a smaller
+/// key.
+struct Onward<'o, 'f> {
+    shape: &'o FnShape<'f>,
+    budget: &'o Budget,
+    lasting: &'o [Vec<Side>],
+    /// Per key, each header of a loop around its `try`s and the key past it.
+    again: Vec<Vec<(BlockId, usize)>>,
+    /// The number of regions of each key.
+    sizes: Vec<usize>,
+    /// Per key and entry of `again`, the sides (each way) the key past the header has there.
+    later: Vec<Vec<[Side; 2]>>,
+    closures: [Vec<Closure<BlockId, Side>>; 2],
+    unknown: Side,
+}
+
+impl Onward<'_, '_> {
+    /// The entry of `again` of key `k` for block `b`, when `b` begins a later iteration.
+    fn again(&self, k: usize, b: BlockId) -> Option<usize> {
+        self.again[k].iter().position(|(h, _)| *h == b)
+    }
+
+    /// Fill `later`, the keys in order of size: the key past a header has fewer regions, so
+    /// its own `later` is known before its closures are asked.
+    fn fill(&mut self) {
+        let mut order: Vec<usize> = (0..self.again.len()).collect();
+        order.sort_by_key(|&k| self.sizes[k]);
+        for k in order {
+            let sides = (self.again[k].iter())
+                .map(|&(h, past)| [false, true].map(|skips| self.side(skips, past, h)))
+                .collect();
+            self.later[k] = sides;
+        }
+    }
+
+    /// The ways on of block `b` ([`IrFunction::fall_through`]).
+    fn ways_on(&self, b: BlockId) -> impl Iterator<Item = BlockId> + '_ {
+        let all = &self.shape.f.fall_through;
+        let from = all.partition_point(|&(a, _)| a < b);
+        let to = all.partition_point(|&(a, _)| a <= b);
+        all[from..to].iter().map(|&(_, s)| s)
+    }
+
+    /// The side of what block `b` reaches for key `k`. A `raise`'s way on (`skips`) may pass
+    /// blocks no path reaches (code after the `raise`, the join of a construct whose every arm
+    /// raised): they run nothing and go on along their own ways on, to code a path reaches,
+    /// which goes on along its own edges only.
+    fn side(&self, skips: bool, k: usize, b: BlockId) -> Side {
+        let dead = |b: BlockId| skips && !self.shape.reachable(b);
+        let own = |b: BlockId| match (self.again(k, b), dead(b)) {
+            (Some(i), _) => self.later[k][i][usize::from(skips)].clone(),
+            (None, true) => Side::default(),
+            (None, false) => self.lasting[k][b.0 as usize].clone(),
+        };
+        let next = |b: BlockId, out: &mut Vec<BlockId>| {
+            if self.again(k, b).is_some() {
+                return;
+            }
+            out.extend(self.shape.f.block(b).terminator.successors());
+            if dead(b) {
+                out.extend(self.ways_on(b));
+            }
+        };
+        let answer = self.closures[usize::from(skips)][k].ask(self.budget, b, own, next);
+        answer
+            .map(|s| (*s).clone())
+            .open_means(self.unknown.clone())
     }
 }
 
@@ -893,11 +990,11 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             .open_means(None)
     }
 
-    /// [`EffectOrder`]: the sides of each origin and project call. Three closures over the
-    /// blocks, on one budget of the function, decide every block once, whatever number of
-    /// places ask: what reaches a block (through exception edges too), what a block reaches
-    /// through normal edges, and what it reaches through the ways on that a `raise` cuts off
-    /// ([`IrFunction::fall_through`]). Past the budget a side counts every call and is open.
+    /// [`EffectOrder`]: the sides of each origin and project call. Closures over the blocks, on
+    /// one budget of the function, decide every block once, whatever number of places ask: what
+    /// reaches a block (through exception edges too), and per key of [`Onward`] what a block
+    /// reaches through normal edges and what it reaches through the ways on that a `raise` cuts
+    /// off ([`IrFunction::fall_through`]). Past the budget a side counts every call and is open.
     pub fn effect_order(&self, input: &OrderInput<'_>) -> EffectOrder {
         let f = self.shape.f;
         let n = f.blocks.len();
@@ -924,6 +1021,13 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
         // place in it on the way on (the cleanup it runs as it raises left out).
         let mut keys: Vec<Vec<usize>> = places.iter().map(|&p| cleanups.left(p)).collect();
         keys.push(Vec::new());
+        // A later iteration of a loop around some of a key's `try`s goes on with the others. The
+        // loops around a place's `try`s nest, so the key past an inner header and then an outer
+        // one is the key past the outer one: one round finds every key.
+        let past: Vec<Vec<usize>> = (keys.iter())
+            .flat_map(|key| (cleanups.headers(key).into_iter()).map(|h| cleanups.outside(key, h)))
+            .collect();
+        keys.extend(past);
         keys.sort();
         keys.dedup();
         let lasting: Vec<Vec<Side>> = (keys.iter())
@@ -940,8 +1044,6 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
         }
         let budget = Budget::of_function("raises::effect_order", f);
         let back = Closure::new();
-        let fwd: Vec<_> = keys.iter().map(|_| Closure::new()).collect();
-        let on: Vec<_> = keys.iter().map(|_| Closure::new()).collect();
         let unknown = Side {
             own: Targets {
                 open: true,
@@ -957,35 +1059,28 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             let next = |b: BlockId, out: &mut Vec<BlockId>| out.extend(&preds[b.0 as usize]);
             settle(back.ask(&budget, b, own, next))
         };
-        let reached = |k: usize, b: BlockId| {
-            let own = |b: BlockId| lasting[k][b.0 as usize].clone();
-            let next = |b: BlockId, out: &mut Vec<BlockId>| {
-                out.extend(f.block(b).terminator.successors());
-            };
-            settle(fwd[k].ask(&budget, b, own, next))
+        let again = (keys.iter())
+            .map(|key| {
+                (cleanups.headers(key).into_iter())
+                    .map(|h| {
+                        let past = cleanups.outside(key, h);
+                        (h, keys.binary_search(&past).unwrap_or_default())
+                    })
+                    .collect()
+            })
+            .collect();
+        let fresh = || keys.iter().map(|_| Closure::new()).collect();
+        let mut onward = Onward {
+            shape: self.shape,
+            budget: &budget,
+            lasting: &lasting,
+            again,
+            sizes: keys.iter().map(Vec::len).collect(),
+            later: vec![Vec::new(); keys.len()],
+            closures: [fresh(), fresh()],
+            unknown: unknown.clone(),
         };
-        // A `raise` skips what its block would have gone on to had it not raised. That way on
-        // may pass blocks no path reaches (code after the `raise`, the join of a construct whose
-        // every arm raised): they run nothing and go on along their own ways on, to code a path
-        // reaches, which goes on along its own edges only.
-        let ways_on = |b: BlockId| {
-            let from = f.fall_through.partition_point(|&(a, _)| a < b);
-            let to = f.fall_through.partition_point(|&(a, _)| a <= b);
-            f.fall_through[from..to].iter().map(|&(_, s)| s)
-        };
-        let skipped = |k: usize, b: BlockId| {
-            let own = |b: BlockId| match self.shape.reachable(b) {
-                true => lasting[k][b.0 as usize].clone(),
-                false => Side::default(),
-            };
-            let next = |b: BlockId, out: &mut Vec<BlockId>| {
-                out.extend(f.block(b).terminator.successors());
-                if !self.shape.reachable(b) {
-                    out.extend(ways_on(b));
-                }
-            };
-            settle(on[k].ask(&budget, b, own, next))
-        };
+        onward.fill();
         let before = |b: BlockId, at: usize| {
             let mut side = Side::default();
             for &p in &preds[b.0 as usize] {
@@ -1000,8 +1095,8 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
             match place {
                 Place::Raise(b) => {
                     let mut after = Side::default();
-                    for s in ways_on(b) {
-                        after.join(&skipped(k, s));
+                    for s in onward.ways_on(b) {
+                        after.join(&onward.side(true, k, s));
                     }
                     Anchor {
                         before: before(b, usize::MAX),
@@ -1014,7 +1109,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
                         false => cleanups.past(&key, b, at, &raw[b.0 as usize]),
                     };
                     for s in f.block(b).terminator.successors() {
-                        after.join(&reached(k, s));
+                        after.join(&onward.side(false, k, s));
                     }
                     Anchor {
                         before: before(b, at),

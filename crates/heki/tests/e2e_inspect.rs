@@ -4990,8 +4990,8 @@ def retry(err, name: str) -> None:
 /// A `finally` body runs however its `try` is left, also when a raise in the `try` (its body, a
 /// clause) leaves it: a raise skips none of it, in the copy for normal completion or for a
 /// `return`, nested or not, and a call that may raise neither. What a raise in the body itself
-/// skips of the rest of it, and the body of a `try` after the raise, are skipped. The body a later
-/// iteration of a loop would run has this iteration's spans: left out as well.
+/// skips of the rest of it, and the body of a `try` after the raise, are skipped, and so is the
+/// body a later iteration of a loop would run.
 #[test]
 fn a_raise_skips_no_finally_body_it_runs_on_its_way_out() {
     let p = Project::new("inspect_raise_effects_cleanup");
@@ -5025,12 +5025,175 @@ fn a_raise_skips_no_finally_body_it_runs_on_its_way_out() {
         ("call_in_try", sides("", "")),
         ("finally_on_return", sides("", "ys")),
         ("in_handler", sides("", "")),
-        ("in_loop", sides("xs", "")),
+        ("in_loop", sides("xs", "xs")),
         ("later_try", sides("", "xs")),
         ("in_finally_body", sides("", "xs")),
     ];
     assert_eq!(got, want);
 }
+
+/// A raise in a `try` in a loop runs the `finally` body once as it leaves, and skips the later
+/// iterations, their copies of the body included: the way back to the header of a loop around
+/// the `try` (the back edge, a `continue`) starts a later iteration. A loop inside the `try`
+/// starts none, and a `break` leaves the loop.
+#[test]
+fn a_raise_in_a_loop_skips_the_finally_body_of_the_later_iterations() {
+    let p = Project::new("inspect_raise_effects_loop_cleanup");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/loops.py", CLEANUP_IN_LOOPS);
+    let mut got = Vec::new();
+    for name in [
+        "for_loop",
+        "while_loop",
+        "while_true",
+        "in_handler",
+        "nested_loops",
+        "loop_in_try",
+        "try_around_loop",
+        "may_break",
+        "always_break",
+        "with_continue",
+        "no_loop",
+    ] {
+        got.push((name, around(&report(&p, &format!("pkg.loops.{name}")))));
+    }
+    let sides = |before: &str, after: &str| {
+        vec![(
+            "builtins.ValueError".to_owned(),
+            before.to_owned(),
+            after.to_owned(),
+        )]
+    };
+    let want = vec![
+        ("for_loop", sides("output", "output")),
+        ("while_loop", sides("xs", "xs")),
+        ("while_true", sides("xs", "xs")),
+        ("in_handler", sides("xs", "xs")),
+        ("nested_loops", sides("xs", "xs")),
+        ("loop_in_try", sides("xs", "xs")),
+        ("try_around_loop", sides("ys", "ys")),
+        ("may_break", sides("xs", "xs")),
+        ("always_break", sides("", "")),
+        ("with_continue", sides("output", "output")),
+        ("no_loop", sides("", "")),
+    ];
+    assert_eq!(got, want);
+}
+
+const CLEANUP_IN_LOOPS: &str = r#"def lookup(flag: bool) -> None:
+    if flag:
+        raise KeyError()
+
+
+def for_loop(items: list[int]) -> None:
+    for item in items:
+        try:
+            if item:
+                raise ValueError()
+        finally:
+            print(item)
+
+
+def while_loop(n: int, xs: list[int]) -> None:
+    while n:
+        n -= 1
+        try:
+            if n == 3:
+                raise ValueError()
+        finally:
+            xs.append(n)
+
+
+def while_true(xs: list[int]) -> None:
+    while True:
+        try:
+            if len(xs) > 3:
+                raise ValueError()
+        finally:
+            xs.append(1)
+
+
+def in_handler(items: list[int], xs: list[int]) -> None:
+    for item in items:
+        try:
+            try:
+                lookup(item > 0)
+            except KeyError:
+                raise ValueError()
+        finally:
+            xs.append(item)
+
+
+def nested_loops(rows: list[list[int]], xs: list[int]) -> None:
+    for row in rows:
+        for item in row:
+            try:
+                if item:
+                    raise ValueError()
+            finally:
+                xs.append(item)
+
+
+def loop_in_try(items: list[int], xs: list[int], ys: list[int]) -> None:
+    try:
+        for item in items:
+            try:
+                if item:
+                    raise ValueError()
+            finally:
+                xs.append(item)
+    finally:
+        ys.append(1)
+
+
+def try_around_loop(items: list[int], xs: list[int], ys: list[int]) -> None:
+    try:
+        for item in items:
+            if item:
+                raise ValueError()
+            ys.append(item)
+    finally:
+        xs.append(1)
+
+
+def may_break(items: list[int], xs: list[int]) -> None:
+    for item in items:
+        try:
+            if item > 1:
+                raise ValueError()
+            if item:
+                break
+        finally:
+            xs.append(item)
+
+
+def always_break(items: list[int], xs: list[int]) -> None:
+    for item in items:
+        try:
+            if item:
+                raise ValueError()
+            break
+        finally:
+            xs.append(item)
+
+
+def with_continue(items: list[int], xs: list[int]) -> None:
+    for item in items:
+        try:
+            if item:
+                raise ValueError()
+            continue
+        finally:
+            print(item)
+
+
+def no_loop(flag: bool, xs: list[int]) -> None:
+    try:
+        if flag:
+            raise ValueError()
+    finally:
+        print(flag)
+"#;
 
 /// A callee's change of an argument is the caller's change of what it passes: a module global
 /// it hands (directly or through another call), both for the call's own effects and around the

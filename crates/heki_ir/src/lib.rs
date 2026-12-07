@@ -1042,6 +1042,10 @@ pub struct IrFunction {
     /// that body, however it leaves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finally_trys: Vec<Span>,
+    /// The headers of the loops around the `try` of each of [`Self::finally_bodies`], outermost
+    /// first: the way back to one starts a later iteration, which runs the body again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finally_loops: Vec<Vec<BlockId>>,
     /// The blocks a `raise` statement naming what it raises ends, in order, with the cause of
     /// `raise ... from` when it names one. A failed `assert` also ends in a `Raise`, of the
     /// message, but raises `AssertionError` with it: no entry.
