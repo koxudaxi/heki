@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Project, heki_command, output, packs};
+use common::{Project, heki_command, keep, output, packs, taken};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -835,13 +835,9 @@ fn a_fix_with_nothing_to_fix_writes_the_pack_a_later_check_takes() {
     assert_eq!(fixed.0, 1, "{fixed:?}");
     let written = packs(&p.dir.join(".heki_cache"));
     assert_eq!(written.len(), 1, "{fixed:?}");
-    // A check that analyzed again would write the pack anew, with the time of now.
-    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
-    let pack = std::fs::File::options().write(true).open(&written[0]);
-    pack.unwrap().set_modified(old).unwrap();
+    let kept = keep(&written);
     let warm = check(&p.dir, &[], &[]);
-    let modified = std::fs::metadata(&written[0]).unwrap().modified().unwrap();
-    assert_eq!(modified, old, "the check analyzed again: {warm:?}");
+    assert!(taken(&kept[0]), "the check analyzed again: {warm:?}");
     assert_eq!(warm, check(&p.dir, &["--no-cache"], &[]));
     assert_eq!(fixed.1, warm.1);
     assert_eq!(
@@ -895,16 +891,6 @@ fn advised() -> Project {
     p
 }
 
-/// Set the time `packs` were written to long ago: a run that analyzes again writes its pack anew.
-fn age(packs: &[std::path::PathBuf]) -> std::time::SystemTime {
-    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
-    for pack in packs {
-        let file = std::fs::File::options().write(true).open(pack).unwrap();
-        file.set_modified(old).unwrap();
-    }
-    old
-}
-
 #[test]
 fn a_warm_recommend_prints_the_bytes_of_the_cold_one() {
     let p = advised();
@@ -933,14 +919,14 @@ fn a_warm_recommend_prints_the_bytes_of_the_cold_one() {
                 before + 1,
                 "{args:?}: one pack per option set"
             );
-            let old = age(&written);
+            let kept = keep(&written);
             let warm = recommend(&p.dir, args, &[]);
             assert_eq!(warm, cold, "{config:?} {args:?}");
-            for pack in &written {
-                let modified = std::fs::metadata(pack).unwrap().modified().unwrap();
-                assert_eq!(
-                    modified, old,
-                    "{args:?} analyzed again instead of taking {pack:?}"
+            for kept in &kept {
+                assert!(
+                    taken(kept),
+                    "{args:?} analyzed again instead of taking {:?}",
+                    kept.0
                 );
             }
             assert_eq!(warm, recommend(&p.dir, args, &[("HEKI_NO_CACHE", "true")]));
@@ -1046,11 +1032,10 @@ fn recommend_with_no_cache_reads_and_writes_none() {
     }
     let cold = recommend(&p.dir, &[], &[]);
     let written = packs(&cache);
-    let old = age(&written);
+    let kept = keep(&written);
     assert_eq!(recommend(&p.dir, &["-n"], &[]), cold);
     assert_eq!(packs(&cache), written);
-    let modified = std::fs::metadata(&written[0]).unwrap().modified().unwrap();
-    assert_eq!(modified, old);
+    assert!(taken(&kept[0]));
 }
 
 #[test]
@@ -1087,12 +1072,11 @@ fn check_and_recommend_keep_their_own_packs_in_one_folder() {
     let advice = recommend(&p.dir, &[], &[]);
     let written = packs(&cache);
     assert_eq!(written.len(), 2, "{written:?}");
-    let old = age(&written);
+    let kept = keep(&written);
     assert_eq!(check(&p.dir, &[], &[]), checked);
     assert_eq!(recommend(&p.dir, &[], &[]), advice);
-    for pack in &written {
-        let modified = std::fs::metadata(pack).unwrap().modified().unwrap();
-        assert_eq!(modified, old, "{pack:?} was written again");
+    for kept in &kept {
+        assert!(taken(kept), "{:?} was written again", kept.0);
     }
 }
 
@@ -1247,14 +1231,10 @@ fn an_environment_file_that_is_not_utf8_is_checked_by_its_bytes() {
     std::fs::write(&legacy, b"x: int  # \xff\n").unwrap();
     assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
     let pack = packs(&p.dir.join(".heki_cache")).remove(0);
-    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    let written = || std::fs::metadata(&pack).unwrap().modified().unwrap();
-    let file = std::fs::File::options().write(true).open(&pack).unwrap();
-    file.set_modified(old).unwrap();
-    drop(file);
+    let kept = keep(&[pack.clone()]);
     assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
-    assert_eq!(written(), old, "the stored result is taken");
+    assert!(taken(&kept[0]), "the stored result is taken");
     std::fs::write(&legacy, b"x: str  # \xff\n").unwrap();
     assert_eq!(blocking_with_environment(&p), ["app.py:5"]);
-    assert_ne!(written(), old, "a changed file misses");
+    assert!(!taken(&kept[0]), "a changed file misses");
 }

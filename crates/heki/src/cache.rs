@@ -737,10 +737,11 @@ fn remove_written(
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         let name = entry.file_name();
-        let found = match name.to_str() {
-            Some(name) => written(&entry, name)?,
-            None => None,
-        };
+        let found = name
+            .to_str()
+            .map(|name| written(&entry, name))
+            .transpose()?
+            .flatten();
         match found {
             Some(Written::File) => std::fs::remove_file(entry.path())?,
             Some(Written::Folder(remove)) => kept.extend(remove(&entry.path())?),
@@ -1264,6 +1265,8 @@ mod tests {
         let folder = Folder::new("entry");
         let name = write_entry(&folder.0, b"body").unwrap();
         assert_eq!(read_entry(&folder.0, &name).as_deref(), Some(&b"body"[..]));
+        // A pack naming something that cannot be an entry names nothing.
+        assert_eq!(read_entry(&folder.0, "x"), None);
         let path = entry_path(&folder.0, &name);
         let mut bytes = std::fs::read(&path).unwrap();
         *bytes.last_mut().unwrap() ^= 1;

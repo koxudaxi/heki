@@ -67,6 +67,28 @@ pub struct Project {
 /// the tests of a binary as threads of one process, and tests may share a name (a helper making
 /// the same project for several tests), so a directory named by both alone would be removed by
 /// one test while another works in it.
+/// Links to `packs` as they are now, for [`taken`]: a run that takes a pack marks it used, which
+/// moves its time, so the time cannot tell a pack taken from one written anew.
+pub fn keep(packs: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+    let dir = fresh_dir("kept");
+    (packs.iter().enumerate())
+        .map(|(i, pack)| {
+            let link = dir.join(i.to_string());
+            std::fs::hard_link(pack, &link).unwrap();
+            (pack.clone(), link)
+        })
+        .collect()
+}
+
+/// Whether the pack [`keep`] linked is still the file it linked: the runs since took it, and
+/// none wrote it anew. A time set through the link shows on the pack only when they are one file.
+pub fn taken((pack, link): &(PathBuf, PathBuf)) -> bool {
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 30);
+    let file = std::fs::File::options().write(true).open(link).unwrap();
+    file.set_modified(old).unwrap();
+    std::fs::metadata(pack).unwrap().modified().unwrap() == old
+}
+
 pub fn fresh_dir(name: &str) -> PathBuf {
     static MADE: AtomicUsize = AtomicUsize::new(0);
     let n = MADE.fetch_add(1, Ordering::Relaxed);
@@ -124,24 +146,18 @@ impl Project {
             )
         };
         let cold = run();
-        // A warm run that analyzed again would write its pack anew, with the time of now.
-        let written = packs(&cache);
-        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 30);
-        for pack in &written {
-            let file = std::fs::File::options().write(true).open(pack).unwrap();
-            file.set_modified(old).unwrap();
-        }
+        let written = keep(&packs(&cache));
         let warm = run();
         let shown = args.join(" ");
         assert_eq!(
             warm, cold,
             "`heki {shown}` printed another result warm than cold"
         );
-        for pack in &written {
-            let modified = std::fs::metadata(pack).unwrap().modified().unwrap();
-            assert_eq!(
-                modified, old,
-                "`heki {shown}` analyzed again instead of taking {pack:?}"
+        for kept in &written {
+            assert!(
+                taken(kept),
+                "`heki {shown}` analyzed again instead of taking {:?}",
+                kept.0
             );
         }
         let _ = std::fs::remove_dir_all(&cache);
