@@ -62,7 +62,7 @@ pub use selection::{
 };
 pub use snapshot::{SNAPSHOT_FILE, SnapshotError, SummarySnapshot};
 
-use allowance_uses::AllowanceUses;
+use allowance_uses::{AllowanceUses, Judging, Judgment};
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
@@ -1844,6 +1844,22 @@ impl ProjectShared {
         )
     }
 
+    /// The reports of the rules judged over the whole index, by rule in the table's order and
+    /// by file in path order, positioned in no file's lines; none when not judged or when a
+    /// rule's configuration is invalid.
+    pub fn reports_by_file(&self) -> Option<Vec<Vec<(&Path, &[Diagnostic])>>> {
+        let judged = self.kept.get()?;
+        let lists = judged.reports.iter().map(|reports| {
+            let by_file = reports.as_ref().ok()?;
+            let mut files: Vec<(&Path, &[Diagnostic])> = (by_file.iter())
+                .map(|(path, d)| (path.as_path(), d.as_slice()))
+                .collect();
+            files.sort_unstable_by_key(|(path, _)| *path);
+            Some(files)
+        });
+        lists.collect()
+    }
+
     /// `EFF117`'s view of the project in this state, when judged with the rule selected.
     pub fn guarded_view(&self) -> Option<&GuardedView> {
         let (view, _) = self.kept.get()?.guarded.as_ref()?;
@@ -1862,13 +1878,26 @@ impl ProjectShared {
     /// building the view and `MUT202`'s table reads is recorded for them.
     fn of(&self, cx: &CheckContext<'_>, root: &Path, kept: bool) -> &Judged {
         self.kept.get_or_init(|| {
+            // What the judgments mark of the allowances is theirs, on every thread they run on.
+            let shared = || Judging::of(Judgment::Shared);
+            let _shared = shared();
             let (owners, boundaries, imports) = (
-                || mut_rules::prepare_owner_rules(cx),
-                || eff_rules::prepare_boundaries(cx),
-                || imp_rules::prepare_import_targets(cx, kept),
+                || {
+                    let _shared = shared();
+                    mut_rules::prepare_owner_rules(cx);
+                },
+                || {
+                    let _shared = shared();
+                    eff_rules::prepare_boundaries(cx);
+                },
+                || {
+                    let _shared = shared();
+                    imp_rules::prepare_import_targets(cx, kept);
+                },
             );
             let judge = |run: &ProjectRun| match run {
                 ProjectRun::Shared(rule) => {
+                    let _shared = shared();
                     let mut d = Vec::new();
                     Some(rule(cx, &mut d).map(|()| by_file(d)))
                 }
@@ -2054,6 +2083,8 @@ pub fn check_project(
     // another. A rule over the checked files reports in them only.
     let report = |run: &ProjectRun| match run {
         ProjectRun::PerCheck(rule) => {
+            // A rule over the checked files marks for the file it judges ([`Judging::file`]).
+            let _unscoped = Judging::of(Judgment::Unscoped);
             let mut d = Vec::new();
             Some(rule(&cx, &mut d).map(|()| {
                 d.retain(|d| cx.unit(&d.path).is_some());
@@ -2108,6 +2139,7 @@ pub fn check_project(
     // The entry points `EFF121` follows exceptions to: one pass over the index per check.
     let entries = (cx.selection.is_enabled("EFF121")).then(|| eff_rules::Entries::of(&cx));
     let check_unit = |u: &ModuleUnit<'_>| {
+        let _judging = Judging::file(&u.input.path);
         let u = &UnitRun::new(u);
         let mut d = Vec::new();
         if let Some(view) = guarded {

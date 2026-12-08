@@ -419,7 +419,7 @@ fn a_damaged_or_foreign_pack_is_ignored_and_written_again() {
     let p = project();
     let cold = check(&p.dir, &[], &[]);
     let pack = packs(&p.dir.join(".heki_cache")).remove(0);
-    let entry = entries(&p.dir.join(".heki_cache")).remove(0);
+    let entry = named(&pack).remove(0);
     for file in [pack, entry] {
         let good = std::fs::read(&file).unwrap();
         // The body is still JSON, of another report or key: only the checksum tells.
@@ -444,6 +444,53 @@ fn a_damaged_or_foreign_pack_is_ignored_and_written_again() {
             assert_eq!(std::fs::read(&file).unwrap(), good, "{}", file.display());
         }
     }
+}
+
+/// The entries the pack at `pack` names, the result first, and the entry of the state its
+/// analysis left.
+fn named(pack: &Path) -> Vec<PathBuf> {
+    let manifest = manifest(pack);
+    let names = manifest["entries"].as_array().unwrap().iter();
+    let folder = pack.parent().unwrap().join("entries");
+    (names.map(|name| name.as_str().unwrap()))
+        .map(|name| folder.join(&name[..2]).join(name))
+        .collect()
+}
+
+/// The body of the pack at `pack`, after its header.
+fn manifest(pack: &Path) -> serde_json::Value {
+    let bytes = std::fs::read(pack).unwrap();
+    serde_json::from_slice(&bytes[b"HEKICACHE".len() + 4 + 1 + 8 + 32..]).unwrap()
+}
+
+/// A run that analyzes keeps, besides its result, an entry for each file it indexed and the
+/// state of its analysis naming them, before the pack names them all. A run judging which
+/// exempting decorators hid nothing analyzes a second index, and keeps its result only.
+#[test]
+fn a_run_keeps_an_entry_per_file_and_the_state_naming_them() {
+    let p = project();
+    p.write("pkg/broken.py", "def f(:\n");
+    let cold = check(&p.dir, &[], &[]);
+    let pack = packs(&p.dir.join(".heki_cache")).remove(0);
+    let kept = named(&pack);
+    let state = manifest(&pack)["state"].as_str().unwrap().to_owned();
+    assert_eq!(kept[1].file_name().unwrap(), state.as_str());
+    // The result, the state, and the three files of the index (the broken one too).
+    assert_eq!(kept.len(), 5, "{kept:?}");
+    for entry in &kept {
+        assert!(entry.is_file(), "{}", entry.display());
+    }
+    assert_eq!(check(&p.dir, &["--no-cache"], &[]), cold);
+    let decorated = project();
+    decorated.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nreport-unused-suppressions = true\n\n[[tool.heki.effect-boundaries]]\nname = \"quiet\"\nscopes = [\"pkg.mod:*\"]\nforbid = [\"sleep\"]\nexempt-decorators = [{ name = \"pkg.mod.quiet\" }]\n",
+    );
+    let cold = check(&decorated.dir, &[], &[]);
+    let pack = packs(&decorated.dir.join(".heki_cache")).remove(0);
+    assert_eq!(manifest(&pack)["state"], serde_json::Value::Null);
+    assert_eq!(named(&pack).len(), 1);
+    assert_eq!(check(&decorated.dir, &["--no-cache"], &[]), cold);
 }
 
 /// The entries of the version folders of `cache`.

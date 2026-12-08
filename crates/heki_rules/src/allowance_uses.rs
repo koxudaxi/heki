@@ -7,8 +7,78 @@
 
 use crate::selection::RuleSelection;
 use heki_env::{EntryPlace, FunctionEntry, HekiConfig, IgnoredImport, UnusedAllowances};
-use std::sync::Arc;
+use rustc_hash::FxHashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Whose judgment a mark belongs to: a check of one file, the judgments over the whole index
+/// that every check shares ([`crate::ProjectShared`]), or neither.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub enum Judgment {
+    /// A mark made outside the judgments and the checks of files.
+    #[default]
+    Unscoped,
+    Shared,
+    File(PathBuf),
+}
+
+thread_local! {
+    /// What the code running on this thread judges ([`Judging`]).
+    static JUDGING: RefCell<Judgment> = const { RefCell::new(Judgment::Unscoped) };
+}
+
+/// While it lives, the marks made on its thread belong to one judgment. It gives the thread
+/// back to the judgment it was in when dropped.
+pub(crate) struct Judging(Judgment);
+
+impl Judging {
+    pub(crate) fn of(judged: Judgment) -> Self {
+        Self(JUDGING.with_borrow_mut(|now| std::mem::replace(now, judged)))
+    }
+
+    /// The check of the file at `path`.
+    pub(crate) fn file(path: &Path) -> Self {
+        Self::of(Judgment::File(path.to_path_buf()))
+    }
+}
+
+impl Drop for Judging {
+    fn drop(&mut self) {
+        let before = std::mem::take(&mut self.0);
+        JUDGING.with_borrow_mut(|now| *now = before);
+    }
+}
+
+/// The slots each judgment marked, while a run attributes its marks
+/// ([`AllowanceUses::attributed`]).
+#[derive(Debug, Default)]
+struct Attribution(Mutex<FxHashMap<Judgment, BTreeSet<u32>>>);
+
+impl Attribution {
+    fn mark(&self, slot: u32) {
+        let judged = JUDGING.with_borrow(Judgment::clone);
+        let mut by = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        by.entry(judged).or_default().insert(slot);
+    }
+}
+
+/// The slots of the marks each judgment of a run made: the slots number every entry of every
+/// key that a run judges, in the order [`AllowanceUses::of`] lists them.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MarkedBy {
+    /// By the judgments over the whole index.
+    pub shared: Vec<u32>,
+    /// By the check of each file.
+    pub files: BTreeMap<PathBuf, Vec<u32>>,
+    /// Outside both.
+    pub unscoped: Vec<u32>,
+}
 
 /// A contract kind whose allowances a run judges: its section, the rule that judges its
 /// accesses, and its allowing keys (an owner contract's: the functions allowed, the exempt
@@ -178,14 +248,23 @@ fn contracts(config: &HekiConfig) -> Vec<Contract<'_>> {
 /// The marks of the entries of one allowing key of one contract, by position; none when the
 /// contract does not judge its allowances.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct EntryMarks(Option<Arc<[AtomicBool]>>);
+pub(crate) struct EntryMarks(Option<KeyRef>);
+
+/// The marks of one key, with the slot of its first entry and, in a run that attributes them,
+/// where each mark's judgment is noted.
+#[derive(Debug, Clone)]
+struct KeyRef {
+    marks: Arc<[AtomicBool]>,
+    first: u32,
+    attribution: Option<Arc<Attribution>>,
+}
 
 /// Marks are where checks record uses, so they compare by identity: two lists of the same flags
 /// are still two places.
 impl PartialEq for EntryMarks {
     fn eq(&self, other: &Self) -> bool {
-        let place = |marks: &Option<Arc<[AtomicBool]>>| {
-            marks.as_ref().map(|a| Arc::as_ptr(a).cast::<AtomicBool>())
+        let place = |marks: &Option<KeyRef>| {
+            (marks.as_ref()).map(|k| Arc::as_ptr(&k.marks).cast::<AtomicBool>())
         };
         place(&self.0) == place(&other.0)
     }
@@ -193,16 +272,19 @@ impl PartialEq for EntryMarks {
 
 impl EntryMarks {
     pub(crate) fn set(&self, position: usize) {
-        if let Some(mark) = self.0.as_ref().and_then(|m| m.get(position)) {
+        let Some(key) = &self.0 else { return };
+        if let Some(mark) = key.marks.get(position) {
             mark.store(true, Ordering::Relaxed);
+            if let Some(attribution) = &key.attribution {
+                attribution.mark(key.first + position as u32);
+            }
         }
     }
 
     /// Mark every entry: the run cannot tell which of them allowed an access.
     pub(crate) fn set_all(&self) {
-        for mark in self.0.iter().flat_map(|m| m.iter()) {
-            mark.store(true, Ordering::Relaxed);
-        }
+        let len = self.0.as_ref().map_or(0, |key| key.marks.len());
+        (0..len).for_each(|position| self.set(position));
     }
 
     pub(crate) fn is_on(&self) -> bool {
@@ -235,6 +317,8 @@ struct KeyMarks {
     contract: usize,
     key: &'static str,
     marks: Arc<[AtomicBool]>,
+    /// The slot of its first entry.
+    first: u32,
 }
 
 /// Which entries of the contracts that judge their allowances (`unused-allowances`) allowed an
@@ -242,13 +326,14 @@ struct KeyMarks {
 #[derive(Debug, Default)]
 pub struct AllowanceUses {
     keys: Vec<KeyMarks>,
+    attribution: Option<Arc<Attribution>>,
 }
 
 impl AllowanceUses {
     /// The marks of the contracts of `config` that judge their allowances and whose rule
     /// `selection` runs (a rule that does not run allows nothing); `None` when there are none.
     pub fn of(config: &HekiConfig, selection: &RuleSelection) -> Option<Self> {
-        let mut keys = Vec::new();
+        let mut keys: Vec<KeyMarks> = Vec::new();
         let judged = contracts(config).into_iter().filter(|c| {
             c.judged.unwrap_or_default() != UnusedAllowances::Ignore
                 && selection.is_enabled(c.kind.rule)
@@ -256,23 +341,71 @@ impl AllowanceUses {
         for c in judged {
             for (&key, entries) in c.kind.keys.iter().zip(c.lists) {
                 if !entries.is_empty() {
+                    let first = keys.last().map_or(0, |k| k.first + k.marks.len() as u32);
                     keys.push(KeyMarks {
                         kind: c.kind.kind,
                         contract: c.index,
                         key,
                         marks: entries.iter().map(|_| AtomicBool::new(false)).collect(),
+                        first,
                     });
                 }
             }
         }
-        (!keys.is_empty()).then_some(Self { keys })
+        (!keys.is_empty()).then_some(Self {
+            keys,
+            attribution: None,
+        })
+    }
+
+    /// These marks, noting for each mark the judgment that made it ([`Self::marked_by`]).
+    #[must_use]
+    pub fn attributed(self) -> Self {
+        Self {
+            attribution: Some(Arc::default()),
+            ..self
+        }
+    }
+
+    /// The slots marked so far.
+    pub fn marked(&self) -> Vec<u32> {
+        let slots = self.keys.iter().flat_map(|k| {
+            let marked = k.marks.iter().enumerate();
+            marked.filter_map(|(i, m)| m.load(Ordering::Relaxed).then_some(k.first + i as u32))
+        });
+        slots.collect()
+    }
+
+    /// The slots each judgment marked, when the marks are [`Self::attributed`].
+    pub fn marked_by(&self) -> Option<MarkedBy> {
+        let attribution = self.attribution.as_ref()?;
+        let by = attribution
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = MarkedBy::default();
+        for (judged, slots) in by.iter() {
+            let slots = slots.iter().copied().collect();
+            match judged {
+                Judgment::Unscoped => out.unscoped = slots,
+                Judgment::Shared => out.shared = slots,
+                Judgment::File(path) => {
+                    out.files.insert(path.clone(), slots);
+                }
+            }
+        }
+        Some(out)
     }
 
     /// The marks of `key` of the contract at `contract` of `kind`.
     fn key(&self, kind: &str, contract: usize, key: &str) -> EntryMarks {
         let found =
             (self.keys.iter()).find(|k| k.kind == kind && k.contract == contract && k.key == key);
-        EntryMarks(found.map(|k| Arc::clone(&k.marks)))
+        EntryMarks(found.map(|k| KeyRef {
+            marks: Arc::clone(&k.marks),
+            first: k.first,
+            attribution: self.attribution.clone(),
+        }))
     }
 
     /// The marks of `key` of the contract at `contract` of `kind` (`import-boundaries`,
@@ -309,7 +442,7 @@ impl AllowanceUses {
             let kind = c.kind.kind;
             for (&key, entries) in c.kind.keys.iter().zip(c.lists) {
                 // A contract that does not judge its allowances, or an empty key, has no marks.
-                let EntryMarks(Some(marks)) = self.key(kind, c.index, key) else {
+                let EntryMarks(Some(KeyRef { marks, .. })) = self.key(kind, c.index, key) else {
                     continue;
                 };
                 let unmarked =
@@ -375,5 +508,121 @@ impl UnusedAllowance {
             "`{}` entry `{}` of {}{places} allowed no access in the analyzed files",
             self.key, self.entry, self.contract
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{Facts, Indexed, Project, ProjectOptions};
+    use crate::selection::Selectors;
+
+    /// Contracts of every kind that judges its allowances, each with an entry a check uses
+    /// and one no access uses.
+    const PYPROJECT: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201", "EFF201", "IMP201"]
+
+[[tool.heki.write-owners]]
+name = "w"
+targets = ["Store.count"]
+allowed-writers = ["pkg.store:Store.bump", "pkg.users:never"]
+unused-allowances = "warning"
+
+[[tool.heki.effect-boundaries]]
+name = "quiet"
+scopes = ["pkg.scope:*"]
+forbid = ["sleep"]
+allowed-callees = ["pkg.helpers:*", "pkg.users:*"]
+unused-allowances = "warning"
+
+[[tool.heki.import-boundaries]]
+name = "layers"
+importers = ["pkg.scope"]
+forbidden-imports = ["pkg.helpers", "pkg.users"]
+allowed-imports = ["pkg.helpers", "pkg.store"]
+unused-allowances = "warning"
+"#;
+
+    const FILES: [(&str, &str); 5] = [
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/store.py",
+            "class Store:\n    def __init__(self) -> None:\n        self.count = 0\n\n    def bump(self) -> None:\n        self.count += 1\n",
+        ),
+        ("pkg/users.py", "def never() -> None:\n    pass\n"),
+        (
+            "pkg/helpers.py",
+            "import time\n\n\ndef nap() -> None:\n    time.sleep(1)\n",
+        ),
+        (
+            "pkg/scope.py",
+            "from pkg.helpers import nap\n\n\ndef run() -> None:\n    nap()\n",
+        ),
+    ];
+
+    /// The marks of a run that attributes them are the marks of a run that does not, and each
+    /// was made by a check of one file or by the judgments every check shares: the slots
+    /// attributed to the judgments and to each file add up to the run's.
+    #[test]
+    fn the_marks_of_each_judgment_add_up_to_the_runs() {
+        let dir = std::env::temp_dir().join(format!("heki_rules_marks_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pkg")).unwrap();
+        std::fs::write(dir.join("pyproject.toml"), PYPROJECT).unwrap();
+        for (path, text) in FILES {
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        let paths = [dir.clone()];
+        let opts = ProjectOptions {
+            paths: &paths,
+            ..ProjectOptions::default()
+        };
+        let run = |kept: bool| {
+            let project = Project::load(&opts).unwrap();
+            let selection =
+                RuleSelection::resolve(&project.env.cfg.lint, &Selectors::default()).unwrap();
+            let indexed = if kept {
+                Indexed::build_kept(project, selection, None, Facts::Check)
+            } else {
+                Indexed::build(project, selection, None, Facts::Check)
+            };
+            let indexed = indexed.unwrap();
+            let found = indexed.diagnose().unwrap();
+            (indexed, found)
+        };
+        let (plain, plain_found) = run(false);
+        let (kept, kept_found) = run(true);
+        assert_eq!(kept_found, plain_found);
+        let (plain_uses, uses) = (
+            plain.allowance_uses.as_ref().unwrap(),
+            kept.allowance_uses.as_ref().unwrap(),
+        );
+        assert_eq!(plain_uses.marked_by(), None);
+        let marked = uses.marked();
+        assert_eq!(marked, plain_uses.marked());
+        let by = uses.marked_by().unwrap();
+        assert!(by.unscoped.is_empty(), "{by:?}");
+        let files: BTreeSet<&Path> = by.files.keys().map(PathBuf::as_path).collect();
+        // `pkg.store:Store.bump` is used by the check of the file writing, `pkg.helpers:*` of
+        // `allowed-callees` and `pkg.helpers` of `allowed-imports` by the check of the file in
+        // the scope and importing.
+        let (scope, store) = (dir.join("pkg/scope.py"), dir.join("pkg/store.py"));
+        assert_eq!(
+            files,
+            BTreeSet::from([scope.as_path(), store.as_path()]),
+            "{by:?}"
+        );
+        let union: BTreeSet<u32> = (by.shared.iter().chain(by.files.values().flatten()))
+            .copied()
+            .collect();
+        assert_eq!(union, marked.into_iter().collect(), "{by:?}");
+        assert_eq!(
+            uses.unused(&kept.project.env.cfg),
+            plain_uses.unused(&plain.project.env.cfg)
+        );
+        assert_eq!(uses.unused(&kept.project.env.cfg).len(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

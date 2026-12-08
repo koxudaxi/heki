@@ -966,7 +966,7 @@ fn left_out_modules<T, C>(
 /// For each import of `file` that runs (not under `if TYPE_CHECKING:`), the modules it may
 /// load, deepest first: `a.b` of `import a.b`, `m.name` then `m` of `from m import name`, with
 /// relative imports resolved. `None` for a relative import climbing past the top-level package.
-fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<String>; 2]> + '_ {
+pub fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<String>; 2]> + '_ {
     let base = |level: u32, module: Option<&str>| {
         heki_effect::resolver::resolve_relative_module(
             &file.module_name,
@@ -1966,6 +1966,19 @@ pub struct Indexed {
     /// Where the rules mark the allowance entries that allow an access, when a contract judges
     /// its allowances (`unused-allowances`).
     pub allowance_uses: Option<AllowanceUses>,
+    /// What the language server's engine keeps of the analysis besides the index, when the
+    /// index is built as its load builds one ([`Self::build_kept`]).
+    pub kept: Option<KeptState>,
+}
+
+/// What [`Indexed::build_kept`] keeps besides the index: pass 1 of the declarations, and the
+/// judgments over the whole index the checks share.
+pub struct KeptState {
+    /// Pass 1 of the declarations, as the engine's load made it (not projected from the
+    /// completed declarations).
+    pub structural: heki_effect::resolver::ProjectDecls,
+    /// The judgments the checks of this index share, kept past them.
+    pub shared: crate::ProjectShared,
 }
 
 impl Indexed {
@@ -2007,6 +2020,50 @@ impl Indexed {
             index,
             decls,
             allowance_uses,
+            kept: None,
+        })
+    }
+
+    /// [`Self::build`] as the language server's engine loads a project
+    /// (`heki_lsp::Workspace::load`): the summaries record what they read of the declarations,
+    /// both passes of the declarations are kept, the checks share one kept judgment of the
+    /// whole index, and each allowance mark notes the judgment that made it. What the checks
+    /// report is the same.
+    pub fn build_kept(
+        project: Project,
+        selection: RuleSelection,
+        snapshot: Option<SummarySnapshot>,
+        facts: Facts,
+    ) -> Result<Self, RuleConfigError> {
+        let env = &project.env;
+        let IndexFacts {
+            contracts,
+            typed_writes,
+            opt_in,
+        } = IndexFacts::of(facts, &env.cfg, &env.kb, &selection)?;
+        let (summaries, passes) = heki_effect::summarize_project_with_reads(
+            project.files.iter().collect(),
+            |file: &&ParsedFile| file.input(),
+            &project.unread,
+            &env.kb,
+            Some(&env.soundness_kb),
+            contracts.as_deref(),
+            opt_in,
+        );
+        let index = ProjectIndex::build_for(summaries, contracts, typed_writes, opt_in);
+        let (structural, completed) = passes.into_passes();
+        let allowance_uses = AllowanceUses::of(&env.cfg, &selection).map(AllowanceUses::attributed);
+        Ok(Self {
+            project,
+            selection,
+            snapshot,
+            index,
+            decls: Arc::new(completed),
+            allowance_uses,
+            kept: Some(KeptState {
+                structural,
+                shared: crate::ProjectShared::default(),
+            }),
         })
     }
 
@@ -2069,7 +2126,7 @@ impl Indexed {
         let bare_cfg = heki_env::without_exempt_decorators(&env.cfg);
         let facts = IndexFacts::of(Facts::Check, &bare_cfg, &env.kb, &self.selection)?;
         let bare_index = self.project.index(facts);
-        let bare = self.reports_with(&bare_cfg, &bare_index, None, units, false)?;
+        let bare = self.reports_with(&bare_cfg, &bare_index, (None, None), units, false)?;
         let unused = self.rules_run().unused_reported();
         Ok(crate::exempted::exempted(
             &env.cfg,
@@ -2144,17 +2201,19 @@ impl Indexed {
     ) -> Result<Vec<Diagnostic>, RuleConfigError> {
         let env = &self.project.env;
         let uses = self.allowance_uses.as_ref();
-        self.reports_with(&env.cfg, &self.index, uses, units, open_premises)
+        let shared = self.kept.as_ref().map(|kept| &kept.shared);
+        self.reports_with(&env.cfg, &self.index, (uses, shared), units, open_premises)
     }
 
     /// [`Self::reports`] with the contracts of `cfg` over `index` (built with them), marking
-    /// the allowances in `allowance_uses`. The declarations are [`Self::decls`]: an index of
-    /// the same files under the same catalog has the same ones, whatever its contracts.
+    /// the allowances in `allowance_uses`, and with the judgments of `index` kept in
+    /// `project_shared` when given. The declarations are [`Self::decls`]: an index of the same
+    /// files under the same catalog has the same ones, whatever its contracts.
     fn reports_with(
         &self,
         cfg: &HekiConfig,
         index: &ProjectIndex,
-        allowance_uses: Option<&AllowanceUses>,
+        (allowance_uses, project_shared): (Option<&AllowanceUses>, Option<&crate::ProjectShared>),
         units: &[ModuleUnit<'_>],
         open_premises: bool,
     ) -> Result<Vec<Diagnostic>, RuleConfigError> {
@@ -2182,7 +2241,7 @@ impl Indexed {
             },
             runtime: env.runtime,
             allowance_uses,
-            project_shared: None,
+            project_shared,
         };
         check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }

@@ -2132,6 +2132,54 @@ mod tests {
         }
     }
 
+    /// A run that keeps its analysis for later runs (`heki check` writing its cache) holds what
+    /// the engine's load holds: every summary with its final facts and what it read of the
+    /// declarations, and both passes of the declarations, on a project with contracts, a stub
+    /// beside its module, and a file that does not parse.
+    #[test]
+    fn a_kept_index_holds_what_the_load_holds() {
+        let dir = std::env::temp_dir().join(format!("heki_lsp_kept_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("panels")).unwrap();
+        let config = "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"w\"\ntargets = [\"Left.journal\"]\nallowed-writers = [\"panels.owners:Left.stamp\"]\nunused-allowances = \"warning\"\n";
+        std::fs::write(dir.join("pyproject.toml"), config).unwrap();
+        std::fs::write(dir.join("panels/__init__.py"), "").unwrap();
+        for (file, text) in panels::files(&[]) {
+            std::fs::write(dir.join("panels").join(file), text).unwrap();
+        }
+        std::fs::write(dir.join("panels/typed.pyi"), "def size() -> int: ...\n").unwrap();
+        std::fs::write(dir.join("panels/typed.py"), "def size():\n    return 1\n").unwrap();
+        std::fs::write(dir.join("panels/broken.py"), "def f(:\n").unwrap();
+        let paths = [dir.clone()];
+        let opts = ProjectOptions {
+            paths: &paths,
+            ..ProjectOptions::default()
+        };
+        let texts = RunTexts::new(&Source::read_text);
+        let (ws, _) =
+            Workspace::load(&opts, &Selectors::default(), None, Facts::Check, &texts).unwrap();
+        let project = Project::load(&opts).unwrap();
+        let selection =
+            RuleSelection::resolve(&project.env.cfg.lint, &Selectors::default()).unwrap();
+        let kept = heki_rules::project::Indexed::build_kept(project, selection, None, Facts::Check)
+            .unwrap();
+        let passes = kept.kept.as_ref().unwrap();
+        assert!(kept.project.unread.len() == 1, "{:?}", kept.project.unread);
+        assert_eq!(
+            kept.index.files.keys().collect::<BTreeSet<_>>(),
+            ws.index.files.keys().collect::<BTreeSet<_>>()
+        );
+        for (path, loaded) in &ws.index.files {
+            let captured = &kept.index.files[path];
+            assert!(captured == loaded, "{path:?}");
+            let module = loaded.module_name.as_str();
+            let structural = ws.decls.structural().module(module);
+            assert!(passes.structural.module(module) == structural, "{module}");
+            let completed = ws.decls.completed().module(module);
+            assert!(kept.decls.module(module) == completed, "{module}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn key_sets_hold_exactly_their_ids_in_either_form() {
         let cases: [(&[u32], bool); 5] = [

@@ -7,20 +7,23 @@
 use crate::{AnalysisArgs, CacheArgs, CacheDirArgs, CleanArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::Diagnostic;
+use heki_effect::FileSummary;
+use heki_effect::resolver::ModuleDecls;
 use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
 use heki_rules::SummarySnapshot;
 use heki_rules::allowance_uses::UnusedAllowance;
 use heki_rules::exempted::DecoratorAt;
 use heki_rules::project::{
-    CatalogInputs, FileError, FileErrorKind, ProjectEnv, ProjectOptions, ProjectSources,
+    CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectOptions, ProjectSources,
 };
 use heki_rules::selection::{RuleSelection, Selectors};
 use heki_rules::unmatched::UnmatchedEntry;
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
@@ -29,7 +32,7 @@ use std::time::SystemTime;
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION: u32 = 4;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -225,6 +228,8 @@ pub(crate) struct Key {
     run: blake3::Hash,
     /// Every analyzed file's path, module, and content, and the files heki could not decode or read.
     files: blake3::Hash,
+    /// The digest of each analyzed file, by path, that [`Self::files`] hashes.
+    file_digests: Vec<(PathBuf, blake3::Hash)>,
 }
 
 /// The configuration as one canonical text: its serialized form with the keys of every table
@@ -360,7 +365,7 @@ impl Key {
         for part in run_inputs(project, selection, snapshot, command, analysis, selectors) {
             run.update(&(part.len() as u64).to_le_bytes()).update(&part);
         }
-        let digests: Vec<_> = project
+        let digests: Vec<blake3::Hash> = project
             .files
             .par_iter()
             .map(|f| {
@@ -378,13 +383,15 @@ impl Key {
             })
             .collect();
         let mut files = blake3::Hasher::new();
-        for digest in digests {
+        for digest in &digests {
             files.update(digest.as_bytes());
         }
         files.update(format!("{:?}|{:?}", project.errors, project.unread).as_bytes());
+        let paths = project.files.iter().map(|f| f.path.clone());
         Self {
             run: run.finalize(),
             files: files.finalize(),
+            file_digests: paths.zip(digests).collect(),
         }
     }
 }
@@ -439,6 +446,193 @@ struct Manifest {
     run: String,
     files: String,
     entries: Vec<String>,
+    /// The entry of the state the run's analysis left ([`RunState`]), when it was written.
+    state: Option<String>,
+}
+
+/// What the analysis of one file left that a later run could take instead of analyzing the
+/// file again: what the language server's engine holds of it once it has loaded the project,
+/// and what the check of the file found. Written as MessagePack with named fields.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct FileEntry<S, D> {
+    /// The digest [`Key::of`] made of the file; none for a module heki could not read.
+    digest: Option<String>,
+    /// Its summary with its final facts and what it read of the declarations.
+    summary: S,
+    /// Pass 1 of the declarations of its module, as the engine's load made it.
+    structural: Option<D>,
+    /// The completed declarations of its module.
+    completed: Option<D>,
+    /// Its reports after inline suppressions, before the baseline.
+    #[serde(with = "heki_diagnostics::stored")]
+    diags: Vec<Diagnostic>,
+    /// Its heuristic reports of exact rules the selection withholds.
+    #[serde(with = "heki_diagnostics::stored")]
+    withheld: Vec<Diagnostic>,
+    /// The number of its functions.
+    functions: usize,
+    /// The modules its import statements may load ([`heki_rules::project::imported_modules`]).
+    imported: Vec<[Option<String>; 2]>,
+    /// The slots of the allowance entries its check marked
+    /// ([`heki_rules::allowance_uses::MarkedBy`]).
+    marks: Vec<u32>,
+}
+
+/// What the analysis of a project left besides its files' entries.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RunState {
+    /// The entry of each file of the index, in path order.
+    files: Vec<FileAt>,
+    /// The reports of the rules judged over the whole index, by rule and file
+    /// ([`heki_rules::ProjectShared::reports_by_file`]).
+    shared: Vec<Vec<SharedReports>>,
+    /// The reports and withheld reports in no file of the index.
+    #[serde(with = "heki_diagnostics::stored")]
+    elsewhere: Vec<Diagnostic>,
+    #[serde(with = "heki_diagnostics::stored")]
+    withheld_elsewhere: Vec<Diagnostic>,
+    /// The slots of the allowance entries the judgments over the whole index marked, and those
+    /// marked outside them and the checks of files.
+    shared_marks: Vec<u32>,
+    unscoped_marks: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileAt {
+    path: PathBuf,
+    entry: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SharedReports {
+    path: PathBuf,
+    #[serde(with = "heki_diagnostics::stored")]
+    reports: Vec<Diagnostic>,
+}
+
+/// A [`FileEntry`] borrowing the analysis it is written of.
+type FileEntryOf<'a> = FileEntry<Cow<'a, FileSummary>, Cow<'a, ModuleDecls>>;
+
+/// What a run analyzing a project keeps of its analysis besides its result: an entry per file
+/// of the index, and the state of the run.
+pub(crate) struct Captured<'a> {
+    files: Vec<(PathBuf, FileEntryOf<'a>)>,
+    state: RunState,
+}
+
+impl<'a> Captured<'a> {
+    /// What `indexed` keeps ([`Indexed::build_kept`]), with what its run `found` and the file
+    /// digests of `key`. None for an index built otherwise, or whose judgments failed.
+    pub(crate) fn of(indexed: &'a Indexed, found: &Findings, key: &Key) -> Option<Self> {
+        let kept = indexed.kept.as_ref()?;
+        let shared = kept.shared.reports_by_file()?;
+        let mut marked = (indexed.allowance_uses.as_ref())
+            .and_then(heki_rules::allowance_uses::AllowanceUses::marked_by)
+            .unwrap_or_default();
+        let digests: FxHashMap<&Path, &blake3::Hash> = (key.file_digests.iter())
+            .map(|(path, digest)| (path.as_path(), digest))
+            .collect();
+        let parsed: FxHashMap<&Path, &heki_rules::project::ParsedFile> =
+            (indexed.project.files.iter())
+                .map(|f| (f.path.as_path(), f))
+                .collect();
+        let by_file = |diags: &[Diagnostic]| {
+            let mut out: FxHashMap<PathBuf, Vec<Diagnostic>> = FxHashMap::default();
+            for d in diags {
+                out.entry(d.path.clone()).or_default().push(d.clone());
+            }
+            out
+        };
+        let (mut diags, mut withheld) = (by_file(&found.diags), by_file(&found.withheld));
+        let mut paths: Vec<&PathBuf> = indexed.index.files.keys().collect();
+        paths.sort_unstable();
+        let files = (paths.into_iter())
+            .map(|path| {
+                let summary = &indexed.index.files[path];
+                let module = summary.module_name.as_str();
+                let file = parsed.get(path.as_path());
+                let entry = FileEntry {
+                    digest: digests.get(path.as_path()).map(|d| d.to_hex().to_string()),
+                    summary: Cow::Borrowed(summary),
+                    structural: kept.structural.module(module).map(Cow::Borrowed),
+                    completed: indexed.decls.module(module).map(Cow::Borrowed),
+                    diags: diags.remove(path).unwrap_or_default(),
+                    withheld: withheld.remove(path).unwrap_or_default(),
+                    functions: file.map_or(0, |f| f.analysis.ir.functions.len()),
+                    imported: (file.into_iter())
+                        .flat_map(|f| heki_rules::project::imported_modules(f))
+                        .collect(),
+                    marks: marked.files.remove(path).unwrap_or_default(),
+                };
+                (path.clone(), entry)
+            })
+            .collect();
+        let rest = |left: FxHashMap<PathBuf, Vec<Diagnostic>>| {
+            let mut rest: Vec<(PathBuf, Vec<Diagnostic>)> = left.into_iter().collect();
+            rest.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            rest.into_iter().flat_map(|(_, d)| d).collect()
+        };
+        let shared = (shared.into_iter())
+            .map(|lists| {
+                (lists.into_iter())
+                    .map(|(path, reports)| SharedReports {
+                        path: path.to_path_buf(),
+                        reports: reports.to_vec(),
+                    })
+                    .collect()
+            })
+            .collect();
+        let state = RunState {
+            files: Vec::new(),
+            shared,
+            elsewhere: rest(diags),
+            withheld_elsewhere: rest(withheld),
+            shared_marks: marked.shared,
+            unscoped_marks: marked.unscoped,
+        };
+        Some(Self { files, state })
+    }
+
+    /// Write the entries of the files that are not in `folder` yet, then the state naming them.
+    /// The state's entry and the files' entries, or none when an entry cannot be encoded or
+    /// written, or when they would take more than [`MAX_BYTES`]: the entries this call wrote are
+    /// removed then.
+    fn write(self, folder: &Path) -> Option<(String, Vec<String>)> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let total = AtomicU64::new(0);
+        let written = std::sync::Mutex::new(Vec::new());
+        let named: Option<Vec<FileAt>> = (self.files.into_par_iter())
+            .map(|(path, entry)| {
+                let body = rmp_serde::to_vec_named(&entry).ok()?;
+                drop(entry);
+                let len = body.len() as u64;
+                if total.fetch_add(len, Ordering::Relaxed) + len > MAX_BYTES {
+                    return None;
+                }
+                let (name, new) = write_entry_noting(folder, &body).ok()?;
+                if new {
+                    (written.lock().ok()?).push(name.clone());
+                }
+                Some(FileAt { path, entry: name })
+            })
+            .collect();
+        let state = named.and_then(|files| {
+            let names = files.iter().map(|f| f.entry.clone()).collect();
+            let state = RunState {
+                files,
+                ..self.state
+            };
+            let body = rmp_serde::to_vec_named(&state).ok()?;
+            Some((write_entry(folder, &body).ok()?, names))
+        });
+        if state.is_none() {
+            let written = written.into_inner().unwrap_or_default();
+            for name in written {
+                let _ = std::fs::remove_file(entry_path(folder, &name));
+            }
+        }
+        state
+    }
 }
 
 /// Only what [`prune`] reads of a manifest.
@@ -500,12 +694,14 @@ impl Cache {
     /// Write `result`, what the run made of the analysis of a project with the file `errors` and
     /// the rows of the Python `environment` its library types read, as the pack of `key`, with
     /// one warning when it cannot be written: the run's output and exit code stay as they are.
+    /// `captured`, what the analysis left for later runs, is written with it when given; a
+    /// state that cannot be written leaves the pack without one.
     pub(crate) fn write<T: Serialize>(
         &self,
         key: &Key,
         errors: &[FileError],
         environment: Option<&dyn EnvironmentRows>,
-        result: T,
+        (result, captured): (T, Option<Captured<'_>>),
         format: OutputFormat,
     ) {
         let syntax_errors = (errors.iter())
@@ -517,7 +713,7 @@ impl Cache {
             result,
             library: environment.map(EnvironmentRows::reads).unwrap_or_default(),
         };
-        if let Err(e) = self.try_write(key, &pack) {
+        if let Err(e) = self.try_write(key, &pack, captured) {
             log!(
                 format,
                 "warning: heki could not write its cache at `{}`: {e}",
@@ -526,7 +722,12 @@ impl Cache {
         }
     }
 
-    fn try_write(&self, key: &Key, found: &impl Serialize) -> std::io::Result<()> {
+    fn try_write(
+        &self,
+        key: &Key,
+        found: &impl Serialize,
+        captured: Option<Captured<'_>>,
+    ) -> std::io::Result<()> {
         // The markers go only into a folder heki makes: in a folder that exists (the project
         // root, a build folder) they would hide its files from Git, heki, and backups.
         let made = !self.root.exists();
@@ -537,10 +738,19 @@ impl Cache {
             std::fs::write(self.root.join("CACHEDIR.TAG"), CACHEDIR_TAG)?;
         }
         let result = write_entry(&folder, &serde_json::to_vec(found)?)?;
+        // The entries go first: a pack names only entries that are on the disk.
+        let state = captured.and_then(|captured| captured.write(&folder));
+        let mut entries = vec![result];
+        let state = state.map(|(state, files)| {
+            entries.push(state.clone());
+            entries.extend(files);
+            state
+        });
         let manifest = Manifest {
             run: key.run.to_hex().to_string(),
             files: key.files.to_hex().to_string(),
-            entries: vec![result],
+            entries,
+            state,
         };
         let body = serde_json::to_vec(&manifest)?;
         write_aside_then_rename(&self.pack(key), &frame(Kind::Manifest, &body))?;
@@ -574,15 +784,20 @@ fn read_entry(folder: &Path, name: &str) -> Option<Vec<u8>> {
 /// Write `body` as an entry of the version folder `folder`, named by its digest, unless an entry
 /// of that name and length is there: two runs writing one entry write the same bytes.
 fn write_entry(folder: &Path, body: &[u8]) -> std::io::Result<String> {
+    write_entry_noting(folder, body).map(|(name, _)| name)
+}
+
+/// [`write_entry`], and whether this call wrote the entry.
+fn write_entry_noting(folder: &Path, body: &[u8]) -> std::io::Result<(String, bool)> {
     let name = blake3::hash(body).to_hex().to_string();
     let path = entry_path(folder, &name);
     let len = (HEADER_LEN + body.len()) as u64;
     if std::fs::metadata(&path).is_ok_and(|m| m.len() == len) {
-        return Ok(name);
+        return Ok((name, false));
     }
     std::fs::create_dir_all(path.parent().expect("an entry is in a subfolder"))?;
     write_aside_then_rename(&path, &frame(Kind::Entry, body))?;
-    Ok(name)
+    Ok((name, true))
 }
 
 /// Write `bytes` to a new file beside `path`, then rename it to `path`, so that a reader finds
@@ -894,6 +1109,18 @@ mod tests {
         let mut tracer = Tracer::new(TracerConfig::default());
         tracer.trace_simple_type::<Manifest>().unwrap();
         tracer.trace_simple_type::<Pack<Findings>>().unwrap();
+        // A summary and declarations cannot be traced here: a test of a summary's facts is
+        // stored untagged (`deserialize_any`), and the declarations hold enums of private
+        // modules. The entry is traced around them, and the run key, which holds the
+        // executable, keeps them from being read by another build.
+        #[derive(Deserialize)]
+        struct UntracedSummary;
+        #[derive(Deserialize)]
+        struct UntracedDeclarations;
+        tracer
+            .trace_simple_type::<FileEntry<UntracedSummary, UntracedDeclarations>>()
+            .unwrap();
+        tracer.trace_simple_type::<RunState>().unwrap();
         // `Pack` is traced with one result: the generic container has one layout.
         tracer.trace_simple_type::<Printed>().unwrap();
         // Each enum the types hold is traced on its own, so that every variant is: an enum
@@ -1435,6 +1662,7 @@ mod tests {
             run: String::new(),
             files: String::new(),
             entries: vec![entry.clone()],
+            state: None,
         };
         let path = folder.join(format!("{}.pack", format!("{key:02x}").repeat(32)));
         let bytes = frame(Kind::Manifest, &serde_json::to_vec(&manifest).unwrap());

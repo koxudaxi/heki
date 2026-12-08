@@ -20,7 +20,7 @@ pub(crate) use dependencies::imp301_imp302;
 pub(crate) use development::imp104;
 pub(crate) use lazy_listing::imp105_imp106;
 
-use crate::allowance_uses::{AllowanceUses, EntryMarks};
+use crate::allowance_uses::{AllowanceUses, EntryMarks, Judging};
 use crate::exempt_scopes::ExemptScopes;
 use crate::mut_rules::{contract_places, decorated_for, mode, reports_unresolved};
 use crate::patterns::PartIndex;
@@ -1236,6 +1236,7 @@ pub(crate) fn imp201_imp202(
         out,
     };
     for &m in &ids {
+        let _judging = Judging::file(graph.path(m));
         for c in contracts.judging(graph.name(ModuleRef::Project(m))) {
             if contracts.contracts[c].reach == Reach::Statement {
                 run.statements(c, m);
@@ -1254,6 +1255,7 @@ pub(crate) fn imp201_imp202(
         // no answer before it.
         let budget = graph.budget("import_boundaries");
         for m in 0..=last {
+            let _judging = Judging::file(graph.path(m));
             if contracts
                 .judging(graph.name(ModuleRef::Project(m)))
                 .contains(&c)
@@ -1300,6 +1302,7 @@ fn mark_exempt_importers(
         let marks = &contracts.contracts[c].marks.exempt;
         let budget = graph.budget("import_boundaries");
         for &m in ids {
+            let _judging = Judging::file(graph.path(m));
             let importer = graph.name(ModuleRef::Project(m));
             let exempting: Vec<usize> = (contracts.exempting(importer))
                 .filter(|&(k, _)| k == c)

@@ -2338,8 +2338,9 @@ pub(crate) fn eff201(
             })
             .collect()
     };
-    for unit in searched {
-        let unit = unit?;
+    for (searched, unit) in searched.into_iter().zip(cx.units) {
+        let _judging = crate::allowance_uses::Judging::file(&unit.input.path);
+        let unit = searched?;
         out.extend(unit.reports);
         for later in unit.later {
             match later {
@@ -2391,6 +2392,7 @@ fn search_unit<'c>(
     selects_lambdas: bool,
     unit: &ModuleUnit<'_>,
 ) -> Result<UnitSearches, RuleConfigError> {
+    let _judging = crate::allowance_uses::Judging::file(&unit.input.path);
     let mut judged = UnitSearches::default();
     let mut done: FxHashSet<(FuncKey, usize)> = FxHashSet::default();
     for f in &unit.input.ir.functions {
