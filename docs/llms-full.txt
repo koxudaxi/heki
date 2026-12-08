@@ -8226,9 +8226,10 @@ How a comment is judged:
   part silences every code, which no list stands for, so only a table without `codes` allows it.
 - The codes are read as the comment's own tool reads them: codes written together are two, as
   Ruff reads `# noqa: F401F841`, and a bandit test ends at the punctuation after it
-  (`# nosec B101: reason` names `B101`). heki does not model a reader that widens them: pyright drops every report on a `# type: ignore[...]` line whatever its codes, and
-  ty reads only its own rule names there. A project that runs them and wants comments to name
-  their codes allows their own forms (`# pyright: ignore[rule]`, `# ty: ignore[rule]`).
+  (`# nosec B101: reason` names `B101`). heki does not model a reader that widens them: pyright
+  drops every report on a `# type: ignore[...]` line whatever its codes, and ty reads only its
+  own rule names there. A project that runs them and wants comments to name their codes allows
+  their own forms (`# pyright: ignore[rule]`, `# ty: ignore[rule]`).
 - One comment may hold several directives (`# type: ignore[misc]  # noqa: E501`). Each is judged
   alone, and each denied one is a report at its own `#`. A mypy or pyright comment that sets
   several things holds one directive per setting that relaxes checking:
