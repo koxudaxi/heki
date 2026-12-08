@@ -5215,12 +5215,15 @@ impl ProjectDecls {
                 out.insert(KeyKind::PytestName, name);
             }
         }
-        for package in before.changed_paths.keys().chain(self.changed_paths.keys()) {
-            if before.changed_paths.get(package) != self.changed_paths.get(package) {
-                for above in dotted_prefixes(package) {
-                    out.insert(KeyKind::PackagePath, above);
-                }
-            }
+        let changed_paths = before
+            .changed_paths
+            .keys()
+            .chain(self.changed_paths.keys())
+            .filter(|package| {
+                before.changed_paths.get(*package) != self.changed_paths.get(*package)
+            });
+        for above in changed_paths.flat_map(|package| dotted_prefixes(package)) {
+            out.insert(KeyKind::PackagePath, above);
         }
         out
     }
