@@ -4,9 +4,9 @@
 //! analysis of the whole project.
 
 use super::{
-    Cache, Captured, FileAt, FileEntry, Findings, Glance, Kept, Key, Kind, Manifest, Reads,
-    RunState, SharedReports, StoredDiags, StoredSummary, decode, library_reads, read_entry,
-    readers_of, structure_digest, unframe,
+    Cache, Captured, CapturedFile, FileAt, FileEntry, Findings, Glance, Kept, Key, Kind, Manifest,
+    NewEntries, Reads, RunState, SharedReports, StoredCheck, StoredDiags, StoredSummary, decode,
+    library_reads, read_entry, readers_of, structure_digest, unframe,
 };
 use crate::OutputFormat;
 use heki_diagnostics::Diagnostic;
@@ -66,7 +66,7 @@ impl Cache {
 
     /// The entry of each file `files` name, with the entry's name. `Err` when one is missing,
     /// damaged, or of another file.
-    fn read_entries(&self, files: &[FileAt]) -> Result<Vec<(String, ReadEntry)>, &'static str> {
+    fn read_entries(&self, files: &[FileAt<'_>]) -> Result<Vec<(String, ReadEntry)>, &'static str> {
         let folder = self.folder();
         let entries: Option<Vec<(String, ReadEntry)>> = (files.par_iter())
             .map(|at| {
@@ -100,7 +100,7 @@ fn unchanged(
 /// A body edit can change the module's completed declarations too: the refresh limit stops
 /// that reach.
 fn foreseen_reach(
-    files: &[FileAt],
+    files: &[FileAt<'_>],
     texts: &FxHashMap<&Path, &str>,
     digests: &FxHashMap<&Path, String>,
     unread_now: &FxHashSet<&Path>,
@@ -218,15 +218,12 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     let entries = run.cache.read_entries(&state.files)?;
     drop(reading);
     let RunState {
-        files: glances,
+        files: kept,
         shared,
         shared_marks,
         unmatched,
         library,
     } = state;
-    let mut glances: FxHashMap<PathBuf, Glance> = (glances.into_iter())
-        .map(|at| (at.path, at.glance))
-        .collect();
 
     // What changed since: the files whose text is not the one the entry was made of or that
     // heki can read no longer, the new files, and the files gone.
@@ -247,7 +244,13 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     let mut before: FxHashMap<PathBuf, Before> = FxHashMap::default();
     let mut stored_checks: BTreeMap<PathBuf, (Vec<Diagnostic>, Vec<Diagnostic>)> = BTreeMap::new();
     let mut files = Vec::with_capacity(entries.len());
-    for (name, entry) in entries {
+    // The entries are those the state names, in its order ([`Cache::read_entries`]).
+    for (at, (name, entry)) in kept.into_iter().zip(entries) {
+        let FileAt {
+            glance,
+            check: stored,
+            ..
+        } = at;
         let FileEntry {
             digest: _,
             parsed,
@@ -257,12 +260,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             patches_builtins,
             shown_places,
             example_digest,
-            check_reads,
-            diags,
-            withheld,
             functions,
             imported,
-            marks,
         } = entry;
         let summary = summary.into_summary();
         let path = summary.path.clone();
@@ -271,12 +270,12 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         }
         let unchanged = !queued_set.contains(path.as_path());
         let check = parsed.then(|| {
-            let (diags, withheld) = (diags.into_owned(), withheld.into_owned());
+            let (diags, withheld) = (stored.diags.into_owned(), stored.withheld.into_owned());
             stored_checks.insert(path.clone(), (diags.clone(), withheld.clone()));
             RestoredCheck {
                 diags,
                 withheld,
-                reads: check_reads.map(Cow::into_owned),
+                reads: stored.reads.map(Cow::into_owned),
             }
         });
         files.push(RestoredFile {
@@ -290,7 +289,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             example_digest,
             check,
         });
-        let glance = glances.remove(&path).unwrap_or_default();
         before.insert(
             path,
             Before {
@@ -298,7 +296,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                 name,
                 functions,
                 imported,
-                marks,
+                marks: stored.marks,
             },
         );
     }
@@ -492,8 +490,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
 
     drop(assembling);
     let writing = heki_ir::walk::phase("write");
-    // What the next run takes: a new entry for each file whose summary, check, or pass 1 the
-    // run made again, the kept entry of each other file.
+    // What the next run takes: a new entry for each file the run analyzed again or whose summary
+    // or pass 1 it made again, the kept entry of each other file, and the check of every file.
     let mut rewrite: FxHashSet<PathBuf> = analyzed.iter().cloned().collect();
     rewrite.extend(ws.summaries_changed(&marks));
     let modules: FxHashSet<&str> = (analyzed.iter())
@@ -528,6 +526,21 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             .get(summary.module_name.as_str())
             .copied()
             .unwrap_or(0);
+        // The check of every file goes into the state: the kept one, or the one made again.
+        let (diags, withheld) = by_file.remove(path.as_path()).unwrap_or_default();
+        let marks = if analyzed.contains(path) {
+            (marked.as_ref())
+                .and_then(|m| m.files.get(path).cloned())
+                .unwrap_or_default()
+        } else {
+            was.map(|b| b.marks.clone()).unwrap_or_default()
+        };
+        let check = StoredCheck {
+            reads: ws.check_reads(path).map(Cow::Owned),
+            diags: StoredDiags::Borrowed(diags),
+            withheld: StoredDiags::Borrowed(withheld),
+            marks,
+        };
         let (glance, entry) = match was {
             Some(was) if !rewrite.contains(path) => {
                 let glance = Glance {
@@ -542,15 +555,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                     structure: (ws.structure(&summary.module_name)).map_or(0, structure_digest),
                     readers,
                 };
-                let (diags, withheld) = by_file.remove(path.as_path()).unwrap_or_default();
                 let unit = units.get(path);
-                let marks = if analyzed.contains(path) {
-                    (marked.as_ref())
-                        .and_then(|m| m.files.get(path).cloned())
-                        .unwrap_or_default()
-                } else {
-                    was.map(|b| b.marks.clone()).unwrap_or_default()
-                };
                 let entry = Kept::New(Box::new(FileEntry {
                     // None for a file heki cannot read now.
                     digest: digests.get(path.as_path()).cloned(),
@@ -561,17 +566,18 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                     patches_builtins: ws.patches_builtins(path),
                     shown_places: ws.shown_places(path),
                     example_digest: ws.example_digest(path),
-                    check_reads: ws.check_reads(path).map(Cow::Owned),
-                    diags: StoredDiags::Borrowed(diags),
-                    withheld: StoredDiags::Borrowed(withheld),
                     functions: unit.map_or(0, |u| u.0),
                     imported: unit.map(|u| u.1.clone()).unwrap_or_default(),
-                    marks,
                 }));
                 (glance, entry)
             }
         };
-        kept_files.push((path.clone(), glance, entry));
+        kept_files.push(CapturedFile {
+            path: path.clone(),
+            glance,
+            entry,
+            check,
+        });
     }
     let mut library = library;
     library.extend(&library_reads(env.kb.environment.as_deref()));
@@ -593,12 +599,13 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         Captured {
             files: kept_files,
             state: RunState {
-                files: Vec::<FileAt>::new(),
+                files: Vec::new(),
                 shared,
                 shared_marks,
                 unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
                 library: library.clone(),
             },
+            new: NewEntries::default(),
         }
     });
     let mut errors = sources.errors.clone();

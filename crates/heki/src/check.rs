@@ -370,14 +370,22 @@ fn analyze(
         Indexed::build(project, selection, snapshot, facts)?
     };
     let rules = heki_ir::walk::phase("rules");
-    let (found, hidden) = find(args, &indexed, judges_unmatched)?;
+    // A run that keeps its analysis writes the entries of its files while the rules run: they
+    // hold the analysis alone, and what the checks found goes into the state after them.
+    let keeps = cache.as_ref().filter(|_| writes);
+    let mut entries = None;
+    let judged = rayon::in_place_scope(|scope| {
+        if let Some((cache, key)) = keeps {
+            scope.spawn(|_| entries = cache.write_entries(&indexed, key));
+        }
+        find(args, &indexed, judges_unmatched)
+    });
+    let (found, hidden) = judged?;
     drop(rules);
     drop(spinner);
-    if let Some((cache, key)) = &cache
-        && writes
-    {
+    if let Some((cache, key)) = keeps {
         let capturing = heki_ir::walk::phase("capture");
-        let captured = Captured::of(&indexed, &found, key);
+        let captured = entries.and_then(|entries| Captured::of(&indexed, &found, entries));
         drop(capturing);
         let _writing = heki_ir::walk::phase("write");
         cache.write(
