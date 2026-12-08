@@ -28,7 +28,9 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg.facts` and
 `pkg.model.shared`, not `pkg`), or one of the groups `<stdlib>` (the standard library),
 `<project>` (the project's modules), `<third-party>` (every other module), and, in
 `forbidden-imports` only, `<private>` (a private module imported from outside its package,
-[Private modules](#private-modules)). `entry-packages` names packages instead
+[Private modules](#private-modules)). Groups name imported modules only: a group in `importers`,
+`exempt-importers`, or the importer of an `ignored-imports` pair is a configuration error.
+`entry-packages` names packages instead
 ([Packages entered through their `__init__`](#packages-entered-through-their-__init__)).
 
 | Key | Default | Meaning |

@@ -770,6 +770,21 @@ fn invalid_contracts_are_configuration_errors() {
             "entry-packages = [\"app:Invoice\"]",
             "invalid package `app:Invoice` in import-boundaries.entry-packages",
         ),
+        (
+            "importers = [\"<project>\"]\nforbidden-imports = [\"pkg.db\"]",
+            "group `<project>` in import-boundaries.importers: groups are only valid for imported \
+             modules",
+        ),
+        (
+            "exempt-importers = [\"<private>\"]\nforbidden-imports = [\"pkg.db\"]",
+            "group `<private>` in import-boundaries.exempt-importers: groups are only valid for \
+             imported modules",
+        ),
+        (
+            "ignored-imports = [\"<stdlib> -> pkg.db\"]",
+            "group `<stdlib>` in import-boundaries.ignored-imports: groups are only valid for \
+             imported modules",
+        ),
     ] {
         let p = project(
             "imp_invalid",

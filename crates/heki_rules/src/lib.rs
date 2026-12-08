@@ -1337,6 +1337,15 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
+    /// A group on the importing side of an import contract (`importers`, `exempt-importers`,
+    /// the importer of an `ignored-imports` pair): a group names imported modules only.
+    #[error(
+        "group `{pattern}` in {context}: groups are only valid for imported modules (expected a module or a glob)"
+    )]
+    ImporterGroup {
+        pattern: String,
+        context: &'static str,
+    },
     /// A value of a key outside the contracts (`imports.cycle-edges`) that the key does not take.
     #[error("unknown `{key}` value `{value}` in {table} (expected {expected})")]
     UnknownValue {
@@ -1527,6 +1536,10 @@ impl Explain for RuleConfigError {
             ),
             Self::RelativeGroup { pattern, context } => (
                 problem.help("name the modules of the package: `\"pkg._runtime\"`, `\"pkg._runtime.*\"`"),
+                Setting::of_context(context, Some(pattern)),
+            ),
+            Self::ImporterGroup { pattern, context } => (
+                problem.help("name the importing modules by a module or a glob: `\"pkg.views\"`, `\"pkg.views.*\"`; a group goes in `allowed-imports`, `forbidden-imports`, or the imported side of an `ignored-imports` pair"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::ImportName { pattern, context } => (
