@@ -400,8 +400,12 @@ fn analyze(
         project,
         index,
         selection,
+        kept,
         ..
     } = indexed;
+    // The process ends after the report: freeing what the run kept for the cache one allocation
+    // at a time would only cost time, as freeing the analysis would.
+    std::mem::forget(kept);
     let (project, parsed) = project.into_sources();
     Ok(Analyzed {
         project,

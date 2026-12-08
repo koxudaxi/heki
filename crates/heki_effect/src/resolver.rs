@@ -11251,8 +11251,8 @@ impl DeclPasses {
     /// ([`ModuleDecls::structural`]), with that pass 1: what [`Self::of_passes`] needs besides the
     /// completed declarations to make these passes again.
     pub fn pass1_differing(&self) -> Vec<(String, Arc<ModuleDecls>)> {
-        let modules = (self.structural.modules.keys())
-            .filter_map(|name| Some((name.clone(), self.pass1_of(name)?)));
+        let modules = (self.structural.modules.par_iter())
+            .filter_map(|(name, _)| Some((name.clone(), self.pass1_of(name)?)));
         let mut out: Vec<(String, Arc<ModuleDecls>)> = modules.collect();
         out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         out
