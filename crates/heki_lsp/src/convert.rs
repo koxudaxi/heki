@@ -12,11 +12,12 @@
 //!   `refactor.rewrite.heki`; a fix whose result would not parse is withheld.
 //! - Every diagnostic → a `quickfix` appending `# heki: ignore[CODE]` to its line, unless no
 //!   comment fits there (the line ends inside a string or with a `\` continuation), or the
-//!   configuration reports every inline suppression (`lint.inline-suppressions`).
+//!   configuration may deny the comment it writes there (`lint.inline-suppressions`).
 
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, fix_python_source};
 use heki_env::{LintConfig, Severity};
+use heki_rules::inline_policy::allows_heki_ignore_everywhere;
 use heki_rules::project::is_suppression_report;
 use heki_rules::{FileText, RunTexts, find_rule, fixes_unconditionally};
 use std::collections::HashMap;
@@ -254,9 +255,12 @@ pub fn code_actions(
 ) -> Vec<CodeAction> {
     let mut out = Vec::new();
     // A report on a suppression comment is not itself suppressed: its setting turns it off.
-    // Under `inline-suppressions = "report"` the comment the action writes would be a report.
+    // Where `inline-suppressions` may deny it, the comment the action writes could be a report.
+    let offered = |d: &Diagnostic| {
+        !is_suppression_report(&d.rule_code) && allows_heki_ignore_everywhere(lint, &d.rule_code)
+    };
     let suppressions =
-        kinds.contains(&CodeActionKind::QUICKFIX) && !lint.reports_inline_suppressions();
+        kinds.contains(&CodeActionKind::QUICKFIX) && diags.iter().any(|d| offered(d));
     let parsed = suppressions
         .then(|| heki_ast::parse_module(text).ok())
         .flatten();
@@ -307,7 +311,7 @@ pub fn code_actions(
                 ..Default::default()
             });
         }
-        if on_suppression || !suppressions {
+        if !suppressions || !offered(d) {
             continue;
         }
         let Some(at) = suppression_point(text, lines, parsed.as_ref(), d.line) else {

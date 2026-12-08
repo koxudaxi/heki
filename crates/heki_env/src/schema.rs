@@ -4,12 +4,13 @@
 //! takes.
 
 use crate::defaults::{NOT_DEFAULTED, SUFFIX};
+use crate::inline_suppressions::ALLOW_TABLE;
 use crate::problem::{settings_root, table_items, table_name};
 use crate::{
-    ArgSlotSetting, CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride,
+    AllowTable, ArgSlotSetting, CallOwnerRule, ConfigError, ConfigLayout, EcosystemOverride,
     EffectBoundaryRule, GroupTable, HekiConfig, ImportBoundaryRule, ImportsConfig,
-    InvalidationRule, LintConfig, OrderedOutputSetting, PathBoundaryRule, ReadOnlyReturnRule,
-    ReadOwnerRule, WriteOwnerRule,
+    InlineSuppressionTable, InvalidationRule, LintConfig, OrderedOutputSetting, PathBoundaryRule,
+    ReadOnlyReturnRule, ReadOwnerRule, WriteOwnerRule,
 };
 use crate::{Docs, Problem};
 use serde::Serialize;
@@ -56,6 +57,11 @@ pub(crate) fn tables() -> &'static [Table] {
             table("lint", keys_of::<LintConfig>()),
             table("lint.severity", None),
             table("lint.per-file-ignores", None),
+            table(
+                "lint.inline-suppressions",
+                keys_of::<InlineSuppressionTable>(),
+            ),
+            table(ALLOW_TABLE, keys_of::<AllowTable>()),
             table("write-owners", keys_of::<WriteOwnerRule>()),
             table("read-owners", keys_of::<ReadOwnerRule>()),
             table("call-owners", keys_of::<CallOwnerRule>()),
@@ -153,6 +159,30 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("lint.report-unused-suppressions", "true"),
     ("lint.require-suppression-codes", "true"),
     ("lint.inline-suppressions", r#""report""#),
+    (
+        "lint.inline-suppressions.deny",
+        r#"["linters", "type-ignore"]"#,
+    ),
+    (
+        "lint.inline-suppressions.message",
+        r#""fix the code, or ask a maintainer to allow the comment""#,
+    ),
+    (
+        "lint.inline-suppressions.allow",
+        r#"[{ tools = ["type-checkers"], codes = ["import-untyped"] }]"#,
+    ),
+    (
+        "lint.inline-suppressions.allow.scopes",
+        r#"["app.legacy", "app.io:load"]"#,
+    ),
+    (
+        "lint.inline-suppressions.allow.tools",
+        r#"["type-checkers"]"#,
+    ),
+    (
+        "lint.inline-suppressions.allow.codes",
+        r#"["import-untyped"]"#,
+    ),
     ("lint.unmatched-paths", r#""error""#),
     ("lint.unmatched-contract-entries", r#""error""#),
     ("lint.inherited-contract-entries", "true"),
@@ -332,6 +362,14 @@ const EXAMPLES: &[(&str, &str)] = &[
 /// What a key that takes values of more than one type takes, by `table.key`: its example shows
 /// one of them.
 const FORMS: &[(&str, &str)] = &[
+    (
+        "lint.inline-suppressions",
+        "`\"allow\"`, `\"report\"`, or a table of `deny`, `allow`, and `message`",
+    ),
+    (
+        "lint.inline-suppressions.deny",
+        "`\"all\"` or a list of tools and groups",
+    ),
     (
         "ecosystem.context-token",
         "`true`, `false`, or a table naming the reset (`{ reset = \"opentelemetry.context.detach\" }`)",
@@ -675,6 +713,13 @@ mod tests {
                         format!("[{path}]\n{line}\n")
                     }
                     GROUP_TABLE => format!("[groups.parser]\n{line}\n"),
+                    "lint.inline-suppressions" => {
+                        format!("[lint.inline-suppressions]\n{line}\n")
+                    }
+                    ALLOW_TABLE if key == "tools" => format!("[[{ALLOW_TABLE}]]\n{line}\n"),
+                    ALLOW_TABLE => {
+                        format!("[[{ALLOW_TABLE}]]\ntools = [\"type-checkers\"]\n{line}\n")
+                    }
                     contract => format!("[[{contract}]]\n{line}\n"),
                 };
                 // Read, not folded: the example of `include` names a file that is not there.

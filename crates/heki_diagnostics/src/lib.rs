@@ -8,7 +8,10 @@ mod suppression;
 
 pub use fix::{PythonFixPass, apply_fixes, fix_python_source, unified_diff};
 pub use style::{Cell, HelpPalette, Stylesheet};
-pub use suppression::{InlineIgnores, Suppression, SuppressionForm, parse_inline_ignores};
+pub use suppression::{
+    Directive, DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm,
+    parse_inline_ignores, tool_directives,
+};
 
 use heki_ast::Span;
 use heki_env::Severity;

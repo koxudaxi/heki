@@ -1,0 +1,980 @@
+//! The inline suppression comments of other tools (linters, type checkers, coverage), read from
+//! the comment tokens of a file as each tool's documented grammar reads them. A form any of the
+//! tools reading a spelling takes is a directive. heki's own reading of `# heki: ignore` and
+//! `# noqa` is [`super::InlineIgnores`].
+
+use heki_ast::{LineIndex, Span};
+use heki_env::SuppressionTool;
+
+/// How far a directive reaches from its comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Its own line.
+    Line,
+    /// The next line that holds code.
+    NextLine,
+    /// The lines below it to the end of its block, the definitions among them included.
+    Range,
+    /// The whole file.
+    File,
+}
+
+/// The spelling of a directive, which decides its tool, its reach, and how the same directive
+/// is written with other codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectiveForm {
+    /// `# noqa` followed by a note (`# noqa because ...`), which Ruff and flake8 read as a bare
+    /// `# noqa`.
+    NoqaWithNote,
+    RuffNoqa,
+    RuffIgnore,
+    RuffDisable,
+    RuffFileIgnore,
+    Flake8Noqa,
+    PylintDisable,
+    PylintDisableNext,
+    PylintDisableMsg,
+    PylintSkipFile,
+    PylintDisableAll,
+    Nosec,
+    TypeIgnore,
+    MypyIgnoreErrors,
+    MypyDisableErrorCode,
+    /// A `# mypy:` flag that relaxes checking (`allow-untyped-defs`), its name the code.
+    MypyFlag,
+    PyrightIgnore,
+    PyrightBasic,
+    PyrightStandard,
+    /// A `# pyright:` rule set below `error` (`reportPrivateUsage=false`), its name the code.
+    PyrightRule,
+    TyIgnore,
+    PyreflyIgnore,
+    PyreflyIgnoreErrors,
+    PragmaNoCover,
+    PragmaNoBranch,
+}
+
+impl DirectiveForm {
+    pub const fn tool(self) -> SuppressionTool {
+        match self {
+            Self::NoqaWithNote => SuppressionTool::Noqa,
+            Self::RuffNoqa | Self::RuffIgnore | Self::RuffDisable | Self::RuffFileIgnore => {
+                SuppressionTool::Ruff
+            }
+            Self::Flake8Noqa => SuppressionTool::Flake8,
+            Self::PylintDisable
+            | Self::PylintDisableNext
+            | Self::PylintDisableMsg
+            | Self::PylintSkipFile
+            | Self::PylintDisableAll => SuppressionTool::Pylint,
+            Self::Nosec => SuppressionTool::Bandit,
+            Self::TypeIgnore => SuppressionTool::TypeIgnore,
+            Self::MypyIgnoreErrors | Self::MypyDisableErrorCode | Self::MypyFlag => {
+                SuppressionTool::Mypy
+            }
+            Self::PyrightIgnore
+            | Self::PyrightBasic
+            | Self::PyrightStandard
+            | Self::PyrightRule => SuppressionTool::Pyright,
+            Self::TyIgnore => SuppressionTool::Ty,
+            Self::PyreflyIgnore | Self::PyreflyIgnoreErrors => SuppressionTool::Pyrefly,
+            Self::PragmaNoCover | Self::PragmaNoBranch => SuppressionTool::Coverage,
+        }
+    }
+
+    /// The directive of this kind naming `codes` (none: the bare form), as a report shows it;
+    /// `None` for a kind that names no code.
+    pub fn spelled(self, codes: &[&str]) -> Option<String> {
+        let list = codes.join(", ");
+        let bare = codes.is_empty();
+        let text = match self {
+            Self::NoqaWithNote if bare => "# noqa".to_owned(),
+            Self::NoqaWithNote => format!("# noqa: {list}"),
+            Self::RuffNoqa if bare => "# ruff: noqa".to_owned(),
+            Self::RuffNoqa => format!("# ruff: noqa: {list}"),
+            Self::RuffIgnore => format!("# ruff: ignore[{list}]"),
+            Self::RuffDisable => format!("# ruff: disable[{list}]"),
+            Self::RuffFileIgnore => format!("# ruff: file-ignore[{list}]"),
+            Self::Flake8Noqa | Self::PragmaNoCover | Self::PragmaNoBranch => return None,
+            Self::PylintSkipFile if bare => "# pylint: skip-file".to_owned(),
+            Self::PylintDisableAll if bare => "# pylint: disable-all".to_owned(),
+            Self::PylintDisable if bare => "# pylint: disable=all".to_owned(),
+            Self::PylintDisable | Self::PylintSkipFile | Self::PylintDisableAll => {
+                format!("# pylint: disable={list}")
+            }
+            Self::PylintDisableNext if bare => "# pylint: disable-next=all".to_owned(),
+            Self::PylintDisableNext => format!("# pylint: disable-next={list}"),
+            Self::PylintDisableMsg if bare => "# pylint: disable-msg=all".to_owned(),
+            Self::PylintDisableMsg => format!("# pylint: disable-msg={list}"),
+            Self::Nosec if bare => "# nosec".to_owned(),
+            Self::Nosec => format!("# nosec {list}"),
+            Self::TypeIgnore if bare => "# type: ignore".to_owned(),
+            Self::TypeIgnore => format!("# type: ignore[{list}]"),
+            Self::MypyIgnoreErrors | Self::MypyDisableErrorCode if bare => {
+                "# mypy: ignore-errors".to_owned()
+            }
+            Self::MypyIgnoreErrors | Self::MypyDisableErrorCode => {
+                format!("# mypy: disable-error-code=\"{list}\"")
+            }
+            Self::MypyFlag => format!("# mypy: {list}"),
+            Self::PyrightIgnore if bare => "# pyright: ignore".to_owned(),
+            Self::PyrightIgnore => format!("# pyright: ignore[{list}]"),
+            Self::PyrightBasic if bare => "# pyright: basic".to_owned(),
+            Self::PyrightStandard if bare => "# pyright: standard".to_owned(),
+            Self::PyrightBasic | Self::PyrightStandard | Self::PyrightRule => {
+                let settings: Vec<String> = codes.iter().map(|c| format!("{c}=false")).collect();
+                format!("# pyright: {}", settings.join(", "))
+            }
+            Self::TyIgnore if bare => "# ty: ignore".to_owned(),
+            Self::TyIgnore => format!("# ty: ignore[{list}]"),
+            Self::PyreflyIgnore if bare => "# pyrefly: ignore".to_owned(),
+            Self::PyreflyIgnore => format!("# pyrefly: ignore[{list}]"),
+            Self::PyreflyIgnoreErrors if bare => "# pyrefly: ignore-errors".to_owned(),
+            Self::PyreflyIgnoreErrors => format!("# pyrefly: ignore-errors[{list}]"),
+        };
+        Some(text)
+    }
+
+    /// How far the directive reaches, written at `place`.
+    fn reach(self, place: Place) -> Reach {
+        let own_line = place.own_line;
+        match self {
+            Self::RuffNoqa
+            | Self::RuffFileIgnore
+            | Self::Flake8Noqa
+            | Self::PylintSkipFile
+            | Self::PylintDisableAll
+            | Self::MypyIgnoreErrors
+            | Self::MypyDisableErrorCode
+            | Self::MypyFlag
+            | Self::PyrightBasic
+            | Self::PyrightStandard
+            | Self::PyrightRule
+            | Self::PyreflyIgnoreErrors => Reach::File,
+            // On a line of its own before the first statement, a type checker's ignore
+            // comment silences the whole file.
+            Self::TypeIgnore | Self::TyIgnore if own_line && place.before_code => Reach::File,
+            Self::RuffDisable => Reach::Range,
+            Self::PylintDisableNext => Reach::NextLine,
+            Self::RuffIgnore | Self::PyreflyIgnore if own_line => Reach::NextLine,
+            Self::PylintDisable | Self::PylintDisableMsg if own_line => Reach::Range,
+            _ => Reach::Line,
+        }
+    }
+}
+
+/// One directive of another tool: the codes it names, as its tool reads them (none: the bare
+/// form, which silences every code).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Directive {
+    pub form: DirectiveForm,
+    pub reach: Reach,
+    pub codes: Vec<String>,
+    /// From its `#` to the end of its text.
+    pub span: Span,
+    /// The 1-based line of its comment.
+    pub line: u32,
+    /// The line whose code it silences: the next line that holds code for [`Reach::NextLine`],
+    /// else its own.
+    pub judged_line: u32,
+    /// The directive in a normal spelling, the same whatever the blanks and case it is written
+    /// with.
+    pub target: String,
+}
+
+impl Directive {
+    pub fn tool(&self) -> SuppressionTool {
+        self.form.tool()
+    }
+}
+
+/// Where a part of a comment is: what the placement rules of the file-level forms read.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    /// The comment is the first text on its line.
+    own_line: bool,
+    /// The comment starts the line, in its first column.
+    first_column: bool,
+    /// The part is the first of its comment (no `#` before it in the comment).
+    starts_comment: bool,
+    /// No line above the comment holds code (a docstring is code).
+    before_code: bool,
+}
+
+/// A directive as read from the text of one part of a comment.
+#[derive(Debug, PartialEq, Eq)]
+struct Found {
+    form: DirectiveForm,
+    codes: Vec<String>,
+    /// The normal spelling when it is not [`DirectiveForm::spelled`] of the codes.
+    target: Option<String>,
+}
+
+impl Found {
+    fn new(form: DirectiveForm, codes: Vec<String>) -> Self {
+        Self {
+            form,
+            codes,
+            target: None,
+        }
+    }
+}
+
+/// The directives of the tools other than heki in the comments of `source`, at the comment
+/// token spans `comments` (`heki_ast::ParsedModule::comment_spans`): text in a string or a
+/// docstring is never read. A comment is split at each `#`, and each part is read alone, as
+/// [`super::InlineIgnores::from_comments`] reads heki's.
+pub fn tool_directives(source: &str, comments: &[Span]) -> Vec<Directive> {
+    let index = LineIndex::from_source(source);
+    let code = CodeLines::of(source, &index, comments);
+    let mut out = Vec::new();
+    for &comment in comments {
+        let Some(text) = source.get(comment.start as usize..comment.end as usize) else {
+            continue;
+        };
+        let line = index.line(comment.start);
+        let line_start = index.line_start(line).unwrap_or(0);
+        let before = source
+            .get(line_start as usize..comment.start as usize)
+            .unwrap_or_default();
+        let place = Place {
+            own_line: before.trim().is_empty(),
+            first_column: before.is_empty(),
+            starts_comment: true,
+            before_code: line < code.first,
+        };
+        let hashes: Vec<usize> = text.match_indices('#').map(|(i, _)| i).collect();
+        for (n, &hash) in hashes.iter().enumerate() {
+            let part = &text[hash + 1..hashes.get(n + 1).copied().unwrap_or(text.len())];
+            let place = Place {
+                starts_comment: n == 0,
+                ..place
+            };
+            let start = comment.start + u32::try_from(hash).unwrap_or(0);
+            let span = Span {
+                start,
+                end: start + 1 + u32::try_from(part.trim_end().len()).unwrap_or(0),
+            };
+            for found in read_part(part, place) {
+                let reach = found.form.reach(place);
+                let codes: Vec<&str> = found.codes.iter().map(String::as_str).collect();
+                let target = found
+                    .target
+                    .or_else(|| found.form.spelled(&codes))
+                    .unwrap_or_else(|| pragma_text(found.form));
+                out.push(Directive {
+                    form: found.form,
+                    reach,
+                    span,
+                    line,
+                    judged_line: match reach {
+                        Reach::NextLine => code.next_after(line),
+                        _ => line,
+                    },
+                    target,
+                    codes: found.codes,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The normal spelling of a form that names no code.
+fn pragma_text(form: DirectiveForm) -> String {
+    match form {
+        DirectiveForm::PragmaNoBranch => "# pragma: no branch",
+        DirectiveForm::Flake8Noqa => "# flake8: noqa",
+        _ => "# pragma: no cover",
+    }
+    .to_owned()
+}
+
+/// The lines of a file that hold code: not blank, and not starting with a comment.
+struct CodeLines {
+    /// The 1-based numbers of the lines that hold code, in order.
+    lines: Vec<u32>,
+    /// The first of them (past the last line when there is none).
+    first: u32,
+}
+
+impl CodeLines {
+    fn of(source: &str, index: &LineIndex, comments: &[Span]) -> Self {
+        let mut lines = Vec::new();
+        let mut line = 1;
+        while let Some(start) = index.line_start(line) {
+            let text = index.line_text(source, line).unwrap_or_default();
+            let blank = text.len() - text.trim_start().len();
+            let first = start + u32::try_from(blank).unwrap_or(0);
+            // The comment spans are in the order of the source.
+            let comment = comments.binary_search_by_key(&first, |c| c.start).is_ok();
+            if blank < text.len() && !comment {
+                lines.push(line);
+            }
+            line += 1;
+        }
+        let first = lines.first().copied().unwrap_or(line);
+        Self { lines, first }
+    }
+
+    /// The first line below `line` that holds code, or `line` itself when none does.
+    fn next_after(&self, line: u32) -> u32 {
+        let i = self.lines.partition_point(|l| *l <= line);
+        self.lines.get(i).copied().unwrap_or(line)
+    }
+}
+
+/// The directives in `part`, the text after one `#` of a comment up to the next `#`.
+fn read_part(part: &str, place: Place) -> Vec<Found> {
+    let text = part.trim_start();
+    let one = |found: Option<Found>| found.into_iter().collect();
+    if let Some(found) = pylint(part) {
+        return one(found);
+    }
+    if let Some(rest) = text.strip_prefix("ruff:") {
+        return one(ruff(rest.trim_start(), place));
+    }
+    if let Some(rest) = text.strip_prefix("mypy:") {
+        // mypy reads `# mypy: ` written exactly so at the start of a line.
+        let exact = place.first_column && place.starts_comment && part.starts_with(" mypy: ");
+        return if exact { mypy(rest) } else { Vec::new() };
+    }
+    if let Some(rest) = text.strip_prefix("pyright:") {
+        return pyright(rest.trim_start(), place);
+    }
+    if let Some(rest) = text.strip_prefix("pyrefly:") {
+        return one(pyrefly(rest.trim_start(), place));
+    }
+    if let Some(rest) = tool_colon(text, "type") {
+        return one(ignore_list(rest).map(|codes| Found::new(DirectiveForm::TypeIgnore, codes)));
+    }
+    if let Some(rest) = tool_colon(text, "ty") {
+        return one(ignore_list(rest).map(|codes| Found::new(DirectiveForm::TyIgnore, codes)));
+    }
+    one(noqa_with_note(text)
+        .or_else(|| flake8(text, place))
+        .or_else(|| nosec(text))
+        .or_else(|| pragma(text)))
+}
+
+/// The text after `tool`, blanks, a colon and blanks (`type : ignore`).
+fn tool_colon<'a>(text: &'a str, tool: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(tool)?.trim_start().strip_prefix(':')?;
+    Some(rest.trim_start())
+}
+
+/// The codes of `ignore`, `ignore[...]`, or `ignore` and a note: bare unless a list follows.
+/// `None` when `text` is not `ignore` as a word, or its list is not closed.
+fn ignore_list(text: &str) -> Option<Vec<String>> {
+    let rest = text.strip_prefix("ignore")?;
+    match rest.chars().next() {
+        None => Some(Vec::new()),
+        Some('[') => bracket_list(rest),
+        Some(c) if c.is_whitespace() => Some(Vec::new()),
+        Some(_) => None,
+    }
+}
+
+/// The codes of a bracketed list at the start of `text` (`[a, b]`); `None` without its `]`.
+fn bracket_list(text: &str) -> Option<Vec<String>> {
+    let (inner, _) = text.trim_start().strip_prefix('[')?.split_once(']')?;
+    Some(words(inner, |c| c == ','))
+}
+
+/// The non-empty words of `text` separated by `sep`, trimmed.
+fn words(text: &str, sep: impl Fn(char) -> bool) -> Vec<String> {
+    text.split(sep)
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `# noqa` and a note that does not start with `:` (`# noqa because ...`): Ruff and flake8
+/// read it as a bare `# noqa`. heki's own reading takes the other `# noqa` forms.
+fn noqa_with_note(text: &str) -> Option<Found> {
+    let rest = text.get(..4).filter(|w| w.eq_ignore_ascii_case("noqa"))?;
+    let rest = &text[rest.len()..];
+    let note = rest.trim_start();
+    let blank_then_note = rest.len() > note.len() && !note.is_empty() && !note.starts_with(':');
+    blank_then_note.then(|| Found::new(DirectiveForm::NoqaWithNote, Vec::new()))
+}
+
+/// `# ruff: ...` after the colon.
+fn ruff(text: &str, place: Place) -> Option<Found> {
+    if let Some(rest) = text.strip_prefix("noqa") {
+        // A file-level `noqa` counts only on a line of its own.
+        if !(place.own_line && place.starts_comment) {
+            return None;
+        }
+        let codes = noqa_codes(rest)?;
+        return Some(Found::new(DirectiveForm::RuffNoqa, codes));
+    }
+    let (form, rest) = [
+        ("ignore", DirectiveForm::RuffIgnore),
+        ("disable", DirectiveForm::RuffDisable),
+        ("file-ignore", DirectiveForm::RuffFileIgnore),
+    ]
+    .into_iter()
+    .find_map(|(word, form)| Some((form, text.strip_prefix(word)?)))?;
+    // Ruff reads a range or a file-level comment only on a line of its own.
+    if form != DirectiveForm::RuffIgnore && !place.own_line {
+        return None;
+    }
+    let codes = bracket_list(rest).filter(|codes| !codes.is_empty())?;
+    Some(Found::new(form, codes))
+}
+
+/// The codes after `noqa` in a file-level `# ruff: noqa`: none when nothing or a note follows,
+/// the codes of a `:` list as Ruff reads them, and `None` for another word (`noqanote`) or a
+/// list without a code.
+fn noqa_codes(rest: &str) -> Option<Vec<String>> {
+    let after = rest.trim_start();
+    let Some(list) = after.strip_prefix(':') else {
+        let ends = after.is_empty() || rest.len() > after.len();
+        return ends.then(Vec::new);
+    };
+    let codes: Vec<String> = words(list, |c| c == ',' || c.is_whitespace())
+        .into_iter()
+        .take_while(|w| super::is_ruff_code(w))
+        .collect();
+    (!codes.is_empty()).then_some(codes)
+}
+
+/// `# flake8: noqa` (or `flake8=noqa`, any case) on a line of its own: flake8 skips the file,
+/// whatever codes follow.
+fn flake8(text: &str, place: Place) -> Option<Found> {
+    let rest = text.get(..6).filter(|w| w.eq_ignore_ascii_case("flake8"))?;
+    let rest = text[rest.len()..].trim_start();
+    let rest = rest.strip_prefix([':', '='])?.trim_start();
+    rest.get(..4).filter(|w| w.eq_ignore_ascii_case("noqa"))?;
+    (place.own_line && place.starts_comment)
+        .then(|| Found::new(DirectiveForm::Flake8Noqa, Vec::new()))
+}
+
+/// A `pylint:` pragma, which may follow other text of the part (`# note pylint: disable=x`).
+fn pylint(part: &str) -> Option<Option<Found>> {
+    let at = part.match_indices("pylint:").map(|(i, _)| i).find(|&i| {
+        part[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+    })?;
+    let pragma = part[at + "pylint:".len()..]
+        .split(';')
+        .next()
+        .unwrap_or_default();
+    Some(pylint_pragma(pragma.trim()))
+}
+
+/// The directive of a pylint pragma (`disable=a, b`, `skip-file`): none for one that relaxes
+/// nothing (`enable=...`).
+fn pylint_pragma(pragma: &str) -> Option<Found> {
+    for (word, form) in [
+        ("skip-file", DirectiveForm::PylintSkipFile),
+        ("disable-all", DirectiveForm::PylintDisableAll),
+    ] {
+        if pragma.starts_with(word) {
+            return Some(Found::new(form, Vec::new()));
+        }
+    }
+    let (form, rest) = [
+        ("disable-next", DirectiveForm::PylintDisableNext),
+        ("disable-msg", DirectiveForm::PylintDisableMsg),
+        ("disable", DirectiveForm::PylintDisable),
+    ]
+    .into_iter()
+    .find_map(|(word, form)| Some((form, pragma.strip_prefix(word)?)))?;
+    let messages = rest.trim_start().strip_prefix('=')?;
+    let codes: Vec<String> = words(messages, |c| c == ',' || c.is_whitespace())
+        .into_iter()
+        .take_while(|w| !w.contains('='))
+        .collect();
+    if codes.is_empty() {
+        return None;
+    }
+    // `all` disables every message: the bare form.
+    let bare = codes.iter().any(|c| c.eq_ignore_ascii_case("all"));
+    Some(Found::new(form, if bare { Vec::new() } else { codes }))
+}
+
+/// `# nosec`, with the tests it names by id (`B101`) or by name (`assert_used`).
+fn nosec(text: &str) -> Option<Found> {
+    let rest = text.strip_prefix("nosec")?;
+    if rest.starts_with(|c: char| !(c == ':' || c.is_whitespace())) {
+        return None;
+    }
+    let rest = rest.strip_prefix(':').unwrap_or(rest);
+    let codes = words(rest, |c| c == ',' || c.is_whitespace())
+        .into_iter()
+        .take_while(|w| is_bandit_test(w))
+        .collect();
+    Some(Found::new(DirectiveForm::Nosec, codes))
+}
+
+/// Whether `word` names a bandit test: its id (`B101`) or its name (`assert_used`).
+fn is_bandit_test(word: &str) -> bool {
+    let id = word
+        .strip_prefix('B')
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let name = word
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    id || name
+}
+
+/// The settings of a `# mypy: ` line that relax checking: one directive each.
+fn mypy(text: &str) -> Vec<Found> {
+    settings(text)
+        .filter_map(|(name, value)| mypy_setting(name, value))
+        .collect()
+}
+
+/// The `name` or `name=value` settings of a comma-separated list, with commas inside quotes
+/// kept in their value (`disable-error-code="a, b"`).
+fn settings(text: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
+    let mut parts = Vec::new();
+    let (mut start, mut quote) = (0, None);
+    for (i, c) in text.char_indices() {
+        match (c, quote) {
+            ('"' | '\'', None) => quote = Some(c),
+            (c, Some(q)) if c == q => quote = None,
+            (',', None) => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts.into_iter().filter_map(|setting| {
+        let (name, value) = match setting.split_once('=') {
+            Some((name, value)) => (name, Some(value.trim().trim_matches(['"', '\'']))),
+            None => (setting, None),
+        };
+        let name = name.trim();
+        (!name.is_empty()).then_some((name, value))
+    })
+}
+
+/// The mypy flags that relax checking, with `-` between words.
+const MYPY_RELAXING_FLAGS: &[&str] = &[
+    "allow-untyped-defs",
+    "allow-incomplete-defs",
+    "allow-untyped-calls",
+    "allow-untyped-decorators",
+    "allow-any-generics",
+    "allow-subclassing-any",
+    "implicit-optional",
+    "implicit-reexport",
+    "ignore-missing-imports",
+    "no-strict-optional",
+    "no-check-untyped-defs",
+    "no-warn-return-any",
+    "no-warn-unused-ignores",
+];
+
+/// The directive of one inline mypy setting. mypy takes `_` for `-` in a name, and a boolean
+/// option inverted by `no-` or set to `False`.
+fn mypy_setting(name: &str, value: Option<&str>) -> Option<Found> {
+    let name = name.replace('_', "-");
+    let is = |v: &str| value.is_none_or(|value| value.eq_ignore_ascii_case(v));
+    match name.as_str() {
+        "ignore-errors" if is("true") => {
+            Some(Found::new(DirectiveForm::MypyIgnoreErrors, Vec::new()))
+        }
+        "disable-error-code" => {
+            let codes = words(value?, |c| c == ',');
+            (!codes.is_empty()).then(|| Found::new(DirectiveForm::MypyDisableErrorCode, codes))
+        }
+        "follow-imports" => {
+            let value = value?.to_ascii_lowercase();
+            matches!(value.as_str(), "skip" | "silent").then(|| Found {
+                form: DirectiveForm::MypyFlag,
+                codes: vec![name.clone()],
+                target: Some(format!("# mypy: follow-imports={value}")),
+            })
+        }
+        _ => {
+            let flag = if is("true") {
+                name
+            } else if value.is_some_and(|v| v.eq_ignore_ascii_case("false")) {
+                name.strip_prefix("no-")
+                    .map_or_else(|| format!("no-{name}"), str::to_owned)
+            } else {
+                return None;
+            };
+            MYPY_RELAXING_FLAGS
+                .contains(&flag.as_str())
+                .then(|| Found::new(DirectiveForm::MypyFlag, vec![flag]))
+        }
+    }
+}
+
+/// `# pyright: ...` after the colon: `ignore` on a line, or, in a comment that starts with it,
+/// the file's settings that relax checking (one directive each).
+fn pyright(text: &str, place: Place) -> Vec<Found> {
+    if let Some(codes) = ignore_list(text) {
+        return vec![Found::new(DirectiveForm::PyrightIgnore, codes)];
+    }
+    if !place.starts_comment {
+        return Vec::new();
+    }
+    settings(text)
+        .filter_map(|(name, value)| match (name, value) {
+            ("basic", None) => Some(Found::new(DirectiveForm::PyrightBasic, Vec::new())),
+            ("standard", None) => Some(Found::new(DirectiveForm::PyrightStandard, Vec::new())),
+            (rule, Some(value)) if rule.starts_with("report") => {
+                let raises = ["true", "error"].contains(&value.to_ascii_lowercase().as_str());
+                (!raises).then(|| Found {
+                    form: DirectiveForm::PyrightRule,
+                    codes: vec![rule.to_owned()],
+                    target: Some(format!("# pyright: {rule}={value}")),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `# pyrefly: ...` after the colon: `ignore` on a line, `ignore-errors` before any code.
+fn pyrefly(text: &str, place: Place) -> Option<Found> {
+    if let Some(rest) = text.strip_prefix("ignore-errors") {
+        if !(place.own_line && place.before_code) {
+            return None;
+        }
+        let codes = ignore_list(&format!("ignore{rest}"))?;
+        return Some(Found::new(DirectiveForm::PyreflyIgnoreErrors, codes));
+    }
+    ignore_list(text).map(|codes| Found::new(DirectiveForm::PyreflyIgnore, codes))
+}
+
+/// `text` after `word` written in lower or in upper case.
+fn after_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let upper = word.to_ascii_uppercase();
+    text.strip_prefix(word)
+        .or_else(|| text.strip_prefix(upper.as_str()))
+}
+
+/// coverage's default exclusion pragmas: `pragma` or `PRAGMA`, an optional `:` or blank, then
+/// `no cover` or `no branch`, each word in lower or upper case.
+fn pragma(text: &str) -> Option<Found> {
+    let rest = after_word(text, "pragma")?;
+    let rest = rest
+        .strip_prefix(|c: char| c == ':' || c.is_whitespace())
+        .unwrap_or(rest)
+        .trim_start();
+    let rest = after_word(rest, "no")?.trim_start();
+    if after_word(rest, "cover").is_some() {
+        return Some(Found::new(DirectiveForm::PragmaNoCover, Vec::new()));
+    }
+    after_word(rest, "branch").map(|_| Found::new(DirectiveForm::PragmaNoBranch, Vec::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Reach::{File, Line, NextLine, Range};
+
+    /// The comment spans of `src` as the tokenizer gives them, for sources whose `#` all start
+    /// comments.
+    fn comments(src: &str) -> Vec<Span> {
+        let mut out = Vec::new();
+        let mut offset = 0;
+        for line in src.split_inclusive('\n') {
+            if let Some(hash) = line.find('#') {
+                let end = line.trim_end_matches(['\n', '\r']).len();
+                out.push(Span {
+                    start: u32::try_from(offset + hash).unwrap(),
+                    end: u32::try_from(offset + end).unwrap(),
+                });
+            }
+            offset += line.len();
+        }
+        out
+    }
+
+    fn read(src: &str) -> Vec<(u32, String, Reach, u32)> {
+        tool_directives(src, &comments(src))
+            .into_iter()
+            .map(|d| (d.line, d.target, d.reach, d.judged_line))
+            .collect()
+    }
+
+    #[test]
+    fn each_tool_s_spellings_are_read_with_their_reach() {
+        let cases: &[(&str, &[(u32, &str, Reach, u32)])] = &[
+            (
+                "x = 1  # noqa because it is long\n",
+                &[(1, "# noqa", Line, 1)],
+            ),
+            (
+                "x = 1  # ruff: ignore[E501]\n",
+                &[(1, "# ruff: ignore[E501]", Line, 1)],
+            ),
+            (
+                "x = 1\n# ruff: ignore[E501,F401]\n\n# note\ny = 2\n",
+                &[(2, "# ruff: ignore[E501, F401]", NextLine, 5)],
+            ),
+            ("# ruff: noqa\nx = 1\n", &[(1, "# ruff: noqa", File, 1)]),
+            (
+                "#ruff:noqa:F401,E501\n",
+                &[(1, "# ruff: noqa: F401, E501", File, 1)],
+            ),
+            ("# ruff: noqa because\n", &[(1, "# ruff: noqa", File, 1)]),
+            (
+                "# ruff: disable[E501]\n",
+                &[(1, "# ruff: disable[E501]", Range, 1)],
+            ),
+            (
+                "# ruff: file-ignore[F401]\n",
+                &[(1, "# ruff: file-ignore[F401]", File, 1)],
+            ),
+            ("# flake8: noqa\n", &[(1, "# flake8: noqa", File, 1)]),
+            ("#FLAKE8 = NOQA: E501\n", &[(1, "# flake8: noqa", File, 1)]),
+            (
+                "import os  # pylint: disable=unused-import, W0611\n",
+                &[(1, "# pylint: disable=unused-import, W0611", Line, 1)],
+            ),
+            (
+                "def f():\n    # pylint: disable = W0611 enable=W0612\n    pass\n",
+                &[(2, "# pylint: disable=W0611", Range, 2)],
+            ),
+            (
+                "# pylint: disable-next=too-many-locals\ndef f():\n    pass\n",
+                &[(1, "# pylint: disable-next=too-many-locals", NextLine, 2)],
+            ),
+            (
+                "x = 1  # pylint: disable-msg=W0611; enable=W0612\n",
+                &[(1, "# pylint: disable-msg=W0611", Line, 1)],
+            ),
+            (
+                "x = 1  # pylint: disable=all\n",
+                &[(1, "# pylint: disable=all", Line, 1)],
+            ),
+            (
+                "x = 1  # kept pylint: skip-file\n",
+                &[(1, "# pylint: skip-file", File, 1)],
+            ),
+            (
+                "# pylint: disable-all\n",
+                &[(1, "# pylint: disable-all", File, 1)],
+            ),
+            ("x = 1  # nosec\n", &[(1, "# nosec", Line, 1)]),
+            (
+                "x = 1  #nosec B602, B607\n",
+                &[(1, "# nosec B602, B607", Line, 1)],
+            ),
+            (
+                "x = 1  # nosec: assert_used Reason\n",
+                &[(1, "# nosec assert_used", Line, 1)],
+            ),
+            (
+                "x = f()  # type: ignore\n",
+                &[(1, "# type: ignore", Line, 1)],
+            ),
+            (
+                "x = f()  #type:ignore[misc]\n",
+                &[(1, "# type: ignore[misc]", Line, 1)],
+            ),
+            (
+                "x = f()  # noqa  # type : ignore[attr-defined, misc]\n",
+                &[(1, "# type: ignore[attr-defined, misc]", Line, 1)],
+            ),
+            (
+                "x = f()  # type: ignore because\n",
+                &[(1, "# type: ignore", Line, 1)],
+            ),
+            ("# type: ignore\nx = 1\n", &[(1, "# type: ignore", File, 1)]),
+            (
+                "\"\"\"Doc.\"\"\"\n# type: ignore\nx = 1\n",
+                &[(2, "# type: ignore", Line, 2)],
+            ),
+            (
+                "# mypy: ignore-errors\n",
+                &[(1, "# mypy: ignore-errors", File, 1)],
+            ),
+            (
+                "# mypy: disable-error-code=\"import-untyped, misc\"\n",
+                &[(
+                    1,
+                    "# mypy: disable-error-code=\"import-untyped, misc\"",
+                    File,
+                    1,
+                )],
+            ),
+            (
+                "# mypy: allow-untyped-defs, ignore_missing_imports=True, strict-optional=False\n",
+                &[
+                    (1, "# mypy: allow-untyped-defs", File, 1),
+                    (1, "# mypy: ignore-missing-imports", File, 1),
+                    (1, "# mypy: no-strict-optional", File, 1),
+                ],
+            ),
+            (
+                "# mypy: follow-imports=Skip\n",
+                &[(1, "# mypy: follow-imports=skip", File, 1)],
+            ),
+            (
+                "x = f()  # pyright: ignore\n",
+                &[(1, "# pyright: ignore", Line, 1)],
+            ),
+            (
+                "x = f()  # pyright: ignore[reportPrivateUsage]\n",
+                &[(1, "# pyright: ignore[reportPrivateUsage]", Line, 1)],
+            ),
+            (
+                "# pyright: basic, reportX=warning, reportY=true, reportZ=error, standard\n",
+                &[
+                    (1, "# pyright: basic", File, 1),
+                    (1, "# pyright: reportX=warning", File, 1),
+                    (1, "# pyright: standard", File, 1),
+                ],
+            ),
+            (
+                "x = f()  # ty: ignore[a, b]\n",
+                &[(1, "# ty: ignore[a, b]", Line, 1)],
+            ),
+            (
+                "# ty : ignore[unresolved-import]\nx = 1\n",
+                &[(1, "# ty: ignore[unresolved-import]", File, 1)],
+            ),
+            ("x = f()  # ty: ignore\n", &[(1, "# ty: ignore", Line, 1)]),
+            (
+                "x = f()  # pyrefly: ignore\n",
+                &[(1, "# pyrefly: ignore", Line, 1)],
+            ),
+            (
+                "x = 1\n# pyrefly:ignore[bad-assignment]\ny = 2\n",
+                &[(2, "# pyrefly: ignore[bad-assignment]", NextLine, 3)],
+            ),
+            (
+                "# pyrefly: ignore-errors\nx = 1\n",
+                &[(1, "# pyrefly: ignore-errors", File, 1)],
+            ),
+            (
+                "# pyrefly: ignore-errors[x]\n",
+                &[(1, "# pyrefly: ignore-errors[x]", File, 1)],
+            ),
+            (
+                "x = 1  # pragma: no cover\n",
+                &[(1, "# pragma: no cover", Line, 1)],
+            ),
+            (
+                "x = 1  #pragma:nocover\n",
+                &[(1, "# pragma: no cover", Line, 1)],
+            ),
+            (
+                "x = 1  # pragma no cover\n",
+                &[(1, "# pragma: no cover", Line, 1)],
+            ),
+            (
+                "x = 1  # PRAGMA: NO COVER\n",
+                &[(1, "# pragma: no cover", Line, 1)],
+            ),
+            (
+                "if x:  # pragma: no branch\n    y = 1\n",
+                &[(1, "# pragma: no branch", Line, 1)],
+            ),
+            (
+                "x = 1\n# pylint: disable-next=a\n",
+                &[(2, "# pylint: disable-next=a", NextLine, 2)],
+            ),
+        ];
+        for (src, expected) in cases {
+            let expected: Vec<_> = (expected.iter())
+                .map(|(l, t, r, j)| (*l, (*t).to_owned(), *r, *j))
+                .collect();
+            assert_eq!(read(src), expected, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn other_comments_and_misplaced_ones_are_no_directive() {
+        for src in [
+            "x = 1  # noqa\n",
+            "x = 1  # noqa: E501\n",
+            "x = 1  # noqa:\n",
+            "x = 1  # noqa : E501\n",
+            "x = 1  # noqanote\n",
+            "x = 1  # ruff: noqa\n",
+            "# ruff: noqanote\n",
+            "# ruff: noqa: lower\n",
+            "x = 1  # ruff: disable[E501]\n",
+            "x = 1  # ruff: file-ignore[E501]\n",
+            "# ruff: enable[E501]\n",
+            "# ruff: ignore[]\n",
+            "# ruff: ignore[E501\n",
+            "# ruff: isort: skip\n",
+            "# Ruff: noqa\n",
+            "x = 1  # flake8: noqa\n",
+            "# flake8 noqa\n",
+            "# flake8: skip\n",
+            "# pylint: enable=W0611\n",
+            "# mypylint: disable=W0611\n",
+            "# pylint: disable=\n",
+            "# pylint: disable\n",
+            "x = 1  # nosecurity\n",
+            "x = 1  # NOSEC\n",
+            "x: int = 1  # type: int\n",
+            "x = 1  # type: ignored\n",
+            "x = 1  # type: ignore[misc\n",
+            "# mypy: follow-imports=normal\n",
+            "# mypy: disallow-untyped-defs\n",
+            "# mypy: ignore-errors=False\n",
+            "# mypy: no-check-untyped-defs=false\n",
+            "# mypy: disable-error-code=\n",
+            "    # mypy: ignore-errors\n",
+            "#mypy: ignore-errors\n",
+            "x = 1  # mypy: ignore-errors\n",
+            "# pyright: strict\n",
+            "# pyright: strictListInference=false\n",
+            "x = 1  # note  # pyright: basic\n",
+            "x = 1  # tyx: ignore\n",
+            "x = 1\n# pyrefly: ignore-errors\n",
+            "x = 1  # Pragma: no cover\n",
+            "x = 1  # pragma: no\n",
+            "x = 1  # pragma: nope\n",
+            "x = 1  # fmt: off\n",
+            "x = 1  # isort: skip\n",
+        ] {
+            assert_eq!(read(src), [], "{src:?}");
+        }
+    }
+
+    #[test]
+    fn a_form_spells_other_codes_and_the_codeless_forms_none() {
+        let cases = [
+            (DirectiveForm::RuffNoqa, "# ruff: noqa: E501"),
+            (DirectiveForm::PylintSkipFile, "# pylint: disable=E501"),
+            (
+                DirectiveForm::PylintDisableMsg,
+                "# pylint: disable-msg=E501",
+            ),
+            (
+                DirectiveForm::MypyIgnoreErrors,
+                "# mypy: disable-error-code=\"E501\"",
+            ),
+            (DirectiveForm::MypyFlag, "# mypy: E501"),
+            (DirectiveForm::PyrightBasic, "# pyright: E501=false"),
+            (
+                DirectiveForm::PyreflyIgnoreErrors,
+                "# pyrefly: ignore-errors[E501]",
+            ),
+        ];
+        for (form, spelled) in cases {
+            assert_eq!(
+                form.spelled(&["E501"]).as_deref(),
+                Some(spelled),
+                "{form:?}"
+            );
+        }
+        for form in [DirectiveForm::Flake8Noqa, DirectiveForm::PragmaNoCover] {
+            assert_eq!(form.spelled(&["E501"]), None, "{form:?}");
+        }
+        assert_eq!(
+            DirectiveForm::PylintDisableNext.spelled(&[]).as_deref(),
+            Some("# pylint: disable-next=all")
+        );
+    }
+}

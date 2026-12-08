@@ -1,6 +1,10 @@
 //! Inline suppressions (`# heki: ignore[...]`, `# noqa: ...`): the reports they suppress, and the
 //! edit that takes codes out of one.
 
+mod directives;
+
+pub use directives::{Directive, DirectiveForm, Reach, tool_directives};
+
 use crate::TextEdit;
 use heki_ast::{LineIndex, Span};
 use std::collections::BTreeMap;
