@@ -980,6 +980,111 @@ fn a_failure_in_package_code_leaves_no_premise_open() {
     assert!(open_premises(&suppressed).is_empty());
 }
 
+/// A module below the package that the project's files lack, imported before the failing
+/// statement, may be a compiled extension (`pkg/_speedups.pyx` built to a `.so`) that loads
+/// `pkg.b` first, and importing `pkg.a` then works. The report stays, resting on the module
+/// loading nothing, in each form that may
+/// import one: from the package or a module the run loads, handled or not, by a name built
+/// under a package, and from a function called before the cycle's import. The same import of
+/// a module the package has, one after the failing statement, and one in a module the run
+/// never loads leave the claim exact. A stub of the module stops the run, as for any module
+/// heki has no import facts of.
+#[test]
+fn a_module_the_project_files_lack_leaves_its_premise_open() {
+    const OPEN: &str = "pkg/b.py:5 [Nothing else loads the cycle: unseen-module]";
+    const EXACT: &str = "pkg/b.py:5 []";
+    let a_after = |prefix: &str| format!("{prefix}\n{TIER_A}");
+    let shapes: &[(&str, &[(&str, &str)], &str)] = &[
+        (
+            "the package importing a compiled module",
+            &[
+                ("pkg/__init__.py", "from pkg import _speedups\n"),
+                ("pkg/_speedups.pyx", "import pkg.b\n\nFAST = 1\n"),
+            ],
+            OPEN,
+        ),
+        (
+            "the package importing it with a fallback",
+            &[(
+                "pkg/__init__.py",
+                "try:\n    from pkg import _speedups\nexcept ImportError:\n    _speedups = None\n",
+            )],
+            OPEN,
+        ),
+        (
+            "a module of the cycle importing it relatively",
+            &[("pkg/a.py", &a_after("from . import _speedups"))],
+            OPEN,
+        ),
+        (
+            "a name of it imported with a handler",
+            &[(
+                "pkg/a.py",
+                &a_after(
+                    "try:\n    from pkg._speedups import fast\nexcept ImportError:\n    fast = None",
+                ),
+            )],
+            OPEN,
+        ),
+        (
+            "a module named by text built under a package",
+            &[
+                (
+                    "pkg/a.py",
+                    &a_after(
+                        "import importlib\nimport os\n\nimportlib.import_module(f\"pkg.plugins.{os.environ['P']}\")",
+                    ),
+                ),
+                ("pkg/plugins/__init__.py", ""),
+                ("pkg/plugins/x.py", "X = 1\n"),
+            ],
+            OPEN,
+        ),
+        (
+            "a function importing it, called before the cycle's import",
+            &[
+                ("pkg/accel.py", "def load():\n    import pkg._speedups\n"),
+                ("pkg/a.py", &a_after("from pkg.accel import load\n\nload()")),
+            ],
+            OPEN,
+        ),
+        (
+            "a module the package has",
+            &[
+                ("pkg/__init__.py", "from pkg import _speedups\n"),
+                ("pkg/_speedups.py", "FAST = 1\n"),
+            ],
+            EXACT,
+        ),
+        (
+            "an import of it after the failing statement",
+            &[(
+                "pkg/b.py",
+                &format!("{TIER_B}\ntry:\n    from pkg import _speedups\nexcept ImportError:\n    pass\n"),
+            )],
+            EXACT,
+        ),
+        (
+            "an import of it in a module the run does not load",
+            &[("pkg/other.py", "from pkg import _speedups\n")],
+            EXACT,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (shape, extra, expected) in shapes {
+        let found = open_premises(&tier_project(extra));
+        if found != [*expected] {
+            wrong.push(format!("{shape}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let stub = tier_project(&[
+        ("pkg/__init__.py", "from pkg import _speedups\n"),
+        ("pkg/_speedups.pyi", "FAST: int\n"),
+    ]);
+    assert!(open_premises(&stub).is_empty());
+}
+
 /// Code of the package, or of a module it may import, that may change what imports find leaves
 /// "No dynamic loading" open, written in any module and in any form: a table of the import
 /// system changed, or handed to code heki does not follow (an argument, an alias the module

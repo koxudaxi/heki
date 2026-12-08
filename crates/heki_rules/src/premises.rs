@@ -1238,6 +1238,13 @@ pub const NOTHING_ELSE_LOADS_THE_CYCLE: Premise = Premise {
     decided_in: &["heki_effect::imports::ImportGraph::circular_failures"],
 };
 
+pub const UNSEEN_MODULE: OpenCause = OpenCause {
+    id: "unseen-module",
+    premise: &NOTHING_ELSE_LOADS_THE_CYCLE,
+    states: "code that runs before the statement may import a module below a project package that the project's files lack: a compiled extension or a module the build generates, whose code heki does not read, may load a module of the cycle first, and the report takes it to load nothing",
+    closer: Closer::None,
+};
+
 pub const INSTALLED_NAMES: Premise = Premise {
     name: "Installed names",
     states: "every module of the chain and every module the report names is code of a package the project distributes, so heki's module names are the names an installation gives them: below a source root of a src layout, or in a top-level package named like the project (`[project] name`) or by the build backend's settings",
@@ -1510,6 +1517,7 @@ pub const CAUSES: &[&OpenCause] = &[
     &UNRESOLVED_CALL,
     &CONFIG_UNREAD,
     &NOT_RUN_ON_LOAD,
+    &UNSEEN_MODULE,
     &NOT_INSTALLED_NAMES,
     &MAY_LOAD_DYNAMICALLY,
 ];

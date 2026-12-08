@@ -1,10 +1,11 @@
 //! `IMP102` circular imports that fail: each `from M import name` that raises `ImportError`
 //! when a module of its import cycle is the first of the cycle imported, reported once with the
 //! modules whose import does that. The statements and their chains come from
-//! `heki_effect::imports` ([`ImportGraph::circular_failures`]). A report is exact when every
-//! module it involves is package code, whose names are the ones an installation gives them
-//! (premise "Installed names"), and no code the package may run loads modules in ways the
-//! graph does not follow (premise "No dynamic loading").
+//! `heki_effect::imports` ([`ImportGraph::circular_failures`]). A report is exact when its
+//! failure does not rest on a module the project's files lack loading nothing (premise "Nothing
+//! else loads the cycle"), every module it involves is package code, whose names are the ones an
+//! installation gives them (premise "Installed names"), and no code the package may run loads
+//! modules in ways the graph does not follow (premise "No dynamic loading").
 
 use super::{chosen_cut, cut_help, hop_text};
 use crate::{CheckContext, premises};
@@ -85,9 +86,11 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
         })
     }
 
-    /// The premises `failure` leaves open: "Installed names" unless every module it involves
-    /// (its statement's, the one paused, its entries, and those of its chain) is package code;
-    /// "No dynamic loading" when code of the package may load modules dynamically.
+    /// The premises `failure` leaves open: "Nothing else loads the cycle" when it rests on a
+    /// module the project's files lack loading nothing; "Installed names" unless every module
+    /// it involves (its statement's, the one paused, its entries, and those of its chain) is
+    /// package code; "No dynamic loading" when code of the package may load modules
+    /// dynamically.
     fn open(&self, failure: &CircularFailure) -> Vec<&'static premises::OpenCause> {
         let packaged = self.packaged();
         let involved = [failure.module, failure.from]
@@ -95,6 +98,9 @@ impl<'t, 'c, 'i> Tier<'t, 'c, 'i> {
             .chain(failure.entries.iter().copied())
             .chain(failure.chain.iter().flat_map(|hop| [hop.from, hop.to]));
         let mut open = Vec::new();
+        if failure.rests_on_unseen {
+            open.push(&premises::UNSEEN_MODULE);
+        }
         if !involved.into_iter().all(|m| packaged[m as usize]) {
             open.push(&premises::NOT_INSTALLED_NAMES);
         }
