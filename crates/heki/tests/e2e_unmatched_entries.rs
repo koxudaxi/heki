@@ -1183,6 +1183,7 @@ ignored-imports = [
 [[tool.heki.import-boundaries]]
 name = "forbidden"
 forbidden-imports = ["pkg.store", "pkg.gone_forbidden"]
+entry-packages = ["pkg", "pkg.zz", "pkg.store", "pkg.gone_entry.*"]
 "#;
 
 /// The keys that may name code outside the project by its full name are judged when an entry's
@@ -1190,7 +1191,9 @@ forbidden-imports = ["pkg.store", "pkg.gone_forbidden"]
 /// allowed callees, the producers of `readonly-returns` (a function or an attribute), and the
 /// module patterns of `import-boundaries` (each side of an `ignored-imports` pair, a namespace
 /// package naming a module). `sys.platform`, `Absent.nothing`, `<stdlib>`, and `tests.*` are not
-/// judged. A baseline records none of them and hides none.
+/// judged. An `entry-packages` entry is judged whatever its first name, as a package with a
+/// module below it: a package or a namespace package with a module below it is one, a module is
+/// not. A baseline records none of them and hides none.
 #[test]
 fn entries_whose_first_name_is_a_project_module_are_judged() {
     let p = braces_project(
@@ -1212,6 +1215,8 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         "`ignored-imports` entry `pkg.store -> pkg.gone_pair` of import-boundaries `imports` names no module in the analyzed files",
         "`ignored-imports` entry `pkg.gone_importer -> os` of import-boundaries `imports` names no module in the analyzed files",
         "`forbidden-imports` entry `pkg.gone_forbidden` of import-boundaries `forbidden` names no module in the analyzed files",
+        "`entry-packages` entry `pkg.store` of import-boundaries `forbidden` names no package with modules below it in the analyzed files",
+        "`entry-packages` entry `pkg.gone_entry.*` of import-boundaries `forbidden` names no package with modules below it in the analyzed files",
     ];
     let (code, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(code, 1, "{stdout}{stderr}");

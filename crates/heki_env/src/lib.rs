@@ -767,6 +767,10 @@ pub struct ImportBoundaryRule {
     pub allowed_imports: Vec<String>,
     /// When set, only imports of these modules are reported (less the allowed ones).
     pub forbidden_imports: Vec<String>,
+    /// Packages entered from outside only through their own module (`__init__.py`): an import of
+    /// a module below one by an importer outside it, not a test module, is reported like a
+    /// forbidden one.
+    pub entry_packages: Vec<String>,
     /// The modules the importers may import only through a relative import (`from . import
     /// b`): one they import by its full name is reported, whatever the other lists say.
     pub relative_imports: Vec<String>,

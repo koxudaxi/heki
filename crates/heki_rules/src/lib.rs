@@ -1320,6 +1320,14 @@ pub enum RuleConfigError {
         pattern: String,
         context: &'static str,
     },
+    /// A group or a name of a module in `entry-packages`, which names packages.
+    #[error(
+        "invalid package `{pattern}` in {context} (expected a package or a glob of packages, not a group or `module:name`)"
+    )]
+    EntryPackage {
+        pattern: String,
+        context: &'static str,
+    },
     /// A group in `relative-imports`: a relative import reaches only modules of the importer's
     /// own top-level package, which no group names.
     #[error(
@@ -1511,6 +1519,10 @@ impl Explain for RuleConfigError {
             ),
             Self::AllowedGroup { pattern, context } => (
                 problem.help(format!("move `{pattern}` to `forbidden-imports`, and allow a module of it by name in `allowed-imports` or an `ignored-imports` pair")),
+                Setting::of_context(context, Some(pattern)),
+            ),
+            Self::EntryPackage { pattern, context } => (
+                problem.help("name the packages entered only through their `__init__`: `\"pkg.parser\"`, `\"pkg.domain.*\"`"),
                 Setting::of_context(context, Some(pattern)),
             ),
             Self::RelativeGroup { pattern, context } => (

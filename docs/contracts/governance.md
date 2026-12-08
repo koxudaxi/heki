@@ -377,6 +377,9 @@ warning: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-ca
   module the analyzed files import from outside the project. A producer names a function, a
   method, or an attribute of a class. A module pattern names a module of the analyzed files or a package holding one, a namespace package
   without `__init__.py` included. With a name (`pkg.db:Session`) it needs the module.
+- An `entry-packages` entry of `import-boundaries` names project packages, and is judged
+  whatever its first name: it needs a package of the analyzed files with a module below it
+  ("names no package with modules below it").
 - A `call-owners` or `read-owners` target whose first name is no module of the project may name
   code outside it. It is matched when the analyzed files call or read a symbol outside the
   project it names, and it is not judged when it is an `<external>` entry or its first name is a

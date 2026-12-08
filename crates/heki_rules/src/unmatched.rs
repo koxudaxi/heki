@@ -193,6 +193,8 @@ enum Shape {
     Module,
     /// An `ignored-imports` pair of module patterns (`pkg.cli -> pkg.db`).
     ModulePair,
+    /// An `entry-packages` entry: a package, which a module below it makes one.
+    Package,
 }
 
 /// The keys whose entries may name code outside the project by its full dotted name
@@ -579,6 +581,11 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: &RuleSelection) -> Vec<Key
                 "import-boundaries.forbidden-imports",
                 Listed::Texts(&r.forbidden_imports),
                 Module,
+            ),
+            (
+                "import-boundaries.entry-packages",
+                Listed::Texts(&r.entry_packages),
+                Package,
             ),
             (
                 "import-boundaries.relative-imports",
@@ -1633,6 +1640,7 @@ fn judge<'a>(
         Shape::Attribute => return judge_attribute(cx, names, (section, context), (entry, true)),
         Shape::Producer => return judge_producer(cx, names, (section, context), entry),
         Shape::Module => return judge_module(names, entry, context),
+        Shape::Package => return judge_package(names, entry, context),
         Shape::Definition(definition) => definition,
     };
     let (name, arguments) = match definition {
@@ -1768,6 +1776,19 @@ fn judge_module(
     let part = NamePart::new(module, entry, context)?;
     let named = names.modules.iter().any(|m| part.is_match(m));
     Ok((!named).then(|| Missing::new("module".to_owned(), Vec::new())))
+}
+
+/// An `entry-packages` entry naming no package of the analyzed files with a module below it.
+fn judge_package(
+    names: &ProjectNames<'_>,
+    entry: &str,
+    context: &'static str,
+) -> Result<Option<Missing>, RuleConfigError> {
+    let part = crate::imp_rules::entry_package_part(entry, context)?;
+    let named = (names.modules.iter())
+        .any(|m| (m.match_indices('.')).any(|(end, _)| part.is_match(&m[..end])));
+    let names_no = "package with modules below it".to_owned();
+    Ok((!named).then(|| Missing::new(names_no, Vec::new())))
 }
 
 /// Whether the matcher the rule of a `definition` entry compiles from `name` matches a project definition: a
