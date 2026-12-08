@@ -236,6 +236,7 @@ fn steps() -> Vec<Step> {
         "def quick() -> int:\n    time.sleep(1)\n    return 1",
     );
     let declared = format!("{HUB}\n\ndef extra() -> None:\n    time.sleep(1)\n");
+    let declared_noted = format!("{declared}# a note at the end\n");
     let leaf_declared = format!("{}\n\ndef more() -> None:\n    pass\n", leaf(3));
     let no_audit = SETUP.replace(
         "cfg.debug = False\n\n\ndef audit",
@@ -338,6 +339,11 @@ fn steps() -> Vec<Step> {
                 b"# -*- coding: cp1252 -*-\nx = 1\n",
             )],
             Way::Warm(&["pkg/leaf_2.py"]),
+        ),
+        step(
+            "the hub changes while a module is not text in its encoding",
+            vec![write("pkg/hub.py", declared_noted)],
+            Way::Unjudged(&["pkg/hub.py"]),
         ),
         step(
             "both modules are repaired",
@@ -448,4 +454,43 @@ fn a_change_reaching_more_files_than_the_limit_analyzes_the_whole_project() {
     );
     assert_eq!((code, out, err), cold);
     assert!(!packs(&cache).is_empty());
+}
+
+/// A refresh that reaches more files than the kept analysis foresaw stops at the limit, and the
+/// run analyzes the whole project: the module patching `builtins` is read by no other module,
+/// and its removal has every file trust builtin names again.
+#[test]
+fn a_refresh_past_the_limit_analyzes_the_whole_project() {
+    let p = project("cache_oracle_refresh_limit");
+    p.write("pkg/compat.py", "import builtins\n\nbuiltins.len = len\n");
+    let cache = p.dir.join(".heki_cache");
+    let run = |limit: &str| {
+        output(
+            heki_command()
+                .args(["check", "--heuristic", "--fail-on", "warning"])
+                .current_dir(&p.dir)
+                .env_remove("HEKI_NO_CACHE")
+                .env("HEKI_CACHE_DIR", &cache)
+                .env("HEKI_CACHE_TRACE", "1")
+                .env("HEKI_TIMING", "1")
+                .env("HEKI_CACHE_REFRESH_LIMIT", limit),
+        )
+    };
+    run("none");
+    std::fs::remove_file(p.dir.join("pkg/compat.py")).unwrap();
+    let (code, out, err) = run("2");
+    assert!(
+        err.contains("heki cache: cold (the change reaches too many files)"),
+        "{err}"
+    );
+    assert!(err.contains("restore"), "{err}");
+    let err: String = (err.split_inclusive('\n'))
+        .filter(|l| !l.starts_with("heki cache: ") && !l.starts_with("heki timing: "))
+        .collect();
+    let cold = output(
+        heki_command()
+            .args(["check", "--heuristic", "--fail-on", "warning"])
+            .current_dir(&p.dir),
+    );
+    assert_eq!((code, out, err), cold);
 }

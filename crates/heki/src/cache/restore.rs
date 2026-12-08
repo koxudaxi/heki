@@ -78,6 +78,22 @@ impl Cache {
     }
 }
 
+/// Whether the file at `path`, whose entry was made of the text of digest `was` (`None` for a
+/// module heki could not read), is as it was: its text now has that digest, or heki can read it
+/// no more than then.
+fn unchanged(
+    path: &Path,
+    was: Option<&str>,
+    digests: &FxHashMap<&Path, String>,
+    unread_now: &FxHashSet<&Path>,
+) -> bool {
+    match (was, digests.get(path)) {
+        (Some(was), Some(now)) => was == now,
+        (None, None) => unread_now.contains(path),
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
 /// The files the edits since a kept run of `files` would have a warm run analyze again, as far
 /// as the files' glances tell before any entry is read: each changed, new, or gone file, and
 /// for each whose pass 1 changed or that is gone, the files whose summaries read its module.
@@ -102,12 +118,7 @@ fn foreseen_reach(
                 structure,
                 readers,
             } = &at.glance;
-            let unchanged = match (digest, digests.get(path)) {
-                (Some(was), Some(now)) => was == now,
-                (None, None) => unread_now.contains(path),
-                (Some(_), None) | (None, Some(_)) => false,
-            };
-            if unchanged {
+            if unchanged(path, digest.as_deref(), digests, unread_now) {
                 return 0;
             }
             let reached = 1 + *readers as usize;
@@ -224,13 +235,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     for (_, entry) in &entries {
         let path: &Path = &entry.summary.path;
         stored_paths.insert(path);
-        let now = digests.get(path);
-        let unchanged = match (&entry.digest, now) {
-            (Some(was), Some(now)) => was == now,
-            (None, None) => unread_now.contains(path),
-            (Some(_), None) | (None, Some(_)) => false,
-        };
-        if !unchanged {
+        if !unchanged(path, entry.digest.as_deref(), &digests, &unread_now) {
             queued.push(path.to_path_buf());
         }
     }
