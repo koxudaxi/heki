@@ -455,7 +455,7 @@ struct Manifest {
 /// and what the check of the file found. Written as MessagePack with named fields.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct FileEntry<S, D> {
-    /// The digest [`Key::of`] made of the file; none for a module heki could not read.
+    /// The digest [`Key::of`] made of the file, or none for a module heki could not read.
     digest: Option<String>,
     /// Its summary with its final facts and what it read of the declarations.
     summary: S,
@@ -694,7 +694,7 @@ impl Cache {
     /// Write `result`, what the run made of the analysis of a project with the file `errors` and
     /// the rows of the Python `environment` its library types read, as the pack of `key`, with
     /// one warning when it cannot be written: the run's output and exit code stay as they are.
-    /// `captured`, what the analysis left for later runs, is written with it when given; a
+    /// `captured`, what the analysis left for later runs, is written with it when given. A
     /// state that cannot be written leaves the pack without one.
     pub(crate) fn write<T: Serialize>(
         &self,

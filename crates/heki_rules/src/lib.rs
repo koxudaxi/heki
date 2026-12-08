@@ -1845,7 +1845,7 @@ impl ProjectShared {
     }
 
     /// The reports of the rules judged over the whole index, by rule in the table's order and
-    /// by file in path order, positioned in no file's lines; none when not judged or when a
+    /// by file in path order, positioned in no file's lines. None when not judged or when a
     /// rule's configuration is invalid.
     pub fn reports_by_file(&self) -> Option<Vec<Vec<(&Path, &[Diagnostic])>>> {
         let judged = self.kept.get()?;
