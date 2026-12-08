@@ -264,6 +264,50 @@ go around a wall either ([review checklist](#review-a-contract-change-from-an-ag
 contracts' reports. Use it only when you want that, and record today's findings in the baseline
 first, so that only new ones fail. The [starter recipe](adoption.md#walls-for-a-team-or-a-coding-agent) has the whole file.
 
+A project of any domain can start from three walls: each package entered only through its
+`__init__.py`, process and sleep calls kept in one wrapper module, and a core that neither blocks
+nor reads the clock or a random value. Replace `app` and the names with yours, and record what
+already crosses the walls with `heki check --update-baseline`:
+
+```toml
+# heki.toml
+baseline = "heki-baseline.toml"
+
+[[import-boundaries]]   # experimental
+name = "package-entries"
+entry-packages = ["app.billing", "app.shipping"]
+forbidden-imports = ["<private>"]
+message = "import what the package's __init__.py exports, and export a name there before using it outside"
+fail = true
+
+[[call-owners]]
+name = "process-and-sleep"
+targets = ["time.sleep", "subprocess.*"]
+allowed-callers = ["app.system.*"]
+message = "run commands with app.system.run_command() and wait with app.system.wait()"
+fail = true
+
+[[effect-boundaries]]
+name = "core-is-pure"
+scopes = ["app.core.*"]
+forbid = ["blocking", "nondeterminism"]
+message = "pass the time and the data in as arguments: app.core computes, its callers do the I/O"
+fail = true
+```
+
+- `entry-packages` lets the rest of the project import `app.billing` and the names its
+  `__init__.py` binds, not `app.billing.charges`
+  ([Packages entered through their `__init__`](contracts/imports.md#packages-entered-through-their-__init__)).
+  `<private>` keeps each module whose name starts with an underscore to its package
+  ([Private modules](contracts/imports.md#private-modules)).
+- `subprocess.*` names every function and class of the module, `subprocess.Popen` too. A legacy
+  API goes into a contract the same way, with its replacement in the `message`
+  ([Stop new calls of a legacy API](adoption.md#stop-new-calls-of-a-legacy-api)).
+- `blocking` covers the network, the database, files, subprocesses, lock waits, and `sleep`, and
+  `nondeterminism` the clock and random values ([`effect-boundaries`](contracts/effects.md#effect-boundaries)).
+  A core function that calls `app.system.wait()` is still reported: `call-owners` decides who
+  may call `time.sleep`, and the boundary what the core may reach.
+
 ### Keep the walls thin
 
 Three layers carry the checks, and only the last one is written by hand:
@@ -282,6 +326,12 @@ architectural intent, and an agent that copies every one of them, or every exist
 caller, or import into an `allowed-*` list, writes today's debt into the architecture. Declare the
 wall the team wants, and record what already crosses it in a [Ratchet baseline](adoption.md#ratchet-baselines),
 so that the old violations can only shrink and a new one fails at once.
+
+The old violations go to the baseline file, which `CODEOWNERS` protects, not to inline comments.
+An agent copies the suppression comments it sees into new code.
+[`inline-suppressions = "report"`](configuration.md#reporting-every-inline-suppression) reports
+every such comment, and `heki check --report-suppressed <PATH>` lists the reports they hide
+([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
 
 To stop agents from copying a legacy API into new code, see
 [Stop new calls of a legacy API](adoption.md#stop-new-calls-of-a-legacy-api).
