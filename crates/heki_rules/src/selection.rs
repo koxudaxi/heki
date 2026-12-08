@@ -811,6 +811,38 @@ mod tests {
     }
 
     #[test]
+    fn unfixable_takes_selectors_as_ignore_does() {
+        // A prefix covers the opt-in rules too, a name its rule, and an unknown selector is an
+        // error naming the key.
+        for (selectors, unfixable) in [
+            (&["OPT12"][..], &["OPT120", "OPT121"][..]),
+            (&["list-front-pop"], &["OPT120"]),
+            (&[], &[]),
+        ] {
+            let lint = LintConfig {
+                unfixable: selectors.iter().map(|s| (*s).into()).collect(),
+                ..LintConfig::default()
+            };
+            let s = sel(&lint, &[], &[], &[]);
+            for code in ["OPT101", "OPT110", "OPT120", "OPT121", "MUT118"] {
+                assert_eq!(
+                    s.is_unfixable(code),
+                    unfixable.contains(&code),
+                    "{selectors:?} {code}"
+                );
+            }
+        }
+        let lint = LintConfig {
+            unfixable: vec!["NOPE1".into()],
+            ..LintConfig::default()
+        };
+        let err = RuleSelection::resolve(&lint, &Selectors::default());
+        assert!(
+            matches!(err, Err(SelectionError::UnknownRule { selector, origin: "lint.unfixable" }) if selector == "NOPE1")
+        );
+    }
+
+    #[test]
     fn a_prefix_that_leaves_out_opt_in_rules_and_selects_no_default_rule_warns() {
         let plain = LintConfig::default();
         let hint = |s: &str| {
