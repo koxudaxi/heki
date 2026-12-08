@@ -1215,6 +1215,7 @@ mod tests {
         ("report_suppressed", "a run that writes it keeps no cache"),
         ("output_format_json_schema", "prints a schema, no analysis"),
         ("walk_steps", "a run that writes it keeps no cache"),
+        ("include_size_dependent", "removed: giving it stops the run before the cache"),
     ];
 
     /// Every argument of `heki check` is part of the key or listed in [`OUTPUT_ONLY`] with a
@@ -1228,7 +1229,7 @@ mod tests {
                 .collect()
         };
         let analysis = ids(crate::AnalysisArgs::augment_args(clap::Command::new("a")));
-        let keyed_with_the_project = ["paths", "include_size_dependent"];
+        let keyed_with_the_project = ["paths"];
         let unplaced: Vec<String> = ids(crate::CheckArgs::augment_args(clap::Command::new("c")))
             .into_iter()
             .filter(|id| {

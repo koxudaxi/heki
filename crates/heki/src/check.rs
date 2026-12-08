@@ -237,7 +237,7 @@ fn analyze(
             judges_unmatched,
             whole_project,
         };
-        let selectors = check_selectors(args);
+        let selectors = selectors(&args.analysis);
         let key = Key::of(
             &sources,
             &selection,
