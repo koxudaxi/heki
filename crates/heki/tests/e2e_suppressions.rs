@@ -863,15 +863,24 @@ fn the_server_offers_no_ignore_comment_when_inline_suppressions_are_reported() {
     let allow = "\n[[tool.heki.lint.inline-suppressions.allow]]\ntools = [\"heki\"]\n";
     for (config, offered) in [
         ("".to_owned(), true),
-        ("[tool.heki.lint]\ninline-suppressions = \"allow\"\n".to_owned(), true),
+        (
+            "[tool.heki.lint]\ninline-suppressions = \"allow\"\n".to_owned(),
+            true,
+        ),
         (
             "[tool.heki.lint]\ninline-suppressions = \"report\"\n".to_owned(),
             false,
         ),
-        (format!("{table}deny = [\"linters\", \"type-ignore\"]\n"), true),
+        (
+            format!("{table}deny = [\"linters\", \"type-ignore\"]\n"),
+            true,
+        ),
         (table.to_owned(), false),
         (format!("{table}{allow}"), true),
-        (format!("{table}{allow}codes = [\"async-blocking-call\"]\n"), true),
+        (
+            format!("{table}{allow}codes = [\"async-blocking-call\"]\n"),
+            true,
+        ),
         (format!("{table}{allow}codes = [\"EFF102\"]\n"), false),
         (format!("{table}{allow}scopes = [\"a\"]\n"), false),
     ] {

@@ -4300,7 +4300,10 @@ fn steps_inline_suppressions() -> Vec<Step> {
         .present(&[("pkg/inl_io.py", "inline-suppression")]),
         Step::new(
             "it is back in the function, which is renamed",
-            vec![save("pkg/inl_io.py", &INL_IO.replace("def load", "def read"))],
+            vec![save(
+                "pkg/inl_io.py",
+                &INL_IO.replace("def load", "def read"),
+            )],
         )
         .present(&[("pkg/inl_io.py", "inline-suppression")]),
         Step::new(
