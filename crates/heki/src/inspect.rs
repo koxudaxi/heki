@@ -70,7 +70,7 @@ impl Failure {
     }
 }
 
-const SYMBOL_FORMS: &str = "name a function as `module.function`, `module.Class.method`, `path.py::NAME`, or `path.py:LINE`";
+const SYMBOL_FORMS: &str = "name a function as `module.function`, `module.Class.method`, `module:Class.method`, `path.py::NAME`, or `path.py:LINE`";
 
 /// The functions a symbol names, each with how the text named it, or why it names none.
 type Outcome = std::result::Result<Vec<(FuncKey, Option<&'static str>)>, Failure>;

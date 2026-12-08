@@ -757,7 +757,7 @@ fn inspect_offers_the_nearest_functions() {
     for line in [
         "error: no function of the project is named `a.handlr`",
         "  = help: did you mean `a.handler`?",
-        "  = help: name a function as `module.function`, `module.Class.method`, `path.py::NAME`, or `path.py:LINE`",
+        "  = help: name a function as `module.function`, `module.Class.method`, `module:Class.method`, `path.py::NAME`, or `path.py:LINE`",
         &section,
         "  a.handler  a.py:4",
     ] {

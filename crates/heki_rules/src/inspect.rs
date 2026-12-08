@@ -75,7 +75,8 @@ fn is_python_file(text: &str) -> bool {
 impl Symbol {
     /// `path.py::name` when the text before the first `::` is a Python file, `path.py:LINE`
     /// when the text after the last `:` is a line number and the text before it a Python file
-    /// (a Windows drive letter stays in the path), a dotted name otherwise.
+    /// (a Windows drive letter stays in the path), a dotted name otherwise (`module:qualname`
+    /// is the dotted name `module.qualname`).
     pub fn parse(text: &str) -> Result<Self, SymbolError> {
         let text = text.trim();
         if text.is_empty() {
@@ -102,7 +103,25 @@ impl Symbol {
         if is_python_file(text) || text.ends_with("::") {
             return Err(SymbolError::BarePath(text.trim_end_matches(':').to_owned()));
         }
-        Ok(Self::Name(text.to_owned()))
+        Ok(Self::Name(dotted(text)))
+    }
+}
+
+/// `module:Class.method` as `module.Class.method`, the form snapshot keys and contract scopes
+/// write. Text that is not a module, a colon and a qualname stays as it is.
+fn dotted(text: &str) -> String {
+    match text.split_once(':') {
+        Some((module, qualname))
+            if !module.is_empty()
+                && !qualname.is_empty()
+                && !qualname.contains(':')
+                && !qualname.starts_with(|c: char| c.is_ascii_digit())
+                && !is_python_file(module)
+                && !module.contains(['/', '\\']) =>
+        {
+            format!("{module}.{qualname}")
+        }
+        _ => text.to_owned(),
     }
 }
 
@@ -2185,6 +2204,12 @@ mod tests {
             // Not a Python file before the separator: a dotted name.
             ("mod:12", Ok(name("mod:12"))),
             ("app.py:x", Ok(name("app.py:x"))),
+            // A module, a colon and a qualname: the dotted name.
+            ("pkg.mod:Class.method", Ok(name("pkg.mod.Class.method"))),
+            ("pkg.mod:f", Ok(name("pkg.mod.f"))),
+            ("a:b:c", Ok(name("a:b:c"))),
+            (":f", Ok(name(":f"))),
+            ("mod:", Ok(name("mod:"))),
             (
                 "app/users.py",
                 Err(SymbolError::BarePath("app/users.py".to_owned())),
