@@ -237,6 +237,12 @@ impl TestFiles {
         Self::new(words("python_files"), words("testpaths"))
     }
 
+    /// The `python_files` patterns and the `testpaths` the settings give: everything the
+    /// matching depends on, in a form that compares and prints stably.
+    pub fn settings(&self) -> (&[String], &[String]) {
+        (&self.python_files, &self.testpaths)
+    }
+
     fn new(python_files: Vec<String>, testpaths: Vec<String>) -> Self {
         // pytest matches a pattern with a separator against the absolute path, after a leading
         // `*/`, and `*` crosses separators there (`fnmatch`).

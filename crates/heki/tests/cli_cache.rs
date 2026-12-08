@@ -468,8 +468,14 @@ fn a_change_of_the_baseline_misses_the_stored_result() {
     let no_cache = |p: &Project| check(&p.dir, &["--no-cache"], &[]);
     p.write("base.toml", "");
     assert_eq!(check(&p.dir, &[], &[]), no_cache(&p));
+    // A Ratchet baseline only shrinks: the empty one is not updated, and the run fails.
+    let refused = check(&p.dir, &["--update-baseline"], &[]);
+    assert_eq!(refused.0, 1, "{refused:?}");
+    assert!(refused.2.contains("not updated"), "{refused:?}");
+    std::fs::remove_file(p.dir.join("base.toml")).unwrap();
     let recorded = check(&p.dir, &["--update-baseline"], &[]);
     assert_eq!(recorded.0, 0, "{recorded:?}");
+    assert!(!p.read("base.toml").is_empty());
     let before = packs(&p.dir.join(".heki_cache")).len();
     assert_eq!(check(&p.dir, &[], &[]), no_cache(&p));
     assert_eq!(packs(&p.dir.join(".heki_cache")).len(), before + 1);
@@ -534,12 +540,22 @@ fn a_cache_that_cannot_be_written_leaves_the_output_as_it_is() {
         "{blocked:?}"
     );
     let folder = pack.parent().unwrap();
-    let left: Vec<_> = std::fs::read_dir(folder)
+    let mut left: Vec<_> = std::fs::read_dir(folder)
         .unwrap()
         .flatten()
         .map(|e| e.file_name())
         .collect();
-    assert_eq!(left.len(), 1, "no file left aside: {left:?}");
+    left.sort();
+    let mut kept = vec![pack.file_name().unwrap().to_owned(), "entries".into()];
+    kept.sort();
+    assert_eq!(left, kept, "no file left aside");
+    let entries = entries(&p.dir.join(".heki_cache"));
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.file_name().unwrap().len() == 64 && e.extension().is_none()),
+        "no entry left aside: {entries:?}"
+    );
     p.write("file", "");
     let under_a_file = check(&p.dir, &["--cache-dir", "file/cache"], &[]);
     assert_eq!((under_a_file.0, &under_a_file.1), (cold.0, &cold.1));
@@ -1042,25 +1058,30 @@ fn recommend_with_no_cache_reads_and_writes_none() {
 fn a_damaged_or_foreign_recommend_pack_is_ignored_and_written_again() {
     let p = advised();
     let cold = recommend(&p.dir, &[], &[]);
+    assert_eq!(cold, recommend(&p.dir, &[], &[("HEKI_NO_CACHE", "true")]));
     let pack = packs(&p.dir.join(".heki_cache")).remove(0);
-    let good = std::fs::read(&pack).unwrap();
-    // The body is still JSON, of another report: only the checksum tells.
-    let at = good.windows(10).position(|w| w == b"],\"stderr\"").unwrap() - 1;
-    let mut changed = good.clone();
-    changed[at] = if changed[at] == b'1' { b'2' } else { b'1' };
-    let mut foreign = good.clone();
-    foreign[..9].copy_from_slice(b"OTHERFILE");
-    let damaged: [&[u8]; 5] = [
-        &[],
-        &good[..20],
-        &good[..good.len() - 1],
-        &changed,
-        &foreign,
-    ];
-    for bytes in damaged {
-        std::fs::write(&pack, bytes).unwrap();
-        assert_eq!(recommend(&p.dir, &[], &[]), cold);
-        assert_eq!(std::fs::read(&pack).unwrap(), good);
+    let entry = entries(&p.dir.join(".heki_cache")).remove(0);
+    for file in [pack, entry] {
+        let good = std::fs::read(&file).unwrap();
+        // The body is still JSON, of another report or key: only the checksum tells.
+        let at = (good.windows(10).position(|w| w == b"],\"stderr\""))
+            .map_or(good.len() - 3, |at| at - 1);
+        let mut changed = good.clone();
+        changed[at] = if changed[at] == b'1' { b'2' } else { b'1' };
+        let mut foreign = good.clone();
+        foreign[..9].copy_from_slice(b"OTHERFILE");
+        let damaged: [&[u8]; 5] = [
+            &[],
+            &good[..20],
+            &good[..good.len() - 1],
+            &changed,
+            &foreign,
+        ];
+        for bytes in damaged {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(recommend(&p.dir, &[], &[]), cold);
+            assert_eq!(std::fs::read(&file).unwrap(), good, "{}", file.display());
+        }
     }
 }
 

@@ -248,6 +248,64 @@ fn canonical_config(cfg: &HekiConfig) -> Vec<u8> {
     serde_json::to_vec(&sorted(value)).expect("a JSON value serializes")
 }
 
+/// The fields of the configuration that serde skips: what the load reads besides the keys (the
+/// project's `pyproject.toml` and pytest settings, the included files, the places entries are
+/// defined at). [`canonical_config`] leaves them out, so the key takes them from here.
+struct Loaded {
+    src_places: Vec<heki_env::EntryPlace>,
+    sources: heki_env::ConfigSources,
+    requires_python: Option<heki_env::RequiresPython>,
+    project_name: Option<String>,
+    workspaces: Vec<heki_env::WorkspaceMembers>,
+    declared: Option<heki_env::Declared>,
+    test_files: heki_env::TestFiles,
+}
+
+impl Loaded {
+    /// Moves the fields serde skips out of `cfg`, leaving their defaults. What is left of `cfg`
+    /// is what its serialized form holds, which a test checks, so a field the load fills that
+    /// this misses fails it.
+    fn take(cfg: &mut HekiConfig) -> Self {
+        use std::mem::take;
+        Self {
+            src_places: take(&mut cfg.src_places),
+            sources: take(&mut cfg.sources),
+            requires_python: cfg.requires_python.take(),
+            project_name: cfg.project_name.take(),
+            workspaces: take(&mut cfg.workspaces),
+            declared: cfg.declared.take(),
+            test_files: take(&mut cfg.test_files),
+        }
+    }
+
+    /// The fields as one text. The test files give their settings, not the globs built from
+    /// them.
+    fn key(&self) -> Vec<u8> {
+        let Self {
+            src_places,
+            sources,
+            requires_python,
+            project_name,
+            workspaces,
+            declared,
+            test_files,
+        } = self;
+        format!(
+            "{src_places:?}|{sources:?}|{requires_python:?}|{project_name:?}|{workspaces:?}|{declared:?}|{:?}",
+            test_files.settings()
+        )
+        .into_bytes()
+    }
+}
+
+/// The whole configuration as two parts of a key: its keys ([`canonical_config`]) and what the
+/// load read besides them ([`Loaded`]).
+fn config_inputs(cfg: &HekiConfig) -> [Vec<u8>; 2] {
+    let mut keys = cfg.clone();
+    let loaded = Loaded::take(&mut keys);
+    [canonical_config(&keys), loaded.key()]
+}
+
 /// The digest of what is at `path`; `None` when nothing can be read there.
 fn file_digest(path: &Path) -> Option<blake3::Hash> {
     std::fs::read(path).ok().map(|bytes| blake3::hash(&bytes))
@@ -283,7 +341,7 @@ fn run_inputs(
     ]
     .into_iter()
     .map(String::into_bytes)
-    .chain([canonical_config(&env.cfg)])
+    .chain(config_inputs(&env.cfg))
     .collect()
 }
 
@@ -1074,6 +1132,67 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The configuration of a project whose load fills every field serde skips: the project's
+    /// `pyproject.toml` (name, `requires-python`, dependencies, a workspace), pytest settings,
+    /// source roots, an included file with a group no contract uses.
+    fn loaded_config(folder: &Path, pytest: &str) -> HekiConfig {
+        let files = [
+            (
+                "pyproject.toml",
+                "[project]\nname = \"proj\"\nrequires-python = \">=3.12\"\ndependencies = [\"pytest-asyncio\"]\n\
+                 [tool.uv.workspace]\nmembers = [\"packages/*\"]\n\
+                 [tool.heki]\nsrc = [\"src\"]\ninclude = [\"more.toml\"]\n\
+                 [[tool.heki.write-owners]]\nname = \"store\"\ntargets = [\"m.Order.items\"]\nallowed-writers = [\"m.store.*\"]\n",
+            ),
+            ("more.toml", "[groups]\nunused = [\"m.f\"]\n"),
+            ("pytest.ini", pytest),
+            ("src/m.py", ""),
+        ];
+        for (name, text) in files {
+            let path = folder.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let paths = [folder.to_path_buf()];
+        let options = ProjectOptions {
+            paths: &paths,
+            working_dir: Some(folder),
+            ..ProjectOptions::default()
+        };
+        heki_rules::project::ProjectEnv::load(&options).unwrap().cfg
+    }
+
+    /// What the load reads besides the keys of the configuration is in the key: a field serde
+    /// skips that [`Loaded`] does not take fails here, as does a pytest setting that leaves the
+    /// key as it was.
+    #[test]
+    fn every_field_the_load_fills_is_part_of_the_cache_key() {
+        let folder = Folder::new("loaded");
+        let cfg = loaded_config(
+            &folder.0,
+            "[pytest]\npython_files = check_*.py\ntestpaths = tests\n",
+        );
+        let mut keys = cfg.clone();
+        let loaded = Loaded::take(&mut keys);
+        assert_ne!(cfg, keys, "the project fills no field serde skips");
+        let read_back: HekiConfig =
+            serde_json::from_value(serde_json::to_value(&keys).unwrap()).unwrap();
+        assert_eq!(
+            read_back, keys,
+            "the load fills a field serde skips that `Loaded` does not take"
+        );
+        assert_eq!(config_inputs(&cfg), config_inputs(&cfg.clone()));
+        let other = [
+            "[pytest]\npython_files = test_*.py\ntestpaths = tests\n",
+            "[pytest]\npython_files = check_*.py\n",
+            "[pytest]\naddopts = -p custom_plugin\n",
+        ];
+        for pytest in other {
+            let changed = loaded_config(&folder.0, pytest);
+            assert_ne!(config_inputs(&changed)[1], loaded.key(), "{pytest}");
+        }
     }
 
     /// The arguments of `heki check` that do not change what the analysis finds, with why. Every

@@ -61,12 +61,6 @@ pub struct Project {
     pub dir: PathBuf,
 }
 
-/// A new empty directory under the temporary directory, named after `name`, that no other
-/// directory of a running test shares. The process id keeps apart tests run as processes of
-/// their own (nextest), and a count keeps apart the directories of one process: `cargo test` runs
-/// the tests of a binary as threads of one process, and tests may share a name (a helper making
-/// the same project for several tests), so a directory named by both alone would be removed by
-/// one test while another works in it.
 /// Links to `packs` as they are now, for [`taken`]: a run that takes a pack marks it used, which
 /// moves its time, so the time cannot tell a pack taken from one written anew.
 pub fn keep(packs: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
@@ -89,6 +83,12 @@ pub fn taken((pack, link): &(PathBuf, PathBuf)) -> bool {
     std::fs::metadata(pack).unwrap().modified().unwrap() == old
 }
 
+/// A new empty directory under the temporary directory, named after `name`, that no other
+/// directory of a running test shares. The process id keeps apart tests run as processes of
+/// their own (nextest), and a count keeps apart the directories of one process: `cargo test` runs
+/// the tests of a binary as threads of one process, and tests may share a name (a helper making
+/// the same project for several tests), so a directory named by both alone would be removed by
+/// one test while another works in it.
 pub fn fresh_dir(name: &str) -> PathBuf {
     static MADE: AtomicUsize = AtomicUsize::new(0);
     let n = MADE.fetch_add(1, Ordering::Relaxed);
